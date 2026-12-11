@@ -1,8 +1,14 @@
 //! veryn-verify: policy model, value numbering, MUST and definite-missing permission
 //! dataflow, sink binding, obligation compilation, verdicts, and the cold reference analyzer.
 //!
-//! A0 skeleton: no items yet. Content starts in A4 (IMPLEMENTATION_PLAN.md §8.1, §10).
+//! - A4: the fixture-local policy model ([`policy`]): parsing, validation, and the
+//!   canonical policy version (IMPLEMENTATION_PLAN.md §7.5, §10 A4).
 #![cfg_attr(
     not(test),
     deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
 )]
+
+pub mod policy;
+
+#[cfg(test)]
+mod test_support;
