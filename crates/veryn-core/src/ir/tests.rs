@@ -1,0 +1,743 @@
+//! IR builder, validation, coverage, and printer tests. Every expected text below was
+//! written by hand from the printer rules in `print.rs`, not pasted from printer output.
+
+use std::collections::BTreeMap;
+
+use super::*;
+use crate::id::SiteKind;
+
+fn path(text: &str) -> RepoPath {
+    RepoPath::new(text).unwrap()
+}
+
+fn key(file: &str, symbol: &str) -> SemanticKey {
+    SemanticKey::new(path(file), symbol, 0).unwrap()
+}
+
+fn site(function: &SemanticKey, kind: SiteKind, hint: &str, ordinal: u32) -> SiteKey {
+    SiteKey::new(function.clone(), kind, hint, ordinal)
+}
+
+fn local(id: LocalId) -> Operand {
+    Operand::Local(id)
+}
+
+fn str_const(text: &str) -> Operand {
+    Operand::Const(ConstValue::Str(text.to_owned()))
+}
+
+fn import(specifier: &str, name: &str, members: &[&str]) -> Callee {
+    Callee::Import {
+        specifier: specifier.to_owned(),
+        imported_name: name.to_owned(),
+        member_path: members.iter().map(|member| Field::new(*member)).collect(),
+    }
+}
+
+/// The §6.2 fixture f03 (`updateWorkspace`), lowered by hand. Temporaries are declared in
+/// `temp_order` so tests can vary builder call order without changing the body.
+fn f03(reverse_temps: bool) -> FunctionIr {
+    let k = key("src/workspace.ts", "updateWorkspace");
+    let mut b = FunctionBuilder::new(k.clone());
+    let user = b.param("user");
+    let ws_id = b.param("wsId");
+    let name = b.param("name");
+    let via = b.param("viaService");
+    let ws = b.local("ws");
+    let mut temps: Vec<LocalId> = Vec::new();
+    for _ in 0..9 {
+        temps.push(b.temp());
+    }
+    if reverse_temps {
+        temps.reverse();
+    }
+    let t = |index: usize| temps[index];
+    let bb0 = b.entry();
+    let bb1 = b.block();
+    let bb2 = b.block();
+    let bb3 = b.block();
+    b.push(
+        bb0,
+        Instr::Call {
+            dst: t(0),
+            callee: import("./db", "db", &["loadWorkspace"]),
+            args: vec![local(ws_id)],
+            site: site(&k, SiteKind::Loader, "db.loadWorkspace", 0),
+        },
+    )
+    .push(
+        bb0,
+        Instr::Await {
+            dst: ws,
+            src: local(t(0)),
+        },
+    )
+    .terminate(
+        bb0,
+        Terminator::Branch {
+            cond: local(via),
+            then_: bb1,
+            else_: bb2,
+        },
+    );
+    for (block, guard, first) in [
+        (bb1, "requireServiceWrite", 1),
+        (bb2, "requireWorkspaceAdmin", 3),
+    ] {
+        b.push(
+            block,
+            Instr::Call {
+                dst: t(first),
+                callee: import("./auth", guard, &[]),
+                args: vec![local(user), local(ws)],
+                site: site(&k, SiteKind::Guard, guard, 0),
+            },
+        )
+        .push(
+            block,
+            Instr::Await {
+                dst: t(first + 1),
+                src: local(t(first)),
+            },
+        )
+        .terminate(block, Terminator::Goto(bb3));
+    }
+    b.push(
+        bb3,
+        Instr::FieldRead {
+            dst: t(5),
+            obj: local(ws),
+            field: Field::new("id"),
+        },
+    )
+    .push(
+        bb3,
+        Instr::Alloc {
+            dst: t(6),
+            kind: AllocKind::Array(vec![local(name), local(t(5))]),
+        },
+    )
+    .push(
+        bb3,
+        Instr::Call {
+            dst: t(7),
+            callee: import("./db", "db", &["query"]),
+            args: vec![
+                str_const("UPDATE workspaces SET name = $1 WHERE id = $2"),
+                local(t(6)),
+            ],
+            site: site(&k, SiteKind::Sink, "db.query", 0),
+        },
+    )
+    .push(
+        bb3,
+        Instr::Await {
+            dst: t(8),
+            src: local(t(7)),
+        },
+    )
+    .terminate(bb3, Terminator::Return(None));
+    b.finish().unwrap()
+}
+
+/// Hand-written golden for f03. Differences from the §6.2 plan text: block labels sit on
+/// their own line; locals print as variables (`ws`), not values (`ws#0`), because value
+/// labels come from `veryn-verify::vn`; the parameter array of the sink is an explicit
+/// `alloc array` temporary (operands are never compound), which shifts later temporaries
+/// by one; call sites print their `SiteKey` instead of a `G#n`/`S#n` comment.
+const F03_TEXT: &str = r##"fn src/workspace.ts::updateWorkspace [d=0] (user, wsId, name, viaService) complete
+bb0:
+  %t0 = call import("./db").db.loadWorkspace(wsId) @loader/"db.loadWorkspace"#0
+  ws = await %t0
+  branch viaService -> bb1, bb2
+bb1:
+  %t1 = call import("./auth").requireServiceWrite(user, ws) @guard/"requireServiceWrite"#0
+  %t2 = await %t1
+  goto bb3
+bb2:
+  %t3 = call import("./auth").requireWorkspaceAdmin(user, ws) @guard/"requireWorkspaceAdmin"#0
+  %t4 = await %t3
+  goto bb3
+bb3:
+  %t5 = proj ws.id
+  %t6 = alloc array [name, %t5]
+  %t7 = call import("./db").db.query("UPDATE workspaces SET name = $1 WHERE id = $2", %t6) @sink/"db.query"#0
+  %t8 = await %t7
+  return
+"##;
+
+#[test]
+fn ir_f03_prints_the_hand_written_golden() {
+    assert_eq!(f03(false).to_text(), F03_TEXT);
+}
+
+#[test]
+fn ir_text_does_not_depend_on_temp_declaration_order() {
+    let forward = f03(false);
+    let reversed = f03(true);
+    assert_ne!(forward, reversed, "the twin must differ in local numbering");
+    assert_eq!(forward.to_text(), reversed.to_text());
+}
+
+#[test]
+fn ir_f03_is_complete() {
+    let function = f03(false);
+    assert_eq!(function.coverage(), FunctionCoverage::Complete);
+    assert!(function.unsupported().is_empty());
+    assert_eq!(function.entry(), function.block_ids().next().unwrap());
+}
+
+fn tiny(term: Terminator, extra: Option<Instr>) -> Result<FunctionIr, IrError> {
+    let k = key("m.py", "f");
+    let mut b = FunctionBuilder::new(k);
+    let x = b.param("x");
+    let y = b.local("y");
+    let bb0 = b.entry();
+    b.push(
+        bb0,
+        Instr::Assign {
+            dst: y,
+            src: local(x),
+        },
+    );
+    if let Some(instr) = extra {
+        b.push(bb0, instr);
+    }
+    b.terminate(bb0, term);
+    b.finish()
+}
+
+#[test]
+fn ir_unknown_terminator_marks_the_function_partial() {
+    let complete = tiny(Terminator::Return(None), None).unwrap();
+    assert_eq!(complete.coverage(), FunctionCoverage::Complete);
+
+    let partial = tiny(
+        Terminator::Unknown(UnsupportedReason::ExceptionHandling),
+        None,
+    )
+    .unwrap();
+    assert_eq!(partial.coverage(), FunctionCoverage::Partial);
+    assert_eq!(
+        partial.unsupported(),
+        &[UnsupportedSite {
+            at: Point::Terminator(BlockId(0)),
+            reason: UnsupportedReason::ExceptionHandling,
+        }]
+    );
+    assert_eq!(
+        partial.to_text(),
+        "fn m.py::f [d=0] (x) partial\nbb0:\n  y = x\n  unknown ExceptionHandling\n"
+    );
+}
+
+#[test]
+fn ir_unsupported_instruction_marks_the_function_partial() {
+    let partial = tiny(
+        Terminator::Return(None),
+        Some(Instr::Unsupported {
+            dst: Some(LocalId(1)),
+            reason: UnsupportedReason::NamedArgument,
+            operands: vec![local(LocalId(0)), str_const("k")],
+        }),
+    )
+    .unwrap();
+    assert_eq!(partial.coverage(), FunctionCoverage::Partial);
+    assert_eq!(
+        partial.unsupported(),
+        &[UnsupportedSite {
+            at: Point::Instr(InstrRef {
+                block: BlockId(0),
+                index: 1,
+            }),
+            reason: UnsupportedReason::NamedArgument,
+        }]
+    );
+    assert_eq!(
+        partial.to_text(),
+        "fn m.py::f [d=0] (x) partial\nbb0:\n  y = x\n  y = unsupported NamedArgument(x, \"k\")\n  return\n"
+    );
+}
+
+#[test]
+fn ir_unsupported_reasons_map_to_unknown_causes() {
+    assert_eq!(
+        UnsupportedReason::ComputedCallee.unknown_cause(),
+        UnknownCause::DynamicCall
+    );
+    assert_eq!(
+        UnsupportedReason::DynamicCode.unknown_cause(),
+        UnknownCause::DynamicCall
+    );
+    assert_eq!(
+        UnsupportedReason::ExceptionHandling.unknown_cause(),
+        UnknownCause::UnsupportedConstruct
+    );
+}
+
+#[test]
+fn ir_validation_rejects_malformed_functions() {
+    let k = key("m.ts", "f");
+
+    let mut b = FunctionBuilder::new(k.clone());
+    b.block();
+    b.terminate(BlockId(0), Terminator::Return(None));
+    assert_eq!(b.finish(), Err(IrError::Unterminated(1)));
+
+    let mut b = FunctionBuilder::new(k.clone());
+    b.terminate(BlockId(0), Terminator::Goto(BlockId(7)));
+    assert_eq!(b.finish(), Err(IrError::NoSuchBlock(7)));
+
+    let mut b = FunctionBuilder::new(k.clone());
+    b.terminate(BlockId(0), Terminator::Return(None))
+        .terminate(BlockId(0), Terminator::Return(None));
+    assert_eq!(b.finish(), Err(IrError::Reterminated(0)));
+
+    let mut b = FunctionBuilder::new(k.clone());
+    b.push(
+        BlockId(3),
+        Instr::Await {
+            dst: LocalId(0),
+            src: Operand::This,
+        },
+    );
+    assert_eq!(b.finish(), Err(IrError::NoSuchBlock(3)));
+
+    let mut b = FunctionBuilder::new(k.clone());
+    b.terminate(BlockId(0), Terminator::Return(Some(local(LocalId(4)))));
+    assert_eq!(b.finish(), Err(IrError::NoSuchLocal(4)));
+
+    let mut b = FunctionBuilder::new(k.clone());
+    b.local("");
+    b.terminate(BlockId(0), Terminator::Return(None));
+    assert_eq!(b.finish(), Err(IrError::EmptyName));
+
+    let mut b = FunctionBuilder::new(k.clone());
+    let x = b.param("x");
+    b.param_local(x);
+    b.terminate(BlockId(0), Terminator::Return(None));
+    assert_eq!(b.finish(), Err(IrError::DuplicateParam(0)));
+
+    // A temporary defined twice, and one never defined.
+    let mut b = FunctionBuilder::new(k.clone());
+    let t = b.temp();
+    for _ in 0..2 {
+        b.push(
+            BlockId(0),
+            Instr::Assign {
+                dst: t,
+                src: Operand::This,
+            },
+        );
+    }
+    b.terminate(BlockId(0), Terminator::Return(None));
+    assert_eq!(b.finish(), Err(IrError::TempDefinitions(0, 2)));
+
+    let mut b = FunctionBuilder::new(k.clone());
+    b.temp();
+    b.terminate(BlockId(0), Terminator::Return(None));
+    assert_eq!(b.finish(), Err(IrError::TempDefinitions(0, 0)));
+
+    // A call site of another function.
+    let mut b = FunctionBuilder::new(k.clone());
+    let t = b.temp();
+    b.push(
+        BlockId(0),
+        Instr::Call {
+            dst: t,
+            callee: import("./a", "f", &[]),
+            args: Vec::new(),
+            site: site(&key("m.ts", "g"), SiteKind::Call, "f", 0),
+        },
+    );
+    b.terminate(BlockId(0), Terminator::Return(None));
+    assert_eq!(b.finish(), Err(IrError::ForeignSite));
+}
+
+#[test]
+fn ir_shared_source_names_are_ranked_by_first_appearance() {
+    let k = key("m.ts", "f");
+    let mut b = FunctionBuilder::new(k);
+    // Declared inner-first, defined outer-first: ranks follow definitions.
+    let inner = b.local("x");
+    let outer = b.local("x");
+    let bb0 = b.entry();
+    b.push(
+        bb0,
+        Instr::Assign {
+            dst: outer,
+            src: Operand::Const(ConstValue::Num("1".to_owned())),
+        },
+    )
+    .push(
+        bb0,
+        Instr::Assign {
+            dst: inner,
+            src: Operand::Const(ConstValue::Num("2".to_owned())),
+        },
+    )
+    .terminate(bb0, Terminator::Return(Some(local(outer))));
+    assert_eq!(
+        b.finish().unwrap().to_text(),
+        "fn m.ts::f [d=0] () complete\nbb0:\n  x$0 = 1\n  x$1 = 2\n  return x$0\n"
+    );
+}
+
+#[test]
+fn ir_constants_print_source_text_and_escaped_strings() {
+    let k = key("m.ts", "f");
+    let mut b = FunctionBuilder::new(k.clone());
+    let a = b.temp();
+    let o = b.temp();
+    let d = b.temp();
+    let bb0 = b.entry();
+    let constants = [
+        ConstValue::Num("1e3".to_owned()),
+        ConstValue::Num("0x1F".to_owned()),
+        ConstValue::Num("0.10".to_owned()),
+        ConstValue::Bool(true),
+        ConstValue::Bool(false),
+        ConstValue::Null,
+        ConstValue::Undefined,
+        ConstValue::Str("q\"b\\n\nt\t\u{1}é".to_owned()),
+    ];
+    b.push(
+        bb0,
+        Instr::Alloc {
+            dst: a,
+            kind: AllocKind::Array(constants.into_iter().map(Operand::Const).collect()),
+        },
+    )
+    .push(
+        bb0,
+        Instr::Alloc {
+            dst: o,
+            kind: AllocKind::Object,
+        },
+    )
+    .push(
+        bb0,
+        Instr::FieldWrite {
+            obj: local(o),
+            field: Field::new("a b"),
+            val: Operand::This,
+        },
+    )
+    .push(
+        bb0,
+        Instr::Unsupported {
+            dst: Some(d),
+            reason: UnsupportedReason::ComputedCallee,
+            operands: vec![local(o), local(a)],
+        },
+    )
+    .push(
+        bb0,
+        Instr::FieldWrite {
+            obj: local(o),
+            field: Field::new("$ok_1"),
+            val: local(d),
+        },
+    )
+    .terminate(bb0, Terminator::Throw(local(o)));
+    let expected = concat!(
+        "fn m.ts::f [d=0] () partial\n",
+        "bb0:\n",
+        "  %t0 = alloc array [1e3, 0x1F, 0.10, true, false, null, undefined, \"q\\\"b\\\\n\\nt\\t\\u{1}é\"]\n",
+        "  %t1 = alloc object\n",
+        "  store %t1.[\"a b\"] = this\n",
+        "  %t2 = unsupported ComputedCallee(%t1, %t0)\n",
+        "  store %t1.$ok_1 = %t2\n",
+        "  throw %t1\n",
+    );
+    assert_eq!(b.finish().unwrap().to_text(), expected);
+}
+
+#[test]
+fn ir_callees_and_closures_print_every_form() {
+    let k = key("m.ts", "f");
+    let helper = key("m.ts", "f::<anon>");
+    let mut b = FunctionBuilder::new(k.clone());
+    let checks = b.param("checks");
+    let user = b.param("user");
+    let temps: Vec<LocalId> = (0..5).map(|_| b.temp()).collect();
+    let bb0 = b.entry();
+    let bb1 = b.block();
+    b.push(
+        bb0,
+        Instr::Call {
+            dst: temps[0],
+            callee: Callee::Opaque {
+                reason: OpaqueReason::MethodOnValue,
+                name: "admin".to_owned(),
+                receiver: Some(local(checks)),
+            },
+            args: vec![local(user)],
+            site: site(&k, SiteKind::Call, "checks.admin", 0),
+        },
+    )
+    .push(
+        bb0,
+        Instr::Call {
+            dst: temps[1],
+            callee: Callee::Opaque {
+                reason: OpaqueReason::UnresolvedGlobal,
+                name: "audit".to_owned(),
+                receiver: None,
+            },
+            args: Vec::new(),
+            site: site(&k, SiteKind::Call, "audit", 0),
+        },
+    )
+    .push(
+        bb0,
+        Instr::Call {
+            dst: temps[2],
+            callee: Callee::Local(helper.clone()),
+            args: Vec::new(),
+            site: site(&k, SiteKind::Call, "f::<anon>", 0),
+        },
+    )
+    .push(
+        bb0,
+        Instr::Alloc {
+            dst: temps[3],
+            kind: AllocKind::Closure {
+                func: helper,
+                captures: vec![user, checks, user],
+            },
+        },
+    )
+    .push(
+        bb0,
+        Instr::Call {
+            dst: temps[4],
+            callee: Callee::Dynamic(local(temps[3])),
+            args: vec![local(temps[0])],
+            site: site(&k, SiteKind::Call, "<dynamic>", 0),
+        },
+    )
+    .terminate(
+        bb0,
+        Terminator::Branch {
+            cond: Operand::Const(ConstValue::Bool(true)),
+            then_: bb1,
+            else_: bb1,
+        },
+    )
+    .terminate(bb1, Terminator::Return(Some(local(temps[4]))));
+    let function = b.finish().unwrap();
+    let expected = concat!(
+        "fn m.ts::f [d=0] (checks, user) complete\n",
+        "bb0:\n",
+        "  %t0 = call opaque.method(checks).admin(user) @call/\"checks.admin\"#0\n",
+        "  %t1 = call opaque.global().audit() @call/\"audit\"#0\n",
+        "  %t2 = call local(m.ts::f::<anon> [d=0])() @call/\"f::<anon>\"#0\n",
+        "  %t3 = alloc closure m.ts::f::<anon> [d=0] captures (checks, user)\n",
+        "  %t4 = call dynamic(%t3)(%t0) @call/\"<dynamic>\"#0\n",
+        "  branch true -> bb1, bb1\n",
+        "bb1:\n",
+        "  return %t4\n",
+    );
+    assert_eq!(function.to_text(), expected);
+}
+
+#[test]
+fn ir_module_sorts_functions_and_imports() {
+    let file = path("src/a.ts");
+    let build = |symbol: &str| {
+        let mut b = FunctionBuilder::new(SemanticKey::new(file.clone(), symbol, 0).unwrap());
+        b.terminate(BlockId(0), Terminator::Return(None));
+        b.finish().unwrap()
+    };
+    let imports = vec![
+        ImportBinding {
+            local: "db".to_owned(),
+            specifier: "./db".to_owned(),
+            imported: ImportedName::Named("db".to_owned()),
+        },
+        ImportBinding {
+            local: "auth".to_owned(),
+            specifier: "./auth".to_owned(),
+            imported: ImportedName::Namespace,
+        },
+        ImportBinding {
+            local: "cfg".to_owned(),
+            specifier: "./cfg".to_owned(),
+            imported: ImportedName::Default,
+        },
+    ];
+    let coverage = ModuleCoverage {
+        not_lowered: BTreeMap::from([(
+            SemanticKey::new(file.clone(), "deep", 0).unwrap(),
+            UnknownCause::DepthCap,
+        )]),
+    };
+    let one = ModuleIr::new(
+        file.clone(),
+        vec![build("b"), build("a")],
+        imports.clone(),
+        coverage.clone(),
+    )
+    .unwrap();
+    let mut reversed_imports = imports;
+    reversed_imports.reverse();
+    let two = ModuleIr::new(
+        file.clone(),
+        vec![build("a"), build("b")],
+        reversed_imports,
+        coverage.clone(),
+    )
+    .unwrap();
+    assert_eq!(one, two);
+    let expected = concat!(
+        "module \"src/a.ts\"\n",
+        "import auth = import(\"./auth\") *\n",
+        "import cfg = import(\"./cfg\") default\n",
+        "import db = import(\"./db\").db\n",
+        "not-lowered src/a.ts::deep [d=0] DepthCap\n",
+        "\n",
+        "fn src/a.ts::a [d=0] () complete\n",
+        "bb0:\n",
+        "  return\n",
+        "\n",
+        "fn src/a.ts::b [d=0] () complete\n",
+        "bb0:\n",
+        "  return\n",
+    );
+    assert_eq!(one.to_text(), expected);
+
+    assert_eq!(
+        ModuleIr::new(
+            file.clone(),
+            vec![build("a"), build("a")],
+            Vec::new(),
+            ModuleCoverage::default()
+        ),
+        Err(IrError::DuplicateFunction)
+    );
+    assert_eq!(
+        ModuleIr::new(file.clone(), vec![build("deep")], Vec::new(), coverage),
+        Err(IrError::DuplicateFunction)
+    );
+    assert_eq!(
+        ModuleIr::new(
+            path("src/other.ts"),
+            vec![build("a")],
+            Vec::new(),
+            ModuleCoverage::default()
+        ),
+        Err(IrError::ForeignFunction)
+    );
+}
+
+/// The `if`/`raise` and keyword-argument examples of `docs/ir-python-sketch.md`, built as a
+/// frontend would and checked against the text written in that document.
+#[test]
+fn ir_python_sketch_examples_print_as_documented() {
+    // def delete(user, doc): if not user.is_admin: raise PermissionError(...); doc.delete()
+    let k = key("src/docs.py", "delete");
+    let mut b = FunctionBuilder::new(k.clone());
+    let user = b.param("user");
+    let doc = b.param("doc");
+    let t: Vec<LocalId> = (0..3).map(|_| b.temp()).collect();
+    let bb0 = b.entry();
+    let raise = b.block();
+    let rest = b.block();
+    b.push(
+        bb0,
+        Instr::FieldRead {
+            dst: t[0],
+            obj: local(user),
+            field: Field::new("is_admin"),
+        },
+    )
+    .terminate(
+        bb0,
+        Terminator::Branch {
+            cond: local(t[0]),
+            then_: rest,
+            else_: raise,
+        },
+    )
+    .push(
+        raise,
+        Instr::Call {
+            dst: t[1],
+            callee: Callee::Opaque {
+                reason: OpaqueReason::UnresolvedGlobal,
+                name: "PermissionError".to_owned(),
+                receiver: None,
+            },
+            args: vec![str_const("forbidden")],
+            site: site(&k, SiteKind::Call, "PermissionError", 0),
+        },
+    )
+    .terminate(raise, Terminator::Throw(local(t[1])))
+    .push(
+        rest,
+        Instr::Call {
+            dst: t[2],
+            callee: Callee::Opaque {
+                reason: OpaqueReason::MethodOnValue,
+                name: "delete".to_owned(),
+                receiver: Some(local(doc)),
+            },
+            args: Vec::new(),
+            site: site(&k, SiteKind::Call, "doc.delete", 0),
+        },
+    )
+    .terminate(rest, Terminator::Return(None));
+    let expected = concat!(
+        "fn src/docs.py::delete [d=0] (user, doc) complete\n",
+        "bb0:\n",
+        "  %t0 = proj user.is_admin\n",
+        "  branch %t0 -> bb2, bb1\n",
+        "bb1:\n",
+        "  %t1 = call opaque.global().PermissionError(\"forbidden\") @call/\"PermissionError\"#0\n",
+        "  throw %t1\n",
+        "bb2:\n",
+        "  %t2 = call opaque.method(doc).delete() @call/\"doc.delete\"#0\n",
+        "  return\n",
+    );
+    assert_eq!(b.finish().unwrap().to_text(), expected);
+
+    // def update(user, ws): require_admin(user, ws=ws); ws.save()
+    let k = key("src/ws.py", "update");
+    let mut b = FunctionBuilder::new(k.clone());
+    let user = b.param("user");
+    let ws = b.param("ws");
+    let t0 = b.temp();
+    let t1 = b.temp();
+    let bb0 = b.entry();
+    b.push(
+        bb0,
+        Instr::Unsupported {
+            dst: Some(t0),
+            reason: UnsupportedReason::NamedArgument,
+            operands: vec![local(user), local(ws)],
+        },
+    )
+    .push(
+        bb0,
+        Instr::Call {
+            dst: t1,
+            callee: Callee::Opaque {
+                reason: OpaqueReason::MethodOnValue,
+                name: "save".to_owned(),
+                receiver: Some(local(ws)),
+            },
+            args: Vec::new(),
+            site: site(&k, SiteKind::Call, "ws.save", 0),
+        },
+    )
+    .terminate(bb0, Terminator::Return(None));
+    let expected = concat!(
+        "fn src/ws.py::update [d=0] (user, ws) partial\n",
+        "bb0:\n",
+        "  %t0 = unsupported NamedArgument(user, ws)\n",
+        "  %t1 = call opaque.method(ws).save() @call/\"ws.save\"#0\n",
+        "  return\n",
+    );
+    assert_eq!(b.finish().unwrap().to_text(), expected);
+}

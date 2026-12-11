@@ -1029,6 +1029,9 @@ dependencies = [
 [[package]]
 name = "veryn-verify"
 version = "0.0.0"
+dependencies = [
+ "veryn-core",
+]
 
 [[package]]
 name = "windows-link"
