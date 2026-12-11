@@ -1,0 +1,593 @@
+//! Language-neutral IR (IMPLEMENTATION_PLAN.md §7.3, §10 A5).
+//!
+//! A function is a control-flow graph of basic blocks over *mutable named locals*. It is
+//! not in SSA form: values, copy propagation, phis, and `Proj` epochs are computed later by
+//! `veryn-verify::vn` (§7.4). Every frontend (TS/JS in A7, Python in A13) lowers onto these
+//! types and nothing else; there is deliberately no language-specific variant.
+//!
+//! - Instructions: [`Instr`] (`Assign`, `Call`, `Await`, `FieldRead`, `FieldWrite`, `Alloc`,
+//!   `Unsupported`).
+//! - Terminators: [`Terminator`] (`Goto`, `Branch`, `Return`, `Throw`, `Unknown`).
+//! - Operands: [`Operand`] (`Local`, `Const`, `This`).
+//!
+//! Functions are built with [`FunctionBuilder`], which validates the graph and computes the
+//! function's coverage and unsupported sites, so neither can disagree with the body. The
+//! text form ([`FunctionIr`]'s `Display`) is deterministic: it depends only on block and
+//! instruction order and on the names in the function, never on builder call order or
+//! addresses.
+
+mod builder;
+mod print;
+#[cfg(test)]
+mod tests;
+
+use std::collections::BTreeMap;
+
+use crate::evidence::UnknownCause;
+use crate::id::{RepoPath, SemanticKey, SiteKey};
+
+pub use builder::FunctionBuilder;
+pub use print::{
+    ConstText, FieldText, InstrText, Names, Naming, Quoted, TerminatorText, coverage_text,
+    reason_text,
+};
+
+/// A basic block of one function. Block 0 is always the entry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct BlockId(u32);
+
+impl BlockId {
+    /// The block's position in [`FunctionIr::blocks`].
+    pub fn index(self) -> usize {
+        self.0 as usize
+    }
+}
+
+/// A local variable or temporary of one function: an index into [`FunctionIr::locals`].
+/// A runtime handle, never an identity (I3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct LocalId(u32);
+
+impl LocalId {
+    /// The local's position in [`FunctionIr::locals`].
+    pub fn index(self) -> usize {
+        self.0 as usize
+    }
+}
+
+/// One instruction's position: its block and its index within the block.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct InstrRef {
+    /// The enclosing block.
+    pub block: BlockId,
+    /// The 0-based index within the block.
+    pub index: u32,
+}
+
+/// How a local is named.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum LocalName {
+    /// A source variable or parameter. Several locals may share a source name (shadowing in
+    /// nested scopes); they are still distinct locals.
+    Source(String),
+    /// A compiler temporary. Each temporary is defined exactly once.
+    Temp,
+}
+
+/// A literal. Numbers keep their source text, so no float ever enters the IR or its output
+/// (§7.3). String literals keep their text for SQL extraction.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum ConstValue {
+    /// A string literal's value (escapes already decoded by the frontend).
+    Str(String),
+    /// A numeric literal's source text, for example `0x1F` or `1e3`.
+    Num(String),
+    /// A boolean literal.
+    Bool(bool),
+    /// The null value (`null`, `None`).
+    Null,
+    /// The undefined value of languages that distinguish it from null.
+    Undefined,
+}
+
+/// An instruction or terminator input.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Operand {
+    /// The current value of a local.
+    Local(LocalId),
+    /// A literal.
+    Const(ConstValue),
+    /// The receiver of the enclosing function, where the language has an implicit one.
+    /// Explicit receivers (a first parameter) are ordinary locals.
+    This,
+}
+
+/// A field (property, attribute) name. Read and written as opaque text: the IR assigns it
+/// no meaning beyond equality.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Field(String);
+
+impl Field {
+    /// A field name.
+    pub fn new(name: impl Into<String>) -> Self {
+        Self(name.into())
+    }
+
+    /// The name.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// Why a call target is opaque (§7.3, callee resolution).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum OpaqueReason {
+    /// A name that resolves to no local or import binding.
+    UnresolvedGlobal,
+    /// A method called on a value that is not an import binding.
+    MethodOnValue,
+}
+
+/// What a call invokes (§7.3, callee resolution).
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Callee {
+    /// A member of an import binding. A namespace import's member is the imported name; a
+    /// default import is named `default`.
+    Import {
+        /// The module specifier as written.
+        specifier: String,
+        /// The imported name.
+        imported_name: String,
+        /// Members selected below the imported name, outermost first (`db.query` imports
+        /// `db` with path `[query]`).
+        member_path: Vec<Field>,
+    },
+    /// A function defined in this repository. Opaque until A12.
+    Local(SemanticKey),
+    /// A target that can't be resolved statically.
+    Opaque {
+        /// Why it is opaque.
+        reason: OpaqueReason,
+        /// The name as written (a global name or a method name). Display and site hints
+        /// only.
+        name: String,
+        /// The receiver of a method call. It is an input of the call like any argument, so
+        /// value numbering can escape and clobber it. `None` for a plain global.
+        receiver: Option<Operand>,
+    },
+    /// A computed target: the value produced by an `Unsupported` read (`ComputedCallee`).
+    Dynamic(Operand),
+}
+
+/// What an allocation creates (§7.3).
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum AllocKind {
+    /// An empty object. Literal fields are lowered as following `FieldWrite`s.
+    Object,
+    /// An array of the given elements, in order.
+    Array(Vec<Operand>),
+    /// A closure over a function defined in this repository.
+    Closure {
+        /// The closure's function.
+        func: SemanticKey,
+        /// The enclosing function's locals the closure captures, sorted and deduplicated by
+        /// the builder.
+        captures: Vec<LocalId>,
+    },
+}
+
+/// Why a construct is unsupported. Every reason is a language-neutral description of a
+/// construct, never a construct's spelling in one language.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum UnsupportedReason {
+    /// A call target computed from a non-literal key.
+    ComputedCallee,
+    /// A member read with a non-literal key.
+    ComputedRead,
+    /// A member write with a non-literal key.
+    ComputedWrite,
+    /// A call with an argument spread from a sequence or mapping into parameters. Operands:
+    /// the callee value, if any, then every argument value.
+    SpreadArgument,
+    /// A call with an argument passed by parameter name. Operands: the callee value, if
+    /// any, then every argument value.
+    NamedArgument,
+    /// Destructuring or tuple unpacking.
+    Destructuring,
+    /// Exception handlers and cleanup clauses (needs exception edges; A10a).
+    ExceptionHandling,
+    /// A scoped resource whose exit hook runs on every path and may swallow exceptions.
+    ScopedResource,
+    /// Generators, `yield`, and other resumable bodies.
+    Generator,
+    /// Evaluation of code built at run time.
+    DynamicCode,
+    /// Any other control flow the frontend doesn't lower.
+    ControlFlow,
+    /// Any other expression the frontend doesn't lower.
+    Expression,
+}
+
+impl UnsupportedReason {
+    /// The unknown cause an obligation reached by this construct carries (§6.3).
+    pub fn unknown_cause(self) -> UnknownCause {
+        match self {
+            Self::ComputedCallee | Self::DynamicCode => UnknownCause::DynamicCall,
+            _ => UnknownCause::UnsupportedConstruct,
+        }
+    }
+}
+
+/// One instruction (§7.3). Operands are evaluated left to right, callee before arguments,
+/// object before field.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Instr {
+    /// `dst = src`.
+    Assign {
+        /// The local assigned.
+        dst: LocalId,
+        /// The value assigned.
+        src: Operand,
+    },
+    /// `dst = callee(args)`. May throw; without exception edges a throw leaves the function.
+    Call {
+        /// The local receiving the result.
+        dst: LocalId,
+        /// The target.
+        callee: Callee,
+        /// Positional arguments, in order.
+        args: Vec<Operand>,
+        /// The call's persistent site identity; its function is this function's key.
+        site: SiteKey,
+    },
+    /// `dst = await src`: a suspension point.
+    Await {
+        /// The local receiving the settled value.
+        dst: LocalId,
+        /// The awaited value.
+        src: Operand,
+    },
+    /// `dst = obj.field`.
+    FieldRead {
+        /// The local receiving the field's value.
+        dst: LocalId,
+        /// The object read.
+        obj: Operand,
+        /// The field read.
+        field: Field,
+    },
+    /// `obj.field = val`.
+    FieldWrite {
+        /// The object written.
+        obj: Operand,
+        /// The field written.
+        field: Field,
+        /// The value stored.
+        val: Operand,
+    },
+    /// `dst = <new allocation>`.
+    Alloc {
+        /// The local receiving the new value.
+        dst: LocalId,
+        /// What is allocated.
+        kind: AllocKind,
+    },
+    /// A construct the frontend doesn't lower. Its operands are its inputs; `dst`, when
+    /// present, receives an opaque result. Marks the function `Partial` (§7.12).
+    Unsupported {
+        /// The local receiving the opaque result, if the construct is an expression.
+        dst: Option<LocalId>,
+        /// Why it is unsupported.
+        reason: UnsupportedReason,
+        /// The construct's inputs, in evaluation order.
+        operands: Vec<Operand>,
+    },
+}
+
+impl Instr {
+    /// The local this instruction defines, if any.
+    pub fn dst(&self) -> Option<LocalId> {
+        match self {
+            Self::Assign { dst, .. }
+            | Self::Call { dst, .. }
+            | Self::Await { dst, .. }
+            | Self::FieldRead { dst, .. }
+            | Self::Alloc { dst, .. } => Some(*dst),
+            Self::Unsupported { dst, .. } => *dst,
+            Self::FieldWrite { .. } => None,
+        }
+    }
+}
+
+/// How a block ends (§7.3).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Terminator {
+    /// Continue at a block.
+    Goto(BlockId),
+    /// Continue at `then_` if `cond` is truthy, else at `else_`.
+    Branch {
+        /// The condition.
+        cond: Operand,
+        /// The successor when the condition holds.
+        then_: BlockId,
+        /// The successor otherwise.
+        else_: BlockId,
+    },
+    /// Return, with a value if one is given.
+    Return(Option<Operand>),
+    /// Throw a value out of the function.
+    Throw(Operand),
+    /// Control flow the frontend doesn't lower. No successors; marks the function `Partial`.
+    Unknown(UnsupportedReason),
+}
+
+impl Terminator {
+    /// The successors, in order (`then_` before `else_`).
+    pub fn successors(&self) -> Vec<BlockId> {
+        match self {
+            Self::Goto(target) => vec![*target],
+            Self::Branch { then_, else_, .. } => vec![*then_, *else_],
+            Self::Return(_) | Self::Throw(_) | Self::Unknown(_) => Vec::new(),
+        }
+    }
+}
+
+/// A basic block.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Block {
+    instrs: Vec<Instr>,
+    term: Terminator,
+}
+
+impl Block {
+    /// The instructions, in order.
+    pub fn instrs(&self) -> &[Instr] {
+        &self.instrs
+    }
+
+    /// The terminator.
+    pub fn terminator(&self) -> &Terminator {
+        &self.term
+    }
+}
+
+/// A position in a function: an instruction, or a block's terminator.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Point {
+    /// An instruction.
+    Instr(InstrRef),
+    /// A block's terminator.
+    Terminator(BlockId),
+}
+
+/// One unsupported construct in a function.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct UnsupportedSite {
+    /// Where it is.
+    pub at: Point,
+    /// Why it is unsupported.
+    pub reason: UnsupportedReason,
+}
+
+/// A lowered function's coverage (§7.12). Functions that could not be lowered at all are
+/// listed in [`ModuleCoverage`] instead.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum FunctionCoverage {
+    /// No unsupported instruction and no `Unknown` terminator.
+    Complete,
+    /// At least one unsupported instruction or `Unknown` terminator.
+    Partial,
+}
+
+/// One lowered function (§7.3).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct FunctionIr {
+    key: SemanticKey,
+    locals: Vec<LocalName>,
+    params: Vec<LocalId>,
+    blocks: Vec<Block>,
+    unsupported: Vec<UnsupportedSite>,
+}
+
+impl FunctionIr {
+    /// The function's persistent identity.
+    pub fn key(&self) -> &SemanticKey {
+        &self.key
+    }
+
+    /// Every local, indexed by [`LocalId::index`].
+    pub fn locals(&self) -> &[LocalName] {
+        &self.locals
+    }
+
+    /// The local ids in index order.
+    pub fn local_ids(&self) -> impl Iterator<Item = LocalId> + '_ {
+        (0..self.locals.len()).map(|index| LocalId(index_u32(index)))
+    }
+
+    /// The name of one local.
+    pub fn local_name(&self, local: LocalId) -> Option<&LocalName> {
+        self.locals.get(local.index())
+    }
+
+    /// The parameters, in declaration order.
+    pub fn params(&self) -> &[LocalId] {
+        &self.params
+    }
+
+    /// Every block, indexed by [`BlockId::index`].
+    pub fn blocks(&self) -> &[Block] {
+        &self.blocks
+    }
+
+    /// One block.
+    pub fn block(&self, id: BlockId) -> Option<&Block> {
+        self.blocks.get(id.index())
+    }
+
+    /// The entry block, always block 0.
+    pub fn entry(&self) -> BlockId {
+        BlockId(0)
+    }
+
+    /// Every unsupported construct, in block then instruction order.
+    pub fn unsupported(&self) -> &[UnsupportedSite] {
+        &self.unsupported
+    }
+
+    /// `Partial` exactly when [`Self::unsupported`] is non-empty (§7.12).
+    pub fn coverage(&self) -> FunctionCoverage {
+        if self.unsupported.is_empty() {
+            FunctionCoverage::Complete
+        } else {
+            FunctionCoverage::Partial
+        }
+    }
+
+    /// The block ids in index order.
+    pub fn block_ids(&self) -> impl Iterator<Item = BlockId> + '_ {
+        (0..self.blocks.len()).map(|index| BlockId(index_u32(index)))
+    }
+}
+
+/// How an import binding names what it imports.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum ImportedName {
+    /// One named export.
+    Named(String),
+    /// The default export.
+    Default,
+    /// The whole module as a namespace.
+    Namespace,
+}
+
+/// One runtime import binding of a module. Type-only imports are dropped (§7.3).
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ImportBinding {
+    /// The local binding name.
+    pub local: String,
+    /// The module specifier as written.
+    pub specifier: String,
+    /// What is imported.
+    pub imported: ImportedName,
+}
+
+/// What a module's lowering left out: functions that could not be lowered at all (§7.12,
+/// `Unknown`), with the cause.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct ModuleCoverage {
+    /// Functions not lowered, by key.
+    pub not_lowered: BTreeMap<SemanticKey, UnknownCause>,
+}
+
+/// One lowered file (§7.3). Functions are kept sorted by key and imports sorted, so the
+/// order in which a frontend produced them never reaches output.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ModuleIr {
+    path: RepoPath,
+    functions: Vec<FunctionIr>,
+    imports: Vec<ImportBinding>,
+    coverage: ModuleCoverage,
+}
+
+impl ModuleIr {
+    /// Builds a module. Every function must belong to `path`, and keys must be unique and
+    /// disjoint from `coverage.not_lowered`.
+    pub fn new(
+        path: RepoPath,
+        mut functions: Vec<FunctionIr>,
+        mut imports: Vec<ImportBinding>,
+        coverage: ModuleCoverage,
+    ) -> Result<Self, IrError> {
+        functions.sort_by(|left, right| left.key.cmp(&right.key));
+        for function in &functions {
+            if function.key.repo_path() != &path {
+                return Err(IrError::ForeignFunction);
+            }
+            if coverage.not_lowered.contains_key(&function.key) {
+                return Err(IrError::DuplicateFunction);
+            }
+        }
+        if functions.windows(2).any(|pair| pair[0].key == pair[1].key) {
+            return Err(IrError::DuplicateFunction);
+        }
+        if coverage
+            .not_lowered
+            .keys()
+            .any(|key| key.repo_path() != &path)
+        {
+            return Err(IrError::ForeignFunction);
+        }
+        imports.sort();
+        imports.dedup();
+        Ok(Self {
+            path,
+            functions,
+            imports,
+            coverage,
+        })
+    }
+
+    /// The file.
+    pub fn path(&self) -> &RepoPath {
+        &self.path
+    }
+
+    /// The lowered functions, sorted by key.
+    pub fn functions(&self) -> &[FunctionIr] {
+        &self.functions
+    }
+
+    /// The runtime import bindings, sorted.
+    pub fn imports(&self) -> &[ImportBinding] {
+        &self.imports
+    }
+
+    /// Functions that could not be lowered.
+    pub fn coverage(&self) -> &ModuleCoverage {
+        &self.coverage
+    }
+}
+
+/// Why IR could not be built.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum IrError {
+    /// A block was never given a terminator.
+    #[error("block bb{0} has no terminator")]
+    Unterminated(u32),
+    /// A block was given two terminators.
+    #[error("block bb{0} was terminated twice")]
+    Reterminated(u32),
+    /// A block id does not name a block of this function.
+    #[error("block bb{0} does not exist")]
+    NoSuchBlock(u32),
+    /// A local id does not name a local of this function.
+    #[error("local {0} does not exist")]
+    NoSuchLocal(u32),
+    /// A source name is empty.
+    #[error("a source name is empty")]
+    EmptyName,
+    /// A temporary is not defined exactly once.
+    #[error("temporary local {0} is defined {1} times")]
+    TempDefinitions(u32, usize),
+    /// A local is declared as a parameter twice.
+    #[error("local {0} is a parameter twice")]
+    DuplicateParam(u32),
+    /// A call site belongs to another function.
+    #[error("a call site belongs to another function")]
+    ForeignSite,
+    /// A function belongs to another file.
+    #[error("a function belongs to another file")]
+    ForeignFunction,
+    /// Two functions share a key.
+    #[error("two functions share a key")]
+    DuplicateFunction,
+    /// The function has more blocks, locals, or instructions than fit in `u32`.
+    #[error("the function is too large")]
+    TooLarge,
+}
+
+/// Converts an index the builder already bounded to `u32::MAX` entries.
+fn index_u32(index: usize) -> u32 {
+    u32::try_from(index).unwrap_or(u32::MAX)
+}

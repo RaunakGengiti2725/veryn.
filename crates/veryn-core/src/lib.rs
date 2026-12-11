@@ -6,6 +6,7 @@
 //! - A2: the immutable snapshot types ([`snapshot`]) (§7.1, §10 A2).
 //! - A3: evidence items ([`evidence`]), task states, and aggregation ([`task`])
 //!   (§7.10, §10 A3).
+//! - A5: the language-neutral IR, its builder, and its text form ([`ir`]) (§7.3, §10 A5).
 #![cfg_attr(
     not(test),
     deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
@@ -14,6 +15,7 @@
 pub mod canon;
 pub mod evidence;
 pub mod id;
+pub mod ir;
 pub mod snapshot;
 pub mod task;
 

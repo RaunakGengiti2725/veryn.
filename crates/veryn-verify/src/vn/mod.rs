@@ -1,0 +1,1051 @@
+//! Value numbering over the language-neutral IR (IMPLEMENTATION_PLAN.md §7.4, §10 A5).
+//!
+//! The IR is a CFG over mutable locals. This module assigns each local, at every point, the
+//! *value* it holds, as a value-numbered CFG with explicit phis (the A5 default; no SSA
+//! renaming of the IR itself):
+//!
+//! - Parameter `i` holds `Param(i)` at entry; any other local holds `Undef(local)`.
+//! - `x = e` binds `x` to `e`'s value (copy propagation), so a copy is the *same* value.
+//! - Fresh values come from call, `await`, `Alloc`, and `Unsupported` results ([`ValueKey::Def`],
+//!   one per instruction), and from phis where incoming values differ
+//!   ([`ValueKey::Phi`], one per join block and local). A fresh value is fresh *per
+//!   definition site*: in a loop the same site yields the same id each iteration, so a
+//!   consumer must treat the site as (re)defining the value there.
+//! - Field reads give hash-consed `Proj(base, field, epoch)` values. An [`Epoch`] names the
+//!   one event that last changed `(base, field)`: function entry, a write instruction, or a
+//!   join of disagreeing paths. Epochs are identified by origin, never counted, so two
+//!   different paths can't produce the same `Proj` for different contents.
+//! - A field write bumps the epoch of `(v, field)` for every `v` the written base may be
+//!   through phis: the base, its phi inputs (transitively), and every live phi with any of
+//!   those as an input (transitively). No other value and no other field is bumped:
+//!   may-aliasing between distinct non-phi values is not modeled. A clobber bumps every field
+//!   of the clobbered value.
+//! - **Escape set** (§7.4): a value escapes when passed to an opaque call (as an argument,
+//!   receiver, or dynamic target), stored into a field, placed in an array, captured by a
+//!   closure, or used by an `Unsupported` construct. The results of opaque calls and
+//!   `Unsupported` constructs are escaped from the start. Escape is closed: a `Proj` whose
+//!   base escaped, and a phi with an escaped input, are escaped; escaping a phi escapes its
+//!   inputs. An opaque call or `Unsupported` construct clobbers every escaped value.
+//! - Phis are placed at join blocks only for locals live there; a dead local is reset to
+//!   `Undef`. Trivial phis (every input is the same value, or the phi itself) are removed.
+//!
+//! Which calls are opaque is not known here: policy decides (guards, pure loaders), and
+//! value numbering must not depend on policy. Callers pass a [`CallModel`], which fails
+//! closed: every call is [`CallEffect::Opaque`] unless the model positively answers
+//! [`CallEffect::NoEffect`]. A dynamic callee is always opaque. See [`CallEffect`] for each
+//! class's effect on values.
+//!
+//! Iteration is round-robin in RPO ([`Cfg`]) and bounded by [`Limits::max_rounds`]. Hitting
+//! the bound returns [`VnError::BudgetExceeded`], never a partial result (I10). Display labels
+//! (`name#k`, `%t#k`) are display-only (I3).
+//!
+//! **Determinism.** Labels, phi order, and [`ValueNumbering::render`] depend only on the CFG's
+//! shape, names, and contents: not on block ids, and not on the order locals were declared.
+//! [`ValueId`] numbers follow interning order, which follows RPO but also local declaration
+//! order (the `Undef` values of every local are interned at entry); they are runtime handles,
+//! never identities (I3).
+
+mod cfg;
+mod render;
+#[cfg(test)]
+mod tests;
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use veryn_core::id::{SemanticKey, SiteKey};
+use veryn_core::ir::{
+    AllocKind, BlockId, Callee, ConstValue, Field, FunctionCoverage, FunctionIr, Instr, InstrRef,
+    LocalId, LocalName, Operand, Point, Terminator,
+};
+
+pub use cfg::Cfg;
+
+/// A value of one function. A runtime handle, never an identity (I3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ValueId(u32);
+
+impl ValueId {
+    /// The value's position in interning order.
+    pub fn index(self) -> usize {
+        self.0 as usize
+    }
+}
+
+/// The last event that changed one field of one value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Epoch {
+    /// Unchanged since the value came into being (epoch 0).
+    Entry,
+    /// Changed by this instruction (a field write, or a clobber).
+    Write(InstrRef),
+    /// Paths joining at this block disagree.
+    Join(BlockId),
+}
+
+/// What a value is. Values are hash-consed on their key.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum ValueKey {
+    /// The value of parameter `i` at entry.
+    Param(u32),
+    /// A local read before any definition.
+    Undef(LocalId),
+    /// A literal.
+    Const(ConstValue),
+    /// The implicit receiver.
+    This,
+    /// The fresh result of one call, `await`, `Alloc`, or `Unsupported` instruction.
+    Def(InstrRef),
+    /// The merge of a local's differing values where paths join.
+    Phi(BlockId, LocalId),
+    /// The value of `base.field` as of `epoch`.
+    Proj {
+        /// The object read.
+        base: ValueId,
+        /// The field read.
+        field: Field,
+        /// The field's epoch at the read.
+        epoch: Epoch,
+    },
+}
+
+/// How a call affects values. There are exactly two classes; a third "mutates its
+/// arguments but nothing else" class would need its own trust basis in policy and is not
+/// offered.
+///
+/// | Class | Inputs (receiver, dynamic target, args) | Every escaped value | Result |
+/// |---|---|---|---|
+/// | `Opaque` | escape | clobbered: every field's epoch bumps to this call | fresh, escaped |
+/// | `NoEffect` | unchanged (no escape) | unchanged | fresh, not escaped |
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum CallEffect {
+    /// Unknown code. The conservative class, and the default.
+    Opaque,
+    /// Known not to mutate or retain its inputs and to touch no other state the function
+    /// can see (a policy guard or pure loader, under assumption A1). Only ever an explicit
+    /// positive answer.
+    NoEffect,
+}
+
+/// Classifies calls for value numbering. Implemented by the caller from policy; value
+/// numbering imports no policy. **Fails closed:** the provided method answers `Opaque`, so
+/// an implementation only names the calls it positively knows to be `NoEffect`. A dynamic
+/// callee is never asked and is always `Opaque`.
+pub trait CallModel {
+    /// The effect of a call to `callee` at `site`.
+    fn effect(&self, _callee: &Callee, _site: &SiteKey) -> CallEffect {
+        CallEffect::Opaque
+    }
+}
+
+/// Treats every call as opaque (the trait's default).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct AllOpaque;
+
+impl CallModel for AllOpaque {}
+
+impl<F: Fn(&Callee, &SiteKey) -> CallEffect> CallModel for F {
+    fn effect(&self, callee: &Callee, site: &SiteKey) -> CallEffect {
+        self(callee, site)
+    }
+}
+
+/// Count-based work limits (I10).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Limits {
+    /// Round-robin passes over the reachable blocks. An acyclic function needs 2 (one to
+    /// compute, one to confirm); each loop nesting level usually adds 1.
+    pub max_rounds: u32,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self { max_rounds: 64 }
+    }
+}
+
+/// Why value numbering produced no result.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VnError {
+    /// The iteration did not converge within [`Limits::max_rounds`].
+    BudgetExceeded {
+        /// The rounds run.
+        rounds: u32,
+    },
+}
+
+impl std::fmt::Display for VnError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::BudgetExceeded { rounds } => {
+                write!(f, "value numbering did not converge in {rounds} rounds")
+            }
+        }
+    }
+}
+
+impl std::error::Error for VnError {}
+
+/// One phi input: the predecessor (or `None`, the function's entry) and its value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct PhiInput {
+    /// The predecessor block; `None` for the function's entry edge into the entry block.
+    pub from: Option<BlockId>,
+    /// The local's value on that edge.
+    pub value: ValueId,
+}
+
+/// A phi placed at a block's entry.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Phi {
+    /// The local merged.
+    pub local: LocalId,
+    /// The phi's value.
+    pub value: ValueId,
+    /// Inputs in predecessor RPO order, function entry first.
+    pub inputs: Vec<PhiInput>,
+}
+
+/// The values at one reachable block.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct BlockValues {
+    /// Each local's value at entry, by local index.
+    pub entry: Vec<ValueId>,
+    /// Each local's value at exit, by local index.
+    pub exit: Vec<ValueId>,
+    /// Phis placed at entry, ordered by label (locals sharing a name keep declaration
+    /// order).
+    pub phis: Vec<Phi>,
+    /// Escaped values at exit (roots; see [`ValueNumbering::is_escaped_at_exit`]).
+    pub escaped_at_exit: BTreeSet<ValueId>,
+}
+
+/// The value effects of one instruction.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct InstrValues {
+    /// The value bound to the instruction's destination, if any.
+    pub def: Option<ValueId>,
+    /// Values that escape here (not escaped before).
+    pub escaped: BTreeSet<ValueId>,
+    /// Values whose every field is bumped here by a clobber.
+    pub clobbered: BTreeSet<ValueId>,
+    /// `(value, field)` pairs a field write bumps here: the written base and every value
+    /// phi-connected to it.
+    pub field_writes: BTreeSet<(ValueId, Field)>,
+    /// Whether the instruction is a suspension point (`await`).
+    pub suspends: bool,
+    /// Whether the call was treated as opaque.
+    pub opaque_call: bool,
+}
+
+/// The value numbering of one function.
+#[derive(Clone, Debug)]
+pub struct ValueNumbering {
+    key: SemanticKey,
+    coverage: FunctionCoverage,
+    cfg: Cfg,
+    values: Vec<ValueKey>,
+    ids: BTreeMap<ValueKey, ValueId>,
+    labels: Vec<String>,
+    def_labels: BTreeMap<InstrRef, String>,
+    blocks: Vec<Option<BlockValues>>,
+    instrs: BTreeMap<InstrRef, InstrValues>,
+    reads: BTreeMap<(Point, LocalId), ValueId>,
+    phi_inputs: BTreeMap<ValueId, BTreeSet<ValueId>>,
+    rounds: u32,
+}
+
+impl ValueNumbering {
+    /// The function numbered.
+    pub fn key(&self) -> &SemanticKey {
+        &self.key
+    }
+
+    /// The function's coverage, as the IR computed it (§7.12).
+    pub fn coverage(&self) -> FunctionCoverage {
+        self.coverage
+    }
+
+    /// The CFG facts the numbering used.
+    pub fn cfg(&self) -> &Cfg {
+        &self.cfg
+    }
+
+    /// Rounds run until convergence, the confirming round included.
+    pub fn rounds(&self) -> u32 {
+        self.rounds
+    }
+
+    /// The number of interned values.
+    pub fn value_count(&self) -> usize {
+        self.values.len()
+    }
+
+    /// What a value is.
+    pub fn value_key(&self, value: ValueId) -> Option<&ValueKey> {
+        self.values.get(value.index())
+    }
+
+    /// The value with a key, if it was interned.
+    pub fn lookup(&self, key: &ValueKey) -> Option<ValueId> {
+        self.ids.get(key).copied()
+    }
+
+    /// A value's display label (display-only, I3).
+    pub fn label(&self, value: ValueId) -> &str {
+        self.labels.get(value.index()).map_or("?", String::as_str)
+    }
+
+    /// The display label of an instruction's definition (`name#k`, `%t#k`).
+    pub fn def_label(&self, at: InstrRef) -> Option<&str> {
+        self.def_labels.get(&at).map(String::as_str)
+    }
+
+    /// Parameter `index`'s value at entry.
+    pub fn param(&self, index: u32) -> Option<ValueId> {
+        self.lookup(&ValueKey::Param(index))
+    }
+
+    /// `Proj(param_index, field, epoch 0)`, the value a principal role like `param:0.user`
+    /// denotes (§7.4), interning it if no read produced it.
+    pub fn entry_proj(&mut self, param_index: u32, field: &Field) -> Option<ValueId> {
+        let base = self.param(param_index)?;
+        let key = ValueKey::Proj {
+            base,
+            field: field.clone(),
+            epoch: Epoch::Entry,
+        };
+        if let Some(found) = self.lookup(&key) {
+            return Some(found);
+        }
+        let id = ValueId(u32::try_from(self.values.len()).ok()?);
+        let label = format!("{}.{}@0", self.label(base), field_label(field));
+        self.values.push(key.clone());
+        self.ids.insert(key, id);
+        self.labels.push(label);
+        Some(id)
+    }
+
+    /// A reachable block's values; `None` when unreachable.
+    pub fn block(&self, block: BlockId) -> Option<&BlockValues> {
+        self.blocks.get(block.index()).and_then(Option::as_ref)
+    }
+
+    /// A reachable instruction's effects.
+    pub fn instr(&self, at: InstrRef) -> Option<&InstrValues> {
+        self.instrs.get(&at)
+    }
+
+    /// The value a local holds when read at a point, if it is read there.
+    pub fn read(&self, at: Point, local: LocalId) -> Option<ValueId> {
+        self.reads.get(&(at, local)).copied()
+    }
+
+    /// Whether a value is escaped at a block's exit, with escape closure applied.
+    pub fn is_escaped_at_exit(&self, block: BlockId, value: ValueId) -> bool {
+        self.block(block).is_some_and(|values| {
+            Escape {
+                values: &self.values,
+                roots: &values.escaped_at_exit,
+                phi_inputs: &self.phi_inputs,
+            }
+            .contains(value)
+        })
+    }
+}
+
+/// Numbers a function's values.
+pub fn number(
+    function: &FunctionIr,
+    model: &dyn CallModel,
+    limits: Limits,
+) -> Result<ValueNumbering, VnError> {
+    let cfg = Cfg::new(function);
+    let mut run = Run {
+        function,
+        model,
+        cfg: &cfg,
+        interner: Interner::default(),
+        phi_inputs: BTreeMap::new(),
+    };
+    let entry_state = run.entry_state();
+    let block_count = function.blocks().len();
+    let mut entries: Vec<Option<State>> = vec![None; block_count];
+    let mut exits: Vec<Option<State>> = vec![None; block_count];
+    let mut rounds = 0;
+    let mut converged = false;
+    while rounds < limits.max_rounds {
+        rounds += 1;
+        let mut changed = false;
+        for block in cfg.rpo() {
+            let entry = run.join(*block, &entry_state, &exits, None);
+            if entries[block.index()].as_ref() != Some(&entry) {
+                changed = true;
+            }
+            let exit = run.transfer(*block, entry.clone(), None);
+            if exits[block.index()].as_ref() != Some(&exit) {
+                changed = true;
+            }
+            entries[block.index()] = Some(entry);
+            exits[block.index()] = Some(exit);
+        }
+        if !changed {
+            converged = true;
+            break;
+        }
+    }
+    if !converged {
+        return Err(VnError::BudgetExceeded { rounds });
+    }
+
+    // Record a final pass over the converged states.
+    let mut record = Record::default();
+    let mut blocks: Vec<Option<BlockValues>> = vec![None; block_count];
+    for block in cfg.rpo() {
+        let mut phis = Vec::new();
+        let entry = run.join(*block, &entry_state, &exits, Some(&mut phis));
+        let entry_env = entry.env.clone();
+        let exit = run.transfer(*block, entry, Some(&mut record));
+        blocks[block.index()] = Some(BlockValues {
+            entry: entry_env,
+            exit: exit.env.clone(),
+            phis,
+            escaped_at_exit: exit.escaped.clone(),
+        });
+    }
+    let Run {
+        interner,
+        phi_inputs,
+        ..
+    } = run;
+    let def_labels = def_labels(function, &cfg);
+    let labels = value_labels(function, &cfg, &interner.values, &def_labels);
+    // Phis were recorded in local declaration order; order them by label so the output
+    // depends on names, not on the order a frontend declared its locals.
+    for values in blocks.iter_mut().flatten() {
+        values
+            .phis
+            .sort_by(|left, right| labels[left.value.index()].cmp(&labels[right.value.index()]));
+    }
+    Ok(ValueNumbering {
+        key: function.key().clone(),
+        coverage: function.coverage(),
+        cfg,
+        values: interner.values,
+        ids: interner.ids,
+        labels,
+        def_labels,
+        blocks,
+        instrs: record.instrs,
+        reads: record.reads,
+        phi_inputs,
+        rounds,
+    })
+}
+
+#[derive(Default)]
+struct Interner {
+    values: Vec<ValueKey>,
+    ids: BTreeMap<ValueKey, ValueId>,
+}
+
+impl Interner {
+    fn intern(&mut self, key: ValueKey) -> ValueId {
+        if let Some(id) = self.ids.get(&key) {
+            return *id;
+        }
+        // A function has fewer values than u32::MAX: every value comes from an
+        // instruction, a (block, local) pair, or a field read.
+        let id = ValueId(u32::try_from(self.values.len()).unwrap_or(u32::MAX));
+        self.values.push(key.clone());
+        self.ids.insert(key, id);
+        id
+    }
+}
+
+/// The epochs of one value's fields.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Mem {
+    /// Every field not listed in `fields`.
+    wild: Epoch,
+    fields: BTreeMap<Field, Epoch>,
+}
+
+impl Default for Mem {
+    fn default() -> Self {
+        Self {
+            wild: Epoch::Entry,
+            fields: BTreeMap::new(),
+        }
+    }
+}
+
+impl Mem {
+    fn epoch(&self, field: &Field) -> Epoch {
+        self.fields.get(field).copied().unwrap_or(self.wild)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct State {
+    env: Vec<ValueId>,
+    mem: BTreeMap<ValueId, Mem>,
+    escaped: BTreeSet<ValueId>,
+}
+
+#[derive(Default)]
+struct Record {
+    instrs: BTreeMap<InstrRef, InstrValues>,
+    reads: BTreeMap<(Point, LocalId), ValueId>,
+}
+
+/// Escape closure over a set of roots.
+struct Escape<'a> {
+    values: &'a [ValueKey],
+    roots: &'a BTreeSet<ValueId>,
+    phi_inputs: &'a BTreeMap<ValueId, BTreeSet<ValueId>>,
+}
+
+impl Escape<'_> {
+    /// Whether `value` is escaped: a root, a `Proj` of an escaped base, or a phi with an
+    /// escaped input. Iterative, so deep chains can't exhaust the stack.
+    fn contains(&self, value: ValueId) -> bool {
+        let mut seen = BTreeSet::new();
+        let mut pending = vec![value];
+        while let Some(next) = pending.pop() {
+            if !seen.insert(next) {
+                continue;
+            }
+            if self.roots.contains(&next) {
+                return true;
+            }
+            match self.values.get(next.index()) {
+                Some(ValueKey::Proj { base, .. }) => pending.push(*base),
+                Some(ValueKey::Phi(..)) => {
+                    if let Some(inputs) = self.phi_inputs.get(&next) {
+                        pending.extend(inputs.iter().copied());
+                    }
+                }
+                _ => {}
+            }
+        }
+        false
+    }
+}
+
+struct Run<'a> {
+    function: &'a FunctionIr,
+    model: &'a dyn CallModel,
+    cfg: &'a Cfg,
+    interner: Interner,
+    /// Every input any phi ever had, across rounds (conservative for escape closure).
+    phi_inputs: BTreeMap<ValueId, BTreeSet<ValueId>>,
+}
+
+impl Run<'_> {
+    fn entry_state(&mut self) -> State {
+        let locals = self.function.locals().len();
+        let mut env = Vec::with_capacity(locals);
+        for local in self.function.local_ids() {
+            env.push(self.interner.intern(ValueKey::Undef(local)));
+        }
+        for (position, param) in self.function.params().iter().enumerate() {
+            let position = u32::try_from(position).unwrap_or(u32::MAX);
+            env[param.index()] = self.interner.intern(ValueKey::Param(position));
+        }
+        State {
+            env,
+            mem: BTreeMap::new(),
+            escaped: BTreeSet::new(),
+        }
+    }
+
+    /// The state at a block's entry: the join of its computed predecessors (and of the
+    /// function entry, for the entry block).
+    fn join(
+        &mut self,
+        block: BlockId,
+        entry_state: &State,
+        exits: &[Option<State>],
+        mut phis: Option<&mut Vec<Phi>>,
+    ) -> State {
+        let mut incoming: Vec<(Option<BlockId>, &State)> = Vec::new();
+        if block == self.function.entry() {
+            incoming.push((None, entry_state));
+        }
+        for pred in self.cfg.preds(block) {
+            if let Some(state) = exits[pred.index()].as_ref() {
+                incoming.push((Some(*pred), state));
+            }
+        }
+        let Some((_, first)) = incoming.first() else {
+            // Unreachable from computed blocks yet: start from the entry state shape.
+            return entry_state.clone();
+        };
+        if incoming.len() == 1 {
+            return (*first).clone();
+        }
+
+        let mut env = Vec::with_capacity(self.function.locals().len());
+        for local in self.function.local_ids() {
+            let index = local.index();
+            if !self.cfg.live_in(block, local) {
+                env.push(self.interner.intern(ValueKey::Undef(local)));
+                continue;
+            }
+            let phi_key = ValueKey::Phi(block, local);
+            let phi_id = self.interner.ids.get(&phi_key).copied();
+            let distinct: BTreeSet<ValueId> = incoming
+                .iter()
+                .map(|(_, state)| state.env[index])
+                .filter(|value| Some(*value) != phi_id)
+                .collect();
+            if distinct.len() == 1
+                && let Some(only) = distinct.first()
+            {
+                env.push(*only);
+                continue;
+            }
+            let phi = self.interner.intern(phi_key);
+            self.phi_inputs
+                .entry(phi)
+                .or_default()
+                .extend(incoming.iter().map(|(_, state)| state.env[index]));
+            if let Some(phis) = phis.as_deref_mut() {
+                phis.push(Phi {
+                    local,
+                    value: phi,
+                    inputs: incoming
+                        .iter()
+                        .map(|(from, state)| PhiInput {
+                            from: *from,
+                            value: state.env[index],
+                        })
+                        .collect(),
+                });
+            }
+            env.push(phi);
+        }
+
+        let mut escaped = BTreeSet::new();
+        let mut keys = BTreeSet::new();
+        for (_, state) in &incoming {
+            escaped.extend(state.escaped.iter().copied());
+            keys.extend(state.mem.keys().copied());
+        }
+        // An escaped phi (one that came around a back edge escaped) escapes its inputs,
+        // including any new ones. A phi with an escaped input is escaped by closure
+        // (`Escape`), which must not escape its other inputs.
+        for value in &env {
+            if escaped.contains(value)
+                && let Some(inputs) = self.phi_inputs.get(value)
+            {
+                escaped.extend(inputs.iter().copied());
+            }
+        }
+
+        let mut mem = BTreeMap::new();
+        let default = Mem::default();
+        for value in keys {
+            let states: Vec<&Mem> = incoming
+                .iter()
+                .map(|(_, state)| state.mem.get(&value).unwrap_or(&default))
+                .collect();
+            let joined = Epoch::Join(block);
+            let wild = agree(states.iter().map(|mem| mem.wild), joined);
+            let mut fields = BTreeMap::new();
+            let names: BTreeSet<&Field> = states.iter().flat_map(|mem| mem.fields.keys()).collect();
+            for field in names {
+                let epoch = agree(states.iter().map(|mem| mem.epoch(field)), joined);
+                if epoch != wild {
+                    fields.insert(field.clone(), epoch);
+                }
+            }
+            let merged = Mem { wild, fields };
+            if merged != default {
+                mem.insert(value, merged);
+            }
+        }
+        State { env, mem, escaped }
+    }
+
+    /// Escapes a value. Escaping a phi escapes every input, even when the phi already
+    /// counted as escaped through one of them. `newly` gets values not escaped before.
+    fn escape(&self, state: &mut State, value: ValueId, newly: &mut BTreeSet<ValueId>) {
+        let mut seen = BTreeSet::new();
+        let mut pending = vec![value];
+        while let Some(next) = pending.pop() {
+            if !seen.insert(next) {
+                continue;
+            }
+            let before = self.is_escaped(state, next);
+            if state.escaped.insert(next) && !before {
+                newly.insert(next);
+            }
+            if let Some(inputs) = self.phi_inputs.get(&next) {
+                pending.extend(inputs.iter().copied());
+            }
+        }
+    }
+
+    /// Every value the state can reach: locals' values, memory and escape roots, and the
+    /// bases and phi inputs behind them.
+    fn live_values(&self, state: &State) -> BTreeSet<ValueId> {
+        let mut live = BTreeSet::new();
+        let mut pending: Vec<ValueId> = state
+            .env
+            .iter()
+            .chain(state.mem.keys())
+            .chain(state.escaped.iter())
+            .copied()
+            .collect();
+        while let Some(next) = pending.pop() {
+            if !live.insert(next) {
+                continue;
+            }
+            match self.interner.values.get(next.index()) {
+                Some(ValueKey::Proj { base, .. }) => pending.push(*base),
+                Some(ValueKey::Phi(..)) => {
+                    if let Some(inputs) = self.phi_inputs.get(&next) {
+                        pending.extend(inputs.iter().copied());
+                    }
+                }
+                _ => {}
+            }
+        }
+        live
+    }
+
+    /// The values a field write to `base` may write through (F1): `base`; every phi input
+    /// reachable from it, transitively (the phi may be any of them); and every phi
+    /// reachable in the state that has any of those as an input, transitively (any of those
+    /// phis may be the object written). Going up never comes back down, so a sibling input
+    /// of a shared phi is not included.
+    fn phi_connected(&self, state: &State, base: ValueId) -> BTreeSet<ValueId> {
+        let mut down = BTreeSet::new();
+        let mut pending = vec![base];
+        while let Some(next) = pending.pop() {
+            if down.insert(next)
+                && let Some(inputs) = self.phi_inputs.get(&next)
+            {
+                pending.extend(inputs.iter().copied());
+            }
+        }
+        let live = self.live_values(state);
+        let mut connected = down;
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for (phi, inputs) in &self.phi_inputs {
+                if !connected.contains(phi)
+                    && live.contains(phi)
+                    && inputs.iter().any(|input| connected.contains(input))
+                {
+                    connected.insert(*phi);
+                    changed = true;
+                }
+            }
+        }
+        connected
+    }
+
+    /// Bumps every field of every escaped value reachable from the state.
+    fn clobber(&self, state: &mut State, at: InstrRef) -> BTreeSet<ValueId> {
+        let escape = Escape {
+            values: &self.interner.values,
+            roots: &state.escaped,
+            phi_inputs: &self.phi_inputs,
+        };
+        let clobbered: BTreeSet<ValueId> = self
+            .live_values(state)
+            .into_iter()
+            .filter(|value| escape.contains(*value))
+            .collect();
+        for value in &clobbered {
+            state.mem.insert(
+                *value,
+                Mem {
+                    wild: Epoch::Write(at),
+                    fields: BTreeMap::new(),
+                },
+            );
+        }
+        clobbered
+    }
+
+    fn is_escaped(&self, state: &State, value: ValueId) -> bool {
+        Escape {
+            values: &self.interner.values,
+            roots: &state.escaped,
+            phi_inputs: &self.phi_inputs,
+        }
+        .contains(value)
+    }
+
+    fn operand(&mut self, state: &State, operand: &Operand) -> ValueId {
+        match operand {
+            Operand::Local(local) => state.env[local.index()],
+            Operand::Const(value) => self.interner.intern(ValueKey::Const(value.clone())),
+            Operand::This => self.interner.intern(ValueKey::This),
+        }
+    }
+
+    fn transfer(
+        &mut self,
+        block: BlockId,
+        mut state: State,
+        mut record: Option<&mut Record>,
+    ) -> State {
+        let body = &self.function.blocks()[block.index()];
+        for (index, instr) in body.instrs().iter().enumerate() {
+            let at = InstrRef {
+                block,
+                index: u32::try_from(index).unwrap_or(u32::MAX),
+            };
+            if let Some(record) = record.as_deref_mut() {
+                for local in cfg::instr_reads(instr) {
+                    record
+                        .reads
+                        .insert((Point::Instr(at), local), state.env[local.index()]);
+                }
+            }
+            let effects = self.step(&mut state, at, instr);
+            if let Some(record) = record.as_deref_mut() {
+                record.instrs.insert(at, effects);
+            }
+        }
+        if let Some(record) = record {
+            for local in cfg::terminator_reads(body.terminator()) {
+                record
+                    .reads
+                    .insert((Point::Terminator(block), local), state.env[local.index()]);
+            }
+        }
+        if let Terminator::Branch { cond, .. }
+        | Terminator::Return(Some(cond))
+        | Terminator::Throw(cond) = body.terminator()
+        {
+            // Interns constant operands so every operand has a value.
+            self.operand(&state, cond);
+        }
+        state
+    }
+
+    fn step(&mut self, state: &mut State, at: InstrRef, instr: &Instr) -> InstrValues {
+        let mut effects = InstrValues::default();
+        let fresh = ValueKey::Def(at);
+        let def = match instr {
+            Instr::Assign { src, .. } => Some(self.operand(state, src)),
+            Instr::Call {
+                callee, args, site, ..
+            } => {
+                let mut inputs = Vec::with_capacity(args.len() + 1);
+                let effect = match callee {
+                    Callee::Dynamic(target) => {
+                        inputs.push(self.operand(state, target));
+                        CallEffect::Opaque
+                    }
+                    Callee::Opaque {
+                        receiver: Some(receiver),
+                        ..
+                    } => {
+                        inputs.push(self.operand(state, receiver));
+                        self.model.effect(callee, site)
+                    }
+                    Callee::Import { .. } | Callee::Local(_) | Callee::Opaque { .. } => {
+                        self.model.effect(callee, site)
+                    }
+                };
+                for arg in args {
+                    inputs.push(self.operand(state, arg));
+                }
+                let result = self.interner.intern(fresh);
+                if effect == CallEffect::Opaque {
+                    effects.opaque_call = true;
+                    for input in inputs {
+                        self.escape(state, input, &mut effects.escaped);
+                    }
+                    effects.clobbered = self.clobber(state, at);
+                    self.escape(state, result, &mut effects.escaped);
+                }
+                Some(result)
+            }
+            Instr::Await { src, .. } => {
+                effects.suspends = true;
+                let source = self.operand(state, src);
+                let result = self.interner.intern(fresh);
+                if self.is_escaped(state, source) {
+                    self.escape(state, result, &mut effects.escaped);
+                }
+                Some(result)
+            }
+            Instr::FieldRead { obj, field, .. } => {
+                let base = self.operand(state, obj);
+                let epoch = state
+                    .mem
+                    .get(&base)
+                    .map_or(Epoch::Entry, |mem| mem.epoch(field));
+                Some(self.interner.intern(ValueKey::Proj {
+                    base,
+                    field: field.clone(),
+                    epoch,
+                }))
+            }
+            Instr::FieldWrite { obj, field, val } => {
+                let base = self.operand(state, obj);
+                let stored = self.operand(state, val);
+                for value in self.phi_connected(state, base) {
+                    state
+                        .mem
+                        .entry(value)
+                        .or_default()
+                        .fields
+                        .insert(field.clone(), Epoch::Write(at));
+                    effects.field_writes.insert((value, field.clone()));
+                }
+                self.escape(state, stored, &mut effects.escaped);
+                None
+            }
+            Instr::Alloc { kind, .. } => {
+                let inputs: Vec<ValueId> = match kind {
+                    AllocKind::Object => Vec::new(),
+                    AllocKind::Array(elements) => elements
+                        .iter()
+                        .map(|element| self.operand(state, element))
+                        .collect(),
+                    AllocKind::Closure { captures, .. } => captures
+                        .iter()
+                        .map(|local| state.env[local.index()])
+                        .collect(),
+                };
+                for input in inputs {
+                    self.escape(state, input, &mut effects.escaped);
+                }
+                Some(self.interner.intern(fresh))
+            }
+            Instr::Unsupported { dst, operands, .. } => {
+                let inputs: Vec<ValueId> = operands
+                    .iter()
+                    .map(|operand| self.operand(state, operand))
+                    .collect();
+                for input in inputs {
+                    self.escape(state, input, &mut effects.escaped);
+                }
+                effects.clobbered = self.clobber(state, at);
+                match dst {
+                    Some(_) => {
+                        let result = self.interner.intern(fresh);
+                        self.escape(state, result, &mut effects.escaped);
+                        Some(result)
+                    }
+                    None => None,
+                }
+            }
+        };
+        if let (Some(dst), Some(value)) = (instr.dst(), def) {
+            state.env[dst.index()] = value;
+            effects.def = Some(value);
+        }
+        effects
+    }
+}
+
+/// The common epoch, or `joined` when they differ. An input equal to `joined` comes from
+/// this join itself (a loop) and doesn't count as disagreement.
+fn agree(epochs: impl Iterator<Item = Epoch>, joined: Epoch) -> Epoch {
+    let distinct: BTreeSet<Epoch> = epochs.filter(|epoch| *epoch != joined).collect();
+    match (distinct.len(), distinct.first()) {
+        (1, Some(only)) => *only,
+        (0, _) => Epoch::Entry,
+        _ => joined,
+    }
+}
+
+/// `name#k` / `%t#k` labels for every reachable definition: `k` counts definitions of the
+/// same source name (temporaries share one count) in RPO block order, then instruction
+/// order. A parameter is its name's definition 0.
+fn def_labels(function: &FunctionIr, cfg: &Cfg) -> BTreeMap<InstrRef, String> {
+    let mut counts: BTreeMap<Option<&str>, u32> = BTreeMap::new();
+    for param in function.params() {
+        if let Some(LocalName::Source(name)) = function.local_name(*param) {
+            *counts.entry(Some(name.as_str())).or_default() += 1;
+        }
+    }
+    let mut labels = BTreeMap::new();
+    for block in cfg.rpo() {
+        for (index, instr) in function.blocks()[block.index()].instrs().iter().enumerate() {
+            let Some(dst) = instr.dst() else { continue };
+            let name = match function.local_name(dst) {
+                Some(LocalName::Source(name)) => Some(name.as_str()),
+                _ => None,
+            };
+            let count = counts.entry(name).or_default();
+            let label = format!("{}#{}", name.unwrap_or("%t"), *count);
+            *count += 1;
+            labels.insert(
+                InstrRef {
+                    block: *block,
+                    index: u32::try_from(index).unwrap_or(u32::MAX),
+                },
+                label,
+            );
+        }
+    }
+    labels
+}
+
+fn local_label(function: &FunctionIr, local: LocalId) -> &str {
+    match function.local_name(local) {
+        Some(LocalName::Source(name)) => name,
+        _ => "%t",
+    }
+}
+
+fn field_label(field: &Field) -> String {
+    veryn_core::ir::FieldText(field.as_str()).to_string()
+}
+
+/// Display labels for every value. Blocks are named by RPO position (`b3`), never by id.
+fn value_labels(
+    function: &FunctionIr,
+    cfg: &Cfg,
+    values: &[ValueKey],
+    defs: &BTreeMap<InstrRef, String>,
+) -> Vec<String> {
+    let block = |id: BlockId| match cfg.position(id) {
+        Some(position) => format!("b{position}"),
+        None => "b?".to_owned(),
+    };
+    let epoch = |epoch: &Epoch| match epoch {
+        Epoch::Entry => "0".to_owned(),
+        Epoch::Write(at) => format!("{}.{}", block(at.block), at.index),
+        Epoch::Join(id) => block(*id),
+    };
+    let mut labels: Vec<String> = Vec::with_capacity(values.len());
+    for key in values {
+        let label = match key {
+            ValueKey::Param(index) => function.params().get(*index as usize).map_or_else(
+                || "?#0".to_owned(),
+                |local| format!("{}#0", local_label(function, *local)),
+            ),
+            ValueKey::Undef(local) => format!("undef({})", local_label(function, *local)),
+            ValueKey::Const(value) => veryn_core::ir::ConstText(value).to_string(),
+            ValueKey::This => "this".to_owned(),
+            ValueKey::Def(at) => defs.get(at).cloned().unwrap_or_else(|| "?".to_owned()),
+            ValueKey::Phi(id, local) => {
+                format!("phi({})@{}", local_label(function, *local), block(*id))
+            }
+            ValueKey::Proj {
+                base,
+                field,
+                epoch: e,
+            } => format!(
+                "{}.{}@{}",
+                labels.get(base.index()).map_or("?", String::as_str),
+                field_label(field),
+                epoch(e)
+            ),
+        };
+        labels.push(label);
+    }
+    labels
+}
