@@ -4,7 +4,7 @@
 
 ## Current status
 
-This is an early development snapshot, not a usable analyzer. The Rust workspace contains stable identifiers, canonical output primitives, immutable input snapshots, and an evidence ledger. The CLI does not yet analyze a repository. The first planned demo will check a small TypeScript change end to end. Python and SQL are planned, not supported today.
+This is an early development snapshot, not a usable analyzer. The Rust workspace contains stable identifiers, canonical output primitives, immutable input snapshots, an evidence ledger, and a parser and validator for a small fixture-only policy format. The CLI does not yet analyze a repository. The first planned demo will check a small TypeScript change end to end. Python and SQL are planned, not supported today.
 
 ## Build and test
 

@@ -1,10 +1,17 @@
 //! veryn-verify: policy model, value numbering, MUST and definite-missing permission
 //! dataflow, sink binding, obligation compilation, verdicts, and the cold reference analyzer.
 //!
+//! - A4: the fixture-local policy model ([`policy`]): parsing, validation, and the
+//!   canonical policy version (IMPLEMENTATION_PLAN.md §7.5, §10 A4).
 //! - A5: value numbering and CFG utilities ([`vn`]) (IMPLEMENTATION_PLAN.md §7.4, §10 A5).
 #![cfg_attr(
     not(test),
     deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
 )]
+
+pub mod policy;
+
+#[cfg(test)]
+mod test_support;
 
 pub mod vn;
