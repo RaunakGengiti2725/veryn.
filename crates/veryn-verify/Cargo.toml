@@ -11,5 +11,13 @@ publish.workspace = true
 # `cargo::unused_dependencies` lint flags any declared but unused dependency.
 # Pins live in the root [workspace.dependencies] (IMPLEMENTATION_PLAN.md §1.4, §19 A0).
 
+[dependencies]
+veryn-core.workspace = true
+thiserror.workspace = true
+toml.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+
 [lints]
 workspace = true
