@@ -1,0 +1,6 @@
+# Per-process RandomState iteration order must never leak into output (invariant I4).
+# Internal maps use FxHashMap / IndexMap / BTreeMap and sort before output.
+disallowed-types = [
+    { path = "std::collections::HashMap", reason = "RandomState iteration order is nondeterministic; use BTreeMap, IndexMap, or FxHashMap" },
+    { path = "std::collections::HashSet", reason = "RandomState iteration order is nondeterministic; use BTreeSet, IndexSet, or FxHashSet" },
+]

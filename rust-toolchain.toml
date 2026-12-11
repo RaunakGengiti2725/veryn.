@@ -1,0 +1,5 @@
+# Pinned development toolchain (decision D1, option a). The declared minimum
+# (`rust-version` in Cargo.toml) is checked separately with `cargo +1.98.0` (U16).
+[toolchain]
+channel = "1.100.1"
+components = ["rustfmt", "clippy"]

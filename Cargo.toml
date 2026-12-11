@@ -1,0 +1,75 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+# Declared minimum supported Rust version. Verified separately from the pinned
+# development toolchain in rust-toolchain.toml (IMPLEMENTATION_PLAN.md §1.2, U16).
+rust-version = "1.98"
+# Intended license recorded in decision D6. LICENSE-MIT and LICENSE-APACHE must
+# land before the first public push (IMPLEMENTATION_PLAN.md §17, §18).
+license = "MIT OR Apache-2.0"
+publish = false
+
+# Every external version is an exact pin (IMPLEMENTATION_PLAN.md §1.4, dependency rules).
+# Cargo 1.100 warns on declared-but-unused dependencies (`cargo::unused_dependencies`,
+# `cargo::unused_workspace_dependencies`), so an entry is added here, and to a member,
+# by the milestone that first uses it. Copy the pin from the registry below unchanged.
+[workspace.dependencies]
+# Internal crates (dependency direction: IMPLEMENTATION_PLAN.md §8.1).
+veryn-core = { path = "crates/veryn-core" }
+
+# TS/JS parsing and scoping. All oxc_* crates move together on one exact version.
+oxc_allocator = "=0.162.0"
+oxc_parser = "=0.162.0"
+oxc_semantic = "=0.162.0"
+oxc_span = "=0.162.0"
+# SQL sink parsing (A8, A14).
+sqlparser = "=0.64.0"
+
+# Identity digests (A1). Default features only (`std`); no optional features enabled.
+blake3 = "=1.8.9"
+thiserror = "=2.0.21"
+# Test-only. serde_json is a parse oracle in veryn-core tests, never a writer of canonical
+# output (IMPLEMENTATION_PLAN.md §7.11). Never enable `preserve_order` (U8).
+serde_json = "=1.0.157"
+# Dependency rule 4: default `fork`, `timeout`, and `bit-set` are unused, so only `std` is
+# enabled. Members cannot switch off defaults that this entry enables, so it is set here.
+proptest = { version = "=1.12.0", default-features = false, features = ["std"] }
+
+# Pin registry: not yet used by any member. Add at first use with exactly these pins.
+#   veryn-lang   = { path = "crates/veryn-lang" }
+#   veryn-verify = { path = "crates/veryn-verify" }
+#   veryn-store  = { path = "crates/veryn-store" }
+#   oxc_ast       = "=0.162.0"
+#   oxc_ast_visit = "=0.162.0"
+#   oxc_syntax    = "=0.162.0"
+#   oxc_cfg       = "=0.162.0"   # dev-only reachability cross-check (conflict C2)
+#   rayon      = "=1.12.0"
+#   serde      = { version = "=1.0.230", features = ["derive"] }
+#   toml       = "=0.9.8"
+#   rustc-hash = "=2.1.4"        # internal containers: iteration order never decides output (I4)
+#   indexmap   = "=2.14.2"
+#   smallvec   = "=1.16.6"
+#   clap       = { version = "=4.6.10", features = ["derive"] }
+#   petgraph   = "=0.8.3"
+#   memchr     = "=2.8.4"
+#   insta      = "=1.49.0"       # test-only
+#   oxc_resolver = "=11.25.0"    # A11, gated by U5
+#   ruff_python_parser = "=0.0.24", ruff_python_ast = "=0.0.24", ruff_text_size = "=0.0.24"   # A13 (D2)
+# Co-resolution and compilation of the whole registry on 1.100.1 and 1.98.0 was probed
+# outside the workspace at A0 (IMPLEMENTATION_PLAN.md §19).
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+dbg_macro = "deny"
+# stdout belongs to the CLI only; veryn-cli allows it locally.
+print_stdout = "deny"
+
+[profile.release]
+# Invariant I12: frontends run under catch_unwind, so panics must unwind.
+panic = "unwind"

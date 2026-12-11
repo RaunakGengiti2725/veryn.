@@ -1,0 +1,15 @@
+[package]
+name = "veryn-verify"
+description = "veryn. verification: policy, value numbering, MUST/DM permission dataflow, binding, verdicts, cold analyzer"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# Dependencies are attached by the milestone that first uses them; cargo 1.100's
+# `cargo::unused_dependencies` lint flags any declared but unused dependency.
+# Pins live in the root [workspace.dependencies] (IMPLEMENTATION_PLAN.md §1.4, §19 A0).
+
+[lints]
+workspace = true
