@@ -6,6 +6,8 @@ mod classified;
 mod configured;
 #[path = "resolve/graph.rs"]
 mod graph;
+#[path = "resolve/require.rs"]
+mod require;
 
 use veryn_core::{
     id::RepoPath,
