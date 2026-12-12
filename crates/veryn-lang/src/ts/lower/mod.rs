@@ -224,6 +224,33 @@ impl Index<'_, '_> {
     }
 }
 
+pub(crate) type Members = BTreeMap<SiteKey, (SiteKey, String)>;
+
+pub(crate) fn file_with_members(
+    path: &RepoPath,
+    bytes: &[u8],
+    classify: impl Fn(&Call) -> SiteKind + Send,
+) -> Result<(Lowered, Members), UnknownCause> {
+    frontend::worker(&[(path, bytes)], move |path, bytes| {
+        parse::with_index(path, bytes, |sem, offset, mut symbols, bindings| {
+            symbols.classify(&classify);
+            let mut members = Members::new();
+            let lowered = lower_indexed(
+                path,
+                bytes,
+                sem,
+                offset,
+                symbols,
+                bindings,
+                Some(&mut members),
+            )?;
+            Ok((lowered, members))
+        })
+    })
+    .pop()
+    .ok_or(UnknownCause::FrontendPanic)?
+}
+
 fn lower_module(
     path: &RepoPath,
     bytes: &[u8],
@@ -231,6 +258,18 @@ fn lower_module(
     offset: u32,
     symbols: Symbols,
     bindings: &super::scope::Bindings,
+) -> Outcome {
+    lower_indexed(path, bytes, sem, offset, symbols, bindings, None)
+}
+
+fn lower_indexed(
+    path: &RepoPath,
+    bytes: &[u8],
+    sem: &Semantic<'_>,
+    offset: u32,
+    symbols: Symbols,
+    bindings: &super::scope::Bindings,
+    members: Option<&mut Members>,
 ) -> Outcome {
     let mut lines = vec![0];
     for (i, &b) in bytes.iter().enumerate() {
@@ -331,6 +370,9 @@ fn lower_module(
     }
     if functions.next().is_some() || calls.next().is_some() {
         return Err(UnknownCause::UnsupportedConstruct);
+    }
+    if let Some(members) = members {
+        require::link_members(&index, &locations, members);
     }
     let mut lowered = Vec::new();
     let mut coverage = ModuleCoverage::default();

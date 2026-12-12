@@ -81,3 +81,39 @@ pub(super) fn inspect(call: &CallExpression<'_>, semantic: &Semantic<'_>) -> Opt
         argument,
     })
 }
+
+// Both classified keys are available only after indexing the inner call.
+// Use the exact object node even when several calls share a start byte.
+pub(super) fn link_members(
+    index: &super::Index<'_, '_>,
+    locations: &super::BTreeMap<super::SemanticKey, super::SourceMap>,
+    members: &mut super::Members,
+) {
+    for (&id, outer) in &index.calls {
+        let super::AstKind::CallExpression(call) = index.sem.nodes().kind(id) else {
+            continue;
+        };
+        let Expression::StaticMemberExpression(member) = call.callee.get_inner_expression() else {
+            continue;
+        };
+        let Expression::CallExpression(loader) = member.object.get_inner_expression() else {
+            continue;
+        };
+        let Some(inner) = index.calls.get(&loader.node_id.get()) else {
+            continue;
+        };
+        let map = &locations[outer.site.function()];
+        if !call.optional
+            && !member.optional
+            && !loader.optional
+            && !map.spread.contains_key(&outer.site)
+            && inner.site.function() == outer.site.function()
+            && map.requires.contains_key(&inner.site)
+        {
+            members.insert(
+                outer.site.clone(),
+                (inner.site.clone(), member.property.name.as_str().to_owned()),
+            );
+        }
+    }
+}
