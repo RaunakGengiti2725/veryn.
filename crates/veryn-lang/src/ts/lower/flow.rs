@@ -1,4 +1,12 @@
 use super::*;
+mod loops;
+
+#[derive(Default)]
+pub(super) struct LoopFrame {
+    exit: Option<BlockId>,
+    resume: Option<BlockId>,
+    pub(super) writes: BTreeSet<LocalId>,
+}
 
 pub(super) fn executable(s: &Statement<'_>) -> bool {
     // Class initialization can execute code even without a CallExpression
@@ -127,6 +135,15 @@ impl Context<'_, '_, '_> {
         Ok(())
     }
 
+    fn prebind(&mut self, v: &VariableDeclaration<'_>) -> Build<()> {
+        for d in &v.declarations {
+            if let Some(b) = d.id.get_binding_identifier() {
+                self.bind(b)?;
+            }
+        }
+        Ok(())
+    }
+
     fn statements(&mut self, stmts: &[Statement<'_>]) -> Build<()> {
         // Introduce lexical slots before allocating hoisted closures so that
         // a function may capture a binding declared later in the same block.
@@ -138,11 +155,7 @@ impl Context<'_, '_, '_> {
             if let Some(Declaration::VariableDeclaration(v)) = decl
                 && !v.declare
             {
-                for d in &v.declarations {
-                    if let Some(b) = d.id.get_binding_identifier() {
-                        self.bind(b)?;
-                    }
-                }
+                self.prebind(v)?;
             }
             if let Statement::FunctionDeclaration(f) = s
                 && f.body.is_some()
@@ -231,6 +244,17 @@ impl Context<'_, '_, '_> {
             Statement::ThrowStatement(t) => {
                 let value = self.expr(&t.argument)?;
                 self.end(Terminator::Throw(value), t.span);
+            }
+            Statement::WhileStatement(w) => {
+                self.repeated(&w.body, Some(&w.test), None, false, w.span)?
+            }
+            Statement::DoWhileStatement(d) => {
+                self.repeated(&d.body, Some(&d.test), None, true, d.span)?
+            }
+            Statement::ForStatement(f) => self.classic_for(f)?,
+            Statement::BreakStatement(b) if b.label.is_none() => self.loop_jump(true, b.span)?,
+            Statement::ContinueStatement(c) if c.label.is_none() => {
+                self.loop_jump(false, c.span)?
             }
             Statement::IfStatement(i) => {
                 let yes = self.new_block();
