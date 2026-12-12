@@ -15,10 +15,10 @@ oxc_allocator.workspace = true
 oxc_parser.workspace = true
 oxc_semantic.workspace = true
 oxc_span.workspace = true
+sqlparser.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true
-sqlparser.workspace = true
 
 # Dependencies are attached by the milestone that first uses them; cargo 1.100's
 # `cargo::unused_dependencies` lint flags any declared but unused dependency.

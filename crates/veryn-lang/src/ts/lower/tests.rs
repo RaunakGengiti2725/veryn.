@@ -506,3 +506,142 @@ fn independent_join_twin_preserves_exact_guard_binding() {
 }
 
 mod regression;
+
+fn literal(out: &Lowered, call: usize, slot: usize) -> Option<LiteralArg> {
+    let site = &out.symbols.calls[call].site;
+    let map = &out.locations[site.function()];
+    let arg = *map.literals.get(site)?.get(&slot)?;
+    let f = out
+        .module
+        .functions()
+        .iter()
+        .find(|f| f.key() == site.function())
+        .unwrap();
+    assert!(arg.matches(f, site, slot));
+    Some(arg)
+}
+
+fn array_at(out: &Lowered, call: usize, slot: usize) -> InstrRef {
+    let LiteralKind::DenseArray(at) = literal(out, call, slot).unwrap().kind else {
+        panic!("expected array")
+    };
+    at
+}
+
+#[test]
+fn literal_syntax_survives_wrappers_but_not_sequences_or_references() {
+    let out = lower(
+        r#"import {run} from 'p'; function f(x){
+        const sql="s", a=[x];
+        run(("s" as string)!, (([x] as const) satisfies readonly unknown[]));
+        run(`s`,<unknown[]>[x]);
+        run(sql,a);
+        run((0,"s"),(0,[x]));
+        run(`s${x}`,[...a,x]);
+        run("s"+x,[x,...a]);
+        run(...a,"s",[x]);
+    }"#,
+    );
+    for i in 0..2 {
+        assert_eq!(literal(&out, i, 0).unwrap().kind, LiteralKind::String);
+        array_at(&out, i, 1);
+    }
+    for i in 2..7 {
+        for slot in 0..3 {
+            assert_eq!(literal(&out, i, slot), None);
+        }
+    }
+    let site = &out.symbols.calls[6].site;
+    assert_eq!(out.locations[site.function()].spread[site], [0]);
+}
+
+#[test]
+fn nested_array_calls_use_classified_sites_and_exact_allocations() {
+    let src = r#"import {run} from 'p'; function f(x,y){run("a",[run("b",[x])],[y]);run("c",[]);}"#;
+    let out = file(&RepoPath::new("a.ts").unwrap(), src.as_bytes(), |_| {
+        SiteKind::Sink
+    })
+    .unwrap();
+    for (i, c) in out.symbols.calls.iter().enumerate() {
+        assert_eq!(c.site.kind(), SiteKind::Sink);
+        assert_eq!(c.site.ordinal(), i as u32);
+        assert_eq!(
+            literal(&out, i, 0).unwrap().call,
+            literal(&out, i, 1).unwrap().call
+        );
+    }
+    let f = &out.module.functions()[0];
+    for (i, slot, source) in [
+        (0, 1, r#"[run("b",[x])]"#),
+        (0, 2, "[y]"),
+        (1, 1, "[x]"),
+        (2, 1, "[]"),
+    ] {
+        let at = array_at(&out, i, slot);
+        let loc = out.locations[f.key()].points[&Point::Instr(at)];
+        assert_eq!(&src[loc.start as usize..loc.end as usize], source);
+    }
+    assert!(literal(&out, 1, 0).unwrap().call.index < array_at(&out, 0, 1).index);
+}
+
+#[test]
+fn failed_outer_call_keeps_only_emitted_inner_literal_links() {
+    let out = lower(
+        r#"import {run} from 'p';function f(x){run("s",[x],run("inner",[x]),[,x]);run("later",[x]);}"#,
+    );
+    let f = &out.module.functions()[0];
+    let map = &out.locations[f.key()];
+    assert_eq!(map.sites.len(), 3);
+    assert_eq!(map.literals.len(), 1);
+    assert_eq!(literal(&out, 0, 0), None);
+    assert_eq!(literal(&out, 0, 1), None);
+    assert_eq!(literal(&out, 1, 0).unwrap().kind, LiteralKind::String);
+    array_at(&out, 1, 1);
+    assert_eq!(literal(&out, 2, 1), None);
+    assert_eq!(out.symbols.calls[2].site.ordinal(), 2);
+}
+
+#[test]
+fn literal_allocations_retain_early_values_across_writes() {
+    let out = lower(
+        r#"import {run} from 'p';function f(x,y,obj){run([x,x=y],[obj.id,obj.id=y],[x],x=obj.id);}"#,
+    );
+    let f = &out.module.functions()[0];
+    let instrs = f.block(array_at(&out, 0, 0).block).unwrap().instrs();
+    let x = f.params()[0];
+    let y = f.params()[1];
+    let Instr::Assign {
+        dst: copy,
+        src: Operand::Local(first),
+    } = instrs[0]
+    else {
+        panic!("expected protected read")
+    };
+    assert_eq!(first, x);
+    assert!(matches!(instrs[1],Instr::Assign {dst,src:Operand::Local(src)} if dst==x && src==y));
+    let Instr::FieldRead { dst: field, .. } = instrs[3] else {
+        panic!("expected projection")
+    };
+    assert!(matches!(instrs[4], Instr::FieldWrite { .. }));
+    for (slot, index, want) in [
+        (0, 2, vec![copy, x]),
+        (1, 5, vec![field, y]),
+        (2, 6, vec![x]),
+    ] {
+        let at = array_at(&out, 0, slot);
+        assert_eq!(at.index, index);
+        let Instr::Alloc {
+            kind: AllocKind::Array(values),
+            ..
+        } = &instrs[index as usize]
+        else {
+            panic!("expected allocation")
+        };
+        assert_eq!(
+            *values,
+            want.into_iter().map(Operand::Local).collect::<Vec<_>>()
+        );
+    }
+    assert!(matches!(instrs[8],Instr::Assign{dst,..} if dst==x));
+    assert_eq!(literal(&out, 0, 2).unwrap().call.index, 9);
+}
