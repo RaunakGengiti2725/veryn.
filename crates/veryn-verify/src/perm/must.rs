@@ -11,10 +11,10 @@ use veryn_core::fact::MayEffectMask;
 use veryn_core::ir::{BlockId, Field, FunctionIr, InstrRef, Point};
 
 use super::closure::Closure;
-use super::transfer::{CallModel, Flow, Transfer};
+use super::transfer::{CallModel, Flow, Projections, Transfer};
 use super::{Facts, OriginKey, State, Triggers};
 use crate::budget::Budget;
-use crate::policy::{EntryTarget, Policy};
+use crate::policy::{EntryTarget, ParamRole, Policy};
 use crate::vn::{self, ValueNumbering};
 
 /// A converged result. Value IDs in facts belong to this numbering.
@@ -23,6 +23,8 @@ pub struct Analysis {
     pub values: ValueNumbering,
     pub effects: MayEffectMask,
     before: BTreeMap<Point, Arc<State>>,
+    /// Current projection bindings at calls, for the shared guard and sink roles.
+    pub(super) projections: BTreeMap<InstrRef, Projections>,
 }
 
 impl Analysis {
@@ -72,14 +74,20 @@ fn intersect(mut left: Flow, right: &Flow) -> Flow {
     left
 }
 
-fn entry_flow(values: &mut ValueNumbering, policy: &Policy) -> Flow {
+fn entry_flow(values: &mut ValueNumbering, policy: &Policy, extra: Option<&ParamRole>) -> Flow {
     let mut entry = Flow::default();
-    for rule in policy.entrypoints() {
-        let (EntryTarget::Export(name) | EntryTarget::Symbol(name)) = &rule.target;
-        if &rule.file != values.key().repo_path() || name != values.key().qualified_symbol() {
-            continue;
-        }
-        let principal = &rule.principal;
+    let principals = policy
+        .entrypoints()
+        .iter()
+        .filter_map(|rule| {
+            let (EntryTarget::Export(name) | EntryTarget::Symbol(name)) = &rule.target;
+            if &rule.file != values.key().repo_path() || name != values.key().qualified_symbol() {
+                return None;
+            }
+            Some(&rule.principal)
+        })
+        .collect::<Vec<_>>();
+    for principal in principals.into_iter().chain(extra) {
         if let Some(field) = principal.field.as_ref().map(Field::new)
             && let Some(base) = values.param(principal.index)
             && let Some(value) = values.entry_proj(principal.index, &field)
@@ -95,12 +103,22 @@ fn entry_flow(values: &mut ValueNumbering, policy: &Policy) -> Flow {
 pub fn analyze(
     function: &FunctionIr,
     policy: &Policy,
+    budget: Budget,
+) -> Result<Analysis, UnknownCause> {
+    with_principal(function, policy, budget, None)
+}
+
+pub(super) fn with_principal(
+    function: &FunctionIr,
+    policy: &Policy,
     mut budget: Budget,
+    principal: Option<&ParamRole>,
 ) -> Result<Analysis, UnknownCause> {
     let calls = CallModel::new(policy);
     let mut values = vn::number(function, &calls, vn::Limits::default())
         .map_err(|vn::VnError::BudgetExceeded { .. }| UnknownCause::BudgetExceeded)?;
-    let entry = entry_flow(&mut values, policy);
+    let entry = entry_flow(&mut values, policy, principal);
+    let mut projections = BTreeMap::new();
     let cfg = values.cfg();
     let transfer = Transfer {
         vn: &values,
@@ -134,6 +152,9 @@ pub fn analyze(
                 index: index as u32,
             };
             before.insert(Point::Instr(at), flow.state.clone());
+            if matches!(instr, veryn_core::ir::Instr::Call { .. }) {
+                projections.insert(at, flow.projections.clone());
+            }
             transfer.step(&mut flow, at, instr);
         }
         before.insert(Point::Terminator(block), flow.state.clone());
@@ -152,5 +173,6 @@ pub fn analyze(
         values,
         before,
         effects,
+        projections,
     })
 }

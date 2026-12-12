@@ -14,6 +14,9 @@
 //! 4. Otherwise, with only `Unknown` items, the union of their causes.
 //! 5. Otherwise `Unresolved`.
 
+mod obligation;
+pub use obligation::{Obligation, Requirement, StableRequirement, VerificationTask};
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::canon::{ToCanonical, ValueWriter, Written};
@@ -427,8 +430,7 @@ pub enum RecordError {
 /// One obligation's evidence: the log that aggregation reads, the advisories it never
 /// reads, and the hook-level retry marker (§7.10, C3, C7).
 ///
-/// Stands in for the evidence part of `VerificationTask` until A6b, whose other fields
-/// need later types.
+/// The evidence portion of a [`VerificationTask`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EvidenceLedger {
     obligation: ObligationId,
