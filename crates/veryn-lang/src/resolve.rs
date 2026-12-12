@@ -9,6 +9,7 @@ pub mod classified;
 mod configured;
 pub mod graph;
 pub mod require;
+pub mod require_members;
 
 pub use configured::ConfiguredEdges;
 

@@ -68,6 +68,7 @@ impl ExportGraph<'_> {
 }
 
 pub(super) struct Emission<'a> {
+    pub(super) dst: veryn_core::ir::LocalId,
     pub(super) args: &'a [Operand],
     pub(super) instruction: InstrRef,
     pub(super) callee: &'a Callee,
@@ -85,7 +86,10 @@ pub(super) fn emissions(lowered: &Lowered) -> Emissions<'_> {
         for (block, body) in f.block_ids().zip(f.blocks()) {
             for (index, instr) in body.instrs().iter().enumerate() {
                 let Instr::Call {
-                    site, callee, args, ..
+                    site,
+                    callee,
+                    args,
+                    dst,
                 } = instr
                 else {
                     continue;
@@ -107,6 +111,7 @@ pub(super) fn emissions(lowered: &Lowered) -> Emissions<'_> {
                             return None;
                         }
                         Some(Emission {
+                            dst: *dst,
                             args,
                             instruction,
                             callee,

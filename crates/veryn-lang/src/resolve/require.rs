@@ -63,8 +63,25 @@ impl ExportGraph<'_> {
         classify: impl Fn(&Call) -> SiteKind + Send,
     ) -> Result<RequireBatch, ClassifiedFailure> {
         let calls = self.resolve_classified_calls(importer, hop_limit, configured, classify)?;
+        let requests = self.require_rows(
+            importer,
+            configured,
+            host,
+            &calls,
+            &emissions(&calls.lowered),
+        )?;
+        Ok(RequireBatch { calls, requests })
+    }
+
+    pub(super) fn require_rows(
+        &self,
+        importer: &RepoPath,
+        configured: &ConfiguredEdges,
+        host: LoaderHost<'_>,
+        calls: &ClassifiedCalls,
+        found: &Emissions<'_>,
+    ) -> Result<Vec<RequireRow>, ClassifiedFailure> {
         let mut requests = Vec::new();
-        let found = emissions(&calls.lowered);
         for row in &calls.rows {
             let call = &row.classified;
             let site = &call.site;
@@ -106,7 +123,7 @@ impl ExportGraph<'_> {
                             .resolver
                             .resolve(importer, configured.request(importer, value));
                         if resolution.target.is_ok() {
-                            instruction = exact_instruction(call, map, &found, value);
+                            instruction = exact_instruction(call, map, found, value);
                         }
                         Discovery::Path(resolution)
                     }
@@ -121,7 +138,7 @@ impl ExportGraph<'_> {
                 instruction,
             });
         }
-        Ok(RequireBatch { calls, requests })
+        Ok(requests)
     }
 }
 
