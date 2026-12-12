@@ -54,10 +54,10 @@ impl Context<'_, '_, '_> {
         self.block = Some(header);
         let enter = self.new_block();
         let exit = self.new_block();
-        self.loops.push(LoopFrame {
+        self.frames.push(JumpFrame {
             exit: Some(exit),
             close_source: of.then_some(source),
-            ..LoopFrame::default()
+            ..JumpFrame::default()
         });
         // Availability and the yielded key/value are independent, even for falsey values.
         let cond = self.unsupported(
@@ -84,7 +84,7 @@ impl Context<'_, '_, '_> {
         self.finish_loop(header, span)
     }
 
-    pub(super) fn close_iterator(&mut self, source: LocalId, span: Span) -> Build<()> {
+    fn close_iterator(&mut self, source: LocalId, span: Span) -> Build<()> {
         self.emit(
             Instr::Unsupported {
                 dst: None,
@@ -96,9 +96,9 @@ impl Context<'_, '_, '_> {
         Ok(())
     }
 
-    pub(super) fn close_iterators(&mut self, span: Span) -> Build<()> {
-        for index in (0..self.loops.len()).rev() {
-            if let Some(source) = self.loops[index].close_source {
+    pub(super) fn close_iterators(&mut self, first: usize, span: Span) -> Build<()> {
+        for index in (first..self.frames.len()).rev() {
+            if let Some(source) = self.frames[index].close_source {
                 self.close_iterator(source, span)?;
             }
         }

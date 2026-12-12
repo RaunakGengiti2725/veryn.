@@ -1,6 +1,8 @@
 use super::*;
 #[path = "iteration.rs"]
 mod iteration;
+#[path = "labels.rs"]
+mod labels;
 
 fn sample(body: &str) -> Lowered {
     lower(&format!(
@@ -235,7 +237,7 @@ fn other_controls_stay_unsupported() {
     for body in [
         "for(const [i] of x){}",
         "for(x.i in y){}",
-        "outer:while(c){break outer;}",
+        "outer:for(x.i in y){break outer;}",
     ] {
         let out = sample(&format!("{body}save(x)"));
         let f = &out.module.functions()[0];

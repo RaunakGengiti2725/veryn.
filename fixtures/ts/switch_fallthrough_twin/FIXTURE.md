@@ -1,0 +1,11 @@
+# Switch fallthrough twin
+
+This inert fixture tests path-sensitive permission evaluation under spec §3.1 and the paired fixture model in §12.1. Do not execute the source.
+
+Expect one `StaticCandidate` at `src/workspace.ts:9:13` for `saveWorkspace` in `updateWorkspace`. The true edge at `6:10` falls through without evaluating the guard at `8:16`. Only direct entry to the second case checks the workspace.
+
+The policy takes `user#0` from parameter zero and requires update permission on `ws#0`. The model assumes that awaited guards follow the policy, property reads are pure, the policy covers the entry point and guards remain unchanged. The witness must take the true edge at `6:10` and find no derivation for `ws#0` at `9:13`. Expect no proof origins or evidence assumptions.
+
+The analyzer preserves both branches of each case comparison without modeling equality. Expect two `UnsupportedConstruct` entries at `6:10` and `8:10`. They give `updateWorkspace` partial coverage. The guard calls and save remain modeled, so the sink has no unknown cause. Both helper functions have complete coverage.
+
+Compare [switch_fallthrough](../switch_fallthrough/FIXTURE.md). The first v0 reference will record this verdict, its evidence and coverage after independent checks.

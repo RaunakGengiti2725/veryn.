@@ -212,7 +212,7 @@ fn unsupported_control_keeps_indexed_sinks() {
             "switch(x){default: let y; case y: break}",
             Reason::ControlFlow,
         ),
-        ("label: {}", Reason::ControlFlow),
+        ("label: {x?.run()}", Reason::ControlFlow),
         ("try{}catch{}finally{}", Reason::ExceptionHandling),
         ("x?.run();", Reason::ControlFlow),
         ("const {a}=x;", Reason::Destructuring),

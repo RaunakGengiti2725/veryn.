@@ -1,0 +1,11 @@
+# Label exit
+
+This inert fixture tests path-sensitive permission evaluation under spec §3.1 and the paired fixture model in §12.1. Do not execute the source.
+
+Expect one `EstablishedUnderModel` at `src/workspace.ts:12:9` for `saveWorkspace` in `updateWorkspace`. The named break follows the guard at `7:13`. Normal exit follows the guard at `10:11`.
+
+The policy takes `user#0` from parameter zero and requires update permission on `ws#0`. The model assumes that awaited guards follow the policy, property reads are pure, the policy covers the entry point and guards remain unchanged. Expect complete proof coverage with the guard origins above and assumptions A1–A4.
+
+All three functions have complete coverage. Expect no unknowns.
+
+Compare [label_exit_twin](../label_exit_twin/FIXTURE.md). The first v0 reference will record this verdict, its evidence and coverage after independent checks.

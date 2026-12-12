@@ -150,9 +150,7 @@ fn describe(out: &mut String, finding: &Finding) {
             miss.covers,
         ));
     }
-    if !missing.is_empty() {
-        line(out, format!("  missing: {}", missing.join("; ")));
-    }
+    explain_missing(out, &missing);
     for taint in &finding.taints {
         let reached = if taint.reached.is_empty() {
             "[]".to_owned()
@@ -171,25 +169,113 @@ fn describe(out: &mut String, finding: &Finding) {
     }
 }
 
+fn explain_missing(out: &mut String, missing: &[String]) {
+    if !missing.is_empty() {
+        line(out, format!("  missing: {}", missing.join("; ")));
+    }
+}
+
 fn witness(out: &mut String, path: &PathWitness, sink: &Location, missing: &mut Vec<String>) {
-    let mut branches = Vec::new();
+    let mut decisions = Vec::new();
     for step in &path.steps {
         // An earlier invalidation can explain the failure instead of a sink
-        // note. The last step can then be a branch, just like any other.
-        if matches!(step.note.as_str(), "branch true" | "branch false") {
-            branches.push(format!("{} at={}", step.note, step.at));
+        // note. The last step can then be a decision, just like any other.
+        if matches!(
+            step.note.as_str(),
+            "branch true" | "branch false" | "completion normal" | "completion unwind"
+        ) {
+            decisions.push(format!("{} at={}", step.note, step.at));
         } else if &step.at == sink {
             missing.push(step.note.clone());
         } else {
             missing.push(format!("{} at={}", step.note, step.at));
         }
     }
-    if branches.is_empty() {
+    if decisions.is_empty() {
         line(out, "  witness: entry -> sink (no branches)".into());
     } else {
         line(
             out,
-            format!("  witness: entry -> {} -> sink", branches.join(" -> ")),
+            format!("  witness: entry -> {} -> sink", decisions.join(" -> ")),
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use veryn_core::{evidence::WitnessStep, id::RepoPath};
+
+    fn render_path(notes: &[(u32, &str)]) -> String {
+        let at = |row: u32| {
+            Location::new(
+                RepoPath::new("src/a.ts").unwrap(),
+                row.try_into().unwrap(),
+                3.try_into().unwrap(),
+            )
+        };
+        let steps = notes
+            .iter()
+            .map(|&(row, note)| WitnessStep {
+                at: at(row),
+                note: note.to_owned(),
+            })
+            .collect();
+        let mut out = String::new();
+        let mut missing = Vec::new();
+        witness(&mut out, &PathWitness { steps }, &at(9), &mut missing);
+        explain_missing(&mut out, &missing);
+        out
+    }
+
+    #[test]
+    fn decisions_keep_loop_visits_and_path_order() {
+        assert_eq!(
+            render_path(&[
+                (8, "completion normal"),
+                (3, "branch true"),
+                (8, "completion normal"),
+                (8, "completion normal"),
+                (9, "no derivation for resource"),
+            ]),
+            concat!(
+                "  witness: entry -> completion normal at=src/a.ts:8:3 -> branch true at=src/a.ts:3:3",
+                " -> completion normal at=src/a.ts:8:3 -> completion normal at=src/a.ts:8:3 -> sink\n",
+                "  missing: no derivation for resource\n",
+            )
+        );
+    }
+
+    #[test]
+    fn unwind_at_sink_is_a_decision_even_after_invalidation() {
+        let path = "  witness: entry -> completion unwind at=src/a.ts:9:3 -> sink\n";
+        assert_eq!(render_path(&[(9, "completion unwind")]), path);
+        assert_eq!(
+            render_path(&[(4, "invalidated"), (9, "completion unwind")]),
+            format!("{path}  missing: invalidated at=src/a.ts:4:3\n")
+        );
+    }
+
+    #[test]
+    fn only_exact_decision_notes_belong_on_the_path() {
+        assert_eq!(
+            render_path(&[
+                (2, "completion unwound"),
+                (4, "completion normal later"),
+                (9, "branch trueish")
+            ]),
+            concat!(
+                "  witness: entry -> sink (no branches)\n",
+                "  missing: completion unwound at=src/a.ts:2:3; completion normal later at=src/a.ts:4:3; branch trueish\n",
+            )
+        );
+        assert_eq!(
+            render_path(&[(9, "no derivation for resource")]),
+            "  witness: entry -> sink (no branches)\n  missing: no derivation for resource\n"
+        );
+        assert_eq!(
+            render_path(&[(7, "branch false"), (2, "branch true")]),
+            "  witness: entry -> branch false at=src/a.ts:7:3 -> branch true at=src/a.ts:2:3 -> sink\n"
         );
     }
 }

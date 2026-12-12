@@ -40,32 +40,6 @@ impl Context<'_, '_, '_> {
         Ok(())
     }
 
-    // Allocate destinations only when an edge exists. In particular an
-    // unconditional loop has no implicit route to the following statement.
-    pub(super) fn loop_jump(&mut self, exiting: bool, span: Span) -> Build<()> {
-        // Break targets the nearest loop or switch. Continue can cross
-        // several switches to reach the update of an enclosing loop.
-        let index = self
-            .loops
-            .iter()
-            .rposition(|frame| exiting || !frame.switch)
-            .ok_or((Reason::ControlFlow, span))?;
-        let frame = &self.loops[index];
-        let dest = if exiting { frame.exit } else { frame.resume };
-        let dest = dest.unwrap_or_else(|| self.new_block());
-        let frame = &mut self.loops[index];
-        if exiting {
-            frame.exit = Some(dest);
-        } else {
-            frame.resume = Some(dest);
-        }
-        if exiting && let Some(source) = frame.close_source {
-            self.close_iterator(source, span)?;
-        }
-        self.end(Terminator::Goto(dest), span);
-        Ok(())
-    }
-
     // A later back edge cannot repair a call emitted with a stale target.
     // Include declaration initializers, which need not have write references.
     pub(super) fn invalidate_targets(&mut self, header: BlockId, region: Span) {
@@ -120,12 +94,12 @@ impl Context<'_, '_, '_> {
             .map(|e| e.span().start)
             .fold(body.span().start, u32::min);
         self.invalidate_targets(header, Span::new(start, span.end));
-        self.loops.push(LoopFrame::default());
+        self.frames.push(JumpFrame::default());
         self.block = Some(header);
         if !mandatory && let Some(cond) = test {
             let enter = self.new_block();
             let exit = self.new_block();
-            self.loops
+            self.frames
                 .last_mut()
                 .ok_or((Reason::ControlFlow, span))?
                 .exit = Some(exit);
@@ -140,12 +114,12 @@ impl Context<'_, '_, '_> {
             if mandatory && let Some(cond) = test {
                 let repeat = self.new_block();
                 let exit = self
-                    .loops
+                    .frames
                     .last()
                     .ok_or((Reason::ControlFlow, span))?
                     .exit
                     .unwrap_or_else(|| self.new_block());
-                self.loops
+                self.frames
                     .last_mut()
                     .ok_or((Reason::ControlFlow, span))?
                     .exit = Some(exit);
@@ -158,7 +132,12 @@ impl Context<'_, '_, '_> {
 
     pub(super) fn loop_body(&mut self, body: &Statement<'_>, span: Span) -> Build<()> {
         self.statement(body)?;
-        if let Some(resume) = self.loops.last().ok_or((Reason::ControlFlow, span))?.resume {
+        if let Some(resume) = self
+            .frames
+            .last()
+            .ok_or((Reason::ControlFlow, span))?
+            .resume
+        {
             self.end(Terminator::Goto(resume), body.span());
             self.block = Some(resume);
         }
@@ -170,7 +149,7 @@ impl Context<'_, '_, '_> {
             // emit checks writes after capture. Across a back edge even a
             // write before capture may change a live slot on the next trip.
             if !self
-                .loops
+                .frames
                 .last()
                 .ok_or((Reason::ControlFlow, span))?
                 .writes
@@ -180,7 +159,7 @@ impl Context<'_, '_, '_> {
             }
             self.end(Terminator::Goto(header), span);
         }
-        self.block = self.loops.pop().ok_or((Reason::ControlFlow, span))?.exit;
+        self.block = self.frames.pop().ok_or((Reason::ControlFlow, span))?.exit;
         Ok(())
     }
 }
