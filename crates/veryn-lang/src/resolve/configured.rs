@@ -11,6 +11,15 @@ use veryn_core::id::RepoPath;
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct ConfiguredEdges(BTreeMap<RepoPath, BTreeSet<String>>);
 
+impl veryn_core::canon::ToCanonical for ConfiguredEdges {
+    fn write_canonical(
+        &self,
+        out: veryn_core::canon::ValueWriter<'_>,
+    ) -> veryn_core::canon::Written {
+        out.value(&self.0)
+    }
+}
+
 impl FromIterator<(RepoPath, String)> for ConfiguredEdges {
     fn from_iter<I: IntoIterator<Item = (RepoPath, String)>>(pairs: I) -> Self {
         let mut edges = Self::default();
