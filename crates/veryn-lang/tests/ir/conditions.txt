@@ -1,0 +1,13 @@
+module "src/workspace.ts"
+
+fn src/workspace.ts::control [d=0] (a, b, c) complete
+bb0:
+  branch a -> bb3, bb1
+bb1:
+  throw a
+bb2:
+  return b
+bb3:
+  branch b -> bb4, bb2
+bb4:
+  branch c -> bb1, bb2

@@ -1,0 +1,15 @@
+module "src/workspace.ts"
+
+fn src/workspace.ts::order [d=0] (x, y, k) partial
+bb0:
+  %t0 = x
+  %t1 = x
+  x = y
+  %t2 = call opaque.method(%t0).m(%t1, x) @call/"m"#0
+  %t3 = x
+  x = y
+  %t4 = unsupported ComputedWrite(%t3, k, x)
+  %t5 = x
+  x = y
+  %t6 = alloc array [%t5, x]
+  return %t6

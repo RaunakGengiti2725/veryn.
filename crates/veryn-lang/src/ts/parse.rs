@@ -10,6 +10,18 @@ use oxc_span::SourceType;
 use veryn_core::{evidence::UnknownCause, id::RepoPath};
 
 pub(super) fn index(path: &RepoPath, bytes: &[u8]) -> Outcome {
+    with_index(path, bytes, |_, _, symbols| Ok(symbols))
+}
+
+pub(super) fn with_index<T>(
+    path: &RepoPath,
+    bytes: &[u8],
+    consume: impl FnOnce(
+        &oxc_semantic::Semantic<'_>,
+        u32,
+        crate::symbols::Symbols,
+    ) -> Result<T, UnknownCause>,
+) -> Result<T, UnknownCause> {
     if !TypeScript.handles(path) {
         return Err(UnknownCause::SkippedFile);
     }
@@ -27,11 +39,15 @@ pub(super) fn index(path: &RepoPath, bytes: &[u8]) -> Outcome {
         if !built.diagnostics.is_empty() {
             return Err(UnknownCause::ParseError);
         }
-        keys::collect(path, offset, &built.semantic, &parsed.module_record)
+        let symbols = keys::collect(path, offset, &built.semantic, &parsed.module_record)?;
+        consume(&built.semantic, offset, symbols)
     })
 }
 
-fn checked(bytes: &[u8], parse: impl FnOnce(&str, u32) -> Outcome) -> Outcome {
+fn checked<T>(
+    bytes: &[u8],
+    parse: impl FnOnce(&str, u32) -> Result<T, UnknownCause>,
+) -> Result<T, UnknownCause> {
     let text = prescan::check(bytes)?;
     match text.strip_prefix('\u{feff}') {
         Some(source) => parse(source, 3),
@@ -45,7 +61,7 @@ mod tests {
     #[test]
     fn prescan_rejects_100k_before_parser() {
         assert_eq!(
-            checked(&vec![b'('; 100_000], |_, _| panic!("parser entered")),
+            checked::<()>(&vec![b'('; 100_000], |_, _| panic!("parser entered")),
             Err(UnknownCause::DepthCap)
         );
     }

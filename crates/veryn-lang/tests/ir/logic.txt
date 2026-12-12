@@ -1,0 +1,40 @@
+module "src/workspace.ts"
+
+fn src/workspace.ts::logic [d=0] (a, b, c) complete
+bb0:
+  branch a -> bb1, bb2
+bb1:
+  <join>$0 = b
+  goto bb3
+bb2:
+  <join>$0 = a
+  goto bb3
+bb3:
+  x = <join>$0
+  branch a -> bb4, bb5
+bb4:
+  <join>$1 = a
+  goto bb6
+bb5:
+  <join>$1 = b
+  goto bb6
+bb6:
+  y = <join>$1
+  branch a -> bb8, bb7
+bb7:
+  <join>$2 = true
+  goto bb9
+bb8:
+  <join>$2 = false
+  goto bb9
+bb9:
+  z = <join>$2
+  branch c -> bb10, bb11
+bb10:
+  <join>$3 = x
+  goto bb12
+bb11:
+  <join>$3 = y
+  goto bb12
+bb12:
+  return <join>$3

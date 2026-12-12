@@ -1,0 +1,14 @@
+module "src/workspace.ts"
+
+fn src/workspace.ts::dynamic [d=0] (x, k, v) partial
+bb0:
+  %t0 = unsupported ComputedCallee(x, k)
+  %t1 = call dynamic(%t0)(v) @call/"<dynamic>"#0
+  %t2 = unsupported ComputedCallee(x, "run")
+  %t3 = call dynamic(%t2)(v) @call/"run"#0
+  %t4 = unsupported ComputedRead(x, k)
+  a = %t4
+  %t5 = unsupported ComputedWrite(x, k, v)
+  %t6 = unsupported SpreadArgument(v)
+  %t7 = call opaque.global().use(%t6) @call/"use"#0
+  return a

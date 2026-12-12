@@ -8,7 +8,10 @@ use veryn_lang::{
 
 fn index(bytes: &[u8]) -> Outcome {
     let path = RepoPath::new("a.ts").unwrap();
-    TypeScript.analyze(&[(&path, bytes)]).remove(0)
+    let indexed = TypeScript.analyze(&[(&path, bytes)]).remove(0);
+    let lowered = veryn_lang::ts::lower::file(&path, bytes, |_| veryn_core::id::SiteKind::Call);
+    assert_eq!(lowered.map(|result| result.symbols), indexed);
+    indexed
 }
 
 #[test]

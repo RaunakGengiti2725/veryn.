@@ -1,0 +1,442 @@
+//! Policy-independent TypeScript lowering. The full index survives early exits,
+//! unsupported control flow and per-function depth failures.
+#[cfg(test)]
+mod cp01;
+mod expr;
+mod flow;
+#[cfg(test)]
+mod tests;
+
+use super::parse;
+use crate::{
+    frontend,
+    symbols::{Call, Symbols},
+};
+use UnsupportedReason as Reason;
+use oxc_ast::{AstKind, ast::*};
+use oxc_semantic::{NodeId, Semantic, SymbolId};
+use oxc_span::{GetSpan, Span};
+use std::collections::{BTreeMap, BTreeSet};
+use veryn_core::{
+    evidence::UnknownCause,
+    id::{RepoPath, SemanticKey, SiteKey, SiteKind},
+    ir::*,
+};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Location {
+    /// Original UTF-8 byte range, end exclusive.
+    pub start: u32,
+    pub end: u32,
+    pub line: u32,
+    pub column: u32,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SourceMap {
+    pub definition: Option<Location>,
+    pub points: BTreeMap<Point, Location>,
+    /// Includes indexed sites for which no call instruction could be emitted.
+    pub sites: BTreeMap<SiteKey, Location>,
+    pub spread: BTreeMap<SiteKey, Vec<usize>>,
+    pub non_literal_strings: BTreeSet<InstrRef>,
+    pub captures: Vec<Location>,
+    pub decorators: Vec<Location>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Lowered {
+    pub module: ModuleIr,
+    pub symbols: Symbols,
+    pub locations: BTreeMap<SemanticKey, SourceMap>,
+}
+pub type Outcome = Result<Lowered, UnknownCause>;
+
+/// Each batch runs sequentially on one isolated worker. The role callback
+/// receives the indexed target; computed calls still lower conservatively.
+pub fn batch(
+    files: &[(&RepoPath, &[u8])],
+    classify: impl Fn(&Call) -> SiteKind + Send,
+) -> Vec<Outcome> {
+    frontend::worker(files, move |path, bytes| {
+        parse::with_index(path, bytes, |semantic, offset, mut symbols| {
+            symbols.classify(&classify);
+            lower_module(path, bytes, semantic, offset, symbols)
+        })
+    })
+}
+
+pub fn file(path: &RepoPath, bytes: &[u8], classify: impl Fn(&Call) -> SiteKind + Send) -> Outcome {
+    batch(&[(path, bytes)], classify)
+        .pop()
+        .ok_or(UnknownCause::FrontendPanic)?
+}
+
+struct Index<'s, 'a> {
+    sem: &'s Semantic<'a>,
+    offset: u32,
+    lines: Vec<u32>,
+    functions: BTreeMap<NodeId, SemanticKey>,
+    calls: BTreeMap<NodeId, &'s Call>,
+    deep: BTreeSet<NodeId>,
+    direct_eval: BTreeSet<u32>,
+}
+impl Index<'_, '_> {
+    fn location(&self, span: Span) -> Location {
+        let start = span.start + self.offset;
+        let line = self.lines.partition_point(|&i| i <= start);
+        let beginning = self.lines.get(line.saturating_sub(1)).copied().unwrap_or(0);
+        Location {
+            start,
+            end: span.end + self.offset,
+            line: line as u32,
+            column: start - beginning + 1,
+        }
+    }
+    fn decorators(&self, id: NodeId) -> Vec<Location> {
+        let nodes = self.sem.nodes();
+        let params = match nodes.kind(id) {
+            AstKind::Function(f) => &f.params,
+            AstKind::ArrowFunctionExpression(f) => &f.params,
+            _ => return Vec::new(),
+        };
+        let mut spans = Vec::new();
+        for p in &params.items {
+            spans.extend(p.decorators.iter().map(|d| d.span));
+        }
+        if let Some(rest) = &params.rest {
+            spans.extend(rest.decorators.iter().map(|d| d.span));
+        }
+        // Only the member's own function, never a callback inside its body.
+        let mut ancestors = nodes.ancestor_kinds(id).skip_while(|kind| {
+            matches!(
+                kind,
+                AstKind::ParenthesizedExpression(_)
+                    | AstKind::TSAsExpression(_)
+                    | AstKind::TSSatisfiesExpression(_)
+                    | AstKind::TSNonNullExpression(_)
+                    | AstKind::TSTypeAssertion(_)
+            )
+        });
+        let member = match ancestors.next() {
+            Some(AstKind::MethodDefinition(m)) if m.value.node_id.get() == id => {
+                Some(&m.decorators)
+            }
+            Some(AstKind::PropertyDefinition(p))
+                if p.value
+                    .as_ref()
+                    .is_some_and(|v| v.get_inner_expression().span() == nodes.kind(id).span()) =>
+            {
+                Some(&p.decorators)
+            }
+            Some(AstKind::AccessorProperty(p))
+                if p.value
+                    .as_ref()
+                    .is_some_and(|v| v.get_inner_expression().span() == nodes.kind(id).span()) =>
+            {
+                Some(&p.decorators)
+            }
+            _ => None,
+        };
+        if let Some(decorators) = member {
+            spans.extend(decorators.iter().map(|d| d.span));
+            if let Some(AstKind::Class(class)) = ancestors.find(|k| matches!(k, AstKind::Class(_)))
+            {
+                spans.extend(class.decorators.iter().map(|d| d.span));
+            }
+        }
+        spans.sort_by_key(|s| s.start);
+        spans.into_iter().map(|s| self.location(s)).collect()
+    }
+
+    fn symbol(&self, ident: &IdentifierReference<'_>) -> Option<SymbolId> {
+        self.sem
+            .scoping()
+            .get_reference(ident.reference_id.get()?)
+            .symbol_id()
+    }
+}
+
+fn lower_module(
+    path: &RepoPath,
+    bytes: &[u8],
+    sem: &Semantic<'_>,
+    offset: u32,
+    symbols: Symbols,
+) -> Outcome {
+    let mut lines = vec![0];
+    for (i, &b) in bytes.iter().enumerate() {
+        if b == b'\n'
+            || (b == b'\r' && bytes.get(i + 1) != Some(&b'\n'))
+            || (i >= 2 && matches!(b, 0xa8 | 0xa9) && bytes.get(i - 2..i) == Some(&[0xe2, 0x80]))
+        {
+            lines.push(i as u32 + 1);
+        }
+    }
+    let mut index = Index {
+        sem,
+        offset,
+        lines,
+        functions: BTreeMap::new(),
+        calls: BTreeMap::new(),
+        deep: BTreeSet::new(),
+        direct_eval: BTreeSet::new(),
+    };
+    let mut functions = symbols.functions.iter();
+    let mut calls = symbols.calls.iter();
+    let mut locations = BTreeMap::new();
+    let nodes = sem.nodes();
+    // Match the A7a traversal by node identity, not start byte (f()() shares one).
+    for (id, node) in nodes.iter_enumerated() {
+        match node.kind() {
+            AstKind::Function(f) if f.body.is_none() || f.declare => continue,
+            AstKind::Program(_) | AstKind::Function(_) | AstKind::ArrowFunctionExpression(_) => {
+                let key = functions
+                    .next()
+                    .ok_or(UnknownCause::UnsupportedConstruct)?
+                    .key
+                    .clone();
+                index.functions.insert(id, key.clone());
+                locations.insert(
+                    key,
+                    SourceMap {
+                        definition: Some(index.location(node.kind().span())),
+                        ..SourceMap::default()
+                    },
+                );
+                continue;
+            }
+            AstKind::CallExpression(_) | AstKind::NewExpression(_) => {
+                let call = calls.next().ok_or(UnknownCause::UnsupportedConstruct)?;
+                let map = locations
+                    .get_mut(call.site.function())
+                    .ok_or(UnknownCause::UnsupportedConstruct)?;
+                map.sites
+                    .insert(call.site.clone(), index.location(node.kind().span()));
+                let args = match node.kind() {
+                    AstKind::CallExpression(c) => &c.arguments,
+                    AstKind::NewExpression(n) => &n.arguments,
+                    _ => return Err(UnknownCause::UnsupportedConstruct),
+                };
+                for (i, arg) in args.iter().enumerate() {
+                    if matches!(arg, Argument::SpreadElement(_)) {
+                        map.spread.entry(call.site.clone()).or_default().push(i);
+                    }
+                }
+                // Index once, including nested bodies and parameter defaults
+                // that may never be lowered. Never inspect argument text.
+                if let AstKind::CallExpression(c) = node.kind()
+                    && !c.optional
+                    && let Expression::Identifier(i) = c.callee.get_inner_expression()
+                    && i.name.as_str() == "eval"
+                    && index.symbol(i).is_none()
+                {
+                    index.direct_eval.insert(c.span.start);
+                }
+                index.calls.insert(id, call);
+            }
+            _ => {}
+        }
+        // Count edges below the nearest function (or Program), resetting for
+        // nested functions. Never recurse into an over-budget AST.
+        for (depth, parent) in nodes.ancestor_ids(id).enumerate() {
+            if index.functions.contains_key(&parent) {
+                if depth >= 64 {
+                    index.deep.insert(parent);
+                }
+                break;
+            }
+        }
+    }
+    if functions.next().is_some() || calls.next().is_some() {
+        return Err(UnknownCause::UnsupportedConstruct);
+    }
+    let mut lowered = Vec::new();
+    let mut coverage = ModuleCoverage::default();
+    for (&id, key) in &index.functions {
+        let kind = nodes.kind(id);
+        let map = locations
+            .get_mut(key)
+            .ok_or(UnknownCause::UnsupportedConstruct)?;
+        if let AstKind::Program(program) = kind
+            && map.sites.is_empty()
+            && !program.body.iter().any(flow::executable)
+        {
+            continue;
+        }
+        if index.deep.contains(&id) {
+            coverage
+                .not_lowered
+                .insert(key.clone(), UnknownCause::DepthCap);
+            continue;
+        }
+        map.decorators = index.decorators(id);
+        if !map.decorators.is_empty() {
+            coverage
+                .not_lowered
+                .insert(key.clone(), UnknownCause::UnmodeledDecorator);
+            continue;
+        }
+        let mut cx = Context::new(&index, key.clone(), map);
+        if let Err((reason, span)) = cx.body(kind) {
+            // Retain evaluated effects (especially closure escapes). An error
+            // can interrupt a choice between allocating its arms and closing
+            // the join. No open path may continue past the unsupported site.
+            while let Some(block) = cx.open.pop_first() {
+                cx.block = Some(block);
+                cx.end(Terminator::Unknown(reason), span);
+            }
+        }
+        lowered.push(
+            cx.builder
+                .finish()
+                .map_err(|_| UnknownCause::UnsupportedConstruct)?,
+        );
+    }
+    let imports = symbols
+        .imports
+        .iter()
+        .map(|(local, i)| ImportBinding {
+            local: local.clone(),
+            specifier: i.specifier.clone(),
+            imported: match i.imported_name.as_deref() {
+                None => ImportedName::Namespace,
+                Some("default") => ImportedName::Default,
+                Some(n) => ImportedName::Named(n.into()),
+            },
+        })
+        .collect();
+    let module = ModuleIr::new(path.clone(), lowered, imports, coverage)
+        .map_err(|_| UnknownCause::UnsupportedConstruct)?;
+    Ok(Lowered {
+        module,
+        symbols,
+        locations,
+    })
+}
+
+type Build<T> = Result<T, (Reason, Span)>;
+#[derive(Clone, PartialEq)]
+enum VarTarget {
+    Undefined,
+    Closure(SemanticKey),
+    Dynamic,
+}
+
+struct Context<'b, 's, 'a> {
+    index: &'b Index<'s, 'a>,
+    map: &'b mut SourceMap,
+    builder: FunctionBuilder,
+    locals: BTreeMap<SymbolId, LocalId>,
+    block: Option<BlockId>,
+    lengths: BTreeMap<BlockId, u32>,
+    open: BTreeSet<BlockId>,
+    defined: BTreeSet<LocalId>,
+    captured: BTreeSet<LocalId>,
+    // A7a resolution is independent of execution order. Track var values
+    // along the acyclic CFG so one branch cannot initialize its sibling.
+    vars: BTreeMap<BlockId, BTreeMap<LocalId, VarTarget>>,
+}
+impl<'b, 's, 'a> Context<'b, 's, 'a> {
+    fn new(index: &'b Index<'s, 'a>, key: SemanticKey, map: &'b mut SourceMap) -> Self {
+        let builder = FunctionBuilder::new(key);
+        Self {
+            index,
+            map,
+            block: Some(builder.entry()),
+            open: BTreeSet::from([builder.entry()]),
+            defined: BTreeSet::new(),
+            captured: BTreeSet::new(),
+            vars: BTreeMap::new(),
+            builder,
+            locals: BTreeMap::new(),
+            lengths: BTreeMap::new(),
+        }
+    }
+    fn new_block(&mut self) -> BlockId {
+        let id = self.builder.block();
+        self.open.insert(id);
+        id
+    }
+    fn emit(&mut self, instr: Instr, span: Span) -> Build<InstrRef> {
+        let block = self.block.ok_or((Reason::ControlFlow, span))?;
+        // Closure allocations escape a value but JS captures a live slot.
+        // Stop on its next definition, including declaration initializers
+        // and redeclarations. IR emission order includes actual hoisting.
+        if instr.dst().is_some_and(|dst| self.captured.contains(&dst)) {
+            return Err((Reason::Expression, span));
+        }
+        let n = self.lengths.entry(block).or_default();
+        let at = InstrRef { block, index: *n };
+        *n += 1;
+        self.map
+            .points
+            .insert(Point::Instr(at), self.index.location(span));
+        if let Some(dst) = instr.dst() {
+            self.defined.insert(dst);
+            if let Some(state) = self.vars.get_mut(&block)
+                && let Some(value) = state.get_mut(&dst)
+            {
+                *value = match &instr {
+                    Instr::Alloc {
+                        kind: AllocKind::Closure { func, .. },
+                        ..
+                    } => VarTarget::Closure(func.clone()),
+                    Instr::Assign {
+                        src: Operand::Const(ConstValue::Undefined),
+                        ..
+                    } => VarTarget::Undefined,
+                    _ => VarTarget::Dynamic,
+                };
+            }
+        }
+        self.builder.push(block, instr);
+        Ok(at)
+    }
+    fn end(&mut self, term: Terminator, span: Span) {
+        if let Some(block) = self.block.take() {
+            self.map
+                .points
+                .insert(Point::Terminator(block), self.index.location(span));
+            self.open.remove(&block);
+            if let Some(values) = self.vars.remove(&block) {
+                let mut propagate = |next| {
+                    let entry = self.vars.entry(next).or_default();
+                    for (&slot, target) in &values {
+                        let prior = entry.entry(slot).or_insert_with(|| target.clone());
+                        if prior != target {
+                            *prior = VarTarget::Dynamic;
+                        }
+                    }
+                };
+                match &term {
+                    Terminator::Branch { then_, else_, .. } => {
+                        propagate(*then_);
+                        propagate(*else_);
+                    }
+                    Terminator::Goto(next) => propagate(*next),
+                    _ => {}
+                }
+            }
+            self.builder.terminate(block, term);
+        }
+    }
+    fn bind(&mut self, b: &BindingIdentifier<'_>) -> Build<LocalId> {
+        let symbol = b.symbol_id.get().ok_or((Reason::Expression, b.span))?;
+        Ok(*self
+            .locals
+            .entry(symbol)
+            .or_insert_with(|| self.builder.local(b.name.as_str())))
+    }
+    fn local(&self, i: &IdentifierReference<'_>) -> Build<Option<LocalId>> {
+        let local = self
+            .index
+            .symbol(i)
+            .and_then(|symbol| self.locals.get(&symbol))
+            .copied();
+        if local.is_some_and(|slot| !self.defined.contains(&slot)) {
+            return Err((Reason::ControlFlow, i.span));
+        }
+        Ok(local)
+    }
+}

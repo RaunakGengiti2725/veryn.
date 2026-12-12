@@ -15,10 +15,10 @@ pub trait UastFrontend: Send + Sync {
     fn analyze(&self, files: &[(&RepoPath, &[u8])]) -> Vec<Outcome>;
 }
 
-pub(crate) fn worker(
+pub(crate) fn worker<T: Send>(
     files: &[(&RepoPath, &[u8])],
-    mut parse: impl FnMut(&RepoPath, &[u8]) -> Outcome + Send,
-) -> Vec<Outcome> {
+    mut parse: impl FnMut(&RepoPath, &[u8]) -> Result<T, UnknownCause> + Send,
+) -> Vec<Result<T, UnknownCause>> {
     thread::scope(|scope| {
         let worker = thread::Builder::new()
             .stack_size(16 * 1024 * 1024)
@@ -35,7 +35,12 @@ pub(crate) fn worker(
         worker
             .ok()
             .and_then(|handle| handle.join().ok())
-            .unwrap_or_else(|| vec![Err(UnknownCause::FrontendPanic); files.len()])
+            .unwrap_or_else(|| {
+                files
+                    .iter()
+                    .map(|_| Err(UnknownCause::FrontendPanic))
+                    .collect()
+            })
     })
 }
 
@@ -46,7 +51,7 @@ mod tests {
     fn one_worker_survives_a_file_panic() {
         let path = RepoPath::new("a.ts").unwrap();
         let mut ids = Vec::new();
-        let results = worker(&[(&path, b"bad"), (&path, b"ok")], |_, bytes| {
+        let results: Vec<Outcome> = worker(&[(&path, b"bad"), (&path, b"ok")], |_, bytes| {
             ids.push(thread::current().id());
             assert_ne!(bytes, b"bad");
             Err(UnknownCause::ParseError)

@@ -1,0 +1,22 @@
+module "src/workspace.ts"
+import d = import("p") default
+import g = import("p").guard
+import ns = import("q") *
+
+fn src/workspace.ts::ops [d=0] (x, y) complete
+bb0:
+  %t0 = call import("p").default.go(x) @call/"go"#0
+  v = await %t0
+  store x.a = v
+  %t1 = proj x.a
+  a = %t1
+  %t2 = proj x.a
+  b = %t2
+  %t3 = call import("q").check(a, b) @call/"check"#0
+  %t4 = await %t3
+  %t5 = alloc array [a, b, 0xF, true, null, "ok"]
+  %t6 = alloc object
+  store %t6.v = v
+  store %t6.y = y
+  %t7 = call import("p").guard(%t5, %t6) @call/"guard"#0
+  return %t7

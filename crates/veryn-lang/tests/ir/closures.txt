@@ -1,0 +1,19 @@
+module "src/workspace.ts"
+import check = import("p").check
+
+fn src/workspace.ts::f [d=0] (user) complete
+bb0:
+  check = alloc closure src/workspace.ts::f::check [d=0] captures ()
+  %t0 = call local(src/workspace.ts::f::check [d=0])(user) @call/"check"#0
+  %t1 = alloc closure src/workspace.ts::f::cb [d=0] captures (user)
+  cb = %t1
+  %t2 = call opaque.global().["new Box"](cb) @call/"new Box"#0
+  return %t2
+
+fn src/workspace.ts::f::cb [d=0] () partial
+bb0:
+  unknown Expression
+
+fn src/workspace.ts::f::check [d=0] (x) complete
+bb0:
+  return x

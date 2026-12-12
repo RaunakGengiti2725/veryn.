@@ -1,5 +1,6 @@
-//! TypeScript source indexing. No policy or lowering dependencies.
+//! TypeScript indexing and lowering without policy dependencies.
 mod keys;
+pub mod lower;
 mod parse;
 mod scope;
 
