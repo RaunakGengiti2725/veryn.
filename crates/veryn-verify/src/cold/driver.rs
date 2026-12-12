@@ -1,5 +1,7 @@
 //! File-level parallelism. Only owned frontend results cross the worker boundary.
 
+mod batch;
+
 use rayon::{ThreadPool, ThreadPoolBuilder, prelude::*};
 use veryn_core::{id::RepoPath, report::Report, snapshot::Snapshot};
 use veryn_lang::{frontend::WORKER_STACK_SIZE, ts::lower};
@@ -56,11 +58,31 @@ impl Driver {
 
     pub(super) fn lower<'a>(
         &self,
-        mut files: Vec<(&'a RepoPath, &[u8])>,
+        files: Vec<(&'a RepoPath, &[u8])>,
         model: &CallModel<'_>,
         seed: Option<u64>,
         observe: &(impl Fn(Phase, &RepoPath) + Sync),
     ) -> Vec<(&'a RepoPath, lower::Outcome)> {
+        self.schedule(files, seed, observe, |path, bytes| {
+            lower::file_on_worker(path, bytes, |call| {
+                observe(
+                    Phase::Classifying {
+                        worker: self.pool.current_thread_index(),
+                    },
+                    path,
+                );
+                bind::classify(model, call)
+            })
+        })
+    }
+
+    fn schedule<'a, T: Send>(
+        &self,
+        mut files: Vec<(&'a RepoPath, &[u8])>,
+        seed: Option<u64>,
+        observe: &(impl Fn(Phase, &RepoPath) + Sync),
+        process: impl Fn(&RepoPath, &[u8]) -> T + Sync,
+    ) -> Vec<(&'a RepoPath, T)> {
         let mut rng = seed.map(SplitMix64);
         if let Some(rng) = &mut rng {
             rng.shuffle(&mut files);
@@ -81,15 +103,7 @@ impl Driver {
                         },
                         path,
                     );
-                    let result = lower::file_on_worker(path, bytes, |call| {
-                        observe(
-                            Phase::Classifying {
-                                worker: self.pool.current_thread_index(),
-                            },
-                            path,
-                        );
-                        bind::classify(model, call)
-                    });
+                    let result = process(path, bytes);
                     (path, result)
                 })
                 .collect()

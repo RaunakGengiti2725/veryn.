@@ -5,7 +5,7 @@ mod cp01;
 mod expr;
 mod flow;
 mod require;
-pub use require::{RequireArgument, RequireBinding, RequireSite};
+pub use require::{RequireArgument, RequireBinding, RequireOrigin, RequireSite};
 #[cfg(test)]
 mod tests;
 
@@ -81,6 +81,8 @@ pub struct SourceMap {
     /// `sites`. External struct literals must supply this field or use
     /// `..SourceMap::default()` when constructing a partial map.
     pub requires: BTreeMap<SiteKey, RequireSite>,
+    /// One origin decision per indexed direct request, including non-emitted calls.
+    pub require_origins: BTreeMap<SiteKey, RequireOrigin>,
     /// Direct literals by classified site and unshifted argument position.
     pub literals: BTreeMap<SiteKey, BTreeMap<usize, LiteralArg>>,
     pub spread: BTreeMap<SiteKey, Vec<usize>>,
@@ -117,9 +119,9 @@ pub fn file_on_worker(
 }
 
 fn lower_one(path: &RepoPath, bytes: &[u8], classify: impl Fn(&Call) -> SiteKind) -> Outcome {
-    parse::with_index(path, bytes, |semantic, offset, mut symbols| {
+    parse::with_index(path, bytes, |semantic, offset, mut symbols, bindings| {
         symbols.classify(&classify);
-        lower_module(path, bytes, semantic, offset, symbols)
+        lower_module(path, bytes, semantic, offset, symbols, bindings)
     })
 }
 
@@ -222,12 +224,74 @@ impl Index<'_, '_> {
     }
 }
 
+pub(crate) type Members = BTreeMap<SiteKey, (SiteKey, String)>;
+
+pub(crate) fn file_with_members(
+    path: &RepoPath,
+    bytes: &[u8],
+    classify: impl Fn(&Call) -> SiteKind + Send,
+) -> Result<(Lowered, Members), UnknownCause> {
+    frontend::worker(&[(path, bytes)], move |path, bytes| {
+        lower_with_syntax(path, bytes, &classify).map(|(out, syntax)| (out, syntax.members))
+    })
+    .pop()
+    .ok_or(UnknownCause::FrontendPanic)?
+}
+
+#[derive(Default)]
+pub(crate) struct ResolutionSyntax {
+    pub members: Members,
+    pub identifiers: BTreeSet<SiteKey>,
+}
+
+pub(crate) fn resolution_on_worker(
+    path: &RepoPath,
+    bytes: &[u8],
+    classify: impl Fn(&Call) -> SiteKind,
+) -> Result<(Lowered, ResolutionSyntax), UnknownCause> {
+    frontend::recover(|| lower_with_syntax(path, bytes, classify))
+}
+
+fn lower_with_syntax(
+    path: &RepoPath,
+    bytes: &[u8],
+    classify: impl Fn(&Call) -> SiteKind,
+) -> Result<(Lowered, ResolutionSyntax), UnknownCause> {
+    parse::with_index(path, bytes, |sem, offset, mut symbols, bindings| {
+        symbols.classify(classify);
+        let mut syntax = ResolutionSyntax::default();
+        let lowered = lower_indexed(
+            path,
+            bytes,
+            sem,
+            offset,
+            symbols,
+            bindings,
+            Some(&mut syntax),
+        )?;
+        Ok((lowered, syntax))
+    })
+}
+
 fn lower_module(
     path: &RepoPath,
     bytes: &[u8],
     sem: &Semantic<'_>,
     offset: u32,
     symbols: Symbols,
+    bindings: &super::scope::Bindings,
+) -> Outcome {
+    lower_indexed(path, bytes, sem, offset, symbols, bindings, None)
+}
+
+fn lower_indexed(
+    path: &RepoPath,
+    bytes: &[u8],
+    sem: &Semantic<'_>,
+    offset: u32,
+    symbols: Symbols,
+    bindings: &super::scope::Bindings,
+    mut syntax: Option<&mut ResolutionSyntax>,
 ) -> Outcome {
     let mut lines = vec![0];
     for (i, &b) in bytes.iter().enumerate() {
@@ -286,6 +350,20 @@ fn lower_module(
                 let args = match node.kind() {
                     AstKind::CallExpression(c) => {
                         if let Some(request) = require::inspect(c, sem) {
+                            // A sequence ending in an identifier can produce the
+                            // same operand as the identifier itself.
+                            if let Some(extra) = syntax.as_deref_mut()
+                                && let [arg] = c.arguments.as_slice()
+                                && matches!(
+                                    arg.as_expression().map(Expression::get_inner_expression),
+                                    Some(Expression::Identifier(_))
+                                )
+                            {
+                                extra.identifiers.insert(call.site.clone());
+                            }
+                            let origin =
+                                request.origin(bindings.loader_scope_clear(sem.nodes(), id));
+                            map.require_origins.insert(call.site.clone(), origin);
                             map.requires.insert(call.site.clone(), request);
                         }
                         &c.arguments
@@ -325,6 +403,9 @@ fn lower_module(
     }
     if functions.next().is_some() || calls.next().is_some() {
         return Err(UnknownCause::UnsupportedConstruct);
+    }
+    if let Some(syntax) = syntax {
+        require::link_members(&index, &locations, &mut syntax.members);
     }
     let mut lowered = Vec::new();
     let mut coverage = ModuleCoverage::default();

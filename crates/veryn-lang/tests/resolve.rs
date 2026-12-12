@@ -1,9 +1,19 @@
 #[path = "resolve/calls.rs"]
 mod calls;
+#[path = "resolve/classified.rs"]
+mod classified;
 #[path = "resolve/configured.rs"]
 mod configured;
 #[path = "resolve/graph.rs"]
 mod graph;
+#[path = "resolve/require.rs"]
+mod require;
+#[path = "resolve/require_members.rs"]
+mod require_members;
+#[path = "resolve/settings.rs"]
+mod settings;
+#[path = "resolve/worker.rs"]
+mod worker;
 
 use veryn_core::{
     id::RepoPath,

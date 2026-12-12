@@ -40,7 +40,7 @@ pub struct Lookup {
 }
 
 pub struct ExportGraph<'a> {
-    resolver: Resolver<'a>,
+    pub(super) resolver: Resolver<'a>,
     index: BTreeMap<&'a RepoPath, Outcome>,
 }
 
@@ -84,6 +84,16 @@ impl<'a> ExportGraph<'a> {
             Some(Err(cause)) => Err(ExportFailure::Unindexable(*cause)),
             Some(Ok(symbols)) => Ok(symbols),
         }
+    }
+
+    pub(super) fn importer_bytes(&self, path: &RepoPath) -> Result<&'a [u8], ExportFailure> {
+        self.importer_index(path)?;
+        self.resolver
+            .snapshot
+            .files()
+            .get(path)
+            .map(|file| file.text().as_bytes())
+            .ok_or(ExportFailure::Path(Failure::MissingImporter))
     }
 
     /// Selecting the first module and reading a local key are free. Each

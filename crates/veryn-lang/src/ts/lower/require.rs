@@ -35,6 +35,25 @@ pub struct RequireSite {
     pub argument: RequireArgument,
 }
 
+/// A host candidate permits discovery under an explicit CommonJS assumption,
+/// even when lowering emitted no call. Lookup still needs a supported request.
+/// Matching an instruction requires an exact emission at the classified site.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RequireOrigin {
+    HostCandidate,
+    Unproven,
+}
+
+impl RequireSite {
+    pub(super) fn origin(&self, scope_clear: bool) -> RequireOrigin {
+        if scope_clear && self.binding == RequireBinding::Unresolved && !self.optional {
+            RequireOrigin::HostCandidate
+        } else {
+            RequireOrigin::Unproven
+        }
+    }
+}
+
 pub(super) fn inspect(call: &CallExpression<'_>, semantic: &Semantic<'_>) -> Option<RequireSite> {
     let Expression::Identifier(id) = call.callee.get_inner_expression() else {
         return None;
@@ -61,4 +80,40 @@ pub(super) fn inspect(call: &CallExpression<'_>, semantic: &Semantic<'_>) -> Opt
         optional: call.optional,
         argument,
     })
+}
+
+// Both classified keys are available only after indexing the inner call.
+// Use the exact object node even when several calls share a start byte.
+pub(super) fn link_members(
+    index: &super::Index<'_, '_>,
+    locations: &super::BTreeMap<super::SemanticKey, super::SourceMap>,
+    members: &mut super::Members,
+) {
+    for (&id, outer) in &index.calls {
+        let super::AstKind::CallExpression(call) = index.sem.nodes().kind(id) else {
+            continue;
+        };
+        let Expression::StaticMemberExpression(member) = call.callee.get_inner_expression() else {
+            continue;
+        };
+        let Expression::CallExpression(loader) = member.object.get_inner_expression() else {
+            continue;
+        };
+        let Some(inner) = index.calls.get(&loader.node_id.get()) else {
+            continue;
+        };
+        let map = &locations[outer.site.function()];
+        if !call.optional
+            && !member.optional
+            && !loader.optional
+            && !map.spread.contains_key(&outer.site)
+            && inner.site.function() == outer.site.function()
+            && map.requires.contains_key(&inner.site)
+        {
+            members.insert(
+                outer.site.clone(),
+                (inner.site.clone(), member.property.name.as_str().to_owned()),
+            );
+        }
+    }
 }
