@@ -52,13 +52,16 @@ impl Context<'_, '_, '_> {
         } else {
             frame.resume = Some(dest);
         }
+        if exiting && let Some(source) = frame.close_source {
+            self.close_iterator(source, span)?;
+        }
         self.end(Terminator::Goto(dest), span);
         Ok(())
     }
 
     // A later back edge cannot repair a call emitted with a stale target.
     // Include declaration initializers, which need not have write references.
-    fn invalidate_targets(&mut self, header: BlockId, region: Span) {
+    pub(super) fn invalidate_targets(&mut self, header: BlockId, region: Span) {
         let Some(state) = self.vars.get_mut(&header) else {
             return;
         };
@@ -77,6 +80,9 @@ impl Context<'_, '_, '_> {
         for (_, node) in sem.nodes().iter_enumerated() {
             let binding = match node.kind() {
                 AstKind::VariableDeclarator(d) if d.init.is_some() => d.id.get_binding_identifier(),
+                // Iteration declarations write on every trip without an initializer.
+                AstKind::ForInStatement(f) => iteration::binding(&f.left),
+                AstKind::ForOfStatement(f) => iteration::binding(&f.left),
                 AstKind::Function(f) if f.body.is_some() => f.id.as_ref(),
                 _ => continue,
             };
@@ -119,11 +125,7 @@ impl Context<'_, '_, '_> {
             self.condition(cond, enter, exit)?;
             self.block = Some(enter);
         }
-        self.statement(body)?;
-        if let Some(resume) = self.loops.last().ok_or((Reason::ControlFlow, span))?.resume {
-            self.end(Terminator::Goto(resume), body.span());
-            self.block = Some(resume);
-        }
+        self.loop_body(body, span)?;
         if self.block.is_some() {
             if let Some(step) = update {
                 self.discarded_update(step)?;
@@ -143,6 +145,21 @@ impl Context<'_, '_, '_> {
                 self.condition(cond, repeat, exit)?;
                 self.block = Some(repeat);
             }
+        }
+        self.finish_loop(header, span)
+    }
+
+    pub(super) fn loop_body(&mut self, body: &Statement<'_>, span: Span) -> Build<()> {
+        self.statement(body)?;
+        if let Some(resume) = self.loops.last().ok_or((Reason::ControlFlow, span))?.resume {
+            self.end(Terminator::Goto(resume), body.span());
+            self.block = Some(resume);
+        }
+        Ok(())
+    }
+
+    pub(super) fn finish_loop(&mut self, header: BlockId, span: Span) -> Build<()> {
+        if self.block.is_some() {
             // emit checks writes after capture. Across a back edge even a
             // write before capture may change a live slot on the next trip.
             if !self
