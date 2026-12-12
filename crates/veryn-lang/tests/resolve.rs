@@ -1,5 +1,7 @@
 #[path = "resolve/calls.rs"]
 mod calls;
+#[path = "resolve/configured.rs"]
+mod configured;
 #[path = "resolve/graph.rs"]
 mod graph;
 

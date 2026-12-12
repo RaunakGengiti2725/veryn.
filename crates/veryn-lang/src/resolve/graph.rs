@@ -1,6 +1,6 @@
 //! Bounded lookup of explicit runtime function exports in a single snapshot.
 
-use super::{Failure, Request, Resolution, Resolver};
+use super::{ConfiguredEdges, Failure, Resolution, Resolver};
 use crate::{
     frontend::{Outcome, UastFrontend},
     symbols::{OtherExport, Symbols},
@@ -95,8 +95,34 @@ impl<'a> ExportGraph<'a> {
         name: &str,
         hop_limit: usize,
     ) -> Lookup {
+        self.resolve_with_configured(
+            importer,
+            specifier,
+            name,
+            hop_limit,
+            &ConfiguredEdges::default(),
+        )
+    }
+
+    /// Consult explicit configuration dependencies at each reached request,
+    /// including named forwards. A configured request stops the walk.
+    pub fn resolve_with_configured(
+        &self,
+        importer: &RepoPath,
+        specifier: &str,
+        name: &str,
+        hop_limit: usize,
+        configured: &ConfiguredEdges,
+    ) -> Lookup {
         let mut trace = Vec::new();
-        let target = self.walk(importer.clone(), specifier, name, hop_limit, &mut trace);
+        let target = self.walk(
+            importer.clone(),
+            specifier,
+            name,
+            hop_limit,
+            configured,
+            &mut trace,
+        );
         Lookup { target, trace }
     }
 
@@ -106,11 +132,14 @@ impl<'a> ExportGraph<'a> {
         mut specifier: &'g str,
         mut name: &'g str,
         mut remaining: usize,
+        configured: &ConfiguredEdges,
         trace: &mut Vec<Step>,
     ) -> Result<SemanticKey, ExportFailure> {
         let mut visited = BTreeSet::new();
         loop {
-            let resolution = self.resolver.resolve(&importer, Request::Script(specifier));
+            let resolution = self
+                .resolver
+                .resolve(&importer, configured.request(&importer, specifier));
             let selected = resolution.target.clone();
             trace.push(Step {
                 importer,

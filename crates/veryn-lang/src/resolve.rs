@@ -5,7 +5,10 @@
 //! change the winner without changing the selected file.
 
 pub mod calls;
+mod configured;
 pub mod graph;
+
+pub use configured::ConfiguredEdges;
 
 use std::collections::{BTreeMap, BTreeSet};
 use veryn_core::{
