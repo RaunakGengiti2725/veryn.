@@ -5,6 +5,7 @@
 pub mod closure;
 pub mod compile;
 pub mod dm;
+mod loader;
 pub mod must;
 pub mod transfer;
 pub mod verdict;
@@ -35,6 +36,7 @@ pub struct FactKey {
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum OriginKey {
     Guard(SiteKey),
+    Loader(SiteKey),
     Join(BTreeSet<SiteKey>),
 }
 
@@ -50,6 +52,8 @@ pub enum Unsupported {
     /// The call rule itself has a context requirement, even if no fact
     /// was live when it ran. Its site lets a consumer check relevance.
     ConditionalCall { site: SiteKey },
+    /// An unavailable loader key matters only on paths that use its result.
+    LoaderKey { site: SiteKey },
     /// No argument at that position or no known current projection.
     Unbound { site: SiteKey, role: ArgRole },
 }

@@ -168,20 +168,20 @@ fn canonical_json_baseline() {
 }
 
 #[test]
-fn zero_obligations_still_reports_skips_exclusions_and_unknown_functions() {
-    // Both the empty statement and a valid update of an unlisted table
-    // leave this SQL site in the unmodeled inventory.
-    for statement in ["", "UPDATE unlisted SET value = 1 WHERE id = 2"] {
-        check_inventory(statement);
+fn sql_inventory_preserves_skips_exclusions_and_unknown_functions() {
+    for matched in [false, true] {
+        for statement in ["", "UPDATE unlisted SET value = 1 WHERE id = 2"] {
+            check_inventory(statement, matched);
+        }
     }
 }
 
-fn check_inventory(statement: &str) {
+fn check_inventory(statement: &str, matched: bool) {
+    use serde_json::json;
     let root = scratch();
     fs::create_dir(root.join("node_modules")).unwrap();
     fs::write(root.join("other.js"), "// skipped").unwrap();
-    fs::write(
-        root.join("policy.toml"),
+    let mut policy = String::from(
         r#"schema_version = 0
 [[sink]]
 callee = { import="./db", name="query" }
@@ -192,18 +192,74 @@ dialect = "sqlite"
 key = "id"
 action_for = { UPDATE="update" }
 "#,
-    )
-    .unwrap();
+    );
+    if matched {
+        policy.push_str("[[entrypoint]]\nmatch={file=\"src/workspace.ts\",export=\"go\"}\nprincipal=\"param:0\"\n");
+    }
+    fs::write(root.join("policy.toml"), policy).unwrap();
+    let param = if matched { "u" } else { "" };
     fs::write(
         root.join(SOURCE),
         format!(
             r#"import {{ query }} from "./db";
-export function go() {{ query("{statement}", []); }}
+export function go({param}) {{ query("{statement}", []); }}
 class A {{ @dec run() {{}} }}
 "#
         ),
     )
     .unwrap();
+    let doc: serde_json::Value = serde_json::from_str(&run(&root, "json", false)).unwrap();
+    let site = format!("{SOURCE}:2:{}", if matched { 25 } else { 24 });
+    let tasks = doc["obligations"].as_array().unwrap();
+    let inventory = &doc["coverage"];
+    assert_eq!(
+        inventory["skipped_files"],
+        json!([{"path":"other.js","reason":"unsupported_language"}])
+    );
+    assert_eq!(inventory["excluded_dirs"], json!(["node_modules"]));
+    assert_eq!(
+        inventory["unknown_functions"],
+        json!([{"repo_path":SOURCE,"qualified_symbol":"A::run","disambiguator":0}])
+    );
+    assert_eq!(doc["unknowns"][0]["cause"], "UnmodeledDecorator");
+    assert_eq!(doc["unknowns"][0]["at"], "src/workspace.ts:3:11");
+    if statement.is_empty() {
+        assert_eq!(tasks.len(), 1);
+        assert_eq!(inventory["unmodeled_sinks"], json!([]));
+        let task = &tasks[0];
+        let causes = if matched {
+            vec!["UnsupportedSql"]
+        } else {
+            vec!["InterproceduralNotSupported", "UnsupportedSql"]
+        };
+        assert_eq!(
+            task["site"],
+            json!({"kind":"sink","callee_hint":"query","ordinal":0,"at":site})
+        );
+        assert_eq!(task["state"], json!({"Unknown":causes}));
+        assert_eq!(task["evidence"][0]["unknown_causes"], json!(causes));
+        assert_eq!(task["evidence"][0]["fact_origins"], json!([]));
+        assert!(task["evidence"][0]["path_witness"].is_null());
+        let causes = causes.join(",");
+        assert_eq!(
+            run(&root, "summary", false),
+            format!(
+                concat!(
+                    "veryn. summary v0\n",
+                    "obligations=1 established=0 static_candidate=0 unknown=1 conflict=0 unresolved=0\n",
+                    "Unknown({}) src/workspace.ts::go sink=query#0 at={} need=Allowed(?,?,?)\n",
+                    "coverage files=1 skipped=1 excluded_dirs=1 functions=2 complete=1 partial=0 unknown=1 unmodeled_sinks=0\n",
+                ),
+                causes, site
+            )
+        );
+        return;
+    }
+    assert!(tasks.is_empty());
+    assert_eq!(
+        inventory["unmodeled_sinks"],
+        json!([{"site":{"function":{"repo_path":SOURCE,"qualified_symbol":"go","disambiguator":0},"kind":"sink","callee_hint":"query","ordinal":0},"at":site}])
+    );
     assert_eq!(
         run(&root, "summary", false),
         concat!(

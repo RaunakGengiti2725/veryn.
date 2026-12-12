@@ -134,6 +134,11 @@ pub trait CallModel {
     fn effect(&self, _callee: &Callee, _site: &SiteKey) -> CallEffect {
         CallEffect::Opaque
     }
+
+    /// Repeated awaits of this call may expose the same object.
+    fn returns_row(&self, _callee: &Callee) -> bool {
+        false
+    }
 }
 
 /// Treats every call as opaque (the trait's default).
@@ -250,6 +255,7 @@ pub struct ValueNumbering {
     instrs: BTreeMap<InstrRef, InstrValues>,
     reads: BTreeMap<(Point, LocalId), ValueId>,
     phi_inputs: BTreeMap<ValueId, BTreeSet<ValueId>>,
+    rows: Rows,
     rounds: u32,
 }
 
@@ -308,6 +314,12 @@ impl ValueNumbering {
     /// denotes (§7.4), interning it if no read produced it.
     pub fn entry_proj(&mut self, param_index: u32, field: &Field) -> Option<ValueId> {
         let base = self.param(param_index)?;
+        self.initial_projection(base, field)
+    }
+
+    /// Projection at the creation of a fresh value, before any store. Never
+    /// use this to answer a later field read, which needs the current epoch.
+    pub(crate) fn initial_projection(&mut self, base: ValueId, field: &Field) -> Option<ValueId> {
         let key = ValueKey::Proj {
             base,
             field: field.clone(),
@@ -322,6 +334,11 @@ impl ValueNumbering {
         self.ids.insert(key, id);
         self.labels.push(label);
         Some(id)
+    }
+
+    /// Possible source promises for invalidation through another await.
+    pub(crate) fn row_sources(&self, row: ValueId) -> impl Iterator<Item = ValueId> + '_ {
+        self.rows.get(&row).into_iter().flatten().copied()
     }
 
     /// A reachable block's values; `None` when unreachable.
@@ -346,6 +363,7 @@ impl ValueNumbering {
                 values: &self.values,
                 roots: &values.escaped_at_exit,
                 phi_inputs: &self.phi_inputs,
+                rows: &self.rows,
             }
             .contains(value)
         })
@@ -382,6 +400,7 @@ pub(crate) fn number_with_projection(
         cfg: &cfg,
         interner: Interner::default(),
         phi_inputs: BTreeMap::new(),
+        rows: Rows::default(),
     };
     let entry_state = run.entry_state();
     let block_count = function.blocks().len();
@@ -434,6 +453,7 @@ pub(crate) fn number_with_projection(
     let Run {
         interner,
         phi_inputs,
+        rows,
         ..
     } = run;
     let def_labels = def_labels(function, &cfg);
@@ -458,6 +478,7 @@ pub(crate) fn number_with_projection(
             instrs: record.instrs,
             reads: record.reads,
             phi_inputs,
+            rows,
             rounds,
         },
         record.projection,
@@ -531,6 +552,7 @@ struct Record {
 fn may_alias(
     values: &[ValueKey],
     inputs: &BTreeMap<ValueId, BTreeSet<ValueId>>,
+    rows: &Rows,
     left: ValueId,
     right: ValueId,
 ) -> bool {
@@ -541,13 +563,15 @@ fn may_alias(
         values[left.index()],
         ValueKey::Phi(..) | ValueKey::Proj { .. }
     ) && !matches!(values[right.index()], ValueKey::Phi(..))
+        && !rows.contains_key(&left)
     {
         return false;
     }
     let mut pending = vec![(left, right)];
     let mut seen = BTreeSet::new();
     while let Some((a, b)) = pending.pop() {
-        if a == b {
+        if a == b || matches!((rows.get(&a), rows.get(&b)), (Some(x), Some(y)) if !x.is_disjoint(y))
+        {
             return true;
         }
         if !seen.insert((a, b)) {
@@ -575,11 +599,16 @@ fn may_alias(
     false
 }
 
+/// Fresh await result -> possible source promises. These are aliases for
+/// writes and escape only. Never use the alternatives to prove equality.
+type Rows = BTreeMap<ValueId, BTreeSet<ValueId>>;
+
 /// Escape closure over a set of roots.
 struct Escape<'a> {
     values: &'a [ValueKey],
     roots: &'a BTreeSet<ValueId>,
     phi_inputs: &'a BTreeMap<ValueId, BTreeSet<ValueId>>,
+    rows: &'a Rows,
 }
 
 impl Escape<'_> {
@@ -598,10 +627,12 @@ impl Escape<'_> {
             // Escaping a projected phi input also escapes the corresponding
             // projection through the phi, and conversely. Do not promote
             // possible aliases into new escape roots.
-            if matches!(self.values[next.index()], ValueKey::Proj { .. })
+            if (matches!(self.values[next.index()], ValueKey::Proj { .. })
+                || self.rows.contains_key(&next))
                 && self.roots.iter().any(|root| {
-                    matches!(self.values[root.index()], ValueKey::Proj { .. })
-                        && may_alias(self.values, self.phi_inputs, next, *root)
+                    (matches!(self.values[root.index()], ValueKey::Proj { .. })
+                        || self.rows.contains_key(root))
+                        && may_alias(self.values, self.phi_inputs, self.rows, next, *root)
                 })
             {
                 return true;
@@ -627,6 +658,7 @@ struct Run<'a> {
     interner: Interner,
     /// Every input any phi ever had, across rounds (conservative for escape closure).
     phi_inputs: BTreeMap<ValueId, BTreeSet<ValueId>>,
+    rows: Rows,
 }
 
 impl Run<'_> {
@@ -820,12 +852,14 @@ impl Run<'_> {
 
     fn phi_connected(&self, state: &State, base: ValueId) -> BTreeSet<ValueId> {
         if self.phi_inputs.is_empty()
+            && self.rows.is_empty()
             && !matches!(self.interner.values[base.index()], ValueKey::Proj { .. })
         {
             return BTreeSet::from([base]);
         }
         let mut connected = self.live_values(state);
-        connected.retain(|&v| may_alias(&self.interner.values, &self.phi_inputs, base, v));
+        connected
+            .retain(|&v| may_alias(&self.interner.values, &self.phi_inputs, &self.rows, base, v));
         connected.insert(base);
         connected
     }
@@ -836,6 +870,7 @@ impl Run<'_> {
             values: &self.interner.values,
             roots: &state.escaped,
             phi_inputs: &self.phi_inputs,
+            rows: &self.rows,
         };
         let clobbered: BTreeSet<ValueId> = self
             .live_values(state)
@@ -859,6 +894,7 @@ impl Run<'_> {
             values: &self.interner.values,
             roots: &state.escaped,
             phi_inputs: &self.phi_inputs,
+            rows: &self.rows,
         }
         .contains(value)
     }
@@ -932,6 +968,27 @@ impl Run<'_> {
         })
     }
 
+    fn record_row(&mut self, result: ValueId, source: ValueId) {
+        let mut work = vec![source];
+        let mut seen = BTreeSet::new();
+        while let Some(id) = work.pop() {
+            if !seen.insert(id) {
+                continue;
+            }
+            if let Some(inputs) = self.phi_inputs.get(&id) {
+                work.extend(inputs);
+            } else if let Some(promises) = self.rows.get(&id) {
+                work.extend(promises);
+            } else if let ValueKey::Def(at) = self.interner.values[id.index()]
+                && let Instr::Call { callee, .. } =
+                    &self.function.blocks()[at.block.index()].instrs()[at.index as usize]
+                && self.model.returns_row(callee)
+            {
+                self.rows.entry(result).or_default().insert(id);
+            }
+        }
+    }
+
     fn step(&mut self, state: &mut State, at: InstrRef, instr: &Instr) -> InstrValues {
         let mut effects = InstrValues::default();
         let fresh = ValueKey::Def(at);
@@ -975,6 +1032,7 @@ impl Run<'_> {
                 effects.suspends = true;
                 let source = self.operand(state, src);
                 let result = self.interner.intern(fresh);
+                self.record_row(result, source);
                 if self.is_escaped(state, source) {
                     self.escape(state, result, &mut effects.escaped);
                 }

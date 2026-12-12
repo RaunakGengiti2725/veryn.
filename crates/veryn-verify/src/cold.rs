@@ -1,4 +1,7 @@
-//! Sequential TypeScript analysis of an immutable snapshot.
+//! Cold analysis of an immutable snapshot, sequentially or on an explicit pool.
+
+mod driver;
+pub use driver::{Driver, Phase};
 
 use crate::{
     bind,
@@ -8,6 +11,7 @@ use crate::{
 };
 use veryn_core::{
     evidence::UnknownCause,
+    id::RepoPath,
     ir::FunctionCoverage,
     report::{Bounds, Coverage, Function, Inputs, Inventory, Report, Skipped, Unknown},
     snapshot::Snapshot,
@@ -16,6 +20,10 @@ use veryn_lang::{prescan, ts::lower};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    #[error("invalid worker count {0}")]
+    InvalidThreads(usize),
+    #[error("could not start analysis workers: {0}")]
+    Pool(#[from] rayon::ThreadPoolBuildError),
     #[error(transparent)]
     Policy(#[from] policy::PolicyError),
     #[error(transparent)]
@@ -27,7 +35,16 @@ pub const EXTENSIONS: [&str; 3] = ["ts", "mts", "cts"];
 
 const IR_VERSION: u32 = 0;
 
+/// Sequential reference for callers without a pool. Use [Driver] to run files in parallel.
 pub fn analyze(snapshot: &Snapshot) -> Result<Report, Error> {
+    run(snapshot, None, |_, _| {})
+}
+
+fn run(
+    snapshot: &Snapshot,
+    parallel: Option<(&Driver, Option<u64>)>,
+    observe: impl Fn(Phase, &RepoPath) + Sync,
+) -> Result<Report, Error> {
     let policy = policy::parse(snapshot.policy().text())?;
     let model = CallModel::new(&policy);
     let limits = Limits::default();
@@ -78,8 +95,15 @@ pub fn analyze(snapshot: &Snapshot) -> Result<Report, Error> {
         .iter()
         .map(|(path, file)| (path, file.text().as_bytes()))
         .collect();
-    let outcomes = lower::batch(&files, |call| bind::classify(&model, call));
-    for ((path, _), result) in files.into_iter().zip(outcomes) {
+    let outcomes = match parallel {
+        Some((driver, seed)) => driver.lower(files, &model, seed, &observe),
+        None => {
+            let batch = lower::batch(&files, |call| bind::classify(&model, call));
+            files.into_iter().map(|(path, _)| path).zip(batch).collect()
+        }
+    };
+    for (path, result) in outcomes {
+        observe(Phase::Merging, path);
         let lowered = match result {
             Ok(module) => module,
             Err(cause) => {

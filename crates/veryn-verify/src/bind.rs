@@ -1,5 +1,7 @@
-//! Explicit sink discovery and Step E. The source index can retain sites
+//! Sink discovery and binding. The source index can retain sites
 //! absent from the CFG. Only an emitted, resolved call can justify a proof.
+
+mod sql;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
@@ -102,6 +104,7 @@ struct Scope<'a> {
     map: &'a SourceMap,
     points: Locations,
     calls: BTreeMap<&'a SiteKey, (InstrRef, &'a Callee, usize)>,
+    loader_spreads: compile::LoaderSpreads<'a>,
 }
 
 impl<'a> Scope<'a> {
@@ -109,6 +112,7 @@ impl<'a> Scope<'a> {
         lowered: &'a Lowered,
         key: &SemanticKey,
         policy: &'a Policy,
+        model: &CallModel<'a>,
         inputs: ContentDigest,
     ) -> Result<Self, compile::Error> {
         let map = lowered
@@ -155,6 +159,25 @@ impl<'a> Scope<'a> {
                     .unwrap_or(UnknownCause::UnsupportedConstruct),
             );
         }
+        // A spread import is opaque in the IR. Keep exact indexed identity
+        // solely for key-position and context diagnostics on its awaited row.
+        let mut loader_spreads = BTreeMap::new();
+        if !map.spread.is_empty() {
+            for call in &lowered.symbols.calls {
+                if call.site.function() == key
+                    && !call.construction
+                    && let Some(target) = &call.resolved
+                    && let CallClass::Loader(rule) = model.classify(target)
+                    && let Some((_, Callee::Opaque { .. }, _)) = calls.get(&call.site)
+                    && let Some(spreads) = map.spread.get(&call.site)
+                {
+                    let shifted = spreads
+                        .iter()
+                        .any(|&i| i <= rule.returns_row.key_arg as usize);
+                    loader_spreads.insert(call.site.clone(), (rule, shifted));
+                }
+            }
+        }
         Ok(Self {
             policy,
             inputs,
@@ -163,6 +186,7 @@ impl<'a> Scope<'a> {
             map,
             points,
             calls,
+            loader_spreads,
         })
     }
 
@@ -211,31 +235,59 @@ impl<'a> Scope<'a> {
                         field: field.clone(),
                     },
                 };
-                return compile::check_bound(
-                    function,
-                    self.policy,
-                    &sink,
-                    &self.points,
-                    self.inputs,
-                    Limits::default(),
-                );
+                return self.check(function, &sink, None);
             }
         }
         if causes.is_empty() {
             causes.insert(UnknownCause::UnsupportedConstruct);
         }
+        self.unknown(
+            site,
+            rule.action.clone(),
+            format!("arg-role:{}", rule.resource),
+            causes,
+        )
+    }
+
+    fn check(
+        &self,
+        function: &FunctionIr,
+        sink: &Sink,
+        array: Option<InstrRef>,
+    ) -> Result<Evaluation, compile::Error> {
+        compile::check_bound(
+            function,
+            self.policy,
+            sink,
+            &self.points,
+            self.inputs,
+            Limits::default(),
+            compile::IndexedCall {
+                loader_spreads: &self.loader_spreads,
+                array,
+            },
+        )
+    }
+
+    fn unknown(
+        &self,
+        site: &SiteKey,
+        action: String,
+        resource_binding: String,
+        causes: BTreeSet<UnknownCause>,
+    ) -> Result<Evaluation, compile::Error> {
         let obligation = Obligation {
             slice_root: site.function().clone(),
             site: site.clone(),
             stable_requirement: StableRequirement {
                 pred: PredicateKind::Allowed,
-                action: rule.action.clone(),
+                action,
                 principal_role: self
                     .entry
                     .principal
                     .as_ref()
                     .map_or_else(|| "<unbound>".into(), ToString::to_string),
-                resource_binding: format!("arg-role:{}", rule.resource),
+                resource_binding,
             },
         };
         verdict::indexed_unknown(obligation, *self.policy.version(), self.inputs, causes)
@@ -267,7 +319,7 @@ pub(crate) fn collect(
         let scope = match scopes.entry(key) {
             std::collections::btree_map::Entry::Occupied(e) => e.into_mut(),
             std::collections::btree_map::Entry::Vacant(e) => {
-                e.insert(Scope::new(lowered, key, policy, inputs)?)
+                e.insert(Scope::new(lowered, key, policy, model, inputs)?)
             }
         };
         let source = scope
@@ -276,14 +328,18 @@ pub(crate) fn collect(
             .get(&call.site)
             .ok_or(compile::Error::InvalidCoordinate)?;
         let at = location(key.repo_path(), source)?;
-        let CallClass::Explicit(rule) = class else {
+        let result = match class {
+            CallClass::Explicit(rule) => Some(scope.evaluate(call, rule)?),
+            CallClass::Sink(rule) => scope.sql(call, rule)?,
+            _ => continue,
+        };
+        let Some(result) = result else {
             report.coverage.unmodeled_sinks.insert(Unmodeled {
                 site: call.site.clone(),
                 at,
             });
             continue;
         };
-        let result = scope.evaluate(call, rule)?;
         let taints = result
             .dm
             .into_iter()

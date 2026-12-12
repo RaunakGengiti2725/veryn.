@@ -8,7 +8,7 @@ use veryn_core::evidence::{
     NearMiss, PathWitness, UnknownCause, WitnessStep,
 };
 use veryn_core::id::{ContentDigest, ObligationId, SiteKey};
-use veryn_core::ir::{Instr, InstrRef, Operand, Point};
+use veryn_core::ir::{Instr, InstrRef, Point};
 use veryn_core::task::{EvidenceLedger, Obligation, Requirement, VerificationTask};
 
 use super::closure::Closure;
@@ -229,7 +229,7 @@ impl<'a> Calls<'a> {
 
 fn sites(origin: &OriginKey) -> impl Iterator<Item = &SiteKey> {
     let (guard, joined) = match origin {
-        OriginKey::Guard(site) => (Some(site), None),
+        OriginKey::Guard(site) | OriginKey::Loader(site) => (Some(site), None),
         OriginKey::Join(all) => (None, Some(all)),
     };
     guard.into_iter().chain(joined.into_iter().flatten())
@@ -345,19 +345,8 @@ fn witness(
 ) -> Result<PathWitness, Error> {
     let vn = &analysis.values;
     let resource = vn.label(goal.resource);
-    let index = match cx.sink.resource {
-        super::compile::Resource::Argument { index, .. }
-        | super::compile::Resource::SqlKey { index, .. } => index,
-    };
     let sink = cx.sink.at;
-    let instr = &cx.function.blocks()[sink.block.index()].instrs()[sink.index as usize];
-    let local = match instr {
-        Instr::Call { args, .. } => args.get(index as usize).and_then(|arg| match arg {
-            Operand::Local(id) => Some(*id),
-            _ => None,
-        }),
-        _ => None,
-    };
+    let (read, mut local) = goal.read;
     let mut steps = Vec::new();
     let mut explained = false;
     for (i, segment) in path.iter().enumerate() {
@@ -386,6 +375,11 @@ fn witness(
                     note: format!("{event} invalidated the permission for {resource}"),
                 });
                 explained = true;
+            }
+            // Later argument evaluation cannot reassign an element that
+            // has already been captured in the literal array.
+            if at == read {
+                local = None;
             }
             if local.is_some() && instr.dst() == local {
                 let current = vn.instr(at).and_then(|v| v.def);
@@ -434,13 +428,13 @@ pub(super) fn decide(
     let calls = Calls::new(cx)?;
     let proved = state.facts.keys().any(|fact| goal.matches(fact));
     let bound = Some((analysis, goal));
-    // A possible context dependency takes precedence even over a proof.
-    // Only a path on which that dependency is relevant may activate it.
-    let context_history = state
+    // Check context and loader inputs even on a proof. Only a path on
+    // which the dependency is relevant may activate it.
+    let dependencies = state
         .unsupported
         .iter()
         .any(|issue| !matches!(issue, Unsupported::Unbound { .. }));
-    let dm = if force || !proved || context_history || needs_selection(cx, analysis, &calls)? {
+    let dm = if force || !proved || dependencies || needs_selection(cx, analysis, &calls)? {
         let unbound = omissions(cx, analysis, state, &calls)?;
         match dm::solve(cx, analysis, goal, limits, &unbound)? {
             Ok(result) => Some(result),
@@ -450,17 +444,24 @@ pub(super) fn decide(
         None
     };
 
-    let context = dm.as_ref().is_some_and(|outcome| outcome.needs_context);
-    let mut item = if context {
+    // A direct guard cannot supply a missing loader argument. A clean
+    // missing path elsewhere still witnesses absence unless context wins.
+    let blocked = dm
+        .as_ref()
+        .filter(|outcome| outcome.needs_context || (proved && !outcome.loader_causes.is_empty()));
+    let mut item = if let Some(outcome) = blocked {
         let mut item = body(cx, EvidenceClass::Unknown)?;
-        item.unknown_causes.insert(UnknownCause::ContextUnsupported);
+        if outcome.needs_context {
+            item.unknown_causes.insert(UnknownCause::ContextUnsupported);
+        }
+        item.unknown_causes.extend(&outcome.loader_causes);
         item
     } else if proved {
         body(cx, EvidenceClass::EstablishedUnderModel)?
     } else {
         body(cx, EvidenceClass::Unknown)?
     };
-    if !context && proved {
+    if blocked.is_none() && proved {
         for (fact, origins) in &state.facts {
             if goal.matches(fact) {
                 for site in origins.keys().flat_map(sites) {
@@ -468,7 +469,9 @@ pub(super) fn decide(
                 }
             }
         }
-    } else if !context && let Some(outcome) = &dm {
+    } else if blocked.is_none()
+        && let Some(outcome) = &dm
+    {
         if let Some(path) = &outcome.missing {
             item.class = EvidenceClass::StaticCandidate;
             let mut misses = BTreeSet::new();

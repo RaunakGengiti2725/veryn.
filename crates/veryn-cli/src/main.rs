@@ -4,10 +4,12 @@ mod summary;
 
 use std::{
     env,
-    ffi::OsStr,
+    ffi::{OsStr, OsString},
     io::{self, Write},
     path::Path,
     process::ExitCode,
+    str::FromStr,
+    thread,
 };
 use veryn_core::{
     canon::{to_compact_document, to_pretty_document},
@@ -22,16 +24,87 @@ enum Format {
     Summary,
 }
 
-fn analyze(root: &Path, format: Format) -> Result<(), Box<dyn std::error::Error>> {
-    let options =
+struct Options<'a> {
+    root: &'a Path,
+    format: Format,
+    threads: Option<usize>,
+    seed: Option<u64>,
+}
+
+fn decimal<T: FromStr>(value: &OsStr) -> Option<T> {
+    let text = value.to_str()?;
+    if text.is_empty() || !text.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    text.parse().ok()
+}
+
+fn parse(args: &[OsString]) -> Option<Options<'_>> {
+    let [command, root, flag, format, options @ ..] = args else {
+        return None;
+    };
+    if command != "analyze"
+        || root.is_empty()
+        || root.as_encoded_bytes().starts_with(b"-")
+        || flag != "--format"
+    {
+        return None;
+    }
+    let (mut pretty, mut threads, mut seed) = (false, None, None);
+    let mut rest = options.iter();
+    while let Some(option) = rest.next() {
+        match option.to_str()? {
+            "--pretty" if !pretty => pretty = true,
+            "--threads" if threads.is_none() => {
+                let n = decimal(rest.next()?)?;
+                if !cold::Driver::supports_threads(n) {
+                    return None;
+                }
+                threads = Some(n);
+            }
+            "--debug-shuffle-input" if seed.is_none() => seed = Some(decimal(rest.next()?)?),
+            _ => return None,
+        }
+    }
+    let format = match format.to_str()? {
+        "json" => Format::Json { pretty },
+        "summary" => Format::Summary,
+        _ => return None,
+    };
+    Some(Options {
+        root: Path::new(root),
+        format,
+        threads,
+        seed,
+    })
+}
+
+fn analyze(
+    options: Options<'_>,
+    observe: impl Fn(cold::Phase, &RepoPath) + Sync,
+) -> Result<String, Box<dyn std::error::Error>> {
+    let capture_options =
         CaptureOptions::with_analyzed(cold::EXTENSIONS.map(|ext| (ext, Language::TypeScript)));
-    let snapshot = capture::from_dir(root, &RepoPath::new("policy.toml")?, &options)?;
-    let report = cold::analyze(&snapshot)?;
-    let document = match format {
+    let snapshot = capture::from_dir(
+        options.root,
+        &RepoPath::new("policy.toml")?,
+        &capture_options,
+    )?;
+    let threads = match options.threads {
+        Some(n) => n,
+        None => thread::available_parallelism()?.get(),
+    };
+    let driver = cold::Driver::new(threads)?;
+    let report = driver.analyze_observed(&snapshot, options.seed, observe)?;
+    Ok(match options.format {
         Format::Json { pretty: true } => to_pretty_document(&report),
         Format::Json { pretty: false } => to_compact_document(&report),
         Format::Summary => summary::render(&report),
-    };
+    })
+}
+
+fn write_report(options: Options<'_>) -> Result<(), Box<dyn std::error::Error>> {
+    let document = analyze(options, |_, _| {})?;
     let mut stdout = io::stdout().lock();
     stdout.write_all(document.as_bytes())?;
     stdout.flush()?;
@@ -40,33 +113,84 @@ fn analyze(root: &Path, format: Format) -> Result<(), Box<dyn std::error::Error>
 
 fn main() -> ExitCode {
     let args: Vec<_> = env::args_os().skip(1).collect();
-    let usage = || {
-        eprintln!("usage: veryn analyze <dir> --format <json|summary> [--pretty]");
-        ExitCode::from(64)
+    let Some(options) = parse(&args) else {
+        eprintln!("usage: veryn analyze <dir> --format <json|summary> [--pretty] [--threads <n>]");
+        return ExitCode::from(64);
     };
-    let [command, root, flag, format, options @ ..] = args.as_slice() else {
-        return usage();
-    };
-    if command != "analyze"
-        || root.is_empty()
-        || root.as_encoded_bytes().starts_with(b"-")
-        || flag != "--format"
-        || !(options.is_empty() || options == [OsStr::new("--pretty")])
-    {
-        return usage();
-    }
-    let format = match format.to_str() {
-        Some("json") => Format::Json {
-            pretty: !options.is_empty(),
-        },
-        Some("summary") => Format::Summary,
-        _ => return usage(),
-    };
-    match analyze(Path::new(root), format) {
+    match write_report(options) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("veryn: {error}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[test]
+fn parsed_options_reach_the_pool_and_both_shuffles() {
+    use cold::Phase;
+    use std::sync::Mutex;
+    const ROOT: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../fixtures/ts/cp01_workspace_family"
+    );
+    const A: &str = "src/auth.ts";
+    const D: &str = "src/db.ts";
+    const W: &str = "src/workspace.ts";
+
+    let default_width = thread::available_parallelism().unwrap().get();
+    let mut reference = None;
+    for (flags, width, work, merge) in [
+        (&[][..], default_width, [A, D, W], [A, D, W]),
+        (
+            &["--threads", "1", "--debug-shuffle-input", "0"],
+            1,
+            [W, A, D],
+            [D, W, A],
+        ),
+        (
+            &["--debug-shuffle-input", "7", "--threads", "8"],
+            8,
+            [D, W, A],
+            [A, W, D],
+        ),
+    ] {
+        let args: Vec<OsString> = ["analyze", ROOT, "--format", "json"]
+            .iter()
+            .chain(flags)
+            .map(OsString::from)
+            .collect();
+        let log = Mutex::new(Vec::new());
+        let document = analyze(parse(&args).unwrap(), |phase, path| {
+            log.lock().unwrap().push((phase, path.clone()));
+        })
+        .unwrap();
+        assert!(!document.is_empty());
+        assert_eq!(reference.get_or_insert_with(|| document.clone()), &document);
+
+        let (mut schedule, mut starts, mut merged) = (Vec::new(), Vec::new(), Vec::new());
+        let events = log.into_inner().unwrap();
+        for (phase, path) in &events {
+            match *phase {
+                Phase::Scheduled => schedule.push(path.as_str()),
+                Phase::Started {
+                    width: actual,
+                    worker,
+                } => {
+                    assert_eq!(actual, width);
+                    assert!(worker.unwrap() < width);
+                    starts.push(path.as_str());
+                }
+                Phase::Classifying { worker } => assert!(worker.unwrap() < width),
+                Phase::Merging => merged.push(path.as_str()),
+            }
+        }
+        assert_eq!(schedule, work);
+        if width == 1 {
+            assert_eq!(starts, work);
+        }
+        starts.sort_unstable();
+        assert_eq!(starts, [A, D, W]);
+        assert_eq!(merged, merge);
     }
 }

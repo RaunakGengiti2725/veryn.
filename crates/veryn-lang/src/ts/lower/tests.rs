@@ -107,6 +107,62 @@ fn depth_is_local_and_inclusive() {
 }
 
 #[test]
+fn worker_lowers_on_the_calling_thread_and_recovers_per_file() {
+    use std::{cell::RefCell, thread};
+
+    let path = RepoPath::new("src/worker.ts").unwrap();
+    let source = "\u{feff}function ok(){\r\n/*α*/ save();}";
+    let reference = file(&path, source.as_bytes(), |_| SiteKind::Call).unwrap();
+    thread::Builder::new()
+        .stack_size(frontend::WORKER_STACK_SIZE)
+        .spawn(move || {
+            let worker = thread::current().id();
+            let seen = RefCell::new(Vec::new());
+            let classify = |call: &Call| {
+                let name = call.site.callee_hint();
+                seen.borrow_mut()
+                    .push((thread::current().id(), name.to_owned()));
+                if name == "fail" {
+                    panic!("injected classification failure");
+                }
+                SiteKind::Call
+            };
+            assert_eq!(
+                file_on_worker(&path, b"fail()", classify),
+                Err(UnknownCause::FrontendPanic)
+            );
+            let result = file_on_worker(&path, source.as_bytes(), classify).unwrap();
+            assert_eq!(result, reference);
+            assert_eq!(
+                seen.into_inner(),
+                [(worker, "fail".into()), (worker, "save".into())]
+            );
+            for depth in [61, 62] {
+                let deep = format!(
+                    "function deep(){{return {}1{};}}",
+                    "(".repeat(depth),
+                    ")".repeat(depth)
+                );
+                let lowered = file_on_worker(&path, deep.as_bytes(), |_| SiteKind::Call).unwrap();
+                let key = &lowered
+                    .symbols
+                    .functions
+                    .iter()
+                    .find(|f| f.key.qualified_symbol() == "deep")
+                    .unwrap()
+                    .key;
+                assert_eq!(
+                    lowered.module.coverage().not_lowered.get(key),
+                    (depth == 62).then_some(&UnknownCause::DepthCap)
+                );
+            }
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+#[test]
 fn batch_recovery_offsets_and_diagnostics() {
     let path = RepoPath::new("src/workspace.ts").unwrap();
     let source = "\u{feff}function f(x){\r\n/*α*/ save(x);}";
