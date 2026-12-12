@@ -1,0 +1,487 @@
+use super::*;
+use crate::shared::{Kind, Operation, Role};
+use std::collections::BTreeMap;
+
+pub(super) struct Tree<'a> {
+    ops: &'a [Operation],
+    source: &'a str,
+    pub(super) python: bool,
+    pub(super) children: Vec<Vec<usize>>,
+    names: Vec<Option<Arc<str>>>,
+    remaining: usize,
+    exhausted: bool,
+}
+
+impl<'a> Tree<'a> {
+    pub(super) fn syntax(&self, i: usize) -> &'a str {
+        &self.ops[i].syntax
+    }
+    pub(super) fn text(&self, i: usize) -> &'a str {
+        &self.source[self.ops[i].span.clone()]
+    }
+    pub(super) fn name(&self, i: usize) -> Option<Arc<str>> {
+        self.names[i].clone()
+    }
+    pub(super) fn copy(&mut self, s: &str) -> Option<Arc<str>> {
+        if s.len() > self.remaining {
+            self.exhausted = true;
+            return None;
+        }
+        self.remaining -= s.len();
+        Some(Arc::from(s))
+    }
+    fn child(&self, i: usize, role: Role) -> Option<usize> {
+        self.children[i]
+            .iter()
+            .copied()
+            .find(|&j| self.ops[j].role == role)
+    }
+    fn new(m: &'a MappedUnit, bytes: &'a [u8]) -> Result<Self, UnknownCause> {
+        let ops = &m.operations;
+        let mut tree = Self {
+            ops,
+            source: std::str::from_utf8(bytes).map_err(|_| UnknownCause::ParseError)?,
+            python: m.index.grammar == Grammar::Python,
+            children: vec![vec![]; ops.len()],
+            names: vec![None; ops.len()],
+            remaining: MAX_NAME_BYTES,
+            exhausted: false,
+        };
+        let mut count = 0;
+        for (i, o) in ops.iter().enumerate() {
+            if let Some(p) = o.parent {
+                tree.children[p].push(i);
+            }
+            if matches!(tree.syntax(i), "identifier" | "property_identifier") {
+                count += 1;
+                if count > MAX_NAMES {
+                    return Err(UnknownCause::BudgetExceeded);
+                }
+                tree.names[i] = Some(
+                    tree.copy(tree.text(i))
+                        .ok_or(UnknownCause::BudgetExceeded)?,
+                );
+            }
+        }
+        Ok(tree)
+    }
+}
+
+#[derive(Default)]
+struct Group {
+    first: Option<usize>,
+    declarations: usize,
+    references: usize,
+    written: bool,
+    captured: bool,
+}
+
+#[derive(Default)]
+struct Table {
+    out: Lexical,
+    groups: Vec<BTreeMap<Arc<str>, Group>>,
+    // Parallel to declarations: earliest byte at which initialization ends.
+    ready: Vec<usize>,
+    declared_in: Vec<usize>,
+    referenced_in: Vec<usize>,
+}
+
+impl Table {
+    fn scope(&mut self, key: ScopeKey, operation: usize, parent: Option<usize>) -> usize {
+        let id = self.groups.len();
+        self.groups.push(BTreeMap::new());
+        self.out.scopes.push(Scope {
+            key,
+            operation,
+            parent,
+        });
+        id
+    }
+    fn gap(&mut self, i: usize, reason: Reason) {
+        self.out.unsupported.push(Gap {
+            operation: Some(i),
+            reason,
+        });
+    }
+    fn declare(
+        &mut self,
+        scope: usize,
+        name: Arc<str>,
+        operation: usize,
+        origin: Origin,
+        ready: usize,
+    ) {
+        let group = self.groups[scope].entry(name.clone()).or_default();
+        group.first.get_or_insert(self.out.declarations.len());
+        let key = NameKey {
+            scope: self.out.scopes[scope].key.clone(),
+            name,
+            ordinal: group.declarations,
+        };
+        group.declarations += 1;
+        self.out.declarations.push(Declaration {
+            key,
+            operation,
+            origin,
+            shadows: None,
+            invalid: None,
+        });
+        self.ready.push(ready);
+        self.declared_in.push(scope);
+    }
+    fn lookup(&self, mut scope: Option<usize>, name: &str) -> Option<usize> {
+        while let Some(s) = scope {
+            if let Some(d) = self.groups[s].get(name).and_then(|g| g.first) {
+                return Some(d);
+            }
+            scope = self.out.scopes[s].parent;
+        }
+        None
+    }
+    fn reference(
+        &mut self,
+        scope: usize,
+        name: Arc<str>,
+        operation: usize,
+        location: Location,
+        write: bool,
+    ) {
+        let group = self.groups[scope].entry(name.clone()).or_default();
+        let key = NameKey {
+            scope: self.out.scopes[scope].key.clone(),
+            name,
+            ordinal: group.references,
+        };
+        group.references += 1;
+        self.referenced_in.push(scope);
+        self.out.references.push(Reference {
+            key,
+            operation,
+            location,
+            write,
+            binding: Err(Reason::Unbound),
+        });
+    }
+
+    // Resolve only after collecting the whole file. Later lexical declarations
+    // shadow earlier reads, and one write invalidates even earlier associations.
+    fn bind(&mut self) -> Result<(), UnknownCause> {
+        for (r, &scope) in self.referenced_in.iter().enumerate() {
+            let reference = &self.out.references[r];
+            let name = &reference.key.name;
+            let Some(d) = self.lookup(Some(scope), name) else {
+                continue;
+            };
+            let outer = self.declared_in[d];
+            let group = self.groups[outer]
+                .get_mut(name)
+                .ok_or(UnknownCause::UnsupportedConstruct)?;
+            group.written |= reference.write;
+            if !Arc::ptr_eq(
+                &self.out.scopes[outer].key.owner,
+                &reference.key.scope.owner,
+            ) {
+                group.captured = true;
+                self.out.captures.push(Capture {
+                    reference: r,
+                    declaration: d,
+                });
+            }
+            self.out.references[r].binding = Ok(d);
+        }
+        for (d, &scope) in self.declared_in.iter().enumerate() {
+            let name = &self.out.declarations[d].key.name;
+            let shadows = self.lookup(self.out.scopes[scope].parent, name);
+            let group = &self.groups[scope][name];
+            let decl = &mut self.out.declarations[d];
+            decl.shadows = shadows;
+            decl.invalid = if group.declarations > 1 {
+                Some(Reason::Conflict)
+            } else if group.written {
+                Some(Reason::Written)
+            } else if group.captured {
+                Some(Reason::Captured)
+            } else if !self.out.unsupported.is_empty() {
+                Some(Reason::Unsupported)
+            } else {
+                None
+            };
+        }
+        for r in &mut self.out.references {
+            if let Ok(d) = r.binding {
+                if let Some(reason) = self.out.declarations[d].invalid {
+                    r.binding = Err(reason);
+                } else if r.location.offset < self.ready[d] {
+                    r.binding = Err(Reason::BeforeInitialization);
+                }
+            } else if !self.out.unsupported.is_empty() {
+                r.binding = Err(Reason::Unsupported);
+            }
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn collect(m: &MappedUnit, bytes: &[u8]) -> Result<Lexical, UnknownCause> {
+    if m.operations.is_empty() {
+        return Err(m
+            .unsupported
+            .first()
+            .map_or(UnknownCause::UnsupportedConstruct, |u| u.cause));
+    }
+    let mut t = Tree::new(m, bytes)?;
+    let mut table = Table::default();
+    if !m.index.complete
+        || m.unsupported
+            .iter()
+            .any(|u| u.cause == UnknownCause::ParseError)
+    {
+        table.gap(0, Reason::Unsupported);
+    }
+    let root = ScopeKey {
+        owner: Arc::new(m.index.module.clone()),
+        block: 0,
+    };
+    table.scope(root, 0, None);
+    let mut scopes = vec![0; t.ops.len()];
+    let mut function = vec![0; t.ops.len()];
+    let mut blocks = vec![0; t.ops.len() + 1];
+    let mut conditional = vec![false; t.ops.len()];
+    let mut imported = vec![false; t.ops.len()];
+    let mut refs = vec![None; t.ops.len()];
+    for (i, o) in t.ops.iter().enumerate() {
+        let p = o.parent.unwrap_or(0);
+        let outer = scopes[p];
+        scopes[i] = outer;
+        function[i] = function[p];
+        conditional[i] = t.ops[p].kind != Kind::Function
+            && (conditional[p] || matches!(t.ops[p].kind, Kind::Conditional | Kind::Loop));
+        if conditional[i]
+            && ((t.python
+                && matches!(
+                    t.syntax(i),
+                    "function_definition"
+                        | "import_statement"
+                        | "import_from_statement"
+                        | "assignment"
+                ))
+                || (!t.python
+                    && (t.syntax(i) == "variable_declaration"
+                        || (t.syntax(i) == "function_declaration"
+                            && t.ops[p].kind != Kind::Block))))
+        {
+            table.gap(i, Reason::Unsupported);
+        }
+        if let Some(name) = &t.names[i]
+            && (name.contains('\\') || (t.python && !name.is_ascii()))
+        {
+            // Escapes and Python NFKC can alias a different spelling.
+            table.gap(i, Reason::Unsupported);
+        }
+        if imported[p] {
+            imported[i] = true;
+            continue;
+        }
+        if matches!(t.syntax(i), "import_statement" | "import_from_statement") {
+            imported[i] = true;
+            if (!t.python && p != 0)
+                || (t.python && t.syntax(p) == "block" && t.ops[p].role != Role::Body)
+            {
+                table.gap(i, Reason::Unsupported);
+            }
+            if let Some(bindings) = t.imports(i) {
+                for (j, origin) in bindings {
+                    table.declare(
+                        outer,
+                        t.name(j).ok_or(UnknownCause::UnsupportedConstruct)?,
+                        j,
+                        origin,
+                        if t.python { o.span.end } else { 0 },
+                    );
+                }
+            } else {
+                table.gap(i, Reason::Unsupported);
+            }
+            if t.exhausted {
+                return Err(UnknownCause::BudgetExceeded);
+            }
+            continue;
+        }
+        match o.kind {
+            Kind::Function => {
+                let d = o.owner.ok_or(UnknownCause::UnsupportedConstruct)?;
+                let key = ScopeKey {
+                    owner: Arc::new(m.index.definitions[d].key.clone()),
+                    block: 0,
+                };
+                scopes[i] = table.scope(key, i, Some(outer));
+                function[i] = scopes[i];
+                if t.syntax(i) == "method_definition" {
+                    table.gap(i, Reason::Unsupported);
+                }
+            }
+            Kind::Block | Kind::Loop if !t.python && t.ops[p].kind != Kind::Function => {
+                blocks[function[i]] += 1;
+                let owner = table.out.scopes[outer].key.owner.clone();
+                scopes[i] = table.scope(
+                    ScopeKey {
+                        owner,
+                        block: blocks[function[i]],
+                    },
+                    i,
+                    Some(outer),
+                );
+            }
+            Kind::Unsupported
+                if t.syntax(i) == "variable_declarator"
+                    && t.children[i]
+                        .iter()
+                        .filter(|&&j| t.ops[j].kind != Kind::Trivia)
+                        .count()
+                        == 1
+                    && t.child(i, Role::Target)
+                        .is_some_and(|j| t.syntax(j) == "identifier") => {}
+            Kind::Unsupported => table.gap(i, Reason::Unsupported),
+            _ => {}
+        }
+        if matches!(t.syntax(i), "for_in_statement" | "for_statement")
+            && t.child(i, Role::Target).is_some()
+        {
+            table.gap(i, Reason::Unsupported);
+        }
+        if o.role == Role::Target && t.syntax(i) != "identifier" {
+            table.gap(i, Reason::Written);
+        }
+        if matches!(t.syntax(i), "identifier" | "import")
+            && o.role != Role::Property
+            && matches!(
+                t.text(i),
+                "eval" | "exec" | "__import__" | "require" | "import"
+            )
+        {
+            table.gap(i, Reason::Dynamic);
+        }
+        if t.syntax(i) != "identifier" || o.role == Role::Property {
+            continue;
+        }
+        let name = t.name(i).ok_or(UnknownCause::UnsupportedConstruct)?;
+        // Non-arrow functions introduce an implicit arguments binding.
+        if !t.python && function[i] != 0 && &*name == "arguments" {
+            table.gap(i, Reason::Unsupported);
+        }
+        let parent = &t.ops[p];
+        match o.role {
+            Role::Parameter => table.declare(outer, name, i, Origin::Parameter, 0),
+            Role::Name if parent.kind == Kind::Function => {
+                let scope = if t.syntax(p) == "function_expression" {
+                    outer
+                } else {
+                    table.out.scopes[outer]
+                        .parent
+                        .ok_or(UnknownCause::UnsupportedConstruct)?
+                };
+                let ready = if t.python { parent.span.end } else { 0 };
+                table.declare(
+                    scope,
+                    name,
+                    i,
+                    Origin::Callable(parent.owner.ok_or(UnknownCause::UnsupportedConstruct)?),
+                    ready,
+                );
+            }
+            Role::Target if matches!(t.syntax(p), "variable_declarator" | "assignment") => {
+                let var = parent
+                    .parent
+                    .is_some_and(|a| t.syntax(a) == "variable_declaration");
+                let scope = if var { function[i] } else { outer };
+                let value = t.child(p, Role::Value);
+                let def = value
+                    .filter(|&v| t.ops[v].kind == Kind::Function)
+                    .and_then(|v| t.ops[v].owner);
+                let origin = def.map_or(
+                    if var { Origin::Var } else { Origin::Local },
+                    Origin::Callable,
+                );
+                let ready = if var && def.is_none() {
+                    0
+                } else {
+                    parent.span.end
+                };
+                table.declare(scope, name, i, origin, ready);
+            }
+            _ => {
+                refs[i] = Some(table.out.references.len());
+                table.reference(outer, name, i, o.location.clone(), o.role == Role::Target);
+            }
+        }
+    }
+    table.bind()?;
+    for (i, o) in t.ops.iter().enumerate() {
+        if let Some(site) = o.call {
+            table
+                .out
+                .calls
+                .push(t.invocation(i, site, &refs, &table.out));
+        } else if t.syntax(i) == "call_expression"
+            && t.child(i, Role::Callee)
+                .is_some_and(|c| t.syntax(c) == "import")
+        {
+            table.out.calls.push(Invocation {
+                operation: i,
+                site: None,
+                reference: None,
+                property: None,
+                target: Err(Reason::Dynamic),
+            });
+        }
+    }
+    Ok(table.out)
+}
+
+impl Tree<'_> {
+    fn invocation(
+        &self,
+        i: usize,
+        site: usize,
+        refs: &[Option<usize>],
+        out: &Lexical,
+    ) -> Invocation {
+        let callee = self.child(i, Role::Callee);
+        let member = callee.filter(|&c| self.ops[c].kind == Kind::Member);
+        let property = member.and_then(|c| self.child(c, Role::Property));
+        let base = if let Some(c) = member {
+            self.child(c, Role::Receiver)
+        } else {
+            callee
+        };
+        let reference = base.and_then(|b| refs[b]);
+        let target = reference
+            .ok_or(Reason::Dynamic)
+            .and_then(|r| out.references[r].binding)
+            .and_then(|d| match (&out.declarations[d].origin, property) {
+                (
+                    Origin::Import {
+                        item: Import::Namespace,
+                        ..
+                    },
+                    Some(_),
+                )
+                | (
+                    Origin::Import {
+                        item: Import::Named(_) | Import::Default,
+                        ..
+                    }
+                    | Origin::Callable(_),
+                    None,
+                ) => Ok(d),
+                _ => Err(Reason::UnknownValue),
+            });
+        Invocation {
+            operation: i,
+            site: Some(site),
+            reference,
+            property,
+            target,
+        }
+    }
+}
