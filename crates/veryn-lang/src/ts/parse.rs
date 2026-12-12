@@ -1,4 +1,4 @@
-use super::{TypeScript, keys};
+use super::{TypeScript, keys, scope::Bindings};
 use crate::{
     frontend::{Outcome, UastFrontend},
     prescan,
@@ -10,7 +10,7 @@ use oxc_span::SourceType;
 use veryn_core::{evidence::UnknownCause, id::RepoPath};
 
 pub(super) fn index(path: &RepoPath, bytes: &[u8]) -> Outcome {
-    with_index(path, bytes, |_, _, symbols| Ok(symbols))
+    with_index(path, bytes, |_, _, symbols, _| Ok(symbols))
 }
 
 pub(super) fn with_index<T>(
@@ -20,6 +20,7 @@ pub(super) fn with_index<T>(
         &oxc_semantic::Semantic<'_>,
         u32,
         crate::symbols::Symbols,
+        &Bindings,
     ) -> Result<T, UnknownCause>,
 ) -> Result<T, UnknownCause> {
     if !TypeScript.handles(path) {
@@ -39,8 +40,15 @@ pub(super) fn with_index<T>(
         if !built.diagnostics.is_empty() {
             return Err(UnknownCause::ParseError);
         }
-        let symbols = keys::collect(path, offset, &built.semantic, &parsed.module_record)?;
-        consume(&built.semantic, offset, symbols)
+        let mut bindings = Bindings::new(built.semantic.scoping());
+        let symbols = keys::collect(
+            path,
+            offset,
+            &built.semantic,
+            &parsed.module_record,
+            &mut bindings,
+        )?;
+        consume(&built.semantic, offset, symbols, &bindings)
     })
 }
 

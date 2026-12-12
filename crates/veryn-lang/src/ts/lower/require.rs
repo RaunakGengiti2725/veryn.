@@ -35,6 +35,25 @@ pub struct RequireSite {
     pub argument: RequireArgument,
 }
 
+/// A host candidate permits discovery under an explicit CommonJS assumption,
+/// even when lowering emitted no call. Lookup still needs a supported request.
+/// Matching an instruction requires an exact emission at the classified site.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RequireOrigin {
+    HostCandidate,
+    Unproven,
+}
+
+impl RequireSite {
+    pub(super) fn origin(&self, scope_clear: bool) -> RequireOrigin {
+        if scope_clear && self.binding == RequireBinding::Unresolved && !self.optional {
+            RequireOrigin::HostCandidate
+        } else {
+            RequireOrigin::Unproven
+        }
+    }
+}
+
 pub(super) fn inspect(call: &CallExpression<'_>, semantic: &Semantic<'_>) -> Option<RequireSite> {
     let Expression::Identifier(id) = call.callee.get_inner_expression() else {
         return None;
