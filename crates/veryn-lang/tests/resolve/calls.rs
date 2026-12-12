@@ -76,6 +76,176 @@ fn emitted_calls(f: &FunctionIr) -> Vec<(&SiteKey, &Callee)> {
         .collect()
 }
 
+#[test]
+fn wrapped_projections_use_the_local_root_before_graph_restrictions() {
+    for (declaration, blocked) in [
+        ("namespace N {export const g=1}", true),
+        (
+            "namespace X.C {export const g=1} namespace N {export import A=X.C}",
+            true,
+        ),
+        ("namespace N.A {export type g=number}", false),
+    ] {
+        let source = format!(
+            "import * as g from './b'; import * as ok from './b'; {declaration}
+             namespace N.A {{export function use(x,xs){{
+                ((g! as any).f!).save(x); ok.f.save(x);
+                (g as any).f.save(x,...xs); g['f'].save(x,...xs);
+             }}}}"
+        );
+        let rows = calls::<4>(&source);
+        let out = lower::file(&path(MAIN), source.as_bytes(), |_| SiteKind::Sink).unwrap();
+        let owner = key(MAIN, "N::A::use", 0);
+        let f = out
+            .module
+            .functions()
+            .iter()
+            .find(|f| f.key() == &owner)
+            .unwrap();
+        let emitted = emitted_calls(f);
+        let root = if blocked { NamespaceShadow } else { Projection };
+        assert_eq!(emitted.len(), 4);
+        assert_eq!(out.symbols.calls.len(), 4);
+        for (i, reason) in [root, Projection, root, Computed].into_iter().enumerate() {
+            let indexed = &rows[i].call;
+            let classified = &out.symbols.calls[i];
+            let (site, callee) = emitted[i];
+            assert_eq!(rows[i].lookup, None);
+            assert_eq!(indexed.resolved, rows[1].call.resolved);
+            assert_eq!(indexed.import_eligibility, reason);
+            assert_eq!(classified.import_eligibility, reason);
+            assert_eq!(classified.resolved, indexed.resolved);
+            assert_eq!(site, &classified.site);
+            assert_eq!(
+                site,
+                &SiteKey::new(owner.clone(), SiteKind::Sink, "save", i as u32)
+            );
+            let map = &out.locations[&owner];
+            assert_eq!(map.sites[site].start, indexed.start);
+            if i >= 2 {
+                assert_eq!(map.spread[site], [1]);
+            }
+            match (i, blocked) {
+                (3, _) => assert!(matches!(callee, Callee::Dynamic(_))),
+                (0 | 2, true) => assert!(matches!(
+                    callee,
+                    Callee::Opaque {
+                        receiver: Some(_),
+                        ..
+                    }
+                )),
+                (2, false) => assert!(matches!(callee, Callee::Opaque { receiver: None, .. })),
+                _ => assert_eq!(Some(callee), indexed.resolved.as_ref()),
+            }
+        }
+    }
+}
+
+#[test]
+fn ambiguous_and_attributed_imports_never_borrow_a_clean_alias() {
+    use veryn_core::ir::{OpaqueReason, Operand, UnsupportedReason};
+    for declaration in [
+        "import {f as g} from './b' with {};",
+        "import {f as g} from './b'; var g=0;",
+        "import {f as g} from './b'; namespace g {export const x=1}",
+    ] {
+        let src = format!(
+            "{declaration} import {{f as ok}} from './b';
+             function use(w,xs){{g(w);ok(w);g.save(w);ok.save(w);g(w,...xs)}}"
+        );
+        let out = lower::file(&path(MAIN), src.as_bytes(), |_| SiteKind::Guard).unwrap();
+        let f = out
+            .module
+            .functions()
+            .iter()
+            .find(|f| f.key().qualified_symbol() == "use")
+            .unwrap();
+        let emitted = emitted_calls(f);
+        assert_eq!(emitted.len(), 5);
+        assert_eq!(out.symbols.calls.len(), 5);
+        for (i, (site, callee)) in emitted.iter().copied().enumerate() {
+            let call = &out.symbols.calls[i];
+            assert_eq!(&call.site, site);
+            assert_eq!(site.kind(), SiteKind::Guard);
+            assert_eq!(site.ordinal(), [0, 1, 0, 1, 2][i]);
+            assert_eq!(
+                call.resolved,
+                out.symbols.calls[if i == 2 || i == 3 { 3 } else { 1 }].resolved
+            );
+            if i == 1 || i == 3 {
+                assert!(call.import_eligibility.has_runtime_origin());
+                assert_eq!(Some(callee), call.resolved.as_ref());
+            } else {
+                assert_eq!(call.import_eligibility, UnprovenBinding);
+                assert!(matches!(callee, Callee::Opaque { .. }));
+                let Callee::Opaque {
+                    reason,
+                    name,
+                    receiver,
+                } = callee
+                else {
+                    unreachable!()
+                };
+                if i == 2 {
+                    assert_eq!(*reason, OpaqueReason::MethodOnValue);
+                    assert_eq!(name, "save");
+                } else {
+                    assert_eq!(*reason, OpaqueReason::UnresolvedGlobal);
+                    assert_eq!(name, "g");
+                }
+                if i == 2 || declaration.contains("var g") {
+                    let Some(Operand::Local(value)) = receiver else {
+                        panic!("missing protected value")
+                    };
+                    let mut before = f.blocks()[0]
+                        .instrs()
+                        .iter()
+                        .take_while(|inst| !matches!(inst, Instr::Call {site: s, ..} if s == site));
+                    assert!(before.any(|inst| matches!(inst, Instr::Unsupported {
+                        dst: Some(id), reason: UnsupportedReason::Expression, ..
+                    } if id == value)));
+                } else {
+                    assert_eq!(*receiver, None);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn merged_enum_members_block_method_origins_inside_nested_functions_only() {
+    for (member, expected) in [("g", EnumShadow), ("h", Projection)] {
+        let src = format!(
+            "import {{f as g}} from './b'; enum E {{{member}=1}}
+             enum E {{v=(()=>g.save())()}} function outside(){{g.save()}}"
+        );
+        let out = lower::file(&path(MAIN), src.as_bytes(), |_| SiteKind::Call).unwrap();
+        let sites: Vec<_> = out
+            .symbols
+            .calls
+            .iter()
+            .filter(|c| c.site.callee_hint() == "save")
+            .collect();
+        assert_eq!(sites.len(), 2);
+        for (site, reason) in sites.into_iter().zip([expected, Projection]) {
+            assert_eq!(site.import_eligibility, reason);
+            let f = out
+                .module
+                .functions()
+                .iter()
+                .find(|f| f.key() == site.site.function())
+                .unwrap();
+            let emitted = emitted_calls(f);
+            assert_eq!(emitted.len(), 1);
+            assert_eq!(emitted[0].0, &site.site);
+            assert_eq!(
+                matches!(emitted[0].1, Callee::Import { .. }),
+                reason == Projection
+            );
+        }
+    }
+}
+
 fn lookup(result: &CallResolution) -> &Lookup {
     result.lookup.as_ref().unwrap()
 }

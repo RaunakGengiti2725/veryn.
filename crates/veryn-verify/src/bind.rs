@@ -10,7 +10,7 @@ use veryn_core::{
     evidence::{Location, UnknownCause},
     fact::PredicateKind,
     id::{ContentDigest, RepoPath, SemanticKey, SiteKey, SiteKind},
-    ir::{Callee, FunctionIr, Instr, InstrRef, Terminator},
+    ir::{Callee, FunctionIr, Instr, InstrRef, OpaqueReason, Terminator},
     report::{Finding, Report, Taint, Unmodeled},
     task::{Obligation, StableRequirement},
 };
@@ -96,6 +96,30 @@ fn entry(policy: &Policy, symbols: &Symbols, key: &SemanticKey) -> Entry {
     result
 }
 
+// Only the specific downgrade emitted for a verified spread import can
+// preserve pre-spread roles. An arbitrary opaque call at that site cannot.
+fn spread_import(call: &Call, callee: &Callee) -> bool {
+    call.import_eligibility.has_runtime_origin()
+        && matches!(call.resolved, Some(Callee::Import { .. }))
+        && matches!(callee, Callee::Opaque {
+            reason: OpaqueReason::UnresolvedGlobal,
+            name,
+            receiver: None,
+        } if name == call.site.callee_hint())
+}
+
+fn callee_issue(call: &Call, callee: &Callee, allow_spread: bool) -> Option<UnknownCause> {
+    if matches!(callee, Callee::Dynamic(_)) {
+        return Some(UnknownCause::DynamicCall);
+    }
+    if (call.import_eligibility.has_runtime_origin() && Some(callee) == call.resolved.as_ref())
+        || (allow_spread && spread_import(call, callee))
+    {
+        return None;
+    }
+    Some(UnknownCause::OpaqueCall)
+}
+
 struct Scope<'a> {
     policy: &'a Policy,
     inputs: ContentDigest,
@@ -168,8 +192,9 @@ impl<'a> Scope<'a> {
                     && !call.construction
                     && let Some(target) = &call.resolved
                     && let CallClass::Loader(rule) = model.classify(target)
-                    && let Some((_, Callee::Opaque { .. }, _)) = calls.get(&call.site)
                     && let Some(spreads) = map.spread.get(&call.site)
+                    && let Some((_, callee, _)) = calls.get(&call.site)
+                    && spread_import(call, callee)
                 {
                     let shifted = spreads
                         .iter()
@@ -210,18 +235,7 @@ impl<'a> Scope<'a> {
             if *index as usize >= count {
                 causes.insert(UnknownCause::UnboundResource);
             }
-            match callee {
-                Callee::Dynamic(_) => {
-                    causes.insert(UnknownCause::DynamicCall);
-                }
-                // A7b intentionally downgrades a spread import. Its index
-                // still identifies the callee and all slots before the spread.
-                Callee::Opaque { .. } if spread.is_some() => {}
-                _ if Some(callee) != call.resolved.as_ref() => {
-                    causes.insert(UnknownCause::OpaqueCall);
-                }
-                _ => {}
-            }
+            causes.extend(callee_issue(call, callee, spread.is_some()));
             if causes.is_empty()
                 && let (Some(function), Some(principal)) = (self.function, &self.entry.principal)
             {
