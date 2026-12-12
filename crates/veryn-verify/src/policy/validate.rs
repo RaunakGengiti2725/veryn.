@@ -35,14 +35,35 @@ type Result<T> = std::result::Result<T, PolicyError>;
 
 /// Checks `document` and builds the validated, canonically ordered policy.
 pub(super) fn validate(document: Document) -> Result<Policy> {
-    check_duplicates(&document)?;
-    check_overlapping_callees(&document)?;
-    let arities = check_guards(&document)?;
-    check_argument_ranges(&document)?;
-    check_implications(&document, &arities)?;
-    check_predicate_entries(&document, &arities)?;
-    check_cycles(&document)?;
+    let arities = check(&document, |pattern| Key::Import(pattern.clone()))?;
     Ok(build(document, &arities))
+}
+
+// A module hint cannot distinguish two syntax observations.
+#[derive(PartialOrd, Ord, PartialEq, Eq)]
+pub(super) enum Key {
+    Import(CalleePattern),
+    Syntax(veryn_lang::universal::Grammar, String),
+}
+
+type KeyOf<C> = fn(&C) -> Key;
+
+fn sink_key<C>(rule: &SinkRule<C>, key: KeyOf<C>) -> Key {
+    match rule {
+        SinkRule::Sql(s) => Key::Import(s.callee.clone()),
+        SinkRule::Explicit(s) => key(&s.callee),
+    }
+}
+
+pub(super) fn check<C>(document: &Document<C>, key: KeyOf<C>) -> Result<BTreeMap<String, u32>> {
+    check_duplicates(document, key)?;
+    check_overlapping_callees(document, key)?;
+    let arities = check_guards(document)?;
+    check_argument_ranges(document)?;
+    check_implications(document, &arities)?;
+    check_predicate_entries(document, &arities)?;
+    check_cycles(document)?;
+    Ok(arities)
 }
 
 // ---- 1. duplicates -----------------------------------------------------------------
@@ -61,11 +82,11 @@ fn first_duplicate<T, K: Ord>(rules: &[Located<T>], key: impl Fn(&T) -> K) -> Re
     Ok(())
 }
 
-fn check_duplicates(document: &Document) -> Result<()> {
+fn check_duplicates<C>(document: &Document<C>, key: KeyOf<C>) -> Result<()> {
     first_duplicate(&document.entrypoint, |rule| {
         (rule.file.clone(), rule.target.clone())
     })?;
-    first_duplicate(&document.guard, |rule| rule.callee.clone())?;
+    first_duplicate(&document.guard, |rule| key(&rule.callee))?;
     first_duplicate(&document.implies, |rule| {
         let (from, to) = rename_variables(&rule.from, &rule.to);
         (from, to)
@@ -73,29 +94,48 @@ fn check_duplicates(document: &Document) -> Result<()> {
     first_duplicate(&document.predicate, |rule| rule.name.clone())?;
     first_duplicate(&document.loader, |rule| rule.callee.clone())?;
     first_duplicate(&document.non_guard, |rule| rule.callee.clone())?;
-    first_duplicate(&document.sink, |rule| rule.callee().clone())?;
+    first_duplicate(&document.sink, |rule| sink_key(rule, key))?;
     Ok(())
 }
 
 // ---- 2. overlapping callees --------------------------------------------------------
 
-fn check_overlapping_callees(document: &Document) -> Result<()> {
+fn check_overlapping_callees<C>(document: &Document<C>, key: KeyOf<C>) -> Result<()> {
     let callees = document
         .guard
         .iter()
-        .map(|r| (&r.rule.callee, &r.at))
-        .chain(document.loader.iter().map(|r| (&r.rule.callee, &r.at)))
-        .chain(document.non_guard.iter().map(|r| (&r.rule.callee, &r.at)))
-        .chain(document.sink.iter().map(|r| (r.rule.callee(), &r.at)));
-    let mut seen: BTreeMap<&CalleePattern, &String> = BTreeMap::new();
+        .map(|r| (key(&r.rule.callee), &r.at))
+        .chain(
+            document
+                .loader
+                .iter()
+                .map(|r| (Key::Import(r.rule.callee.clone()), &r.at)),
+        )
+        .chain(
+            document
+                .non_guard
+                .iter()
+                .map(|r| (Key::Import(r.rule.callee.clone()), &r.at)),
+        )
+        .chain(
+            document
+                .sink
+                .iter()
+                .map(|r| (sink_key(&r.rule, key), &r.at)),
+        );
+    let mut seen: BTreeMap<Key, &String> = BTreeMap::new();
     for (callee, at) in callees {
-        if let Some(first) = seen.insert(callee, at) {
+        if let Some(first) = seen.get(&callee) {
             return Err(PolicyError::OverlappingCallee {
-                callee: callee.to_string(),
-                first: first.clone(),
+                callee: match callee {
+                    Key::Import(pattern) => pattern.to_string(),
+                    Key::Syntax(grammar, name) => format!("{}:{name}", grammar.id()),
+                },
+                first: (*first).clone(),
                 second: at.clone(),
             });
         }
+        seen.insert(callee, at);
     }
     Ok(())
 }
@@ -103,7 +143,7 @@ fn check_overlapping_callees(document: &Document) -> Result<()> {
 // ---- 3. guards ---------------------------------------------------------------------
 
 /// Checks every guard and returns the arity of every defined predicate.
-fn check_guards(document: &Document) -> Result<BTreeMap<String, u32>> {
+fn check_guards<C>(document: &Document<C>) -> Result<BTreeMap<String, u32>> {
     let mut arities: BTreeMap<String, u32> = BuiltinPredicate::ALL
         .iter()
         .map(|builtin| (builtin.as_str().to_owned(), builtin.arity()))
@@ -186,7 +226,7 @@ fn out_of_range(at: String, index: u32, arity: Option<u32>) -> Result<()> {
     }
 }
 
-fn check_argument_ranges(document: &Document) -> Result<()> {
+fn check_argument_ranges<C>(document: &Document<C>) -> Result<()> {
     for Located { at, rule } in &document.loader {
         out_of_range(
             format!("{at}.returns_row.key_arg"),
@@ -253,7 +293,7 @@ fn variables(atom: &Atom) -> impl Iterator<Item = &String> {
     })
 }
 
-fn check_implications(document: &Document, arities: &BTreeMap<String, u32>) -> Result<()> {
+fn check_implications<C>(document: &Document<C>, arities: &BTreeMap<String, u32>) -> Result<()> {
     for Located { at, rule } in &document.implies {
         check_atom(&rule.from, format!("{at}.from"), arities)?;
         check_atom(&rule.to, format!("{at}.to"), arities)?;
@@ -270,7 +310,10 @@ fn check_implications(document: &Document, arities: &BTreeMap<String, u32>) -> R
 
 // ---- 6. predicate entries ----------------------------------------------------------
 
-fn check_predicate_entries(document: &Document, arities: &BTreeMap<String, u32>) -> Result<()> {
+fn check_predicate_entries<C>(
+    document: &Document<C>,
+    arities: &BTreeMap<String, u32>,
+) -> Result<()> {
     for Located { at, rule } in &document.predicate {
         if !arities.contains_key(&rule.name) {
             return Err(PolicyError::UndefinedPredicate {
@@ -348,7 +391,7 @@ pub(super) fn predicate_rank(rules: &[Implication]) -> BTreeMap<String, usize> {
         .collect()
 }
 
-fn check_cycles(document: &Document) -> Result<()> {
+fn check_cycles<C>(document: &Document<C>) -> Result<()> {
     let graph = predicate_graph(document.implies.iter().map(|r| &r.rule));
     let (_, remaining) = kahn(&graph);
     let Some(&start) = remaining.first() else {
@@ -412,7 +455,7 @@ fn rename_variables(from: &Atom, to: &Atom) -> (Atom, Atom) {
 }
 
 /// Sorts rules by their compact canonical bytes.
-fn canonical_order<T: ToCanonical>(rules: Vec<Located<T>>) -> Vec<T> {
+pub(super) fn canonical_order<T: ToCanonical>(rules: Vec<Located<T>>) -> Vec<T> {
     let mut rules: Vec<T> = rules.into_iter().map(|located| located.rule).collect();
     rules.sort_by_cached_key(|rule| to_compact_string(rule));
     rules

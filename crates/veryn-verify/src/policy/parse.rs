@@ -41,29 +41,20 @@ pub(super) struct PredicateEntry {
 
 /// Keep both forms in document order for duplicate and overlap diagnostics.
 #[derive(Clone, Debug)]
-pub(super) enum SinkRule {
+pub(super) enum SinkRule<C = CalleePattern> {
     Sql(SqlSink),
-    Explicit(ExplicitSink),
+    Explicit(ExplicitSink<C>),
 }
-impl SinkRule {
-    pub(super) fn callee(&self) -> &CalleePattern {
-        match self {
-            Self::Sql(s) => &s.callee,
-            Self::Explicit(s) => &s.callee,
-        }
-    }
-}
-
 /// A shape-checked document, in document order.
 #[derive(Clone, Debug, Default)]
-pub(super) struct Document {
+pub(super) struct Document<C = CalleePattern> {
     pub(super) entrypoint: Vec<Located<Entrypoint>>,
-    pub(super) guard: Vec<Located<Guard>>,
+    pub(super) guard: Vec<Located<Guard<C>>>,
     pub(super) implies: Vec<Located<Implication>>,
     pub(super) predicate: Vec<Located<PredicateEntry>>,
     pub(super) loader: Vec<Located<Loader>>,
     pub(super) non_guard: Vec<Located<NonGuard>>,
-    pub(super) sink: Vec<Located<SinkRule>>,
+    pub(super) sink: Vec<Located<SinkRule<C>>>,
 }
 
 /// The only supported schema version.
@@ -83,6 +74,56 @@ const ROOT_KEYS: &[&str] = &[
 
 /// Parses `text` and checks its shape.
 pub(super) fn parse_document(text: &str) -> Result<Document> {
+    read(text, |entry| entry.callee())
+}
+
+pub(super) fn project_document(text: &str) -> Result<Document<super::project::Callee>> {
+    use super::project::{Callee, SyntaxCallee};
+    read(text, |entry| {
+        let c = entry.table("callee")?;
+        if c.optional("lang").is_none() {
+            return entry.callee().map(Callee::Legacy);
+        }
+        c.only(&["lang", "module", "name"])?;
+        let lang = c.text("lang")?;
+        let grammar = veryn_lang::universal::REGISTRY
+            .iter()
+            .copied()
+            .find(|g| g.id() == lang)
+            .ok_or_else(|| PolicyError::InvalidName {
+                at: c.path("lang"),
+                value: lang.into(),
+            })?;
+        let module = c
+            .optional("module")
+            .map(|v| non_empty(v, &c.path("module")))
+            .transpose()?;
+        if let Some(hint) = module
+            && (hint.trim().is_empty() || hint.chars().any(char::is_control))
+        {
+            return Err(PolicyError::InvalidName {
+                at: c.path("module"),
+                value: hint.into(),
+            });
+        }
+        let name = c.text("name")?;
+        if !super::project::terminal(grammar, name) {
+            return Err(PolicyError::InvalidName {
+                at: c.path("name"),
+                value: name.into(),
+            });
+        }
+        Ok(Callee::Syntax(SyntaxCallee {
+            grammar,
+            module: module.map(str::to_owned),
+            name: name.into(),
+        }))
+    })
+}
+
+type ReadCallee<C> = fn(&Reader<'_>) -> Result<C>;
+
+fn read<C>(text: &str, callee: ReadCallee<C>) -> Result<Document<C>> {
     let root: Table = text
         .parse()
         .map_err(|error: toml::de::Error| PolicyError::Syntax {
@@ -110,12 +151,12 @@ pub(super) fn parse_document(text: &str) -> Result<Document> {
 
     Ok(Document {
         entrypoint: root.section("entrypoint", entrypoint)?,
-        guard: root.section("guard", guard)?,
+        guard: root.section("guard", |entry| guard(entry, callee))?,
         implies: root.section("implies", implication)?,
         predicate: root.section("predicate", predicate)?,
         loader: root.section("loader", loader)?,
         non_guard: root.section("non_guard", non_guard)?,
-        sink: root.section("sink", sink)?,
+        sink: root.section("sink", |entry| sink(entry, callee))?,
     })
 }
 
@@ -248,7 +289,7 @@ impl<'a> Reader<'a> {
     fn section<T>(
         &self,
         key: &str,
-        parse_one: fn(&Reader<'_>) -> Result<T>,
+        parse_one: impl Fn(&Reader<'_>) -> Result<T>,
     ) -> Result<Vec<Located<T>>> {
         let Some(value) = self.optional(key) else {
             return Ok(Vec::new());
@@ -560,9 +601,9 @@ fn entrypoint(entry: &Reader<'_>) -> Result<Entrypoint> {
     })
 }
 
-fn guard(entry: &Reader<'_>) -> Result<Guard> {
+fn guard<C>(entry: &Reader<'_>, read_callee: ReadCallee<C>) -> Result<Guard<C>> {
     entry.only(&["callee", "kind", "establishes", "arity", "context"])?;
-    let callee = entry.callee()?;
+    let callee = read_callee(entry)?;
     let kind = variant(
         entry.required("kind")?,
         &entry.path("kind"),
@@ -669,7 +710,7 @@ fn non_guard(entry: &Reader<'_>) -> Result<NonGuard> {
     })
 }
 
-fn sink(entry: &Reader<'_>) -> Result<SinkRule> {
+fn sink<C>(entry: &Reader<'_>, read_callee: ReadCallee<C>) -> Result<SinkRule<C>> {
     entry.only(&[
         "action",
         "resource",
@@ -681,8 +722,8 @@ fn sink(entry: &Reader<'_>) -> Result<SinkRule> {
         "arity",
         "context",
     ])?;
-    let callee = entry.callee()?;
     if entry.optional("action").is_some() || entry.optional("resource").is_some() {
+        let callee = read_callee(entry)?;
         if ["sql_arg", "params_arg", "dialect", "tables"]
             .iter()
             .any(|key| entry.optional(key).is_some())
@@ -713,6 +754,7 @@ fn sink(entry: &Reader<'_>) -> Result<SinkRule> {
             context: entry.context()?,
         }));
     }
+    let callee = entry.callee()?;
     let sql_arg = entry.index("sql_arg")?;
     let params_arg = entry.index("params_arg")?;
     let dialect = variant(
