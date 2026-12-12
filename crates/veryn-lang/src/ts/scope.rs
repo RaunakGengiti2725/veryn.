@@ -1,12 +1,14 @@
-use crate::symbols::{Import, OtherExport};
+use crate::symbols::{Import, ImportEligibility, OtherExport};
 use oxc_ast::{
     AstKind,
     ast::{
-        BindingPattern, ClassElement, Declaration, ExportDefaultDeclarationKind, Expression,
-        MemberExpression, ModuleExportName, ObjectPropertyKind, Statement,
+        Argument, BindingPattern, ClassElement, Declaration, ExportDefaultDeclarationKind,
+        Expression, MemberExpression, ModuleExportName, ObjectPropertyKind, Statement,
+        TSEnumDeclaration, TSImportEqualsDeclaration, TSModuleReference, TSNamespaceDeclaration,
+        TSNamespaceDeclarationBody, TSTypeName,
     },
 };
-use oxc_semantic::{AstNodes, NodeId, Scoping, Semantic, SymbolFlags, SymbolId};
+use oxc_semantic::{AstNodes, NodeId, ScopeId, Scoping, Semantic, SymbolFlags, SymbolId};
 use oxc_span::{GetSpan, Span};
 use oxc_syntax::module_record::{
     ExportEntry, ExportExportName, ExportImportName, ImportImportName, ModuleRecord,
@@ -21,6 +23,8 @@ use veryn_core::{
 pub(super) struct Bindings {
     pub locals: BTreeMap<SymbolId, SemanticKey>,
     imports: BTreeMap<SymbolId, Import>,
+    eligible_imports: BTreeSet<SymbolId>,
+    namespaces: Namespaces,
 }
 
 #[derive(Default)]
@@ -73,9 +77,16 @@ fn type_only(flags: SymbolFlags) -> bool {
     !flags.is_value() && (flags.is_type() || flags.is_namespace_module())
 }
 
+fn type_binding(semantic: &Semantic<'_>, id: SymbolId) -> bool {
+    let scopes = semantic.scoping();
+    type_only(scopes.symbol_flags(id))
+        || matches!(semantic.nodes().kind(scopes.symbol_declaration(id)),
+            AstKind::TSImportEqualsDeclaration(alias) if alias.import_kind.is_type())
+}
+
 fn erased_namespaces(scopes: &Scoping) -> BTreeSet<NodeId> {
     let mut erased = BTreeSet::new();
-    for id in scopes.iter_bindings_in(scopes.root_scope_id()) {
+    for id in scopes.symbol_ids() {
         let flags = scopes.symbol_flags(id);
         if !flags.is_namespace_module() {
             continue;
@@ -94,6 +105,447 @@ fn erased_namespaces(scopes: &Scoping) -> BTreeSet<NodeId> {
         }
     }
     erased
+}
+
+// An alias can be a local binding or an entry in a namespace's export list.
+// Its source can in turn be a binding or a member of a reopened namespace.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum Slot {
+    Local(SymbolId),
+    Public(SymbolId, String),
+    // All owners reachable along this body's public path. A member
+    // declared in the body still belongs only to its own public slot.
+    Visible(SymbolId),
+}
+
+struct Alias {
+    scope: ScopeId,
+    root: String,
+    // Stored right to left, so the next component is at the end.
+    suffix: Vec<String>,
+    destination: Slot,
+}
+
+// Only declared namespaces and enums need to propagate through aliases.
+// A subscription (alias index, remaining components) follows new targets
+// as well as those seen before the subscription. Cycles without a concrete
+// target produce nothing. A later grounded alternative still reaches them.
+#[derive(Default)]
+struct Links {
+    targets: BTreeMap<Slot, BTreeSet<SymbolId>>,
+    waiting: BTreeMap<Slot, BTreeSet<(usize, usize)>>,
+    work: Vec<(usize, usize, SymbolId)>,
+}
+
+impl Links {
+    fn add(&mut self, slot: &Slot, id: SymbolId) {
+        if self.targets.entry(slot.clone()).or_default().insert(id)
+            && let Some(users) = self.waiting.get(slot)
+        {
+            self.work
+                .extend(users.iter().map(|&(index, left)| (index, left, id)));
+        }
+    }
+
+    fn follow(&mut self, slot: Slot, index: usize, left: usize) {
+        if self
+            .waiting
+            .entry(slot.clone())
+            .or_default()
+            .insert((index, left))
+            && let Some(ids) = self.targets.get(&slot)
+        {
+            self.work.extend(ids.iter().map(|&id| (index, left, id)));
+        }
+    }
+}
+
+type Members = BTreeMap<SymbolId, BTreeMap<String, BTreeSet<SymbolId>>>;
+
+// Keep declarations separate from derived targets. A private declaration
+// cannot become public just because an alias happens to reach it.
+#[derive(Default)]
+struct Namespaces {
+    erased: BTreeSet<NodeId>,
+    exports: Members,
+    linked: Members,
+    enum_members: BTreeMap<SymbolId, BTreeSet<String>>,
+    // Direct public children can be declared in distinct lexical bodies.
+    // A renamed export is directional and never merges its private spelling.
+    groups: BTreeMap<(SymbolId, String), SymbolId>,
+    group_of: BTreeMap<SymbolId, SymbolId>,
+    owners: BTreeMap<ScopeId, SymbolId>,
+    aliases: Vec<Alias>,
+}
+
+impl Namespaces {
+    fn group(&self, symbol: SymbolId) -> SymbolId {
+        self.group_of.get(&symbol).copied().unwrap_or(symbol)
+    }
+
+    fn record(&mut self, semantic: &Semantic<'_>, ns: &TSNamespaceDeclaration<'_>) {
+        let (Some(symbol), Some(scope)) = (ns.id.symbol_id.get(), ns.scope_id.get()) else {
+            return;
+        };
+        let scopes = semantic.scoping();
+        let name = ns.id.name.as_str();
+        let group = if let Some(&parent) = self.owners.get(&scopes.symbol_scope_id(symbol))
+            && self
+                .children(parent, name)
+                .is_some_and(|ids| ids.contains(&symbol))
+        {
+            *self
+                .groups
+                .entry((parent, name.to_owned()))
+                .or_insert(symbol)
+        } else {
+            symbol
+        };
+        self.group_of.insert(symbol, group);
+        self.owners.insert(scope, group);
+        let ambient = ns.declare
+            || semantic.nodes().ancestor_kinds(ns.node_id.get()).any(
+                |kind| matches!(kind, AstKind::TSNamespaceDeclaration(outer) if outer.declare),
+            );
+        let members = self.exports.entry(group).or_default();
+        // Even an unresolved export can hide the name. Only a known
+        // symbol can contribute members of its own farther down the path.
+        let mut expose = |name: &str, target: Option<SymbolId>| {
+            members.entry(name.to_owned()).or_default().extend(target);
+        };
+        let block = match &ns.body {
+            TSNamespaceDeclarationBody::TSNamespaceDeclaration(child) => {
+                if !self.erased.contains(&child.node_id.get()) {
+                    expose(child.id.name.as_str(), child.id.symbol_id.get());
+                }
+                return;
+            }
+            TSNamespaceDeclarationBody::TSModuleBlock(block) => block,
+        };
+        // An export list (even an empty one) controls just this ambient
+        // body. An ordinary exported declaration does not have that effect.
+        let implicit = ambient
+            && !block.body.iter().any(|s| {
+                matches!(
+                    s,
+                    Statement::ExportNamedDeclaration(_)
+                        | Statement::ExportFromDeclaration(_)
+                        | Statement::ExportAllDeclaration(_)
+                        | Statement::TSExportAssignment(_)
+                        | Statement::ExportDefaultDeclaration(_)
+                )
+            });
+        for statement in &block.body {
+            let decl = match statement {
+                Statement::ExportDeclaration(export) => &export.declaration,
+                Statement::ExportNamedDeclaration(named) if !named.export_kind.is_type() => {
+                    for spec in &named.specifiers {
+                        if spec.export_kind.is_type() {
+                            continue;
+                        }
+                        let ModuleExportName::IdentifierReference(local) = &spec.local else {
+                            expose(spec.exported.name().as_str(), None);
+                            continue;
+                        };
+                        let target = scopes.get_binding(scope, local.name);
+                        if target.is_some_and(|id| type_binding(semantic, id)) {
+                            continue;
+                        }
+                        let public = spec.exported.name();
+                        expose(public.as_str(), target);
+                        // A rename also follows any public alternatives of
+                        // its source, once all reopenings are known. For
+                        // export {X}, a local X is already seeded above.
+                        // Without one, start outside this body so its own
+                        // new export cannot hide an enclosing X.
+                        let source = if local.name.as_str() != public.as_str() {
+                            Some(scope)
+                        } else if target.is_none() {
+                            scopes.scope_parent_id(scope)
+                        } else {
+                            None
+                        };
+                        if let Some(scope) = source {
+                            self.aliases.push(Alias {
+                                scope,
+                                root: local.name.as_str().to_owned(),
+                                suffix: Vec::new(),
+                                destination: Slot::Public(group, public.as_str().to_owned()),
+                            });
+                        }
+                    }
+                    continue;
+                }
+                // Even in an ambient body, an import needs an explicit export.
+                Statement::TSImportEqualsDeclaration(_) => continue,
+                other if implicit => {
+                    let Some(declaration) = other.as_declaration() else {
+                        continue;
+                    };
+                    declaration
+                }
+                _ => continue,
+            };
+            if decl.is_type()
+                || self.erased.contains(&decl.node_id())
+                || matches!(decl, Declaration::TSImportEqualsDeclaration(alias) if alias.import_kind.is_type())
+            {
+                continue;
+            }
+            if let Declaration::VariableDeclaration(vars) = decl {
+                for var in &vars.declarations {
+                    for binding in var.id.get_binding_identifiers() {
+                        expose(binding.name.as_str(), binding.symbol_id.get());
+                    }
+                }
+            } else if let Some(binding) = decl.id() {
+                expose(binding.name.as_str(), binding.symbol_id.get());
+            }
+        }
+    }
+
+    fn children(&self, parent: SymbolId, name: &str) -> Option<&BTreeSet<SymbolId>> {
+        self.exports.get(&self.group(parent))?.get(name)
+    }
+
+    // An inner scope can acquire additional public names through its
+    // owners. Keep outer candidates until those nearer names are known.
+    fn roots(&self, semantic: &Semantic<'_>, alias: &Alias) -> Vec<Slot> {
+        let scopes = semantic.scoping();
+        let name = alias.root.as_str();
+        let mut roots = Vec::new();
+        for scope in scopes.scope_ancestors(alias.scope) {
+            let local = scopes
+                .get_binding(scope, name.into())
+                .filter(|&id| !type_binding(semantic, id));
+            if let Some(&owner) = self.owners.get(&scope) {
+                let public = self.children(owner, name);
+                if let Some(id) = local
+                    && public.is_none_or(|ids| !ids.contains(&id))
+                {
+                    roots.push(Slot::Local(id));
+                    break;
+                }
+                roots.push(Slot::Visible(owner));
+                if public.is_some() {
+                    break;
+                }
+            } else if let Some(id) = local {
+                roots.push(Slot::Local(id));
+                break;
+            }
+        }
+        roots
+    }
+
+    // For fixed lexical search limits, all edges only add facts. Each
+    // subscription consumes a fixed written path, never a generated one.
+    fn closure(&self, roots: &[Vec<Slot>], limits: &[usize]) -> Links {
+        let mut links = Links::default();
+        let mut routes = Vec::new();
+        for ((alias, sources), &limit) in self.aliases.iter().zip(roots).zip(limits) {
+            let mut path = alias.suffix.clone();
+            path.push(alias.root.clone());
+            for source in &sources[..limit] {
+                // A lexical binding already names the root. Each visible
+                // owner must first project its public member of that name.
+                let left = if matches!(source, Slot::Local(_)) {
+                    alias.suffix.len()
+                } else {
+                    path.len()
+                };
+                links.follow(source.clone(), routes.len(), left);
+            }
+            routes.push((alias.destination.clone(), path));
+        }
+        // Only directly public children inherit alternative owners. A
+        // private child's path starts over, without stopping lexical ascent.
+        for (&id, &group) in &self.group_of {
+            links.add(&Slot::Visible(group), id);
+        }
+        for ((parent, name), &child) in &self.groups {
+            links.follow(Slot::Visible(*parent), routes.len(), 1);
+            routes.push((Slot::Visible(child), vec![name.clone()]));
+        }
+        // Publishing a binding, including an import-equals alias, forwards
+        // its targets to the public name without consuming a component.
+        for (&owner, members) in &self.exports {
+            for (name, ids) in members {
+                for &id in ids {
+                    links.follow(Slot::Local(id), routes.len(), 0);
+                    routes.push((Slot::Public(owner, name.clone()), Vec::new()));
+                }
+            }
+        }
+        for &id in self.group_of.keys().chain(self.enum_members.keys()) {
+            links.add(&Slot::Local(id), id);
+        }
+        while let Some((index, left, id)) = links.work.pop() {
+            let (destination, suffix) = &routes[index];
+            if left == 0 {
+                links.add(destination, id);
+            } else {
+                let name = &suffix[left - 1];
+                if self.children(id, name).is_some() {
+                    links.follow(Slot::Public(self.group(id), name.clone()), index, left - 1);
+                }
+            }
+        }
+        links
+    }
+
+    // Search through the first scope declaring the name, including a
+    // scalar or unresolved runtime export with no namespace target. Check
+    // every candidate independently of which fallbacks this pass allowed.
+    fn limits(&self, roots: &[Vec<Slot>], links: &Links) -> Vec<usize> {
+        self.aliases
+            .iter()
+            .zip(roots)
+            .map(|(alias, sources)| {
+                sources
+                    .iter()
+                    .position(|source| {
+                        links.targets.get(source).is_some_and(|ids| {
+                            ids.iter()
+                                .any(|&id| self.children(id, &alias.root).is_some())
+                        })
+                    })
+                    .map_or(sources.len(), |i| i + 1)
+            })
+            .collect()
+    }
+
+    fn link(&mut self, semantic: &Semantic<'_>) {
+        if self.aliases.is_empty() {
+            return;
+        }
+        let roots: Vec<_> = self
+            .aliases
+            .iter()
+            .map(|a| self.roots(semantic, a))
+            .collect();
+        // More enabled fallbacks can only reveal more names, so the next
+        // search limits can only shrink. Applying this antitone map twice
+        // descends from the longest possible prefixes in a finite product.
+        // Rebuild from direct seeds each time to discard stale outer edges.
+        let mut possible: Vec<_> = roots.iter().map(Vec::len).collect();
+        let upper = loop {
+            let upper = self.closure(&roots, &possible);
+            let definite = self.limits(&roots, &upper);
+            if definite == possible {
+                break upper;
+            }
+            let lower = self.closure(&roots, &definite);
+            let next = self.limits(&roots, &lower);
+            if next == possible {
+                // A cycle through absence may retain two different bounds.
+                // Only members reachable in the upper one can compete.
+                break upper;
+            }
+            debug_assert!(next.iter().zip(&possible).all(|(new, old)| new <= old));
+            possible = next;
+        };
+        for (slot, ids) in upper.targets {
+            if let Slot::Public(owner, name) = slot {
+                self.linked.entry(owner).or_default().insert(name, ids);
+            }
+        }
+    }
+
+    fn eligibility(&self, nodes: &AstNodes<'_>, call: NodeId, base: &str) -> ImportEligibility {
+        use ImportEligibility::*;
+        let mut path = Vec::new();
+        let mut decorator = false;
+        for ancestor in nodes.ancestor_kinds(call) {
+            if erased_context(ancestor, decorator) {
+                return Erased;
+            }
+            decorator = matches!(ancestor, AstKind::Decorator(_));
+            match ancestor {
+                AstKind::TSNamespaceDeclaration(ns) => path.push((&ns.id, false)),
+                AstKind::TSEnumDeclaration(decl) => path.push((&decl.id, true)),
+                _ => {}
+            }
+        }
+
+        // Each step consumes one actual enclosing declaration. Even cyclic
+        // aliases cannot expand this path, and each symbol occurs at most
+        // once per level. A private child starts a fresh lexical group.
+        let mut parent = None;
+        let mut visible = BTreeSet::new();
+        for (binding, is_enum) in path.into_iter().rev() {
+            let Some(id) = binding.symbol_id.get() else {
+                return UnprovenBinding;
+            };
+            let name = binding.name.as_str();
+            if parent
+                .and_then(|p| self.children(p, name))
+                .is_some_and(|ids| ids.contains(&id))
+            {
+                visible = visible
+                    .into_iter()
+                    .filter_map(|p| {
+                        self.linked
+                            .get(&self.group(p))
+                            .and_then(|m| m.get(name))
+                            .or_else(|| self.children(p, name))
+                    })
+                    .flatten()
+                    .copied()
+                    .collect();
+            } else {
+                visible.clear();
+                visible.insert(id);
+            }
+            if is_enum {
+                if visible.iter().any(|s| {
+                    self.enum_members
+                        .get(s)
+                        .is_some_and(|set| set.contains(base))
+                }) {
+                    return EnumShadow;
+                }
+                parent = None;
+            } else {
+                if visible.iter().any(|&s| self.children(s, base).is_some()) {
+                    return NamespaceShadow;
+                }
+                parent = Some(id);
+            }
+        }
+        Eligible
+    }
+}
+
+// A computed key can contain nested calls. Oxc's type-reference flag
+// applies to the first identifier only, so inspect the entire ancestry.
+fn erased_context(kind: AstKind<'_>, decorator: bool) -> bool {
+    match kind {
+        AstKind::TSInterfaceDeclaration(_)
+        | AstKind::TSTypeAliasDeclaration(_)
+        | AstKind::TSTypeAnnotation(_)
+        | AstKind::TSTypeLiteral(_)
+        | AstKind::TSPropertySignature(_)
+        | AstKind::TSMethodSignature(_)
+        | AstKind::TSIndexSignature(_)
+        | AstKind::TSFunctionType(_)
+        | AstKind::TSConstructorType(_)
+        | AstKind::TSImportType(_)
+        | AstKind::TSExternalModuleDeclaration(_)
+        | AstKind::TSGlobalDeclaration(_) => true,
+        AstKind::Class(c) => c.declare,
+        AstKind::Function(f) => f.is_typescript_syntax(),
+        AstKind::VariableDeclaration(v) => v.declare,
+        AstKind::TSEnumDeclaration(e) => e.declare,
+        AstKind::TSNamespaceDeclaration(ns) => ns.declare,
+        // Member decorators can execute independently of the key.
+        AstKind::MethodDefinition(m) => {
+            !decorator && (m.r#type.is_abstract() || m.value.body.is_none())
+        }
+        AstKind::PropertyDefinition(p) => !decorator && (p.declare || p.r#type.is_abstract()),
+        AstKind::AccessorProperty(a) => !decorator && a.r#type.is_abstract(),
+        _ => false,
+    }
 }
 
 fn inert_value(expression: &Expression<'_>) -> bool {
@@ -321,11 +773,80 @@ impl<'a> ExportSyntax<'a> {
 }
 
 impl Bindings {
+    pub fn new(scopes: &Scoping) -> Self {
+        Self {
+            namespaces: Namespaces {
+                erased: erased_namespaces(scopes),
+                ..Namespaces::default()
+            },
+            ..Self::default()
+        }
+    }
+
+    /// Called in parent-first order, before looking up any call sites.
+    pub fn record_namespace(&mut self, semantic: &Semantic<'_>, ns: &TSNamespaceDeclaration<'_>) {
+        if !self.eligible_imports.is_empty() {
+            self.namespaces.record(semantic, ns);
+        }
+    }
+
+    pub fn record_alias(&mut self, scopes: &Scoping, decl: &TSImportEqualsDeclaration<'_>) {
+        if self.eligible_imports.is_empty() || decl.import_kind.is_type() {
+            return;
+        }
+        let Some(id) = decl.id.symbol_id.get() else {
+            return;
+        };
+        let mut suffix = Vec::new();
+        let root = match &decl.module_reference {
+            TSModuleReference::ExternalModuleReference(_) => return,
+            TSModuleReference::IdentifierReference(ident) => ident.name,
+            TSModuleReference::QualifiedName(path) => {
+                let mut part = path.as_ref();
+                loop {
+                    suffix.push(part.right.name.as_str().to_owned());
+                    match &part.left {
+                        TSTypeName::IdentifierReference(ident) => break ident.name,
+                        TSTypeName::QualifiedName(next) => part = next.as_ref(),
+                        TSTypeName::ThisExpression(_) => return,
+                    }
+                }
+            }
+        };
+        self.namespaces.aliases.push(Alias {
+            scope: scopes.symbol_scope_id(id),
+            root: root.as_str().to_owned(),
+            suffix,
+            destination: Slot::Local(id),
+        });
+    }
+
+    pub fn link_namespaces(&mut self, semantic: &Semantic<'_>) {
+        self.namespaces.link(semantic);
+    }
+
+    pub fn record_enum(&mut self, decl: &TSEnumDeclaration<'_>) {
+        if !self.eligible_imports.is_empty()
+            && let Some(id) = decl.id.symbol_id.get()
+        {
+            // The regular semantic pass binds each body separately and
+            // does not enable optional enum constant evaluation.
+            let members = self.namespaces.enum_members.entry(id).or_default();
+            for member in &decl.body.members {
+                if let Some(name) = member.id.static_name().as_str() {
+                    members.insert(name.to_owned());
+                }
+            }
+        }
+    }
+
     pub fn imports(
         &mut self,
-        scopes: &Scoping,
+        semantic: &Semantic<'_>,
         record: &ModuleRecord<'_>,
     ) -> BTreeMap<String, Import> {
+        let scopes = semantic.scoping();
+        let nodes = semantic.nodes();
         let mut table = BTreeMap::new();
         for entry in &record.import_entries {
             if entry.is_type {
@@ -348,6 +869,19 @@ impl Bindings {
                 specifier: entry.module_request.name.as_str().to_owned(),
                 imported_name,
             };
+            // Keep discovery intact even when the value origin is ambiguous.
+            // Match the local specifier, since two aliases can request the
+            // same export under different import attributes.
+            if let Some(value) = stable_value(scopes, id, false)
+                && value.span == entry.local_name.span
+                && let AstKind::ImportDeclaration(import) = nodes.parent_kind(value.node)
+                && import.span == entry.statement_span
+                && matches!(nodes.parent_kind(import.node_id.get()), AstKind::Program(_))
+                && import.with_clause.is_none()
+                && import.phase.is_none()
+            {
+                self.eligible_imports.insert(id);
+            }
             table.insert(name.to_owned(), binding.clone());
             self.imports.insert(id, binding);
         }
@@ -365,14 +899,14 @@ impl Bindings {
             return Exports::default();
         }
         let scopes = semantic.scoping();
-        let erased = erased_namespaces(scopes);
+        let erased = &self.namespaces.erased;
         let module_eval = has_direct_eval
             && semantic
                 .nodes()
                 .program()
                 .body
                 .iter()
-                .any(|statement| !inert_statement(statement, &erased));
+                .any(|statement| !inert_statement(statement, erased));
         let stable = scopes
             .iter_bindings_in(scopes.root_scope_id())
             .filter_map(|id| stable_value(scopes, id, module_eval).map(|decl| (id, decl)))
@@ -381,7 +915,7 @@ impl Bindings {
         let ExportSyntax {
             statements,
             origins,
-        } = ExportSyntax::collect(semantic, &mut exports, &erased);
+        } = ExportSyntax::collect(semantic, &mut exports, erased);
         let local = |id, capture| {
             local_function(semantic.nodes(), id, capture, &stable)
                 .and_then(|node| owners.get(&node))
@@ -486,6 +1020,47 @@ impl Bindings {
 
     pub fn resolve(&self, scopes: &Scoping, expr: &Expression<'_>) -> (String, Option<Callee>) {
         self.resolve_path(scopes, expr, false)
+    }
+
+    pub fn import_eligibility(
+        &self,
+        semantic: &Semantic<'_>,
+        site: AstKind<'_>,
+        resolved: Option<&Callee>,
+    ) -> ImportEligibility {
+        use ImportEligibility::*;
+        let (AstKind::CallExpression(call), Some(Callee::Import { member_path, .. })) =
+            (site, resolved)
+        else {
+            return NoResolvedImport;
+        };
+        if !member_path.is_empty() {
+            return Projection;
+        }
+        if call
+            .arguments
+            .iter()
+            .any(|arg| matches!(arg, Argument::SpreadElement(_)))
+        {
+            return Spread;
+        }
+        // Only a namespace selection consumes a member without leaving a
+        // projection. Even a literal bracket currently lowers dynamically.
+        let base = match call.callee.get_inner_expression() {
+            Expression::StaticMemberExpression(member) => member.object.get_inner_expression(),
+            Expression::ComputedMemberExpression(_) => return Computed,
+            direct => direct,
+        };
+        if let Expression::Identifier(ident) = base
+            && let Some(reference) = ident.reference_id.get()
+            && let Some(id) = semantic.scoping().get_reference(reference).symbol_id()
+            && self.eligible_imports.contains(&id)
+        {
+            self.namespaces
+                .eligibility(semantic.nodes(), call.node_id.get(), ident.name.as_str())
+        } else {
+            UnprovenBinding
+        }
     }
 
     /// Called only for unresolved sites. Ignore optional links while

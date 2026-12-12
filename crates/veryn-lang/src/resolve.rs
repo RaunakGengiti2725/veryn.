@@ -4,6 +4,7 @@
 //! Keep the ordered misses even on success: adding an earlier candidate can
 //! change the winner without changing the selected file.
 
+pub mod calls;
 pub mod graph;
 
 use std::collections::{BTreeMap, BTreeSet};

@@ -30,6 +30,25 @@ pub struct Function {
     pub key: SemanticKey,
 }
 
+/// Whether a source site can request a function key from the export graph.
+/// An eligible site still needs a matching emitted import for IR binding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImportEligibility {
+    /// Includes constructors, local calls and optional discovery-only sites.
+    NoResolvedImport,
+    UnprovenBinding,
+    /// A syntactic call in a declaration or type erased before execution.
+    Erased,
+    /// A public value in a merged namespace can hide the local import.
+    NamespaceShadow,
+    /// A member of another declaration of the enclosing enum can hide it.
+    EnumShadow,
+    Projection,
+    Computed,
+    Spread,
+    Eligible,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Call {
     pub start: u32,
@@ -41,6 +60,8 @@ pub struct Call {
     /// A statically named import behind optional chaining. Discovery only:
     /// never a resolved callee or a source of policy facts.
     pub optional_import: Option<Callee>,
+    /// Follows the call through reclassification, even for shared offsets.
+    pub import_eligibility: ImportEligibility,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
