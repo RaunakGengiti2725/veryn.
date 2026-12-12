@@ -6,7 +6,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use veryn_core::evidence::{CheckerIdError, EvidenceItemError, Location, UnknownCause};
 use veryn_core::fact::PredicateKind;
 use veryn_core::id::{ContentDigest, SiteKey};
-use veryn_core::ir::{Field, FunctionIr, Instr, InstrRef, Point, Terminator, UnsupportedReason};
+use veryn_core::ir::{
+    AllocKind, Field, FunctionIr, Instr, InstrRef, LocalId, Operand, Point, Terminator,
+    UnsupportedReason,
+};
 use veryn_core::task::{Obligation, RecordError, Requirement, StableRequirement, VerificationTask};
 
 use super::transfer::{CallClass, CallModel, value_at};
@@ -16,12 +19,19 @@ use super::{
 };
 use crate::budget::Limits;
 use crate::policy::{EntryTarget, Loader, ParamRole, Policy, PolicyRule};
-use crate::vn::{ValueId, ValueKey};
+use crate::vn::{ValueId, ValueKey, ValueNumbering};
 
 pub type Locations = BTreeMap<Point, Location>;
 
 /// Diagnostic metadata only. The flag means a spread can shift the key.
 pub(crate) type LoaderSpreads<'a> = BTreeMap<SiteKey, (&'a Loader, bool)>;
+
+/// Only frontend calls have syntax provenance. For real SQL calls the
+/// params argument is an array, not the synthetic IR's preselected key.
+pub(crate) struct IndexedCall<'a> {
+    pub loader_spreads: &'a LoaderSpreads<'a>,
+    pub array: Option<InstrRef>,
+}
 
 /// In the synthetic SQL case the caller supplies the already selected
 /// placeholder value as a call argument, with its original stable binding.
@@ -40,7 +50,7 @@ pub enum Resource {
 }
 
 impl Resource {
-    fn binding(&self) -> String {
+    pub(crate) fn binding(&self) -> String {
         match self {
             Self::Argument { index, field: None } => format!("arg-role:arg:{index}"),
             Self::Argument {
@@ -115,6 +125,7 @@ pub(super) struct Goal<'a> {
     pub resource: ValueId,
     pub candidates: BTreeSet<ValueId>,
     pub action: &'a str,
+    pub read: (InstrRef, Option<LocalId>),
 }
 
 impl Goal<'_> {
@@ -151,12 +162,138 @@ impl Goal<'_> {
     }
 }
 
+/// Reject unsupported computations even behind copies or joins. A named
+/// field of a returned row is a normal projection. An indexed read from a
+/// call result (f()[0]) cannot be bound as a SQL key.
+fn supported_key(
+    function: &FunctionIr,
+    calls: &CallModel<'_>,
+    vn: &ValueNumbering,
+    key: ValueId,
+) -> bool {
+    let mut pending = vec![(key, None)];
+    let mut seen = BTreeSet::new();
+    while let Some((id, field)) = pending.pop() {
+        if !seen.insert((id, field)) {
+            continue;
+        }
+        match vn.value_key(id) {
+            Some(ValueKey::Param(_) | ValueKey::Const(_) | ValueKey::This) => {}
+            Some(ValueKey::Proj { base, field, .. }) => pending.push((*base, Some(field))),
+            Some(ValueKey::Phi(block, _)) => {
+                let Some(phi) = vn
+                    .block(*block)
+                    .and_then(|b| b.phis.iter().find(|p| p.value == id))
+                else {
+                    return false;
+                };
+                pending.extend(phi.inputs.iter().map(|input| (input.value, field)));
+            }
+            Some(ValueKey::Def(at)) => match &function.blocks()[at.block.index()].instrs()
+                [at.index as usize]
+            {
+                Instr::Await { src, .. } => {
+                    let Some(input) = value_at(vn, Point::Instr(*at), src) else {
+                        return false;
+                    };
+                    pending.push((input, field));
+                }
+                Instr::Call { callee, .. } => match field {
+                    Some(name) if veryn_lang::ts::is_numeric_field(name.as_str()) => return false,
+                    None if matches!(calls.classify(callee), CallClass::Opaque) => return false,
+                    _ => {}
+                },
+                Instr::Alloc { .. } if field.is_some() => {}
+                _ => return false,
+            },
+            _ => return false,
+        }
+    }
+    true
+}
+
+impl Resource {
+    /// Even without a usable principal or policy context, diagnose an
+    /// independently unbindable element. Never evaluate a permission here.
+    pub(crate) fn diagnose_array(
+        &self,
+        function: &FunctionIr,
+        policy: &Policy,
+        call: InstrRef,
+        array: InstrRef,
+    ) -> Result<(), UnknownCause> {
+        let calls = CallModel::new(policy);
+        let vn = crate::vn::number(function, &calls, crate::vn::Limits::default())
+            .map_err(|_| UnknownCause::BudgetExceeded)?;
+        if vn.instr(call).is_some()
+            && self
+                .select(function, &calls, &vn, call, Some(array))
+                .is_none()
+        {
+            return Err(UnknownCause::UnboundResource);
+        }
+        Ok(())
+    }
+
+    fn select(
+        &self,
+        function: &FunctionIr,
+        calls: &CallModel<'_>,
+        vn: &ValueNumbering,
+        call: InstrRef,
+        array: Option<InstrRef>,
+    ) -> Option<(ValueId, InstrRef, Option<LocalId>)> {
+        let instr = function
+            .block(call.block)?
+            .instrs()
+            .get(call.index as usize)?;
+        let Instr::Call { args, .. } = instr else {
+            return None;
+        };
+        let index = match *self {
+            Resource::Argument { index, .. } | Resource::SqlKey { index, .. } => index,
+        };
+        let arg = args.get(index as usize)?;
+        let (at, operand) = match (self, array) {
+            (Resource::SqlKey { placeholder, .. }, Some(at)) => {
+                let Instr::Alloc {
+                    kind: AllocKind::Array(elements),
+                    ..
+                } = function.block(at.block)?.instrs().get(at.index as usize)?
+                else {
+                    return None;
+                };
+                // Check the actual reaching definition, even across blocks.
+                if value_at(vn, Point::Instr(call), arg)? != vn.instr(at)?.def? {
+                    return None;
+                }
+                (
+                    at,
+                    elements.get(usize::try_from(placeholder.checked_sub(1)?).ok()?)?,
+                )
+            }
+            _ => (call, arg),
+        };
+        let value = value_at(vn, Point::Instr(at), operand)?;
+        if array.is_some() && !supported_key(function, calls, vn, value) {
+            return None;
+        }
+        let local = match operand {
+            Operand::Local(id) => Some(*id),
+            _ => None,
+        };
+        Some((value, at, local))
+    }
+}
+
 fn bind<'a>(
-    sink: &'a Sink,
-    instr: &Instr,
+    cx: &Context<'a>,
+    calls: &CallModel<'_>,
     analysis: &must::Analysis,
     state: &State,
+    array: Option<InstrRef>,
 ) -> Option<Goal<'a>> {
+    let sink = cx.sink;
     let vn = &analysis.values;
     let principal = match &sink.principal.field {
         None => vn.param(sink.principal.index)?,
@@ -166,13 +303,9 @@ fn bind<'a>(
             epoch: crate::vn::Epoch::Entry,
         })?,
     };
-    let Instr::Call { args, .. } = instr else {
-        return None;
-    };
-    let index = match sink.resource {
-        Resource::Argument { index, .. } | Resource::SqlKey { index, .. } => index,
-    };
-    let value = value_at(vn, Point::Instr(sink.at), args.get(index as usize)?)?;
+    let (value, at, local) = sink
+        .resource
+        .select(cx.function, calls, vn, sink.at, array)?;
     let mut candidates = BTreeSet::new();
     let resource = match &sink.resource {
         Resource::Argument {
@@ -213,6 +346,7 @@ fn bind<'a>(
         }
     }
     Some(Goal {
+        read: (at, local),
         principal,
         resource,
         candidates,
@@ -260,7 +394,7 @@ impl Context<'_> {
         &self,
         limits: Limits,
         force: bool,
-        indexed: Option<&LoaderSpreads<'_>>,
+        indexed: Option<IndexedCall<'_>>,
     ) -> Result<Evaluation, Error> {
         let resolved_entry = indexed.is_some();
         let sink = self.sink;
@@ -294,8 +428,9 @@ impl Context<'_> {
                 causes.insert(UnknownCause::ContextUnsupported);
             }
         }
+        let calls = CallModel::new(self.policy);
         let class = match instr {
-            Instr::Call { callee, .. } => CallModel::new(self.policy).classify(callee),
+            Instr::Call { callee, .. } => calls.classify(callee),
             _ => CallClass::Opaque,
         };
         if class.needs_context() {
@@ -325,7 +460,7 @@ impl Context<'_> {
             Some(&sink.principal),
             projection,
             Some(&sink.resource),
-            indexed,
+            indexed.as_ref().map(|call| call.loader_spreads),
         ) {
             Ok(analysis) => analysis,
             Err(cause) => return verdict::unknown(self, [cause]),
@@ -333,7 +468,13 @@ impl Context<'_> {
         let Some(state) = analysis.before(Point::Instr(sink.at)) else {
             return verdict::unknown(self, [UnknownCause::UnsupportedConstruct]);
         };
-        let Some(goal) = bind(sink, instr, &analysis, state) else {
+        let Some(goal) = bind(
+            self,
+            &calls,
+            &analysis,
+            state,
+            indexed.and_then(|call| call.array),
+        ) else {
             return verdict::unknown(self, [UnknownCause::UnboundResource]);
         };
         verdict::decide(self, &analysis, state, &goal, limits, force)
@@ -349,7 +490,7 @@ pub(crate) fn check_bound(
     locations: &Locations,
     inputs: ContentDigest,
     limits: Limits,
-    loader_spreads: &LoaderSpreads<'_>,
+    indexed: IndexedCall<'_>,
 ) -> Result<Evaluation, Error> {
     Context {
         function,
@@ -358,7 +499,7 @@ pub(crate) fn check_bound(
         locations,
         inputs,
     }
-    .run(limits, false, Some(loader_spreads))
+    .run(limits, false, Some(indexed))
 }
 
 /// Evaluate the obligation, skipping DM when MUST has a proof.

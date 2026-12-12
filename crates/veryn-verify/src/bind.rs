@@ -1,5 +1,7 @@
-//! Explicit sink discovery and Step E. The source index can retain sites
+//! Sink discovery and binding. The source index can retain sites
 //! absent from the CFG. Only an emitted, resolved call can justify a proof.
+
+mod sql;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
@@ -233,32 +235,59 @@ impl<'a> Scope<'a> {
                         field: field.clone(),
                     },
                 };
-                return compile::check_bound(
-                    function,
-                    self.policy,
-                    &sink,
-                    &self.points,
-                    self.inputs,
-                    Limits::default(),
-                    &self.loader_spreads,
-                );
+                return self.check(function, &sink, None);
             }
         }
         if causes.is_empty() {
             causes.insert(UnknownCause::UnsupportedConstruct);
         }
+        self.unknown(
+            site,
+            rule.action.clone(),
+            format!("arg-role:{}", rule.resource),
+            causes,
+        )
+    }
+
+    fn check(
+        &self,
+        function: &FunctionIr,
+        sink: &Sink,
+        array: Option<InstrRef>,
+    ) -> Result<Evaluation, compile::Error> {
+        compile::check_bound(
+            function,
+            self.policy,
+            sink,
+            &self.points,
+            self.inputs,
+            Limits::default(),
+            compile::IndexedCall {
+                loader_spreads: &self.loader_spreads,
+                array,
+            },
+        )
+    }
+
+    fn unknown(
+        &self,
+        site: &SiteKey,
+        action: String,
+        resource_binding: String,
+        causes: BTreeSet<UnknownCause>,
+    ) -> Result<Evaluation, compile::Error> {
         let obligation = Obligation {
             slice_root: site.function().clone(),
             site: site.clone(),
             stable_requirement: StableRequirement {
                 pred: PredicateKind::Allowed,
-                action: rule.action.clone(),
+                action,
                 principal_role: self
                     .entry
                     .principal
                     .as_ref()
                     .map_or_else(|| "<unbound>".into(), ToString::to_string),
-                resource_binding: format!("arg-role:{}", rule.resource),
+                resource_binding,
             },
         };
         verdict::indexed_unknown(obligation, *self.policy.version(), self.inputs, causes)
@@ -299,14 +328,18 @@ pub(crate) fn collect(
             .get(&call.site)
             .ok_or(compile::Error::InvalidCoordinate)?;
         let at = location(key.repo_path(), source)?;
-        let CallClass::Explicit(rule) = class else {
+        let result = match class {
+            CallClass::Explicit(rule) => Some(scope.evaluate(call, rule)?),
+            CallClass::Sink(rule) => scope.sql(call, rule)?,
+            _ => continue,
+        };
+        let Some(result) = result else {
             report.coverage.unmodeled_sinks.insert(Unmodeled {
                 site: call.site.clone(),
                 at,
             });
             continue;
         };
-        let result = scope.evaluate(call, rule)?;
         let taints = result
             .dm
             .into_iter()

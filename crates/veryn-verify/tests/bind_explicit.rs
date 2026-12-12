@@ -473,7 +473,7 @@ fn opaque_spread_or_computed_guard_never_creates_a_proof() {
 }
 
 #[test]
-fn sql_remains_unmodeled_and_awaited_loader_binds_only_the_guarded_key() {
+fn sql_inventory_and_awaited_loader_binds_only_the_guarded_key() {
     let text = format!(
         r#"{HEADER}{SINK}
 [[loader]]
@@ -494,9 +494,42 @@ action_for = {{ UPDATE="update" }}
     );
     let check = |source: &str| {
         let r = analyze(&text, source);
-        assert_eq!(r.coverage.unmodeled_sinks.len(), 1);
-        assert_eq!(r.obligations.len(), 1);
-        r.obligations.into_iter().next().unwrap()
+        assert!(r.coverage.unmodeled_sinks.is_empty());
+        let [query, save] = r.obligations.as_slice() else {
+            panic!("expected query and save in site order")
+        };
+        let line = source.lines().nth(1).unwrap();
+        let loc = |name| format!("a.ts:2:{}", line.find(name).unwrap() + 1);
+        assert_eq!(query.task.obligation.site.callee_hint(), "query");
+        assert_eq!(query.at.to_string(), loc("query("));
+        unknown(query, Cause::UnsupportedSql);
+        assert!(query.taints.is_empty());
+        assert_eq!(
+            query.task.obligation.stable_requirement.resource_binding,
+            "sql-unbound"
+        );
+        assert_eq!(save.task.obligation.site.callee_hint(), "save");
+        assert_eq!(save.at.to_string(), loc("save("));
+        assert_ne!(query.task.id, save.task.id);
+
+        let unlisted = source.replace(
+            "query('',[])",
+            "query('UPDATE unlisted SET value = 1 WHERE id = 2',[])",
+        );
+        let twin = analyze(&text, &unlisted);
+        assert_eq!(twin.coverage.unmodeled_sinks.len(), 1);
+        let site = twin.coverage.unmodeled_sinks.first().unwrap();
+        assert_eq!(site.site, query.task.obligation.site);
+        assert_eq!(site.at, query.at);
+        assert_eq!(twin.obligations.len(), 1);
+        let explicit = &twin.obligations[0];
+        assert_eq!(explicit.at, save.at);
+        assert_eq!(explicit.task.id, save.task.id);
+        assert_eq!(explicit.task.state, save.task.state);
+        assert_eq!(evidence(explicit).fact_origins, evidence(save).fact_origins);
+        assert_eq!(evidence(explicit).near_misses, evidence(save).near_misses);
+        assert_eq!(evidence(explicit).path_witness, evidence(save).path_witness);
+        r.obligations.into_iter().nth(1).unwrap()
     };
     let positive = check(&ts);
     assert_eq!(positive.task.state, PROOF);

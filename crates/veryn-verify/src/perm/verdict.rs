@@ -8,7 +8,7 @@ use veryn_core::evidence::{
     NearMiss, PathWitness, UnknownCause, WitnessStep,
 };
 use veryn_core::id::{ContentDigest, ObligationId, SiteKey};
-use veryn_core::ir::{Instr, InstrRef, Operand, Point};
+use veryn_core::ir::{Instr, InstrRef, Point};
 use veryn_core::task::{EvidenceLedger, Obligation, Requirement, VerificationTask};
 
 use super::closure::Closure;
@@ -345,19 +345,8 @@ fn witness(
 ) -> Result<PathWitness, Error> {
     let vn = &analysis.values;
     let resource = vn.label(goal.resource);
-    let index = match cx.sink.resource {
-        super::compile::Resource::Argument { index, .. }
-        | super::compile::Resource::SqlKey { index, .. } => index,
-    };
     let sink = cx.sink.at;
-    let instr = &cx.function.blocks()[sink.block.index()].instrs()[sink.index as usize];
-    let local = match instr {
-        Instr::Call { args, .. } => args.get(index as usize).and_then(|arg| match arg {
-            Operand::Local(id) => Some(*id),
-            _ => None,
-        }),
-        _ => None,
-    };
+    let (read, mut local) = goal.read;
     let mut steps = Vec::new();
     let mut explained = false;
     for (i, segment) in path.iter().enumerate() {
@@ -386,6 +375,11 @@ fn witness(
                     note: format!("{event} invalidated the permission for {resource}"),
                 });
                 explained = true;
+            }
+            // Later argument evaluation cannot reassign an element that
+            // has already been captured in the literal array.
+            if at == read {
+                local = None;
             }
             if local.is_some() && instr.dst() == local {
                 let current = vn.instr(at).and_then(|v| v.def);
