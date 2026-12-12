@@ -25,3 +25,20 @@ impl Budget {
         Ok(())
     }
 }
+
+/// Limits for an obligation. MUST and the optional DM pass each receive
+/// the transfer limit. Neither limit is an evidence bound.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Limits {
+    pub transfers: Budget,
+    pub max_dm_states: usize,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            transfers: Budget::default(),
+            max_dm_states: 64,
+        }
+    }
+}

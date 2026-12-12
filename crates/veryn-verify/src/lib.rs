@@ -5,6 +5,7 @@
 //!   canonical policy version (IMPLEMENTATION_PLAN.md §7.5, §10 A4).
 //! - A5: value numbering and CFG utilities ([`vn`]) (IMPLEMENTATION_PLAN.md §7.4, §10 A5).
 //! - A6a: intraprocedural MUST permission facts ([`perm`]) and transfer limits ([`budget`]).
+//! - A6b: definite-missing paths, permission verdicts and verification tasks.
 #![cfg_attr(
     not(test),
     deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)

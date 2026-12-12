@@ -134,6 +134,10 @@ impl Body {
 }
 
 fn rename_join() -> FunctionIr {
+    join_with_admin(true)
+}
+
+fn join_with_admin(include_admin: bool) -> FunctionIr {
     let mut f = Body::new("renameJoin");
     let user = f.b.param("user");
     let id = f.b.param("wsId");
@@ -149,8 +153,10 @@ fn rename_join() -> FunctionIr {
         (admin, "requireWorkspaceAdmin"),
     ] {
         f.at = block;
-        let p = f.guard(guard, &[user, ws]);
-        f.wait(p);
+        if block != admin || include_admin {
+            let p = f.guard(guard, &[user, ws]);
+            f.wait(p);
+        }
         f.end(Terminator::Goto(join));
     }
     f.at = join;
@@ -1733,4 +1739,2098 @@ fn must_block_insertion_order_preserves_labeled_facts_triggers_and_origins() {
     let forward = build(false);
     assert_eq!(forward.each_ref().map(BTreeSet::len), [2, 2, 1]);
     assert_eq!(forward, build(true));
+}
+
+// A6b. The synthetic descriptors are supplied explicitly, as are their
+// 1-based source coordinates. All bound tests force the independent DM pass.
+use veryn_core::evidence::{AssumptionId, CoverageStatus, EvidenceBody, EvidenceClass, Location};
+use veryn_core::id::ContentDigest;
+use veryn_core::task::{ResolvedClass, TaskState};
+use veryn_verify::budget::Limits;
+use veryn_verify::perm::compile::{self, Evaluation, Locations, Resource, Sink};
+
+fn location(line: u32, column: u32) -> Location {
+    Location::new(
+        RepoPath::new("src/workspace.ts").unwrap(),
+        line.try_into().unwrap(),
+        column.try_into().unwrap(),
+    )
+}
+
+fn coordinates(f: &FunctionIr) -> Locations {
+    let mut map = Locations::new();
+    let name = f.key().qualified_symbol();
+    for block in f.block_ids() {
+        let body = f.block(block).unwrap();
+        let line = 100 + block.index() as u32 * 20;
+        let term = if name == "renameJoin" && block == f.entry() {
+            location(7, 7)
+        } else {
+            location(line + 19, 3)
+        };
+        map.insert(Point::Terminator(block), term);
+        for (index, instr) in body.instrs().iter().enumerate() {
+            let hint = if let Instr::Call { site, .. } = instr {
+                site.callee_hint()
+            } else {
+                ""
+            };
+            let loc = match (name, hint) {
+                ("renameJoin", "requireServiceWrite") => location(8, 11),
+                ("renameJoin", "requireWorkspaceAdmin") => location(10, 11),
+                ("renameJoin", "saveWorkspace") => location(12, 9),
+                ("renameWrongResource", "requireWorkspaceAdmin") => location(19, 9),
+                ("renameWrongResource", "saveWorkspace") => location(20, 9),
+                ("renameDynamic", "<dynamic>") => location(26, 9),
+                ("renameDynamic", "saveWorkspace") => location(27, 9),
+                _ => location(line + index as u32, 5),
+            };
+            map.insert(
+                Point::Instr(InstrRef {
+                    block,
+                    index: index as u32,
+                }),
+                loc,
+            );
+        }
+    }
+    map
+}
+
+fn descriptor(f: &FunctionIr) -> Sink {
+    let Point::Instr(at) = sink(f).0 else {
+        unreachable!()
+    };
+    let Instr::Call { site, .. } = &f.blocks()[at.block.index()].instrs()[at.index as usize] else {
+        unreachable!()
+    };
+    Sink {
+        at,
+        site: site.clone(),
+        action: "update".into(),
+        principal: policy::ParamRole {
+            index: 0,
+            field: None,
+        },
+        resource: Resource::Argument {
+            index: 0,
+            field: None,
+        },
+    }
+}
+
+fn inputs() -> ContentDigest {
+    ContentDigest::snapshot("synthetic")
+}
+
+fn evaluate(f: &FunctionIr, text: &str, sink: &Sink, limits: Limits) -> Evaluation {
+    let p = policy::parse(text).unwrap();
+    let result = compile::check_with_dm(f, &p, sink, &coordinates(f), inputs(), limits).unwrap();
+    if let Some(dm) = &result.dm {
+        assert!(dm.sink_states > 0);
+        assert!(
+            !result.must_proved || !dm.definitely_missing(),
+            "{}",
+            f.to_text()
+        );
+    }
+    assert_eq!(result.task.id, result.task.obligation.id());
+    assert_eq!(
+        result.task.state,
+        result.task.ledger.aggregate(&inputs()).state
+    );
+    assert_eq!(result.task.policy_version, *p.version());
+    assert_eq!(result.task.ledger.evidence_log().count(), 1);
+    assert_eq!(result.task.ledger.advisories().count(), 0);
+    assert_eq!(body(&result).checker.to_string(), "perm-dataflow/0");
+    assert_eq!(body(&result).inputs_digest, inputs());
+    assert_eq!(body(&result).bounds, None);
+    result
+}
+
+fn verdict(f: &FunctionIr, text: &str) -> Evaluation {
+    evaluate(f, text, &descriptor(f), Limits::default())
+}
+
+fn body(result: &Evaluation) -> &EvidenceBody {
+    result.task.ledger.evidence_log().next().unwrap().body()
+}
+
+fn proof(result: &Evaluation) {
+    assert_eq!(body(result).class, EvidenceClass::EstablishedUnderModel);
+    assert_eq!(
+        result.task.state,
+        TaskState::Resolved(ResolvedClass::EstablishedUnderModel)
+    );
+    assert!(result.must_proved);
+    assert!(!result.dm.as_ref().unwrap().definitely_missing());
+    let item = body(result);
+    assert_eq!(item.coverage, CoverageStatus::Complete);
+    assert_eq!(item.bounds, None);
+    assert_eq!(
+        item.assumptions,
+        AssumptionId::ALL.iter().copied().collect()
+    );
+    assert!(!item.fact_origins.is_empty());
+    assert!(item.path_witness.is_none());
+}
+
+fn candidate(result: &Evaluation) -> &[veryn_core::evidence::WitnessStep] {
+    assert_eq!(
+        result.task.state,
+        TaskState::Resolved(ResolvedClass::StaticCandidate)
+    );
+    assert!(result.dm.as_ref().unwrap().definitely_missing());
+    let steps = &body(result).path_witness.as_ref().unwrap().steps;
+    assert!(!steps.is_empty());
+    steps
+}
+
+fn unknown(result: &Evaluation, cause: UnknownCause) {
+    assert_eq!(result.task.state, TaskState::Unknown(vec![cause]));
+    assert_eq!(body(result).unknown_causes, BTreeSet::from([cause]));
+    assert!(body(result).path_witness.is_none());
+    assert!(body(result).fact_origins.is_empty());
+}
+
+#[test]
+fn cp01_join_established() {
+    let f = rename_join();
+    let result = verdict(&f, CP01);
+    proof(&result);
+    assert_eq!(result.task.requirement.principal.as_deref(), Some("user#0"));
+    assert_eq!(result.task.requirement.resource.as_deref(), Some("ws#0"));
+    assert_eq!(
+        body(&result)
+            .fact_origins
+            .iter()
+            .map(|o| (
+                o.at.clone(),
+                o.site.callee_hint(),
+                o.site.ordinal(),
+                o.fact.as_str()
+            ))
+            .collect::<Vec<_>>(),
+        [
+            (
+                location(8, 11),
+                "requireServiceWrite",
+                0,
+                "ServiceWrite(user#0,ws#0)"
+            ),
+            (
+                location(10, 11),
+                "requireWorkspaceAdmin",
+                0,
+                "WorkspaceAdmin(user#0,ws#0)"
+            ),
+        ]
+    );
+    let regular = compile::check(
+        &f,
+        &policy::parse(CP01).unwrap(),
+        &descriptor(&f),
+        &coordinates(&f),
+        inputs(),
+        Limits::default(),
+    )
+    .unwrap();
+    assert!(regular.dm.is_none());
+    assert_eq!(regular.task, result.task);
+}
+
+#[test]
+fn cp01_join_twin_static_candidate() {
+    let result = verdict(&join_with_admin(false), CP01);
+    let path = candidate(&result);
+    assert_eq!(path.len(), 2);
+    assert_eq!(path[0].at, location(7, 7));
+    assert_eq!(path[0].note, "branch false");
+    assert_eq!(path[1].at, location(12, 9));
+    assert_eq!(path[1].note, "no derivation for ws#0");
+}
+
+#[test]
+fn cp01_wrong_resource_static_candidate() {
+    let result = verdict(&rename_wrong_resource(), CP01);
+    let path = candidate(&result);
+    assert_eq!(path.len(), 1);
+    assert_eq!(path[0].at, location(20, 9));
+    assert_eq!(path[0].note, "no derivation for other#0");
+    let misses = &body(&result).near_misses;
+    assert_eq!(misses.len(), 1);
+    let miss = misses.first().unwrap();
+    assert_eq!(miss.at, location(19, 9));
+    assert_eq!(miss.covers, "ws#0");
+    assert_eq!(miss.guard.callee_hint(), "requireWorkspaceAdmin");
+    assert_eq!(miss.guard.ordinal(), 0);
+}
+
+#[test]
+fn cp01_dynamic_unknown() {
+    let f = rename_dynamic();
+    assert_eq!(f.coverage(), FunctionCoverage::Partial);
+    assert_eq!(f.unsupported()[0].reason, UnsupportedReason::ComputedCallee);
+    let result = verdict(&f, CP01);
+    unknown(&result, UnknownCause::DynamicCall);
+    let taints = &result.dm.as_ref().unwrap().taints;
+    assert_eq!(taints.len(), 1);
+    let t = taints.first().unwrap();
+    assert_eq!(t.at, location(26, 9));
+    assert_eq!(t.site.as_ref().unwrap().callee_hint(), "<dynamic>");
+    assert_eq!(t.reached, BTreeSet::from(["user#0".into(), "ws#0".into()]));
+}
+
+fn save_call(f: &mut Body, w: LocalId) {
+    f.call(import("./db", "save", &[]), SiteKind::Sink, "save", &[w]);
+}
+fn program(build: impl FnOnce(&mut Body, LocalId, LocalId)) -> FunctionIr {
+    let (mut f, u, w) = basic();
+    build(&mut f, u, w);
+    save_call(&mut f, w);
+    f.finish()
+}
+fn observe(f: &mut Body, name: &str, args: &[LocalId]) {
+    f.call(import("./auth", name, &[]), SiteKind::Call, name, args);
+}
+
+#[test]
+fn dm_alternate_branches_login_and_await_witnesses() {
+    let text = format!(
+        "{CP01}{LOGIN}\n[[predicate]]\nname=\"WorkspaceAdmin\"\ninvalidated_by=[\"await\",\"field_write\",\"alias_mutation\"]"
+    );
+    for mode in ["normal", "login", "suspend"] {
+        let f = program(|f, u, w| {
+            let c = f.b.param("viaService");
+            let a = f.b.block();
+            let b = f.b.block();
+            let join = f.b.block();
+            f.branch(c, a, b);
+            f.at = a;
+            let promise = f.guard("requireServiceWrite", &[u, w]);
+            f.wait(promise);
+            f.end(Terminator::Goto(join));
+            f.at = b;
+            if mode == "login" {
+                f.guard("login", &[u]);
+            } else {
+                let p = f.guard("requireWorkspaceAdmin", &[u, w]);
+                f.wait(p);
+            }
+            f.end(Terminator::Goto(join));
+            f.at = join;
+            if mode == "suspend" {
+                f.wait(c);
+            }
+        });
+        let result = verdict(&f, &text);
+        if mode == "normal" {
+            proof(&result);
+            assert_eq!(body(&result).fact_origins.len(), 2);
+        } else {
+            let path = candidate(&result);
+            assert_eq!(path[0].note, "branch false");
+            assert_eq!(path[1].at, location(160, 5));
+            assert_eq!(path[1].note.contains("await"), mode == "suspend");
+        }
+    }
+}
+
+#[test]
+fn dm_login_reassignment_field_and_missing_guard_explanations() {
+    let f = program(|f, u, _| {
+        f.guard("login", &[u]);
+    });
+    assert_eq!(
+        candidate(&verdict(&f, &format!("{ADMIN}{LOGIN}")))[0].note,
+        "no derivation for ws#0"
+    );
+    let reassigned = program(|f, u, w| {
+        f.guard("admin", &[u, w]);
+        f.push(Instr::Alloc {
+            dst: w,
+            kind: AllocKind::Object,
+        });
+    });
+    let result = verdict(&reassigned, ADMIN);
+    let steps = candidate(&result);
+    assert_eq!(steps[0].at, location(101, 5));
+    assert_eq!(
+        steps[0].note,
+        "established on ws#0; sink resource is ws#1 (reassigned at 101:5)"
+    );
+    assert_eq!(body(&result).near_misses.first().unwrap().covers, "ws#0");
+    let field = program(|f, u, w| {
+        f.guard("admin", &[u, w]);
+        let copy = f.b.local("copy");
+        f.push(Instr::Assign {
+            dst: copy,
+            src: Local(w),
+        });
+        f.write(copy, "tenantId", u);
+    });
+    let result = verdict(&field, ADMIN);
+    let steps = candidate(&result);
+    assert_eq!(steps[0].at, location(102, 5));
+    assert!(steps[0].note.contains("tenantId"));
+    proof(&verdict(&field, &triggers("\"field_write:name\"")));
+    candidate(&verdict(&field, &triggers("\"field_write:tenantId\"")));
+}
+
+#[test]
+fn dm_opaque_escapes_and_non_guards_distinguish_possible_mutation() {
+    let text = format!("{ADMIN}{CALLS}");
+    for mode in [
+        "no guard",
+        "opaque",
+        "change",
+        "change empty",
+        "pure",
+        "unrelated",
+        "escape",
+        "again",
+        "unsupported",
+    ] {
+        let f = program(|f, u, w| {
+            let c = f.b.param("other");
+            if mode == "escape" {
+                let dst = f.b.temp();
+                f.push(Instr::Alloc {
+                    dst,
+                    kind: AllocKind::Array(vec![Local(w)]),
+                });
+            }
+            if !matches!(mode, "no guard" | "change empty") {
+                f.guard("admin", &[u, w]);
+            }
+            match mode {
+                "change" | "change empty" => observe(f, "change", &[w]),
+                "pure" => observe(f, "read", &[w]),
+                "escape" | "unrelated" => observe(f, "audit", &[c]),
+                "unsupported" => f.push(Instr::Unsupported {
+                    dst: None,
+                    reason: UnsupportedReason::ComputedWrite,
+                    operands: vec![Local(w)],
+                }),
+                _ => observe(f, "audit", &[u, w]),
+            }
+            if mode == "again" {
+                f.guard("admin", &[u, w]);
+            }
+        });
+        let result = verdict(&f, &text);
+        match mode {
+            "change empty" => {
+                candidate(&result);
+                assert!(result.dm.unwrap().taints.is_empty());
+            }
+            "change" => unknown(&result, UnknownCause::MayMutation),
+            "pure" | "again" | "unrelated" => {
+                proof(&result);
+                assert!(result.dm.unwrap().taints.is_empty());
+            }
+            "unsupported" => unknown(&result, UnknownCause::UnsupportedConstruct),
+            _ => unknown(&result, UnknownCause::OpaqueCall),
+        }
+    }
+    let f = program(|f, u, w| {
+        f.guard("admin", &[u, w]);
+        observe(f, "change", &[w]);
+    });
+    proof(&verdict(
+        &f,
+        &format!("{}{CALLS}", triggers("\"field_write\"")),
+    ));
+}
+
+#[test]
+fn dm_unguarded_path_beats_taint_and_causes_are_sorted_unique() {
+    for both in [true, false] {
+        let f = program(|f, _, w| {
+            let c = f.b.param("c");
+            let a = f.b.block();
+            let b = f.b.block();
+            let join = f.b.block();
+            f.branch(c, a, b);
+            f.at = a;
+            observe(f, "audit", &[w]);
+            observe(f, "second", &[w]);
+            f.end(Terminator::Goto(join));
+            f.at = b;
+            if both {
+                f.call(Callee::Dynamic(Local(c)), SiteKind::Call, "dynamic", &[w]);
+            }
+            f.end(Terminator::Goto(join));
+            f.at = join;
+        });
+        let result = evaluate(
+            &f,
+            ADMIN,
+            &descriptor(&f),
+            Limits {
+                max_dm_states: if both { 1 } else { 2 },
+                ..Limits::default()
+            },
+        );
+        if both {
+            assert_eq!(
+                result.task.state,
+                TaskState::Unknown(vec![UnknownCause::DynamicCall, UnknownCause::OpaqueCall])
+            );
+            let dm = result.dm.unwrap();
+            assert_eq!(dm.max_states, 1);
+            assert_eq!(dm.taints.len(), 3);
+        } else {
+            assert_eq!(candidate(&result)[0].note, "branch false");
+        }
+    }
+}
+
+#[test]
+fn dm_partial_function_can_prove_and_unknown_terminators_override_every_sink() {
+    let f = program(|f, u, w| {
+        let unrelated = f.b.param("other");
+        f.guard("admin", &[u, w]);
+        f.push(Instr::Unsupported {
+            dst: None,
+            reason: UnsupportedReason::Expression,
+            operands: vec![Local(unrelated)],
+        });
+    });
+    assert_eq!(f.coverage(), FunctionCoverage::Partial);
+    proof(&verdict(&f, ADMIN));
+
+    for reason in [
+        UnsupportedReason::ControlFlow,
+        UnsupportedReason::DynamicCode,
+    ] {
+        let (mut f, u, w) = basic();
+        f.guard("admin", &[u, w]);
+        save_call(&mut f, w);
+        let first = f.at;
+        f.end(Terminator::Unknown(reason));
+        f.at = f.b.block();
+        let dead = f.at;
+        save_call(&mut f, w);
+        let f = f.finish();
+        let mut desc = descriptor(&f);
+        assert_eq!(desc.at.block, first);
+        unknown(&verdict(&f, ADMIN), reason.unknown_cause());
+        desc.at = InstrRef {
+            block: dead,
+            index: 0,
+        };
+        desc.site = SiteKey::new(f.key().clone(), SiteKind::Sink, "save", 1);
+        unknown(
+            &evaluate(&f, ADMIN, &desc, Limits::default()),
+            reason.unknown_cause(),
+        );
+    }
+    for term in [Terminator::Return(None), Terminator::Throw(Operand::This)] {
+        let (mut f, _, w) = basic();
+        f.end(term);
+        f.at = f.b.block();
+        save_call(&mut f, w);
+        unknown(
+            &verdict(&f.finish(), ADMIN),
+            UnknownCause::UnsupportedConstruct,
+        );
+    }
+}
+
+#[test]
+fn dm_defining_point_drops_stale_origins_and_loop_witness_is_rooted() {
+    for mode in ["fresh", "phi", "copy"] {
+        let (mut f, u, w) = basic();
+        let c = f.b.param("c");
+        let other = f.b.param("other");
+        observe(&mut f, "opaque", &[u]);
+        let header = f.b.block();
+        let back = f.b.block();
+        let exit = f.b.block();
+        f.end(Terminator::Goto(header));
+        f.at = header;
+        if mode == "fresh" {
+            f.push(Instr::Alloc {
+                dst: w,
+                kind: AllocKind::Object,
+            });
+        }
+        f.branch(c, exit, back);
+        f.at = back;
+        f.guard("admin", &[u, w]);
+        if mode != "fresh" {
+            f.push(Instr::Assign {
+                dst: w,
+                src: Local(if mode == "phi" { other } else { w }),
+            });
+        }
+        f.end(Terminator::Goto(header));
+        f.at = exit;
+        save_call(&mut f, w);
+        let f = f.finish();
+        let result = verdict(&f, ADMIN);
+        if mode == "copy" {
+            unknown(&result, UnknownCause::OpaqueCall);
+        } else {
+            let steps = candidate(&result);
+            let branches: Vec<_> = steps
+                .iter()
+                .filter(|step| step.note.starts_with("branch"))
+                .map(|step| step.note.as_str())
+                .collect();
+            assert_eq!(branches, ["branch false", "branch true"]);
+            assert_eq!(steps[0].at, location(139, 3));
+            assert_eq!(result.dm.as_ref().unwrap().max_states, 2);
+        }
+    }
+}
+
+#[test]
+fn dm_budgets_limit_semantic_states_and_count_transfers() {
+    let f = join_with_admin(false);
+    for cap in [0, 1, 2] {
+        let result = evaluate(
+            &f,
+            CP01,
+            &descriptor(&f),
+            Limits {
+                max_dm_states: cap,
+                ..Limits::default()
+            },
+        );
+        if cap == 2 {
+            candidate(&result);
+            assert_eq!(result.dm.unwrap().max_states, 2);
+        } else {
+            unknown(&result, UnknownCause::BudgetExceeded);
+            assert!(result.dm.is_none());
+        }
+    }
+    let simple = program(|_, _, _| {});
+    for max in [1, 2] {
+        let result = evaluate(
+            &simple,
+            ADMIN,
+            &descriptor(&simple),
+            Limits {
+                transfers: Budget {
+                    max_transfers_per_fn: max,
+                },
+                ..Limits::default()
+            },
+        );
+        if max == 1 {
+            unknown(&result, UnknownCause::BudgetExceeded);
+        } else {
+            candidate(&result);
+        }
+    }
+    assert_eq!(Limits::default().max_dm_states, 64);
+}
+
+#[test]
+fn dm_join_approximation_requires_all_paths_to_retain_a_derivation() {
+    let text = format!(
+        r#"{}
+[[guard]]
+callee = {{ import = "./auth", name = "short" }}
+kind = "throws"
+establishes = {{ pred = "Short", args = ["arg:0","arg:1"] }}
+[[predicate]]
+name = "Short"
+invalidated_by = ["await"]
+[[implies]]
+from = "Short(x,y)"
+to = "Allowed(x,'update',y)"
+"#,
+        triggers("\"field_write\"")
+    );
+    for mode in ["both", "one", "no suspension"] {
+        let f = program(|f, u, w| {
+            let c = f.b.param("c");
+            let a = f.b.block();
+            let b = f.b.block();
+            let join = f.b.block();
+            f.branch(c, a, b);
+            f.at = a;
+            f.guard("short", &[u, w]);
+            if mode != "one" {
+                f.guard("admin", &[u, w]);
+            }
+            f.end(Terminator::Goto(join));
+            f.at = b;
+            f.guard("admin", &[u, w]);
+            f.end(Terminator::Goto(join));
+            f.at = join;
+            if mode != "no suspension" {
+                f.wait(c);
+            }
+        });
+        let result = verdict(&f, &text);
+        match mode {
+            "both" => {
+                unknown(&result, UnknownCause::JoinApproximation);
+                let dm = result.dm.unwrap();
+                assert!(!dm.definitely_missing());
+                assert!(dm.taints.is_empty());
+                assert_eq!(dm.sink_states, 2);
+            }
+            "one" => {
+                assert_eq!(candidate(&result)[0].note, "branch true");
+            }
+            _ => proof(&result),
+        }
+    }
+}
+
+#[test]
+fn dm_context_relevance_and_precedence_after_joins_and_delayed_calls() {
+    let text = format!(
+        r#"{ADMIN}
+[[guard]]
+callee = {{ import = "./auth", name = "conditional" }}
+kind = "returns_bool"
+establishes = {{ pred = "Admin", args = ["arg:0","arg:1"] }}
+context = ["region"]
+"#
+    );
+    for relevant in [true, false] {
+        let f = program(|f, u, w| {
+            let c = f.b.param("c");
+            let other = f.b.param("other");
+            let a = f.b.block();
+            let b = f.b.block();
+            let join = f.b.block();
+            let ok = f.b.local("ok");
+            f.branch(c, a, b);
+            f.at = a;
+            let test = f.guard("conditional", &[u, if relevant { w } else { other }]);
+            f.push(Instr::Assign {
+                dst: ok,
+                src: Local(test),
+            });
+            f.end(Terminator::Goto(join));
+            f.at = b;
+            f.push(Instr::Assign {
+                dst: ok,
+                src: Local(c),
+            });
+            f.end(Terminator::Goto(join));
+            f.at = join;
+            let yes = f.b.block();
+            let no = f.b.block();
+            f.branch(ok, yes, no);
+            f.b.terminate(no, Terminator::Throw(Local(c)));
+            f.at = yes;
+            f.guard("admin", &[u, w]);
+        });
+        let result = verdict(&f, &text);
+        assert!(result.must_proved);
+        if relevant {
+            unknown(&result, UnknownCause::ContextUnsupported);
+        } else {
+            proof(&result);
+        }
+    }
+    let conditional = format!(
+        "{ADMIN}{}",
+        CALLS.replace("pure = true", "pure = true\ncontext = [\"region\"]")
+    );
+    for relevant in [true, false] {
+        let f = program(|f, u, w| {
+            let other = f.b.param("other");
+            f.guard("admin", &[u, w]);
+            observe(f, "read", &[if relevant { w } else { other }]);
+        });
+        let result = verdict(&f, &conditional);
+        if relevant {
+            unknown(&result, UnknownCause::ContextUnsupported);
+        } else {
+            proof(&result);
+        }
+    }
+    let f = program(|f, u, w| {
+        f.guard("admin", &[u, w]);
+    });
+    for extra in [
+        "context=[\"tenant\"]",
+        "[[predicate]]\nname=\"Allowed\"\ninvalidated_by=[]\ncontext=[\"tenant\"]",
+        "[[entrypoint]]\nmatch={file=\"src/workspace.ts\",export=\"example\"}\nprincipal=\"param:0\"\ncontext=[\"tenant\"]",
+    ] {
+        unknown(
+            &verdict(&f, &format!("{ADMIN}\n{extra}")),
+            UnknownCause::ContextUnsupported,
+        );
+    }
+}
+
+#[test]
+fn dm_unbound_roles_are_specific_to_the_requirement() {
+    let f = program(|f, u, w| {
+        f.guard("admin", &[u, w]);
+    });
+    for role in ["arg:2", "arg:1.owner"] {
+        let text = ADMIN.replace("arg:1", role);
+        unknown(&verdict(&f, &text), UnknownCause::UnboundResource);
+        candidate(&verdict(&f, &text.replace("update", "delete")));
+        candidate(&verdict(&f, &text.replace("arg:0", "arg:1")));
+    }
+    let mut sink = descriptor(&f);
+    for role in [
+        Resource::Argument {
+            index: 1,
+            field: None,
+        },
+        Resource::Argument {
+            index: 0,
+            field: Some("unknown".into()),
+        },
+    ] {
+        sink.resource = role;
+        unknown(
+            &evaluate(&f, ADMIN, &sink, Limits::default()),
+            UnknownCause::UnboundResource,
+        );
+    }
+    let (mut f, _, w) = basic();
+    f.push(Instr::Unsupported {
+        dst: None,
+        reason: UnsupportedReason::SpreadArgument,
+        operands: vec![Local(w)],
+    });
+    let f = f.finish();
+    sink.at = InstrRef {
+        block: f.entry(),
+        index: 0,
+    };
+    sink.resource = Resource::Argument {
+        index: 0,
+        field: None,
+    };
+    unknown(
+        &evaluate(&f, ADMIN, &sink, Limits::default()),
+        UnknownCause::UnboundResource,
+    );
+}
+
+#[test]
+fn dm_direct_live_equality_in_either_direction_without_transitive_closure() {
+    let text = format!(
+        r#"{ADMIN}
+[[guard]]
+callee = {{ import = "./auth", name = "equal" }}
+kind = "throws"
+establishes = {{ pred = "Equal", args = ["arg:0","arg:1"] }}
+"#
+    );
+    for mode in [
+        "forward",
+        "backward",
+        "transitive",
+        "killed",
+        "wrong action",
+        "wrong principal",
+    ] {
+        let f = program(|f, u, w| {
+            let other = f.b.param("other");
+            let middle = f.b.param("middle");
+            f.guard(
+                "admin",
+                &[if mode == "wrong principal" { middle } else { u }, other],
+            );
+            match mode {
+                "backward" => {
+                    f.guard("equal", &[other, w]);
+                }
+                "transitive" => {
+                    f.guard("equal", &[w, middle]);
+                    f.guard("equal", &[middle, other]);
+                }
+                _ => {
+                    f.guard("equal", &[w, other]);
+                }
+            }
+            if mode == "killed" {
+                f.write(w, "key", middle);
+            }
+        });
+        let mut desc = descriptor(&f);
+        if mode == "wrong action" {
+            desc.action = "delete".into();
+        }
+        let result = evaluate(&f, &text, &desc, Limits::default());
+        match mode {
+            "forward" | "backward" => {
+                proof(&result);
+                assert_eq!(
+                    result.task.requirement.candidates,
+                    BTreeSet::from(["ws#0".into(), "other#0".into()])
+                );
+            }
+            _ => {
+                candidate(&result);
+                assert_eq!(
+                    body(&result).near_misses.len(),
+                    usize::from(matches!(mode, "transitive" | "killed"))
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn dm_projection_principal_resource_and_sql_key_base() {
+    let text = ADMIN.replace("arg:0", "arg:0.user");
+    for changed in [true, false] {
+        let f = program(|f, u, w| {
+            let dst = f.b.temp();
+            f.push(Instr::FieldRead {
+                dst,
+                obj: Local(w),
+                field: Field::new("id"),
+            });
+            f.guard("admin", &[u, w]);
+            if changed {
+                f.write(w, "id", u);
+            }
+        });
+        let mut desc = descriptor(&f);
+        desc.principal.field = Some("user".into());
+        desc.resource = Resource::Argument {
+            index: 0,
+            field: Some("id".into()),
+        };
+        let result = evaluate(&f, &text, &desc, Limits::default());
+        if changed {
+            unknown(&result, UnknownCause::UnboundResource);
+        } else {
+            proof(&result);
+            assert_eq!(
+                result.task.requirement.principal.as_deref(),
+                Some("user#0.user@0")
+            );
+            assert_eq!(
+                result.task.requirement.candidates,
+                BTreeSet::from(["ws#0".into(), "ws#0.id@0".into()])
+            );
+            assert_eq!(
+                result.task.obligation.stable_requirement.resource_binding,
+                "arg-role:arg:0.id"
+            );
+        }
+    }
+
+    let (mut f, u, w) = basic();
+    let dst = f.b.temp();
+    f.guard("admin", &[u, w]);
+    f.push(Instr::FieldRead {
+        dst,
+        obj: Local(w),
+        field: Field::new("id"),
+    });
+    save_call(&mut f, dst);
+    let f = f.finish();
+    let mut desc = descriptor(&f);
+    let mut ids = BTreeSet::new();
+    for (name, placeholder) in [("id", 2), ("id", 3), ("other", 2)] {
+        desc.resource = Resource::SqlKey {
+            index: 0,
+            table: "workspaces".into(),
+            column: name.into(),
+            placeholder,
+        };
+        let result = evaluate(&f, ADMIN, &desc, Limits::default());
+        assert!(ids.insert(result.task.id));
+        if name == "id" {
+            proof(&result);
+        } else {
+            candidate(&result);
+        }
+        if name == "id" && placeholder == 2 {
+            assert_eq!(
+                result.task.obligation.stable_requirement.resource_binding,
+                "sql-key:workspaces.id<-$2"
+            );
+        }
+    }
+}
+
+#[test]
+fn dm_identity_excludes_renumbering_policy_and_snapshot() {
+    let mut ids = BTreeSet::new();
+    let mut versions = BTreeSet::new();
+    let mut evidence = BTreeSet::new();
+    let mut resources = BTreeSet::new();
+    for unrelated in [true, false] {
+        let f = program(|f, u, w| {
+            if unrelated {
+                f.push(Instr::Alloc {
+                    dst: w,
+                    kind: AllocKind::Object,
+                });
+            }
+            f.push(Instr::Alloc {
+                dst: w,
+                kind: AllocKind::Object,
+            });
+            f.guard("admin", &[u, w]);
+        });
+        for text in [ADMIN.to_owned(), format!("{ADMIN}{LOGIN}")] {
+            let result = verdict(&f, &text);
+            proof(&result);
+            let task = &result.task;
+            ids.insert(task.id);
+            evidence.insert(task.ledger.evidence_log().next().unwrap().id());
+            versions.insert(task.policy_version);
+            resources.insert(task.requirement.resource.clone().unwrap());
+            let desc = descriptor(&f);
+            let mut moved = coordinates(&f);
+            moved.insert(Point::Instr(desc.at), location(300, 1));
+            let moved = compile::check(
+                &f,
+                &policy::parse(&text).unwrap(),
+                &desc,
+                &moved,
+                ContentDigest::snapshot("changed"),
+                Limits::default(),
+            )
+            .unwrap();
+            assert_eq!(moved.task.id, task.id);
+            assert_ne!(
+                moved.task.ledger.evidence_log().next().unwrap().id(),
+                task.ledger.evidence_log().next().unwrap().id()
+            );
+        }
+    }
+    assert_eq!(ids.len(), 1);
+    assert_eq!(versions.len(), 2);
+    assert_eq!(evidence.len(), 2);
+    assert_eq!(resources, BTreeSet::from(["ws#1".into(), "ws#2".into()]));
+}
+
+#[test]
+fn dm_all_current_near_misses_keep_every_guard_origin() {
+    let f = program(|f, u, _| {
+        let other = f.b.param("other");
+        let third = f.b.param("third");
+        f.guard("admin", &[u, other]);
+        f.guard("admin", &[u, third]);
+        f.guard("admin", &[u, other]);
+        f.guard("admin", &[other, third]);
+    });
+    let result = verdict(&f, ADMIN);
+    candidate(&result);
+    let misses: Vec<_> = body(&result)
+        .near_misses
+        .iter()
+        .map(|m| (m.covers.as_str(), m.guard.ordinal()))
+        .collect();
+    assert_eq!(misses, [("other#0", 0), ("third#0", 1), ("other#0", 2)]);
+}
+
+#[test]
+fn dm_delayed_boolean_edges_repeated_await_and_short_circuit() {
+    for kind in ["returns_bool", "async_returns_bool"] {
+        let text = triggers("\"field_write\",\"await\",\"alias_mutation\"").replace("throws", kind);
+        for mode in [
+            "truthy", "false", "parallel", "write", "await", "short", "opaque",
+        ] {
+            let f = program(|f, u, w| {
+                let c = f.b.param("cond");
+                let p = f.guard("admin", &[u, w]);
+                let ok = if kind == "returns_bool" { p } else { f.wait(p) };
+                let copy = f.b.local("copy");
+                f.push(Instr::Assign {
+                    dst: copy,
+                    src: Local(ok),
+                });
+                match mode {
+                    "write" => f.write(w, "name", u),
+                    "await" => {
+                        f.wait(c);
+                    }
+                    "opaque" => observe(f, "unknown", &[w]),
+                    _ => {}
+                }
+                let yes = f.b.block();
+                let no = f.b.block();
+                if mode == "false" {
+                    f.branch(copy, no, yes);
+                } else if mode == "parallel" {
+                    f.branch(copy, yes, yes);
+                } else if mode == "short" {
+                    let second = f.b.block();
+                    f.branch(copy, yes, second);
+                    f.at = second;
+                    let q = f.guard("admin", &[u, w]);
+                    let test = if kind == "returns_bool" { q } else { f.wait(q) };
+                    f.branch(test, yes, no);
+                } else {
+                    f.branch(copy, yes, no);
+                }
+                f.b.terminate(no, Terminator::Throw(Local(c)));
+                f.at = yes;
+            });
+            let result = verdict(&f, &text);
+            match mode {
+                "truthy" | "short" => proof(&result),
+                "opaque" => unknown(&result, UnknownCause::OpaqueCall),
+                "parallel" | "false" => assert_eq!(candidate(&result)[0].note, "branch false"),
+                _ => {
+                    candidate(&result);
+                }
+            }
+        }
+    }
+    for mode in [
+        "once",
+        "twice",
+        "later",
+        "write",
+        "missing",
+        "conditional",
+        "wrong promise",
+    ] {
+        let text = if mode == "later" {
+            triggers("\"await\"")
+        } else {
+            ADMIN.to_owned()
+        };
+        let f = program(|f, u, w| {
+            let p = f.guard("admin", &[u, w]);
+            if mode == "conditional" {
+                let c = f.b.param("c");
+                let a = f.b.block();
+                let join = f.b.block();
+                f.branch(c, a, join);
+                f.at = a;
+                f.wait(p);
+                f.end(Terminator::Goto(join));
+                f.at = join;
+            }
+            if matches!(mode, "twice" | "later" | "write") {
+                f.wait(p);
+            }
+            if mode == "write" {
+                f.write(w, "name", u);
+            }
+            if mode != "missing" {
+                f.wait(if mode == "wrong promise" { w } else { p });
+            }
+        });
+        let result = verdict(&f, &text.replace("throws", "async_throws"));
+        if matches!(mode, "once" | "twice" | "conditional") {
+            proof(&result);
+        } else {
+            candidate(&result);
+        }
+    }
+}
+
+#[test]
+fn dm_pending_possible_mutation_matters_only_on_use() {
+    for kind in ["returns_bool", "async_returns_bool", "async_throws"] {
+        let text = format!("{}{CALLS}", ADMIN.replace("throws", kind));
+        for mode in ["used", "unused", "pure", "definite"] {
+            let f = program(|f, u, w| {
+                let p = f.guard("admin", &[u, w]);
+                observe(f, if mode == "pure" { "read" } else { "change" }, &[w]);
+                if mode == "definite" {
+                    f.write(w, "name", u);
+                }
+                if mode == "unused" {
+                    return;
+                }
+                let result = if kind.starts_with("async") {
+                    f.wait(p)
+                } else {
+                    p
+                };
+                if kind.ends_with("bool") {
+                    let yes = f.b.block();
+                    let no = f.b.block();
+                    f.branch(result, yes, no);
+                    f.b.terminate(no, Terminator::Throw(Local(w)));
+                    f.at = yes;
+                }
+            });
+            let result = verdict(&f, &text);
+            match mode {
+                "used" => unknown(&result, UnknownCause::MayMutation),
+                "pure" => proof(&result),
+                _ => {
+                    candidate(&result);
+                    assert!(result.dm.unwrap().taints.is_empty());
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn dm_checked_return_repeated_binding_and_principal_reassignment() {
+    let checked = ADMIN
+        .replace("throws", "returns_checked")
+        .replace("arg:1", "ret");
+    for use_result in [true, false] {
+        let f = program(|f, u, w| {
+            let result = f.guard("admin", &[u, w]);
+            if use_result {
+                f.push(Instr::Assign {
+                    dst: w,
+                    src: Local(result),
+                });
+            }
+        });
+        let result = verdict(&f, &checked);
+        if use_result {
+            proof(&result);
+        } else {
+            candidate(&result);
+        }
+    }
+    let text = ADMIN
+        .replace("Admin(p,r)", "Admin(p,p)")
+        .replace("'update',r", "'update',p");
+    for same in [true, false] {
+        let f = program(|f, u, w| {
+            f.guard("admin", &[u, if same { u } else { w }]);
+            f.push(Instr::Assign {
+                dst: w,
+                src: Local(u),
+            });
+        });
+        let result = verdict(&f, &text);
+        if same {
+            proof(&result);
+        } else {
+            candidate(&result);
+        }
+    }
+    let f = program(|f, u, w| {
+        let other = f.b.param("other");
+        f.push(Instr::Assign {
+            dst: u,
+            src: Local(other),
+        });
+        f.guard("admin", &[u, w]);
+    });
+    let result = verdict(&f, ADMIN);
+    assert_eq!(result.task.requirement.principal.as_deref(), Some("user#0"));
+    candidate(&result);
+    assert!(body(&result).near_misses.is_empty());
+}
+
+#[test]
+fn dm_unused_context_guard_cannot_override_an_independent_proof() {
+    for kind in ["returns_bool", "async_throws", "async_returns_bool"] {
+        let text = format!(
+            r#"{ADMIN}
+[[guard]]
+callee={{import="./auth",name="conditional"}}
+kind="{kind}"
+establishes={{pred="Admin",args=["arg:0","arg:1"]}}
+context=["region"]
+"#
+        );
+        for used in [true, false] {
+            let f = program(|f, u, w| {
+                let p = f.guard("conditional", &[u, w]);
+                if used {
+                    let result = if kind.starts_with("async") {
+                        f.wait(p)
+                    } else {
+                        p
+                    };
+                    if kind.ends_with("bool") {
+                        let yes = f.b.block();
+                        let no = f.b.block();
+                        f.branch(result, yes, no);
+                        f.b.terminate(no, Terminator::Throw(Local(w)));
+                        f.at = yes;
+                    }
+                }
+                f.guard("admin", &[u, w]);
+            });
+            let result = verdict(&f, &text);
+            if used {
+                unknown(&result, UnknownCause::ContextUnsupported);
+            } else {
+                proof(&result);
+            }
+        }
+    }
+}
+
+#[test]
+fn dm_policy_exemptions_and_phi_writes_have_verdict_twins() {
+    let text = format!("{ADMIN}{CALLS}{LOGIN}");
+    let f = program(|f, u, w| {
+        f.guard("admin", &[u, w]);
+        f.guard("login", &[u]);
+        f.call(
+            import("./db", "db", &["load"]),
+            SiteKind::Loader,
+            "db.load",
+            &[w],
+        );
+        f.call(
+            import("./db", "db", &["save"]),
+            SiteKind::Call,
+            "db.save",
+            &[u, w],
+        );
+        observe(f, "read", &[w]);
+    });
+    proof(&verdict(&f, &text));
+    unknown(
+        &verdict(&f, &format!("{ADMIN}{LOGIN}")),
+        UnknownCause::OpaqueCall,
+    );
+    for via_phi in [true, false] {
+        let f = program(|f, u, w| {
+            let c = f.b.param("cond");
+            let other = f.b.param("other");
+            let x = f.b.local("x");
+            f.guard("admin", &[u, w]);
+            let a = f.b.block();
+            let b = f.b.block();
+            let join = f.b.block();
+            f.branch(c, a, b);
+            for (arm, src) in [(a, w), (b, other)] {
+                f.at = arm;
+                f.push(Instr::Assign {
+                    dst: x,
+                    src: Local(src),
+                });
+                f.end(Terminator::Goto(join));
+            }
+            f.at = join;
+            f.write(if via_phi { x } else { other }, "tenantId", u);
+        });
+        let result = verdict(&f, ADMIN);
+        if via_phi {
+            assert!(candidate(&result)[1].note.contains("tenantId"));
+        } else {
+            proof(&result);
+        }
+    }
+}
+
+// Paired checks for the ordinary entry point and the independent DM pass.
+fn checked(f: &FunctionIr, text: &str, sink: &Sink) -> Evaluation {
+    let result = evaluate(f, text, sink, Limits::default());
+    let regular = compile::check(
+        f,
+        &policy::parse(text).unwrap(),
+        sink,
+        &coordinates(f),
+        inputs(),
+        Limits::default(),
+    )
+    .unwrap();
+    assert_eq!(result.task, regular.task, "{}", f.to_text());
+    assert_eq!(result.must_proved, regular.must_proved);
+    result
+}
+
+#[test]
+fn dm_sql_key_requires_the_current_projection() {
+    for mode in [
+        "unchanged",
+        "other field",
+        "overwritten",
+        "reread",
+        "clobbered",
+        "equal",
+    ] {
+        let (mut f, u, w) = basic();
+        let other = f.b.param("other");
+        let read = |f: &mut Body| {
+            let dst = f.b.temp();
+            f.push(Instr::FieldRead {
+                dst,
+                obj: Local(w),
+                field: Field::new("id"),
+            });
+            dst
+        };
+        let old = read(&mut f);
+        match mode {
+            "other field" => f.write(w, "name", other),
+            "overwritten" | "reread" | "equal" => f.write(w, "id", other),
+            "clobbered" => observe(&mut f, "change", &[w]),
+            _ => {}
+        }
+        let current = if mode == "reread" { read(&mut f) } else { old };
+        if mode == "equal" {
+            f.guard("equal", &[old, other]);
+            f.guard("admin", &[u, other]);
+        } else {
+            f.guard("admin", &[u, w]);
+        }
+        save_call(&mut f, current);
+        let f = f.finish();
+        let mut sink = descriptor(&f);
+        sink.resource = Resource::SqlKey {
+            index: 0,
+            table: "workspaces".into(),
+            column: "id".into(),
+            placeholder: 1,
+        };
+        let result = checked(&f, &format!("{ADMIN}{CALLS}{EQUAL}"), &sink);
+        let req = &result.task.requirement;
+        assert!(req.candidates.contains(req.resource.as_ref().unwrap()));
+        assert_eq!(
+            req.candidates.contains("ws#0"),
+            matches!(mode, "unchanged" | "other field" | "reread"),
+            "{mode}"
+        );
+        match mode {
+            "overwritten" | "clobbered" => {
+                assert!(!result.must_proved);
+                candidate(&result);
+            }
+            "equal" => {
+                proof(&result);
+                assert!(req.candidates.contains("other#0"));
+            }
+            _ => proof(&result),
+        }
+    }
+}
+
+const EQUAL: &str = r#"
+[[guard]]
+callee = { import = "./auth", name = "equal" }
+kind = "throws"
+establishes = { pred = "Equal", args = ["arg:0","arg:1"] }
+"#;
+
+#[test]
+fn dm_missing_equal_role_only_matters_for_a_direct_partner() {
+    for reverse in [false, true] {
+        let eq = if reverse {
+            EQUAL.replace("\"arg:0\",\"arg:1\"", "\"arg:1\",\"arg:0\"")
+        } else {
+            EQUAL.to_owned()
+        };
+        for mode in [
+            "other",
+            "key",
+            "extra",
+            "complete",
+            "no permission",
+            "transitive",
+            "wrong action",
+            "wrong principal",
+        ] {
+            let f = program(|f, u, w| {
+                let other = f.b.param("other");
+                let extra = f.b.param("extra");
+                if mode != "no permission" {
+                    f.guard(
+                        "admin",
+                        &[if mode == "wrong principal" { extra } else { u }, other],
+                    );
+                }
+                match mode {
+                    "complete" => f.guard("equal", &[other, w]),
+                    "key" => f.guard("equal", &[w]),
+                    "extra" => f.guard("equal", &[extra]),
+                    "transitive" => {
+                        f.guard("equal", &[extra, w]);
+                        f.guard("equal", &[extra])
+                    }
+                    _ => f.guard("equal", &[other]),
+                };
+            });
+            let mut sink = descriptor(&f);
+            if mode == "wrong action" {
+                sink.action = "delete".into();
+            }
+            let result = checked(&f, &format!("{ADMIN}{eq}"), &sink);
+            match mode {
+                "complete" => proof(&result),
+                "other" | "key" => {
+                    unknown(&result, UnknownCause::UnboundResource);
+                    assert!(!result.must_proved);
+                    assert_eq!(result.task.requirement.candidates.len(), 1);
+                }
+                _ => {
+                    candidate(&result);
+                }
+            }
+        }
+    }
+}
+
+fn fork(f: &mut Body) -> (BlockId, BlockId, BlockId) {
+    let cond = f.b.param("branch");
+    let (a, b, join) = (f.b.block(), f.b.block(), f.b.block());
+    f.branch(cond, a, b);
+    (a, b, join)
+}
+
+fn assign(f: &mut Body, dst: LocalId, src: LocalId) {
+    f.push(Instr::Assign {
+        dst,
+        src: Local(src),
+    });
+}
+
+#[test]
+fn dm_only_the_selected_phi_input_is_written() {
+    for guarded_arm in [true, false] {
+        for really_killed in [true, false] {
+            let f = program(|f, u, w| {
+                let other = f.b.param("other");
+                let value = f.b.param("value");
+                let dst = f.b.local("chosen");
+                let (a, b, join) = fork(f);
+                for (arm, truth) in [(a, true), (b, false)] {
+                    f.at = arm;
+                    let guarded = truth == guarded_arm;
+                    if guarded {
+                        f.guard("admin", &[u, w]);
+                    } else {
+                        observe(f, "opaque", &[u]);
+                    }
+                    assign(f, dst, if guarded == really_killed { w } else { other });
+                    f.end(Terminator::Goto(join));
+                }
+                f.at = join;
+                f.write(dst, "name", value);
+            });
+            let result = checked(&f, ADMIN, &descriptor(&f));
+            if really_killed {
+                let steps = candidate(&result);
+                assert_eq!(steps[0].note, format!("branch {guarded_arm}"));
+                assert_eq!(steps[1].at, location(160, 5));
+                assert!(steps[1].note.contains("field write to name"));
+            } else {
+                unknown(&result, UnknownCause::OpaqueCall);
+                assert!(!result.dm.unwrap().definitely_missing());
+            }
+        }
+    }
+}
+
+#[test]
+fn dm_phi_resource_selects_the_incoming_derivation() {
+    for mismatch in [None, Some(true), Some(false)] {
+        for guard_before in [true, false] {
+            let (mut f, u, w) = basic();
+            let other = f.b.param("other");
+            let chosen = f.b.local("chosen");
+            let (a, b, join) = fork(&mut f);
+            for (arm, truth, src, wrong) in [(a, true, w, other), (b, false, other, w)] {
+                f.at = arm;
+                if guard_before {
+                    f.guard(
+                        "admin",
+                        &[u, if mismatch == Some(truth) { wrong } else { src }],
+                    );
+                }
+                assign(&mut f, chosen, src);
+                f.end(Terminator::Goto(join));
+            }
+            f.at = join;
+            if !guard_before {
+                f.guard(
+                    "admin",
+                    &[u, if mismatch == Some(true) { other } else { w }],
+                );
+            }
+            save_call(&mut f, chosen);
+            let f = f.finish();
+            let result = checked(&f, ADMIN, &descriptor(&f));
+            assert!(!result.must_proved);
+            let absent = if guard_before {
+                mismatch
+            } else {
+                Some(mismatch == Some(true))
+            };
+            if let Some(arm) = absent {
+                assert_eq!(candidate(&result)[0].note, format!("branch {arm}"));
+            } else {
+                unknown(&result, UnknownCause::UnsupportedConstruct);
+                assert!(!result.dm.unwrap().definitely_missing());
+            }
+        }
+    }
+}
+
+fn use_guard(f: &mut Body, saved: LocalId, kind: &str) {
+    let copy = f.b.local("copy");
+    assign(f, copy, saved);
+    let test = if kind.starts_with("async") {
+        f.wait(copy)
+    } else {
+        copy
+    };
+    if kind.ends_with("bool") {
+        let (yes, no) = (f.b.block(), f.b.block());
+        f.branch(test, yes, no);
+        f.b.terminate(no, Terminator::Throw(Local(test)));
+        f.at = yes;
+    }
+}
+
+const CONDITIONAL: &str = r#"
+[[guard]]
+callee = { import = "./auth", name = "conditional" }
+kind = "returns_bool"
+establishes = { pred = "Admin", args = ["arg:0","arg:1"] }
+context = ["region"]
+"#;
+
+#[test]
+fn dm_phi_delayed_results_keep_their_edge_and_deferred_cause() {
+    for kind in ["returns_bool", "async_throws", "async_returns_bool"] {
+        let text = format!("{}{CALLS}{CONDITIONAL}", ADMIN.replace("throws", kind));
+        for mode in [
+            "both",
+            "missing true",
+            "missing false",
+            "change",
+            "conditional",
+            "unused",
+            "write",
+        ] {
+            let f = program(|f, u, w| {
+                let other = f.b.param("other");
+                let saved = f.b.local("ok");
+                let (a, b, join) = fork(f);
+                for (arm, truth) in [(a, true), (b, false)] {
+                    f.at = arm;
+                    let r = if mode == format!("missing {truth}") {
+                        other
+                    } else {
+                        f.guard("admin", &[u, w])
+                    };
+                    assign(f, saved, r);
+                    if truth {
+                        match mode {
+                            "change" => observe(f, "change", &[w]),
+                            "conditional" | "unused" => {
+                                f.guard("conditional", &[u, w]);
+                            }
+                            "write" => f.write(w, "name", other),
+                            _ => {}
+                        }
+                    }
+                    f.end(Terminator::Goto(join));
+                }
+                f.at = join;
+                if mode != "unused" {
+                    use_guard(f, saved, kind);
+                }
+            });
+            let result = checked(&f, &text, &descriptor(&f));
+            assert!(!result.must_proved);
+            match mode {
+                "both" => unknown(&result, UnknownCause::UnsupportedConstruct),
+                "change" => unknown(&result, UnknownCause::MayMutation),
+                "conditional" => unknown(&result, UnknownCause::ContextUnsupported),
+                "unused" => {
+                    candidate(&result);
+                    assert!(result.dm.as_ref().unwrap().taints.is_empty());
+                }
+                _ => {
+                    assert_eq!(
+                        candidate(&result)[0].note,
+                        format!("branch {}", mode != "missing false")
+                    );
+                    continue;
+                }
+            }
+            if mode != "unused" {
+                assert!(!result.dm.as_ref().unwrap().definitely_missing());
+            }
+        }
+    }
+}
+
+#[test]
+fn dm_conditional_clobber_of_a_saved_result_requires_a_use() {
+    for kind in ["returns_bool", "async_throws", "async_returns_bool"] {
+        let text = format!("{}{CONDITIONAL}", ADMIN.replace("throws", kind));
+        for mode in ["used", "unused", "unrelated"] {
+            let f = program(|f, u, w| {
+                let other = f.b.param("other");
+                let v = f.guard("admin", &[u, w]);
+                if mode == "unrelated" {
+                    f.guard("conditional", &[other, other]);
+                } else {
+                    f.guard("conditional", &[u, w]);
+                }
+                if mode != "unused" {
+                    use_guard(f, v, kind);
+                }
+            });
+            let result = checked(&f, &text, &descriptor(&f));
+            match mode {
+                "used" => unknown(&result, UnknownCause::ContextUnsupported),
+                "unrelated" => proof(&result),
+                _ => {
+                    candidate(&result);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn dm_conditional_clobber_of_a_live_arm_survives_must_intersection() {
+    for relevant in [true, false] {
+        let f = program(|f, u, w| {
+            let other = f.b.param("other");
+            let (a, b, join) = fork(f);
+            f.at = a;
+            f.guard("admin", &[u, if relevant { w } else { other }]);
+            f.end(Terminator::Goto(join));
+            f.at = b;
+            observe(f, "opaque", &[u]);
+            f.end(Terminator::Goto(join));
+            f.at = join;
+            f.guard("conditional", &[u, w]);
+        });
+        let result = checked(&f, &format!("{ADMIN}{CONDITIONAL}"), &descriptor(&f));
+        if relevant {
+            unknown(&result, UnknownCause::ContextUnsupported);
+        } else {
+            assert_eq!(candidate(&result)[0].note, "branch true");
+        }
+    }
+}
+
+#[test]
+fn dm_phi_resource_taint_is_scoped_to_the_selected_input() {
+    for mode in ["principal", "one resource", "guarded"] {
+        let (mut f, u, w) = basic();
+        let other = f.b.param("other");
+        let chosen = f.b.local("chosen");
+        observe(
+            &mut f,
+            "opaque",
+            &[if mode == "one resource" { w } else { u }],
+        );
+        f.guard("admin", &[u, w]);
+        let (a, b, join) = fork(&mut f);
+        for (arm, src) in [(a, w), (b, other)] {
+            f.at = arm;
+            if mode == "guarded" && arm == b {
+                f.guard("admin", &[u, other]);
+            }
+            assign(&mut f, chosen, src);
+            f.end(Terminator::Goto(join));
+        }
+        f.at = join;
+        save_call(&mut f, chosen);
+        let f = f.finish();
+        let result = checked(&f, ADMIN, &descriptor(&f));
+        match mode {
+            "principal" => unknown(&result, UnknownCause::OpaqueCall),
+            "one resource" => assert_eq!(candidate(&result)[0].note, "branch false"),
+            _ => unknown(&result, UnknownCause::UnsupportedConstruct),
+        }
+    }
+}
+
+#[test]
+fn dm_write_to_a_projection_base_only_kills_the_selected_projection() {
+    for projected_arm in [true, false] {
+        let (mut f, u, w) = basic();
+        let other = f.b.param("other");
+        let id = f.b.temp();
+        f.push(Instr::FieldRead {
+            dst: id,
+            obj: Local(w),
+            field: Field::new("id"),
+        });
+        let chosen = f.b.local("chosen");
+        let (a, b, join) = fork(&mut f);
+        for (arm, truth) in [(a, true), (b, false)] {
+            f.at = arm;
+            assign(
+                &mut f,
+                chosen,
+                if truth == projected_arm { id } else { other },
+            );
+            f.end(Terminator::Goto(join));
+        }
+        f.at = join;
+        f.guard("admin", &[u, chosen]);
+        f.write(w, "id", other);
+        save_call(&mut f, chosen);
+        let f = f.finish();
+        let result = checked(&f, ADMIN, &descriptor(&f));
+        let steps = candidate(&result);
+        assert_eq!(steps[0].note, format!("branch {projected_arm}"));
+        assert_eq!(steps[1].at, location(161, 5));
+    }
+}
+
+#[test]
+fn dm_missing_equal_role_requires_a_live_partner_on_the_same_path() {
+    for mode in ["before", "after", "separate", "killed", "missing twin"] {
+        let f = program(|f, u, w| {
+            let other = f.b.param("other");
+            let (a, b, join) = fork(f);
+            f.at = a;
+            if mode == "before" {
+                f.guard("equal", &[other]);
+            }
+            f.guard("admin", &[u, other]);
+            if mode != "before" && mode != "separate" {
+                f.guard("equal", &[other]);
+            }
+            if mode == "killed" {
+                f.write(other, "name", u);
+            }
+            f.end(Terminator::Goto(join));
+            f.at = b;
+            if mode == "separate" {
+                f.guard("equal", &[other]);
+            }
+            if mode != "missing twin" {
+                f.guard("admin", &[u, w]);
+            }
+            f.end(Terminator::Goto(join));
+            f.at = join;
+        });
+        let result = checked(&f, &format!("{ADMIN}{EQUAL}"), &descriptor(&f));
+        match mode {
+            "before" | "after" => unknown(&result, UnknownCause::UnboundResource),
+            "missing twin" => assert_eq!(candidate(&result)[0].note, "branch false"),
+            _ => assert_eq!(candidate(&result)[0].note, "branch true"),
+        }
+    }
+}
+
+#[test]
+fn dm_selected_guard_principal_uses_the_entry_value_on_each_arm() {
+    for kind in [
+        "throws",
+        "returns_bool",
+        "async_throws",
+        "async_returns_bool",
+    ] {
+        let policy = format!(
+            r#"{ADMIN}
+[[guard]]
+callee={{import="./auth",name="check"}}
+kind="{kind}"
+establishes={{pred="Admin",args=["arg:0","arg:1"]}}
+"#
+        );
+        for early in [true, false] {
+            for entry_arm in [true, false] {
+                let f = program(|f, u, w| {
+                    let alt = f.b.param("alt");
+                    let p = f.b.local("p");
+                    let (a, b, join) = fork(f);
+                    for (arm, truth) in [(a, true), (b, false)] {
+                        f.at = arm;
+                        if early && entry_arm != truth {
+                            f.guard("admin", &[u, w]);
+                        }
+                        assign(f, p, if entry_arm == truth { u } else { alt });
+                        f.end(Terminator::Goto(join));
+                    }
+                    f.at = join;
+                    let r = f.guard("check", &[p, w]);
+                    if kind != "throws" {
+                        use_guard(f, r, kind);
+                    }
+                });
+                let result = checked(&f, &policy, &descriptor(&f));
+                assert!(!result.must_proved);
+                if early {
+                    unknown(&result, UnknownCause::UnsupportedConstruct);
+                    assert!(!result.dm.unwrap().definitely_missing());
+                } else {
+                    assert_eq!(candidate(&result)[0].note, format!("branch {}", !entry_arm));
+                }
+            }
+        }
+    }
+}
+
+fn lookup_policy(kind: &str, context: bool) -> String {
+    let role = if context { "arg:0" } else { "arg:2" };
+    let condition = if context { "context=[\"tenant\"]" } else { "" };
+    format!(
+        r#"{ADMIN}
+[[guard]]
+callee={{import="./auth",name="lookup"}}
+kind="{kind}"
+establishes={{pred="Admin",args=["{role}","arg:1"]}}
+{condition}
+"#
+    )
+}
+
+#[test]
+fn dm_selected_dependency_follows_only_its_own_resource_arm() {
+    for context in [true, false] {
+        for kind in [
+            "throws",
+            "returns_bool",
+            "async_throws",
+            "async_returns_bool",
+        ] {
+            let text = lookup_policy(kind, context);
+            for relevant in [true, false] {
+                for lookup_arm in [true, false] {
+                    let (mut f, u, w) = basic();
+                    let other = f.b.param("other");
+                    let selected = f.b.local("selected");
+                    let (a, b, join) = fork(&mut f);
+                    for (arm, truth) in [(a, true), (b, false)] {
+                        f.at = arm;
+                        if truth == lookup_arm {
+                            let r = f.guard("lookup", &[u, if relevant { w } else { other }]);
+                            if kind != "throws" {
+                                use_guard(&mut f, r, kind);
+                            }
+                            assign(&mut f, selected, w);
+                        } else {
+                            f.guard("admin", &[u, other]);
+                            assign(&mut f, selected, other);
+                        }
+                        f.end(Terminator::Goto(join));
+                    }
+                    f.at = join;
+                    save_call(&mut f, selected);
+                    let f = f.finish();
+                    let result = checked(&f, &text, &descriptor(&f));
+                    assert!(!result.must_proved);
+                    if relevant {
+                        unknown(
+                            &result,
+                            if context {
+                                UnknownCause::ContextUnsupported
+                            } else {
+                                UnknownCause::UnboundResource
+                            },
+                        );
+                        assert!(!result.dm.unwrap().definitely_missing());
+                    } else {
+                        assert_eq!(candidate(&result)[0].note, format!("branch {lookup_arm}"));
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn dm_selected_guard_unifies_repeated_inputs_before_a_delayed_use() {
+    let text = ADMIN
+        .replace("throws", "returns_bool")
+        .replace("Admin(p,r)", "Admin(p,p)")
+        .replace("'update',r", "'update',p");
+    for same in [true, false] {
+        let (mut f, u, w) = basic();
+        let p = f.b.local("p");
+        let (a, b, join) = fork(&mut f);
+        for (arm, truth) in [(a, true), (b, false)] {
+            f.at = arm;
+            assign(&mut f, p, if same == truth { u } else { w });
+            f.end(Terminator::Goto(join));
+        }
+        f.at = join;
+        let r = f.guard("admin", &[p, u]);
+        use_guard(&mut f, r, "returns_bool");
+        save_call(&mut f, u);
+        let f = f.finish();
+        let result = checked(&f, &text, &descriptor(&f));
+        assert!(!result.must_proved);
+        assert_eq!(candidate(&result)[0].note, format!("branch {}", !same));
+    }
+}
+
+#[test]
+fn dm_selected_dependency_tracks_the_used_result_and_context_precedence() {
+    for kind in ["returns_bool", "async_throws", "async_returns_bool"] {
+        for context in [true, false] {
+            let text = lookup_policy(kind, context);
+            for mode in ["used", "unused", "unrelated", "proved", "proved unrelated"] {
+                let (mut f, u, w) = basic();
+                let other = f.b.param("other");
+                let fallback = f.b.param("fallback");
+                let saved = f.b.local("saved");
+                let selected = f.b.local("selected");
+                let (a, b, join) = fork(&mut f);
+                f.at = a;
+                let r = f.guard(
+                    "lookup",
+                    &[
+                        u,
+                        if mode.ends_with("unrelated") {
+                            other
+                        } else {
+                            w
+                        },
+                    ],
+                );
+                assign(&mut f, saved, if mode == "unused" { fallback } else { r });
+                assign(&mut f, selected, w);
+                f.end(Terminator::Goto(join));
+                f.at = b;
+                f.guard("admin", &[u, other]);
+                assign(&mut f, saved, fallback);
+                assign(&mut f, selected, other);
+                f.end(Terminator::Goto(join));
+                f.at = join;
+                use_guard(&mut f, saved, kind);
+                if mode.starts_with("proved") {
+                    f.guard("admin", &[u, selected]);
+                }
+                save_call(&mut f, selected);
+                let f = f.finish();
+                let result = checked(&f, &text, &descriptor(&f));
+                assert_eq!(result.must_proved, mode.starts_with("proved"));
+                match mode {
+                    "used" | "proved" if context => {
+                        unknown(&result, UnknownCause::ContextUnsupported)
+                    }
+                    "used" => unknown(&result, UnknownCause::UnboundResource),
+                    "proved" | "proved unrelated" => proof(&result),
+                    _ => assert_eq!(candidate(&result)[0].note, "branch true"),
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn dm_selected_context_principal_precedes_an_independent_must_proof() {
+    let text = lookup_policy("throws", true);
+    for mode in ["unrelated", "direct", "selected true", "selected false"] {
+        let f = program(|f, u, w| {
+            let other = f.b.param("other");
+            let extra = f.b.param("extra");
+            let selected = f.b.local("p");
+            let (a, b, join) = fork(f);
+            f.at = a;
+            assign(
+                f,
+                selected,
+                if matches!(mode, "direct" | "selected true") {
+                    u
+                } else {
+                    extra
+                },
+            );
+            f.end(Terminator::Goto(join));
+            f.at = b;
+            assign(
+                f,
+                selected,
+                if matches!(mode, "direct" | "selected false") {
+                    u
+                } else {
+                    other
+                },
+            );
+            f.end(Terminator::Goto(join));
+            f.at = join;
+            f.guard("lookup", &[selected, w]);
+            f.guard("admin", &[u, w]);
+        });
+        let result = checked(&f, &text, &descriptor(&f));
+        assert!(result.must_proved);
+        assert!(!result.dm.as_ref().unwrap().definitely_missing());
+        if mode == "unrelated" {
+            proof(&result);
+        } else {
+            unknown(&result, UnknownCause::ContextUnsupported);
+        }
+    }
+}
+
+#[test]
+fn dm_selected_repeated_context_implication_cannot_bypass_precedence() {
+    let text = format!(
+        r#"{ADMIN}
+[[guard]]
+callee={{import="./auth",name="regional"}}
+kind="throws"
+establishes={{pred="ServiceWrite",args=["arg:0","arg:1"]}}
+[[implies]]
+from="ServiceWrite(p,p)"
+to="Allowed(p,'update',p)"
+context=["region"]
+"#
+    );
+    for mode in [
+        "unrelated",
+        "direct",
+        "selected",
+        "both inputs",
+        "opposite",
+        "no context",
+        "no call",
+    ] {
+        let (mut f, u, w) = basic();
+        let alt = f.b.param("other");
+        let p = f.b.local("p");
+        let q = f.b.local("q");
+        let (a, b, join) = fork(&mut f);
+        for (arm, truth) in [(a, true), (b, false)] {
+            f.at = arm;
+            let left = match (mode, truth) {
+                ("unrelated", true) => w,
+                ("direct", _) | (_, true) => u,
+                _ => alt,
+            };
+            let right = match (mode, truth) {
+                ("both inputs", false) | ("opposite", true) => w,
+                _ => u,
+            };
+            assign(&mut f, p, left);
+            assign(&mut f, q, right);
+            f.end(Terminator::Goto(join));
+        }
+        f.at = join;
+        if mode != "no call" {
+            f.guard("regional", &[p, q]);
+        }
+        f.guard("admin", &[u, u]);
+        save_call(&mut f, u);
+        let f = f.finish();
+        let rules = if mode == "no context" {
+            text.replace("context=[\"region\"]", "")
+        } else {
+            text.clone()
+        };
+        let desc = descriptor(&f);
+        let result = checked(&f, &rules, &desc);
+        assert!(result.must_proved);
+        assert!(!result.dm.as_ref().unwrap().definitely_missing());
+        if matches!(mode, "selected" | "both inputs" | "direct") {
+            unknown(&result, UnknownCause::ContextUnsupported);
+        } else {
+            proof(&result);
+            if mode != "opposite" {
+                let regular = compile::check(
+                    &f,
+                    &policy::parse(&rules).unwrap(),
+                    &desc,
+                    &coordinates(&f),
+                    inputs(),
+                    Limits::default(),
+                )
+                .unwrap();
+                assert!(
+                    regular.dm.is_none(),
+                    "{mode} should retain the proof fast path"
+                );
+            }
+        }
+    }
 }

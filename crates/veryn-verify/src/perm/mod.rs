@@ -3,8 +3,11 @@
 //! possible dependencies that the current model cannot discharge.
 
 pub mod closure;
+pub mod compile;
+pub mod dm;
 pub mod must;
 pub mod transfer;
+pub mod verdict;
 
 use std::collections::{BTreeMap, BTreeSet};
 
