@@ -131,6 +131,21 @@ impl Context<'_, '_, '_> {
                 match target {
                     Some(VarTarget::Undefined) => return Err((Reason::ControlFlow, i.span)),
                     Some(VarTarget::Closure(key)) => {
+                        // A later write can suppress the indexed target even
+                        // when its RHS failed and the catch slot still holds
+                        // the exact closure. Only a direct call uses that slot.
+                        if matches!(e, E::Identifier(_))
+                            && !call.construction
+                            && self.index.symbol(i).is_some_and(|id| {
+                                self.index
+                                    .sem
+                                    .scoping()
+                                    .symbol_flags(id)
+                                    .is_catch_variable()
+                            })
+                        {
+                            return Ok(Callee::Local(key.clone()));
+                        }
                         matches!(&call.resolved, Some(Callee::Local(k)) if k == key)
                     }
                     Some(VarTarget::Dynamic) => false,

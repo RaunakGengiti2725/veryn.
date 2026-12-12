@@ -71,6 +71,12 @@ impl Context<'_, '_, '_> {
         self.protect(value, e.span(), end)
     }
     pub(super) fn store_expr(&mut self, dst: LocalId, e: &Expression<'_>) -> Build<()> {
+        // A failed operation leaves the source slot untouched. The ordinary
+        // expression path always produces a fresh call or await result.
+        if !self.handlers.is_empty() {
+            let value = self.expr(e)?;
+            return self.assign(dst, value, e.span());
+        }
         match e.get_inner_expression() {
             Expression::AwaitExpression(a) => {
                 let src = self.expr(&a.argument)?;
@@ -225,26 +231,36 @@ impl Context<'_, '_, '_> {
         ) {
             (AssignmentTarget::AssignmentTargetIdentifier(i), _)
             | (_, Some(Expression::Identifier(i))) => {
-                let Some(dst) = self.local(i)? else {
-                    if let Some(id) = self.index.symbol(i) {
-                        self.map.captures.push(
-                            self.index
-                                .location(self.index.sem.scoping().symbol_span(id)),
-                        );
-                    }
+                // Simple assignment does not read the previous catch value.
+                // Keep the slot opaque during evaluation of the RHS.
+                let symbol = self.index.symbol(i).ok_or((Reason::Expression, i.span))?;
+                let scopes = self.index.sem.scoping();
+                let Some(&dst) = self.locals.get(&symbol) else {
+                    self.map
+                        .captures
+                        .push(self.index.location(scopes.symbol_span(symbol)));
                     return Err((Reason::Expression, i.span));
                 };
-                let symbol = self.index.symbol(i).ok_or((Reason::Expression, i.span))?;
-                if self
-                    .index
-                    .sem
-                    .scoping()
-                    .symbol_flags(symbol)
-                    .is_const_variable()
-                {
+                let flags = scopes.symbol_flags(symbol);
+                if !flags.is_catch_variable() && !self.readable(dst) {
+                    return Err((Reason::ControlFlow, i.span));
+                }
+                if flags.is_const_variable() {
                     // Evaluate effects into a temporary, never into the immutable slot.
                     self.expr(&a.right)?;
                     return Err((Reason::Expression, i.span));
+                }
+                if flags.is_catch_variable() {
+                    let rhs = a.right.get_inner_expression();
+                    match rhs {
+                        Expression::ArrowFunctionExpression(f) => {
+                            return self.closure(f.node_id.get(), rhs.span(), Some(dst));
+                        }
+                        Expression::FunctionExpression(f) => {
+                            return self.closure(f.node_id.get(), rhs.span(), Some(dst));
+                        }
+                        _ => {}
+                    }
                 }
                 self.store_expr(dst, &a.right)?;
                 return Ok(Operand::Local(dst));
@@ -403,7 +419,7 @@ impl Context<'_, '_, '_> {
             if used {
                 // Hoisted declarations can also close over a slot before
                 // initialization. Its future value is not available here.
-                rebind |= !self.defined.contains(&local);
+                rebind |= !self.readable(local);
                 captures.push(local);
                 self.map
                     .captures

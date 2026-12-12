@@ -492,9 +492,14 @@ struct Context<'b, 's, 'a> {
     lengths: BTreeMap<BlockId, u32>,
     open: BTreeSet<BlockId>,
     defined: BTreeSet<LocalId>,
+    // An opaque catch value stays unreadable if any incoming path still
+    // carries it. Only a successful write can remove it from that path.
+    opaque: BTreeMap<BlockId, BTreeSet<LocalId>>,
     captured: BTreeSet<LocalId>,
     labels: BTreeMap<String, usize>,
     frames: Vec<flow::JumpFrame>,
+    handlers: Vec<flow::Handler>,
+    regions: BTreeMap<BlockId, (Vec<u32>, BlockId)>,
     // Forward edges carry var targets. Repeated regions invalidate changing
     // targets before their first instruction is lowered.
     vars: BTreeMap<BlockId, BTreeMap<LocalId, VarTarget>>,
@@ -508,9 +513,12 @@ impl<'b, 's, 'a> Context<'b, 's, 'a> {
             block: Some(builder.entry()),
             open: BTreeSet::from([builder.entry()]),
             defined: BTreeSet::new(),
+            opaque: BTreeMap::new(),
             captured: BTreeSet::new(),
             labels: BTreeMap::new(),
             frames: Vec::new(),
+            handlers: Vec::new(),
+            regions: BTreeMap::new(),
             vars: BTreeMap::new(),
             builder,
             locals: BTreeMap::new(),
@@ -530,9 +538,14 @@ impl<'b, 's, 'a> Context<'b, 's, 'a> {
         if instr.dst().is_some_and(|dst| self.captured.contains(&dst)) {
             return Err((Reason::Expression, span));
         }
+        let fallible =
+            !self.handlers.is_empty() && matches!(instr, Instr::Call { .. } | Instr::Await { .. });
         let n = self.lengths.entry(block).or_default();
         let at = InstrRef { block, index: *n };
         *n += 1;
+        if fallible {
+            self.mark_failure(at, span)?;
+        }
         self.map
             .points
             .insert(Point::Instr(at), self.index.location(span));
@@ -541,6 +554,9 @@ impl<'b, 's, 'a> Context<'b, 's, 'a> {
                 frame.writes.insert(dst);
             }
             self.defined.insert(dst);
+            if let Some(slots) = self.opaque.get_mut(&block) {
+                slots.remove(&dst);
+            }
             if let Some(state) = self.vars.get_mut(&block)
                 && let Some(value) = state.get_mut(&dst)
             {
@@ -561,42 +577,72 @@ impl<'b, 's, 'a> Context<'b, 's, 'a> {
         Ok(at)
     }
     fn end(&mut self, term: Terminator, span: Span) {
+        self.finish_region(span);
+        self.terminate(term, span);
+    }
+    fn merge_inputs(
+        &mut self,
+        next: BlockId,
+        slots: Option<&BTreeSet<LocalId>>,
+        values: Option<&BTreeMap<LocalId, VarTarget>>,
+    ) {
+        // Back edges cannot introduce an opaque value into a live outer
+        // binding. Only a new catch entry introduces one, in its own scope.
+        if !self.open.contains(&next) {
+            return;
+        }
+        if let Some(slots) = slots.filter(|s| !s.is_empty()) {
+            self.opaque.entry(next).or_default().extend(slots);
+        }
+        if let Some(values) = values {
+            let entry = self.vars.entry(next).or_default();
+            for (&slot, target) in values {
+                let prior = entry.entry(slot).or_insert_with(|| target.clone());
+                if prior != target {
+                    *prior = VarTarget::Dynamic;
+                }
+            }
+        }
+    }
+    fn terminate(&mut self, term: Terminator, span: Span) {
         if let Some(block) = self.block.take() {
             self.map
                 .points
                 .insert(Point::Terminator(block), self.index.location(span));
             self.open.remove(&block);
-            if let Some(values) = self.vars.remove(&block) {
-                let mut propagate = |next| {
-                    if !self.open.contains(&next) {
-                        return;
-                    }
-                    let entry = self.vars.entry(next).or_default();
-                    for (&slot, target) in &values {
-                        let prior = entry.entry(slot).or_insert_with(|| target.clone());
-                        if prior != target {
-                            *prior = VarTarget::Dynamic;
-                        }
-                    }
-                };
-                match &term {
-                    Terminator::Branch { then_, else_, .. } => {
-                        propagate(*then_);
-                        propagate(*else_);
-                    }
-                    Terminator::Goto(next) => propagate(*next),
-                    _ => {}
+            // Exceptional inputs were merged at each mark, before its result.
+            let slots = self.opaque.remove(&block);
+            let values = self.vars.remove(&block);
+            let mut propagate = |next| self.merge_inputs(next, slots.as_ref(), values.as_ref());
+            match &term {
+                Terminator::Branch { then_, else_, .. } => {
+                    propagate(*then_);
+                    propagate(*else_);
                 }
+                Terminator::Goto(next) | Terminator::Region { normal: next, .. } => {
+                    propagate(*next)
+                }
+                _ => {}
             }
             self.builder.terminate(block, term);
         }
     }
     fn bind(&mut self, b: &BindingIdentifier<'_>) -> Build<LocalId> {
         let symbol = b.symbol_id.get().ok_or((Reason::Expression, b.span))?;
-        Ok(*self
+        Ok(self.bind_symbol(symbol, b))
+    }
+    fn bind_symbol(&mut self, symbol: SymbolId, b: &BindingIdentifier<'_>) -> LocalId {
+        *self
             .locals
             .entry(symbol)
-            .or_insert_with(|| self.builder.local(b.name.as_str())))
+            .or_insert_with(|| self.builder.local(b.name.as_str()))
+    }
+    fn readable(&self, slot: LocalId) -> bool {
+        self.defined.contains(&slot)
+            && !self
+                .block
+                .and_then(|b| self.opaque.get(&b))
+                .is_some_and(|slots| slots.contains(&slot))
     }
     fn local(&self, i: &IdentifierReference<'_>) -> Build<Option<LocalId>> {
         let local = self
@@ -604,7 +650,7 @@ impl<'b, 's, 'a> Context<'b, 's, 'a> {
             .symbol(i)
             .and_then(|symbol| self.locals.get(&symbol))
             .copied();
-        if local.is_some_and(|slot| !self.defined.contains(&slot)) {
+        if local.is_some_and(|slot| !self.readable(slot)) {
             return Err((Reason::ControlFlow, i.span));
         }
         Ok(local)
