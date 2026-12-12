@@ -22,9 +22,7 @@ use std::collections::BTreeMap;
 use veryn_core::canon::{ToCanonical, ValueWriter, Written, to_pretty_document};
 use veryn_core::id::ContentDigest;
 
-use super::model::{
-    Entrypoint, Guard, Implication, Loader, NonGuard, Policy, PredicateInfo, SqlSink,
-};
+use super::model::{Entrypoint, Guard, Implication, Loader, NonGuard, Policy, PredicateInfo};
 use super::parse::SCHEMA_VERSION;
 
 /// A borrowed view of a policy without its version.
@@ -36,11 +34,24 @@ struct CanonicalDocument<'a> {
     predicate: &'a BTreeMap<String, PredicateInfo>,
     loader: &'a [Loader],
     non_guard: &'a [NonGuard],
-    sink: &'a [SqlSink],
+    sink: Vec<&'a dyn ToCanonical>,
 }
 
 impl<'a> CanonicalDocument<'a> {
     fn of(policy: &'a Policy) -> Self {
+        // The wire format has one sink array, regardless of the rule form.
+        let mut sink: Vec<&dyn ToCanonical> = policy
+            .sinks()
+            .iter()
+            .map(|s| s as &dyn ToCanonical)
+            .chain(
+                policy
+                    .explicit_sinks()
+                    .iter()
+                    .map(|s| s as &dyn ToCanonical),
+            )
+            .collect();
+        sink.sort_by_cached_key(|s| veryn_core::canon::to_compact_string(*s));
         CanonicalDocument {
             schema_version: SCHEMA_VERSION,
             entrypoint: &policy.entrypoint,
@@ -49,7 +60,7 @@ impl<'a> CanonicalDocument<'a> {
             predicate: &policy.predicate,
             loader: &policy.loader,
             non_guard: &policy.non_guard,
-            sink: &policy.sink,
+            sink,
         }
     }
 }

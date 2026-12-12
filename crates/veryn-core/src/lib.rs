@@ -17,6 +17,7 @@ pub mod evidence;
 pub mod fact;
 pub mod id;
 pub mod ir;
+pub mod report;
 pub mod snapshot;
 pub mod task;
 

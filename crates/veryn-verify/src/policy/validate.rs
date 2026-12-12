@@ -28,7 +28,7 @@ use super::model::{
     ArgRole, Atom, BuiltinPredicate, CalleePattern, GuardKind, Implication, Policy, PredicateInfo,
     Term, Trigger, action_position,
 };
-use super::parse::{Document, Located};
+use super::parse::{Document, Located, SinkRule};
 use super::{PolicyError, digest};
 
 type Result<T> = std::result::Result<T, PolicyError>;
@@ -73,7 +73,7 @@ fn check_duplicates(document: &Document) -> Result<()> {
     first_duplicate(&document.predicate, |rule| rule.name.clone())?;
     first_duplicate(&document.loader, |rule| rule.callee.clone())?;
     first_duplicate(&document.non_guard, |rule| rule.callee.clone())?;
-    first_duplicate(&document.sink, |rule| rule.callee.clone())?;
+    first_duplicate(&document.sink, |rule| rule.callee().clone())?;
     Ok(())
 }
 
@@ -86,7 +86,7 @@ fn check_overlapping_callees(document: &Document) -> Result<()> {
         .map(|r| (&r.rule.callee, &r.at))
         .chain(document.loader.iter().map(|r| (&r.rule.callee, &r.at)))
         .chain(document.non_guard.iter().map(|r| (&r.rule.callee, &r.at)))
-        .chain(document.sink.iter().map(|r| (&r.rule.callee, &r.at)));
+        .chain(document.sink.iter().map(|r| (r.rule.callee(), &r.at)));
     let mut seen: BTreeMap<&CalleePattern, &String> = BTreeMap::new();
     for (callee, at) in callees {
         if let Some(first) = seen.insert(callee, at) {
@@ -195,8 +195,17 @@ fn check_argument_ranges(document: &Document) -> Result<()> {
         )?;
     }
     for Located { at, rule } in &document.sink {
-        out_of_range(format!("{at}.sql_arg"), rule.sql_arg, rule.arity)?;
-        out_of_range(format!("{at}.params_arg"), rule.params_arg, rule.arity)?;
+        match rule {
+            SinkRule::Sql(rule) => {
+                out_of_range(format!("{at}.sql_arg"), rule.sql_arg, rule.arity)?;
+                out_of_range(format!("{at}.params_arg"), rule.params_arg, rule.arity)?;
+            }
+            SinkRule::Explicit(rule) => {
+                if let ArgRole::Arg { index, .. } = rule.resource {
+                    out_of_range(format!("{at}.resource"), index, rule.arity)?;
+                }
+            }
+        }
     }
     Ok(())
 }
@@ -447,6 +456,14 @@ fn build(document: Document, arities: &BTreeMap<String, u32>) -> Policy {
         })
         .collect();
 
+    let mut sql = Vec::new();
+    let mut explicit = Vec::new();
+    for Located { at, rule } in document.sink {
+        match rule {
+            SinkRule::Sql(rule) => sql.push(Located { at, rule }),
+            SinkRule::Explicit(rule) => explicit.push(Located { at, rule }),
+        }
+    }
     let mut policy = Policy {
         entrypoint: canonical_order(document.entrypoint),
         guard: canonical_order(document.guard),
@@ -454,7 +471,8 @@ fn build(document: Document, arities: &BTreeMap<String, u32>) -> Policy {
         predicate,
         loader: canonical_order(document.loader),
         non_guard: canonical_order(document.non_guard),
-        sink: canonical_order(document.sink),
+        sink: canonical_order(sql),
+        explicit: canonical_order(explicit),
         version: ContentDigest::from_bytes([0; 32]),
     };
     policy.version = digest::version(&policy);

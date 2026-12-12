@@ -7,9 +7,9 @@ use veryn_core::evidence::{
     AssumptionId, CheckerId, CoverageStatus, EvidenceBody, EvidenceClass, EvidenceItem, FactOrigin,
     NearMiss, PathWitness, UnknownCause, WitnessStep,
 };
-use veryn_core::id::SiteKey;
+use veryn_core::id::{ContentDigest, ObligationId, SiteKey};
 use veryn_core::ir::{Instr, InstrRef, Operand, Point};
-use veryn_core::task::{EvidenceLedger, VerificationTask};
+use veryn_core::task::{EvidenceLedger, Obligation, Requirement, VerificationTask};
 
 use super::closure::Closure;
 use super::compile::{Context, Error, Evaluation, Goal};
@@ -19,13 +19,26 @@ use crate::budget::Limits;
 use crate::policy::{Guard, PolicyRule};
 use crate::vn::{ValueKey, ValueNumbering};
 
+/// Used for both the active checker inventory and its evidence records.
+pub(crate) fn checker_id() -> Result<CheckerId, Error> {
+    CheckerId::new("perm-dataflow", 0).map_err(Error::from)
+}
+
 fn body(cx: &Context<'_>, class: EvidenceClass) -> Result<EvidenceBody, Error> {
+    evidence(cx.sink.obligation(cx.function).id(), cx.inputs, class)
+}
+
+fn evidence(
+    obligation: ObligationId,
+    inputs_digest: ContentDigest,
+    class: EvidenceClass,
+) -> Result<EvidenceBody, Error> {
     let proof = class == EvidenceClass::EstablishedUnderModel;
     Ok(EvidenceBody {
-        obligation: cx.sink.obligation(cx.function).id(),
+        obligation,
         class,
-        checker: CheckerId::new("perm-dataflow", 0)?,
-        inputs_digest: cx.inputs,
+        checker: checker_id()?,
+        inputs_digest,
         assumptions: if proof {
             AssumptionId::ALL.iter().copied().collect()
         } else {
@@ -55,21 +68,61 @@ fn finish(
     dm: Option<dm::Outcome>,
 ) -> Result<Evaluation, Error> {
     let obligation = cx.sink.obligation(cx.function);
-    let id = obligation.id();
-    let mut ledger = EvidenceLedger::new(id);
-    ledger.record(EvidenceItem::new(item)?)?;
-    let task = VerificationTask {
-        id,
+    let task = assemble(
         obligation,
-        requirement: cx.requirement(bound),
-        policy_version: *cx.policy.version(),
-        state: ledger.aggregate(&cx.inputs).state,
-        ledger,
-    };
+        cx.requirement(bound),
+        *cx.policy.version(),
+        item,
+    )?;
     Ok(Evaluation {
         task,
         must_proved,
         dm,
+    })
+}
+
+fn assemble(
+    obligation: Obligation,
+    requirement: Requirement,
+    policy_version: ContentDigest,
+    item: EvidenceBody,
+) -> Result<VerificationTask, Error> {
+    let id = obligation.id();
+    let inputs = item.inputs_digest;
+    let mut ledger = EvidenceLedger::new(id);
+    ledger.record(EvidenceItem::new(item)?)?;
+    Ok(VerificationTask {
+        id,
+        obligation,
+        requirement,
+        policy_version,
+        state: ledger.aggregate(&inputs).state,
+        ledger,
+    })
+}
+
+/// A real indexed site can survive failure to lower the function or the
+/// instruction. Give it the same identity and ledger as an emitted call.
+pub(crate) fn indexed_unknown(
+    obligation: Obligation,
+    policy_version: ContentDigest,
+    inputs: ContentDigest,
+    causes: BTreeSet<UnknownCause>,
+) -> Result<Evaluation, Error> {
+    let mut item = evidence(obligation.id(), inputs, EvidenceClass::Unknown)?;
+    item.unknown_causes = causes;
+    let requirement = Requirement {
+        pred: obligation.stable_requirement.pred.clone(),
+        action: obligation.stable_requirement.action.clone(),
+        principal: None,
+        resource: None,
+        candidates: BTreeSet::new(),
+    };
+    let task = assemble(obligation, requirement, policy_version, item)?;
+    Ok(Evaluation {
+        task,
+        must_proved: false,
+        dm: None,
     })
 }
 

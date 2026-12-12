@@ -1,6 +1,6 @@
 //! The validated policy model (IMPLEMENTATION_PLAN.md §7.5, fixture-local `schema_version = 0`).
 //!
-//! A [`Policy`] is only built by [`super::parse`], which rejects anything outside the A4
+//! A [`Policy`] is only built by [`super::parse`], which rejects anything outside the supported
 //! subset. Every section is kept in canonical order (sorted by the compact canonical
 //! bytes of each rule), so two documents with the same meaning produce equal models and
 //! the same [`Policy::version`].
@@ -547,7 +547,34 @@ pub struct SinkTable {
 }
 veryn_core::canonical_struct!(SinkTable { key, action_for });
 
-/// `[[sink]]`, SQL form (§7.5). The explicit form (`action`, `resource`) arrives in CP1a.
+/// An explicit sink names one required action and one argument role.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExplicitSink {
+    pub callee: CalleePattern,
+    pub action: String,
+    pub resource: ArgRole,
+    pub arity: Option<u32>,
+    pub context: BTreeSet<String>,
+}
+veryn_core::canonical_struct!(ExplicitSink {
+    callee,
+    action,
+    resource,
+    arity,
+    context
+});
+
+impl PolicyRule for ExplicitSink {
+    const SECTION: Section = Section::Sink;
+    fn key(&self) -> String {
+        self.callee.to_string()
+    }
+    fn context(&self) -> &BTreeSet<String> {
+        &self.context
+    }
+}
+
+/// SQL-form sink (§7.5).
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct SqlSink {
     /// The calls this rule models.
@@ -704,6 +731,7 @@ pub struct Policy {
     pub(super) loader: Vec<Loader>,
     pub(super) non_guard: Vec<NonGuard>,
     pub(super) sink: Vec<SqlSink>,
+    pub(super) explicit: Vec<ExplicitSink>,
     pub(super) version: ContentDigest,
 }
 
@@ -749,6 +777,11 @@ impl Policy {
     /// Non-guards, in canonical order.
     pub fn non_guards(&self) -> &[NonGuard] {
         &self.non_guard
+    }
+
+    /// Explicit sinks, in canonical order.
+    pub fn explicit_sinks(&self) -> &[ExplicitSink] {
+        &self.explicit
     }
 
     /// SQL-form sinks, in canonical order.
@@ -800,6 +833,7 @@ impl Policy {
         collect(&self.loader, &mut out);
         collect(&self.non_guard, &mut out);
         collect(&self.sink, &mut out);
+        collect(&self.explicit, &mut out);
         out.extend(
             self.predicate
                 .iter()

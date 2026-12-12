@@ -1,0 +1,748 @@
+//! Inert TypeScript inputs, lowered but never executed.
+use veryn_core::{
+    evidence::{EvidenceBody, UnknownCause as Cause},
+    id::RepoPath,
+    report::{Coverage, Finding, Report},
+    snapshot::{FileEntry, Language, PolicySource, Snapshot},
+    task::{ResolvedClass, TaskState},
+};
+use veryn_verify::{
+    cold,
+    policy::{self, PolicyError},
+};
+
+const HEADER: &str = r#"schema_version = 0
+[[entrypoint]]
+match = { file = "a.ts", export = "run" }
+principal = "param:0"
+[[guard]]
+callee = { import = "./auth", name = "admin" }
+kind = "throws"
+establishes = { pred = "Admin", args = ["arg:0", "arg:1"] }
+[[implies]]
+from = "Admin(p,r)"
+to = "Allowed(p,'update',r)"
+"#;
+const SINK: &str = r#"[[sink]]
+callee = { import = "./db", name = "save" }
+action = "update"
+resource = "arg:0"
+"#;
+const IMPORTS: &str = "import {admin} from './auth'; import {save} from './db';\n";
+const PROOF: TaskState = TaskState::Resolved(ResolvedClass::EstablishedUnderModel);
+const MISS: TaskState = TaskState::Resolved(ResolvedClass::StaticCandidate);
+
+fn analyze(policy: &str, ts: &str) -> Report {
+    let snapshot = Snapshot::new(
+        [(
+            RepoPath::new("a.ts").unwrap(),
+            FileEntry::new(ts, Language::TypeScript),
+        )]
+        .into(),
+        Default::default(),
+        Default::default(),
+        PolicySource::new(RepoPath::new("policy.toml").unwrap(), policy),
+    );
+    let result = cold::analyze(&snapshot).unwrap();
+    for f in &result.obligations {
+        assert_eq!(f.task.id, f.task.obligation.id());
+        assert_eq!(
+            f.task.state,
+            f.task.ledger.aggregate(&result.inputs.digest()).state
+        );
+    }
+    result
+}
+
+fn run(body: &str, role: &str) -> Finding {
+    let source = format!("{IMPORTS}export function run(user, ws, other, flag) {{\n{body}\n}}");
+    let text = format!("{HEADER}{}", SINK.replace("arg:0", role));
+    one(&text, &source)
+}
+
+fn one(text: &str, ts: &str) -> Finding {
+    let results = analyze(text, ts).obligations;
+    assert_eq!(results.len(), 1, "{ts}");
+    results.into_iter().next().unwrap()
+}
+
+fn evidence(f: &Finding) -> &EvidenceBody {
+    assert_eq!(f.task.ledger.evidence_log().count(), 1);
+    f.task.ledger.evidence_log().next().unwrap().body()
+}
+
+fn unknown(f: &Finding, cause: Cause) {
+    assert_eq!(f.task.state, TaskState::Unknown(vec![cause]));
+    let item = evidence(f);
+    assert!(item.fact_origins.is_empty());
+    assert!(item.path_witness.is_none());
+    assert!(item.near_misses.is_empty());
+}
+
+#[test]
+fn forms_digest_and_validation() {
+    let sql = r#"[[sink]]
+callee = { import = "./db", name = "query" }
+sql_arg = 0
+params_arg = 1
+dialect = "sqlite"
+[sink.tables.t]
+key = "id"
+action_for = { UPDATE = "update" }
+"#;
+    let text = format!("{HEADER}{SINK}{sql}");
+    let p = policy::parse(&text).unwrap();
+    assert_eq!(p, policy::parse(&format!("{HEADER}{sql}{SINK}")).unwrap());
+    assert_eq!(p.sinks().len(), 1);
+    assert_eq!(p.explicit_sinks().len(), 1);
+    for alt in [
+        SINK.replace("update", "read"),
+        SINK.replace("arg:0", "arg:0.id"),
+        format!("{SINK}context = [\"region\"]\n"),
+        format!("{SINK}arity = 1\n"),
+    ] {
+        assert_ne!(
+            p.version(),
+            policy::parse(&format!("{HEADER}{alt}{sql}"))
+                .unwrap()
+                .version()
+        );
+    }
+    assert!(matches!(
+        policy::parse(&text.replace("query", "save")),
+        Err(PolicyError::DuplicateRule { .. })
+    ));
+    assert!(matches!(
+        policy::parse(&text.replace("./db\", name = \"save", "./auth\", name = \"admin")),
+        Err(PolicyError::OverlappingCallee { .. })
+    ));
+    for extra in ["sql_arg=0", "params_arg=1", "dialect='sqlite'", "tables={}"] {
+        assert!(matches!(
+            policy::parse(&format!("{HEADER}{SINK}{extra}")),
+            Err(PolicyError::MixedSinkForms { .. })
+        ));
+    }
+    for bad in ["ret", "param:0", "arg:01", "arg:0.", "arg:0.a.b"] {
+        assert!(matches!(
+            policy::parse(&format!("{HEADER}{}", SINK.replace("arg:0", bad))),
+            Err(PolicyError::MalformedRole { .. })
+        ));
+    }
+    for omit in ["action", "resource"] {
+        let partial = SINK
+            .lines()
+            .filter(|s| !s.starts_with(omit))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_eq!(
+            policy::parse(&format!("{HEADER}{partial}")).unwrap_err(),
+            PolicyError::MissingKey {
+                at: "sink[0]".into(),
+                key: omit.into()
+            }
+        );
+    }
+    assert!(matches!(
+        policy::parse(&format!("{HEADER}{SINK}arity=0")),
+        Err(PolicyError::RoleOutOfRange { .. })
+    ));
+}
+
+#[test]
+fn argument_and_implicit_field_candidates() {
+    let direct = run("admin(user, ws); save(ws)", "arg:0");
+    assert_eq!(direct.task.state, PROOF);
+    assert_eq!(direct.task.requirement.resource.as_deref(), Some("ws#0"));
+    let field = run("admin(user, ws); save(other, ws)", "arg:1.id");
+    assert_eq!(field.task.state, PROOF);
+    assert_eq!(
+        field.task.requirement.resource.as_deref(),
+        Some("ws#0.id@0")
+    );
+    assert_eq!(
+        field.task.requirement.candidates,
+        ["ws#0".into(), "ws#0.id@0".into()].into()
+    );
+    assert_eq!(
+        field.task.obligation.stable_requirement.resource_binding,
+        "arg-role:arg:1.id"
+    );
+    assert_ne!(direct.task.id, field.task.id);
+}
+
+#[test]
+fn projection_tracks_writes_joins_and_clobbers() {
+    for edit in ["ws.id = flag", "if(flag) ws.id = other", "unknown(ws)"] {
+        let f = run(
+            &format!("const old = ws.id; admin(user, old); {edit}; save(ws)"),
+            "arg:0.id",
+        );
+        assert_ne!(f.task.state, PROOF, "{edit}");
+        assert!(!f.task.requirement.candidates.contains("ws#0.id@0"));
+        let fresh = run(
+            &format!("const old = ws.id; {edit}; admin(user, ws.id); save(ws)"),
+            "arg:0.id",
+        );
+        assert_eq!(fresh.task.state, PROOF, "{edit}");
+        assert_ne!(
+            fresh.task.requirement.resource.as_deref(),
+            Some("ws#0.id@0")
+        );
+    }
+    let unrelated = run(
+        "admin(user, ws.id); ws.name = flag; admin(user, ws.id); save(ws)",
+        "arg:0.id",
+    );
+    assert_eq!(
+        unrelated.task.requirement.resource.as_deref(),
+        Some("ws#0.id@0")
+    );
+    assert_eq!(unrelated.task.state, PROOF);
+}
+
+#[test]
+fn equal_partners_are_direct_live_and_symmetric() {
+    let text = format!(
+        r#"{HEADER}{SINK}
+[[guard]]
+callee = {{import="./auth",name="equal"}}
+kind="throws"
+establishes={{ pred="Equal",args=["arg:0","arg:1"] }}
+"#
+    );
+    for args in ["ws,other", "other,ws"] {
+        let source = format!(
+            "{IMPORTS}import {{equal}} from './auth'; export function run(user, ws, other) {{ admin(user,ws); equal({args}); save(other) }}"
+        );
+        let finding = one(&text, &source);
+        assert_eq!(finding.task.state, PROOF);
+        assert_eq!(
+            finding.task.requirement.candidates,
+            ["ws#0".into(), "other#0".into()].into()
+        );
+        let indirect = source.replace("save(other)", "equal(user,other); save(user)");
+        assert_eq!(one(&text, &indirect).task.state, MISS);
+        let killed = source.replace("save(other)", "other.id = user; save(other)");
+        assert_ne!(one(&text, &killed).task.state, PROOF);
+    }
+}
+
+#[test]
+fn missing_and_shifted_arguments_are_unbound() {
+    for call in [
+        "save()",
+        "save(other)",
+        "save(...other,ws)",
+        "save(other,...ws)",
+        "save(...other,...ws)",
+    ] {
+        unknown(&run(call, "arg:1"), Cause::UnboundResource);
+    }
+    let later = run("save(ws, ...other)", "arg:0");
+    assert_eq!(later.task.requirement.resource.as_deref(), Some("ws#0"));
+    assert!(
+        !evidence(&later)
+            .unknown_causes
+            .contains(&Cause::UnboundResource)
+    );
+    let ts = format!("{IMPORTS}export function run(user,ws){{save()}}");
+    unknown(
+        &one(&format!("{HEADER}{SINK}arity=1"), &ts),
+        Cause::UnboundResource,
+    );
+}
+
+#[test]
+fn wrong_resource_preserves_origins_and_witness() {
+    let f = run(
+        "  admin(user, ws);\n  admin(user, ws);\n  save(other);",
+        "arg:0",
+    );
+    assert_eq!(f.task.state, MISS);
+    let item = evidence(&f);
+    assert_eq!(item.near_misses.len(), 2);
+    for (i, m) in item.near_misses.iter().enumerate() {
+        assert_eq!(m.guard.callee_hint(), "admin");
+        assert_eq!(m.guard.ordinal(), i as u32);
+        assert_eq!(m.covers, "ws#0");
+        assert_eq!(m.at.to_string(), format!("a.ts:{}:3", 3 + i));
+    }
+    assert_eq!(f.at.to_string(), "a.ts:5:3");
+    assert!(
+        item.path_witness
+            .as_ref()
+            .unwrap()
+            .steps
+            .iter()
+            .any(|step| step.note.contains("other#0"))
+    );
+}
+
+#[test]
+fn export_runtime_binding_and_symbol_controls() {
+    let policy = format!("{HEADER}{SINK}");
+    let f = "function run(u,w){admin(u,w);save(w)}";
+    for (prefix, suffix, expected) in [
+        ("export ", "", PROOF),
+        (
+            "       ",
+            "",
+            TaskState::Unknown(vec![Cause::InterproceduralNotSupported]),
+        ),
+        (
+            "",
+            "export {run as alt}",
+            TaskState::Unknown(vec![Cause::InterproceduralNotSupported]),
+        ),
+        (
+            "",
+            "export type {run}",
+            TaskState::Unknown(vec![Cause::InterproceduralNotSupported]),
+        ),
+        (
+            "",
+            "export {run} from './external'",
+            TaskState::Unknown(vec![Cause::InterproceduralNotSupported]),
+        ),
+    ] {
+        let source = format!("{IMPORTS}{prefix}{f}{suffix}");
+        assert_eq!(one(&policy, &source).task.state, expected, "{source}");
+        assert_eq!(
+            one(&policy.replace("export =", "symbol ="), &source)
+                .task
+                .state,
+            PROOF
+        );
+    }
+    let alias =
+        format!("{IMPORTS}function local(u,w){{admin(u,w);save(w)}} export {{local as run}}");
+    assert_eq!(one(&policy, &alias).task.state, PROOF);
+    unknown(
+        &one(&policy, &alias.replace("as run", "as alt")),
+        Cause::InterproceduralNotSupported,
+    );
+    unknown(
+        &one(
+            &policy.replace("param:0\"", "param:0\"\ncontext=['region']"),
+            &alias,
+        ),
+        Cause::ContextUnsupported,
+    );
+    let inner = format!("{IMPORTS}export function run(u,w){{admin(u,w); save(w); {f} }}");
+    let result = analyze(&policy, &inner);
+    assert_eq!(result.obligations.len(), 2);
+    assert_eq!(result.obligations[0].task.state, PROOF);
+    unknown(&result.obligations[1], Cause::InterproceduralNotSupported);
+}
+
+#[test]
+fn export_and_symbol_overlap_coalesces_or_fails_closed() {
+    let ts = format!("{IMPORTS}function f(u,w) {{admin(u,w);save(w)}} export {{f as run}}");
+    let policy = format!(
+        "{HEADER}{SINK}[[entrypoint]]\nmatch={{file='a.ts',symbol='f'}}\nprincipal='param:0'\n"
+    );
+    assert_eq!(one(&policy, &ts).task.state, PROOF);
+    unknown(
+        &one(&policy.replace("'param:0'", "'param:1'"), &ts),
+        Cause::UnsupportedResolution,
+    );
+    unknown(
+        &one(&format!("{policy}context=['region']"), &ts),
+        Cause::ContextUnsupported,
+    );
+    let alias =
+        format!("{IMPORTS}function f(u,w){{admin(u,w);save(w)}} export {{f as run, f as alt}}");
+    let policy = policy.replace("symbol='f'", "export='alt'");
+    assert_eq!(one(&policy, &alias).task.state, PROOF);
+    unknown(
+        &one(&format!("{policy}context=['other']"), &alias),
+        Cause::ContextUnsupported,
+    );
+}
+
+#[test]
+fn keep_every_site_before_and_after_unknown_control() {
+    for (gap, cause) in [
+        ("try {} catch {}", Cause::UnsupportedConstruct),
+        ("eval('')", Cause::DynamicCall),
+    ] {
+        let source =
+            format!("{IMPORTS}export function run(u,w){{\nadmin(u,w); save(w);\n{gap};\nsave(w)}}");
+        let r = analyze(&format!("{HEADER}{SINK}"), &source);
+        assert_eq!(r.obligations.len(), 2);
+        assert_eq!(r.functions.len(), 1);
+        assert_eq!(r.functions[0].coverage, Coverage::Partial);
+        for (i, f) in r.obligations.iter().enumerate() {
+            assert_eq!(f.task.obligation.site.ordinal(), i as u32);
+            assert_eq!(f.at.line().get(), 3 + 2 * i as u32);
+            unknown(f, cause);
+        }
+        assert_ne!(r.obligations[0].task.id, r.obligations[1].task.id);
+    }
+}
+
+#[test]
+fn unlowered_and_top_level_sites_have_identity_without_ir() {
+    let source =
+        format!("{IMPORTS}save(0);\nclass A {{ @dec run(u,w) {{ admin(u,w); save(w) }} }}");
+    let p = format!("{HEADER}{SINK}").replace("export = \"run\"", "symbol = \"A::run\"");
+    let r = analyze(&p, &source);
+    assert_eq!(r.obligations.len(), 2);
+    assert_eq!(r.coverage.unknown_functions.len(), 1);
+    assert_eq!(
+        r.functions
+            .iter()
+            .filter(|f| f.coverage == Coverage::Unknown)
+            .count(),
+        1
+    );
+    let plain = one(&p, &format!("{IMPORTS}save(0);"));
+    unknown(&plain, Cause::InterproceduralNotSupported);
+    let module = &r.obligations[0];
+    assert_eq!(module.task.id, plain.task.id);
+    // Unknown control at the class also affects the prior module call.
+    assert_eq!(
+        module.task.state,
+        TaskState::Unknown(vec![
+            Cause::InterproceduralNotSupported,
+            Cause::UnsupportedConstruct
+        ])
+    );
+    assert!(evidence(module).fact_origins.is_empty());
+    assert!(evidence(module).path_witness.is_none());
+    assert!(evidence(module).near_misses.is_empty());
+    unknown(&r.obligations[1], Cause::UnmodeledDecorator);
+    assert_eq!(r.obligations[1].at.line().get(), 3);
+    let invalid = analyze(&p, "export function run(");
+    assert!(invalid.obligations.is_empty());
+    assert_eq!(invalid.unknowns.first().unwrap().cause, Cause::ParseError);
+}
+
+#[test]
+fn identity_uses_import_and_full_path_even_for_aliases() {
+    let p = format!("{HEADER}{SINK}");
+    for source in [
+        "import {save} from './other'; export function run(w){save(w)}",
+        "import {save} from './db'; export function run(w,save){save(w)}",
+        "import {save} from './db'; export function run(w){new save(w)}",
+        "import {save} from './db'; export function run(w){save.more(w)}",
+    ] {
+        assert!(analyze(&p, source).obligations.is_empty(), "{source}");
+    }
+    let ts = "import {save as write} from './db';import {admin as ok} from './auth';export function run(u,w){ok(u,w);write(w)}";
+    assert_eq!(one(&p, ts).task.state, PROOF);
+    assert_ne!(one(&p, &ts.replace("./auth", "./other")).task.state, PROOF);
+    let p = p.replace("name = \"save\"", "name = \"db\",method='save'");
+    let source = "import {db} from './db';import {admin} from './auth';export function run(u,w){admin(u,w);db.save(w)}";
+    assert_eq!(one(&p, source).task.state, PROOF);
+    unknown(
+        &one(&p, &source.replace("db.save", "db['save']")),
+        Cause::DynamicCall,
+    );
+    assert!(
+        analyze(&p, &source.replace("db.save", "db.more.save"))
+            .obligations
+            .is_empty()
+    );
+}
+
+#[test]
+fn context_and_reached_values_keep_their_own_locations() {
+    let ts = format!("{IMPORTS}export function run(user,ws){{admin(user,ws); save(ws)}}");
+    unknown(
+        &one(&format!("{HEADER}{SINK}context=['tenant']"), &ts),
+        Cause::ContextUnsupported,
+    );
+    let f = run("  other[flag](user,ws);\n  save(ws)", "arg:0");
+    unknown(&f, Cause::DynamicCall);
+    assert_eq!(f.at.to_string(), "a.ts:4:3");
+    assert!(f.taints.iter().any(|t| t.at.to_string() == "a.ts:3:3"
+        && t.cause == Cause::DynamicCall
+        && t.reached.contains("user#0")
+        && t.reached.contains("ws#0")));
+}
+
+#[test]
+fn opaque_spread_or_computed_guard_never_creates_a_proof() {
+    assert_ne!(
+        run("admin(...other, ws);save(ws)", "arg:0").task.state,
+        PROOF
+    );
+    let ts = "import * as auth from './auth';import {save} from './db';export function run(u,w){auth['admin'](u,w);save(w)}";
+    unknown(&one(&format!("{HEADER}{SINK}"), ts), Cause::DynamicCall);
+}
+
+#[test]
+fn sql_remains_unmodeled_and_loader_does_not_grant_equal() {
+    let text = format!(
+        r#"{HEADER}{SINK}
+[[loader]]
+callee = {{ import="./db", name="fetch" }}
+returns_row = {{ table="t", key_arg=0 }}
+[[sink]]
+callee = {{ import="./db",name="query" }}
+sql_arg = 0
+params_arg = 1
+dialect = "sqlite"
+[sink.tables.t]
+key = "id"
+action_for = {{ UPDATE="update" }}
+"#
+    );
+    let ts = format!(
+        "{IMPORTS}import {{fetch,query}} from './db';export async function run(u,id){{ const row=await fetch(id);admin(u,id); save(row.id); query('',[]) }}"
+    );
+    let r = analyze(&text, &ts);
+    assert_eq!(r.coverage.unmodeled_sinks.len(), 1);
+    assert_eq!(r.obligations.len(), 1);
+    assert_eq!(r.obligations[0].task.state, MISS);
+}
+
+#[test]
+fn hand_built_ir_near_miss_uses_the_live_guard_site() {
+    use veryn_core::{
+        evidence::Location,
+        id::{ContentDigest, SemanticKey, SiteKey, SiteKind},
+        ir::{Callee, FunctionBuilder, Instr, InstrRef, Operand::Local, Point, Terminator},
+    };
+    use veryn_verify::{
+        budget::Limits,
+        perm::compile::{self, Resource, Sink},
+    };
+    let path = RepoPath::new("a.ts").unwrap();
+    let key = SemanticKey::new(path.clone(), "run", 0).unwrap();
+    let mut builder = FunctionBuilder::new(key.clone());
+    let user = builder.param("user");
+    let covered = builder.param("covered");
+    let other = builder.param("other");
+    let block = builder.entry();
+    let guard = SiteKey::new(key.clone(), SiteKind::Guard, "admin", 0);
+    let sink = SiteKey::new(key, SiteKind::Sink, "save", 0);
+    let mut points = compile::Locations::new();
+    for (i, (site, source, name, args)) in [
+        (
+            guard.clone(),
+            "./auth",
+            "admin",
+            vec![Local(user), Local(covered)],
+        ),
+        (sink.clone(), "./db", "save", vec![Local(other)]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let dst = builder.temp();
+        builder.push(
+            block,
+            Instr::Call {
+                dst,
+                site,
+                callee: Callee::Import {
+                    specifier: source.into(),
+                    imported_name: name.into(),
+                    member_path: vec![],
+                },
+                args,
+            },
+        );
+        points.insert(
+            Point::Instr(InstrRef {
+                block,
+                index: i as u32,
+            }),
+            Location::new(
+                path.clone(),
+                (i as u32 + 4).try_into().unwrap(),
+                3u32.try_into().unwrap(),
+            ),
+        );
+    }
+    builder.terminate(block, Terminator::Return(None));
+    let f = builder.finish().unwrap();
+    let p = policy::parse(&format!("{HEADER}{SINK}")).unwrap();
+    let sink = Sink {
+        at: InstrRef { block, index: 1 },
+        site: sink,
+        action: "update".into(),
+        principal: p.entrypoints()[0].principal.clone(),
+        resource: Resource::Argument {
+            index: 0,
+            field: None,
+        },
+    };
+    let check = compile::check(
+        &f,
+        &p,
+        &sink,
+        &points,
+        ContentDigest::snapshot("ir"),
+        Limits::default(),
+    )
+    .unwrap();
+    assert_eq!(check.task.state, MISS);
+    let body = check.task.ledger.evidence_log().next().unwrap().body();
+    assert_eq!(body.near_misses.len(), 1);
+    let miss = body.near_misses.first().unwrap();
+    assert_eq!(miss.guard, guard);
+    assert_eq!(miss.at.to_string(), "a.ts:4:3");
+    assert_eq!(miss.covers, "covered#0");
+    assert_eq!(
+        body.path_witness
+            .as_ref()
+            .unwrap()
+            .steps
+            .last()
+            .unwrap()
+            .at
+            .to_string(),
+        "a.ts:5:3"
+    );
+}
+
+#[test]
+fn literal_method_twin_and_original_utf8_columns() {
+    let f = run("  other.check(user,ws);\n  save(ws)", "arg:0");
+    unknown(&f, Cause::OpaqueCall);
+    assert!(
+        f.taints
+            .iter()
+            .any(|t| t.cause == Cause::OpaqueCall && t.at.to_string() == "a.ts:3:3")
+    );
+    let f = run("/*日*/ save(ws)", "arg:0");
+    assert_eq!(f.at.column().get(), "/*日*/ ".len() as u32 + 1);
+}
+
+#[test]
+fn projected_aliases_invalidate_symmetrically_without_creating_proofs() {
+    for path in ["row", "row.info"] {
+        for (guarded, target) in [("ws", "p"), ("p", "ws")] {
+            for effect in [
+                "obj.id=other;",
+                "touch(obj);",
+                "const box=[obj]; touch(box);",
+            ] {
+                let access = format!("{guarded}.{path}");
+                let change = effect.replace("obj", &format!("{target}.{path}"));
+                for (role, guard) in [
+                    ("arg:0.id", format!("{access}.id")),
+                    ("arg:0", access.clone()),
+                ] {
+                    let call = format!("admin(user,{guard});");
+                    for (selection, reguard, expected) in [
+                        ("flag ? ws : other", false, false),
+                        ("flag ? ws : other", true, true),
+                        ("other", false, true),
+                    ] {
+                        let again = if reguard { call.as_str() } else { "" };
+                        let code =
+                            format!("const p={selection}; {call} {change} {again} save({access})");
+                        let result = run(&code, role);
+                        assert_eq!(result.task.state == PROOF, expected, "{role} {code}");
+                        if !expected && effect.contains("touch") {
+                            unknown(&result, Cause::OpaqueCall);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let distinct = run(
+        "const p=flag ? ws : other; admin(user,ws.row); save(p.row)",
+        "arg:0",
+    );
+    assert_ne!(distinct.task.state, PROOF);
+}
+
+#[test]
+fn projected_aliases_survive_a_join_but_do_not_cross_siblings() {
+    for op in ["p.row.id=other", "touch(p.row)"] {
+        let code = format!("admin(user,ws.row.id); const p=flag ? ws : other; {op}; save(ws.row)");
+        assert_ne!(run(&code, "arg:0.id").task.state, PROOF);
+    }
+    for op in [
+        "other.row.id=flag",
+        "touch(other.row)",
+        "p.different.id=flag",
+        "touch(p.different)",
+    ] {
+        let code = format!("const p=flag ? ws : other; admin(user,ws.row.id); {op}; save(ws.row)");
+        assert_eq!(run(&code, "arg:0.id").task.state, PROOF, "{code}");
+    }
+}
+
+#[test]
+fn changing_the_epoch_does_not_prove_that_a_saved_row_is_distinct() {
+    for change in [
+        "if(flag) ws.row=other;",
+        "const p=flag ? ws : other; p.row=user;",
+    ] {
+        for (guarded, target) in [("saved", "ws.row"), ("ws.row", "saved")] {
+            for effect in [format!("{target}.id=flag;"), format!("touch({target});")] {
+                let guard = format!("admin(user,{guarded}.id);");
+                let prefix = format!("const saved=ws.row; {change} {guard} {effect}");
+                let code = format!("{prefix} save({guarded})");
+                assert_ne!(run(&code, "arg:0.id").task.state, PROOF, "{code}");
+                let fresh = format!("{prefix} {guard} save({guarded})");
+                assert_eq!(run(&fresh, "arg:0.id").task.state, PROOF, "{fresh}");
+            }
+        }
+    }
+}
+
+#[test]
+fn optional_sink_discovery_cannot_authorize_a_call() {
+    let text = format!("{HEADER}{SINK}");
+    for (import, call) in [
+        ("{save}", "save?.(w)"),
+        ("{save as persist}", "persist?.(w)"),
+        ("* as db", "db?.save(w)"),
+        ("* as db", "db.save?.(w)"),
+        ("* as db", "db?.['save'](w)"),
+        ("* as db", "db?.save?.(w)"),
+        ("* as db", "(db?.save)(w)"),
+    ] {
+        let source = format!(
+            "import {import} from './db'; import {{admin}} from './auth';export function run(u,w){{admin(u,w);\n  {call}}}"
+        );
+        let f = one(&text, &source);
+        unknown(&f, Cause::UnsupportedConstruct);
+        assert_eq!(f.at.to_string(), "a.ts:2:3");
+        assert!(
+            analyze(&text, &source.replace("./db", "./different"))
+                .obligations
+                .is_empty()
+        );
+    }
+    for source in [
+        "import {save} from './db'; export function run(u,w,save){save?.(w)}",
+        "import * as db from './db'; export function run(u,w,key){db?.[key](w)}",
+        "import * as db from './db'; export function run(u,w){db?.inner.save(w)}",
+        "import {save} from './db'; export function run(u,w){new save(w)}",
+    ] {
+        assert!(analyze(&text, source).obligations.is_empty());
+    }
+    unknown(
+        &run("admin?.(user,ws); save(ws)", "arg:0"),
+        Cause::UnsupportedConstruct,
+    );
+    assert_eq!(run("admin(user,ws);save(ws)", "arg:0").task.state, PROOF);
+}
+
+#[test]
+fn optional_call_retains_both_neighbors_and_their_locations() {
+    let ts = format!(
+        "{IMPORTS}export function run(user,ws,other){{\nsave(ws);save?.(other);save(ws);}}"
+    );
+    let r = analyze(&format!("{HEADER}{SINK}"), &ts);
+    assert_eq!(r.obligations.len(), 3);
+    let mut ids = std::collections::BTreeSet::new();
+    let mut locations = Vec::new();
+    for f in r.obligations {
+        unknown(&f, Cause::UnsupportedConstruct);
+        assert!(ids.insert(f.task.id));
+        assert_eq!(f.at.line().get(), 3);
+        locations.push(f.at.column().get());
+    }
+    locations.sort();
+    assert_eq!(locations, [1, 10, 24]);
+}
