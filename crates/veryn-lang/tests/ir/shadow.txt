@@ -1,0 +1,30 @@
+module "src/workspace.ts"
+
+fn src/workspace.ts::assoc [d=0] (x) complete
+bb0:
+  branch x -> bb4, bb5
+bb1:
+  <join>$0 = <join>$1
+  goto bb3
+bb2:
+  %t0 = call opaque.global().fallback() @call/"fallback"#0
+  <join>$0 = %t0
+  goto bb3
+bb3:
+  return <join>$0
+bb4:
+  %t1 = call opaque.global().use(x) @call/"use"#0
+  <join>$1 = %t1
+  goto bb6
+bb5:
+  <join>$1 = x
+  goto bb6
+bb6:
+  branch <join>$1 -> bb1, bb2
+
+fn src/workspace.ts::values [d=0] (x) complete
+bb0:
+  v$0 = 1
+  v$1 = 2
+  %t0 = call opaque.global().use(v$1) @call/"use"#0
+  return v$0

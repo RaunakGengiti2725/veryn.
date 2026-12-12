@@ -1,0 +1,381 @@
+use super::*;
+
+pub(super) fn executable(s: &Statement<'_>) -> bool {
+    // Class initialization can execute code even without a CallExpression
+    // (for instance a static block assigning to a module binding).
+    let class = match s {
+        Statement::ClassDeclaration(c) => Some(c),
+        Statement::ExportDeclaration(e) => match &e.declaration {
+            Declaration::ClassDeclaration(c) => Some(c),
+            _ => None,
+        },
+        Statement::ExportDefaultDeclaration(e) => match &e.declaration {
+            ExportDefaultDeclarationKind::ClassDeclaration(c) => Some(c),
+            _ => None,
+        },
+        _ => None,
+    };
+    if let Some(c) = class {
+        return !c.declare
+            && (c.heritage.is_some()
+                || c.body.body.iter().any(|m| {
+                    m.is_static_block() || m.computed() || (m.r#static() && m.is_property())
+                }));
+    }
+    match s {
+        Statement::EmptyStatement(_)
+        | Statement::ImportDeclaration(_)
+        | Statement::ExportAllDeclaration(_)
+        | Statement::ExportDeclaration(_)
+        | Statement::ExportFromDeclaration(_)
+        | Statement::ExportNamedDeclaration(_)
+        | Statement::ExportDefaultDeclaration(_) => false,
+        _ => s.as_declaration().is_none(),
+    }
+}
+
+impl Context<'_, '_, '_> {
+    // var belongs to the enclosing function even when declared in a
+    // nested block. Initialize each slot once, without resetting parameters.
+    fn hoist_vars(&mut self, owner: oxc_semantic::NodeId) -> Build<()> {
+        let nodes = self.index.sem.nodes();
+        for (id, node) in nodes.iter_enumerated() {
+            let AstKind::VariableDeclaration(v) = node.kind() else {
+                continue;
+            };
+            if v.declare || v.kind != VariableDeclarationKind::Var {
+                continue;
+            }
+            let scope = nodes.ancestor_ids(id).find(|n| {
+                self.index.functions.contains_key(n)
+                    || matches!(
+                        nodes.kind(*n),
+                        AstKind::StaticBlock(_) | AstKind::TSModuleBlock(_)
+                    )
+            });
+            if scope != Some(owner) {
+                continue;
+            }
+            for d in &v.declarations {
+                if let Some(b) = d.id.get_binding_identifier() {
+                    let slot = self.bind(b)?;
+                    self.vars
+                        .entry(self.builder.entry())
+                        .or_default()
+                        .entry(slot)
+                        .or_insert(VarTarget::Dynamic);
+                    if !self.defined.contains(&slot) {
+                        self.assign(slot, Operand::Const(ConstValue::Undefined), b.span)?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn body(&mut self, kind: AstKind<'_>) -> Build<()> {
+        match kind {
+            AstKind::Program(p) => {
+                self.hoist_vars(kind.node_id())?;
+                self.statements(&p.body)?;
+            }
+            AstKind::Function(f) => {
+                if f.generator {
+                    return Err((Reason::Generator, f.span));
+                }
+                self.params(&f.params)?;
+                self.hoist_vars(kind.node_id())?;
+                if let Some(body) = &f.body {
+                    self.statements(&body.statements)?;
+                }
+            }
+            AstKind::ArrowFunctionExpression(f) => {
+                self.params(&f.params)?;
+                self.hoist_vars(kind.node_id())?;
+                if let ArrowFunctionBody::FunctionBody(body) = &f.body {
+                    self.statements(&body.statements)?;
+                } else if let Some(expr) = f.get_expression() {
+                    let value = self.expr(expr)?;
+                    self.end(Terminator::Return(Some(value)), expr.span());
+                }
+            }
+            _ => return Err((Reason::ControlFlow, kind.span())),
+        }
+        self.end(
+            Terminator::Return(None),
+            Span::new(kind.span().end, kind.span().end),
+        );
+        Ok(())
+    }
+
+    fn params(&mut self, params: &FormalParameters<'_>) -> Build<()> {
+        for param in &params.items {
+            let b = param
+                .pattern
+                .get_binding_identifier()
+                .ok_or((Reason::Destructuring, param.span))?;
+            if param.initializer.is_some() || !param.decorators.is_empty() {
+                return Err((Reason::ControlFlow, param.span));
+            }
+            let local = self.bind(b)?;
+            self.builder.param_local(local);
+            self.defined.insert(local);
+        }
+        if let Some(rest) = &params.rest {
+            return Err((Reason::Destructuring, rest.span));
+        }
+        Ok(())
+    }
+
+    fn statements(&mut self, stmts: &[Statement<'_>]) -> Build<()> {
+        // Introduce lexical slots before allocating hoisted closures so that
+        // a function may capture a binding declared later in the same block.
+        for s in stmts {
+            let decl = match s {
+                Statement::ExportDeclaration(e) => Some(&e.declaration),
+                _ => s.as_declaration(),
+            };
+            if let Some(Declaration::VariableDeclaration(v)) = decl
+                && !v.declare
+            {
+                for d in &v.declarations {
+                    if let Some(b) = d.id.get_binding_identifier() {
+                        self.bind(b)?;
+                    }
+                }
+            }
+            if let Statement::FunctionDeclaration(f) = s
+                && f.body.is_some()
+                && let Some(b) = &f.id
+            {
+                self.bind(b)?;
+            }
+        }
+        for s in stmts {
+            if let Statement::FunctionDeclaration(f) = s
+                && f.body.is_some()
+                && let Some(b) = &f.id
+            {
+                let dst = self.bind(b)?;
+                self.closure(f.node_id.get(), f.span, Some(dst))?;
+            }
+        }
+        for s in stmts {
+            if self.block.is_none() {
+                break;
+            }
+            self.statement(s)?;
+        }
+        Ok(())
+    }
+
+    fn variables(&mut self, v: &VariableDeclaration<'_>) -> Build<()> {
+        if v.declare {
+            return Ok(());
+        }
+        if matches!(
+            v.kind,
+            VariableDeclarationKind::Using | VariableDeclarationKind::AwaitUsing
+        ) {
+            return Err((Reason::ScopedResource, v.span));
+        }
+        for d in &v.declarations {
+            let Some(name) = d.id.get_binding_identifier() else {
+                let operands = d
+                    .init
+                    .as_ref()
+                    .map(|e| self.expr(e))
+                    .transpose()?
+                    .into_iter()
+                    .collect();
+                self.unsupported(Reason::Destructuring, operands, d.span)?;
+                self.end(Terminator::Unknown(Reason::Destructuring), d.span);
+                break;
+            };
+            let dst = self.bind(name)?;
+            if let Some(init) = &d.init {
+                self.store_expr(dst, init)?;
+                if let Some(state) = self.block.and_then(|b| self.vars.get_mut(&b))
+                    && let Some(value) = state.get_mut(&dst)
+                {
+                    let id = match init.get_inner_expression() {
+                        Expression::ArrowFunctionExpression(f) => Some(f.node_id.get()),
+                        Expression::FunctionExpression(f) => Some(f.node_id.get()),
+                        _ => None,
+                    };
+                    if let Some(key) = id.and_then(|id| self.index.functions.get(&id)) {
+                        *value = VarTarget::Closure(key.clone());
+                    }
+                }
+            } else if v.kind != VariableDeclarationKind::Var {
+                self.assign(dst, Operand::Const(ConstValue::Undefined), d.span)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn statement(&mut self, s: &Statement<'_>) -> Build<()> {
+        if s.as_declaration().is_some_and(Declaration::declare) {
+            return Ok(());
+        }
+        match s {
+            Statement::BlockStatement(b) => self.statements(&b.body)?,
+            Statement::VariableDeclaration(v) => self.variables(v)?,
+            Statement::ExpressionStatement(e) => {
+                self.expr(&e.expression)?;
+            }
+            Statement::ReturnStatement(r) => {
+                let value = r.argument.as_ref().map(|e| self.expr(e)).transpose()?;
+                self.end(Terminator::Return(value), r.span);
+            }
+            Statement::ThrowStatement(t) => {
+                let value = self.expr(&t.argument)?;
+                self.end(Terminator::Throw(value), t.span);
+            }
+            Statement::IfStatement(i) => {
+                let yes = self.new_block();
+                let no = self.new_block();
+                self.condition(&i.test, yes, no)?;
+                self.block = Some(yes);
+                self.statement(&i.consequent)?;
+                let left = self.block.take();
+                self.block = Some(no);
+                if let Some(alt) = &i.alternate {
+                    self.statement(alt)?;
+                }
+                if let Some(a) = left {
+                    if let Some(b) = self.block {
+                        let join = self.new_block();
+                        self.block = Some(a);
+                        self.end(Terminator::Goto(join), i.consequent.span());
+                        self.block = Some(b);
+                        self.end(
+                            Terminator::Goto(join),
+                            i.alternate.as_ref().map_or(i.span, GetSpan::span),
+                        );
+                        self.block = Some(join);
+                    } else {
+                        self.block = Some(a);
+                    }
+                }
+            }
+            Statement::ExportDeclaration(e) if e.declaration.declare() => {}
+            Statement::ExportDeclaration(e) => match &e.declaration {
+                Declaration::VariableDeclaration(v) => self.variables(v)?,
+                Declaration::TSNamespaceDeclaration(_)
+                | Declaration::TSEnumDeclaration(_)
+                | Declaration::ClassDeclaration(_) => {
+                    self.end(Terminator::Unknown(Reason::ControlFlow), e.span)
+                }
+                _ => {}
+            },
+            Statement::ExportDefaultDeclaration(e) => {
+                if let ExportDefaultDeclarationKind::ClassDeclaration(c) = &e.declaration {
+                    if !c.declare {
+                        self.end(Terminator::Unknown(Reason::ControlFlow), c.span);
+                    }
+                } else if let Some(expr) = e.declaration.as_expression() {
+                    self.expr(expr)?;
+                }
+            }
+            Statement::ImportDeclaration(_)
+            | Statement::ExportAllDeclaration(_)
+            | Statement::ExportNamedDeclaration(_)
+            | Statement::ExportFromDeclaration(_)
+            | Statement::EmptyStatement(_)
+            | Statement::FunctionDeclaration(_)
+            | Statement::TSInterfaceDeclaration(_)
+            | Statement::TSTypeAliasDeclaration(_)
+            | Statement::TSExternalModuleDeclaration(_)
+            | Statement::TSGlobalDeclaration(_) => {}
+            Statement::TryStatement(t) => {
+                self.end(Terminator::Unknown(Reason::ExceptionHandling), t.span)
+            }
+            Statement::WithStatement(w) => {
+                self.end(Terminator::Unknown(Reason::DynamicCode), w.span)
+            }
+            _ => self.end(Terminator::Unknown(Reason::ControlFlow), s.span()),
+        }
+        Ok(())
+    }
+
+    fn condition(&mut self, e: &Expression<'_>, yes: BlockId, no: BlockId) -> Build<()> {
+        match e.get_inner_expression() {
+            Expression::UnaryExpression(u) if u.operator.is_not() => {
+                self.condition(&u.argument, no, yes)
+            }
+            Expression::LogicalExpression(l) if l.operator.is_and() || l.operator.is_or() => {
+                let next = self.new_block();
+                if l.operator.is_and() {
+                    self.condition(&l.left, next, no)?;
+                } else {
+                    self.condition(&l.left, yes, next)?;
+                }
+                self.block = Some(next);
+                self.condition(&l.right, yes, no)
+            }
+            _ => {
+                let cond = self.expr(e)?;
+                self.end(
+                    Terminator::Branch {
+                        cond,
+                        then_: yes,
+                        else_: no,
+                    },
+                    e.span(),
+                );
+                Ok(())
+            }
+        }
+    }
+
+    // A join destination must be assignable on both arms. It is never a
+    // single-definition temporary. VN constructs the phi at the join.
+    pub(super) fn choice(&mut self, e: &Expression<'_>) -> Build<Operand> {
+        let yes = self.new_block();
+        let no = self.new_block();
+        let join = self.new_block();
+        let dst = self.builder.local("<join>");
+        let keep = match e {
+            Expression::LogicalExpression(l) if l.operator.is_or() || l.operator.is_and() => {
+                let left = self.expr(&l.left)?;
+                self.end(
+                    Terminator::Branch {
+                        cond: left.clone(),
+                        then_: yes,
+                        else_: no,
+                    },
+                    l.left.span(),
+                );
+                Some(left)
+            }
+            Expression::ConditionalExpression(c) => {
+                self.condition(&c.test, yes, no)?;
+                None
+            }
+            Expression::UnaryExpression(u) => {
+                self.condition(&u.argument, no, yes)?;
+                None
+            }
+            _ => return Err((Reason::ControlFlow, e.span())),
+        };
+        for (block, truth) in [(yes, true), (no, false)] {
+            self.block = Some(block);
+            let value = match e {
+                Expression::ConditionalExpression(c) => {
+                    self.expr(if truth { &c.consequent } else { &c.alternate })?
+                }
+                Expression::LogicalExpression(l) if truth == l.operator.is_and() => {
+                    self.expr(&l.right)?
+                }
+                _ => keep
+                    .clone()
+                    .unwrap_or(Operand::Const(ConstValue::Bool(truth))),
+            };
+            self.assign(dst, value, e.span())?;
+            self.end(Terminator::Goto(join), e.span());
+        }
+        self.block = Some(join);
+        Ok(Operand::Local(dst))
+    }
+}

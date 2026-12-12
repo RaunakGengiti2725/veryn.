@@ -1,0 +1,29 @@
+module "src/workspace.ts"
+
+fn src/workspace.ts::exits [d=0] (a) complete
+bb0:
+  branch a -> bb1, bb2
+bb1:
+  return a
+bb2:
+  %t0 = call opaque.global().g() @call/"g"#0
+  return
+
+fn src/workspace.ts::neg [d=0] (a, b) complete
+bb0:
+  branch a -> bb2, bb1
+bb1:
+  %t0 = call dynamic(b)() @call/"b"#0
+  goto bb3
+bb2:
+  goto bb3
+bb3:
+  branch a -> bb5, bb4
+bb4:
+  <join> = true
+  goto bb6
+bb5:
+  <join> = false
+  goto bb6
+bb6:
+  return <join>

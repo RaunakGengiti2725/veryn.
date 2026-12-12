@@ -1,0 +1,179 @@
+use super::*;
+
+impl Context<'_, '_, '_> {
+    pub(super) fn call(
+        &mut self,
+        id: NodeId,
+        expr: &Expression<'_>,
+        args: &[Argument<'_>],
+        span: Span,
+        target: Option<LocalId>,
+    ) -> Build<Operand> {
+        let call = self
+            .index
+            .calls
+            .get(&id)
+            .copied()
+            .ok_or((Reason::Expression, span))?;
+        let expr = expr.get_inner_expression();
+        let direct_eval = self.index.direct_eval.contains(&span.start)
+            && !call.construction
+            && matches!(expr, Expression::Identifier(_));
+        let mut callee = self.callee(call, expr, span.end)?;
+        if call.construction
+            && let Callee::Dynamic(value) = callee
+        {
+            callee = Callee::Opaque {
+                reason: OpaqueReason::UnresolvedGlobal,
+                name: call.site.callee_hint().into(),
+                receiver: Some(value),
+            };
+        }
+        let mut values = Vec::new();
+        for arg in args {
+            if let Argument::SpreadElement(s) = arg {
+                let src = self.expr(&s.argument)?;
+                values.push(self.unsupported(Reason::SpreadArgument, vec![src], s.span)?);
+            } else {
+                values.push(
+                    self.before(
+                        arg.as_expression()
+                            .ok_or((Reason::Expression, arg.span()))?,
+                        span.end,
+                    )?,
+                );
+            }
+        }
+        // A spread may move every later role. Keep the original indexed target
+        // for sink discovery, without authorizing an import guard on guessed slots.
+        if self.map.spread.contains_key(&call.site) && matches!(callee, Callee::Import { .. }) {
+            callee = Callee::Opaque {
+                reason: OpaqueReason::UnresolvedGlobal,
+                name: call.site.callee_hint().into(),
+                receiver: None,
+            };
+        }
+        let dst = target.unwrap_or_else(|| self.builder.temp());
+        self.emit(
+            Instr::Call {
+                dst,
+                callee,
+                args: values,
+                site: call.site.clone(),
+            },
+            span,
+        )?;
+        if direct_eval {
+            // Direct eval can replace lexical bindings, including aliases not
+            // passed as arguments. Even a later guard cannot recover their
+            // identity. Keep the actual call and terminate all open paths.
+            return Err((Reason::DynamicCode, span));
+        }
+        Ok(Operand::Local(dst))
+    }
+
+    fn callee(&mut self, call: &Call, e: &Expression<'_>, end: u32) -> Build<Callee> {
+        use Expression as E;
+        // Even a literal bracket along a static path remains conservative
+        // until computed invocation support. The index retains possible sinks.
+        let mut base = e;
+        while let E::StaticMemberExpression(m) = base {
+            base = m.object.get_inner_expression();
+        }
+        if matches!(base, E::ComputedMemberExpression(_)) {
+            let (obj, key) = match e {
+                E::ComputedMemberExpression(m) => (
+                    self.before(&m.object, m.span.end)?,
+                    self.expr(&m.expression)?,
+                ),
+                E::StaticMemberExpression(m) => (
+                    self.expr(&m.object)?,
+                    Operand::Const(ConstValue::Str(m.property.name.as_str().into())),
+                ),
+                _ => return Err((Reason::ComputedCallee, e.span())),
+            };
+            let value = self.unsupported(Reason::ComputedCallee, vec![obj, key], e.span())?;
+            return Ok(Callee::Dynamic(value));
+        }
+        // A resolved local arrow may still be in its temporal dead zone.
+        let mut trust_index = true;
+        if let E::Identifier(i) = base
+            && let Some(local) = self.local(i)?
+            && let Some(target) = self
+                .block
+                .and_then(|b| self.vars.get(&b))
+                .and_then(|v| v.get(&local))
+        {
+            trust_index = match target {
+                VarTarget::Undefined => return Err((Reason::ControlFlow, i.span)),
+                VarTarget::Closure(key) => {
+                    matches!(&call.resolved, Some(Callee::Local(k)) if k == key)
+                }
+                VarTarget::Dynamic => false,
+            };
+        }
+        if trust_index && let Some(resolved) = &call.resolved {
+            return Ok(resolved.clone());
+        }
+        let (reason, receiver) = match e {
+            E::Identifier(i) => {
+                if self.index.symbol(i).is_none() {
+                    match i.name.as_str() {
+                        "eval" | "Function" => {
+                            let operands = if !call.construction && i.name.as_str() == "eval" {
+                                self.locals
+                                    .values()
+                                    .filter(|local| self.defined.contains(local))
+                                    .copied()
+                                    .map(Operand::Local)
+                                    .collect()
+                            } else {
+                                Vec::new()
+                            };
+                            return Ok(Callee::Dynamic(self.unsupported(
+                                Reason::DynamicCode,
+                                operands,
+                                e.span(),
+                            )?));
+                        }
+                        "require" => {
+                            self.unsupported(Reason::Expression, vec![], e.span())?;
+                        }
+                        _ => {}
+                    }
+                }
+                if let Some(local) = self.local(i)? {
+                    let value = self.protect(Operand::Local(local), i.span, end)?;
+                    if !call.construction {
+                        return Ok(Callee::Dynamic(value));
+                    }
+                    (OpaqueReason::UnresolvedGlobal, Some(value))
+                } else if self.index.symbol(i).is_some() && !call.construction {
+                    return Ok(Callee::Dynamic(self.before(e, end)?));
+                } else {
+                    (OpaqueReason::UnresolvedGlobal, None)
+                }
+            }
+            E::StaticMemberExpression(m) => (
+                OpaqueReason::MethodOnValue,
+                Some(self.before(&m.object, end)?),
+            ),
+            _ => {
+                let value = self.before(e, end)?;
+                if !call.construction {
+                    return Ok(Callee::Dynamic(value));
+                }
+                (OpaqueReason::UnresolvedGlobal, Some(value))
+            }
+        };
+        let name = match e {
+            E::StaticMemberExpression(m) if !call.construction => m.property.name.as_str(),
+            _ => call.site.callee_hint(),
+        };
+        Ok(Callee::Opaque {
+            reason,
+            name: name.into(),
+            receiver,
+        })
+    }
+}

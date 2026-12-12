@@ -1,0 +1,14 @@
+module "src/workspace.ts"
+
+fn src/workspace.ts::<module> [d=0] () complete
+bb0:
+  f = alloc closure src/workspace.ts::f [d=0] captures ()
+  %t0 = alloc object
+  store %t0.b = "ok"
+  %t1 = call local(src/workspace.ts::f [d=0])(%t0) @call/"f"#0
+  return
+
+fn src/workspace.ts::f [d=0] (a) complete
+bb0:
+  %t0 = proj a.b
+  return %t0
