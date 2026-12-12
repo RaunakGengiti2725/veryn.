@@ -1,5 +1,4 @@
-//! Dependency contract tests (IMPLEMENTATION_PLAN.md §9.1; U7, and the Postgres `$n`
-//! part of U9).
+//! Dependency contracts for TypeScript parsing and SQL placeholder identities and spans.
 //!
 //! Each test pins one upstream API or behavior that later milestones rely on, so an
 //! upgrade of the pinned `oxc_*` or `sqlparser` versions fails here first. Test names
@@ -10,8 +9,9 @@ use oxc_parser::Parser;
 use oxc_semantic::{SemanticBuilder, SymbolFlags};
 use oxc_span::SourceType;
 use sqlparser::ast::{BinaryOperator, Expr, Statement, Value};
-use sqlparser::dialect::PostgreSqlDialect;
+use sqlparser::dialect::{Dialect, PostgreSqlDialect, SQLiteDialect};
 use sqlparser::parser::Parser as SqlParser;
+use sqlparser::tokenizer::{Span, Token, Tokenizer};
 
 fn ts_source_type() -> SourceType {
     SourceType::from_path("contract.ts").expect("`.ts` is a known extension")
@@ -136,4 +136,157 @@ fn sql_postgres_update_keeps_placeholder_identity() {
 #[test]
 fn sql_postgres_rejects_incomplete_update() {
     assert!(SqlParser::parse_sql(&PostgreSqlDialect {}, "UPDATE").is_err());
+}
+
+// Each marker occupies one line. Columns count Unicode scalars, end exclusive.
+type Marker<'a> = (&'a str, u64, u64, u64);
+
+fn marker(text: &str, span: Span) -> Marker<'_> {
+    assert_eq!(span.start.line, span.end.line);
+    (text, span.start.line, span.start.column, span.end.column)
+}
+
+fn expression_markers<'a>(expr: &'a Expr, reversed_key: bool, out: &mut Vec<Marker<'a>>) {
+    match expr {
+        Expr::Value(value) => {
+            if let Value::Placeholder(text) = &value.value {
+                out.push(marker(text, value.span));
+            }
+        }
+        Expr::BinaryOp {
+            left,
+            op: BinaryOperator::And,
+            right,
+        } => {
+            expression_markers(left, reversed_key, out);
+            expression_markers(right, reversed_key, out);
+        }
+        Expr::BinaryOp {
+            left,
+            op: BinaryOperator::Eq,
+            right,
+        } => {
+            // Only the DELETE fixtures put the id marker on the left.
+            let operand = match (left.as_ref(), right.as_ref()) {
+                (Expr::Identifier(col), value @ Expr::Value(_))
+                    if !reversed_key || col.value != "id" =>
+                {
+                    value
+                }
+                (value @ Expr::Value(_), Expr::Identifier(col))
+                    if reversed_key && col.value == "id" =>
+                {
+                    value
+                }
+                _ => panic!("unexpected equality operands: {expr:?}"),
+            };
+            expression_markers(operand, reversed_key, out);
+        }
+        _ => panic!("unexpected test expression: {expr:?}"),
+    }
+}
+
+fn assert_markers(dialect: &dyn Dialect, sql: &str, expected: &[Marker<'_>]) {
+    let tokens = Tokenizer::new(dialect, sql)
+        .tokenize_with_location()
+        .expect("valid tokens");
+    let lexical: Vec<_> = tokens
+        .iter()
+        .filter_map(|token| match &token.token {
+            Token::Placeholder(text) => Some(marker(text, token.span)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(lexical, expected, "tokenizer for {sql}");
+
+    let statements = SqlParser::parse_sql(dialect, sql).expect("valid statement");
+    let mut ast = Vec::new();
+    let (selection, reversed_key) = match statements.as_slice() {
+        [Statement::Update(update)] => {
+            for assignment in &update.assignments {
+                expression_markers(&assignment.value, false, &mut ast);
+            }
+            (&update.selection, false)
+        }
+        [Statement::Delete(delete)] => (&delete.selection, true),
+        _ => panic!("expected one UPDATE or DELETE for {sql}"),
+    };
+    expression_markers(
+        selection.as_ref().expect("WHERE clause"),
+        reversed_key,
+        &mut ast,
+    );
+    // These fixtures walk left to right, so a misplaced span must also fail.
+    assert_eq!(ast, expected, "AST for {sql}");
+    assert!(
+        ast.windows(2)
+            .all(|pair| (pair[0].1, pair[0].2) < (pair[1].1, pair[1].2))
+    );
+}
+
+#[test]
+fn sql_postgres_update_preserves_repeated_and_out_of_order_indices() {
+    assert_markers(
+        &PostgreSqlDialect {},
+        "UPDATE t SET a = $2 WHERE id = $1 AND b = $1",
+        &[("$2", 1, 18, 20), ("$1", 1, 32, 34), ("$1", 1, 43, 45)],
+    );
+}
+
+#[test]
+fn sql_postgres_delete_preserves_left_hand_placeholder() {
+    assert_markers(
+        &PostgreSqlDialect {},
+        "DELETE FROM t WHERE b = $2 AND $1 = id",
+        &[("$2", 1, 25, 27), ("$1", 1, 32, 34)],
+    );
+}
+
+#[test]
+fn sql_sqlite_update_counts_set_before_where_and_skips_quoted_and_commented_marks() {
+    let sql = "UPDATE t SET a = ?, b = 'é🦊?' /* ? */ , c = ? -- ?\nWHERE x = ? AND id = ?";
+    // The second marker starts at byte column 49 but scalar column 45.
+    assert_markers(
+        &SQLiteDialect {},
+        sql,
+        &[
+            ("?", 1, 18, 19),
+            ("?", 1, 45, 46),
+            ("?", 2, 11, 12),
+            ("?", 2, 22, 23),
+        ],
+    );
+}
+
+#[test]
+fn sql_sqlite_delete_ignores_quoted_identifier_and_preserves_reversed_equality() {
+    assert_markers(
+        &SQLiteDialect {},
+        "DELETE FROM t WHERE \"?\" = ? /* ? */\nAND ? = id",
+        &[("?", 1, 27, 28), ("?", 2, 5, 6)],
+    );
+}
+
+#[test]
+fn sql_sqlite_rejects_missing_equality_operand() {
+    assert!(SqlParser::parse_sql(&SQLiteDialect {}, "DELETE FROM t WHERE id =").is_err());
+}
+
+// Both forms parse. Neither is supported by the bare-question-mark binding model.
+#[test]
+fn sql_sqlite_preserves_numbered_placeholders() {
+    assert_markers(
+        &SQLiteDialect {},
+        "UPDATE t SET a = ?2 WHERE id = ?1",
+        &[("?2", 1, 18, 20), ("?1", 1, 32, 34)],
+    );
+}
+
+#[test]
+fn sql_sqlite_preserves_mixed_placeholders() {
+    assert_markers(
+        &SQLiteDialect {},
+        "UPDATE t SET a = $1 WHERE id = ?",
+        &[("$1", 1, 18, 20), ("?", 1, 32, 33)],
+    );
 }
