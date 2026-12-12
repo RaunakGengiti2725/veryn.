@@ -152,7 +152,7 @@ impl Context<'_, '_, '_> {
             E::UnaryExpression(u) if u.operator.is_not() => self.choice(e),
             E::FunctionExpression(f) => self.closure(f.node_id.get(), span, None),
             E::ArrowFunctionExpression(f) => self.closure(f.node_id.get(), span, None),
-            E::ArrayExpression(a) => self.array(a),
+            E::ArrayExpression(a) => self.array(a).map(|(value, _)| value),
             E::ObjectExpression(o) => self.object(o),
             E::SequenceExpression(seq) => {
                 let mut result = None;
@@ -270,7 +270,7 @@ impl Context<'_, '_, '_> {
         Ok(val)
     }
 
-    fn array(&mut self, array: &ArrayExpression<'_>) -> Build<Operand> {
+    fn array(&mut self, array: &ArrayExpression<'_>) -> Build<(Operand, InstrRef)> {
         let mut values = Vec::new();
         for item in &array.elements {
             let value = if let ArrayExpressionElement::SpreadElement(s) = item {
@@ -286,14 +286,14 @@ impl Context<'_, '_, '_> {
             values.push(value);
         }
         let dst = self.builder.temp();
-        self.emit(
+        let at = self.emit(
             Instr::Alloc {
                 dst,
                 kind: AllocKind::Array(values),
             },
             array.span,
         )?;
-        Ok(Operand::Local(dst))
+        Ok((Operand::Local(dst), at))
     }
 
     fn object(&mut self, o: &ObjectExpression<'_>) -> Build<Operand> {

@@ -30,18 +30,35 @@ impl Context<'_, '_, '_> {
             };
         }
         let mut values = Vec::new();
-        for arg in args {
+        // Keep pending literals local to this call. Nested calls can finish even
+        // when a later argument prevents the enclosing call from being emitted.
+        let mut literals = BTreeMap::new();
+        let mut shifted = false;
+        for (slot, arg) in args.iter().enumerate() {
             if let Argument::SpreadElement(s) = arg {
+                shifted = true;
                 let src = self.expr(&s.argument)?;
                 values.push(self.unsupported(Reason::SpreadArgument, vec![src], s.span)?);
             } else {
-                values.push(
-                    self.before(
-                        arg.as_expression()
-                            .ok_or((Reason::Expression, arg.span()))?,
-                        span.end,
-                    )?,
-                );
+                let e = arg
+                    .as_expression()
+                    .ok_or((Reason::Expression, arg.span()))?;
+                if !shifted && let Expression::ArrayExpression(array) = e.get_inner_expression() {
+                    let (value, at) = self.array(array)?;
+                    if array
+                        .elements
+                        .iter()
+                        .all(|item| item.as_expression().is_some())
+                    {
+                        literals.insert(slot, LiteralKind::DenseArray(at));
+                    }
+                    values.push(self.protect(value, e.span(), span.end)?);
+                } else {
+                    if !shifted && text(e).is_some() {
+                        literals.insert(slot, LiteralKind::String);
+                    }
+                    values.push(self.before(e, span.end)?);
+                }
             }
         }
         // A spread may move every later role. Keep the original indexed target
@@ -54,7 +71,7 @@ impl Context<'_, '_, '_> {
             };
         }
         let dst = target.unwrap_or_else(|| self.builder.temp());
-        self.emit(
+        let at = self.emit(
             Instr::Call {
                 dst,
                 callee,
@@ -63,6 +80,15 @@ impl Context<'_, '_, '_> {
             },
             span,
         )?;
+        if !literals.is_empty() {
+            self.map.literals.insert(
+                call.site.clone(),
+                literals
+                    .into_iter()
+                    .map(|(slot, kind)| (slot, LiteralArg { call: at, kind }))
+                    .collect(),
+            );
+        }
         if direct_eval {
             // Direct eval can replace lexical bindings, including aliases not
             // passed as arguments. Even a later guard cannot recover their

@@ -1,0 +1,132 @@
+use super::{Dialect, Error, Kind, Parsed, extract};
+use Error::UnsupportedSql;
+use sqlparser::{
+    ast::{
+        FromTable, Ident, ObjectName, SetExpr, Statement, TableFactor, TableObject, TableWithJoins,
+    },
+    dialect::{PostgreSqlDialect, SQLiteDialect},
+    parser::Parser,
+    tokenizer::{Token, Tokenizer},
+};
+
+/// Parse exactly one statement and identify its single target. Unsupported
+/// predicates are reported by extract, after the caller checks the target.
+pub fn parse(dialect: Dialect, text: &str) -> Result<Parsed, Error> {
+    let grammar: &dyn sqlparser::dialect::Dialect = match dialect {
+        Dialect::Postgres => &PostgreSqlDialect {},
+        Dialect::Sqlite => &SQLiteDialect {},
+    };
+    let tokens = Tokenizer::new(grammar, text)
+        .tokenize_with_location()
+        .map_err(|_| Error::Syntax)?;
+    // The AST folds both = and == into Eq. Preserve the distinction for
+    // extraction without losing the statement's target during parsing.
+    let double_eq = tokens.iter().any(|t| t.token == Token::DoubleEq);
+    let markers = extract::Markers::new(dialect, &tokens);
+    let statements = Parser::new(grammar)
+        .with_tokens_with_locations(tokens)
+        .parse_statements()
+        .map_err(|_| {
+            if matches!(markers, Err(UnsupportedSql)) {
+                UnsupportedSql
+            } else {
+                Error::Syntax
+            }
+        })?;
+    let [statement] = statements.as_slice() else {
+        return Err(UnsupportedSql);
+    };
+    let (kind, name, alias) = match statement {
+        Statement::Update(u) if u.from.is_none() => target(Kind::Update, &u.table)?,
+        Statement::Delete(d) if d.tables.is_empty() && d.using.is_none() => {
+            let FromTable::WithFromKeyword(tables) = &d.from else {
+                return Err(UnsupportedSql);
+            };
+            let [table] = tables.as_slice() else {
+                return Err(UnsupportedSql);
+            };
+            target(Kind::Delete, table)?
+        }
+        Statement::Query(q) if q.with.is_none() => {
+            let SetExpr::Select(s) = q.body.as_ref() else {
+                return Err(UnsupportedSql);
+            };
+            let [table] = s.from.as_slice() else {
+                return Err(UnsupportedSql);
+            };
+            if s.into.is_some() || !q.pipe_operators.is_empty() {
+                return Err(UnsupportedSql);
+            }
+            target(Kind::Select, table)?
+        }
+        Statement::Insert(i) => {
+            let TableObject::TableName(name) = &i.table else {
+                return Err(UnsupportedSql);
+            };
+            (Kind::Insert, name, None)
+        }
+        _ => return Err(UnsupportedSql),
+    };
+    let table = components(name)?;
+    let slots = markers.as_ref().map_or(0, |m| m.slots);
+    let equalities = if kind == Kind::Insert || double_eq {
+        Err(UnsupportedSql)
+    } else {
+        markers.and_then(|m| extract::equalities(statement, &table, alias, m))
+    };
+    Ok(Parsed {
+        kind,
+        table,
+        slots,
+        equalities,
+    })
+}
+
+fn target(kind: Kind, table: &TableWithJoins) -> Result<(Kind, &ObjectName, Option<&str>), Error> {
+    let TableFactor::Table {
+        name,
+        alias,
+        args: None,
+        with_hints,
+        version: None,
+        with_ordinality: false,
+        partitions,
+        json_path: None,
+        sample: None,
+        index_directives,
+        inheritance: None,
+    } = &table.relation
+    else {
+        return Err(UnsupportedSql);
+    };
+    if !table.joins.is_empty()
+        || !with_hints.is_empty()
+        || !partitions.is_empty()
+        || !index_directives.is_empty()
+    {
+        return Err(UnsupportedSql);
+    }
+    let visible = match alias {
+        None => None,
+        Some(a) if a.columns.is_empty() && a.at.is_none() => Some(ident(&a.name)?),
+        _ => return Err(UnsupportedSql),
+    };
+    Ok((kind, name, visible))
+}
+
+pub(super) fn ident(id: &Ident) -> Result<&str, Error> {
+    if id.quote_style.is_some() || id.value.is_empty() || id.value.contains('.') {
+        return Err(UnsupportedSql);
+    }
+    Ok(&id.value)
+}
+
+pub(super) fn components(name: &ObjectName) -> Result<Vec<String>, Error> {
+    if name.0.is_empty() {
+        return Err(UnsupportedSql);
+    }
+    name.0
+        .iter()
+        .map(|part| ident(part.as_ident().ok_or(UnsupportedSql)?).map(str::to_owned))
+        .collect()
+}
