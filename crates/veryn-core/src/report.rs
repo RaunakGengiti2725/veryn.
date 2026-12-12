@@ -1,5 +1,6 @@
 //! Owned cold-analysis report. Source coordinates and explanations are
 //! presentation data, separate from the stable obligation identity.
+pub mod project;
 
 use crate::canon::{ToCanonical, ValueWriter, Written, to_compact_string};
 use crate::evidence::{CheckerId, Location, UnknownCause};

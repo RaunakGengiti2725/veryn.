@@ -1,0 +1,95 @@
+//! Reconstruct the strict capture inventory from the same immutable bytes.
+use super::*;
+use veryn_core::snapshot::{FileEntry, Language, ProjectSkipReason as Skip, SkipReason, Snapshot};
+
+/// Frozen strict capture list. A universal registration must never extend it.
+const RECOGNIZED: [&str; 20] = [
+    "ts", "mts", "cts", "tsx", "js", "jsx", "mjs", "cjs", "py", "sql", "vue", "svelte", "astro",
+    "rb", "go", "java", "kt", "php", "cs", "rs",
+];
+
+// The registry folds the declaration suffix but strict capture is case-sensitive.
+pub(super) fn unavailable(name: &str) -> bool {
+    [".D.ts", ".D.mts", ".D.cts"]
+        .iter()
+        .any(|suffix| name.ends_with(suffix))
+}
+
+pub(super) fn project(
+    s: &ProjectSnapshot,
+    policy: &ProjectPolicy,
+) -> Result<Option<(Snapshot, bool)>, Error> {
+    let syntax = !policy.syntax_guards().is_empty() || !policy.syntax_sinks().is_empty();
+    let p = policy.legacy();
+    // Validation installs the built-in predicates even for an empty projection.
+    // A schema-only legacy policy still requests strict analysis.
+    if syntax
+        && p.entrypoints().is_empty()
+        && p.guards().is_empty()
+        && p.sinks().is_empty()
+        && p.explicit_sinks().is_empty()
+        && p.non_guards().is_empty()
+        && p.loaders().is_empty()
+        && p.predicates().values().all(|info| {
+            info.context.is_empty() && info.invalidated_by == policy::Trigger::default_set()
+        })
+        && p.implications().is_empty()
+    {
+        return Ok(None);
+    }
+    let mut eligible = !syntax;
+    let mut files = BTreeMap::new();
+    let mut skipped = BTreeMap::new();
+    for (path, entry) in s.entries() {
+        if entry.non_source().is_some() {
+            continue;
+        }
+        let raw = path.to_bytes();
+        let name = raw.rsplit(|&b| b == b'/').next().unwrap_or_default();
+        let declaration = [".d.ts", ".d.mts", ".d.cts"]
+            .iter()
+            .any(|d| name.ends_with(d.as_bytes()));
+        let ext = name
+            .iter()
+            .rposition(|&b| b == b'.')
+            .filter(|&i| i > 0)
+            .and_then(|i| std::str::from_utf8(&name[i + 1..]).ok())
+            .unwrap_or_default();
+        let ts = super::super::EXTENSIONS.contains(&ext);
+        if unavailable(path.as_str()) {
+            eligible = false;
+            if matches!(entry, ProjectEntry::NotOpened(_)) {
+                continue;
+            }
+        }
+        eligible &= (declaration || ts) && !matches!(entry, ProjectEntry::InvalidPath(_));
+        let skip = match entry.skip_reason() {
+            Some(Skip::Symlink) => SkipReason::Symlink,
+            _ if !declaration && !RECOGNIZED.contains(&ext) => continue,
+            Some(Skip::NonUtf8Path) => SkipReason::NonUtf8Path,
+            Some(Skip::UnportablePath) => SkipReason::UnportablePath,
+            _ if declaration => SkipReason::DeclarationFile,
+            _ if !ts => SkipReason::UnsupportedLanguage,
+            Some(Skip::TooLarge) => SkipReason::TooLarge,
+            Some(Skip::ReadError(kind)) => SkipReason::ReadError(kind),
+            _ => {
+                if let Some(text) = entry.source().and_then(|f| f.text()) {
+                    files.insert(
+                        RepoPath::from_bytes(&raw)
+                            .map_err(|_| Error::InvalidRoute(path.clone()))?,
+                        FileEntry::new(text, Language::TypeScript),
+                    );
+                    continue;
+                }
+                SkipReason::NonUtf8
+            }
+        };
+        skipped.insert(path.clone(), skip);
+    }
+    Ok(s.policy().map(|source| {
+        (
+            Snapshot::new(files, skipped, s.excluded_dirs().clone(), source.clone()),
+            eligible,
+        )
+    }))
+}

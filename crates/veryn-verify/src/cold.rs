@@ -3,7 +3,7 @@
 mod driver;
 mod project;
 pub use driver::{Driver, Phase};
-pub use project::classify_project_path;
+pub use project::{analyze_project, classify_project_path};
 
 use crate::{
     bind,
@@ -22,6 +22,8 @@ use veryn_lang::{prescan, ts::lower};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    #[error("inconsistent project route for {0}")]
+    InvalidRoute(veryn_core::snapshot::CapturedPath),
     #[error("invalid worker count {0}")]
     InvalidThreads(usize),
     #[error("could not start analysis workers: {0}")]
@@ -48,7 +50,17 @@ fn run(
     observe: impl Fn(Phase, &RepoPath) + Sync,
 ) -> Result<Report, Error> {
     let policy = policy::parse(snapshot.policy().text())?;
-    let model = CallModel::new(&policy);
+    run_policy(snapshot, &policy, parallel, observe, |_, _| {})
+}
+
+fn run_policy(
+    snapshot: &Snapshot,
+    policy: &policy::Policy,
+    parallel: Option<(&Driver, Option<u64>)>,
+    observe: impl Fn(Phase, &RepoPath) + Sync,
+    mut record: impl FnMut(&RepoPath, &lower::Lowered),
+) -> Result<Report, Error> {
+    let model = CallModel::new(policy);
     let limits = Limits::default();
     let inputs = Inputs {
         snapshot: *snapshot.digest(),
@@ -163,7 +175,8 @@ fn run(
                 at: loc.map(|l| bind::location(path, l)).transpose()?,
             });
         }
-        bind::collect(&lowered, &policy, &model, digest, &mut report)?;
+        bind::collect(&lowered, policy, &model, digest, &mut report)?;
+        record(path, &lowered);
     }
     report.sort();
     Ok(report)
