@@ -3,7 +3,7 @@
 use super::{Failure, Request, Resolution, Resolver};
 use crate::{
     frontend::{Outcome, UastFrontend},
-    symbols::OtherExport,
+    symbols::{OtherExport, Symbols},
     ts::TypeScript,
 };
 use std::collections::{BTreeMap, BTreeSet};
@@ -67,6 +67,23 @@ impl<'a> ExportGraph<'a> {
 
     pub fn index(&self, path: &RepoPath) -> Option<&Outcome> {
         self.index.get(path)
+    }
+
+    pub(super) fn importer_index(&self, path: &RepoPath) -> Result<&Symbols, ExportFailure> {
+        self.resolver
+            .check_access(path)
+            .map_err(ExportFailure::Path)?;
+        match self.index(path) {
+            None if self.resolver.snapshot.files().contains_key(path) => {
+                Err(ExportFailure::Path(Failure::WrongLanguage(path.clone())))
+            }
+            None => Err(ExportFailure::Path(Failure::MissingImporter)),
+            Some(_) if super::declaration(path.as_str()) => {
+                Err(ExportFailure::Path(Failure::Declaration))
+            }
+            Some(Err(cause)) => Err(ExportFailure::Unindexable(*cause)),
+            Some(Ok(symbols)) => Ok(symbols),
+        }
     }
 
     /// Selecting the first module and reading a local key are free. Each

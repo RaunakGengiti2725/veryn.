@@ -143,8 +143,8 @@ pub(super) fn collect(
     record: &ModuleRecord<'_>,
 ) -> Outcome {
     let nodes = semantic.nodes();
-    let mut bindings = Bindings::default();
-    let imports = bindings.imports(semantic.scoping(), record);
+    let mut bindings = Bindings::new(semantic.scoping());
+    let imports = bindings.imports(semantic, record);
     let mut functions = Vec::new();
     let mut owners = BTreeMap::new();
     let mut counts = BTreeMap::new();
@@ -156,6 +156,18 @@ pub(super) fn collect(
         let enclosing = nodes.ancestor_ids(id).find_map(|p| owners.get(&p));
         let symbol = match node.kind() {
             AstKind::Program(_) => "<module>".into(),
+            AstKind::TSNamespaceDeclaration(ns) => {
+                bindings.record_namespace(semantic, ns);
+                continue;
+            }
+            AstKind::TSImportEqualsDeclaration(decl) => {
+                bindings.record_alias(semantic.scoping(), decl);
+                continue;
+            }
+            AstKind::TSEnumDeclaration(decl) => {
+                bindings.record_enum(decl);
+                continue;
+            }
             AstKind::Function(f) if f.body.is_none() || f.declare => continue,
             AstKind::Function(_) | AstKind::ArrowFunctionExpression(_) => {
                 let local = name(nodes, id);
@@ -204,6 +216,7 @@ pub(super) fn collect(
             key,
         });
     }
+    bindings.link_namespaces(semantic);
     let exports = bindings.exports(semantic, record, &owners, has_direct_eval);
     let mut symbols = Symbols {
         exports: exports.locals,
@@ -232,6 +245,7 @@ pub(super) fn collect(
         };
         symbols.calls.push(Call {
             optional_import,
+            import_eligibility: bindings.import_eligibility(semantic, call, resolved.as_ref()),
             start: call.span().start + offset,
             construction: matches!(call, AstKind::NewExpression(_)),
             site: SiteKey::new(owner, SiteKind::Call, hint, 0),
