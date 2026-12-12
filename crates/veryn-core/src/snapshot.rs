@@ -11,6 +11,9 @@
 //! It leaves out how the snapshot was taken: the absolute root and the capture options.
 //! The policy's raw digest only identifies its bytes. The canonical policy version (A4)
 //! is a different digest, taken over the parsed policy.
+//!
+//! [`project`] holds the universal whole-project capture, [`ProjectSnapshot`], which
+//! lists every entry with its route and leaves the strict [`Snapshot`] unchanged.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -19,6 +22,13 @@ use std::sync::Arc;
 
 use crate::canon::{CanonicalKey, ToCanonical, ValueWriter, Written};
 use crate::id::{ContentDigest, RepoPath};
+
+pub mod project;
+
+pub use project::{
+    Classifier, GrammarId, NonSourceKind, ProjectEntry, ProjectSkipReason, ProjectSnapshot,
+    ProjectSnapshotError, Route, SourceFile, SourceRoute, UnsupportedLanguage,
+};
 
 /// A language with a registered frontend. Capture maps file extensions to languages
 /// through its options; `veryn-core` never guesses a language.
