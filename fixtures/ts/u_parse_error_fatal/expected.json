@@ -3,14 +3,14 @@
   "analyzer": {
     "name": "veryn-cold",
     "version": "0.0.0",
-    "ir_version": 0,
+    "ir_version": 1,
     "deps": {
       "oxc": "0.162.0"
     }
   },
   "inputs": {
     "snapshot": "b3:56b0e1577b7674f0401ad76cc24850f59a8eba7086e1894ba7d4db26539d1b53",
-    "parser_ir_version": 0,
+    "parser_ir_version": 1,
     "resolver_config_hash": "none",
     "package_resolution_hash": "none",
     "framework_pack_versions": [],

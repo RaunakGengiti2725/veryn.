@@ -11,9 +11,9 @@ use veryn_core::ir::{BlockId, Callee, Instr, InstrRef, Point, Terminator};
 
 use super::closure::Closure;
 use super::compile::{Context, Error, Goal, Resource};
-use super::loader::Loaders;
 use super::transfer::{
-    CallClass, CallModel, Flow, Pending, Transfer, When, affected, killed, killed_with, value_at,
+    CallClass, CallModel, Flow, Pending, Transfer, When, affected, killed, killed_with, mentions,
+    value_at,
 };
 use super::{Argument, FactKey, Facts, OriginKey, Unsupported, must};
 use crate::budget::Limits;
@@ -28,12 +28,39 @@ pub struct Taint {
     pub reached: BTreeSet<String>,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Decision {
+    Branch(bool),
+    Completion { at: InstrRef, normal: bool },
+}
+
 /// One segment of an entry-rooted path. The final segment stops at the sink.
 #[derive(Clone, Debug)]
 pub(super) struct Segment {
     pub block: BlockId,
-    pub branch: Option<bool>,
+    pub decision: Option<Decision>,
     pub kill: Option<InstrRef>,
+    // Resolve these annotations only when reconstructing a missing path.
+    scoped_kills: BTreeMap<ValueId, InstrRef>,
+}
+
+enum Coverage {
+    Bound(bool),
+    Scoped(BTreeSet<ValueId>),
+}
+
+impl Segment {
+    fn record_kills(&mut self, at: InstrRef, before: &Coverage, after: Coverage) {
+        match (before, after) {
+            (Coverage::Bound(true), Coverage::Bound(false)) => self.kill = Some(at),
+            (Coverage::Scoped(old), Coverage::Scoped(new)) => {
+                for &id in old.difference(&new) {
+                    self.scoped_kills.insert(id, at);
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 #[derive(Debug, Default)]
@@ -53,15 +80,28 @@ impl Outcome {
     }
 }
 
+/// One loader invocation can have several live names, including its
+/// promise and repeated awaits. The site alone cannot distinguish retries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct Loaded {
+    site: ValueId,
+    alias: ValueId,
+    row: bool,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 struct Path {
     live: Facts,
     pending: Pending,
     dependencies: BTreeMap<ResultKey, GuardUse>,
+    // Each delayed result is keyed by one live name. Unlike a static Def,
+    // a loop-carried copy can coexist with the next result from its site.
+    aliases: BTreeMap<ValueId, ValueId>,
     inputs: Inputs,
-    // Promises whose key was definitely replaced on this path, plus the
-    // projection ids of saved reads made after that replacement.
-    replaced: BTreeSet<ValueId>,
+    // Successful loader rows and explicit key reads retain the promise
+    // selected at production. Copies share VN ids until a phi rebinds them.
+    loads: BTreeMap<ValueId, Loaded>,
+    keys: BTreeMap<ValueId, ValueId>,
     // Only used when an omitted role could supply a direct Equal edge.
     // These permissions can explain uncertainty, never satisfy the goal.
     other: Facts,
@@ -74,6 +114,22 @@ pub(super) struct Omissions<'a> {
     pub equalities: BTreeSet<SiteKey>,
 }
 
+/// A field dependency can be retired by a definite replacement of that
+/// field. A dependency on the object itself survives the same write.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Scope {
+    Object(ValueId),
+    Field(ValueId, ValueId),
+}
+
+impl Scope {
+    fn base(self) -> ValueId {
+        match self {
+            Self::Object(id) | Self::Field(id, _) => id,
+        }
+    }
+}
+
 /// A dependency is separate from a proof. It may wait for its own
 /// promise or truthy edge even when the guard generated no facts.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -81,18 +137,62 @@ struct GuardUse {
     at: InstrRef,
     site: SiteKey,
     cause: UnknownCause,
-    scopes: BTreeSet<Option<ValueId>>,
+    scopes: BTreeSet<Option<Scope>>,
     equality: bool,
 }
 
 /// An incoming edge selects one value for each phi. Keep that selection
 /// separate from MUST, whose facts still refer to the original VN ids.
 #[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
-struct Inputs(BTreeMap<ValueId, ValueId>);
+struct Inputs {
+    selected: BTreeMap<ValueId, ValueId>,
+    // Explicit field read -> selected subject and matching goal prefix.
+    // These track possible dependencies only, never permission facts.
+    reads: BTreeMap<ValueId, (ValueId, ValueId)>,
+    // A captured prefix still refers to the old object after a store.
+    // Later reads from its container no longer name that prefix.
+    detached: BTreeSet<(ValueId, ValueId)>,
+    // Field dependencies can also outlive a store on a stable base.
+    // Tracking these must not enable retry-specific permission generation.
+    projection: Option<ValueId>,
+    // The resource phi can be selected again before we observe the sink.
+    retry: Option<ValueId>,
+}
 
 impl Inputs {
     fn value(&self, id: ValueId) -> ValueId {
-        self.0.get(&id).copied().unwrap_or(id)
+        self.selected.get(&id).copied().unwrap_or(id)
+    }
+
+    // Keep facts for possible later visits, but never expand a guard's
+    // own arguments into alternatives.
+    fn targets(&self) -> &Self {
+        static UNSELECTED: Inputs = Inputs {
+            selected: BTreeMap::new(),
+            reads: BTreeMap::new(),
+            detached: BTreeSet::new(),
+            projection: None,
+            retry: None,
+        };
+        if self.retry.is_some() {
+            &UNSELECTED
+        } else {
+            self
+        }
+    }
+
+    // A saved row can have the same static Def as the current row.
+    // Preserve its live name until determining the actual alias group.
+    fn binding(&self, loads: &BTreeMap<ValueId, Loaded>, id: ValueId) -> ValueId {
+        if loads.get(&id).is_some_and(|load| load.row) {
+            id
+        } else {
+            self.value(id)
+        }
+    }
+
+    fn scope(&self, goal: &Goal<'_>) -> ValueId {
+        self.value(self.retry.or(self.projection).unwrap_or(goal.resource))
     }
 
     fn arguments(&self, args: &[Option<Argument>]) -> Vec<Option<Argument>> {
@@ -107,8 +207,90 @@ impl Inputs {
     /// Before the merge, retain derivations for possible inputs. After
     /// taking the edge, only the selected input can answer this goal.
     fn resources(&self, vn: &ValueNumbering, goal: &Goal<'_>) -> BTreeSet<ValueId> {
+        self.expand(vn, goal.candidates.iter().copied().collect())
+    }
+
+    // An opaque call can advance the epoch of a possibly escaped
+    // alias without changing the field. For diagnostics, follow the
+    // selected base across epochs until an executed store replaces
+    // the field. Permission facts still require exact VN identity.
+    fn read_field(&mut self, vn: &ValueNumbering, goal: &Goal<'_>, value: ValueId) {
+        let Some(root) = self.projection else { return };
+        let Some(ValueKey::Proj { base, field, .. }) = vn.value_key(value) else {
+            return;
+        };
+        self.reads.remove(&value);
+        let mut target = goal.resource;
+        while target != root {
+            let Some(ValueKey::Proj {
+                base: parent,
+                field: name,
+                ..
+            }) = vn.value_key(target)
+            else {
+                break;
+            };
+            if field == name
+                && let Some(subject) = self.projection_base(*parent, *base)
+            {
+                if value == target {
+                    self.detached.remove(&(subject, target));
+                }
+                if !self.detached.contains(&(subject, target)) {
+                    self.reads.insert(value, (subject, target));
+                }
+                break;
+            }
+            target = *parent;
+        }
+    }
+
+    fn projection_base(&self, target: ValueId, value: ValueId) -> Option<ValueId> {
+        let id = self.value(value);
+        if Some(target) == self.projection {
+            return Some(id);
+        }
+        let &(subject, path) = self.reads.get(&id)?;
+        (path == target).then_some(subject)
+    }
+
+    fn writes_field(
+        &self,
+        events: &InstrValues,
+        subject: ValueId,
+        base: ValueId,
+        field: &veryn_core::ir::Field,
+    ) -> bool {
+        events.field_writes.iter().any(|(row, written)| {
+            written == field && self.projection_base(base, *row) == Some(subject)
+        })
+    }
+
+    // A store to a parent made after reading the sink's actual base
+    // cannot redirect that saved reference. Writes through the saved
+    // reference itself still replace its fields.
+    fn replaced(
+        &self,
+        vn: &ValueNumbering,
+        goal: &Goal<'_>,
+        events: &InstrValues,
+        subject: ValueId,
+        mut target: ValueId,
+    ) -> bool {
+        while let Some(ValueKey::Proj { base, field, .. }) = vn.value_key(target) {
+            if target != goal.resource && self.reads.get(&target) == Some(&(subject, target)) {
+                break;
+            }
+            if self.writes_field(events, subject, *base, field) {
+                return true;
+            }
+            target = *base;
+        }
+        false
+    }
+
+    fn expand(&self, vn: &ValueNumbering, mut stack: Vec<ValueId>) -> BTreeSet<ValueId> {
         let mut resources = BTreeSet::new();
-        let mut stack: Vec<_> = goal.candidates.iter().copied().collect();
         while let Some(id) = stack.pop() {
             let selected = self.value(id);
             if resources.insert(selected)
@@ -140,10 +322,11 @@ impl Inputs {
         vn: &ValueNumbering,
         goal: &Goal<'_>,
         applies: impl Fn(ValueId) -> bool,
-    ) -> BTreeSet<Option<ValueId>> {
-        let key = self.value(goal.resource);
+    ) -> BTreeSet<Option<Scope>> {
+        let targets = self.targets();
+        let key = targets.value(self.retry.unwrap_or(goal.resource));
         let direct = goal.candidates.iter().any(|id| {
-            let v = self.value(*id);
+            let v = targets.value(*id);
             !matches!(vn.value_key(v), Some(ValueKey::Phi(..))) && applies(v)
         });
         if !matches!(vn.value_key(key), Some(ValueKey::Phi(..))) {
@@ -153,12 +336,13 @@ impl Inputs {
                 BTreeSet::new()
             };
         }
-        self.resources(vn, goal)
+        targets
+            .expand(vn, vec![key])
             .into_iter()
             .filter(|id| {
                 !matches!(vn.value_key(*id), Some(ValueKey::Phi(..))) && (direct || applies(*id))
             })
-            .map(Some)
+            .map(|id| Some(Scope::Object(id)))
             .collect()
     }
 
@@ -167,7 +351,7 @@ impl Inputs {
         vn: &ValueNumbering,
         goal: &Goal<'_>,
         facts: &Facts,
-    ) -> BTreeSet<Option<ValueId>> {
+    ) -> BTreeSet<Option<Scope>> {
         self.scopes(vn, goal, |id| {
             facts.keys().any(|f| self.covered(f, goal) == Some(id))
         })
@@ -178,7 +362,7 @@ impl Inputs {
     fn write(
         &self,
         vn: &ValueNumbering,
-        loaders: &Loaders,
+        loads: &BTreeMap<ValueId, Loaded>,
         events: &InstrValues,
         at: InstrRef,
         instr: &Instr,
@@ -187,17 +371,15 @@ impl Inputs {
             return None;
         };
         let base = value_at(vn, Point::Instr(at), obj)?;
-        let mut field_writes = BTreeSet::from([(self.value(base), field.clone())]);
-        let source = |row| loaders.source(row, |id| self.value(id));
-        if let Some(promise) = source(base) {
-            field_writes.extend(
-                events
-                    .field_writes
-                    .iter()
-                    .filter(|(row, _)| source(*row) == Some(promise))
-                    .cloned(),
-            );
-        }
+        let field_writes = if let Some(source) = loads.get(&base).filter(|l| l.row) {
+            loads
+                .iter()
+                .filter(|(_, load)| load.row && load.alias == source.alias)
+                .map(|(&row, _)| (row, field.clone()))
+                .collect()
+        } else {
+            BTreeSet::from([(self.value(base), field.clone())])
+        };
         Some(InstrValues {
             field_writes,
             ..events.clone()
@@ -206,24 +388,24 @@ impl Inputs {
 }
 
 type ResultKey = (ValueId, When);
-type StateKey = (Path, BTreeSet<ResultKey>, BTreeSet<Option<ValueId>>);
+type StateKey = (Path, BTreeSet<ResultKey>, BTreeSet<Option<Scope>>);
 
 /// Pending results may be invalidated by an impure non-guard before any
 /// permission is live. Their sites matter only if the result is used.
 #[derive(Clone, Default)]
 struct History {
-    active: BTreeSet<(Option<ValueId>, Taint)>,
+    active: BTreeSet<(Option<Scope>, Taint)>,
     deferred: BTreeMap<ResultKey, BTreeSet<Taint>>,
-    needs_context: bool,
+    join_loss: BTreeSet<Option<Scope>>,
 }
 
 impl History {
     fn merge(&mut self, incoming: Self) -> bool {
         let count = self.active.len();
         self.active.extend(incoming.active);
-        let mut changed =
-            self.active.len() != count || (incoming.needs_context && !self.needs_context);
-        self.needs_context |= incoming.needs_context;
+        let lost = self.join_loss.len();
+        self.join_loss.extend(incoming.join_loss);
+        let mut changed = self.active.len() != count || self.join_loss.len() != lost;
         for (key, notes) in incoming.deferred {
             let existing = self.deferred.entry(key).or_default();
             let count = existing.len();
@@ -233,72 +415,216 @@ impl History {
         changed
     }
 
-    fn record(&mut self, scopes: &BTreeSet<Option<ValueId>>, cause: Taint) {
+    fn record(&mut self, scopes: &BTreeSet<Option<Scope>>, cause: Taint) {
         for scope in scopes {
-            self.needs_context |=
-                scope.is_none() && cause.cause == UnknownCause::ContextUnsupported;
             self.active.insert((*scope, cause.clone()));
         }
     }
 
     fn select(&mut self, inputs: &Inputs, goal: &Goal<'_>) {
-        if let Some(bound) = inputs.0.get(&goal.resource) {
+        if inputs.retry.is_none()
+            && let Some(bound) = inputs.selected.get(&goal.resource)
+        {
             for (scope, note) in std::mem::take(&mut self.active) {
-                if scope.is_none_or(|v| v == *bound) {
-                    self.needs_context |= note.cause == UnknownCause::ContextUnsupported;
+                if scope.is_none_or(|v| v.base() == *bound) {
                     self.active.insert((None, note));
                 }
             }
         }
     }
-}
 
-fn mentions(vn: &ValueNumbering, mut id: ValueId, fresh: ValueId) -> bool {
-    loop {
-        if id == fresh {
-            return true;
+    // Observing a sink must not permanently bind a scope. The same
+    // instruction may execute again with a different incoming resource.
+    fn observe(&self, resource: ValueId, out: &mut Outcome) -> bool {
+        let applies = |scope: &Option<Scope>| scope.is_none_or(|v| v.base() == resource);
+        out.join_loss |= self.join_loss.iter().any(applies);
+        let mut tainted = false;
+        for (scope, note) in &self.active {
+            if applies(scope) {
+                tainted = true;
+                out.needs_context |= note.cause == UnknownCause::ContextUnsupported;
+                out.taints.insert(note.clone());
+            }
         }
-        match vn.value_key(id) {
-            Some(ValueKey::Proj { base, .. }) => id = *base,
-            _ => return false,
-        }
+        tainted
     }
 }
 
 impl Path {
+    fn coverage(&self, vn: &ValueNumbering, goal: &Goal<'_>) -> Coverage {
+        if let Some(row) = self.loads.get(&goal.resource).filter(|load| load.row) {
+            return Coverage::Bound(self.live.keys().any(|fact| {
+                goal.covered_with(fact, |id| self.inputs.binding(&self.loads, id))
+                    .is_some_and(|id| {
+                        self.loads
+                            .get(&id)
+                            .is_some_and(|other| other.row && other.alias == row.alias)
+                            || (id != goal.resource && goal.candidates.contains(&id))
+                    })
+            }));
+        }
+        if self.inputs.retry.is_none() {
+            return Coverage::Bound(!self.live.is_empty());
+        }
+        // The common single-key case needs only the actual live facts.
+        // A direct equality partner may cover several possible inputs.
+        let resources = if goal.candidates.len() == 1 {
+            self.live
+                .keys()
+                .filter_map(|fact| self.inputs.covered(fact, goal))
+                .collect()
+        } else {
+            self.inputs
+                .guarded(vn, goal, &self.live)
+                .into_iter()
+                .flatten()
+                .map(Scope::base)
+                .collect()
+        };
+        Coverage::Scoped(resources)
+    }
+
+    fn result(&self, id: ValueId) -> ValueId {
+        self.aliases.get(&id).copied().unwrap_or(id)
+    }
+
+    /// Rename all delayed state simultaneously. The predecessor's name
+    /// survives when still live, otherwise use a selected phi. Two copies
+    /// share a key even across a swap. No unbounded generation counter.
+    fn carry(
+        &mut self,
+        entry: &[ValueId],
+        incoming: &BTreeMap<ValueId, ValueId>,
+        history: &mut History,
+    ) {
+        if incoming.is_empty() && self.aliases.is_empty() {
+            if !self.pending.is_empty() || !self.dependencies.is_empty() {
+                let bound: BTreeSet<_> = entry.iter().copied().collect();
+                self.pending.retain(|(id, _), _| bound.contains(id));
+                self.dependencies.retain(|(id, _), _| bound.contains(id));
+            }
+            return;
+        }
+        let active: BTreeSet<_> = self
+            .pending
+            .keys()
+            .chain(self.dependencies.keys())
+            .map(|k| k.0)
+            .collect();
+        if active.is_empty() {
+            self.aliases.clear();
+            history.deferred.clear();
+            return;
+        }
+        let mut names = BTreeMap::new();
+        let mut aliases = BTreeMap::new();
+        for &id in entry {
+            let old = self.result(incoming.get(&id).copied().unwrap_or(id));
+            if active.contains(&old) {
+                aliases.insert(id, old);
+                if id == old {
+                    names.insert(old, id);
+                } else {
+                    names.entry(old).or_insert(id);
+                }
+            }
+        }
+        aliases.retain(|id, key| {
+            *key = names[key];
+            id != key
+        });
+        self.aliases = aliases;
+
+        fn rename<T>(map: &mut BTreeMap<ResultKey, T>, names: &BTreeMap<ValueId, ValueId>) {
+            *map = std::mem::take(map)
+                .into_iter()
+                .filter_map(|((old, when), value)| Some(((*names.get(&old)?, when), value)))
+                .collect();
+        }
+        rename(&mut self.pending, &names);
+        rename(&mut self.dependencies, &names);
+        rename(&mut history.deferred, &names);
+    }
+
+    /// The actual incoming value, even if the await reads a phi. A
+    /// contextual dependency need not have a corresponding pending fact.
+    fn reject(&mut self, history: &mut History, promise: ValueId) {
+        let selected = self.result(promise);
+        for when in [When::Await, When::AwaitThenBranch] {
+            let key = (selected, when);
+            self.pending.remove(&key);
+            self.dependencies.remove(&key);
+            history.deferred.remove(&key);
+        }
+    }
+
     fn enter(
         &mut self,
         vn: &ValueNumbering,
         goal: &Goal<'_>,
         block: BlockId,
         from: Option<BlockId>,
+        history: &mut History,
     ) {
         let Some(values) = vn.block(block) else {
             return;
         };
         // Resolve all right-hand sides in the predecessor before replacing
         // any bindings. In a loop several phis can refer to each other.
-        let selected: Vec<_> = values
+        let incoming: BTreeMap<_, _> = values
             .phis
             .iter()
             .filter_map(|phi| {
                 let incoming = phi.inputs.iter().find(|i| i.from == from)?;
-                Some((phi.value, self.inputs.value(incoming.value)))
+                Some((phi.value, incoming.value))
             })
             .collect();
+        let selected: Vec<_> = incoming
+            .iter()
+            .map(|(&phi, &input)| (phi, self.inputs.value(input)))
+            .collect();
+        let carried = |map: &BTreeMap<ValueId, ValueId>| {
+            incoming
+                .iter()
+                .filter_map(|(&phi, input)| Some((phi, *map.get(input)?)))
+                .collect::<Vec<_>>()
+        };
+        let loads: BTreeMap<_, _> = if self.loads.is_empty() {
+            BTreeMap::new()
+        } else {
+            values
+                .entry
+                .iter()
+                .filter_map(|id| {
+                    let source = incoming.get(id).unwrap_or(id);
+                    Some((*id, *self.loads.get(source)?))
+                })
+                .collect()
+        };
+        let keys = carried(&self.keys);
+        self.carry(&values.entry, &incoming, history);
         for phi in &values.phis {
             self.redefine(vn, phi.value);
         }
-        self.inputs.0.extend(selected);
+        self.loads = loads;
+        self.name_loads();
+        self.keys.extend(keys);
+        self.inputs.selected.extend(selected);
         let inputs = &self.inputs;
-        let bound: BTreeSet<_> = values.entry.iter().map(|id| inputs.value(*id)).collect();
-        self.pending.retain(|(id, _), _| bound.contains(id));
-        self.dependencies.retain(|(id, _), _| bound.contains(id));
-        if !values.phis.is_empty() {
+        if inputs.retry.is_none() && !values.phis.is_empty() {
             let resources = inputs.resources(vn, goal);
             let retain =
                 |fact: &FactKey, _: &mut super::Derivations| inputs.matches(fact, goal, &resources);
             self.live.retain(retain);
+        }
+    }
+
+    /// Pick a live representative before reusing any definition id. This
+    /// partitions the finite set of VN names without an iteration counter.
+    fn name_loads(&mut self) {
+        let mut names = BTreeMap::new();
+        for (&name, load) in &mut self.loads {
+            load.alias = *names.entry(load.alias).or_insert(name);
         }
     }
 
@@ -313,14 +639,16 @@ impl Path {
                     .any(|arg| matches!(arg, Argument::Value(v) if mentions(vn,*v,fresh)))
             });
         };
-        self.replaced.retain(|id| !mentions(vn, *id, fresh));
+        self.keys.remove(&fresh);
         forget(&mut self.live);
         forget(&mut self.other);
-        self.dependencies
-            .retain(|(id, _), _| !mentions(vn, *id, fresh));
+        // Phi result keys have already been rebound from the incoming edge.
+        let definition = !matches!(vn.value_key(fresh), Some(ValueKey::Phi(..)));
+        let redefined = |id| definition && mentions(vn, id, fresh);
+        self.dependencies.retain(|(id, _), _| !redefined(*id));
         self.pending.retain(|(id, _), facts| {
             forget(facts);
-            !mentions(vn, *id, fresh) && !facts.is_empty()
+            !redefined(*id) && !facts.is_empty()
         });
     }
 
@@ -348,7 +676,7 @@ impl Path {
                     note.cause == UnknownCause::ContextUnsupported || !scopes.contains(scope)
                 });
             }
-            let resources = self.inputs.resources(vn, goal);
+            let resources = self.inputs.targets().resources(vn, goal);
             for (fact, origins) in facts {
                 if self.inputs.matches(&fact, goal, &resources) {
                     self.live.entry(fact).or_default().extend(origins);
@@ -367,7 +695,9 @@ impl Path {
                     if events.field_writes.is_empty() {
                         !killed(vn, events, fact, triggers)
                     } else {
-                        !killed_with(vn, events, fact, triggers, |id| inputs.value(id))
+                        !killed_with(vn, events, fact, triggers, |id| {
+                            inputs.binding(&self.loads, id)
+                        })
                     }
                 });
                 !origins.is_empty()
@@ -407,6 +737,9 @@ struct Solver<'a> {
     transfer: Transfer<'a>,
     goal: &'a Goal<'a>,
     unbound: &'a Omissions<'a>,
+    // An earlier selection of a loop phi does not limit which resource
+    // a delayed guard may be used for on a later turn.
+    possible_resources: BTreeSet<ValueId>,
 }
 
 impl Solver<'_> {
@@ -453,13 +786,23 @@ impl Solver<'_> {
         };
         let goal = self.goal;
         let vn = self.transfer.vn;
+        let when = When::for_guard(guard.kind);
+        let possible = Inputs::default();
+        // A delayed result can be used after the next backedge. A
+        // fulfilled result can also survive to a later sink visit.
+        let targets =
+            if when.is_some() && matches!(vn.value_key(goal.resource), Some(ValueKey::Phi(..))) {
+                &possible
+            } else {
+                inputs
+            };
         let mut cause = UnknownCause::ContextUnsupported;
         let scopes = if let Some((_, args)) = self.unbound.bindings.get(site) {
             if guard.context.is_empty() {
                 cause = UnknownCause::UnboundResource;
             }
             let args = inputs.arguments(args);
-            inputs.scopes(vn, goal, |id| {
+            targets.scopes(vn, goal, |id| {
                 self.transfer.closure.may_establish(
                     guard,
                     &args,
@@ -472,25 +815,52 @@ impl Solver<'_> {
                 )
             })
         } else {
-            inputs.scopes(vn, goal, |id| {
+            let projection = inputs.projection;
+            let mut scopes = targets.scopes(vn, goal, |id| {
                 flow.state.unsupported.iter().any(|issue| {
                     let Unsupported::Context { fact, .. } = issue else {
                         return false;
                     };
-                    inputs.covered(fact, goal) == Some(id)
+                    (inputs.covered(fact, goal) == Some(id)
+                        // A tracked read must retire with its scope, even if
+                        // its static name happens to equal the sink's.
+                        && ((inputs.retry.is_none() && !inputs.reads.contains_key(&id))
+                            || projection.is_none()
+                            || !matches!(vn.value_key(id), Some(ValueKey::Proj { .. }))))
                         || (fact.predicate == PredicateKind::Equal
                             && fact.args.iter().any(
                                 |arg| matches!(arg,Argument::Value(v) if inputs.value(*v)==id),
                             ))
                 })
-            })
+            });
+            // A read through one phi and a later read through another
+            // may use the same selected object. Bind the base at the
+            // producing call, including for delayed guard activation.
+            if let Some(root) = projection {
+                let subjects = inputs.targets().expand(vn, vec![root]);
+                for issue in &flow.state.unsupported {
+                    if let Unsupported::Context { fact, .. } = issue
+                        && let Some(id) = inputs.covered(fact, goal)
+                    {
+                        for &target in &goal.candidates {
+                            if matches!(vn.value_key(target), Some(ValueKey::Proj { .. }))
+                                && let Some(subject) = inputs.projection_base(target, id)
+                                && subjects.contains(&subject)
+                            {
+                                scopes.insert(Some(Scope::Field(subject, target)));
+                            }
+                        }
+                    }
+                }
+            }
+            scopes
         };
         let equality = self.unbound.equalities.contains(site);
         if scopes.is_empty() && !equality {
             return None;
         }
         Some((
-            When::for_guard(guard.kind),
+            when,
             GuardUse {
                 at,
                 site: site.clone(),
@@ -515,6 +885,7 @@ impl Solver<'_> {
             let relevant = path
                 .other
                 .keys()
+                .chain(path.live.keys())
                 .filter_map(|f| path.inputs.covered(f, self.goal))
                 .any(|other| {
                     [(key, other), (other, key)].into_iter().any(|(x, y)| {
@@ -552,50 +923,41 @@ impl Solver<'_> {
         let Some(row) = value_at(self.transfer.vn, Point::Instr(at), obj) else {
             return;
         };
-        let Some((promise, _)) = self
-            .analysis
-            .loaders
-            .issues(row, field, |id| path.inputs.value(id))
-        else {
-            return;
-        };
+        let source = path
+            .loads
+            .get(&row)
+            .copied()
+            .filter(|load| load.row && self.analysis.loaders.issue(load.site, field).is_some());
         if matches!(instr, Instr::FieldWrite { .. }) {
-            path.replaced.insert(promise);
+            if let Some(source) = source {
+                // Retire this invocation, including reawaits of its promise.
+                // Copies of a prior key and other invocations are independent.
+                path.loads.retain(|_, l| l.alias != source.alias);
+            }
         } else if let Some(key) = events.def {
-            if path.replaced.contains(&promise) {
-                path.replaced.insert(key);
-            } else {
-                path.replaced.remove(&key);
+            path.keys.remove(&key);
+            if let Some(source) = source {
+                path.keys.insert(key, source.site);
             }
         }
     }
 
-    // The value, its base, and the promise itself may each be selected
-    // by a different phi. Resolve them only on the path reaching the sink.
     fn loader_issue(&self, path: &Path, out: &mut Outcome) -> Result<bool, Error> {
         let key = path.inputs.value(self.goal.resource);
         let Some(ValueKey::Proj { base, field, .. }) = self.transfer.vn.value_key(key) else {
             return Ok(false);
         };
-        let Some((promise, load)) = self
-            .analysis
-            .loaders
-            .issues(*base, field, |id| path.inputs.value(id))
-        else {
+        // A field role reads at the sink. An explicit projection reads at
+        // its own instruction and can be carried independently of the row.
+        let source = match self.cx.sink.resource {
+            Resource::Argument { field: Some(_), .. } => {
+                path.loads.get(base).filter(|l| l.row).map(|l| &l.site)
+            }
+            _ => path.keys.get(&self.goal.resource),
+        };
+        let Some(load) = source.and_then(|p| self.analysis.loaders.issue(*p, field)) else {
             return Ok(false);
         };
-        // A field role reads at the sink. Other roles use the value at the
-        // original read, even if the row was subsequently overwritten.
-        let implicit = matches!(
-            self.cx.sink.resource,
-            Resource::Argument { field: Some(_), .. }
-        );
-        if path
-            .replaced
-            .contains(&if implicit { promise } else { key })
-        {
-            return Ok(false);
-        }
         out.needs_context |= load.causes.contains(&UnknownCause::ContextUnsupported);
         out.loader_causes.extend(&load.causes);
         for &cause in &load.causes {
@@ -697,47 +1059,133 @@ impl Solver<'_> {
         Ok(())
     }
 
-    fn step(
+    fn effects(
         &self,
         path: &mut Path,
         at: InstrRef,
         instr: &Instr,
         history: &mut History,
-        join_loss: &mut bool,
     ) -> Result<(), Error> {
         let vn = self.transfer.vn;
         let Some(events) = vn.instr(at) else {
             return Ok(());
         };
-        self.loader_access(path, at, instr, events);
-        let write = path
-            .inputs
-            .write(vn, &self.analysis.loaders, events, at, instr);
+        let write = path.inputs.write(vn, &path.loads, events, at, instr);
         let events = write.as_ref().unwrap_or(events);
+        if !events.field_writes.is_empty() {
+            let keep = |scope: &Option<Scope>| match *scope {
+                Some(Scope::Field(subject, target)) => {
+                    !path.inputs.replaced(vn, self.goal, events, subject, target)
+                }
+                _ => true,
+            };
+            history.active.retain(|(scope, _)| keep(scope));
+            for usage in path.dependencies.values_mut() {
+                usage.scopes.retain(keep);
+            }
+            let stale = path
+                .inputs
+                .reads
+                .iter()
+                .filter_map(|(&id, &(subject, target))| {
+                    (!keep(&Some(Scope::Field(subject, target)))).then_some(id)
+                })
+                .collect::<Vec<_>>();
+            for id in stale {
+                path.inputs.reads.remove(&id);
+            }
+            for (&id, &(subject, target)) in &path.inputs.reads {
+                if id == target
+                    && id != self.goal.resource
+                    && let Some(ValueKey::Proj { base, field, .. }) = vn.value_key(id)
+                    && path.inputs.writes_field(events, subject, *base, field)
+                {
+                    path.inputs.detached.insert((subject, id));
+                }
+            }
+        } else if matches!(instr, Instr::FieldRead { .. })
+            && let Some(id) = events.def
+        {
+            path.inputs.read_field(vn, self.goal, id);
+        }
         self.taint(path, at, instr, events, history)?;
         if events.suspends || !events.clobbered.is_empty() || !events.field_writes.is_empty() {
             // Only a killed synthetic derivation with a surviving real
             // origin demonstrates loss from trigger union at a MUST join.
             if let Some(before) = self.analysis.before(Point::Instr(at)) {
-                *join_loss |= path.live.iter().any(|(key, origins)| {
-                    before.facts.get(key).is_some_and(|merged| {
+                for (key, origins) in &path.live {
+                    let lost = |fact: &FactKey, merged: &super::Derivations| {
                         merged.iter().any(|(origin, triggers)| {
                             matches!(origin, OriginKey::Join(_))
-                                && killed(vn, events, key, triggers)
+                                && killed(vn, events, fact, triggers)
                         })
-                    }) && origins
-                        .values()
-                        .any(|triggers| !killed(vn, events, key, triggers))
-                });
+                    };
+                    let scope = if path.inputs.retry.is_some() {
+                        // A concrete DM argument can still be a phi in MUST.
+                        let Some(resource) = path.inputs.covered(key, self.goal) else {
+                            continue;
+                        };
+                        if !before.facts.iter().any(|(fact, merged)| {
+                            path.inputs.covered(fact, self.goal) == Some(resource)
+                                && lost(fact, merged)
+                        }) {
+                            continue;
+                        }
+                        Some(Scope::Object(resource))
+                    } else {
+                        if !before
+                            .facts
+                            .get(key)
+                            .is_some_and(|merged| lost(key, merged))
+                        {
+                            continue;
+                        }
+                        None
+                    };
+                    if origins.values().any(|t| !killed(vn, events, key, t)) {
+                        history.join_loss.insert(scope);
+                    }
+                }
             }
             path.invalidate(vn, events, history);
             history
                 .deferred
                 .retain(|key, _| path.pending.contains_key(key));
         }
-        let Some(dst) = events.def else { return Ok(()) };
+        self.loader_access(path, at, instr, events);
+        Ok(())
+    }
+
+    fn success(
+        &self,
+        path: &mut Path,
+        at: InstrRef,
+        instr: &Instr,
+        history: &mut History,
+    ) -> Result<(), Error> {
+        let vn = self.transfer.vn;
+        let Some(dst) = vn.instr(at).and_then(|event| event.def) else {
+            return Ok(());
+        };
+        // A failed revisit never overwrites the previous successful value.
+        // The unwind entry binds Undef for the temporary, but a different
+        // local can still hold a copy selected by a loop phi.
         if matches!(vn.value_key(dst),Some(ValueKey::Def(origin)) if *origin == at) {
             path.redefine(vn, dst);
+            // A new successful evaluation replaces a direct definition.
+            // A saved result selected through a phi has its own lifetime.
+            if path.inputs.projection == Some(dst) {
+                let keep = |scope: &Option<Scope>| !matches!(scope, Some(Scope::Field(base, _)) if *base == dst);
+                history.active.retain(|(scope, _)| keep(scope));
+                for usage in path.dependencies.values_mut() {
+                    usage.scopes.retain(keep);
+                }
+                path.inputs.reads.retain(|_, (base, _)| *base != dst);
+                path.inputs.detached.retain(|(base, _)| *base != dst);
+            }
+            if path.loads.remove(&dst).is_some() {
+                path.name_loads();
+            }
             history
                 .deferred
                 .retain(|key, _| path.pending.contains_key(key));
@@ -759,7 +1207,18 @@ impl Solver<'_> {
             ..Flow::default()
         };
         let awaited = if let Instr::Await { src, .. } = instr {
-            value_at(vn, Point::Instr(at), src).map(|id| path.inputs.value(id))
+            value_at(vn, Point::Instr(at), src).map(|id| {
+                if let Some(&source) = path.loads.get(&id) {
+                    path.loads.insert(
+                        dst,
+                        Loaded {
+                            row: true,
+                            ..source
+                        },
+                    );
+                }
+                path.result(id)
+            })
         } else {
             None
         };
@@ -776,8 +1235,24 @@ impl Solver<'_> {
                 path.dependencies.insert((dst, When::Truthy), usage);
             }
         } else {
-            self.transfer
-                .generate(&mut gen_flow, at, instr, dst, |id| path.inputs.value(id));
+            if self.analysis.loaders.is_loader(dst) {
+                path.loads.insert(
+                    dst,
+                    Loaded {
+                        site: dst,
+                        alias: dst,
+                        row: false,
+                    },
+                );
+            }
+            self.transfer.generate(
+                &mut gen_flow,
+                at,
+                instr,
+                dst,
+                path.inputs.retry.is_some(),
+                |id| path.inputs.binding(&path.loads, id),
+            );
             if let Some((when, usage)) = self.guard_use(&path.inputs, at, instr, &gen_flow) {
                 if let Some(when) = when {
                     path.dependencies.insert((dst, when), usage);
@@ -786,19 +1261,25 @@ impl Solver<'_> {
                 }
             }
         }
-        let resources = path.inputs.resources(vn, self.goal);
-        let relevant = |fact: &FactKey, _: &mut super::Derivations| {
-            path.inputs.matches(fact, self.goal, &resources)
-                || (!self.unbound.equalities.is_empty()
-                    && path.inputs.covered(fact, self.goal).is_some())
+        let selected;
+        let resources = if path.inputs.retry.is_some() {
+            &self.possible_resources
+        } else {
+            selected = path.inputs.resources(vn, self.goal);
+            &selected
+        };
+        let relevant = |fact: &FactKey, targets: &BTreeSet<ValueId>| {
+            path.inputs
+                .covered(fact, self.goal)
+                .is_some_and(|id| targets.contains(&id) || !self.unbound.equalities.is_empty())
         };
         gen_flow.pending.retain(|_, facts| {
-            facts.retain(relevant);
+            facts.retain(|fact, _| relevant(fact, &self.possible_resources));
             !facts.is_empty()
         });
         path.pending = gen_flow.pending;
         let mut generated = gen_flow.state.facts.clone();
-        generated.retain(relevant);
+        generated.retain(|fact, _| relevant(fact, resources));
         if let Some(promise) = awaited
             && path.pending.contains_key(&(dst, When::Truthy))
             && let Some(notes) = history
@@ -867,7 +1348,8 @@ impl Work {
             return Ok(());
         };
         let from = node.prev.as_ref().map(|prev| prev.segment.block);
-        node.path.enter(vn, goal, node.block, from);
+        node.path
+            .enter(vn, goal, node.block, from, &mut node.history);
         node.history.select(&node.path.inputs, goal);
         let entries = self.entries.entry(node.block).or_default();
         node.history
@@ -904,11 +1386,16 @@ impl Work {
         Ok(())
     }
 
-    fn trace(&self, mut id: usize, last: Segment) -> Vec<Segment> {
+    fn trace(&self, mut id: usize, last: Segment, resource: ValueId) -> Vec<Segment> {
         let mut steps = vec![last];
         while let Some(prev) = &self.nodes[id].prev {
             steps.push(prev.segment.clone());
             id = prev.parent;
+        }
+        for step in &mut steps {
+            if let Some(&at) = step.scoped_kills.get(&resource) {
+                step.kill = Some(at);
+            }
         }
         steps.reverse();
         steps
@@ -928,6 +1415,65 @@ pub(super) fn ancestors(vn: &ValueNumbering, sink: BlockId) -> BTreeSet<BlockId>
     seen
 }
 
+/// The implicit field can be nested below a captured reference.
+fn projection_root(vn: &ValueNumbering, goal: &Goal<'_>) -> Option<ValueId> {
+    let ValueKey::Proj { base, .. } = vn.value_key(goal.resource)? else {
+        return None;
+    };
+    if !goal.candidates.contains(base) {
+        return None;
+    }
+    let mut root = *base;
+    while let Some(ValueKey::Proj { base, .. }) = vn.value_key(root) {
+        root = *base;
+    }
+    Some(root)
+}
+
+/// A later merge or an implicit field can hide the retry phi. Walk
+/// the candidate inputs and find a completion in the same strongly
+/// connected component as a contributing phi. Visiting the transpose
+/// in CFG reverse postorder keeps this bounded even for nested loops.
+fn completion_retry(cx: &Context<'_>, vn: &ValueNumbering, selector: ValueId) -> Option<ValueId> {
+    if !matches!(vn.value_key(selector), Some(ValueKey::Phi(..))) {
+        return None;
+    }
+    let headers: BTreeSet<_> = Inputs::default()
+        .expand(vn, vec![selector])
+        .iter()
+        .filter_map(|&id| match vn.value_key(id) {
+            Some(ValueKey::Phi(block, _)) => Some(*block),
+            _ => None,
+        })
+        .collect();
+    let mut seen = BTreeSet::new();
+    for &root in vn.cfg().rpo() {
+        if !seen.insert(root) {
+            continue;
+        }
+        let mut next = vec![root];
+        let (mut header, mut completion, mut cycle) = (false, false, false);
+        while let Some(block) = next.pop() {
+            header |= headers.contains(&block);
+            completion |= matches!(
+                cx.function.blocks()[block.index()].terminator(),
+                Terminator::Completion { .. }
+            );
+            for &pred in vn.cfg().preds(block) {
+                cycle |= pred == block;
+                if seen.insert(pred) {
+                    cycle = true;
+                    next.push(pred);
+                }
+            }
+        }
+        if cycle && completion && header {
+            return Some(selector);
+        }
+    }
+    None
+}
+
 pub(super) fn solve(
     cx: &Context<'_>,
     analysis: &must::Analysis,
@@ -941,6 +1487,7 @@ pub(super) fn solve(
         analysis,
         goal,
         unbound,
+        possible_resources: Inputs::default().resources(vn, goal),
         transfer: Transfer {
             vn,
             calls: CallModel::new(cx.policy),
@@ -950,9 +1497,13 @@ pub(super) fn solve(
     let sink = cx.sink.at;
     let relevant = ancestors(vn, sink.block);
     let mut work = Work::default();
+    let mut path = Path::default();
+    let projection = projection_root(vn, goal);
+    path.inputs.retry = completion_retry(cx, vn, projection.unwrap_or(goal.resource));
+    path.inputs.projection = projection;
     let entry = Node {
         block: cx.function.entry(),
-        path: Path::default(),
+        path,
         history: History::default(),
         prev: None,
     };
@@ -971,9 +1522,11 @@ pub(super) fn solve(
         let mut history = node.history.clone();
         let mut segment = Segment {
             block,
-            branch: None,
+            decision: None,
             kill: None,
+            scoped_kills: BTreeMap::new(),
         };
+        let mut completion = None;
         let term = body.terminator();
         let targets = term.successors();
         let stop = block == sink.block && !targets.iter().any(|target| relevant.contains(target));
@@ -992,26 +1545,32 @@ pub(super) fn solve(
             };
             if at == sink {
                 let loader_issue = solver.loader_issue(&path, &mut out)?;
-                if path.live.is_empty() {
+                let resource = path.inputs.scope(goal);
+                let tainted = history.observe(resource, &mut out);
+                let covered = match path.coverage(vn, goal) {
+                    Coverage::Bound(live) => live,
+                    Coverage::Scoped(scopes) => scopes.contains(&resource),
+                };
+                if !covered {
                     all_live = false;
                     let partner = solver.missing_partner(&path, &mut out)?;
-                    if history.active.is_empty() && !partner && !loader_issue {
+                    if !tainted && !partner && !loader_issue {
                         missing.insert(id, segment.clone());
                     }
                 }
-                out.taints
-                    .extend(history.active.iter().map(|(_, note)| note.clone()));
-                out.needs_context |= history.needs_context;
-                sink_states.insert((path.clone(), loader_issue || !history.active.is_empty()));
+                sink_states.insert((path.clone(), loader_issue || tainted));
                 if stop {
                     break;
                 }
             }
-            let live = !path.live.is_empty();
-            solver.step(&mut path, at, instr, &mut history, &mut out.join_loss)?;
-            if live && path.live.is_empty() {
-                segment.kill = Some(at);
+            let live = path.coverage(vn, goal);
+            solver.effects(&mut path, at, instr, &mut history)?;
+            if body.completes(index) {
+                completion = Some((at, instr, live));
+                break;
             }
+            solver.success(&mut path, at, instr, &mut history)?;
+            segment.record_kills(at, &live, path.coverage(vn, goal));
         }
         if stop {
             continue;
@@ -1022,11 +1581,24 @@ pub(super) fn solve(
             }
             let mut successor = path.clone();
             let mut causes = history.clone();
-            if let Terminator::Branch { cond, .. } = term {
-                segment.branch = Some(edge == 0);
+            let mut segment = segment.clone();
+            if let Some((at, instr, ref live)) = completion {
+                let normal = edge == 0;
+                segment.decision = Some(Decision::Completion { at, normal });
+                if normal {
+                    solver.success(&mut successor, at, instr, &mut causes)?;
+                } else if let Instr::Await { src, .. } = instr
+                    && let Some(id) = value_at(vn, Point::Instr(at), src)
+                {
+                    successor.reject(&mut causes, id);
+                }
+                // Normal generation can mask a kill on the unwind edge.
+                segment.record_kills(at, live, successor.coverage(vn, goal));
+            } else if let Terminator::Branch { cond, .. } = term {
+                segment.decision = Some(Decision::Branch(edge == 0));
                 if edge == 0
                     && let Some(test) =
-                        value_at(vn, Point::Terminator(block), cond).map(|id| path.inputs.value(id))
+                        value_at(vn, Point::Terminator(block), cond).map(|id| path.result(id))
                 {
                     if let Some(usage) = path.dependencies.get(&(test, When::Truthy)) {
                         solver.activate(&mut successor, &mut causes, usage)?;
@@ -1044,7 +1616,7 @@ pub(super) fn solve(
             }
             let prev = Prev {
                 parent: id,
-                segment: segment.clone(),
+                segment,
                 rank: (pos, edge),
             };
             let next = Node {
@@ -1069,8 +1641,13 @@ pub(super) fn solve(
         .iter()
         .min_by_key(|(id, _)| work.nodes[**id].prev.as_ref().map(|p| p.rank))
     {
-        out.missing = Some(work.trace(id, last.clone()));
+        let resource = work.nodes[id].path.inputs.scope(goal);
+        out.missing = Some(work.trace(id, last.clone(), resource));
     }
     out.join_loss &= all_live && !sink_states.is_empty();
     Ok(Ok(out))
 }
+
+#[cfg(test)]
+#[path = "completion.rs"]
+mod completion;

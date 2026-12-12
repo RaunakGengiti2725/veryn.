@@ -107,10 +107,12 @@ impl FunctionBuilder {
             }
             finished.push(Block { instrs, term });
         }
-        let check = Check {
+        let mut check = Check {
             locals: &locals,
             blocks: finished.len(),
             key: &key,
+            block_id: BlockId(0),
+            results: super::completion::Results::collect(&finished)?,
         };
         for name in &locals {
             if matches!(name, LocalName::Source(text) if text.is_empty()) {
@@ -130,6 +132,7 @@ impl FunctionBuilder {
         let mut unsupported = Vec::new();
         for (block_index, block) in finished.iter().enumerate() {
             let block_id = BlockId(index_u32(block_index));
+            check.block_id = block_id;
             for (index, instr) in block.instrs.iter().enumerate() {
                 check.instr(instr)?;
                 if let Some(dst) = instr.dst() {
@@ -161,6 +164,7 @@ impl FunctionBuilder {
                 ));
             }
         }
+        check.results.validate(&finished, &locals)?;
         let blocks = finished.into_iter().map(normalize).collect();
         Ok(FunctionIr {
             key,
@@ -203,6 +207,8 @@ struct Check<'a> {
     locals: &'a [LocalName],
     blocks: usize,
     key: &'a SemanticKey,
+    block_id: BlockId,
+    results: super::completion::Results,
 }
 
 impl Check<'_> {
@@ -222,20 +228,29 @@ impl Check<'_> {
         }
     }
 
-    fn operand(&self, operand: &Operand) -> Result<(), IrError> {
+    fn read(&mut self, local: LocalId) -> Result<(), IrError> {
+        self.local(local)?;
+        self.results.read(self.block_id, local);
+        Ok(())
+    }
+
+    fn operand(&mut self, operand: &Operand) -> Result<(), IrError> {
         match operand {
-            Operand::Local(local) => self.local(*local),
+            Operand::Local(local) => self.read(*local),
             Operand::Const(_) | Operand::This => Ok(()),
         }
     }
 
-    fn operands<'o>(&self, operands: impl IntoIterator<Item = &'o Operand>) -> Result<(), IrError> {
+    fn operands<'o>(
+        &mut self,
+        operands: impl IntoIterator<Item = &'o Operand>,
+    ) -> Result<(), IrError> {
         operands
             .into_iter()
             .try_for_each(|operand| self.operand(operand))
     }
 
-    fn instr(&self, instr: &Instr) -> Result<(), IrError> {
+    fn instr(&mut self, instr: &Instr) -> Result<(), IrError> {
         if let Some(dst) = instr.dst() {
             self.local(dst)?;
         }
@@ -263,16 +278,20 @@ impl Check<'_> {
                 AllocKind::Object => Ok(()),
                 AllocKind::Array(elements) => self.operands(elements),
                 AllocKind::Closure { captures, .. } => {
-                    captures.iter().try_for_each(|local| self.local(*local))
+                    captures.iter().try_for_each(|local| self.read(*local))
                 }
             },
             Instr::Unsupported { operands, .. } => self.operands(operands),
         }
     }
 
-    fn terminator(&self, term: &Terminator) -> Result<(), IrError> {
+    fn terminator(&mut self, term: &Terminator) -> Result<(), IrError> {
         match term {
             Terminator::Goto(target) => self.block(*target),
+            Terminator::Completion { normal, unwind } => {
+                self.block(*normal)?;
+                self.block(*unwind)
+            }
             Terminator::Branch { cond, then_, else_ } => {
                 self.operand(cond)?;
                 self.block(*then_)?;

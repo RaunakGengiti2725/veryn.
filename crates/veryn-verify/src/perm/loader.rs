@@ -157,31 +157,18 @@ impl Loaders {
         result
     }
 
-    /// Only DM may select an input to a phi. The selected source identifies
-    /// definite writes and diagnostic dependencies, never a new proof.
-    pub fn source(&self, mut row: ValueId, select: impl Fn(ValueId) -> ValueId) -> Option<ValueId> {
-        // Bound the walk even for a loop-carried await of a previous row.
-        for _ in 0..self.awaits.len() {
-            row = select(*self.awaits.get(&select(row))?);
-            if self.calls.contains_key(&row) {
-                return Some(row);
-            }
-        }
-        None
+    /// DM binds the selected promise at fulfillment. A later use of
+    /// the same await site can select a different promise.
+    pub fn is_loader(&self, promise: ValueId) -> bool {
+        self.calls.contains_key(&promise)
     }
 
-    pub fn issues(
-        &self,
-        row: ValueId,
-        field: &Field,
-        select: impl Fn(ValueId) -> ValueId,
-    ) -> Option<(ValueId, &Load)> {
-        let promise = self.source(row, select)?;
+    pub fn issue(&self, promise: ValueId, field: &Field) -> Option<&Load> {
         let load = self.calls.get(&promise)?;
-        (field == &load.field && !load.causes.is_empty()).then_some((promise, load))
+        (field == &load.field && !load.causes.is_empty()).then_some(load)
     }
 
-    pub fn step(&self, flow: &mut Flow, vn: &ValueNumbering, at: InstrRef) {
+    pub fn invalidate(&self, flow: &mut Flow, vn: &ValueNumbering, at: InstrRef) {
         if self.calls.is_empty() {
             return;
         }
@@ -205,7 +192,12 @@ impl Loaders {
                     })
             });
         }
-        let Some(dst) = event.def else { return };
+    }
+
+    pub fn generate(&self, flow: &mut Flow, vn: &ValueNumbering, at: InstrRef, dst: ValueId) {
+        if self.calls.is_empty() {
+            return;
+        }
         if let Some(load) = self.calls.get(&dst) {
             if load.at != at {
                 return;
@@ -221,7 +213,7 @@ impl Loaders {
             }
             return;
         }
-        if !event.suspends {
+        if !vn.instr(at).is_some_and(|event| event.suspends) {
             return;
         }
         let Some(&promise) = self.awaits.get(&dst) else {

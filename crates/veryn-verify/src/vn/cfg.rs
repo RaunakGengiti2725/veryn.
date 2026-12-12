@@ -30,13 +30,12 @@ impl Cfg {
         for block in &rpo {
             for succ in blocks[block.index()].terminator().successors() {
                 let list = &mut preds[succ.index()];
-                if !list.contains(block) {
+                // Each source appears once in RPO and emits all its edges
+                // together. A duplicate can only be the last predecessor.
+                if list.last() != Some(block) {
                     list.push(*block);
                 }
             }
-        }
-        for list in &mut preds {
-            list.sort_by_key(|block| position[block.index()]);
         }
         let live_in = liveness(function, &rpo);
         Self {

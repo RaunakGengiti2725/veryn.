@@ -3834,3 +3834,6 @@ context=["region"]
         }
     }
 }
+
+#[path = "ir/completion.rs"]
+mod completion;

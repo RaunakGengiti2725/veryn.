@@ -1429,3 +1429,226 @@ fn a_field_write_through_a_loop_header_phi_reaches_its_inputs() {
     assert_eq!(epoch(1), Epoch::Join(header), "other may have been written");
     assert_eq!(epoch(2), Epoch::Entry, "u is unrelated");
 }
+
+#[test]
+fn completion_keeps_iterating_until_loop_carried_row_aliases_stabilize() {
+    struct Loader;
+    impl CallModel for Loader {
+        fn effect(&self, _: &Callee, _: &SiteKey) -> CallEffect {
+            CallEffect::NoEffect
+        }
+        fn returns_row(&self, _: &Callee) -> bool {
+            true
+        }
+    }
+    let mut f = F::new("row_loop");
+    let entry = f.b.entry();
+    let (header, back, handler) = (f.b.block(), f.b.block(), f.b.block());
+    let mut promises: Vec<_> = (0..6).map(|i| f.b.param(&format!("p{i}"))).collect();
+    let loader = f.b.temp();
+    promises.push(loader);
+    f.import_call(entry, loader, "fetch", vec![]);
+    f.b.terminate(entry, Terminator::Goto(header));
+    let mut rows = Vec::new();
+    for &src in &promises {
+        let dst = f.b.temp();
+        f.b.push(header, Instr::Await { dst, src: l(src) });
+        rows.push(dst);
+    }
+    f.b.terminate(
+        header,
+        Terminator::Completion {
+            normal: back,
+            unwind: handler,
+        },
+    );
+    f.b.terminate(handler, Terminator::Return(None));
+    f.write(back, rows[0], "id", Operand::This);
+    for (dst, src) in promises.iter().zip(rows.iter().skip(1)) {
+        f.assign(back, *dst, l(*src));
+    }
+    f.b.terminate(back, Terminator::Goto(header));
+    let function = f.finish();
+    assert!(matches!(
+        number(&function, &Loader, Limits { max_rounds: 4 }),
+        Err(VnError::BudgetExceeded { rounds: 4 })
+    ));
+    let vn = number(&function, &Loader, Limits::default()).unwrap();
+    let promise = def(&vn, entry, 0);
+    for index in 0..7 {
+        assert_eq!(
+            vn.row_sources(def(&vn, header, index)).collect::<Vec<_>>(),
+            [promise]
+        );
+    }
+    let last = def(&vn, header, 6);
+    let write = vn
+        .instr(InstrRef {
+            block: back,
+            index: 0,
+        })
+        .unwrap();
+    assert!(write.field_writes.contains(&(last, field("id"))));
+    let undef = vn.lookup(&ValueKey::Undef(rows[6])).unwrap();
+    assert_eq!(vn.block(header).unwrap().exit[rows[6].index()], undef);
+    assert_eq!(vn.block(handler).unwrap().entry[rows[6].index()], undef);
+    assert_eq!(vn.block(back).unwrap().entry[rows[6].index()], last);
+}
+
+struct CompletionCalls;
+
+impl CallModel for CompletionCalls {
+    fn effect(&self, callee: &Callee, site: &SiteKey) -> CallEffect {
+        imports_transparent(callee, site)
+    }
+
+    fn returns_row(&self, callee: &Callee) -> bool {
+        matches!(callee, Callee::Import { imported_name, .. } if imported_name == "fetch")
+    }
+}
+
+fn fallible_result(
+    f: &mut F,
+    block: BlockId,
+    promise: LocalId,
+    opaque: bool,
+    reverse: bool,
+) -> (LocalId, BlockId, BlockId) {
+    let result = f.b.temp();
+    if opaque {
+        f.opaque_call(block, result, "opaque", vec![]);
+    } else {
+        f.b.push(
+            block,
+            Instr::Await {
+                dst: result,
+                src: l(promise),
+            },
+        );
+    }
+    let (a, b) = (f.b.block(), f.b.block());
+    let (normal, unwind) = if reverse { (b, a) } else { (a, b) };
+    f.b.terminate(block, Terminator::Completion { normal, unwind });
+    (result, normal, unwind)
+}
+
+#[test]
+fn completion_escape_follows_success_past_the_last_direct_use() {
+    for reverse in [false, true] {
+        for live in [false, true] {
+            for (opaque, escape_prior) in [(true, true), (false, true), (false, false)] {
+                let mut f = F::new("escape_diamond");
+                let start = f.b.entry();
+                let owner = f.b.param("owner");
+                let promise = f.b.temp();
+                let prior = f.b.temp();
+                f.import_call(start, promise, "fetch", vec![]);
+                f.b.push(
+                    start,
+                    Instr::Await {
+                        dst: prior,
+                        src: l(promise),
+                    },
+                );
+                if escape_prior {
+                    f.write(start, owner, "saved", l(prior));
+                }
+                let (result, ok, err) = fallible_result(&mut f, start, promise, opaque, reverse);
+                f.b.terminate(err, Terminator::Return(Some(l(prior))));
+                let first = f.b.temp();
+                let nested = f.b.temp();
+                f.read(ok, first, result, "record");
+                f.read(ok, nested, first, "id");
+                let (left, right, join) = (f.b.block(), f.b.block(), f.b.block());
+                f.b.terminate(
+                    ok,
+                    Terminator::Branch {
+                        cond: l(owner),
+                        then_: left,
+                        else_: right,
+                    },
+                );
+                for arm in [left, right] {
+                    f.b.terminate(arm, Terminator::Goto(join));
+                }
+                let used = if live { result } else { nested };
+                f.b.terminate(join, Terminator::Return(Some(l(used))));
+                let vn = number(&f.finish(), &CompletionCalls, Limits::default()).unwrap();
+                let fresh = vn.block(ok).unwrap().entry[result.index()];
+                let old = def(&vn, start, 1);
+                let queries = [fresh, def(&vn, ok, 0), def(&vn, ok, 1)];
+                let flags = |block| queries.map(|v| vn.is_escaped_at_exit(block, v));
+                assert_eq!(vn.cfg().live_in(join, result), live);
+                assert_eq!(vn.cfg().live_in(join, nested), !live);
+                assert_eq!(
+                    vn.block(join).unwrap().escaped_at_exit.contains(&fresh),
+                    opaque
+                );
+                for block in [start, err] {
+                    assert_eq!(flags(block), [false; 3]);
+                }
+                for block in [ok, join] {
+                    assert_eq!(flags(block), [opaque || escape_prior; 3]);
+                }
+                for block in [start, err, ok, join] {
+                    assert_eq!(vn.is_escaped_at_exit(block, old), escape_prior);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn completion_escape_keeps_saved_loop_copies_and_internal_clobbers() {
+    for reverse in [false, true] {
+        for opaque in [false, true] {
+            let mut f = F::new("escaped_copy");
+            let entry = f.b.entry();
+            let owner = f.b.param("owner");
+            let saved = f.b.param("saved");
+            let saved_field = f.b.param("saved_field");
+            let promise = f.b.temp();
+            f.import_call(entry, promise, "fetch", vec![]);
+            let retry = f.b.block();
+            f.b.terminate(entry, Terminator::Goto(retry));
+            let (result, ok, err) = fallible_result(&mut f, retry, promise, opaque, reverse);
+            let projected = f.b.temp();
+            f.read(ok, projected, result, "id");
+            f.assign(ok, saved, l(result));
+            f.assign(ok, saved_field, l(projected));
+            if !opaque {
+                f.write(ok, owner, "kept", l(result));
+            }
+            f.b.terminate(ok, Terminator::Goto(retry));
+            // Both saved values must still be clobbered even though the
+            // current attempt has no result and the call reads neither.
+            let tick = f.b.temp();
+            let read = f.b.temp();
+            f.opaque_call(err, tick, "tick", vec![]);
+            f.read(err, read, saved, "id");
+            f.b.terminate(err, Terminator::Return(Some(l(saved_field))));
+            let vn = number(&f.finish(), &CompletionCalls, Limits::default()).unwrap();
+            let fresh = def(&vn, retry, 0);
+            let projected = def(&vn, ok, 0);
+            let clobbered = &vn
+                .instr(InstrRef {
+                    block: err,
+                    index: 0,
+                })
+                .unwrap()
+                .clobbered;
+            for id in [fresh, projected] {
+                assert!(vn.is_escaped_at_exit(ok, id));
+                assert!(!vn.is_escaped_at_exit(retry, id));
+                assert!(!vn.is_escaped_at_exit(err, id));
+            }
+            for local in [saved, saved_field] {
+                let old = vn.block(retry).unwrap().entry[local.index()];
+                assert_eq!(vn.value_key(old), Some(&ValueKey::Phi(retry, local)));
+                assert!(vn.is_escaped_at_exit(retry, old));
+                assert!(vn.is_escaped_at_exit(err, old));
+                assert!(clobbered.contains(&old));
+            }
+        }
+    }
+}

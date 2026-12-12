@@ -408,6 +408,12 @@ impl Display for TerminatorText<'_> {
                 f.write_str(", ")?;
                 naming.block(f, *else_)
             }
+            Terminator::Completion { normal, unwind } => {
+                f.write_str("completion normal ")?;
+                naming.block(f, *normal)?;
+                f.write_str(", unwind ")?;
+                naming.block(f, *unwind)
+            }
             Terminator::Return(None) => f.write_str("return"),
             Terminator::Return(Some(value)) => {
                 f.write_str("return ")?;

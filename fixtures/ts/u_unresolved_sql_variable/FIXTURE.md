@@ -9,3 +9,9 @@ Expect one obligation at `src/workspace.ts:5:9` with verdict `Unknown(Unresolved
 The SQL argument is a variable expression. Only direct SQL string literals can bind a row. The variable read is supported, so function coverage stays complete with no expression diagnostic.
 
 The initial v0 reference will record the canonical report for this case after independent checks of the outcome and coverage.
+
+## Report version
+
+IR version 1 adds separate normal and exceptional exits for calls and awaits.
+The IR version is part of the analysis inputs, so the input digest and any
+evidence IDs derived from it change. The expected findings stay the same.
