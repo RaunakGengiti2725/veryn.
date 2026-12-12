@@ -234,6 +234,18 @@ impl Context<'_, '_, '_> {
                     }
                     return Err((Reason::Expression, i.span));
                 };
+                let symbol = self.index.symbol(i).ok_or((Reason::Expression, i.span))?;
+                if self
+                    .index
+                    .sem
+                    .scoping()
+                    .symbol_flags(symbol)
+                    .is_const_variable()
+                {
+                    // Evaluate effects into a temporary, never into the immutable slot.
+                    self.expr(&a.right)?;
+                    return Err((Reason::Expression, i.span));
+                }
                 self.store_expr(dst, &a.right)?;
                 return Ok(Operand::Local(dst));
             }
