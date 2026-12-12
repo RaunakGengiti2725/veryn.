@@ -51,7 +51,7 @@ action_for = { UPDATE = "update", DELETE = "delete" }
 
 /// The CP1b policy of IMPLEMENTATION_PLAN.md §10, without its explicit-form `[[sink]]`
 /// (CP1a's), which is [`CP01_EXPLICIT_SINK`].
-pub(super) const CP01_WITHOUT_SINK: &str = r#"schema_version = 0
+pub(crate) const CP01_WITHOUT_SINK: &str = r#"schema_version = 0
 
 [[entrypoint]]
 match = { file = "src/workspace.ts", export = "renameJoin" }
@@ -89,7 +89,7 @@ pure = true
 "#;
 
 /// The explicit-form sink of the CP1b policy.
-pub(super) const CP01_EXPLICIT_SINK: &str = r#"
+pub(crate) const CP01_EXPLICIT_SINK: &str = r#"
 [[sink]]                                  # explicit form: no SQL
 callee = { import = "./db", name = "saveWorkspace" }
 action = "update"

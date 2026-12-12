@@ -20,6 +20,9 @@ publish = false
 [workspace.dependencies]
 # Internal crates (dependency direction: IMPLEMENTATION_PLAN.md §8.1).
 veryn-core = { path = "crates/veryn-core" }
+veryn-lang = { path = "crates/veryn-lang" }
+veryn-verify = { path = "crates/veryn-verify" }
+veryn-store = { path = "crates/veryn-store" }
 
 # TS/JS parsing and scoping. All oxc_* crates move together on one exact version.
 oxc_allocator = "=0.162.0"
@@ -40,19 +43,16 @@ thiserror = "=2.0.21"
 toml = { version = "=0.9.8", default-features = false, features = ["std", "serde", "parse"] }
 # Test-only. serde_json is a parse oracle in veryn-core tests, never a writer of canonical
 # output (IMPLEMENTATION_PLAN.md §7.11). Never enable `preserve_order` (U8).
+serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = "=1.0.157"
 # Dependency rule 4: default `fork`, `timeout`, and `bit-set` are unused, so only `std` is
 # enabled. Members cannot switch off defaults that this entry enables, so it is set here.
 proptest = { version = "=1.12.0", default-features = false, features = ["std"] }
 
 # Pin registry: not yet used by any member. Add at first use with exactly these pins.
-#   veryn-lang   = { path = "crates/veryn-lang" }
-#   veryn-verify = { path = "crates/veryn-verify" }
-#   veryn-store  = { path = "crates/veryn-store" }
 #   oxc_ast_visit = "=0.162.0"
 #   oxc_cfg       = "=0.162.0"   # dev-only reachability cross-check (conflict C2)
 #   rayon      = "=1.12.0"
-#   serde      = { version = "=1.0.230", features = ["derive"] }
 #   rustc-hash = "=2.1.4"        # internal containers: iteration order never decides output (I4)
 #   indexmap   = "=2.14.2"
 #   smallvec   = "=1.16.6"

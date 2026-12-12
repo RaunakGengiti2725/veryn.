@@ -1,7 +1,7 @@
 use crate::symbols::Import;
-use oxc_ast::ast::Expression;
+use oxc_ast::ast::{Expression, MemberExpression};
 use oxc_semantic::{Scoping, SymbolFlags, SymbolId};
-use oxc_syntax::module_record::{ImportImportName, ModuleRecord};
+use oxc_syntax::module_record::{ExportExportName, ImportImportName, ModuleRecord};
 use std::collections::BTreeMap;
 use veryn_core::{
     id::SemanticKey,
@@ -48,15 +48,76 @@ impl Bindings {
         table
     }
 
+    /// Resolve only local runtime entries. In particular an alias is the public
+    /// name of a symbol, not necessarily the name of any function in this file.
+    pub fn exports(
+        &self,
+        scopes: &Scoping,
+        record: &ModuleRecord<'_>,
+        default_function: Option<&SemanticKey>,
+    ) -> BTreeMap<String, SemanticKey> {
+        let mut exports = BTreeMap::new();
+        for entry in &record.local_export_entries {
+            if entry.is_type || entry.module_request.is_some() {
+                continue;
+            }
+            let exported = match &entry.export_name {
+                ExportExportName::Name(n) => n.name.as_str(),
+                ExportExportName::Default(_) => "default",
+                ExportExportName::Null => continue,
+            };
+            let key = if let Some(name) = entry.local_name.name() {
+                let Some(id) = scopes.get_root_binding(name.as_str().into()) else {
+                    continue;
+                };
+                if scopes.symbol_is_mutated(id) || !scopes.symbol_redeclarations(id).is_empty() {
+                    continue;
+                }
+                self.locals.get(&id)
+            } else if entry.export_name.is_default() {
+                // An anonymous default function has no local SymbolId.
+                default_function
+            } else {
+                None
+            };
+            if let Some(key) = key {
+                exports.insert(exported.to_owned(), key.clone());
+            }
+        }
+        exports
+    }
+
     pub fn resolve(&self, scopes: &Scoping, expr: &Expression<'_>) -> (String, Option<Callee>) {
+        self.resolve_path(scopes, expr, false)
+    }
+
+    /// Called only for unresolved sites. Ignore optional links while
+    /// checking the import identity, but still reject dynamic keys.
+    pub fn optional_import(&self, scopes: &Scoping, expr: &Expression<'_>) -> Option<Callee> {
+        self.resolve_path(scopes, expr, true)
+            .1
+            .filter(|c| matches!(c, Callee::Import { .. }))
+    }
+
+    fn resolve_path(
+        &self,
+        scopes: &Scoping,
+        expr: &Expression<'_>,
+        discovery: bool,
+    ) -> (String, Option<Callee>) {
         let mut base = expr.get_inner_expression();
         let mut members = Vec::new();
         loop {
-            let (object, name) = match base {
-                Expression::StaticMemberExpression(m) if !m.optional => {
+            let member = if discovery {
+                base.get_member_expr()
+            } else {
+                base.as_member_expression()
+            };
+            let (object, name) = match member {
+                Some(MemberExpression::StaticMemberExpression(m)) if discovery || !m.optional => {
                     (&m.object, m.property.name.as_str())
                 }
-                Expression::ComputedMemberExpression(m) if !m.optional => {
+                Some(MemberExpression::ComputedMemberExpression(m)) if discovery || !m.optional => {
                     // Oxc supplies the cooked value only for a single static
                     // quasi. Do not try to evaluate even literal substitutions.
                     let key = match m.expression.get_inner_expression() {
@@ -113,6 +174,39 @@ impl Bindings {
 mod tests {
     use super::super::test_index;
     use super::*;
+
+    #[test]
+    fn export_names_follow_the_root_function_binding_only() {
+        for public in ["run", "alt"] {
+            let s = test_index(&format!(
+                "function f(){{function f(){{}}}} export {{f as {public}}}"
+            ));
+            assert_eq!(s.exports.len(), 1);
+            assert_eq!(s.exports[public], s.functions[1].key);
+        }
+        for source in [
+            "export default () => 1",
+            "export default function(){}",
+            "function f(){} export default f",
+            "export default function f(){}",
+        ] {
+            let s = test_index(source);
+            assert_eq!(s.exports["default"], s.functions[1].key);
+        }
+        let direct = test_index("export function run(){}");
+        assert_eq!(direct.exports["run"], direct.functions[1].key);
+        for source in [
+            "       function run(){}",
+            "function run(){} export type {run}",
+            "function run(){} export {type run}",
+            "function run(){} export {run} from './other'",
+            "import {run} from './other'; export {run}",
+            "export let run = () => {}; run = () => {}",
+            "var run = () => {}; var run = () => {}; export {run}",
+        ] {
+            assert!(test_index(source).exports.is_empty(), "{source}");
+        }
+    }
 
     #[test]
     fn local_shadows_import_even_before_declaration() {
@@ -268,5 +362,8 @@ mod tests {
         );
         assert_eq!(index.calls.len(), 7);
         assert!(index.calls.iter().all(|c| c.resolved.is_none()));
+        for (i, call) in index.calls.iter().enumerate() {
+            assert_eq!(call.optional_import.is_some(), i < 2);
+        }
     }
 }

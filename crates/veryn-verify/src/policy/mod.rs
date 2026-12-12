@@ -25,7 +25,8 @@
 //! | `predicate` | `name`; `invalidated_by`; `context?` |
 //! | `loader` | `callee`; `returns_row = { table, key_arg }`; `arity?`; `context?` |
 //! | `non_guard` | `callee`; `pure?` (default `false`); `context?` |
-//! | `sink` | `callee`; `sql_arg`; `params_arg`; `dialect`; `tables.<name> = { key, action_for }`; `arity?`; `context?` |
+//! | sink (explicit) | callee, action, resource, arity?, context? |
+//! | sink (SQL) | `callee`; `sql_arg`; `params_arg`; `dialect`; `tables.<name> = { key, action_for }`; `arity?`; `context?` |
 //!
 //! A callee is `{ import, name, method? }`. Guard roles are `arg:N`, `arg:N.field`, and
 //! `ret`. An implication is one premise and one conclusion; terms are variables or
@@ -37,8 +38,7 @@
 //!   ([`PolicyError::RoleOutOfRange`]). Without it, argument positions are checked at
 //!   each call site from A6a/CP1a on, where a missing argument can only make a result
 //!   `Unknown`, never a pass.
-//! - **The explicit `[[sink]]` form** (`action`, `resource`) is CP1a's. Until then those
-//!   keys are unknown keys, not a mixed-form error.
+//! - Explicit sinks require action and resource. SQL keys cannot be mixed with them.
 //! - **Cycles are found on the predicate graph** (`from` predicate → `to` predicate), so
 //!   a rule like `Allowed(p, 'admin', r) -> Allowed(p, 'update', r)` is a self-loop and
 //!   is rejected. Action hierarchies are an open item.
@@ -82,13 +82,13 @@ mod parse;
 mod validate;
 
 #[cfg(test)]
-mod test_fixtures;
+pub(crate) mod test_fixtures;
 
 use veryn_core::id::RepoPathError;
 
 pub use model::{
-    ArgRole, Atom, BuiltinPredicate, CalleePattern, Dialect, EntryTarget, Entrypoint, Guard,
-    GuardFact, GuardKind, Implication, Loader, NonGuard, ParamRole, Policy, PolicyRule,
+    ArgRole, Atom, BuiltinPredicate, CalleePattern, Dialect, EntryTarget, Entrypoint, ExplicitSink,
+    Guard, GuardFact, GuardKind, Implication, Loader, NonGuard, ParamRole, Policy, PolicyRule,
     PredicateInfo, RowReturn, RuleRef, Section, SinkTable, SqlSink, StatementKind, Term, Trigger,
 };
 
@@ -148,7 +148,10 @@ pub enum PolicyError {
         /// The version found.
         found: i64,
     },
-    /// A key outside the A4 subset.
+    /// One rule contains keys from both forms.
+    #[error("{at}: cannot mix explicit and SQL sink keys")]
+    MixedSinkForms { at: String },
+    /// A key outside the supported subset.
     #[error("{at}: unknown key `{key}`")]
     UnknownKey {
         /// The table holding the key.

@@ -149,6 +149,7 @@ pub(super) fn collect(
     let mut owners = BTreeMap::new();
     let mut counts = BTreeMap::new();
     let mut calls = Vec::new();
+    let mut default_function = None;
     // Oxc visits parents before children. Resolve calls only after collecting all
     // declarations, including hoisted functions occurring later in the file.
     for (id, node) in nodes.iter_enumerated() {
@@ -183,6 +184,12 @@ pub(super) fn collect(
         if let Some((_, Some(symbol))) = binding(nodes, id) {
             bindings.locals.insert(symbol, key.clone());
         }
+        if matches!(
+            nodes.kind(parent(nodes, id)),
+            AstKind::ExportDefaultDeclaration(_)
+        ) {
+            default_function = Some(key.clone());
+        }
         owners.insert(id, key.clone());
         functions.push(Function {
             start: node.kind().span().start + offset,
@@ -190,6 +197,7 @@ pub(super) fn collect(
         });
     }
     let mut symbols = Symbols {
+        exports: bindings.exports(semantic.scoping(), record, default_function.as_ref()),
         functions,
         imports,
         calls: Vec::new(),
@@ -205,7 +213,14 @@ pub(super) fn collect(
             }
             _ => ("<dynamic>".into(), None),
         };
+        let optional_import = match call {
+            AstKind::CallExpression(c) if resolved.is_none() => {
+                bindings.optional_import(semantic.scoping(), &c.callee)
+            }
+            _ => None,
+        };
         symbols.calls.push(Call {
+            optional_import,
             start: call.span().start + offset,
             construction: matches!(call, AstKind::NewExpression(_)),
             site: SiteKey::new(owner, SiteKind::Call, hint, 0),

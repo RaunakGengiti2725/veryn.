@@ -16,9 +16,9 @@ use toml::{Table, Value};
 use veryn_core::id::RepoPath;
 
 use super::model::{
-    ArgRole, Atom, CalleePattern, Dialect, EntryTarget, Entrypoint, Guard, GuardFact, GuardKind,
-    Implication, Loader, NonGuard, ParamRole, RowReturn, SinkTable, SqlSink, StatementKind, Term,
-    Trigger,
+    ArgRole, Atom, CalleePattern, Dialect, EntryTarget, Entrypoint, ExplicitSink, Guard, GuardFact,
+    GuardKind, Implication, Loader, NonGuard, ParamRole, RowReturn, SinkTable, SqlSink,
+    StatementKind, Term, Trigger,
 };
 use super::{Expected, PolicyError, ROOT};
 
@@ -39,6 +39,21 @@ pub(super) struct PredicateEntry {
     pub(super) context: BTreeSet<String>,
 }
 
+/// Keep both forms in document order for duplicate and overlap diagnostics.
+#[derive(Clone, Debug)]
+pub(super) enum SinkRule {
+    Sql(SqlSink),
+    Explicit(ExplicitSink),
+}
+impl SinkRule {
+    pub(super) fn callee(&self) -> &CalleePattern {
+        match self {
+            Self::Sql(s) => &s.callee,
+            Self::Explicit(s) => &s.callee,
+        }
+    }
+}
+
 /// A shape-checked document, in document order.
 #[derive(Clone, Debug, Default)]
 pub(super) struct Document {
@@ -48,7 +63,7 @@ pub(super) struct Document {
     pub(super) predicate: Vec<Located<PredicateEntry>>,
     pub(super) loader: Vec<Located<Loader>>,
     pub(super) non_guard: Vec<Located<NonGuard>>,
-    pub(super) sink: Vec<Located<SqlSink>>,
+    pub(super) sink: Vec<Located<SinkRule>>,
 }
 
 /// The only supported schema version.
@@ -654,8 +669,10 @@ fn non_guard(entry: &Reader<'_>) -> Result<NonGuard> {
     })
 }
 
-fn sink(entry: &Reader<'_>) -> Result<SqlSink> {
+fn sink(entry: &Reader<'_>) -> Result<SinkRule> {
     entry.only(&[
+        "action",
+        "resource",
         "callee",
         "sql_arg",
         "params_arg",
@@ -665,6 +682,37 @@ fn sink(entry: &Reader<'_>) -> Result<SqlSink> {
         "context",
     ])?;
     let callee = entry.callee()?;
+    if entry.optional("action").is_some() || entry.optional("resource").is_some() {
+        if ["sql_arg", "params_arg", "dialect", "tables"]
+            .iter()
+            .any(|key| entry.optional(key).is_some())
+        {
+            return Err(PolicyError::MixedSinkForms {
+                at: entry.at.clone(),
+            });
+        }
+        let action = entry.text("action")?;
+        if !is_action_name(action) {
+            return Err(PolicyError::InvalidName {
+                at: entry.path("action"),
+                value: action.into(),
+            });
+        }
+        let role = entry.text("resource")?;
+        let Some(resource @ ArgRole::Arg { .. }) = parse_arg_role(role) else {
+            return Err(PolicyError::MalformedRole {
+                at: entry.path("resource"),
+                value: role.into(),
+            });
+        };
+        return Ok(SinkRule::Explicit(ExplicitSink {
+            callee,
+            action: action.into(),
+            resource,
+            arity: entry.optional_index("arity")?,
+            context: entry.context()?,
+        }));
+    }
     let sql_arg = entry.index("sql_arg")?;
     let params_arg = entry.index("params_arg")?;
     let dialect = variant(
@@ -711,7 +759,7 @@ fn sink(entry: &Reader<'_>) -> Result<SqlSink> {
         tables.insert(name.clone(), SinkTable { key, action_for });
     }
 
-    Ok(SqlSink {
+    Ok(SinkRule::Sql(SqlSink {
         callee,
         sql_arg,
         params_arg,
@@ -719,7 +767,7 @@ fn sink(entry: &Reader<'_>) -> Result<SqlSink> {
         tables,
         arity: entry.optional_index("arity")?,
         context: entry.context()?,
-    })
+    }))
 }
 
 #[cfg(test)]
@@ -1020,19 +1068,46 @@ mod shape {
     }
 
     #[test]
-    fn explicit_sink_keys_are_not_in_the_a4_subset() {
-        // CP1a adds the explicit sink form and its mixed-form error. Until then its keys
-        // are unknown keys; `action` is the first in byte order.
-        let policy = accepted(CP01_WITHOUT_SINK);
+    fn cp01_explicit_sink_and_error_order() {
+        use super::{ArgRole, BTreeSet, CalleePattern, ExplicitSink};
+        let text = format!("{CP01_WITHOUT_SINK}{CP01_EXPLICIT_SINK}");
+        let policy = accepted(&text);
         assert_eq!(policy.entrypoints().len(), 3);
         assert!(policy.non_guards()[0].pure);
+        assert!(policy.sinks().is_empty());
         assert_eq!(
-            rejected(&format!("{CP01_WITHOUT_SINK}{CP01_EXPLICIT_SINK}")),
-            UnknownKey {
-                at: s("sink[0]"),
-                key: s("action"),
-            }
+            policy.explicit_sinks(),
+            &[ExplicitSink {
+                callee: CalleePattern {
+                    import: "./db".into(),
+                    name: "saveWorkspace".into(),
+                    method: None
+                },
+                action: "update".into(),
+                resource: ArgRole::Arg {
+                    index: 0,
+                    field: None
+                },
+                arity: None,
+                context: BTreeSet::new(),
+            }]
         );
+        assert_eq!(
+            rejected(&format!("{text}sql_arg = 0\n")),
+            MixedSinkForms { at: s("sink[0]") }
+        );
+        for extra in [
+            "zzz = 1\nabc = 2\nsql_arg = 0",
+            "abc = 2\nsql_arg = 0\nzzz = 1",
+        ] {
+            assert_eq!(
+                rejected(&format!("{text}{extra}\n")),
+                UnknownKey {
+                    at: s("sink[0]"),
+                    key: s("abc")
+                }
+            );
+        }
     }
 
     #[test]

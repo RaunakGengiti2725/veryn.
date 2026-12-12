@@ -9,7 +9,7 @@ use veryn_core::id::{ContentDigest, SiteKey};
 use veryn_core::ir::{Field, FunctionIr, Instr, InstrRef, Point, Terminator, UnsupportedReason};
 use veryn_core::task::{Obligation, RecordError, Requirement, StableRequirement, VerificationTask};
 
-use super::transfer::{CallModel, value_at};
+use super::transfer::{CallClass, CallModel, value_at};
 use super::{
     Argument::{Const, Value},
     FactKey, State, dm, must, verdict,
@@ -84,6 +84,8 @@ impl Sink {
 pub enum Error {
     #[error("descriptor does not identify a call or unsupported spread in this function")]
     InvalidSink,
+    #[error("missing or invalid source coordinate for indexed site")]
+    InvalidCoordinate,
     #[error("missing source location for {0:?}")]
     MissingLocation(Point),
     #[error("missing or ambiguous guard origin")]
@@ -251,7 +253,7 @@ impl Context<'_> {
         }
     }
 
-    fn run(&self, limits: Limits, force: bool) -> Result<Evaluation, Error> {
+    fn run(&self, limits: Limits, force: bool, resolved_entry: bool) -> Result<Evaluation, Error> {
         let sink = self.sink;
         let instr = self
             .function
@@ -273,7 +275,7 @@ impl Context<'_> {
                 causes.insert(reason.unknown_cause());
             }
         }
-        for entry in self.policy.entrypoints() {
+        for entry in self.policy.entrypoints().iter().filter(|_| !resolved_entry) {
             let (EntryTarget::Symbol(name) | EntryTarget::Export(name)) = &entry.target;
             if entry.file == *self.function.key().repo_path()
                 && name == self.function.key().qualified_symbol()
@@ -283,19 +285,36 @@ impl Context<'_> {
                 causes.insert(UnknownCause::ContextUnsupported);
             }
         }
-        if let Instr::Call { callee, .. } = instr
-            && CallModel::new(self.policy).classify(callee).needs_context()
-        {
+        let class = match instr {
+            Instr::Call { callee, .. } => CallModel::new(self.policy).classify(callee),
+            _ => CallClass::Opaque,
+        };
+        if class.needs_context() {
             causes.insert(UnknownCause::ContextUnsupported);
         }
         if !causes.is_empty() {
             return verdict::unknown(self, causes);
         }
+        // A synthetic descriptor may rely only on the projections actually
+        // available in the IR. A declared field role is itself a field read.
+        let explicit = resolved_entry || matches!(class, CallClass::Explicit(_));
+        let projection = match &sink.resource {
+            Resource::Argument {
+                index,
+                field: Some(field),
+            } if explicit => Some(crate::vn::Projection {
+                at: sink.at,
+                index: *index,
+                field: Field::new(field),
+            }),
+            _ => None,
+        };
         let analysis = match must::with_principal(
             self.function,
             self.policy,
             limits.transfers,
             Some(&sink.principal),
+            projection,
         ) {
             Ok(analysis) => analysis,
             Err(cause) => return verdict::unknown(self, [cause]),
@@ -308,6 +327,26 @@ impl Context<'_> {
         };
         verdict::decide(self, &analysis, state, &goal, limits, force)
     }
+}
+
+/// The frontend binder has already resolved entrypoint identity and
+/// handled unsupported and conflicting entry rules.
+pub(crate) fn check_bound(
+    function: &FunctionIr,
+    policy: &Policy,
+    sink: &Sink,
+    locations: &Locations,
+    inputs: ContentDigest,
+    limits: Limits,
+) -> Result<Evaluation, Error> {
+    Context {
+        function,
+        policy,
+        sink,
+        locations,
+        inputs,
+    }
+    .run(limits, false, true)
 }
 
 /// Evaluate the obligation, skipping DM when MUST has a proof.
@@ -326,7 +365,7 @@ pub fn check(
         locations,
         inputs,
     }
-    .run(limits, false)
+    .run(limits, false, false)
 }
 
 /// Independently solve DM even for a MUST proof, for invariant checking.
@@ -345,5 +384,5 @@ pub fn check_with_dm(
         locations,
         inputs,
     }
-    .run(limits, true)
+    .run(limits, true, false)
 }
