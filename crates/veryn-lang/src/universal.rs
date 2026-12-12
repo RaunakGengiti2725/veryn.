@@ -65,13 +65,21 @@ pub fn index(grammar: Grammar, path: &RepoPath, bytes: &[u8]) -> Outcome {
 }
 
 pub fn index_batch(files: &[(Grammar, &RepoPath, &[u8])]) -> Vec<Outcome> {
-    batch(files, parse)
+    with_index(files, |index, _| index)
 }
 
-fn batch(
+pub(crate) fn with_index<T: Send>(
+    files: &[(Grammar, &RepoPath, &[u8])],
+    finish: impl FnMut(SyntaxIndex, tree_sitter::Node<'_>) -> T + Send,
+) -> Vec<Result<T, UnknownCause>> {
+    batch(files, parse, finish)
+}
+
+pub(crate) fn batch<T: Send>(
     files: &[(Grammar, &RepoPath, &[u8])],
     mut parser: impl FnMut(Grammar, &[u8]) -> Result<Tree, UnknownCause> + Send,
-) -> Vec<Outcome> {
+    mut finish: impl FnMut(SyntaxIndex, tree_sitter::Node<'_>) -> T + Send,
+) -> Vec<Result<T, UnknownCause>> {
     let inputs: Vec<_> = files
         .iter()
         .map(|&(_, path, bytes)| (path, bytes))
@@ -81,7 +89,9 @@ fn batch(
         let grammar = grammars.next().ok_or(UnknownCause::FrontendPanic)?;
         let text = check(bytes)?;
         let tree = parser(grammar, bytes)?;
-        walk::collect(grammar, path, text, tree.root_node())
+        let root = tree.root_node();
+        let index = walk::collect(grammar, path, text, root)?;
+        Ok(finish(index, root))
     })
 }
 
@@ -106,7 +116,7 @@ fn check(bytes: &[u8]) -> Result<&str, UnknownCause> {
     Ok(text)
 }
 
-fn parse(grammar: Grammar, bytes: &[u8]) -> Result<Tree, UnknownCause> {
+pub(crate) fn parse(grammar: Grammar, bytes: &[u8]) -> Result<Tree, UnknownCause> {
     let mut parser = Parser::new();
     parser
         .set_language(&grammar.language())
@@ -150,6 +160,7 @@ mod tests {
                 assert_ne!(g, Grammar::Lua);
                 parse(g, b)
             },
+            |index, _| index,
         );
         assert_eq!(entered, [Grammar::Lua, Grammar::Python]);
         assert_eq!(
