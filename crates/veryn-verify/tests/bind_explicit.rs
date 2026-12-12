@@ -1,4 +1,7 @@
 //! Inert TypeScript inputs, lowered but never executed.
+#[path = "bind_explicit/origins.rs"]
+mod origins;
+
 use veryn_core::{
     evidence::{EvidenceBody, UnknownCause as Cause},
     id::RepoPath,

@@ -49,6 +49,15 @@ pub enum ImportEligibility {
     Eligible,
 }
 
+impl ImportEligibility {
+    /// The static path starts at a unique, visible runtime import. A method
+    /// can match an exact policy without identifying an exported function.
+    /// A spread still prevents using the emitted call as a guard.
+    pub fn has_runtime_origin(self) -> bool {
+        matches!(self, Self::Eligible | Self::Projection | Self::Spread)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Call {
     pub start: u32,

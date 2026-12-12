@@ -1034,32 +1034,41 @@ impl Bindings {
         else {
             return NoResolvedImport;
         };
-        if !member_path.is_empty() {
-            return Projection;
+        // A method or a spread can still match a policy. Check its actual
+        // local root before recording any graph-only restriction.
+        let mut base = call.callee.get_inner_expression();
+        while let Expression::StaticMemberExpression(member) = base {
+            base = member.object.get_inner_expression();
         }
-        if call
+        let ident = match base {
+            Expression::Identifier(ident) => ident,
+            Expression::ComputedMemberExpression(_) => return Computed,
+            _ => return UnprovenBinding,
+        };
+        let stable = ident
+            .reference_id
+            .get()
+            .and_then(|r| semantic.scoping().get_reference(r).symbol_id())
+            .is_some_and(|id| self.eligible_imports.contains(&id));
+        if !stable {
+            return UnprovenBinding;
+        }
+        let origin =
+            self.namespaces
+                .eligibility(semantic.nodes(), call.node_id.get(), ident.name.as_str());
+        if origin != Eligible {
+            return origin;
+        }
+        if !member_path.is_empty() {
+            Projection
+        } else if call
             .arguments
             .iter()
             .any(|arg| matches!(arg, Argument::SpreadElement(_)))
         {
-            return Spread;
-        }
-        // Only a namespace selection consumes a member without leaving a
-        // projection. Even a literal bracket currently lowers dynamically.
-        let base = match call.callee.get_inner_expression() {
-            Expression::StaticMemberExpression(member) => member.object.get_inner_expression(),
-            Expression::ComputedMemberExpression(_) => return Computed,
-            direct => direct,
-        };
-        if let Expression::Identifier(ident) = base
-            && let Some(reference) = ident.reference_id.get()
-            && let Some(id) = semantic.scoping().get_reference(reference).symbol_id()
-            && self.eligible_imports.contains(&id)
-        {
-            self.namespaces
-                .eligibility(semantic.nodes(), call.node_id.get(), ident.name.as_str())
+            Spread
         } else {
-            UnprovenBinding
+            Eligible
         }
     }
 

@@ -4,7 +4,7 @@
 
 use veryn_core::{
     evidence::UnknownCause as Cause,
-    ir::{AllocKind, Callee, ConstValue, FunctionIr, Instr, InstrRef, Operand},
+    ir::{AllocKind, ConstValue, FunctionIr, Instr, InstrRef, Operand},
 };
 use veryn_lang::{sql, symbols::Call, ts::lower::LiteralKind};
 
@@ -119,16 +119,11 @@ impl Scope<'_> {
         if values.is_none() {
             causes.insert(Cause::UnboundResource);
         }
-        match callee {
-            Callee::Dynamic(_) => {
-                causes.insert(Cause::DynamicCall);
-            }
-            Callee::Opaque { .. } if shifted(rule.sql_arg) || shifted(rule.params_arg) => {}
-            _ if Some(callee) != call.resolved.as_ref() => {
-                causes.insert(Cause::OpaqueCall);
-            }
-            _ => {}
-        }
+        causes.extend(super::callee_issue(
+            call,
+            callee,
+            shifted(rule.sql_arg) || shifted(rule.params_arg),
+        ));
 
         let parsed = match parse(rule.dialect, sql) {
             Ok(parsed) => parsed,

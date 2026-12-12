@@ -147,8 +147,25 @@ impl Context<'_, '_, '_> {
         } else {
             true
         };
-        if trust_index && let Some(resolved) = &call.resolved {
-            return Ok(resolved.clone());
+        if let Some(resolved) = &call.resolved {
+            let imported = matches!(resolved, Callee::Import { .. });
+            if trust_index && (!imported || call.import_eligibility.has_runtime_origin()) {
+                return Ok(resolved.clone());
+            }
+            // The index can retain an import even when a conflicting var
+            // supplies the value. Protect that operand before the arguments.
+            // Methods take the normal receiver path below.
+            if imported && let E::Identifier(i) = e {
+                return Ok(Callee::Opaque {
+                    reason: OpaqueReason::UnresolvedGlobal,
+                    name: i.name.as_str().into(),
+                    receiver: if trust_index {
+                        None
+                    } else {
+                        Some(self.before(e, end)?)
+                    },
+                });
+            }
         }
         let (reason, receiver) = match e {
             E::Identifier(i) => {
