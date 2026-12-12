@@ -1,0 +1,326 @@
+# Bindings of the shared scenarios to this grammar's idiomatic cases.
+# Expected outcomes live only in ../scenarios.toml.
+
+schema_version = 1
+grammar = "php"
+
+[[case]]
+id = "straight"
+source = "cases.php"
+entry = "straight"
+owner = "Docflow\\Publishing"
+policy = "docflow.publish"
+sink = "publish"
+line = 19
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "Docflow\\Store\\publish"
+guard_symbol = "Docflow\\Auth\\require_publisher"
+guard_call = "require_publisher"
+guard_origin = "use function Docflow\\Auth\\require_publisher;"
+
+[[case]]
+id = "both_arms"
+source = "cases.php"
+entry = "both_arms"
+owner = "Docflow\\Publishing"
+policy = "docflow.publish"
+sink = "publish"
+line = 29
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "Docflow\\Store\\publish"
+guard_symbol = "Docflow\\Auth\\require_publisher"
+guard_call = "require_publisher"
+guard_origin = "use function Docflow\\Auth\\require_publisher;"
+
+[[case]]
+id = "alias"
+source = "cases.php"
+entry = "alias"
+owner = "Docflow\\Publishing"
+policy = "docflow.publish"
+sink = "publish"
+line = 36
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "Docflow\\Store\\publish"
+guard_symbol = "Docflow\\Auth\\require_publisher"
+guard_call = "require_publisher"
+guard_origin = "use function Docflow\\Auth\\require_publisher;"
+
+[[case]]
+id = "stable_loop"
+source = "cases.php"
+entry = "stable_loop"
+owner = "Docflow\\Publishing"
+policy = "docflow.publish"
+sink = "publish"
+line = 43
+column = 9
+call_column = 9
+site = "publish("
+sink_symbol = "Docflow\\Store\\publish"
+guard_symbol = "Docflow\\Auth\\require_publisher"
+guard_call = "require_publisher"
+guard_origin = "use function Docflow\\Auth\\require_publisher;"
+
+[[case]]
+id = "failure_exits"
+source = "cases.php"
+entry = "failure_exits"
+owner = "Docflow\\Publishing"
+policy = "docflow.publish"
+sink = "publish"
+line = 54
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "Docflow\\Store\\publish"
+guard_symbol = "Docflow\\Auth\\require_publisher"
+guard_call = "require_publisher"
+guard_origin = "use function Docflow\\Auth\\require_publisher;"
+
+[[case]]
+id = "imported_check"
+source = "cases.php"
+entry = "imported_check"
+owner = "Docflow\\Publishing"
+policy = "docflow.publish"
+sink = "publish"
+line = 60
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "Docflow\\Store\\publish"
+guard_symbol = "Docflow\\Auth\\require_publisher"
+guard_call = "ensure_publisher"
+guard_origin = "use function Docflow\\Auth\\require_publisher as ensure_publisher;"
+
+[[case]]
+id = "sql_key"
+source = "cases.php"
+entry = "sql_key"
+owner = "Docflow\\Publishing"
+policy = "docflow.sql"
+sink = "execute"
+line = 66
+column = 9
+call_column = 5
+site = "Db::execute("
+sink_symbol = "Docflow\\Store\\Db::execute"
+guard_symbol = "Docflow\\Auth\\require_publisher"
+guard_call = "require_publisher"
+guard_origin = "use function Docflow\\Auth\\require_publisher;"
+
+[[case]]
+id = "loader_equal"
+source = "cases.php"
+entry = "loader_equal"
+owner = "Docflow\\Publishing"
+policy = "docflow.loader"
+sink = "execute"
+line = 73
+column = 9
+call_column = 5
+site = "Db::execute("
+sink_symbol = "Docflow\\Store\\Db::execute"
+guard_symbol = "Docflow\\Auth\\require_publisher"
+guard_call = "require_publisher"
+guard_origin = "use function Docflow\\Auth\\require_publisher;"
+loader_symbol = "Docflow\\Store\\Db::loadDocument"
+
+[[case]]
+id = "wrong_resource"
+source = "cases.php"
+entry = "wrong_resource"
+owner = "Docflow\\Publishing"
+policy = "docflow.publish"
+sink = "publish"
+line = 79
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "Docflow\\Store\\publish"
+guard_symbol = "Docflow\\Auth\\require_publisher"
+guard_call = "require_publisher"
+guard_origin = "use function Docflow\\Auth\\require_publisher;"
+
+[[case]]
+id = "wrong_principal"
+source = "cases.php"
+entry = "wrong_principal"
+owner = "Docflow\\Publishing"
+policy = "docflow.publish"
+sink = "publish"
+line = 85
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "Docflow\\Store\\publish"
+guard_symbol = "Docflow\\Auth\\require_publisher"
+guard_call = "require_publisher"
+guard_origin = "use function Docflow\\Auth\\require_publisher;"
+
+[[case]]
+id = "one_arm"
+source = "cases.php"
+entry = "one_arm"
+owner = "Docflow\\Publishing"
+policy = "docflow.publish"
+sink = "publish"
+line = 93
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "Docflow\\Store\\publish"
+guard_symbol = "Docflow\\Auth\\require_publisher"
+guard_call = "require_publisher"
+guard_origin = "use function Docflow\\Auth\\require_publisher;"
+
+[[case]]
+id = "rebound"
+source = "cases.php"
+entry = "rebound"
+owner = "Docflow\\Publishing"
+policy = "docflow.publish"
+sink = "publish"
+line = 100
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "Docflow\\Store\\publish"
+guard_symbol = "Docflow\\Auth\\require_publisher"
+guard_call = "require_publisher"
+guard_origin = "use function Docflow\\Auth\\require_publisher;"
+
+[[case]]
+id = "loop_rebound"
+source = "cases.php"
+entry = "loop_rebound"
+owner = "Docflow\\Publishing"
+policy = "docflow.publish"
+sink = "publish"
+line = 107
+column = 9
+call_column = 9
+site = "publish("
+sink_symbol = "Docflow\\Store\\publish"
+guard_symbol = "Docflow\\Auth\\require_publisher"
+guard_call = "require_publisher"
+guard_origin = "use function Docflow\\Auth\\require_publisher;"
+
+[[case]]
+id = "failure_swallowed"
+source = "cases.php"
+entry = "failure_swallowed"
+owner = "Docflow\\Publishing"
+policy = "docflow.publish"
+sink = "publish"
+line = 119
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "Docflow\\Store\\publish"
+guard_symbol = "Docflow\\Auth\\require_publisher"
+guard_call = "require_publisher"
+guard_origin = "use function Docflow\\Auth\\require_publisher;"
+
+[[case]]
+id = "sql_wrong_key"
+source = "cases.php"
+entry = "sql_wrong_key"
+owner = "Docflow\\Publishing"
+policy = "docflow.sql"
+sink = "execute"
+line = 125
+column = 9
+call_column = 5
+site = "Db::execute("
+sink_symbol = "Docflow\\Store\\Db::execute"
+guard_symbol = "Docflow\\Auth\\require_publisher"
+guard_call = "require_publisher"
+guard_origin = "use function Docflow\\Auth\\require_publisher;"
+
+[[case]]
+id = "loader_other"
+source = "cases.php"
+entry = "loader_other"
+owner = "Docflow\\Publishing"
+policy = "docflow.loader"
+sink = "execute"
+line = 133
+column = 9
+call_column = 5
+site = "Db::execute("
+sink_symbol = "Docflow\\Store\\Db::execute"
+guard_symbol = "Docflow\\Auth\\require_publisher"
+guard_call = "require_publisher"
+guard_origin = "use function Docflow\\Auth\\require_publisher;"
+loader_symbol = "Docflow\\Store\\Db::loadDocument"
+
+[[case]]
+id = "dynamic_call"
+source = "cases.php"
+entry = "dynamic_call"
+owner = "Docflow\\Publishing"
+policy = "docflow.publish"
+sink = "publish"
+line = 139
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "Docflow\\Store\\publish"
+guard_symbol = "Docflow\\Auth\\require_publisher"
+guard_call = "$checks[$kind]"
+
+[[case]]
+id = "shadowed_check"
+source = "cases.php"
+entry = "shadowed_check"
+owner = "Docflow\\Publishing"
+policy = "docflow.publish"
+sink = "publish"
+line = 146
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "Docflow\\Store\\publish"
+guard_symbol = "Docflow\\Auth\\require_publisher"
+guard_call = "$require_publisher"
+guard_origin = "use function Docflow\\Auth\\require_publisher;"
+
+[[case]]
+id = "distinct_join"
+source = "cases.php"
+entry = "distinct_join"
+owner = "Docflow\\Publishing"
+policy = "docflow.publish"
+sink = "publish"
+line = 158
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "Docflow\\Store\\publish"
+guard_symbol = "Docflow\\Auth\\require_publisher"
+guard_call = "require_publisher"
+guard_origin = "use function Docflow\\Auth\\require_publisher;"
+
+[[case]]
+id = "sql_nonliteral"
+source = "cases.php"
+entry = "sql_nonliteral"
+owner = "Docflow\\Publishing"
+policy = "docflow.sql"
+sink = "execute"
+line = 164
+column = 9
+call_column = 5
+site = "Db::execute("
+sink_symbol = "Docflow\\Store\\Db::execute"
+guard_symbol = "Docflow\\Auth\\require_publisher"
+guard_call = "require_publisher"
+guard_origin = "use function Docflow\\Auth\\require_publisher;"
