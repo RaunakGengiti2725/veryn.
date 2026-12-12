@@ -8,6 +8,7 @@ pub mod calls;
 pub mod classified;
 mod configured;
 pub mod graph;
+pub mod require;
 
 pub use configured::ConfiguredEdges;
 

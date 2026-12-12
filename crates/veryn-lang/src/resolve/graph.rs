@@ -40,7 +40,7 @@ pub struct Lookup {
 }
 
 pub struct ExportGraph<'a> {
-    resolver: Resolver<'a>,
+    pub(super) resolver: Resolver<'a>,
     index: BTreeMap<&'a RepoPath, Outcome>,
 }
 

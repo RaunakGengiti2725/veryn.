@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 use veryn_core::{
     evidence::UnknownCause,
     id::{RepoPath, SemanticKey, SiteKey, SiteKind},
-    ir::{Callee, Instr, InstrRef, Point},
+    ir::{Callee, Instr, InstrRef, Operand, Point},
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -67,23 +67,27 @@ impl ExportGraph<'_> {
     }
 }
 
-struct Emission<'a> {
-    instruction: InstrRef,
-    callee: &'a Callee,
-    start: u32,
+pub(super) struct Emission<'a> {
+    pub(super) args: &'a [Operand],
+    pub(super) instruction: InstrRef,
+    pub(super) callee: &'a Callee,
+    pub(super) start: u32,
 }
 
 // Record even invalid occurrences. A second occurrence permanently
 // disqualifies the key, including when only one has a valid source map.
-type Emissions<'a> = BTreeMap<&'a SiteKey, Option<Emission<'a>>>;
+pub(super) type Emissions<'a> = BTreeMap<&'a SiteKey, Option<Emission<'a>>>;
 
-fn emissions(lowered: &Lowered) -> Emissions<'_> {
+pub(super) fn emissions(lowered: &Lowered) -> Emissions<'_> {
     let mut found = Emissions::new();
     for f in lowered.module.functions() {
         let map = lowered.locations.get(f.key());
         for (block, body) in f.block_ids().zip(f.blocks()) {
             for (index, instr) in body.instrs().iter().enumerate() {
-                let Instr::Call { site, callee, .. } = instr else {
+                let Instr::Call {
+                    site, callee, args, ..
+                } = instr
+                else {
                     continue;
                 };
                 found
@@ -103,6 +107,7 @@ fn emissions(lowered: &Lowered) -> Emissions<'_> {
                             return None;
                         }
                         Some(Emission {
+                            args,
                             instruction,
                             callee,
                             start: loc.start,
