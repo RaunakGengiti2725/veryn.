@@ -1,5 +1,6 @@
 //! Shared syntax operations. Mapping describes containment and operands only.
 //! It neither resolves bindings nor implies execution or a verdict.
+mod adapters;
 mod rules;
 mod walk;
 
@@ -7,7 +8,8 @@ use crate::{
     frontend,
     universal::{self, Grammar, Location, SyntaxIndex},
 };
-pub use rules::{Rule, rules, validate};
+pub use adapters::{Adapter, Hook, Order, adapter, validate_adapter};
+pub use rules::{Field, Rule, rules, validate};
 use std::ops::Range;
 use veryn_core::{evidence::UnknownCause, id::RepoPath};
 
