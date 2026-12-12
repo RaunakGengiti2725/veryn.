@@ -1,0 +1,40 @@
+schema_version = 0
+
+[[entrypoint]]
+match = { file = "src/workspace.ts", export = "renameJoin" }
+principal = "param:0"
+
+[[entrypoint]]
+match = { file = "src/workspace.ts", export = "renameWrongResource" }
+principal = "param:0"
+
+[[entrypoint]]
+match = { file = "src/workspace.ts", export = "renameDynamic" }
+principal = "param:0"
+
+[[guard]]
+callee = { import = "./auth", name = "requireServiceWrite" }
+kind = "async_throws"
+establishes = { pred = "ServiceWrite", args = ["arg:0", "arg:1"] }
+
+[[guard]]
+callee = { import = "./auth", name = "requireWorkspaceAdmin" }
+kind = "async_throws"
+establishes = { pred = "WorkspaceAdmin", args = ["arg:0", "arg:1"] }
+
+[[implies]]
+from = "ServiceWrite(p, r)"
+to = "Allowed(p, 'update', r)"
+
+[[implies]]
+from = "WorkspaceAdmin(p, r)"
+to = "Allowed(p, 'update', r)"
+
+[[non_guard]]
+callee = { import = "./db", name = "loadWorkspace" }
+pure = true
+
+[[sink]]                                  # explicit form: no SQL
+callee = { import = "./db", name = "saveWorkspace" }
+action = "update"
+resource = "arg:0"

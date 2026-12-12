@@ -1,0 +1,11 @@
+veryn. summary v0
+obligations=3 established=1 static_candidate=1 unknown=1 conflict=0 unresolved=0
+Unknown(DynamicCall) src/workspace.ts::renameDynamic sink=saveWorkspace#0 at=src/workspace.ts:27:9 need=Allowed(user#0,update,ws#0)
+  taint: DynamicCall at=src/workspace.ts:26:9 reaches user#0,ws#0
+EstablishedUnderModel src/workspace.ts::renameJoin sink=saveWorkspace#0 at=src/workspace.ts:12:9 need=Allowed(user#0,update,ws#0)
+  via: requireServiceWrite#0 at=src/workspace.ts:8:11 ServiceWrite(user#0,ws#0)
+  via: requireWorkspaceAdmin#0 at=src/workspace.ts:10:11 WorkspaceAdmin(user#0,ws#0)
+StaticCandidate src/workspace.ts::renameWrongResource sink=saveWorkspace#0 at=src/workspace.ts:20:9 need=Allowed(user#0,update,other#0)
+  witness: entry -> sink (no branches)
+  missing: no derivation for other#0; requireWorkspaceAdmin#0 at=src/workspace.ts:19:9 covers ws#0
+coverage files=3 skipped=0 excluded_dirs=0 functions=7 complete=6 partial=1 unknown=0 unmodeled_sinks=0
