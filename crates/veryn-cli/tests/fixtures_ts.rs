@@ -157,7 +157,7 @@ fn read(root: &Path) -> Output {
         Analyzer {
             name: "veryn-cold".into(),
             version: env!("CARGO_PKG_VERSION").into(),
-            ir_version: 1,
+            ir_version: 2,
             deps: Deps {
                 oxc: "0.162.0".into()
             }
@@ -167,7 +167,7 @@ fn read(root: &Path) -> Output {
         doc.inputs,
         Inputs {
             snapshot: snapshot.digest().to_string(),
-            parser_ir_version: 1,
+            parser_ir_version: 2,
             resolver_config_hash: "none".into(),
             package_resolution_hash: "none".into(),
             framework_pack_versions: vec![],

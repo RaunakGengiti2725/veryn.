@@ -1652,3 +1652,51 @@ fn completion_escape_keeps_saved_loop_copies_and_internal_clobbers() {
         }
     }
 }
+
+#[test]
+fn region_arrivals_read_the_live_column_at_each_failure() {
+    for reverse in [false, true] {
+        let mut f = F::new("region");
+        let entry = f.b.entry();
+        let (a, b) = (f.b.block(), f.b.block());
+        let (normal, unwind) = if reverse { (b, a) } else { (a, b) };
+        let p = f.b.param("p");
+        let q = f.b.param("q");
+        let first = f.b.temp();
+        let second = f.b.temp();
+        f.import_call(entry, first, "one", vec![]);
+        f.assign(entry, p, l(q));
+        f.import_call(entry, second, "two", vec![l(first)]);
+        f.assign(entry, p, Operand::This);
+        f.b.terminate(
+            entry,
+            Terminator::Region {
+                marks: vec![0, 2],
+                normal,
+                unwind,
+            },
+        );
+        f.b.terminate(normal, Terminator::Return(Some(l(p))));
+        f.b.terminate(unwind, Terminator::Return(Some(l(p))));
+        let ir = f.finish();
+        let values = vn(&ir);
+        assert!(values.cfg().live_in(entry, p));
+        assert_eq!(values.cfg().preds(unwind), [entry]);
+        let phi = &values.block(unwind).unwrap().phis[0];
+        assert_eq!(
+            phi.inputs
+                .iter()
+                .map(|i| (i.from, i.failure, i.value))
+                .collect::<Vec<_>>(),
+            [
+                (Some(entry), Some(0), values.param(0).unwrap()),
+                (Some(entry), Some(2), values.param(1).unwrap())
+            ]
+        );
+        let text = values.render(&ir);
+        assert!(
+            text.contains("  phi(p)@b2 = phi(b0@0: p#0, b0@2: q#0)\n"),
+            "{text}"
+        );
+    }
+}

@@ -290,14 +290,13 @@ fn needs_selection(
     }
     let sink = cx.sink.at;
     let relevant = dm::ancestors(&analysis.values, sink.block);
-    let repeats = cx.function.blocks()[sink.block.index()]
-        .terminator()
-        .successors()
-        .iter()
-        .any(|b| relevant.contains(b));
     for (site, (at, instr)) in &calls.sites {
-        if !relevant.contains(&at.block)
-            || (!repeats && at.block == sink.block && at.index >= sink.index)
+        if !relevant.contains(&at.block) {
+            continue;
+        }
+        let block = &cx.function.blocks()[at.block.index()];
+        if (at.block != sink.block || at.index >= sink.index)
+            && at.index as usize >= dm::relevant_end(block, &relevant)
         {
             continue;
         }
@@ -364,7 +363,7 @@ fn witness(
             if i + 1 == path.len() && at == sink {
                 break;
             }
-            if segment.kill == Some(at) {
+            if segment.kills.contains(&at) {
                 let event = match instr {
                     Instr::Await { .. } => "await".to_owned(),
                     Instr::FieldWrite { field, .. } => format!("field write to {}", field.as_str()),
@@ -380,6 +379,15 @@ fn witness(
             // has already been captured in the literal array.
             if at == read {
                 local = None;
+            }
+            if let Some(dm::Decision::RegionFailure(index)) = segment.decision
+                && index == at.index
+            {
+                steps.push(WitnessStep {
+                    at: cx.location(Point::Instr(at))?,
+                    note: "completion unwind".to_owned(),
+                });
+                break;
             }
             if local.is_some() && instr.dst() == local {
                 let current = vn.instr(at).and_then(|v| v.def);
@@ -400,9 +408,21 @@ fn witness(
                 }
                 previous = current;
             }
+            // A region trace stores only its endpoint. Expand normal
+            // decisions once here, in instruction order, for this witness.
+            if let veryn_core::ir::Terminator::Region { marks, .. } =
+                cx.function.blocks()[block.index()].terminator()
+                && marks.binary_search(&at.index).is_ok()
+            {
+                steps.push(WitnessStep {
+                    at: cx.location(Point::Instr(at))?,
+                    note: "completion normal".to_owned(),
+                });
+            }
         }
         if let Some(decision) = segment.decision {
             let (point, note) = match decision {
+                dm::Decision::RegionFailure(_) => continue,
                 dm::Decision::Branch(branch) => {
                     (Point::Terminator(block), format!("branch {branch}"))
                 }

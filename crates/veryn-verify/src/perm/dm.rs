@@ -31,6 +31,7 @@ pub struct Taint {
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Decision {
     Branch(bool),
+    RegionFailure(u32),
     Completion { at: InstrRef, normal: bool },
 }
 
@@ -39,7 +40,14 @@ pub(super) enum Decision {
 pub(super) struct Segment {
     pub block: BlockId,
     pub decision: Option<Decision>,
-    pub kill: Option<InstrRef>,
+    pub kills: BTreeSet<InstrRef>,
+    prefix: Option<usize>,
+    interval: Kills,
+}
+
+#[derive(Clone, Debug, Default)]
+struct Kills {
+    kill: Option<InstrRef>,
     // Resolve these annotations only when reconstructing a missing path.
     scoped_kills: BTreeMap<ValueId, InstrRef>,
 }
@@ -49,7 +57,7 @@ enum Coverage {
     Scoped(BTreeSet<ValueId>),
 }
 
-impl Segment {
+impl Kills {
     fn record_kills(&mut self, at: InstrRef, before: &Coverage, after: Coverage) {
         match (before, after) {
             (Coverage::Bound(true), Coverage::Bound(false)) => self.kill = Some(at),
@@ -564,21 +572,25 @@ impl Path {
         goal: &Goal<'_>,
         block: BlockId,
         from: Option<BlockId>,
+        failure: Option<u32>,
         history: &mut History,
-    ) {
-        let Some(values) = vn.block(block) else {
-            return;
-        };
+    ) -> Result<(), UnknownCause> {
+        let values = vn.block(block).ok_or(UnknownCause::UnsupportedConstruct)?;
         // Resolve all right-hand sides in the predecessor before replacing
         // any bindings. In a loop several phis can refer to each other.
-        let incoming: BTreeMap<_, _> = values
-            .phis
-            .iter()
-            .filter_map(|phi| {
-                let incoming = phi.inputs.iter().find(|i| i.from == from)?;
-                Some((phi.value, incoming.value))
-            })
-            .collect();
+        // Every phi uses the same entry/RPO/site order. Locate this
+        // arrival once, even when the handler has many live columns.
+        let mut incoming = BTreeMap::new();
+        if let Some(first) = values.phis.first() {
+            let rank = |source: Option<BlockId>| source.and_then(|b| vn.cfg().position(b));
+            let slot = first
+                .inputs
+                .binary_search_by_key(&(rank(from), failure), |i| (rank(i.from), i.failure))
+                .map_err(|_| UnknownCause::UnsupportedConstruct)?;
+            for phi in &values.phis {
+                incoming.insert(phi.value, phi.inputs[slot].value);
+            }
+        }
         let selected: Vec<_> = incoming
             .iter()
             .map(|(&phi, &input)| (phi, self.inputs.value(input)))
@@ -589,11 +601,11 @@ impl Path {
                 .filter_map(|(&phi, input)| Some((phi, *map.get(input)?)))
                 .collect::<Vec<_>>()
         };
+        let entry = vn.handler_inputs(block).unwrap_or(&values.entry);
         let loads: BTreeMap<_, _> = if self.loads.is_empty() {
             BTreeMap::new()
         } else {
-            values
-                .entry
+            entry
                 .iter()
                 .filter_map(|id| {
                     let source = incoming.get(id).unwrap_or(id);
@@ -602,7 +614,7 @@ impl Path {
                 .collect()
         };
         let keys = carried(&self.keys);
-        self.carry(&values.entry, &incoming, history);
+        self.carry(entry, &incoming, history);
         for phi in &values.phis {
             self.redefine(vn, phi.value);
         }
@@ -617,6 +629,7 @@ impl Path {
                 |fact: &FactKey, _: &mut super::Derivations| inputs.matches(fact, goal, &resources);
             self.live.retain(retain);
         }
+        Ok(())
     }
 
     /// Pick a live representative before reusing any definition id. This
@@ -1319,6 +1332,9 @@ struct Node {
 
 #[derive(Default)]
 struct Work {
+    // Persistent chain of nonempty intervals. An exceptional edge shares
+    // its successful prefix without cloning all earlier annotations.
+    prefixes: Vec<(Option<usize>, Kills)>,
     nodes: Vec<Node>,
     entries: BTreeMap<BlockId, BTreeMap<StateKey, usize>>,
     queue: BTreeSet<(u32, usize)>,
@@ -1348,8 +1364,12 @@ impl Work {
             return Ok(());
         };
         let from = node.prev.as_ref().map(|prev| prev.segment.block);
+        let failure = match node.prev.as_ref().and_then(|p| p.segment.decision) {
+            Some(Decision::RegionFailure(index)) => Some(index),
+            _ => None,
+        };
         node.path
-            .enter(vn, goal, node.block, from, &mut node.history);
+            .enter(vn, goal, node.block, from, failure, &mut node.history)?;
         node.history.select(&node.path.inputs, goal);
         let entries = self.entries.entry(node.block).or_default();
         node.history
@@ -1393,8 +1413,20 @@ impl Work {
             id = prev.parent;
         }
         for step in &mut steps {
-            if let Some(&at) = step.scoped_kills.get(&resource) {
-                step.kill = Some(at);
+            let mut current = Some((step.prefix, &step.interval));
+            while let Some((prefix, interval)) = current {
+                if let Some(at) = interval
+                    .scoped_kills
+                    .get(&resource)
+                    .copied()
+                    .or(interval.kill)
+                {
+                    step.kills.insert(at);
+                }
+                current = prefix.map(|id| {
+                    let (prev, kills) = &self.prefixes[id];
+                    (*prev, kills)
+                });
             }
         }
         steps.reverse();
@@ -1457,7 +1489,7 @@ fn completion_retry(cx: &Context<'_>, vn: &ValueNumbering, selector: ValueId) ->
             header |= headers.contains(&block);
             completion |= matches!(
                 cx.function.blocks()[block.index()].terminator(),
-                Terminator::Completion { .. }
+                Terminator::Completion { .. } | Terminator::Region { .. }
             );
             for &pred in vn.cfg().preds(block) {
                 cycle |= pred == block;
@@ -1472,6 +1504,26 @@ fn completion_retry(cx: &Context<'_>, vn: &ValueNumbering, selector: ValueId) ->
         }
     }
     None
+}
+
+/// Exclusive end of work that can reach another observation. A region
+/// may retry only via its early failures, leaving its suffix irrelevant.
+pub(super) fn relevant_end(body: &veryn_core::ir::Block, relevant: &BTreeSet<BlockId>) -> usize {
+    match body.terminator() {
+        Terminator::Region {
+            marks,
+            normal,
+            unwind,
+        } if !relevant.contains(normal) => {
+            if relevant.contains(unwind) {
+                marks.last().map_or(0, |&i| i as usize + 1)
+            } else {
+                0
+            }
+        }
+        term if term.successors().iter().any(|b| relevant.contains(b)) => body.instrs().len() + 1,
+        _ => 0,
+    }
 }
 
 pub(super) fn solve(
@@ -1523,18 +1575,16 @@ pub(super) fn solve(
         let mut segment = Segment {
             block,
             decision: None,
-            kill: None,
-            scoped_kills: BTreeMap::new(),
+            kills: BTreeSet::new(),
+            prefix: None,
+            interval: Kills::default(),
         };
         let mut completion = None;
         let term = body.terminator();
         let targets = term.successors();
-        let stop = block == sink.block && !targets.iter().any(|target| relevant.contains(target));
-        let transfers = if stop {
-            sink.index as usize
-        } else {
-            body.instrs().len() + 1
-        };
+        let end = relevant_end(body, &relevant);
+        let stop = block == sink.block && end <= sink.index as usize;
+        let transfers = if stop { sink.index as usize } else { end };
         if let Err(cause) = limits.transfers.charge(transfers) {
             return Ok(Err(cause));
         }
@@ -1566,16 +1616,60 @@ pub(super) fn solve(
             let live = path.coverage(vn, goal);
             solver.effects(&mut path, at, instr, &mut history)?;
             if body.completes(index) {
-                completion = Some((at, instr, live));
-                break;
+                let Terminator::Region { unwind, .. } = term else {
+                    completion = Some((at, instr, live));
+                    break;
+                };
+                if relevant.contains(unwind) {
+                    let mut failed = path.clone();
+                    let mut causes = history.clone();
+                    if let Instr::Await { src, .. } = instr
+                        && let Some(promise) = value_at(vn, Point::Instr(at), src)
+                    {
+                        failed.reject(&mut causes, promise);
+                    }
+                    let mut prefix = segment.clone();
+                    prefix.decision = Some(Decision::RegionFailure(at.index));
+                    prefix
+                        .interval
+                        .record_kills(at, &live, failed.coverage(vn, goal));
+                    let next = Node {
+                        block: *unwind,
+                        path: failed,
+                        history: causes,
+                        prev: Some(Prev {
+                            parent: id,
+                            segment: prefix,
+                            rank: (pos, index + 1),
+                        }),
+                    };
+                    if let Err(cause) = work.enqueue(vn, goal, next, limits.max_dm_states) {
+                        return Ok(Err(cause));
+                    }
+                }
+                if !stop && index + 1 == end {
+                    break;
+                }
             }
             solver.success(&mut path, at, instr, &mut history)?;
-            segment.record_kills(at, &live, path.coverage(vn, goal));
+            segment
+                .interval
+                .record_kills(at, &live, path.coverage(vn, goal));
+            if body.completes(index)
+                && (segment.interval.kill.is_some() || !segment.interval.scoped_kills.is_empty())
+            {
+                let previous = segment.prefix.replace(work.prefixes.len());
+                work.prefixes
+                    .push((previous, std::mem::take(&mut segment.interval)));
+            }
         }
-        if stop {
+        if stop || end <= body.instrs().len() {
             continue;
         }
         for (edge, target) in targets.into_iter().enumerate() {
+            if edge != 0 && matches!(term, Terminator::Region { .. }) {
+                continue;
+            }
             if !relevant.contains(&target) {
                 continue;
             }
@@ -1593,7 +1687,9 @@ pub(super) fn solve(
                     successor.reject(&mut causes, id);
                 }
                 // Normal generation can mask a kill on the unwind edge.
-                segment.record_kills(at, live, successor.coverage(vn, goal));
+                segment
+                    .interval
+                    .record_kills(at, live, successor.coverage(vn, goal));
             } else if let Terminator::Branch { cond, .. } = term {
                 segment.decision = Some(Decision::Branch(edge == 0));
                 if edge == 0

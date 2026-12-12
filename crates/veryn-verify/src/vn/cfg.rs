@@ -159,10 +159,19 @@ fn liveness(function: &FunctionIr, rpo: &[BlockId]) -> Vec<Vec<bool>> {
     let locals = function.locals().len();
     let mut uses = vec![vec![false; locals]; blocks.len()];
     let mut defs = vec![vec![false; locals]; blocks.len()];
+    // Only definitions preceding the first possible failure screen
+    // handler reads from the block entry. Later failures see a subset
+    // of those entry locals, even when the normal suffix redefines them.
+    let mut before_failure = vec![None; blocks.len()];
     for block in rpo {
         let (uses, defs) = (&mut uses[block.index()], &mut defs[block.index()]);
         let body = &blocks[block.index()];
-        for instr in body.instrs() {
+        for (index, instr) in body.instrs().iter().enumerate() {
+            if let Terminator::Region { marks, unwind, .. } = body.terminator()
+                && index == marks[0] as usize
+            {
+                before_failure[block.index()] = Some((*unwind, defs.clone()));
+            }
             for read in instr_reads(instr) {
                 if !defs[read.index()] {
                     uses[read.index()] = true;
@@ -191,7 +200,11 @@ fn liveness(function: &FunctionIr, rpo: &[BlockId]) -> Vec<Vec<bool>> {
             }
             for index in 0..locals {
                 live[index] =
-                    uses[block.index()][index] || (live[index] && !defs[block.index()][index]);
+                    uses[block.index()][index]
+                        || (live[index] && !defs[block.index()][index])
+                        || before_failure[block.index()].as_ref().is_some_and(
+                            |(handler, defined)| live_in[handler.index()][index] && !defined[index],
+                        );
             }
             if live != live_in[block.index()] {
                 live_in[block.index()] = live;

@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use veryn_core::evidence::UnknownCause;
 use veryn_core::fact::MayEffectMask;
-use veryn_core::ir::{BlockId, Field, FunctionIr, InstrRef, Point};
+use veryn_core::ir::{BlockId, Field, FunctionIr, InstrRef, Point, Terminator};
 
 use super::closure::Closure;
 use super::compile::{LoaderSpreads, Resource};
@@ -160,6 +160,7 @@ pub(super) fn with_principal(
             continue;
         };
         let mut flow = incoming.fold(first.clone(), intersect);
+        let mut failures = Vec::new();
         for (index, instr) in body.instrs().iter().enumerate() {
             // The IR builder bounds the instruction count by u32::MAX.
             let at = InstrRef {
@@ -173,12 +174,16 @@ pub(super) fn with_principal(
             let split = body.completes(index);
             transfer.effects(&mut flow, at, instr, split);
             loaders.invalidate(&mut flow, &values, at);
-            if !split {
+            if split && let Terminator::Region { unwind, .. } = body.terminator() {
+                failures.push((*unwind, transfer.failure(flow.clone(), at, instr)));
+            }
+            if !split || matches!(body.terminator(), Terminator::Region { .. }) {
                 transfer.success(&mut flow, &loaders, at, instr);
             }
         }
         before.insert(Point::Terminator(block), flow.state.clone());
-        let edges = transfer.edges(block, body, &loaders, flow);
+        let mut edges = transfer.edges(block, body, &loaders, flow);
+        edges.extend(failures);
         if exits[block.index()] != edges {
             for (target, _) in &edges {
                 if let Some(next) = cfg.position(*target) {

@@ -7,7 +7,7 @@
 //!
 //! - Instructions: [`Instr`] (`Assign`, `Call`, `Await`, `FieldRead`, `FieldWrite`, `Alloc`,
 //!   `Unsupported`).
-//! - Terminators: [`Terminator`] (`Goto`, `Branch`, `Completion`, `Return`, `Throw`, `Unknown`).
+//! - Terminators: [`Terminator`] (`Goto`, `Branch`, `Completion`, `Region`, `Return`, `Throw`, `Unknown`).
 //! - Operands: [`Operand`] (`Local`, `Const`, `This`).
 //!
 //! Functions are built with [`FunctionBuilder`], which validates the graph and computes the
@@ -322,6 +322,17 @@ pub enum Terminator {
         /// The call threw or the await rejected.
         unwind: BlockId,
     },
+    /// A straight-line protected sequence. Each marked operation may
+    /// transfer to the same handler after its input effects. Success
+    /// continues at the following instruction, including any suffix.
+    Region {
+        /// Nonempty, strictly increasing zero-based call or await indices.
+        marks: Vec<u32>,
+        /// The entire block completed successfully.
+        normal: BlockId,
+        /// The handler receives the state at the particular failed mark.
+        unwind: BlockId,
+    },
     /// Return, with a value if one is given.
     Return(Option<Operand>),
     /// Throw a value out of the function.
@@ -336,7 +347,9 @@ impl Terminator {
         match self {
             Self::Goto(target) => vec![*target],
             Self::Branch { then_, else_, .. } => vec![*then_, *else_],
-            Self::Completion { normal, unwind } => vec![*normal, *unwind],
+            Self::Completion { normal, unwind } | Self::Region { normal, unwind, .. } => {
+                vec![*normal, *unwind]
+            }
             Self::Return(_) | Self::Throw(_) | Self::Unknown(_) => Vec::new(),
         }
     }
@@ -355,10 +368,15 @@ impl Block {
         &self.instrs
     }
 
-    /// Whether this instruction supplies the block's two completion edges.
+    /// Whether this instruction has an explicit failure path.
     pub fn completes(&self, index: usize) -> bool {
-        matches!(self.term, Terminator::Completion { .. })
-            && index.checked_add(1) == Some(self.instrs.len())
+        match &self.term {
+            Terminator::Completion { .. } => index.checked_add(1) == Some(self.instrs.len()),
+            Terminator::Region { marks, .. } => {
+                u32::try_from(index).is_ok_and(|i| marks.binary_search(&i).is_ok())
+            }
+            _ => false,
+        }
     }
 
     /// The terminator.

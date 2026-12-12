@@ -112,6 +112,7 @@ impl FunctionBuilder {
             blocks: finished.len(),
             key: &key,
             block_id: BlockId(0),
+            index: 0,
             results: super::completion::Results::collect(&finished)?,
         };
         for name in &locals {
@@ -134,6 +135,7 @@ impl FunctionBuilder {
             let block_id = BlockId(index_u32(block_index));
             check.block_id = block_id;
             for (index, instr) in block.instrs.iter().enumerate() {
+                check.index = index;
                 check.instr(instr)?;
                 if let Some(dst) = instr.dst() {
                     definitions[dst.index()] += 1;
@@ -148,6 +150,7 @@ impl FunctionBuilder {
                     });
                 }
             }
+            check.index = block.instrs.len();
             check.terminator(&block.term)?;
             if let Terminator::Unknown(reason) = block.term {
                 unsupported.push(UnsupportedSite {
@@ -208,6 +211,7 @@ struct Check<'a> {
     blocks: usize,
     key: &'a SemanticKey,
     block_id: BlockId,
+    index: usize,
     results: super::completion::Results,
 }
 
@@ -230,7 +234,7 @@ impl Check<'_> {
 
     fn read(&mut self, local: LocalId) -> Result<(), IrError> {
         self.local(local)?;
-        self.results.read(self.block_id, local);
+        self.results.read(self.block_id, self.index, local);
         Ok(())
     }
 
@@ -288,7 +292,8 @@ impl Check<'_> {
     fn terminator(&mut self, term: &Terminator) -> Result<(), IrError> {
         match term {
             Terminator::Goto(target) => self.block(*target),
-            Terminator::Completion { normal, unwind } => {
+            Terminator::Completion { normal, unwind }
+            | Terminator::Region { normal, unwind, .. } => {
                 self.block(*normal)?;
                 self.block(*unwind)
             }

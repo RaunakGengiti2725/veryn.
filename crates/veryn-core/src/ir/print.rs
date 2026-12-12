@@ -408,6 +408,16 @@ impl Display for TerminatorText<'_> {
                 f.write_str(", ")?;
                 naming.block(f, *else_)
             }
+            Terminator::Region {
+                marks,
+                normal,
+                unwind,
+            } => {
+                write!(f, "region {marks:?} normal ")?;
+                naming.block(f, *normal)?;
+                f.write_str(", unwind ")?;
+                naming.block(f, *unwind)
+            }
             Terminator::Completion { normal, unwind } => {
                 f.write_str("completion normal ")?;
                 naming.block(f, *normal)?;

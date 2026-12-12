@@ -2562,3 +2562,61 @@ fn a_possible_escape_does_not_replace_a_captured_child() {
         }
     }
 }
+
+#[test]
+fn region_keeps_each_completed_intervals_invalidation() {
+    let text = triggers("\"await\"");
+    for reverse in [false, true] {
+        for compact in [false, true] {
+            let (mut f, u, w) = basic();
+            let mut targets = [f.b.block(), f.b.block()];
+            if reverse {
+                targets.reverse();
+            }
+            let [normal, unwind] = targets;
+            f.b.terminate(unwind, Terminator::Throw(Operand::This));
+            f.guard("admin", &[u, w]);
+            f.wait(w);
+            if !compact {
+                let next = f.b.block();
+                f.end(Terminator::Completion {
+                    normal: next,
+                    unwind,
+                });
+                f.at = next;
+            }
+            f.guard("admin", &[u, w]);
+            f.wait(w);
+            f.end(if compact {
+                Terminator::Region {
+                    marks: vec![1, 3],
+                    normal,
+                    unwind,
+                }
+            } else {
+                Terminator::Completion { normal, unwind }
+            });
+            f.at = normal;
+            save_call(&mut f, w);
+            let f = f.finish();
+            let result = check(&f, &text);
+            let second = if compact { 103 } else { 161 };
+            let kill = "await invalidated the permission for ws#0";
+            missing(
+                &result,
+                &[
+                    (101, 5, kill),
+                    (101, 5, "completion normal"),
+                    (second, 5, kill),
+                    (second, 5, "completion normal"),
+                ],
+            );
+            let stable = check(&f, ADMIN);
+            proof(&stable);
+            assert_eq!(body(&stable).fact_origins.len(), 2);
+        }
+    }
+}
+
+#[path = "region.rs"]
+mod region;

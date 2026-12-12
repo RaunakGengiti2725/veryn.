@@ -132,7 +132,8 @@ fn rejection_of_a_swapping_phi_retires_possible_or_selected_sources() {
                 .insert((id, when), BTreeSet::from([note.clone()]));
         }
         for (from, chosen, kept) in [(entry, p, q), (back, q, p), (back, p, q)] {
-            path.enter(vn, &goal, header, Some(from), &mut history);
+            path.enter(vn, &goal, header, Some(from), None, &mut history)
+                .unwrap();
             assert_eq!(path.result(selected), chosen);
             assert_eq!(path.result(opposite), kept);
             for context_only in [false, true] {
@@ -188,5 +189,169 @@ fn rejection_of_a_swapping_phi_retires_possible_or_selected_sources() {
         assert!(
             saved.dependencies.is_empty() && saved.pending.is_empty() && notes.deferred.is_empty()
         );
+    }
+}
+
+// Measure DM directly. Its own smaller transfer limit would otherwise
+// be hidden behind the whole-function MUST budget in the public check.
+#[test]
+fn region_charges_only_prefixes_that_can_reach_the_observation() {
+    use crate::budget::Budget;
+    use crate::perm::compile::Sink;
+    use crate::policy::ParamRole;
+    use veryn_core::id::ContentDigest;
+    for reverse in [false, true] {
+        for (shape, n) in [8, 9, 64]
+            .into_iter()
+            .flat_map(|n| ["linear", "split", "compact"].map(|s| (s, n)))
+            .chain([("before", 3), ("after", 3)])
+        {
+            let key = SemanticKey::new(RepoPath::new("calls.ts").unwrap(), "f", 0).unwrap();
+            let mut b = FunctionBuilder::new(key.clone());
+            let mut at = b.entry();
+            b.param("user");
+            let w = b.param("ws");
+            let retry = matches!(shape, "before" | "after");
+            let sink_index = if shape == "before" { 1 } else { n };
+            let mut targets: Vec<_> = (0..match shape {
+                "linear" => 0,
+                "split" => n + 1,
+                _ => 2,
+            })
+                .map(|_| b.block())
+                .collect();
+            if reverse {
+                targets.reverse();
+            }
+            let mut index = 0;
+            let mut observed = None;
+            for i in 0..=if retry { n + 5 } else { n } {
+                let site = SiteKey::new(
+                    key.clone(),
+                    if i == sink_index {
+                        SiteKind::Sink
+                    } else {
+                        SiteKind::Call
+                    },
+                    "read",
+                    i as u32,
+                );
+                if i == sink_index {
+                    observed = Some(Sink {
+                        at: InstrRef { block: at, index },
+                        site: site.clone(),
+                        principal: ParamRole {
+                            index: 0,
+                            field: None,
+                        },
+                        resource: Resource::Argument {
+                            index: 0,
+                            field: None,
+                        },
+                        action: "update".into(),
+                    });
+                }
+                let dst = b.temp();
+                b.push(
+                    at,
+                    Instr::Call {
+                        dst,
+                        site,
+                        callee: Callee::Import {
+                            specifier: "./ops".into(),
+                            imported_name: "read".into(),
+                            member_path: vec![],
+                        },
+                        args: vec![Local(w)],
+                    },
+                );
+                index += 1;
+                if shape == "split" && i < n {
+                    let normal = targets[i];
+                    b.terminate(
+                        at,
+                        Terminator::Completion {
+                            normal,
+                            unwind: targets[n],
+                        },
+                    );
+                    at = normal;
+                    index = 0;
+                } else if shape == "compact" && i + 1 == n {
+                    b.terminate(
+                        at,
+                        Terminator::Region {
+                            marks: (0..n as u32).collect(),
+                            normal: targets[0],
+                            unwind: targets[1],
+                        },
+                    );
+                    at = targets[0];
+                    index = 0;
+                }
+            }
+            if retry {
+                b.terminate(
+                    at,
+                    Terminator::Region {
+                        marks: vec![0, 2],
+                        normal: targets[0],
+                        unwind: targets[1],
+                    },
+                );
+                b.terminate(targets[1], Terminator::Goto(at));
+                at = targets[0];
+            } else if let Some(&handler) = targets.last() {
+                b.terminate(handler, Terminator::Return(None));
+            }
+            b.terminate(at, Terminator::Return(None));
+            let f = b.finish().unwrap();
+            let policy=crate::policy::parse("schema_version=0\n[[non_guard]]\ncallee={import=\"./ops\",name=\"read\"}\npure=true").unwrap();
+            let a = must::analyze(&f, &policy, Budget::default()).unwrap();
+            let sink = observed.unwrap();
+            let cx = Context {
+                function: &f,
+                policy: &policy,
+                sink: &sink,
+                locations: &BTreeMap::new(),
+                inputs: ContentDigest::snapshot("calls"),
+            };
+            let resource = a.values.param(1).unwrap();
+            let goal = Goal {
+                principal: a.values.param(0).unwrap(),
+                resource,
+                candidates: BTreeSet::from([resource]),
+                action: &sink.action,
+                read: (sink.at, Some(w)),
+            };
+            let run = |cost, cap| {
+                solve(
+                    &cx,
+                    &a,
+                    &goal,
+                    Limits {
+                        transfers: Budget {
+                            max_transfers_per_fn: cost,
+                        },
+                        max_dm_states: cap,
+                    },
+                    &Omissions::default(),
+                )
+                .unwrap()
+            };
+            let cost = match shape {
+                "linear" => n,
+                "split" => 2 * n,
+                "compact" => n + 1,
+                _ => 4,
+            };
+            let outcome = run(cost, 1).unwrap();
+            assert!(outcome.definitely_missing());
+            assert_eq!((outcome.sink_states, outcome.max_states), (1, 1));
+            for (limit, cap) in [(cost - 1, 1), (cost, 0)] {
+                assert_eq!(run(limit, cap).unwrap_err(), UnknownCause::BudgetExceeded);
+            }
+            eprintln!("shape={shape} n={n} reverse={reverse} DM={cost} max=1 sink=1");
+        }
     }
 }
