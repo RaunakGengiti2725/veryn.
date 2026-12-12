@@ -132,6 +132,7 @@ struct Index<'s, 'a> {
     deep: BTreeSet<NodeId>,
     direct_eval: BTreeSet<u32>,
     iteration_writes: BTreeSet<SymbolId>,
+    switch_initializers: BTreeMap<SymbolId, Span>,
 }
 impl Index<'_, '_> {
     fn location(&self, span: Span) -> Location {
@@ -234,6 +235,7 @@ fn lower_module(
         deep: BTreeSet::new(),
         direct_eval: BTreeSet::new(),
         iteration_writes: BTreeSet::new(),
+        switch_initializers: BTreeMap::new(),
     };
     let mut functions = symbols.functions.iter();
     let mut calls = symbols.calls.iter();
@@ -259,6 +261,7 @@ fn lower_module(
                 );
                 continue;
             }
+            AstKind::VariableDeclaration(v) => index.record_switch_initializers(id, v),
             AstKind::ForInStatement(f) => index.record_iteration_write(&f.left),
             AstKind::ForOfStatement(f) => index.record_iteration_write(&f.left),
             AstKind::CallExpression(_) | AstKind::NewExpression(_) => {
