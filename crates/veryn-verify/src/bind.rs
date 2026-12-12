@@ -102,6 +102,7 @@ struct Scope<'a> {
     map: &'a SourceMap,
     points: Locations,
     calls: BTreeMap<&'a SiteKey, (InstrRef, &'a Callee, usize)>,
+    loader_spreads: compile::LoaderSpreads<'a>,
 }
 
 impl<'a> Scope<'a> {
@@ -109,6 +110,7 @@ impl<'a> Scope<'a> {
         lowered: &'a Lowered,
         key: &SemanticKey,
         policy: &'a Policy,
+        model: &CallModel<'a>,
         inputs: ContentDigest,
     ) -> Result<Self, compile::Error> {
         let map = lowered
@@ -155,6 +157,25 @@ impl<'a> Scope<'a> {
                     .unwrap_or(UnknownCause::UnsupportedConstruct),
             );
         }
+        // A spread import is opaque in the IR. Keep exact indexed identity
+        // solely for key-position and context diagnostics on its awaited row.
+        let mut loader_spreads = BTreeMap::new();
+        if !map.spread.is_empty() {
+            for call in &lowered.symbols.calls {
+                if call.site.function() == key
+                    && !call.construction
+                    && let Some(target) = &call.resolved
+                    && let CallClass::Loader(rule) = model.classify(target)
+                    && let Some((_, Callee::Opaque { .. }, _)) = calls.get(&call.site)
+                    && let Some(spreads) = map.spread.get(&call.site)
+                {
+                    let shifted = spreads
+                        .iter()
+                        .any(|&i| i <= rule.returns_row.key_arg as usize);
+                    loader_spreads.insert(call.site.clone(), (rule, shifted));
+                }
+            }
+        }
         Ok(Self {
             policy,
             inputs,
@@ -163,6 +184,7 @@ impl<'a> Scope<'a> {
             map,
             points,
             calls,
+            loader_spreads,
         })
     }
 
@@ -218,6 +240,7 @@ impl<'a> Scope<'a> {
                     &self.points,
                     self.inputs,
                     Limits::default(),
+                    &self.loader_spreads,
                 );
             }
         }
@@ -267,7 +290,7 @@ pub(crate) fn collect(
         let scope = match scopes.entry(key) {
             std::collections::btree_map::Entry::Occupied(e) => e.into_mut(),
             std::collections::btree_map::Entry::Vacant(e) => {
-                e.insert(Scope::new(lowered, key, policy, inputs)?)
+                e.insert(Scope::new(lowered, key, policy, model, inputs)?)
             }
         };
         let source = scope

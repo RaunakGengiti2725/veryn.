@@ -473,7 +473,7 @@ fn opaque_spread_or_computed_guard_never_creates_a_proof() {
 }
 
 #[test]
-fn sql_remains_unmodeled_and_loader_does_not_grant_equal() {
+fn sql_remains_unmodeled_and_awaited_loader_binds_only_the_guarded_key() {
     let text = format!(
         r#"{HEADER}{SINK}
 [[loader]]
@@ -492,10 +492,41 @@ action_for = {{ UPDATE="update" }}
     let ts = format!(
         "{IMPORTS}import {{fetch,query}} from './db';export async function run(u,id){{ const row=await fetch(id);admin(u,id); save(row.id); query('',[]) }}"
     );
-    let r = analyze(&text, &ts);
-    assert_eq!(r.coverage.unmodeled_sinks.len(), 1);
-    assert_eq!(r.obligations.len(), 1);
-    assert_eq!(r.obligations[0].task.state, MISS);
+    let check = |source: &str| {
+        let r = analyze(&text, source);
+        assert_eq!(r.coverage.unmodeled_sinks.len(), 1);
+        assert_eq!(r.obligations.len(), 1);
+        r.obligations.into_iter().next().unwrap()
+    };
+    let positive = check(&ts);
+    assert_eq!(positive.task.state, PROOF);
+    assert!(positive.task.requirement.candidates.contains("id#0"));
+    let item = evidence(&positive);
+    assert_eq!(item.fact_origins.len(), 1);
+    assert_eq!(item.fact_origins.first().unwrap().fact, "Admin(u#0,id#0)");
+    assert!(item.path_witness.is_none());
+
+    for (source, guarded) in [
+        (ts.replace("await fetch(id)", "fetch(id)"), true),
+        (
+            ts.replace("run(u,id)", "run(u,id,other)")
+                .replace("fetch(id)", "fetch(other)"),
+            true,
+        ),
+        (ts.replace("admin(u,id);", ""), false),
+    ] {
+        let negative = check(&source);
+        assert_eq!(negative.task.state, MISS, "{source}");
+        let item = evidence(&negative);
+        assert!(item.path_witness.is_some());
+        assert!(item.fact_origins.is_empty());
+        if guarded {
+            assert_eq!(item.near_misses.len(), 1);
+            assert_eq!(item.near_misses.first().unwrap().covers, "id#0");
+        } else {
+            assert!(item.near_misses.is_empty());
+        }
+    }
 }
 
 #[test]

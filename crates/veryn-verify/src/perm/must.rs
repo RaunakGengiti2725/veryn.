@@ -11,6 +11,8 @@ use veryn_core::fact::MayEffectMask;
 use veryn_core::ir::{BlockId, Field, FunctionIr, InstrRef, Point};
 
 use super::closure::Closure;
+use super::compile::{LoaderSpreads, Resource};
+use super::loader::Loaders;
 use super::transfer::{CallModel, Flow, Projections, Transfer};
 use super::{Facts, OriginKey, State, Triggers};
 use crate::budget::Budget;
@@ -25,6 +27,7 @@ pub struct Analysis {
     before: BTreeMap<Point, Arc<State>>,
     /// Current projection bindings at calls, for the shared guard and sink roles.
     pub(super) projections: BTreeMap<InstrRef, Projections>,
+    pub(super) loaders: Loaders,
 }
 
 impl Analysis {
@@ -44,7 +47,7 @@ fn meet(left: &mut Facts, right: &Facts) {
         let mut triggers = Triggers::new();
         for (origin, incoming) in origins.iter().chain(other) {
             match origin {
-                OriginKey::Guard(site) => {
+                OriginKey::Guard(site) | OriginKey::Loader(site) => {
                     sites.insert(site.clone());
                 }
                 OriginKey::Join(joined) => sites.extend(joined.iter().cloned()),
@@ -62,6 +65,7 @@ fn intersect(mut left: Flow, right: &Flow) -> Flow {
         .unsupported
         .extend(right.state.unsupported.iter().cloned());
     meet(&mut state.facts, &right.state.facts);
+    left.loaders.retain(|id| right.loaders.contains(id));
     left.pending.retain(|key, pending| {
         let Some(other) = right.pending.get(key) else {
             return false;
@@ -109,7 +113,7 @@ pub fn analyze(
     policy: &Policy,
     budget: Budget,
 ) -> Result<Analysis, UnknownCause> {
-    with_principal(function, policy, budget, None, None)
+    with_principal(function, policy, budget, None, None, None, None)
 }
 
 pub(super) fn with_principal(
@@ -118,6 +122,8 @@ pub(super) fn with_principal(
     mut budget: Budget,
     principal: Option<&ParamRole>,
     projection: Option<vn::Projection>,
+    resource: Option<&Resource>,
+    spreads: Option<&LoaderSpreads<'_>>,
 ) -> Result<Analysis, UnknownCause> {
     let calls = CallModel::new(policy);
     let point = projection.as_ref().map(|query| query.at);
@@ -125,6 +131,7 @@ pub(super) fn with_principal(
         vn::number_with_projection(function, &calls, vn::Limits::default(), projection)
             .map_err(|vn::VnError::BudgetExceeded { .. }| UnknownCause::BudgetExceeded)?;
     let entry = entry_flow(&mut values, policy, principal);
+    let loaders = Loaders::new(function, policy, &calls, &mut values, resource, spreads);
     let mut projections = BTreeMap::new();
     let cfg = values.cfg();
     let transfer = Transfer {
@@ -163,6 +170,7 @@ pub(super) fn with_principal(
                 projections.insert(at, flow.projections.clone());
             }
             transfer.step(&mut flow, at, instr);
+            loaders.step(&mut flow, &values, at);
         }
         before.insert(Point::Terminator(block), flow.state.clone());
         let edges = transfer.edges(block, body.terminator(), flow);
@@ -191,5 +199,6 @@ pub(super) fn with_principal(
         before,
         effects,
         projections,
+        loaders,
     })
 }

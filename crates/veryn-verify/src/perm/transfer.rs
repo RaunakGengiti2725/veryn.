@@ -132,6 +132,10 @@ impl vn::CallModel for CallModel<'_> {
     fn effect(&self, callee: &Callee, _: &SiteKey) -> CallEffect {
         self.classify(callee).effect()
     }
+
+    fn returns_row(&self, callee: &Callee) -> bool {
+        matches!(self.classify(callee), CallClass::Loader(_))
+    }
 }
 
 /// Resolve an operand at its use, including copies of guard results.
@@ -166,6 +170,8 @@ pub(super) struct Flow {
     pub state: Arc<State>,
     /// Delayed proofs must also survive any intervening invalidations.
     pub pending: Pending,
+    /// Loader promises whose original key relation has survived on all paths.
+    pub loaders: BTreeSet<ValueId>,
     /// Only projections supplied by VN and still current on every path.
     pub projections: Projections,
 }

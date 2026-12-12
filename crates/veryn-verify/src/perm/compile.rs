@@ -15,10 +15,13 @@ use super::{
     FactKey, State, dm, must, verdict,
 };
 use crate::budget::Limits;
-use crate::policy::{EntryTarget, ParamRole, Policy, PolicyRule};
+use crate::policy::{EntryTarget, Loader, ParamRole, Policy, PolicyRule};
 use crate::vn::{ValueId, ValueKey};
 
 pub type Locations = BTreeMap<Point, Location>;
+
+/// Diagnostic metadata only. The flag means a spread can shift the key.
+pub(crate) type LoaderSpreads<'a> = BTreeMap<SiteKey, (&'a Loader, bool)>;
 
 /// In the synthetic SQL case the caller supplies the already selected
 /// placeholder value as a call argument, with its original stable binding.
@@ -253,7 +256,13 @@ impl Context<'_> {
         }
     }
 
-    fn run(&self, limits: Limits, force: bool, resolved_entry: bool) -> Result<Evaluation, Error> {
+    fn run(
+        &self,
+        limits: Limits,
+        force: bool,
+        indexed: Option<&LoaderSpreads<'_>>,
+    ) -> Result<Evaluation, Error> {
+        let resolved_entry = indexed.is_some();
         let sink = self.sink;
         let instr = self
             .function
@@ -315,6 +324,8 @@ impl Context<'_> {
             limits.transfers,
             Some(&sink.principal),
             projection,
+            Some(&sink.resource),
+            indexed,
         ) {
             Ok(analysis) => analysis,
             Err(cause) => return verdict::unknown(self, [cause]),
@@ -338,6 +349,7 @@ pub(crate) fn check_bound(
     locations: &Locations,
     inputs: ContentDigest,
     limits: Limits,
+    loader_spreads: &LoaderSpreads<'_>,
 ) -> Result<Evaluation, Error> {
     Context {
         function,
@@ -346,7 +358,7 @@ pub(crate) fn check_bound(
         locations,
         inputs,
     }
-    .run(limits, false, true)
+    .run(limits, false, Some(loader_spreads))
 }
 
 /// Evaluate the obligation, skipping DM when MUST has a proof.
@@ -365,7 +377,7 @@ pub fn check(
         locations,
         inputs,
     }
-    .run(limits, false, false)
+    .run(limits, false, None)
 }
 
 /// Independently solve DM even for a MUST proof, for invariant checking.
@@ -384,5 +396,5 @@ pub fn check_with_dm(
         locations,
         inputs,
     }
-    .run(limits, true, false)
+    .run(limits, true, None)
 }

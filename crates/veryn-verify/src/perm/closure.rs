@@ -11,6 +11,17 @@ use super::{Argument, FactKey, OriginKey, State, Triggers, Unsupported};
 use crate::policy::{BuiltinPredicate, Guard, Implication, Policy, PolicyRule, Term, Trigger};
 use crate::vn::ValueId;
 
+pub(super) fn triggers(info: &crate::policy::PredicateInfo) -> Triggers {
+    info.invalidated_by
+        .iter()
+        .map(|trigger| match trigger {
+            Trigger::AliasMutation => InvalidationKind::AliasMutation,
+            Trigger::Await => InvalidationKind::Await,
+            Trigger::FieldWrite(field) => InvalidationKind::FieldWrite(field.clone()),
+        })
+        .collect()
+}
+
 fn predicate(name: &str) -> PredicateKind {
     match BuiltinPredicate::from_name(name) {
         Some(BuiltinPredicate::Allowed) => PredicateKind::Allowed,
@@ -168,15 +179,7 @@ impl<'a> Closure<'a> {
         let Some(info) = self.policy.predicate(pred) else {
             return state;
         };
-        let triggers: Triggers = info
-            .invalidated_by
-            .iter()
-            .map(|trigger| match trigger {
-                Trigger::AliasMutation => InvalidationKind::AliasMutation,
-                Trigger::Await => InvalidationKind::Await,
-                Trigger::FieldWrite(field) => InvalidationKind::FieldWrite(field.clone()),
-            })
-            .collect();
+        let triggers = triggers(info);
 
         // Keep supported and unsupported paths distinct, even if two chains
         // converge on the very same atom.

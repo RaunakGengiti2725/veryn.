@@ -1,0 +1,700 @@
+//! Inert loader inputs. The permission checks run on the lowered IR.
+use veryn_core::{
+    evidence::UnknownCause as Cause,
+    id::RepoPath,
+    report::Finding,
+    snapshot::{FileEntry, Language, PolicySource, Snapshot},
+    task::{ResolvedClass, TaskState},
+};
+use veryn_verify::cold;
+
+const RULES: &str = r#"schema_version = 0
+[[entrypoint]]
+match = { file="a.ts", export="run" }
+principal = "param:0"
+[[guard]]
+callee = { import="./auth", name="admin" }
+kind = "throws"
+establishes = { pred="Admin", args=["arg:0","arg:1"] }
+[[implies]]
+from = "Admin(p,r)"
+to = "Allowed(p,'update',r)"
+[[sink]]
+callee = { import="./db", name="save" }
+action = "update"
+resource = "arg:0"
+[[loader]]
+callee = { import="./db", name="fetch" }
+arity = 3
+returns_row = { table="t", key_arg=0 }
+[[sink]]
+callee = { import="./db", name="query" }
+sql_arg = 0
+params_arg = 1
+dialect = "sqlite"
+[sink.tables.t]
+key = "id"
+action_for = { UPDATE="update" }
+"#;
+
+const PROOF: TaskState = TaskState::Resolved(ResolvedClass::EstablishedUnderModel);
+const MISS: TaskState = TaskState::Resolved(ResolvedClass::StaticCandidate);
+
+fn source(body: &str) -> String {
+    format!(
+        "import {{admin,equal}} from './auth';
+         import {{fetch,fetch as get,db,save}} from './db';
+         import {{fetch as wrong}} from './other';
+         export async function run(u,id,other,flag,xs) {{\n{body}\n}}"
+    )
+}
+
+fn check(rules: &str, body: &str, state: TaskState) -> Finding {
+    let snapshot = Snapshot::new(
+        [(
+            RepoPath::new("a.ts").unwrap(),
+            FileEntry::new(source(body), Language::TypeScript),
+        )]
+        .into(),
+        Default::default(),
+        Default::default(),
+        PolicySource::new(RepoPath::new("policy.toml").unwrap(), rules),
+    );
+    let mut report = cold::analyze(&snapshot).unwrap();
+    assert_eq!(report.obligations.len(), 1, "{body}");
+    let f = report.obligations.pop().unwrap();
+    assert_eq!(f.task.state, state, "{body}");
+    let evidence = f.task.ledger.evidence_log().next().unwrap().body();
+    assert_eq!(evidence.path_witness.is_some(), state == MISS, "{body}");
+    assert_eq!(!evidence.fact_origins.is_empty(), state == PROOF, "{body}");
+    if let TaskState::Unknown(causes) = state {
+        assert_eq!(evidence.unknown_causes, causes.into_iter().collect());
+    }
+    f
+}
+
+#[test]
+fn loader_exact_call_original_argument_and_fulfilled_projection() {
+    for expr in [
+        "await fetch(id)",
+        "await get(id,other,flag,xs)",
+        "await db.fetch(id)",
+    ] {
+        let policy = if expr.contains("db.") {
+            RULES.replace("name=\"fetch\"", "name=\"db\",method=\"fetch\"")
+        } else {
+            RULES.to_owned()
+        };
+        let body = format!("const row={expr}; admin(u,id); save(row.id)");
+        let f = check(&policy, &body, PROOF);
+        assert!(f.task.requirement.candidates.contains("id#0"));
+        assert_eq!(f.task.requirement.candidates.len(), 2);
+        check(
+            &policy.replace("resource = \"arg:0\"", "resource = \"arg:0.id\""),
+            &body.replace("save(row.id)", "save(row)"),
+            PROOF,
+        );
+    }
+    for body in [
+        "const a=fetch(id); await other; admin(u,id); save(a.id)",
+        "const a=fetch(id); const b=await fetch(other); admin(u,id); save(b.id)",
+        "const a=await wrong(id); admin(u,id); save(a.id)",
+        "const a=await db.fetch(id); admin(u,id); save(a.id)",
+        "const a=await fetch(id); admin(u,id); save(a.name)",
+        "const a=await fetch(id); admin(u,id); save(a)",
+        "let p=fetch(id); p=fetch(other); const a=await p; admin(u,id); save(a.id)",
+        "let p=fetch(id); if(flag) p=fetch(other); const a=await p; admin(u,id); save(a.id)",
+    ] {
+        let f = check(RULES, body, MISS);
+        assert!(!f.task.requirement.candidates.contains("id#0"));
+    }
+    let prefix = "const orig=id; const p=get(id); const copy=p; id=other; const a=await copy;";
+    check(RULES, &format!("{prefix} admin(u,orig); save(a.id)"), PROOF);
+    check(RULES, &format!("{prefix} admin(u,id); save(a.id)"), MISS);
+    check(
+        RULES,
+        "const a=await fetch(id); admin(u,a.id); save(id)",
+        PROOF,
+    );
+}
+
+#[test]
+fn loader_requires_unambiguous_exact_table_and_key() {
+    let body = "const row=await fetch(id); admin(u,id); save(row.id)";
+    let (first, table) = RULES
+        .split_once("[[sink]]\ncallee = { import=\"./db\", name=\"query\" }")
+        .unwrap();
+    check(first, body, MISS);
+    check(&RULES.replace("tables.t", "tables.T"), body, MISS);
+    check(&RULES.replace("key = \"id\"", "key = \"ID\""), body, MISS);
+    let duplicate = format!("[[sink]]\ncallee = {{ import=\"./db\", name=\"other\" }}{table}");
+    check(&format!("{RULES}{duplicate}"), body, PROOF);
+    let conflict = duplicate.replace("key = \"id\"", "key = \"slug\"");
+    check(&format!("{RULES}{conflict}"), body, MISS);
+    check(
+        &format!("{RULES}{conflict}"),
+        &body.replace("row.id", "row.slug"),
+        MISS,
+    );
+    check(
+        &format!("{RULES}{}", conflict.replace("tables.t", "tables.u")),
+        body,
+        PROOF,
+    );
+}
+
+#[test]
+fn loader_repeated_await_cannot_restore_changed_key_or_guard() {
+    let prefix = "const p=fetch(id); const a=await p;";
+    for suffix in [
+        "const b=await p; admin(u,id); save(b.id)",
+        "a.name=other; const b=await p; admin(u,id); save(b.id)",
+        "const b=await fetch(id); b.id=other; admin(u,id); save(a.id)",
+    ] {
+        check(RULES, &format!("{prefix}{suffix}"), PROOF);
+    }
+    for suffix in [
+        "a.id=other; const b=await p; admin(u,id); save(b.id)",
+        "const b=await p; a.id=other; admin(u,id); save(b.id)",
+        "const b=await p; b.id=other; admin(u,id); save(a.id)",
+        "const b=await p; admin(u,a.id); b.id=other; save(a.id)",
+        "const b=await a; b.id=other; admin(u,id); save(a.id)",
+        "const b=await p; admin(u,b.id); a.id=other; save(b.id)",
+        "const b=a; b.id=other; admin(u,id); save(a.id)",
+        "const saved=a.id; a.id=other; admin(u,id); save(saved)",
+        "let b=a; if(flag) b=other; b.id=other; admin(u,id); save(a.id)",
+        "let q=p; if(flag) q=fetch(other); const b=await q; b.id=other; admin(u,id); save(a.id)",
+    ] {
+        check(RULES, &format!("{prefix}{suffix}"), MISS);
+    }
+    for triggers in ["", "\"field_write:name\""] {
+        let rules = format!("{RULES}[[predicate]]\nname=\"Equal\"\ninvalidated_by=[{triggers}]");
+        check(
+            &rules,
+            &format!("{prefix}a.id=other; const b=await p; admin(u,id); save(b.id)"),
+            MISS,
+        );
+        check(
+            &rules,
+            &format!("{prefix}const saved=a.id; a.id=other; admin(u,id); save(saved)"),
+            PROOF,
+        );
+    }
+    let unknown = TaskState::Unknown(vec![Cause::OpaqueCall]);
+    check(
+        RULES,
+        &format!("{prefix}const b=await p; mutate(b); admin(u,id); save(a.id)"),
+        unknown,
+    );
+}
+
+#[test]
+fn loader_await_kill_precedes_generation_and_guards_are_path_sensitive() {
+    let sensitive = format!("{RULES}[[predicate]]\nname=\"Equal\"\ninvalidated_by=[\"await\"]");
+    let prefix = "const p=fetch(id); await other; const a=await p;";
+    check(
+        &sensitive,
+        &format!("{prefix}admin(u,id); save(a.id)"),
+        PROOF,
+    );
+    check(
+        &sensitive,
+        &format!("{prefix}await other; admin(u,id); save(a.id)"),
+        MISS,
+    );
+    check(
+        &sensitive,
+        &format!("{prefix}const b=await p; admin(u,id); save(b.id)"),
+        MISS,
+    );
+    check(
+        RULES,
+        &format!("{prefix}if(flag) admin(u,id); else admin(u,id); save(a.id)"),
+        PROOF,
+    );
+    let f = check(
+        RULES,
+        &format!("{prefix}if(flag) admin(u,id); save(a.id)"),
+        MISS,
+    );
+    assert!(
+        f.task
+            .ledger
+            .evidence_log()
+            .next()
+            .unwrap()
+            .body()
+            .path_witness
+            .as_ref()
+            .unwrap()
+            .steps
+            .iter()
+            .any(|s| s.note == "branch false")
+    );
+}
+
+#[test]
+fn loader_shifted_or_missing_argument_is_local_to_the_awaited_key() {
+    let rules = RULES.replace("key_arg=0", "key_arg=1");
+    let unknown = TaskState::Unknown(vec![Cause::UnboundResource]);
+    for args in ["other", "...xs,id", "other,...xs", "other,...xs,id"] {
+        let prefix = format!("const a=await fetch({args});");
+        let f = check(
+            &rules,
+            &format!("{prefix}admin(u,id); save(a.id)"),
+            unknown.clone(),
+        );
+        assert_eq!(f.taints.len(), 1);
+        assert_eq!(f.taints.first().unwrap().cause, Cause::UnboundResource);
+        check(&rules, &format!("{prefix}admin(u,id); save(id)"), PROOF);
+        check(&rules, &format!("{prefix}admin(u,id); save(a.name)"), MISS);
+    }
+    check(
+        &rules,
+        "const a=await fetch(other,id); admin(u,id); save(a.id)",
+        PROOF,
+    );
+    check(
+        &rules,
+        "const a=await fetch(other,id,...xs); admin(u,id); save(a.id)",
+        MISS,
+    );
+    check(
+        &rules,
+        "const a=await wrong(other,...xs); admin(u,id); save(a.id)",
+        MISS,
+    );
+    check(
+        &rules,
+        "const a=fetch(...xs); admin(u,id); save(a.id)",
+        MISS,
+    );
+    check(
+        &rules,
+        "let p; if(flag) p=fetch(); else p=fetch(...xs); const a=await p; admin(u,id); save(a.id)",
+        unknown,
+    );
+}
+
+#[test]
+fn loader_context_applies_only_to_dependent_keys_even_with_direct_guard() {
+    let table = RULES.replace("sql_arg =", "context=[\"region\"]\nsql_arg =");
+    let loader = RULES.replace("arity =", "context=[\"region\"]\narity =");
+    let predicate =
+        format!("{RULES}[[predicate]]\nname=\"Equal\"\ninvalidated_by=[]\ncontext=[\"region\"]");
+    let contextual = TaskState::Unknown(vec![Cause::ContextUnsupported]);
+    for rules in [&table, &loader, &predicate] {
+        for args in ["id", "id,...xs"] {
+            let prefix = format!("const a=await fetch({args});");
+            for guard in ["id", "a.id"] {
+                let f = check(
+                    rules,
+                    &format!("{prefix}admin(u,{guard}); save(a.id)"),
+                    contextual.clone(),
+                );
+                assert!(f.taints.iter().any(|t| t.cause == Cause::ContextUnsupported
+                    && t.site.as_ref().is_some_and(|s| s.callee_hint() == "fetch")));
+            }
+            check(
+                rules,
+                &format!("{prefix}admin(u,other); save(other)"),
+                PROOF,
+            );
+            check(
+                rules,
+                &format!("{prefix}admin(u,a.name); save(a.name)"),
+                PROOF,
+            );
+        }
+        for args in ["", "...xs"] {
+            for guard in ["id", "a.id"] {
+                check(
+                    rules,
+                    &format!("const a=await fetch({args}); admin(u,{guard}); save(a.id)"),
+                    TaskState::Unknown(vec![Cause::ContextUnsupported, Cause::UnboundResource]),
+                );
+            }
+            check(
+                rules,
+                &format!(
+                    "const unused=await fetch({args}); const a=await fetch(id); admin(u,a.id); save(a.id)"
+                ),
+                contextual.clone(),
+            );
+            check(
+                rules,
+                &format!("const unused=await fetch({args}); admin(u,other); save(other)"),
+                PROOF,
+            );
+        }
+    }
+    let other = &table[table
+        .find("[[sink]]\ncallee = { import=\"./db\", name=\"query\" }")
+        .unwrap()..];
+    check(
+        &format!("{RULES}{}", other.replace("\"query\"", "\"second\"")),
+        "const a=await fetch(id); admin(u,id); save(a.id)",
+        PROOF,
+    );
+}
+
+#[test]
+fn loader_equality_is_direct_only_and_does_not_run_guard_closure() {
+    let rules = format!(
+        r#"{RULES}
+[[guard]]
+callee = {{ import="./auth", name="equal" }}
+kind = "throws"
+establishes = {{ pred="Equal", args=["arg:0","arg:1"] }}
+[[implies]]
+from = "Equal(x,y)"
+to = "Allowed(y,'update',x)"
+"#
+    );
+    check(&rules, "const a=await fetch(u); save(a.id)", MISS);
+    check(&rules, "equal(other,u); save(other)", PROOF);
+    check(
+        &rules,
+        "const a=await fetch(id); equal(id,other); admin(u,other); save(a.id)",
+        MISS,
+    );
+    check(
+        &rules,
+        "const a=await fetch(id); equal(a.id,other); admin(u,other); save(id)",
+        MISS,
+    );
+    check(
+        &rules,
+        "const a=await fetch(id); admin(other,id); save(a.id)",
+        MISS,
+    );
+}
+
+#[test]
+fn loader_synthetic_sql_requires_both_table_and_column_in_either_direction() {
+    use veryn_core::{
+        evidence::Location,
+        id::{ContentDigest, SiteKind},
+        ir::{Instr, Point},
+    };
+    use veryn_verify::{
+        budget::Limits,
+        perm::compile::{self, Resource, Sink},
+        policy,
+    };
+    let path = RepoPath::new("a.ts").unwrap();
+    let rules = policy::parse(RULES).unwrap();
+    for body in [
+        "const a=await fetch(id); admin(u,id); save(a.id)",
+        "const a=await fetch(id); admin(u,a.id); save(id)",
+    ] {
+        // Use neutral hints throughout. Only the IR import may select a rule.
+        let lowered =
+            veryn_lang::ts::lower::file(&path, source(body).as_bytes(), |_| SiteKind::Call)
+                .unwrap();
+        let f = lowered
+            .module
+            .functions()
+            .iter()
+            .find(|f| f.key().qualified_symbol() == "run")
+            .unwrap();
+        let points: compile::Locations = lowered.locations[f.key()]
+            .points
+            .iter()
+            .map(|(&point, loc)| {
+                (
+                    point,
+                    Location::new(
+                        path.clone(),
+                        loc.line.try_into().unwrap(),
+                        loc.column.try_into().unwrap(),
+                    ),
+                )
+            })
+            .collect();
+        let (at, site) = points
+            .keys()
+            .find_map(|point| {
+                let Point::Instr(at) = *point else {
+                    return None;
+                };
+                let Instr::Call { site, .. } = &f.block(at.block)?.instrs()[at.index as usize]
+                else {
+                    return None;
+                };
+                (site.callee_hint() == "save").then_some((at, site.clone()))
+            })
+            .unwrap();
+        for (table, column, expected) in [
+            ("t", "id", PROOF),
+            ("T", "id", MISS),
+            ("schema.t", "id", MISS),
+            ("t", "ID", MISS),
+        ] {
+            let sink = Sink {
+                at,
+                site: site.clone(),
+                action: "update".into(),
+                principal: rules.entrypoints()[0].principal.clone(),
+                resource: Resource::SqlKey {
+                    index: 0,
+                    table: table.into(),
+                    column: column.into(),
+                    placeholder: 1,
+                },
+            };
+            let run = |limits| {
+                compile::check_with_dm(
+                    f,
+                    &rules,
+                    &sink,
+                    &points,
+                    ContentDigest::snapshot("synthetic"),
+                    limits,
+                )
+                .unwrap()
+            };
+            let result = run(Limits::default());
+            assert_eq!(result.task.state, expected, "{body} {table}.{column}");
+            assert_eq!(result.must_proved, expected == PROOF);
+            assert_eq!(result.dm.unwrap().definitely_missing(), expected == MISS);
+            let mut tiny = Limits::default();
+            tiny.transfers.max_transfers_per_fn = 0;
+            assert_eq!(
+                run(tiny).task.state,
+                TaskState::Unknown(vec![Cause::BudgetExceeded])
+            );
+        }
+    }
+}
+
+#[test]
+fn loader_key_object_mutations_and_saved_values_follow_the_selected_promise() {
+    let prefix = "const p=fetch(id); const a=await p;";
+    for suffix in [
+        "a.id.child=other; const b=await p; admin(u,id); save(b.id)",
+        "const b=await p; const saved=a.id; admin(u,saved); b.id=other; save(saved)",
+        "const b=await p; const saved=b.id; admin(u,saved); a.id=other; save(saved)",
+        "const b=await p; b.id.child=other; admin(u,id); save(a.id)",
+    ] {
+        check(RULES, &format!("{prefix}{suffix}"), MISS);
+    }
+    for (saved, written) in [("a", "b"), ("b", "a")] {
+        let body = format!(
+            "{prefix}let q; if(flag) q=p; else q=fetch(other);
+            const b=await q; const key={saved}.id; admin(u,key); {written}.id=other; save(key)"
+        );
+        let f = check(RULES, &body, MISS);
+        let item = f.task.ledger.evidence_log().next().unwrap().body();
+        assert!(
+            item.path_witness
+                .as_ref()
+                .unwrap()
+                .steps
+                .iter()
+                .any(|s| s.note == "branch true")
+        );
+        check(RULES, &body.replace("q=p;", "q=fetch(id);"), PROOF);
+    }
+    check(
+        RULES,
+        &format!("{prefix}a.name.child=other; const b=await p; admin(u,id); save(b.id)"),
+        PROOF,
+    );
+}
+
+#[test]
+fn loader_diagnostics_select_the_row_at_a_join() {
+    let unknown = TaskState::Unknown(vec![Cause::UnboundResource]);
+    for body in [
+        "let a; if(flag) a=await fetch(); else a=await fetch(...xs); admin(u,id); save(a.id)",
+        "let key; if(flag) key=(await fetch()).id; else key=(await fetch(...xs)).id; admin(u,id); save(key)",
+    ] {
+        let f = check(RULES, body, unknown.clone());
+        assert_eq!(f.taints.len(), 2);
+    }
+    let conditional = RULES.replace("arity =", "context=[\"region\"]\narity =");
+    let body = "const a=await fetch(); let row; if(flag) row=other; else row=xs; admin(u,row.id); save(row.id)";
+    check(&conditional, body, PROOF);
+    let affected = body.replace("row=other", "row=a");
+    check(
+        &conditional,
+        &affected,
+        TaskState::Unknown(vec![Cause::ContextUnsupported, Cause::UnboundResource]),
+    );
+}
+
+#[test]
+fn loader_first_await_of_selected_promise_consumes_possible_sources_only() {
+    let sensitive = format!("{RULES}[[predicate]]\nname=\"Equal\"\ninvalidated_by=[\"await\"]");
+    for assignment in ["", "const prev="] {
+        let body = format!(
+            "const p=fetch(id); let q=p; if(flag) q=fetch(other);
+            {assignment}await q; const a=await p; admin(u,id); save(a.id)"
+        );
+        check(&sensitive, &body, MISS);
+        check(&sensitive, &body.replace("await q", "await p"), MISS);
+        check(
+            &sensitive,
+            &body.replace("await q", "await fetch(other)"),
+            PROOF,
+        );
+        check(RULES, &body, PROOF);
+        check(
+            RULES,
+            &body.replace("const a=await p", "const a=await q"),
+            MISS,
+        );
+    }
+}
+
+#[test]
+fn loader_context_survives_direct_guard_on_selected_key_only() {
+    let policy = RULES.replace("arity =", "context=[\"region\"]\narity =");
+    let body = "let row; if(flag) row=await fetch(id); else row=await fetch(other);
+        admin(u,row.id); save(row.id)";
+    check(
+        &policy,
+        body,
+        TaskState::Unknown(vec![Cause::ContextUnsupported]),
+    );
+    check(RULES, body, PROOF);
+    check(&policy, &body.replace("row.id", "row.name"), PROOF);
+    let missing = body
+        .replace("fetch(id)", "fetch()")
+        .replace("fetch(other)", "fetch()");
+    check(
+        &policy,
+        &missing,
+        TaskState::Unknown(vec![Cause::ContextUnsupported, Cause::UnboundResource]),
+    );
+    check(&policy, &missing.replace("row.id", "row.name"), PROOF);
+}
+
+#[test]
+fn loader_later_spread_remains_opaque_and_key_argument_mutation_expires_the_link() {
+    check(RULES, "admin(u,id); await fetch(id); save(id)", PROOF);
+    check(
+        RULES,
+        "admin(u,id); await fetch(id,...xs); save(id)",
+        TaskState::Unknown(vec![Cause::OpaqueCall]),
+    );
+    for change in ["id.owner=other;", "const alias=id; alias.owner=other;"] {
+        for body in [
+            format!("const p=fetch(id); {change} const a=await p; admin(u,id); save(a.id)"),
+            format!("const a=await fetch(id); {change} admin(u,id); save(a.id)"),
+        ] {
+            check(RULES, &body, MISS);
+        }
+    }
+    check(
+        RULES,
+        "const p=fetch(id); other.owner=flag; const a=await p; admin(u,id); save(a.id)",
+        PROOF,
+    );
+}
+
+#[test]
+fn loader_unbound_key_survives_direct_guard_but_only_at_original_epoch() {
+    let field = RULES.replace("resource = \"arg:0\"", "resource = \"arg:0.id\"");
+    for (args, state) in [
+        ("", TaskState::Unknown(vec![Cause::UnboundResource])),
+        ("...xs,id", TaskState::Unknown(vec![Cause::UnboundResource])),
+        ("id,...xs", PROOF),
+        ("id", PROOF),
+    ] {
+        let prefix = format!("const a=await fetch({args});");
+        check(
+            RULES,
+            &format!("{prefix}admin(u,a.id); save(a.id)"),
+            state.clone(),
+        );
+        check(&field, &format!("{prefix}admin(u,a.id); save(a)"), state);
+        check(RULES, &format!("{prefix}admin(u,a); save(a)"), PROOF);
+        check(
+            RULES,
+            &format!("{prefix}admin(u,a.name); save(a.name)"),
+            PROOF,
+        );
+        check(
+            RULES,
+            &format!("{prefix}a.id=other; admin(u,a.id); save(a.id)"),
+            PROOF,
+        );
+        check(
+            &field,
+            &format!("{prefix}a.id=other; admin(u,a.id); save(a)"),
+            PROOF,
+        );
+    }
+    let f = check(
+        RULES,
+        "let a; if(flag) a=await fetch(); else a=await fetch(id); admin(u,other); save(a.id)",
+        MISS,
+    );
+    let item = f.task.ledger.evidence_log().next().unwrap().body();
+    assert!(
+        item.path_witness
+            .as_ref()
+            .unwrap()
+            .steps
+            .iter()
+            .any(|s| s.note == "branch false")
+    );
+}
+
+#[test]
+fn loader_only_definite_replacement_discharges_original_key_on_each_path() {
+    let conditional = RULES.replace("sql_arg =", "context=[\"tenant\"]\nsql_arg =");
+    for (rules, args, state) in [
+        (RULES, "id", PROOF),
+        (RULES, "", TaskState::Unknown(vec![Cause::UnboundResource])),
+        (
+            RULES,
+            "...xs,id",
+            TaskState::Unknown(vec![Cause::UnboundResource]),
+        ),
+        (
+            &conditional,
+            "id",
+            TaskState::Unknown(vec![Cause::ContextUnsupported]),
+        ),
+        (
+            &conditional,
+            "",
+            TaskState::Unknown(vec![Cause::ContextUnsupported, Cause::UnboundResource]),
+        ),
+    ] {
+        let prefix = format!("const p=fetch({args}); const a=await p;");
+        let field = rules.replace("resource = \"arg:0\"", "resource = \"arg:0.id\"");
+        for (edit, expected) in [
+            ("if(flag) a.id=other;", &state),
+            ("if(flag){} else a.id=other;", &state),
+            ("if(flag) a.id=other; else a.name=other;", &state),
+            ("let b=other; if(flag) b=a; b.id=other;", &state),
+            ("let b=a; if(flag) b=other; b.id=id;", &state),
+            (
+                "let q=p; if(flag) q=fetch(other); const b=await q; b.id=other;",
+                &state,
+            ),
+            ("const b=a; b.id=other;", &PROOF),
+            ("const b=await p; b.id=other;", &PROOF),
+            ("if(flag) a.id=other; else a.id=id;", &PROOF),
+            ("a.id=other; if(flag) a.id=id;", &PROOF),
+        ] {
+            let code = format!("{prefix} {edit} admin(u,a.id);");
+            check(rules, &format!("{code}save(a.id)"), expected.clone());
+            check(&field, &format!("{code}save(a)"), expected.clone());
+        }
+        check(
+            rules,
+            &format!("{prefix}const saved=a.id; a.id=other; admin(u,saved); save(saved)"),
+            state,
+        );
+        check(
+            rules,
+            &format!("{prefix}a.id=other; const saved=a.id; a.id=id; admin(u,saved); save(saved)"),
+            PROOF,
+        );
+    }
+}
