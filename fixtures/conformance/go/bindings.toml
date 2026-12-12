@@ -1,0 +1,326 @@
+# Bindings of the shared scenarios to this grammar's idiomatic cases.
+# Expected outcomes live only in ../scenarios.toml.
+
+schema_version = 1
+grammar = "go"
+
+[[case]]
+id = "straight"
+source = "cases.go"
+entry = "Straight"
+owner = "publishing"
+policy = "docflow.publish"
+sink = "Publish"
+line = 14
+column = 15
+call_column = 9
+site = "store.Publish("
+sink_symbol = "example.com/docflow/store.Publish"
+guard_symbol = "example.com/docflow/auth.RequirePublisher"
+guard_call = "auth.RequirePublisher"
+guard_origin = "\"example.com/docflow/auth\""
+
+[[case]]
+id = "both_arms"
+source = "cases.go"
+entry = "BothArms"
+owner = "publishing"
+policy = "docflow.publish"
+sink = "Publish"
+line = 27
+column = 15
+call_column = 9
+site = "store.Publish("
+sink_symbol = "example.com/docflow/store.Publish"
+guard_symbol = "example.com/docflow/auth.RequirePublisher"
+guard_call = "auth.RequirePublisher"
+guard_origin = "\"example.com/docflow/auth\""
+
+[[case]]
+id = "alias"
+source = "cases.go"
+entry = "Alias"
+owner = "publishing"
+policy = "docflow.publish"
+sink = "Publish"
+line = 35
+column = 15
+call_column = 9
+site = "store.Publish("
+sink_symbol = "example.com/docflow/store.Publish"
+guard_symbol = "example.com/docflow/auth.RequirePublisher"
+guard_call = "auth.RequirePublisher"
+guard_origin = "\"example.com/docflow/auth\""
+
+[[case]]
+id = "stable_loop"
+source = "cases.go"
+entry = "StableLoop"
+owner = "publishing"
+policy = "docflow.publish"
+sink = "Publish"
+line = 43
+column = 19
+call_column = 13
+site = "store.Publish("
+sink_symbol = "example.com/docflow/store.Publish"
+guard_symbol = "example.com/docflow/auth.RequirePublisher"
+guard_call = "auth.RequirePublisher"
+guard_origin = "\"example.com/docflow/auth\""
+
+[[case]]
+id = "failure_exits"
+source = "cases.go"
+entry = "FailureExits"
+owner = "publishing"
+policy = "docflow.publish"
+sink = "Publish"
+line = 55
+column = 15
+call_column = 9
+site = "store.Publish("
+sink_symbol = "example.com/docflow/store.Publish"
+guard_symbol = "example.com/docflow/auth.RequirePublisher"
+guard_call = "auth.RequirePublisher"
+guard_origin = "\"example.com/docflow/auth\""
+
+[[case]]
+id = "imported_check"
+source = "cases.go"
+entry = "ImportedCheck"
+owner = "publishing"
+policy = "docflow.publish"
+sink = "Publish"
+line = 62
+column = 15
+call_column = 9
+site = "store.Publish("
+sink_symbol = "example.com/docflow/store.Publish"
+guard_symbol = "example.com/docflow/auth.RequirePublisher"
+guard_call = "access.RequirePublisher"
+guard_origin = "access \"example.com/docflow/auth\""
+
+[[case]]
+id = "sql_key"
+source = "cases.go"
+entry = "SQLKey"
+owner = "publishing"
+policy = "docflow.sql"
+sink = "Execute"
+line = 69
+column = 18
+call_column = 9
+site = "store.DB.Execute("
+sink_symbol = "example.com/docflow/store.DB.Execute"
+guard_symbol = "example.com/docflow/auth.RequirePublisher"
+guard_call = "auth.RequirePublisher"
+guard_origin = "\"example.com/docflow/auth\""
+
+[[case]]
+id = "loader_equal"
+source = "cases.go"
+entry = "LoaderEqual"
+owner = "publishing"
+policy = "docflow.loader"
+sink = "Execute"
+line = 80
+column = 18
+call_column = 9
+site = "store.DB.Execute("
+sink_symbol = "example.com/docflow/store.DB.Execute"
+guard_symbol = "example.com/docflow/auth.RequirePublisher"
+guard_call = "auth.RequirePublisher"
+guard_origin = "\"example.com/docflow/auth\""
+loader_symbol = "example.com/docflow/store.DB.LoadDocument"
+
+[[case]]
+id = "wrong_resource"
+source = "cases.go"
+entry = "WrongResource"
+owner = "publishing"
+policy = "docflow.publish"
+sink = "Publish"
+line = 87
+column = 15
+call_column = 9
+site = "store.Publish("
+sink_symbol = "example.com/docflow/store.Publish"
+guard_symbol = "example.com/docflow/auth.RequirePublisher"
+guard_call = "auth.RequirePublisher"
+guard_origin = "\"example.com/docflow/auth\""
+
+[[case]]
+id = "wrong_principal"
+source = "cases.go"
+entry = "WrongPrincipal"
+owner = "publishing"
+policy = "docflow.publish"
+sink = "Publish"
+line = 94
+column = 15
+call_column = 9
+site = "store.Publish("
+sink_symbol = "example.com/docflow/store.Publish"
+guard_symbol = "example.com/docflow/auth.RequirePublisher"
+guard_call = "auth.RequirePublisher"
+guard_origin = "\"example.com/docflow/auth\""
+
+[[case]]
+id = "one_arm"
+source = "cases.go"
+entry = "OneArm"
+owner = "publishing"
+policy = "docflow.publish"
+sink = "Publish"
+line = 103
+column = 15
+call_column = 9
+site = "store.Publish("
+sink_symbol = "example.com/docflow/store.Publish"
+guard_symbol = "example.com/docflow/auth.RequirePublisher"
+guard_call = "auth.RequirePublisher"
+guard_origin = "\"example.com/docflow/auth\""
+
+[[case]]
+id = "rebound"
+source = "cases.go"
+entry = "Rebound"
+owner = "publishing"
+policy = "docflow.publish"
+sink = "Publish"
+line = 111
+column = 15
+call_column = 9
+site = "store.Publish("
+sink_symbol = "example.com/docflow/store.Publish"
+guard_symbol = "example.com/docflow/auth.RequirePublisher"
+guard_call = "auth.RequirePublisher"
+guard_origin = "\"example.com/docflow/auth\""
+
+[[case]]
+id = "loop_rebound"
+source = "cases.go"
+entry = "LoopRebound"
+owner = "publishing"
+policy = "docflow.publish"
+sink = "Publish"
+line = 119
+column = 19
+call_column = 13
+site = "store.Publish("
+sink_symbol = "example.com/docflow/store.Publish"
+guard_symbol = "example.com/docflow/auth.RequirePublisher"
+guard_call = "auth.RequirePublisher"
+guard_origin = "\"example.com/docflow/auth\""
+
+[[case]]
+id = "failure_swallowed"
+source = "cases.go"
+entry = "FailureSwallowed"
+owner = "publishing"
+policy = "docflow.publish"
+sink = "Publish"
+line = 131
+column = 15
+call_column = 9
+site = "store.Publish("
+sink_symbol = "example.com/docflow/store.Publish"
+guard_symbol = "example.com/docflow/auth.RequirePublisher"
+guard_call = "auth.RequirePublisher"
+guard_origin = "\"example.com/docflow/auth\""
+
+[[case]]
+id = "sql_wrong_key"
+source = "cases.go"
+entry = "SQLWrongKey"
+owner = "publishing"
+policy = "docflow.sql"
+sink = "Execute"
+line = 138
+column = 18
+call_column = 9
+site = "store.DB.Execute("
+sink_symbol = "example.com/docflow/store.DB.Execute"
+guard_symbol = "example.com/docflow/auth.RequirePublisher"
+guard_call = "auth.RequirePublisher"
+guard_origin = "\"example.com/docflow/auth\""
+
+[[case]]
+id = "loader_other"
+source = "cases.go"
+entry = "LoaderOther"
+owner = "publishing"
+policy = "docflow.loader"
+sink = "Execute"
+line = 153
+column = 18
+call_column = 9
+site = "store.DB.Execute("
+sink_symbol = "example.com/docflow/store.DB.Execute"
+guard_symbol = "example.com/docflow/auth.RequirePublisher"
+guard_call = "auth.RequirePublisher"
+guard_origin = "\"example.com/docflow/auth\""
+loader_symbol = "example.com/docflow/store.DB.LoadDocument"
+
+[[case]]
+id = "dynamic_call"
+source = "cases.go"
+entry = "DynamicCall"
+owner = "publishing"
+policy = "docflow.publish"
+sink = "Publish"
+line = 160
+column = 15
+call_column = 9
+site = "store.Publish("
+sink_symbol = "example.com/docflow/store.Publish"
+guard_symbol = "example.com/docflow/auth.RequirePublisher"
+guard_call = "checks[kind]"
+
+[[case]]
+id = "shadowed_check"
+source = "cases.go"
+entry = "ShadowedCheck"
+owner = "publishing"
+policy = "docflow.publish"
+sink = "Publish"
+line = 168
+column = 15
+call_column = 9
+site = "store.Publish("
+sink_symbol = "example.com/docflow/store.Publish"
+guard_symbol = "example.com/docflow/auth.RequirePublisher"
+guard_call = "auth.RequirePublisher"
+guard_origin = "\"example.com/docflow/auth\""
+
+[[case]]
+id = "distinct_join"
+source = "cases.go"
+entry = "DistinctJoin"
+owner = "publishing"
+policy = "docflow.publish"
+sink = "Publish"
+line = 184
+column = 15
+call_column = 9
+site = "store.Publish("
+sink_symbol = "example.com/docflow/store.Publish"
+guard_symbol = "example.com/docflow/auth.RequirePublisher"
+guard_call = "auth.RequirePublisher"
+guard_origin = "\"example.com/docflow/auth\""
+
+[[case]]
+id = "sql_nonliteral"
+source = "cases.go"
+entry = "SQLNonliteral"
+owner = "publishing"
+policy = "docflow.sql"
+sink = "Execute"
+line = 191
+column = 18
+call_column = 9
+site = "store.DB.Execute("
+sink_symbol = "example.com/docflow/store.DB.Execute"
+guard_symbol = "example.com/docflow/auth.RequirePublisher"
+guard_call = "auth.RequirePublisher"
+guard_origin = "\"example.com/docflow/auth\""

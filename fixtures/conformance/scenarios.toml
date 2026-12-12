@@ -1,0 +1,187 @@
+# Shared cross-language conformance scenarios.
+#
+# This list is the only place that states expected outcomes. Each grammar
+# directory binds every id below to one idiomatic case in bindings.toml.
+# See README.md for the shared model, the field meanings and the evidence rules.
+
+schema_version = 1
+
+[[scenario]]
+id = "straight"
+feature = "guard"
+description = "The checker succeeds for the principal and the document, then the document is published."
+expected = "EstablishedUnderModel"
+causes = []
+evidence = "proof"
+controls = ["wrong_resource", "wrong_principal"]
+
+[[scenario]]
+id = "both_arms"
+feature = "branching"
+description = "Both alternatives check the same principal and document before the shared publish after the join."
+expected = "EstablishedUnderModel"
+causes = []
+evidence = "proof"
+controls = ["one_arm", "distinct_join"]
+
+[[scenario]]
+id = "alias"
+feature = "binding"
+description = "A local alias of the checked document is published; the alias keeps the document's identity."
+expected = "EstablishedUnderModel"
+causes = []
+evidence = "proof"
+controls = ["rebound"]
+
+[[scenario]]
+id = "stable_loop"
+feature = "iteration"
+description = "The document is checked before a loop that publishes the same unchanged document on every trip."
+expected = "EstablishedUnderModel"
+causes = []
+evidence = "proof"
+controls = ["loop_rebound"]
+
+[[scenario]]
+id = "failure_exits"
+feature = "failure"
+description = "A failed check is handled by leaving the function, so publishing runs only after a successful check."
+expected = "EstablishedUnderModel"
+causes = []
+evidence = "proof"
+controls = ["failure_swallowed"]
+
+[[scenario]]
+id = "imported_check"
+feature = "imports"
+description = "The checker is called through a renamed or fully qualified reference that resolves to its real import."
+expected = "EstablishedUnderModel"
+causes = []
+evidence = "proof"
+controls = ["shadowed_check", "wrong_resource"]
+
+[[scenario]]
+id = "sql_key"
+feature = "sql"
+description = "After the check, a literal document update binds the checked document's key in the second parameter."
+expected = "EstablishedUnderModel"
+causes = []
+evidence = "proof"
+controls = ["sql_wrong_key", "sql_nonliteral"]
+
+[[scenario]]
+id = "loader_equal"
+feature = "loader"
+description = "A document loaded by key is checked, then the update binds that same input key, equal to the loaded row's key."
+expected = "EstablishedUnderModel"
+causes = []
+evidence = "proof"
+controls = ["loader_other"]
+
+[[scenario]]
+id = "wrong_resource"
+feature = "guard"
+description = "The checker covers a different document than the one that is published."
+expected = "StaticCandidate"
+causes = []
+evidence = "witness"
+controls = ["straight"]
+
+[[scenario]]
+id = "wrong_principal"
+feature = "guard"
+description = "The checker covers a different user than the entry principal before the document is published."
+expected = "StaticCandidate"
+causes = []
+evidence = "witness"
+controls = ["straight"]
+
+[[scenario]]
+id = "one_arm"
+feature = "branching"
+description = "Only one alternative checks the document; the unchecked alternative reaches the same publish."
+expected = "StaticCandidate"
+causes = []
+evidence = "witness"
+controls = ["both_arms"]
+
+[[scenario]]
+id = "rebound"
+feature = "binding"
+description = "The checked variable is rebound to a different document before it is published."
+expected = "StaticCandidate"
+causes = []
+evidence = "witness"
+controls = ["alias"]
+
+[[scenario]]
+id = "loop_rebound"
+feature = "iteration"
+description = "The loop publishes the variable and then rebinds it to an unchecked item, so a later trip publishes an unchecked document."
+expected = "StaticCandidate"
+causes = []
+evidence = "witness"
+controls = ["stable_loop"]
+
+[[scenario]]
+id = "failure_swallowed"
+feature = "failure"
+description = "A failed check is caught or discarded and execution continues to the publish."
+expected = "StaticCandidate"
+causes = []
+evidence = "witness"
+controls = ["failure_exits"]
+
+[[scenario]]
+id = "sql_wrong_key"
+feature = "sql"
+description = "After the check, the literal update binds an unrelated key in the second parameter."
+expected = "StaticCandidate"
+causes = []
+evidence = "witness"
+controls = ["sql_key"]
+
+[[scenario]]
+id = "loader_other"
+feature = "loader"
+description = "Two documents are loaded by separate keys; the first is checked and the update selects the second."
+expected = "StaticCandidate"
+causes = []
+evidence = "witness"
+controls = ["loader_equal"]
+
+[[scenario]]
+id = "dynamic_call"
+feature = "dispatch"
+description = "A callee selected by a runtime key receives the principal and the document before the publish."
+expected = "Unknown"
+causes = ["DynamicCall"]
+evidence = "none"
+controls = ["straight", "wrong_resource", "shadowed_check"]
+
+[[scenario]]
+id = "shadowed_check"
+feature = "imports"
+description = "A runtime value bound to the checker's local spelling shadows the import and is called on the principal and the document."
+expected = "Unknown"
+causes = ["OpaqueCall"]
+evidence = "none"
+controls = ["imported_check", "wrong_principal", "dynamic_call"]
+
+[[scenario]]
+id = "distinct_join"
+feature = "branching"
+description = "Each alternative checks and chooses its own document, and the merged choice is published after the join."
+expected = "Unknown"
+causes = ["JoinApproximation"]
+evidence = "none"
+controls = ["both_arms", "one_arm"]
+
+[[scenario]]
+id = "sql_nonliteral"
+feature = "sql"
+description = "After the check, the update text comes from an opaque parameter, so the statement cannot bind a row."
+expected = "Unknown"
+causes = ["UnresolvedSql"]
+evidence = "none"
+controls = ["sql_key", "sql_wrong_key"]
