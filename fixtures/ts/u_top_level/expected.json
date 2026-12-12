@@ -1,0 +1,116 @@
+{
+  "schema": "veryn.analysis/0",
+  "analyzer": {
+    "name": "veryn-cold",
+    "version": "0.0.0",
+    "ir_version": 0,
+    "deps": {
+      "oxc": "0.162.0"
+    }
+  },
+  "inputs": {
+    "snapshot": "b3:53081fa28e5aef497d7efc22ac5a882753b08f8a6a4ae2cfc6445294367bb9f6",
+    "parser_ir_version": 0,
+    "resolver_config_hash": "none",
+    "package_resolution_hash": "none",
+    "framework_pack_versions": [],
+    "policy_version": "b3:f16dd6865daf68e704d11c6f11214c1eda5dd16f9c22a21202d2898c86333e98",
+    "rule_versions": [
+      "perm-dataflow/0"
+    ],
+    "bounds": {
+      "max_transfers_per_fn": 100000,
+      "max_dm_states": 64,
+      "max_scc_iters": 64,
+      "depth_cap": 64,
+      "vn_max_rounds": 64,
+      "prescan_max_bytes": 2097152,
+      "prescan_max_depth": 1024,
+      "prescan_max_tokens": 2049
+    }
+  },
+  "obligations": [
+    {
+      "id": "b3:797c1ca0bdddc7dd1f2560f083f2ff8ca91b5990ba7d6f3b97d7cee40b9ecb4b",
+      "stable_requirement": {
+        "pred": "Allowed",
+        "action": "update",
+        "principal_role": "<unbound>",
+        "resource_binding": "sql-key:workspaces.id<-$2"
+      },
+      "requirement": {
+        "pred": "Allowed",
+        "principal": null,
+        "action": "update",
+        "resource": null,
+        "candidates": []
+      },
+      "slice_root": {
+        "repo_path": "src/workspace.ts",
+        "qualified_symbol": "<module>",
+        "disambiguator": 0
+      },
+      "site": {
+        "kind": "sink",
+        "callee_hint": "query",
+        "ordinal": 0,
+        "at": "src/workspace.ts:3:1"
+      },
+      "state": {
+        "Unknown": [
+          "InterproceduralNotSupported"
+        ]
+      },
+      "evidence": [
+        {
+          "id": "b3:c6bc6b7a77c947dcb23caf224441491f06ff954c60128dca49f3ade4017e4ace",
+          "obligation": "b3:797c1ca0bdddc7dd1f2560f083f2ff8ca91b5990ba7d6f3b97d7cee40b9ecb4b",
+          "class": "Unknown",
+          "checker": "perm-dataflow/0",
+          "inputs_digest": "b3:415338b3acf298c4251ca73980b10bdee97a379e03bba195bc010d005162d1b1",
+          "assumptions": [],
+          "assumption_checks": {},
+          "bounds": null,
+          "witness_extent": null,
+          "witness_trace": null,
+          "coverage": "None",
+          "fact_origins": [],
+          "path_witness": null,
+          "near_misses": [],
+          "unknown_causes": [
+            "InterproceduralNotSupported"
+          ]
+        }
+      ],
+      "taints": []
+    }
+  ],
+  "functions": [
+    {
+      "key": {
+        "repo_path": "src/workspace.ts",
+        "qualified_symbol": "<module>",
+        "disambiguator": 0
+      },
+      "coverage": "Complete"
+    },
+    {
+      "key": {
+        "repo_path": "src/workspace.ts",
+        "qualified_symbol": "updateWorkspace",
+        "disambiguator": 0
+      },
+      "coverage": "Complete"
+    }
+  ],
+  "coverage": {
+    "files": [
+      "src/workspace.ts"
+    ],
+    "skipped_files": [],
+    "excluded_dirs": [],
+    "unmodeled_sinks": [],
+    "unknown_functions": []
+  },
+  "unknowns": []
+}

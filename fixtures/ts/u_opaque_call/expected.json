@@ -1,0 +1,131 @@
+{
+  "schema": "veryn.analysis/0",
+  "analyzer": {
+    "name": "veryn-cold",
+    "version": "0.0.0",
+    "ir_version": 0,
+    "deps": {
+      "oxc": "0.162.0"
+    }
+  },
+  "inputs": {
+    "snapshot": "b3:c195ca80b0ab5d754f5006a9bd77d26b72314b88572a3b9d053b87d197267358",
+    "parser_ir_version": 0,
+    "resolver_config_hash": "none",
+    "package_resolution_hash": "none",
+    "framework_pack_versions": [],
+    "policy_version": "b3:f16dd6865daf68e704d11c6f11214c1eda5dd16f9c22a21202d2898c86333e98",
+    "rule_versions": [
+      "perm-dataflow/0"
+    ],
+    "bounds": {
+      "max_transfers_per_fn": 100000,
+      "max_dm_states": 64,
+      "max_scc_iters": 64,
+      "depth_cap": 64,
+      "vn_max_rounds": 64,
+      "prescan_max_bytes": 2097152,
+      "prescan_max_depth": 1024,
+      "prescan_max_tokens": 2049
+    }
+  },
+  "obligations": [
+    {
+      "id": "b3:272884bc6eb0701f2f730078e8b73c8b6639506ff3d8b86285a64e67cbfa6a0f",
+      "stable_requirement": {
+        "pred": "Allowed",
+        "action": "update",
+        "principal_role": "param:0",
+        "resource_binding": "sql-key:workspaces.id<-$2"
+      },
+      "requirement": {
+        "pred": "Allowed",
+        "principal": "user#0",
+        "action": "update",
+        "resource": "ws#0.id@b0.0",
+        "candidates": [
+          "ws#0",
+          "ws#0.id@b0.0"
+        ]
+      },
+      "slice_root": {
+        "repo_path": "src/workspace.ts",
+        "qualified_symbol": "updateWorkspace",
+        "disambiguator": 0
+      },
+      "site": {
+        "kind": "sink",
+        "callee_hint": "query",
+        "ordinal": 0,
+        "at": "src/workspace.ts:5:9"
+      },
+      "state": {
+        "Unknown": [
+          "OpaqueCall"
+        ]
+      },
+      "evidence": [
+        {
+          "id": "b3:acf504d81bb702a39eb1eb640eb09a0f49b230891c56c284b4884f7fc681a24e",
+          "obligation": "b3:272884bc6eb0701f2f730078e8b73c8b6639506ff3d8b86285a64e67cbfa6a0f",
+          "class": "Unknown",
+          "checker": "perm-dataflow/0",
+          "inputs_digest": "b3:25a4ee132484fe9f61444823964a341b96650d4ef6f33ed74adaa52ba9b5d094",
+          "assumptions": [],
+          "assumption_checks": {},
+          "bounds": null,
+          "witness_extent": null,
+          "witness_trace": null,
+          "coverage": "None",
+          "fact_origins": [],
+          "path_witness": null,
+          "near_misses": [],
+          "unknown_causes": [
+            "OpaqueCall"
+          ]
+        }
+      ],
+      "taints": [
+        {
+          "cause": "OpaqueCall",
+          "at": "src/workspace.ts:4:9",
+          "site": {
+            "function": {
+              "repo_path": "src/workspace.ts",
+              "qualified_symbol": "updateWorkspace",
+              "disambiguator": 0
+            },
+            "kind": "call",
+            "callee_hint": "check",
+            "ordinal": 0
+          },
+          "reached": [
+            "user#0",
+            "ws#0",
+            "ws#0.id@b0.0"
+          ]
+        }
+      ]
+    }
+  ],
+  "functions": [
+    {
+      "key": {
+        "repo_path": "src/workspace.ts",
+        "qualified_symbol": "updateWorkspace",
+        "disambiguator": 0
+      },
+      "coverage": "Complete"
+    }
+  ],
+  "coverage": {
+    "files": [
+      "src/workspace.ts"
+    ],
+    "skipped_files": [],
+    "excluded_dirs": [],
+    "unmodeled_sinks": [],
+    "unknown_functions": []
+  },
+  "unknowns": []
+}

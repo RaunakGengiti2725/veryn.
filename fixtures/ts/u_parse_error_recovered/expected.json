@@ -1,0 +1,61 @@
+{
+  "schema": "veryn.analysis/0",
+  "analyzer": {
+    "name": "veryn-cold",
+    "version": "0.0.0",
+    "ir_version": 0,
+    "deps": {
+      "oxc": "0.162.0"
+    }
+  },
+  "inputs": {
+    "snapshot": "b3:64f880a79eab322547ced52f5eb4b075eb472152073f9bc16a0aba429c8470b6",
+    "parser_ir_version": 0,
+    "resolver_config_hash": "none",
+    "package_resolution_hash": "none",
+    "framework_pack_versions": [],
+    "policy_version": "b3:f16dd6865daf68e704d11c6f11214c1eda5dd16f9c22a21202d2898c86333e98",
+    "rule_versions": [
+      "perm-dataflow/0"
+    ],
+    "bounds": {
+      "max_transfers_per_fn": 100000,
+      "max_dm_states": 64,
+      "max_scc_iters": 64,
+      "depth_cap": 64,
+      "vn_max_rounds": 64,
+      "prescan_max_bytes": 2097152,
+      "prescan_max_depth": 1024,
+      "prescan_max_tokens": 2049
+    }
+  },
+  "obligations": [],
+  "functions": [
+    {
+      "key": {
+        "repo_path": "src/z.ts",
+        "qualified_symbol": "healthy",
+        "disambiguator": 0
+      },
+      "coverage": "Complete"
+    }
+  ],
+  "coverage": {
+    "files": [
+      "src/workspace.ts",
+      "src/z.ts"
+    ],
+    "skipped_files": [],
+    "excluded_dirs": [],
+    "unmodeled_sinks": [],
+    "unknown_functions": []
+  },
+  "unknowns": [
+    {
+      "path": "src/workspace.ts",
+      "cause": "ParseError",
+      "function": null,
+      "at": null
+    }
+  ]
+}

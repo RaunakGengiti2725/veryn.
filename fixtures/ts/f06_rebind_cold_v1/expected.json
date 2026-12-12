@@ -1,0 +1,162 @@
+{
+  "schema": "veryn.analysis/0",
+  "analyzer": {
+    "name": "veryn-cold",
+    "version": "0.0.0",
+    "ir_version": 0,
+    "deps": {
+      "oxc": "0.162.0"
+    }
+  },
+  "inputs": {
+    "snapshot": "b3:9ae2ba15ad113570991c49656d7bb8431264b837a808efd98488ca1476f84612",
+    "parser_ir_version": 0,
+    "resolver_config_hash": "none",
+    "package_resolution_hash": "none",
+    "framework_pack_versions": [],
+    "policy_version": "b3:7f81d2c640c6fceaa67a310f7547834850c8f4c1b83cc48634311a282227558f",
+    "rule_versions": [
+      "perm-dataflow/0"
+    ],
+    "bounds": {
+      "max_transfers_per_fn": 100000,
+      "max_dm_states": 64,
+      "max_scc_iters": 64,
+      "depth_cap": 64,
+      "vn_max_rounds": 64,
+      "prescan_max_bytes": 2097152,
+      "prescan_max_depth": 1024,
+      "prescan_max_tokens": 2049
+    }
+  },
+  "obligations": [
+    {
+      "id": "b3:272884bc6eb0701f2f730078e8b73c8b6639506ff3d8b86285a64e67cbfa6a0f",
+      "stable_requirement": {
+        "pred": "Allowed",
+        "action": "update",
+        "principal_role": "param:0",
+        "resource_binding": "sql-key:workspaces.id<-$2"
+      },
+      "requirement": {
+        "pred": "Allowed",
+        "principal": "user#0",
+        "action": "update",
+        "resource": "ws#0.id@0",
+        "candidates": [
+          "ws#0",
+          "ws#0.id@0"
+        ]
+      },
+      "slice_root": {
+        "repo_path": "src/workspace.ts",
+        "qualified_symbol": "updateWorkspace",
+        "disambiguator": 0
+      },
+      "site": {
+        "kind": "sink",
+        "callee_hint": "query",
+        "ordinal": 0,
+        "at": "src/workspace.ts:5:9"
+      },
+      "state": {
+        "Resolved": "EstablishedUnderModel"
+      },
+      "evidence": [
+        {
+          "id": "b3:6d921f88b171245cbeaee60532de327679aca826665ceda898fb57caa0cdc851",
+          "obligation": "b3:272884bc6eb0701f2f730078e8b73c8b6639506ff3d8b86285a64e67cbfa6a0f",
+          "class": "EstablishedUnderModel",
+          "checker": "perm-dataflow/0",
+          "inputs_digest": "b3:b4a1f75b3590f325bdd614dc3d3daacc78a83f6251eb2179c6fd7b0f84a4f8a0",
+          "assumptions": [
+            "A1-guard-semantics-per-policy",
+            "A2-property-reads-pure",
+            "A3-policy-complete-for-entry",
+            "A4-no-guard-monkeypatching"
+          ],
+          "assumption_checks": {},
+          "bounds": null,
+          "witness_extent": null,
+          "witness_trace": null,
+          "coverage": "Complete",
+          "fact_origins": [
+            {
+              "at": "src/workspace.ts:4:9",
+              "site": {
+                "function": {
+                  "repo_path": "src/workspace.ts",
+                  "qualified_symbol": "updateWorkspace",
+                  "disambiguator": 0
+                },
+                "kind": "guard",
+                "callee_hint": "check",
+                "ordinal": 0
+              },
+              "fact": "WorkspaceAdmin(user#0,ws#0)"
+            }
+          ],
+          "path_witness": null,
+          "near_misses": [],
+          "unknown_causes": []
+        }
+      ],
+      "taints": []
+    }
+  ],
+  "functions": [
+    {
+      "key": {
+        "repo_path": "src/admin.ts",
+        "qualified_symbol": "check",
+        "disambiguator": 0
+      },
+      "coverage": "Complete"
+    },
+    {
+      "key": {
+        "repo_path": "src/db.ts",
+        "qualified_symbol": "db::loadWorkspace",
+        "disambiguator": 0
+      },
+      "coverage": "Complete"
+    },
+    {
+      "key": {
+        "repo_path": "src/db.ts",
+        "qualified_symbol": "db::query",
+        "disambiguator": 0
+      },
+      "coverage": "Complete"
+    },
+    {
+      "key": {
+        "repo_path": "src/login.ts",
+        "qualified_symbol": "check",
+        "disambiguator": 0
+      },
+      "coverage": "Complete"
+    },
+    {
+      "key": {
+        "repo_path": "src/workspace.ts",
+        "qualified_symbol": "updateWorkspace",
+        "disambiguator": 0
+      },
+      "coverage": "Complete"
+    }
+  ],
+  "coverage": {
+    "files": [
+      "src/admin.ts",
+      "src/db.ts",
+      "src/login.ts",
+      "src/workspace.ts"
+    ],
+    "skipped_files": [],
+    "excluded_dirs": [],
+    "unmodeled_sinks": [],
+    "unknown_functions": []
+  },
+  "unknowns": []
+}
