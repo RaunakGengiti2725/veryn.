@@ -1,6 +1,8 @@
 //! Local advisory events over actual cold CLI output. No editor is involved.
 #[path = "hook_contract/events.rs"]
 mod events;
+#[path = "hook_contract/opt_in.rs"]
+mod opt_in;
 #[path = "hook_contract/report.rs"]
 mod report;
 
