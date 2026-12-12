@@ -131,6 +131,7 @@ struct Index<'s, 'a> {
     calls: BTreeMap<NodeId, &'s Call>,
     deep: BTreeSet<NodeId>,
     direct_eval: BTreeSet<u32>,
+    iteration_writes: BTreeSet<SymbolId>,
 }
 impl Index<'_, '_> {
     fn location(&self, span: Span) -> Location {
@@ -232,6 +233,7 @@ fn lower_module(
         calls: BTreeMap::new(),
         deep: BTreeSet::new(),
         direct_eval: BTreeSet::new(),
+        iteration_writes: BTreeSet::new(),
     };
     let mut functions = symbols.functions.iter();
     let mut calls = symbols.calls.iter();
@@ -257,6 +259,8 @@ fn lower_module(
                 );
                 continue;
             }
+            AstKind::ForInStatement(f) => index.record_iteration_write(&f.left),
+            AstKind::ForOfStatement(f) => index.record_iteration_write(&f.left),
             AstKind::CallExpression(_) | AstKind::NewExpression(_) => {
                 let call = calls.next().ok_or(UnknownCause::UnsupportedConstruct)?;
                 let map = locations

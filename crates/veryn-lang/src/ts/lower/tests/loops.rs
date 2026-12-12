@@ -1,4 +1,6 @@
 use super::*;
+#[path = "iteration.rs"]
+mod iteration;
 
 fn sample(body: &str) -> Lowered {
     lower(&format!(
@@ -231,8 +233,8 @@ fn capture_checks_include_enclosing_back_edges() {
 #[test]
 fn other_controls_stay_unsupported() {
     for body in [
-        "for(const i of x){}",
-        "for(const i in x){}",
+        "for(const [i] of x){}",
+        "for(x.i in y){}",
         "outer:while(c){break outer;}",
     ] {
         let out = sample(&format!("{body}save(x)"));
