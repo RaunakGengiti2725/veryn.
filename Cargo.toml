@@ -37,6 +37,7 @@ sqlparser = "=0.64.0"
 # Identity digests (A1). Default features only (`std`); no optional features enabled.
 blake3 = "=1.8.9"
 thiserror = "=2.0.21"
+rayon = "=1.12.0"
 # Policy parsing (A4). Dependency rule 4: `std`, `serde` (needed by `toml::from_str` and
 # `toml::Table: FromStr`), and `parse` only. The default `display` (TOML writing) is unused.
 # Never enable `preserve_order`: `toml::Table` must stay a BTreeMap so key order cannot leak.
@@ -52,7 +53,6 @@ proptest = { version = "=1.12.0", default-features = false, features = ["std"] }
 # Pin registry: not yet used by any member. Add at first use with exactly these pins.
 #   oxc_ast_visit = "=0.162.0"
 #   oxc_cfg       = "=0.162.0"   # dev-only reachability cross-check (conflict C2)
-#   rayon      = "=1.12.0"
 #   rustc-hash = "=2.1.4"        # internal containers: iteration order never decides output (I4)
 #   indexmap   = "=2.14.2"
 #   smallvec   = "=1.16.6"

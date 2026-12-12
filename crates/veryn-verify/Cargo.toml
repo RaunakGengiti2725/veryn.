@@ -14,11 +14,14 @@ publish.workspace = true
 [dependencies]
 veryn-core.workspace = true
 veryn-lang.workspace = true
+rayon.workspace = true
 thiserror.workspace = true
 toml.workspace = true
 
 [dev-dependencies]
+blake3.workspace = true
 proptest.workspace = true
+veryn-store.workspace = true
 
 [lints]
 workspace = true
