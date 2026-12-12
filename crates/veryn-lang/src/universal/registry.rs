@@ -22,7 +22,7 @@ macro_rules! grammars {
                 match self { $(Self::$grammar => &[$($ext),+]),+ }
             }
 
-            pub(super) fn language(self) -> tree_sitter::Language {
+            pub(crate) fn language(self) -> tree_sitter::Language {
                 match self { $(Self::$grammar => $language.into()),+ }
             }
         }
