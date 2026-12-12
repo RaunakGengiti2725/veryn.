@@ -86,6 +86,16 @@ impl<'a> ExportGraph<'a> {
         }
     }
 
+    pub(super) fn importer_bytes(&self, path: &RepoPath) -> Result<&'a [u8], ExportFailure> {
+        self.importer_index(path)?;
+        self.resolver
+            .snapshot
+            .files()
+            .get(path)
+            .map(|file| file.text().as_bytes())
+            .ok_or(ExportFailure::Path(Failure::MissingImporter))
+    }
+
     /// Selecting the first module and reading a local key are free. Each
     /// named forwarding edge costs one hop, including an imported alias.
     pub fn resolve(
