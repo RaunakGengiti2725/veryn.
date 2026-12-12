@@ -5,7 +5,7 @@ use crate::{
 };
 use oxc_ast::{
     AstKind,
-    ast::{MethodDefinitionKind, ObjectMethodKind, PropertyKey},
+    ast::{Expression, MethodDefinitionKind, ObjectMethodKind, PropertyKey},
 };
 use oxc_semantic::{AstNodes, NodeId, Semantic, SymbolId};
 use oxc_span::GetSpan;
@@ -149,7 +149,7 @@ pub(super) fn collect(
     let mut owners = BTreeMap::new();
     let mut counts = BTreeMap::new();
     let mut calls = Vec::new();
-    let mut default_function = None;
+    let mut has_direct_eval = false;
     // Oxc visits parents before children. Resolve calls only after collecting all
     // declarations, including hoisted functions occurring later in the file.
     for (id, node) in nodes.iter_enumerated() {
@@ -166,6 +166,20 @@ pub(super) fn collect(
             }
             AstKind::CallExpression(_) | AstKind::NewExpression(_) => {
                 if let Some(owner) = enclosing {
+                    // A nested body may run during module initialization.
+                    // Record direct eval without inspecting its arguments.
+                    if let AstKind::CallExpression(call) = node.kind()
+                        && !call.optional
+                        && let Expression::Identifier(ident) = call.callee.get_inner_expression()
+                        && ident.name.as_str() == "eval"
+                        && ident
+                            .reference_id
+                            .get()
+                            .and_then(|r| semantic.scoping().get_reference(r).symbol_id())
+                            .is_none()
+                    {
+                        has_direct_eval = true;
+                    }
                     calls.push((node.kind(), owner.clone()));
                 }
                 continue;
@@ -184,20 +198,17 @@ pub(super) fn collect(
         if let Some((_, Some(symbol))) = binding(nodes, id) {
             bindings.locals.insert(symbol, key.clone());
         }
-        if matches!(
-            nodes.kind(parent(nodes, id)),
-            AstKind::ExportDefaultDeclaration(_)
-        ) {
-            default_function = Some(key.clone());
-        }
         owners.insert(id, key.clone());
         functions.push(Function {
             start: node.kind().span().start + offset,
             key,
         });
     }
+    let exports = bindings.exports(semantic, record, &owners, has_direct_eval);
     let mut symbols = Symbols {
-        exports: bindings.exports(semantic.scoping(), record, default_function.as_ref()),
+        exports: exports.locals,
+        other_exports: exports.other,
+        export_star: exports.star,
         functions,
         imports,
         calls: Vec::new(),
