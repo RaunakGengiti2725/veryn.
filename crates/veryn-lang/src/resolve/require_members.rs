@@ -23,6 +23,15 @@ use veryn_core::{
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Namespaces(BTreeMap<RepoPath, BTreeSet<RepoPath>>);
 
+impl veryn_core::canon::ToCanonical for Namespaces {
+    fn write_canonical(
+        &self,
+        out: veryn_core::canon::ValueWriter<'_>,
+    ) -> veryn_core::canon::Written {
+        out.value(&self.0)
+    }
+}
+
 impl FromIterator<(RepoPath, RepoPath)> for Namespaces {
     fn from_iter<T: IntoIterator<Item = (RepoPath, RepoPath)>>(pairs: T) -> Self {
         let mut result = Self::default();

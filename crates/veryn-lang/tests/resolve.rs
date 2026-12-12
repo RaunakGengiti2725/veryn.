@@ -10,6 +10,8 @@ mod graph;
 mod require;
 #[path = "resolve/require_members.rs"]
 mod require_members;
+#[path = "resolve/settings.rs"]
+mod settings;
 #[path = "resolve/worker.rs"]
 mod worker;
 

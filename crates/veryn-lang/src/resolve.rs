@@ -10,6 +10,8 @@ mod configured;
 pub mod graph;
 pub mod require;
 pub mod require_members;
+pub mod settings;
+pub use settings::ResolutionSettings;
 pub mod worker;
 
 pub use configured::ConfiguredEdges;
