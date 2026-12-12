@@ -139,10 +139,10 @@ impl Context<'_, '_, '_> {
             } else {
                 // A captured var has no flow slot here. Iteration declarations can
                 // overwrite its initializer without an explicit assignment reference.
-                !self
-                    .index
-                    .symbol(i)
-                    .is_some_and(|id| self.index.iteration_writes.contains(&id))
+                self.index.symbol(i).is_none_or(|id| {
+                    !self.index.iteration_writes.contains(&id)
+                        && self.index.switch_initialized(id, i)
+                })
             }
         } else {
             true

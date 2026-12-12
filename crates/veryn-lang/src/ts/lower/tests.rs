@@ -1,5 +1,6 @@
 use super::*;
 mod loops;
+mod switch;
 
 fn lower(source: &str) -> Lowered {
     let path = RepoPath::new("src/workspace.ts").unwrap();
@@ -207,7 +208,10 @@ fn batch_recovery_offsets_and_diagnostics() {
 #[test]
 fn unsupported_control_keeps_indexed_sinks() {
     for (statement, reason) in [
-        ("switch(x){}", Reason::ControlFlow),
+        (
+            "switch(x){default: let y; case y: break}",
+            Reason::ControlFlow,
+        ),
         ("label: {}", Reason::ControlFlow),
         ("try{}catch{}finally{}", Reason::ExceptionHandling),
         ("x?.run();", Reason::ControlFlow),

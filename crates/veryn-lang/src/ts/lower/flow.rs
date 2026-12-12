@@ -1,6 +1,7 @@
 use super::*;
 mod iteration;
 mod loops;
+mod switch;
 
 impl Index<'_, '_> {
     pub(super) fn record_iteration_write(&mut self, left: &ForStatementLeft<'_>) {
@@ -16,6 +17,7 @@ impl Index<'_, '_> {
 
 #[derive(Default)]
 pub(super) struct LoopFrame {
+    switch: bool,
     exit: Option<BlockId>,
     resume: Option<BlockId>,
     close_source: Option<LocalId>,
@@ -267,6 +269,7 @@ impl Context<'_, '_, '_> {
             Statement::DoWhileStatement(d) => {
                 self.repeated(&d.body, Some(&d.test), None, true, d.span)?
             }
+            Statement::SwitchStatement(s) => self.switch(s)?,
             Statement::ForStatement(f) => self.classic_for(f)?,
             Statement::ForInStatement(f) => {
                 self.iteration(&f.left, &f.right, &f.body, false, f.span)?

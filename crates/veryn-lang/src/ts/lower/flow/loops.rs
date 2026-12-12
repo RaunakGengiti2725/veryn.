@@ -43,10 +43,17 @@ impl Context<'_, '_, '_> {
     // Allocate destinations only when an edge exists. In particular an
     // unconditional loop has no implicit route to the following statement.
     pub(super) fn loop_jump(&mut self, exiting: bool, span: Span) -> Build<()> {
-        let frame = self.loops.last().ok_or((Reason::ControlFlow, span))?;
+        // Break targets the nearest loop or switch. Continue can cross
+        // several switches to reach the update of an enclosing loop.
+        let index = self
+            .loops
+            .iter()
+            .rposition(|frame| exiting || !frame.switch)
+            .ok_or((Reason::ControlFlow, span))?;
+        let frame = &self.loops[index];
         let dest = if exiting { frame.exit } else { frame.resume };
         let dest = dest.unwrap_or_else(|| self.new_block());
-        let frame = self.loops.last_mut().ok_or((Reason::ControlFlow, span))?;
+        let frame = &mut self.loops[index];
         if exiting {
             frame.exit = Some(dest);
         } else {
