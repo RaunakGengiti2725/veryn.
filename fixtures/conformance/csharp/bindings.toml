@@ -1,0 +1,326 @@
+# Bindings of the shared scenarios to this grammar's idiomatic cases.
+# Expected outcomes live only in ../scenarios.toml.
+
+schema_version = 1
+grammar = "csharp"
+
+[[case]]
+id = "straight"
+source = "cases.cs"
+entry = "Straight"
+owner = "PublishingCases"
+policy = "docflow.publish"
+sink = "Publish"
+line = 17
+column = 9
+call_column = 9
+site = "Publish("
+sink_symbol = "Docflow.Store.Storage.Publish"
+guard_symbol = "Docflow.Auth.Access.RequirePublisher"
+guard_call = "RequirePublisher"
+guard_origin = "using static Docflow.Auth.Access;"
+
+[[case]]
+id = "both_arms"
+source = "cases.cs"
+entry = "BothArms"
+owner = "PublishingCases"
+policy = "docflow.publish"
+sink = "Publish"
+line = 30
+column = 9
+call_column = 9
+site = "Publish("
+sink_symbol = "Docflow.Store.Storage.Publish"
+guard_symbol = "Docflow.Auth.Access.RequirePublisher"
+guard_call = "RequirePublisher"
+guard_origin = "using static Docflow.Auth.Access;"
+
+[[case]]
+id = "alias"
+source = "cases.cs"
+entry = "Alias"
+owner = "PublishingCases"
+policy = "docflow.publish"
+sink = "Publish"
+line = 37
+column = 9
+call_column = 9
+site = "Publish("
+sink_symbol = "Docflow.Store.Storage.Publish"
+guard_symbol = "Docflow.Auth.Access.RequirePublisher"
+guard_call = "RequirePublisher"
+guard_origin = "using static Docflow.Auth.Access;"
+
+[[case]]
+id = "stable_loop"
+source = "cases.cs"
+entry = "StableLoop"
+owner = "PublishingCases"
+policy = "docflow.publish"
+sink = "Publish"
+line = 45
+column = 13
+call_column = 13
+site = "Publish("
+sink_symbol = "Docflow.Store.Storage.Publish"
+guard_symbol = "Docflow.Auth.Access.RequirePublisher"
+guard_call = "RequirePublisher"
+guard_origin = "using static Docflow.Auth.Access;"
+
+[[case]]
+id = "failure_exits"
+source = "cases.cs"
+entry = "FailureExits"
+owner = "PublishingCases"
+policy = "docflow.publish"
+sink = "Publish"
+line = 59
+column = 9
+call_column = 9
+site = "Publish("
+sink_symbol = "Docflow.Store.Storage.Publish"
+guard_symbol = "Docflow.Auth.Access.RequirePublisher"
+guard_call = "RequirePublisher"
+guard_origin = "using static Docflow.Auth.Access;"
+
+[[case]]
+id = "imported_check"
+source = "cases.cs"
+entry = "ImportedCheck"
+owner = "PublishingCases"
+policy = "docflow.publish"
+sink = "Publish"
+line = 65
+column = 9
+call_column = 9
+site = "Publish("
+sink_symbol = "Docflow.Store.Storage.Publish"
+guard_symbol = "Docflow.Auth.Access.RequirePublisher"
+guard_call = "PublishAccess.RequirePublisher"
+guard_origin = "using PublishAccess = Docflow.Auth.Access;"
+
+[[case]]
+id = "sql_key"
+source = "cases.cs"
+entry = "SqlKey"
+owner = "PublishingCases"
+policy = "docflow.sql"
+sink = "Execute"
+line = 71
+column = 12
+call_column = 9
+site = "Db.Execute("
+sink_symbol = "Docflow.Store.Storage.Db.Execute"
+guard_symbol = "Docflow.Auth.Access.RequirePublisher"
+guard_call = "RequirePublisher"
+guard_origin = "using static Docflow.Auth.Access;"
+
+[[case]]
+id = "loader_equal"
+source = "cases.cs"
+entry = "LoaderEqual"
+owner = "PublishingCases"
+policy = "docflow.loader"
+sink = "Execute"
+line = 78
+column = 12
+call_column = 9
+site = "Db.Execute("
+sink_symbol = "Docflow.Store.Storage.Db.Execute"
+guard_symbol = "Docflow.Auth.Access.RequirePublisher"
+guard_call = "RequirePublisher"
+guard_origin = "using static Docflow.Auth.Access;"
+loader_symbol = "Docflow.Store.Storage.Db.LoadDocument"
+
+[[case]]
+id = "wrong_resource"
+source = "cases.cs"
+entry = "WrongResource"
+owner = "PublishingCases"
+policy = "docflow.publish"
+sink = "Publish"
+line = 84
+column = 9
+call_column = 9
+site = "Publish("
+sink_symbol = "Docflow.Store.Storage.Publish"
+guard_symbol = "Docflow.Auth.Access.RequirePublisher"
+guard_call = "RequirePublisher"
+guard_origin = "using static Docflow.Auth.Access;"
+
+[[case]]
+id = "wrong_principal"
+source = "cases.cs"
+entry = "WrongPrincipal"
+owner = "PublishingCases"
+policy = "docflow.publish"
+sink = "Publish"
+line = 90
+column = 9
+call_column = 9
+site = "Publish("
+sink_symbol = "Docflow.Store.Storage.Publish"
+guard_symbol = "Docflow.Auth.Access.RequirePublisher"
+guard_call = "RequirePublisher"
+guard_origin = "using static Docflow.Auth.Access;"
+
+[[case]]
+id = "one_arm"
+source = "cases.cs"
+entry = "OneArm"
+owner = "PublishingCases"
+policy = "docflow.publish"
+sink = "Publish"
+line = 99
+column = 9
+call_column = 9
+site = "Publish("
+sink_symbol = "Docflow.Store.Storage.Publish"
+guard_symbol = "Docflow.Auth.Access.RequirePublisher"
+guard_call = "RequirePublisher"
+guard_origin = "using static Docflow.Auth.Access;"
+
+[[case]]
+id = "rebound"
+source = "cases.cs"
+entry = "Rebound"
+owner = "PublishingCases"
+policy = "docflow.publish"
+sink = "Publish"
+line = 106
+column = 9
+call_column = 9
+site = "Publish("
+sink_symbol = "Docflow.Store.Storage.Publish"
+guard_symbol = "Docflow.Auth.Access.RequirePublisher"
+guard_call = "RequirePublisher"
+guard_origin = "using static Docflow.Auth.Access;"
+
+[[case]]
+id = "loop_rebound"
+source = "cases.cs"
+entry = "LoopRebound"
+owner = "PublishingCases"
+policy = "docflow.publish"
+sink = "Publish"
+line = 114
+column = 13
+call_column = 13
+site = "Publish("
+sink_symbol = "Docflow.Store.Storage.Publish"
+guard_symbol = "Docflow.Auth.Access.RequirePublisher"
+guard_call = "RequirePublisher"
+guard_origin = "using static Docflow.Auth.Access;"
+
+[[case]]
+id = "failure_swallowed"
+source = "cases.cs"
+entry = "FailureSwallowed"
+owner = "PublishingCases"
+policy = "docflow.publish"
+sink = "Publish"
+line = 129
+column = 9
+call_column = 9
+site = "Publish("
+sink_symbol = "Docflow.Store.Storage.Publish"
+guard_symbol = "Docflow.Auth.Access.RequirePublisher"
+guard_call = "RequirePublisher"
+guard_origin = "using static Docflow.Auth.Access;"
+
+[[case]]
+id = "sql_wrong_key"
+source = "cases.cs"
+entry = "SqlWrongKey"
+owner = "PublishingCases"
+policy = "docflow.sql"
+sink = "Execute"
+line = 135
+column = 12
+call_column = 9
+site = "Db.Execute("
+sink_symbol = "Docflow.Store.Storage.Db.Execute"
+guard_symbol = "Docflow.Auth.Access.RequirePublisher"
+guard_call = "RequirePublisher"
+guard_origin = "using static Docflow.Auth.Access;"
+
+[[case]]
+id = "loader_other"
+source = "cases.cs"
+entry = "LoaderOther"
+owner = "PublishingCases"
+policy = "docflow.loader"
+sink = "Execute"
+line = 143
+column = 12
+call_column = 9
+site = "Db.Execute("
+sink_symbol = "Docflow.Store.Storage.Db.Execute"
+guard_symbol = "Docflow.Auth.Access.RequirePublisher"
+guard_call = "RequirePublisher"
+guard_origin = "using static Docflow.Auth.Access;"
+loader_symbol = "Docflow.Store.Storage.Db.LoadDocument"
+
+[[case]]
+id = "dynamic_call"
+source = "cases.cs"
+entry = "DynamicCall"
+owner = "PublishingCases"
+policy = "docflow.publish"
+sink = "Publish"
+line = 149
+column = 9
+call_column = 9
+site = "Publish("
+sink_symbol = "Docflow.Store.Storage.Publish"
+guard_symbol = "Docflow.Auth.Access.RequirePublisher"
+guard_call = "checks[kind]"
+
+[[case]]
+id = "shadowed_check"
+source = "cases.cs"
+entry = "ShadowedCheck"
+owner = "PublishingCases"
+policy = "docflow.publish"
+sink = "Publish"
+line = 156
+column = 9
+call_column = 9
+site = "Publish("
+sink_symbol = "Docflow.Store.Storage.Publish"
+guard_symbol = "Docflow.Auth.Access.RequirePublisher"
+guard_call = "RequirePublisher"
+guard_origin = "using static Docflow.Auth.Access;"
+
+[[case]]
+id = "distinct_join"
+source = "cases.cs"
+entry = "DistinctJoin"
+owner = "PublishingCases"
+policy = "docflow.publish"
+sink = "Publish"
+line = 172
+column = 9
+call_column = 9
+site = "Publish("
+sink_symbol = "Docflow.Store.Storage.Publish"
+guard_symbol = "Docflow.Auth.Access.RequirePublisher"
+guard_call = "RequirePublisher"
+guard_origin = "using static Docflow.Auth.Access;"
+
+[[case]]
+id = "sql_nonliteral"
+source = "cases.cs"
+entry = "SqlNonliteral"
+owner = "PublishingCases"
+policy = "docflow.sql"
+sink = "Execute"
+line = 178
+column = 12
+call_column = 9
+site = "Db.Execute("
+sink_symbol = "Docflow.Store.Storage.Db.Execute"
+guard_symbol = "Docflow.Auth.Access.RequirePublisher"
+guard_call = "RequirePublisher"
+guard_origin = "using static Docflow.Auth.Access;"
