@@ -6,6 +6,7 @@ use super::{
     classified::{ClassifiedFailure, Emissions, MatchedCall, emissions, pair},
     graph::{ExportGraph, Lookup},
     require::{Discovery, LoaderHost, RequireBatch, RequireRow},
+    worker::{ResolutionInputs, WorkerBatch, dynamic_sites},
 };
 use crate::{
     symbols::Call,
@@ -65,6 +66,35 @@ impl ExportGraph<'_> {
             .map_err(ClassifiedFailure::Importer)?;
         let (lowered, links) = lower::file_with_members(importer, bytes, classify)
             .map_err(ClassifiedFailure::Lowering)?;
+        self.finish_resolution(
+            ResolutionInputs {
+                importer,
+                hop_limit,
+                configured,
+                host,
+                namespaces,
+            },
+            lowered,
+            links,
+            None,
+        )
+        .map(|out| out.members)
+    }
+
+    pub(super) fn finish_resolution(
+        &self,
+        input: ResolutionInputs<'_>,
+        lowered: lower::Lowered,
+        links: lower::Members,
+        identifiers: Option<&BTreeSet<SiteKey>>,
+    ) -> Result<WorkerBatch, ClassifiedFailure> {
+        let ResolutionInputs {
+            importer,
+            hop_limit,
+            configured,
+            host,
+            namespaces,
+        } = input;
         let original = self
             .resolve_calls_with_configured(importer, hop_limit, configured)
             .map_err(ClassifiedFailure::Importer)?;
@@ -131,12 +161,19 @@ impl ExportGraph<'_> {
                 matched,
             });
         }
-        Ok(MemberBatch {
-            batch: RequireBatch {
-                calls,
-                requests: rows,
+        let dynamic = match identifiers {
+            Some(ids) => dynamic_sites(&calls, &rows, &found, ids),
+            None => Vec::new(),
+        };
+        Ok(WorkerBatch {
+            dynamic,
+            members: MemberBatch {
+                batch: RequireBatch {
+                    calls,
+                    requests: rows,
+                },
+                members,
             },
-            members,
         })
     }
 }

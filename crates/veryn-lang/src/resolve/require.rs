@@ -3,7 +3,7 @@
 
 use super::{
     ConfiguredEdges, Resolution,
-    classified::{ClassifiedCalls, ClassifiedFailure, Emissions, emissions},
+    classified::{ClassifiedCalls, ClassifiedFailure, Emission, Emissions, emissions},
     graph::ExportGraph,
 };
 use crate::{
@@ -142,19 +142,13 @@ impl ExportGraph<'_> {
     }
 }
 
-fn exact_instruction(
-    call: &Call,
-    map: &SourceMap,
-    found: &Emissions<'_>,
-    value: &str,
-) -> Option<InstrRef> {
+pub(super) fn direct_loader<'a>(call: &Call, found: &'a Emissions<'_>) -> Option<&'a Emission<'a>> {
     let site = &call.site;
     let emitted = found.get(site)?.as_ref()?;
     if call.construction
         || call.resolved.is_some()
         || site.callee_hint() != "require"
         || emitted.start != call.start
-        || map.spread.get(site).is_some_and(|s| !s.is_empty())
     {
         return None;
     }
@@ -166,6 +160,20 @@ fn exact_instruction(
     else {
         return None;
     };
+    (name == "require").then_some(emitted)
+}
+
+fn exact_instruction(
+    call: &Call,
+    map: &SourceMap,
+    found: &Emissions<'_>,
+    value: &str,
+) -> Option<InstrRef> {
+    let site = &call.site;
+    let emitted = direct_loader(call, found)?;
+    if map.spread.get(site).is_some_and(|s| !s.is_empty()) {
+        return None;
+    }
     let [Operand::Const(ConstValue::Str(actual))] = emitted.args else {
         return None;
     };
@@ -174,7 +182,7 @@ fn exact_instruction(
         call: emitted.instruction,
         kind: LiteralKind::String,
     };
-    (name == "require" && actual == value && slots.len() == 1 && slots.get(&0) == Some(&expected))
+    (actual == value && slots.len() == 1 && slots.get(&0) == Some(&expected))
         .then_some(emitted.instruction)
 }
 
