@@ -1,0 +1,52 @@
+module "src/workspace.ts"
+import loadWorkspace = import("./db").loadWorkspace
+import requireServiceWrite = import("./auth").requireServiceWrite
+import requireWorkspaceAdmin = import("./auth").requireWorkspaceAdmin
+import saveWorkspace = import("./db").saveWorkspace
+
+fn src/workspace.ts::renameDynamic [d=0] (user, wsId, name, checks, kind) partial
+bb0:
+  %t0 = call import("./db").loadWorkspace(wsId) @call/"loadWorkspace"#0
+  ws = await %t0
+  %t1 = unsupported ComputedCallee(checks, kind)
+  %t2 = call dynamic(%t1)(user, ws) @call/"<dynamic>"#0
+  %t3 = await %t2
+  %t4 = alloc object
+  store %t4.name = name
+  %t5 = call import("./db").saveWorkspace(ws, %t4) @sink/"saveWorkspace"#0
+  %t6 = await %t5
+  return
+
+fn src/workspace.ts::renameJoin [d=0] (user, wsId, name, viaService) complete
+bb0:
+  %t0 = call import("./db").loadWorkspace(wsId) @call/"loadWorkspace"#0
+  ws = await %t0
+  branch viaService -> bb1, bb2
+bb1:
+  %t1 = call import("./auth").requireServiceWrite(user, ws) @guard/"requireServiceWrite"#0
+  %t2 = await %t1
+  goto bb3
+bb2:
+  %t3 = call import("./auth").requireWorkspaceAdmin(user, ws) @guard/"requireWorkspaceAdmin"#0
+  %t4 = await %t3
+  goto bb3
+bb3:
+  %t5 = alloc object
+  store %t5.name = name
+  %t6 = call import("./db").saveWorkspace(ws, %t5) @sink/"saveWorkspace"#0
+  %t7 = await %t6
+  return
+
+fn src/workspace.ts::renameWrongResource [d=0] (user, wsId, otherId, name) complete
+bb0:
+  %t0 = call import("./db").loadWorkspace(wsId) @call/"loadWorkspace"#0
+  ws = await %t0
+  %t1 = call import("./db").loadWorkspace(otherId) @call/"loadWorkspace"#1
+  other = await %t1
+  %t2 = call import("./auth").requireWorkspaceAdmin(user, ws) @guard/"requireWorkspaceAdmin"#0
+  %t3 = await %t2
+  %t4 = alloc object
+  store %t4.name = name
+  %t5 = call import("./db").saveWorkspace(other, %t4) @sink/"saveWorkspace"#0
+  %t6 = await %t5
+  return
