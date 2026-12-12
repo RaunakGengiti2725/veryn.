@@ -4,6 +4,8 @@
 //! Keep the ordered misses even on success: adding an earlier candidate can
 //! change the winner without changing the selected file.
 
+pub mod graph;
+
 use std::collections::{BTreeMap, BTreeSet};
 use veryn_core::{
     id::RepoPath,

@@ -1,3 +1,6 @@
+#[path = "resolve/graph.rs"]
+mod graph;
+
 use veryn_core::{
     id::RepoPath,
     snapshot::{
