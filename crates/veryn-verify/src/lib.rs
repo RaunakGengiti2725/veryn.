@@ -16,6 +16,7 @@ pub mod budget;
 pub mod cold;
 pub mod perm;
 pub mod policy;
+pub mod resolution;
 
 #[cfg(test)]
 mod test_support;
