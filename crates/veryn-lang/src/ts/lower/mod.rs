@@ -4,6 +4,8 @@
 mod cp01;
 mod expr;
 mod flow;
+mod require;
+pub use require::{RequireArgument, RequireBinding, RequireSite};
 #[cfg(test)]
 mod tests;
 
@@ -75,6 +77,10 @@ pub struct SourceMap {
     pub points: BTreeMap<Point, Location>,
     /// Includes indexed sites for which no call instruction could be emitted.
     pub sites: BTreeMap<SiteKey, Location>,
+    /// Direct require syntax, including non-emitted sites. Locations live in
+    /// `sites`. External struct literals must supply this field or use
+    /// `..SourceMap::default()` when constructing a partial map.
+    pub requires: BTreeMap<SiteKey, RequireSite>,
     /// Direct literals by classified site and unshifted argument position.
     pub literals: BTreeMap<SiteKey, BTreeMap<usize, LiteralArg>>,
     pub spread: BTreeMap<SiteKey, Vec<usize>>,
@@ -278,7 +284,12 @@ fn lower_module(
                 map.sites
                     .insert(call.site.clone(), index.location(node.kind().span()));
                 let args = match node.kind() {
-                    AstKind::CallExpression(c) => &c.arguments,
+                    AstKind::CallExpression(c) => {
+                        if let Some(request) = require::inspect(c, sem) {
+                            map.requires.insert(call.site.clone(), request);
+                        }
+                        &c.arguments
+                    }
                     AstKind::NewExpression(n) => &n.arguments,
                     _ => return Err(UnknownCause::UnsupportedConstruct),
                 };
