@@ -1,4 +1,6 @@
 use super::*;
+mod exceptions;
+pub(super) use exceptions::Handler;
 mod iteration;
 mod labels;
 mod loops;
@@ -96,7 +98,18 @@ impl Context<'_, '_, '_> {
             }
             for d in &v.declarations {
                 if let Some(b) = d.id.get_binding_identifier() {
-                    let slot = self.bind(b)?;
+                    // A var redeclaring a simple catch parameter initializes the
+                    // catch slot at runtime, but hoists to the enclosing var scope.
+                    let id = b.symbol_id.get().ok_or((Reason::Expression, b.span))?;
+                    let scopes = self.index.sem.scoping();
+                    let hoisted = if scopes.symbol_flags(id).is_catch_variable() {
+                        scopes
+                            .catch_var_binding(id)
+                            .ok_or((Reason::ExceptionHandling, b.span))?
+                    } else {
+                        id
+                    };
+                    let slot = self.bind_symbol(hoisted, b);
                     self.vars
                         .entry(self.builder.entry())
                         .or_default()
@@ -274,8 +287,7 @@ impl Context<'_, '_, '_> {
             }
             Statement::ThrowStatement(t) => {
                 let value = self.expr(&t.argument)?;
-                self.close_iterators(0, t.span)?;
-                self.end(Terminator::Throw(value), t.span);
+                self.raise(value, t.span)?;
             }
             Statement::WhileStatement(w) => {
                 self.repeated(&w.body, Some(&w.test), None, false, w.span)?
@@ -354,9 +366,7 @@ impl Context<'_, '_, '_> {
             | Statement::TSTypeAliasDeclaration(_)
             | Statement::TSExternalModuleDeclaration(_)
             | Statement::TSGlobalDeclaration(_) => {}
-            Statement::TryStatement(t) => {
-                self.end(Terminator::Unknown(Reason::ExceptionHandling), t.span)
-            }
+            Statement::TryStatement(t) => self.try_catch(t)?,
             Statement::WithStatement(w) => {
                 self.end(Terminator::Unknown(Reason::DynamicCode), w.span)
             }

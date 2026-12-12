@@ -577,7 +577,7 @@ fn sql_indexed_only_calls_have_locations_without_invented_roles() {
         for body in [
             format!("query?.(\"{stmt}\",[id])"),
             format!("query(\"{stmt}\",[,id])"),
-            format!("try {{}} catch {{}}\nquery(\"{stmt}\",[id])"),
+            format!("try {{}} catch {{}} finally {{}}\nquery(\"{stmt}\",[id])"),
         ] {
             let f = one(
                 RULES,
@@ -711,4 +711,31 @@ fn sql_base_and_loader_partners_must_still_be_live_at_the_sink() {
             state == PROOF
         );
     }
+}
+
+#[test]
+fn protected_sql_empty_catch_preserves_binding_and_inventory() {
+    for (prefix, state) in [("", MISS), ("admin(u,id);", PROOF)] {
+        let body = format!("{prefix}try {{}} catch {{}}\nquery(\"{UPDATE}\",[id])");
+        let f = one(RULES, &body, state);
+        assert_eq!(f.at.to_string(), "app.ts:4:1");
+        assert_eq!(f.task.obligation.stable_requirement.action, "update");
+        assert_eq!(f.task.obligation.stable_requirement.resource_binding, SLOT);
+        assert_eq!(f.task.requirement.candidates, ["id#0".into()].into());
+    }
+    let stmt = "SELECT * FROM other";
+    let r = analyze(
+        RULES,
+        &format!("try {{}} catch {{}}\nquery(\"{stmt}\",[id])"),
+    );
+    assert!(r.obligations.is_empty());
+    assert_eq!(r.coverage.unmodeled_sinks.len(), 1);
+    let site = r.coverage.unmodeled_sinks.first().unwrap();
+    assert_eq!(site.at.to_string(), "app.ts:4:1");
+    assert_eq!(site.site.callee_hint(), "query");
+    one(
+        RULES,
+        &format!("admin(u,id);try {{query(\"{UPDATE}\",[id])}} catch {{}}"),
+        PROOF,
+    );
 }

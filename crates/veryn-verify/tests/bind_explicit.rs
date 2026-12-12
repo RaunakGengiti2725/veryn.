@@ -366,7 +366,7 @@ fn export_and_symbol_overlap_coalesces_or_fails_closed() {
 #[test]
 fn keep_every_site_before_and_after_unknown_control() {
     for (gap, cause) in [
-        ("try {} catch {}", Cause::UnsupportedConstruct),
+        ("try {} catch {} finally {}", Cause::UnsupportedConstruct),
         ("eval('')", Cause::DynamicCall),
     ] {
         let source =
@@ -812,4 +812,337 @@ fn optional_call_retains_both_neighbors_and_their_locations() {
     }
     locations.sort();
     assert_eq!(locations, [1, 10, 24]);
+}
+
+#[test]
+fn protected_empty_catch_keeps_both_saves() {
+    let gap = "try {} catch {}";
+    let source =
+        format!("{IMPORTS}export function run(u,w){{\nadmin(u,w); save(w);\n{gap};\nsave(w)}}");
+    let r = analyze(&format!("{HEADER}{SINK}"), &source);
+    assert_eq!(r.obligations.len(), 2);
+    assert_eq!(r.functions.len(), 1);
+    assert_eq!(r.functions[0].coverage, Coverage::Complete);
+    for (i, f) in r.obligations.iter().enumerate() {
+        assert_eq!(f.task.obligation.site.ordinal(), i as u32);
+        assert_eq!(f.at.to_string(), ["a.ts:3:13", "a.ts:5:1"][i]);
+        assert_eq!(f.task.state, PROOF);
+        assert_eq!(evidence(f).fact_origins.len(), 1);
+    }
+    assert_ne!(r.obligations[0].task.id, r.obligations[1].task.id);
+}
+
+#[test]
+fn protected_guard_and_sink_use_different_sides_of_success() {
+    for (body, state) in [
+        ("try{admin(user,ws)}catch{} save(ws)", MISS),
+        ("try{admin(user,ws)}catch{return} save(ws)", PROOF),
+        ("try{admin(user,ws);save(ws)}catch{}", PROOF),
+        ("try{admin(user,ws);return}catch{save(ws)}", MISS),
+        ("admin(user,ws);try{throw ws}catch(e){save(e)}", PROOF),
+        ("admin(user,ws);try{throw other}catch(e){save(e)}", MISS),
+        ("admin(user,ws);try{throw other}catch(ws){save(ws)}", MISS),
+        (
+            "admin(user,ws);try{try{throw ws}catch(e){throw e}}catch(e){save(e)}",
+            PROOF,
+        ),
+        (
+            "admin(user,ws);try{if(flag)throw ws;throw other}catch(e){save(e)}",
+            MISS,
+        ),
+        (
+            "admin(user,ws);try{if(flag)throw ws;throw ws}catch(e){save(e)}",
+            PROOF,
+        ),
+        (
+            "admin(user,ws);try{ws=admin(user,other)}catch{save(ws)}",
+            PROOF,
+        ),
+        (
+            "admin(user,ws);try{admin(user,ws=other)}catch{save(ws)}",
+            MISS,
+        ),
+        (
+            "admin(user,ws);try{admin(user,ws);ws=other;admin(user,ws)}catch{save(ws)}",
+            MISS,
+        ),
+        (
+            "try{while(flag){admin(user,ws);break}}catch{return} save(ws)",
+            MISS,
+        ),
+    ] {
+        let f = run(body, "arg:0");
+        assert_eq!(f.task.state, state, "{body}");
+        assert_eq!(evidence(&f).path_witness.is_some(), state == MISS, "{body}");
+        assert_eq!(
+            !evidence(&f).fact_origins.is_empty(),
+            state == PROOF,
+            "{body}"
+        );
+    }
+}
+
+#[test]
+fn protected_missing_payload_cannot_authorize_a_read_or_capture() {
+    for body in [
+        "try{admin(user,ws)}catch(e){save(e)}",
+        "try{if(flag)throw ws;admin(user,ws)}catch(e){save(e)}",
+        "try{throw admin(user,ws)}catch(e){save(e)}",
+        "try{admin(user,ws)}catch(e){const f=()=>e;save(ws)}",
+        "try{admin(user,ws)}catch({message}){save(ws)}",
+    ] {
+        unknown(
+            &run(&format!("admin(user,ws);{body}"), "arg:0"),
+            Cause::UnsupportedConstruct,
+        );
+    }
+    unknown(
+        &run(
+            "try{admin(user,ws);eval('')}catch{admin(user,ws)}save(ws)",
+            "arg:0",
+        ),
+        Cause::DynamicCall,
+    );
+}
+
+#[test]
+fn protected_phi_selection_needs_a_common_fact() {
+    for body in [
+        "admin(user,ws);try{admin(user,other);ws=other;admin(user,ws)}catch{save(ws)}",
+        "admin(user,ws);if(flag){admin(user,other);ws=other}save(ws)",
+    ] {
+        let f = run(body, "arg:0");
+        unknown(&f, Cause::UnsupportedConstruct);
+        let phi = if body.contains("try") {
+            "phi(ws)@b2"
+        } else {
+            "phi(ws)@b3"
+        };
+        assert_eq!(f.task.requirement.candidates, [phi.into()].into());
+        let source = format!("{IMPORTS}export function run(user,ws,other,flag){{{body}}}");
+        let out = protected_lower(&source);
+        let function = &out.module.functions()[0];
+        let policy = policy::parse(&format!("{HEADER}{SINK}")).unwrap();
+        let vn = veryn_verify::perm::must::analyze(function, &policy, Default::default())
+            .unwrap()
+            .values;
+        let inputs = &function
+            .block_ids()
+            .flat_map(|b| &vn.block(b).unwrap().phis)
+            .find(|p| vn.label(p.value) == phi)
+            .unwrap()
+            .inputs;
+        assert_eq!(inputs.len(), 2);
+        assert_eq!(
+            inputs
+                .iter()
+                .map(|i| vn.label(i.value))
+                .collect::<std::collections::BTreeSet<_>>(),
+            ["ws#0", "other#0"].into()
+        );
+        if body.contains("try") {
+            assert_eq!(
+                inputs
+                    .iter()
+                    .map(|i| (i.from, i.failure, vn.label(i.value)))
+                    .collect::<Vec<_>>(),
+                [
+                    (Some(function.entry()), Some(1), "ws#0"),
+                    (Some(function.entry()), Some(3), "other#0")
+                ]
+            );
+        }
+    }
+    for body in [
+        "admin(user,ws);try{admin(user,other);ws=ws;admin(user,ws)}catch{save(ws)}",
+        "admin(user,ws);if(flag){admin(user,other);ws=ws}save(ws)",
+    ] {
+        let f = run(body, "arg:0");
+        assert_eq!(f.task.state, PROOF);
+        assert_eq!(f.task.requirement.candidates, ["ws#0".into()].into());
+        let origins = &evidence(&f).fact_origins;
+        assert_eq!(origins.len(), 1);
+        let origin = origins.first().unwrap();
+        assert_eq!(origin.at.to_string(), "a.ts:3:1");
+        assert_eq!(origin.site.callee_hint(), "admin");
+        assert_eq!(origin.site.ordinal(), 0);
+    }
+}
+
+fn protected_lower(source: &str) -> veryn_lang::ts::lower::Lowered {
+    use veryn_core::id::SiteKind;
+    veryn_lang::ts::lower::file(
+        &RepoPath::new("a.ts").unwrap(),
+        source.as_bytes(),
+        |c| match c.site.callee_hint() {
+            "admin" => SiteKind::Guard,
+            "save" => SiteKind::Sink,
+            _ => SiteKind::Call,
+        },
+    )
+    .unwrap()
+}
+
+#[test]
+fn protected_linear_budget_counts_every_call_and_stored_terminator() {
+    use veryn_verify::{budget::Budget, perm::must};
+    let policy = policy::parse(&format!("{HEADER}{SINK}")).unwrap();
+    for n in [8, 9, 64] {
+        let calls = "admin(user,ws);".repeat(n);
+        for (body, blocks) in [(calls.clone(), 1), (format!("try{{{calls}}}catch{{}}"), 4)] {
+            let out = protected_lower(&format!("{IMPORTS}export function run(user,ws){{{body}}}"));
+            let f = &out.module.functions()[0];
+            assert_eq!(f.blocks().len(), blocks);
+            let analyze = |max_transfers_per_fn| {
+                must::analyze(
+                    f,
+                    &policy,
+                    Budget {
+                        max_transfers_per_fn,
+                    },
+                )
+            };
+            let analysis = analyze(n + blocks).unwrap();
+            assert_eq!(analysis.values.rounds(), 2);
+            assert_eq!(analyze(n + blocks - 1).unwrap_err(), Cause::BudgetExceeded);
+        }
+    }
+}
+
+#[test]
+fn protected_nested_argument_fails_before_outer_guard_and_await_keeps_old_slot() {
+    let nested = run("try{admin(user,admin(user,ws))}catch{save(ws)}", "arg:0");
+    assert_eq!(nested.task.state, MISS);
+    let steps = &evidence(&nested).path_witness.as_ref().unwrap().steps;
+    assert_eq!(steps.len(), 2);
+    assert_eq!(steps[0].note, "completion unwind");
+    assert_eq!(steps[0].at.to_string(), "a.ts:3:16");
+    assert_eq!(steps[1].note, "no derivation for ws#0");
+    assert_eq!(steps[1].at, nested.at);
+    for (target, state) in [("ws", PROOF), ("other", MISS)] {
+        let source = format!(
+            "{IMPORTS}export async function run(user,ws,other,p){{admin(user,{target});try{{ws=await p}}catch{{save(ws)}}}}"
+        );
+        let f = one(&format!("{HEADER}{SINK}"), &source);
+        assert_eq!(f.task.state, state);
+        assert_eq!(f.task.requirement.resource.as_deref(), Some("ws#0"));
+    }
+}
+
+#[test]
+fn protected_failure_neither_grants_nor_reenters_a_catch() {
+    // A synthetic grant on unwind would make the first case agree with
+    // the explicit regrant. A spurious handler entry would lose the last proof.
+    for (body, state) in [
+        ("try{admin(user,ws)}catch{}save(ws)", MISS),
+        ("try{admin(user,ws)}catch{admin(user,ws)}save(ws)", PROOF),
+        ("try{admin(user,ws)}catch{admin(user,other)}save(ws)", MISS),
+        ("try{throw ws}catch{ws=other}save(ws)", MISS),
+        ("admin(user,ws);try{throw ws}catch{ws=other}save(ws)", MISS),
+        ("admin(user,ws);try{}catch{ws=other}save(ws)", PROOF),
+    ] {
+        let f = run(body, "arg:0");
+        assert_eq!(f.task.state, state, "{body}");
+    }
+}
+
+#[test]
+fn protected_catch_var_never_inherits_a_hoisted_value() {
+    for body in [
+        "let v;admin(user,v);try{admin(user,other)}catch(e){var e;save(e)}",
+        "let v;admin(user,v);try{admin(user,other)}catch(e){save(e);var e=ws;}",
+        "let v;admin(user,v);try{admin(user,other)}catch(e){if(flag){var e;}save(e)}",
+        "let v;admin(user,v);try{admin(user,other)}catch(e){for(var e;flag;){break}save(e)}",
+        "let v;admin(user,v);try{admin(user,other)}catch(e){try{throw ws}catch(e){var e=ws}save(e)}",
+        "let v;admin(user,v);try{admin(user,other)}catch(e){var e;const f=()=>e;save(e)}",
+        "admin(user,ws);try{admin(user,other)}catch(e){try{e=admin(user,ws)}catch{save(e)}}",
+        "admin(user,ws);try{admin(user,other)}catch(e){try{admin(user,other);e=ws;admin(user,ws)}catch{save(e)}}",
+        "admin(user,undefined);try{admin(user,other)}catch(e){var e;save(e)}",
+        "try{admin(user,other)}catch(e){var e;admin(user,e);save(undefined)}",
+        "admin(user,undefined);try{admin(user,other)}catch(e){{var e}save(e)}",
+        "admin(user,undefined);try{admin(user,other)}catch(e){for(var e;flag;){save(e)}}",
+        "admin(user,undefined);try{admin(user,other)}catch(e){for(var e of ws){}save(e)}",
+        "admin(user,ws);try{admin(user,other)}catch(e){var e;const f=()=>e;save(ws)}",
+        "admin(user,ws);try{admin(user,other)}catch(ws){var ws;save(ws)}",
+        "admin(user,ws);try{if(flag)throw ws;admin(user,other)}catch(e){var e;save(e)}",
+        "admin(user,ws);try{admin(user,other)}catch(e){var e=e;save(e)}",
+        "admin(user,ws);try{admin(user,other)}catch(k){k();var k=()=>ws;save(ws)}",
+        "admin(user,ws);try{admin(user,other)}catch(k){if(flag){var k=()=>ws;}k();save(ws)}",
+        "admin(user,ws);try{if(flag)throw ws;admin(user,other)}catch(k){k();var k=()=>ws;save(ws)}",
+        "admin(user,ws);try{admin(user,other)}catch(e){if(flag){var e=ws}save(e)}",
+        "admin(user,ws);try{admin(user,other)}catch(e){if(flag)e=ws;else save(e)}",
+        "admin(user,ws);try{admin(user,other)}catch(e){if(flag)e=ws;const f=()=>e;save(ws)}",
+    ] {
+        let f = run(body, "arg:0");
+        assert_eq!(
+            f.task.state,
+            TaskState::Unknown(vec![Cause::UnsupportedConstruct]),
+            "{body}"
+        );
+        unknown(&f, Cause::UnsupportedConstruct);
+    }
+}
+
+#[test]
+fn protected_catch_var_writes_only_the_inner_binding() {
+    for (body, state) in [
+        ("try{throw ws}catch(e){var e;save(e)}", PROOF),
+        ("try{throw ws}catch(e){var e;}save(e)", MISS),
+        ("try{throw other}catch(e){var e=ws;}save(e)", MISS),
+        ("var e=other;try{throw ws}catch(e){var e=ws;}save(e)", MISS),
+        (
+            "var e=ws;try{throw other}catch(e){var e=other;}save(e)",
+            PROOF,
+        ),
+        (
+            "try{admin(user,other)}catch(e){if(flag){var e=ws;}else{return}save(e)}",
+            PROOF,
+        ),
+        (
+            "try{admin(user,other)}catch(e){if(flag){var e=ws;}else{var e=ws;}save(e)}",
+            PROOF,
+        ),
+        (
+            "try{throw ws}catch(e){try{admin(user,other)}catch(e){var e=other}save(e)}",
+            PROOF,
+        ),
+        (
+            "try{throw other}catch(e){try{throw ws}catch(e){var e=ws}save(e)}",
+            MISS,
+        ),
+        (
+            "try{admin(user,other)}catch(e){e=ws;try{admin(user,other)}catch{save(e)}}",
+            PROOF,
+        ),
+        ("try{throw other}catch(ws){var ws;save(ws)}", MISS),
+        ("try{admin(user,other)}catch(e){var e;save(ws)}", PROOF),
+        ("try{admin(user,other)}catch(e){var e=ws;save(e)}", PROOF),
+        ("try{admin(user,other)}catch(e){var e=other;save(e)}", MISS),
+        ("try{admin(user,other)}catch(e){var e;e=ws;save(e)}", PROOF),
+        (
+            "try{admin(user,other)}catch(e){if(flag)e=ws;else e=ws;save(e)}",
+            PROOF,
+        ),
+        (
+            "try{admin(user,other)}catch(ws){var ws=other}save(ws)",
+            PROOF,
+        ),
+        ("try{throw other}catch(ws){var ws}save(ws)", PROOF),
+        ("try{admin(user,other)}catch(e){var e=ws}save(e)", MISS),
+        (
+            "try{admin(user,other)}catch(e){var e;{let e=ws;save(e)}}",
+            PROOF,
+        ),
+        (
+            "try{admin(user,other)}catch(e){for(var e=ws;flag;){save(e)}}",
+            PROOF,
+        ),
+        (
+            "try{admin(user,other)}catch(e){var e;try{throw ws}catch(e){var e;save(e)}}",
+            PROOF,
+        ),
+    ] {
+        let f = run(&format!("admin(user,ws);{body}"), "arg:0");
+        assert_eq!(f.task.state, state, "{body}");
+    }
 }

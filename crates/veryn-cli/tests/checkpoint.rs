@@ -443,3 +443,106 @@ fn compact_oracle_preserves_escaped_quotes_backslashes_and_inner_spaces() {
         concat!(r#"{"z":"a \" b","a":"\\","b":["λ x"]}"#, "\n")
     );
 }
+
+#[test]
+fn protected_call_and_rejection_have_distinct_unwind_locations() {
+    // The joint case selects the first missing path. Moving the call outside
+    // the try leaves only rejection capable of reaching the handler.
+    for (prefix, operation, guard, unwind, sink) in [
+        (
+            "",
+            "await requireWorkspaceAdmin(user,ws)",
+            "4:15",
+            "4:15",
+            "5:3",
+        ),
+        (
+            "const p = requireWorkspaceAdmin(user,ws);\n  ",
+            "await p",
+            "4:13",
+            "5:9",
+            "6:3",
+        ),
+    ] {
+        for exits in [false, true] {
+            let handler = if exits { " return; " } else { "" };
+            let root = project(&format!(
+                "import {{ requireWorkspaceAdmin }} from './auth';\n\
+                 import {{ saveWorkspace }} from './db';\n\
+                 export async function renameJoin(user,ws) {{\n  {prefix}try {{ {operation}; }} catch {{{handler}}}\n  saveWorkspace(ws);\n}}\n"
+            ));
+            let json = run(&root, "json", false);
+            assert_eq!(compact(&run(&root, "json", true)), json);
+            let summary = run(&root, "summary", false);
+            let id = "b3:a745081cdb39bc7721570012632b2e42b2bef9b81848ff9d3a98c34d87a31727";
+            assert!(json.contains(&format!(r#""obligations":[{{"id":"{id}","#)));
+            assert!(json.contains(&format!(r#""obligation":"{id}","#)));
+            let (class, details) = if exits {
+                let origin = format!(
+                    r#""fact_origins":[{{"at":"{SOURCE}:{guard}","site":{{"function":{{"repo_path":"{SOURCE}","qualified_symbol":"renameJoin","disambiguator":0}},"kind":"guard","callee_hint":"requireWorkspaceAdmin","ordinal":0}},"fact":"WorkspaceAdmin(user#0,ws#0)"}}],"path_witness":null,"near_misses":[],"unknown_causes":[]"#
+                );
+                assert!(json.contains(&origin), "{json}");
+                (
+                    "EstablishedUnderModel",
+                    format!(
+                        "  via: requireWorkspaceAdmin#0 at={SOURCE}:{guard} WorkspaceAdmin(user#0,ws#0)\n"
+                    ),
+                )
+            } else {
+                let path = format!(
+                    r#""fact_origins":[],"path_witness":{{"steps":[{{"at":"{SOURCE}:{unwind}","note":"completion unwind"}},{{"at":"{SOURCE}:{sink}","note":"no derivation for ws#0"}}]}},"near_misses":[],"unknown_causes":[]"#
+                );
+                assert!(json.contains(&path), "{json}");
+                (
+                    "StaticCandidate",
+                    format!(
+                        "  witness: entry -> completion unwind at={SOURCE}:{unwind} -> sink\n  missing: no derivation for ws#0\n"
+                    ),
+                )
+            };
+            assert!(json.contains(&format!(r#""site":{{"kind":"sink","callee_hint":"saveWorkspace","ordinal":0,"at":"{SOURCE}:{sink}"}},"state":{{"Resolved":"{class}"}}"#)));
+            assert_eq!(
+                summary,
+                format!(
+                    "veryn. summary v0\nobligations=1 established={} static_candidate={} unknown=0 conflict=0 unresolved=0\n\
+                 {class} {SOURCE}::renameJoin sink=saveWorkspace#0 at={SOURCE}:{sink} need=Allowed(user#0,update,ws#0)\n\
+                 {details}coverage files=3 skipped=0 excluded_dirs=0 functions=5 complete=5 partial=0 unknown=0 unmodeled_sinks=0\n",
+                    u8::from(exits),
+                    u8::from(!exits)
+                )
+            );
+        }
+    }
+}
+
+#[test]
+fn protected_catch_var_cannot_exchange_facts_with_undefined() {
+    for (guard, sink) in [("undefined", "e"), ("e", "undefined")] {
+        for overwrite in ["", " = undefined"] {
+            let root = project(&format!(
+                "import {{ requireWorkspaceAdmin }} from './auth';\n\
+                 import {{ saveWorkspace }} from './db';\n\
+                 export async function renameJoin(user,ws) {{\n  try {{ await requireWorkspaceAdmin(user,ws); }} catch (e) {{\n    var e{overwrite};\n    await requireWorkspaceAdmin(user,{guard});\n    saveWorkspace({sink});\n  }}\n}}\n"
+            ));
+            let json = run(&root, "json", false);
+            assert_eq!(compact(&run(&root, "json", true)), json);
+            let summary = run(&root, "summary", false);
+            assert!(json.contains(r#""obligations":[{"id":"b3:a745081cdb39bc7721570012632b2e42b2bef9b81848ff9d3a98c34d87a31727""#));
+            if overwrite.is_empty() {
+                assert!(
+                    json.contains(r#""state":{"Unknown":["UnsupportedConstruct"]}"#),
+                    "{json}"
+                );
+                assert!(json.contains(r#""fact_origins":[],"path_witness":null,"near_misses":[],"unknown_causes":["UnsupportedConstruct"]"#));
+                assert!(summary.contains("Unknown(UnsupportedConstruct) src/workspace.ts::renameJoin sink=saveWorkspace#0 at=src/workspace.ts:7:5"));
+            } else {
+                assert!(
+                    json.contains(r#""state":{"Resolved":"EstablishedUnderModel"}"#),
+                    "{json}"
+                );
+                assert!(json.contains(r#""fact_origins":[{"at":"src/workspace.ts:6:11","#));
+                assert!(summary.contains("via: requireWorkspaceAdmin#1 at=src/workspace.ts:6:11"));
+            }
+        }
+    }
+}
