@@ -3,14 +3,14 @@
   "analyzer": {
     "name": "veryn-cold",
     "version": "0.0.0",
-    "ir_version": 0,
+    "ir_version": 1,
     "deps": {
       "oxc": "0.162.0"
     }
   },
   "inputs": {
     "snapshot": "b3:98e9df7fd1f6884376662453b800701d32a8f24dfb16a82841eecd9b071e3d7c",
-    "parser_ir_version": 0,
+    "parser_ir_version": 1,
     "resolver_config_hash": "none",
     "package_resolution_hash": "none",
     "framework_pack_versions": [],
@@ -65,11 +65,11 @@
       },
       "evidence": [
         {
-          "id": "b3:c3475d4dc18c38efb9407f7fb49c032d52e88ee1d966d3f6e1895bde4475a3b5",
+          "id": "b3:03a65426cd183632686e742756c3fcea6a530caa371e34c1b22e8ae0af5c5a70",
           "obligation": "b3:0eff03c9d068669e1709d04ee6fab925f8620addc818de6b0611296930d4974a",
           "class": "Unknown",
           "checker": "perm-dataflow/0",
-          "inputs_digest": "b3:9e995866f7911edc6b4692002d91265c3ea5e8d4ed8350324b4ef6dbd8ee58aa",
+          "inputs_digest": "b3:cb1ccfcccc8440851b7c369d6a35c0175d68c4a9d2f6d241bd297ec2b131c95b",
           "assumptions": [],
           "assumption_checks": {},
           "bounds": null,
@@ -138,11 +138,11 @@
       },
       "evidence": [
         {
-          "id": "b3:4ceee3d303974e2d185ebc7a67aa7b0dbacf8c93bbc453a7a125780bffdb416d",
+          "id": "b3:b8fdd7eb5fa1f1a512be63464603b26290753f385763f92bb520029f03c3a37d",
           "obligation": "b3:a745081cdb39bc7721570012632b2e42b2bef9b81848ff9d3a98c34d87a31727",
           "class": "EstablishedUnderModel",
           "checker": "perm-dataflow/0",
-          "inputs_digest": "b3:9e995866f7911edc6b4692002d91265c3ea5e8d4ed8350324b4ef6dbd8ee58aa",
+          "inputs_digest": "b3:cb1ccfcccc8440851b7c369d6a35c0175d68c4a9d2f6d241bd297ec2b131c95b",
           "assumptions": [
             "A1-guard-semantics-per-policy",
             "A2-property-reads-pure",
@@ -224,11 +224,11 @@
       },
       "evidence": [
         {
-          "id": "b3:6242a1256ae968c40729f67e418c132f6ccc2b7191e5bff89d85b4e5d68ddcb5",
+          "id": "b3:0d8edb5d78f6cb9c11204ac5b64fdef20d2828f3dba1ea3361f522a2b42894e3",
           "obligation": "b3:83c2327dc9081b700347b31c938cf74b05d9b5f4b2d79afd6a0d3ed2adda41d4",
           "class": "StaticCandidate",
           "checker": "perm-dataflow/0",
-          "inputs_digest": "b3:9e995866f7911edc6b4692002d91265c3ea5e8d4ed8350324b4ef6dbd8ee58aa",
+          "inputs_digest": "b3:cb1ccfcccc8440851b7c369d6a35c0175d68c4a9d2f6d241bd297ec2b131c95b",
           "assumptions": [],
           "assumption_checks": {},
           "bounds": null,

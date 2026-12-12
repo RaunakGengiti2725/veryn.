@@ -9,3 +9,9 @@ The policy takes `user#0` from parameter zero and requires update permission on 
 All three functions have complete coverage. Expect no unknowns.
 
 Compare [loop_guard](../loop_guard/FIXTURE.md). The first v0 reference will record this verdict, its evidence and coverage after independent checks.
+
+## Report version
+
+IR version 1 adds separate normal and exceptional exits for calls and awaits.
+The IR version is part of the analysis inputs, so the input digest and any
+evidence IDs derived from it change. The expected findings stay the same.

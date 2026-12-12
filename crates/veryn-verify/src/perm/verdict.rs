@@ -401,10 +401,24 @@ fn witness(
                 previous = current;
             }
         }
-        if let Some(branch) = segment.branch {
+        if let Some(decision) = segment.decision {
+            let (point, note) = match decision {
+                dm::Decision::Branch(branch) => {
+                    (Point::Terminator(block), format!("branch {branch}"))
+                }
+                dm::Decision::Completion { at, normal } => (
+                    Point::Instr(at),
+                    if normal {
+                        "completion normal"
+                    } else {
+                        "completion unwind"
+                    }
+                    .to_owned(),
+                ),
+            };
             steps.push(WitnessStep {
-                at: cx.location(Point::Terminator(block))?,
-                note: format!("branch {branch}"),
+                at: cx.location(point)?,
+                note,
             });
         }
     }

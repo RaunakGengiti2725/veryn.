@@ -48,3 +48,9 @@ verdicts, their supporting evidence and source locations, the coverage
 inventory, the exact summary bytes and both in-test twins. It compares the
 compact report with the pretty report after removing only whitespace
 outside strings. Ordinary runs require the recorded file and never write it.
+
+## Report version
+
+IR version 1 adds separate normal and exceptional exits for calls and awaits.
+The IR version is part of the analysis inputs, so the input digest and any
+evidence IDs derived from it change. The expected findings stay the same.

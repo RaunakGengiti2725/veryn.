@@ -33,6 +33,7 @@ pub struct Analysis {
 impl Analysis {
     /// State immediately before the instruction or terminator. Unreachable
     /// points have no state, distinct from a reachable point with no proofs.
+    /// A completion terminator shows only effects common to both outcomes.
     pub fn before(&self, point: Point) -> Option<&State> {
         self.before.get(&point).map(Arc::as_ref)
     }
@@ -169,11 +170,15 @@ pub(super) fn with_principal(
             if matches!(instr, veryn_core::ir::Instr::Call { .. }) {
                 projections.insert(at, flow.projections.clone());
             }
-            transfer.step(&mut flow, at, instr);
-            loaders.step(&mut flow, &values, at);
+            let split = body.completes(index);
+            transfer.effects(&mut flow, at, instr, split);
+            loaders.invalidate(&mut flow, &values, at);
+            if !split {
+                transfer.success(&mut flow, &loaders, at, instr);
+            }
         }
         before.insert(Point::Terminator(block), flow.state.clone());
-        let edges = transfer.edges(block, body.terminator(), flow);
+        let edges = transfer.edges(block, body, &loaders, flow);
         if exits[block.index()] != edges {
             for (target, _) in &edges {
                 if let Some(next) = cfg.position(*target) {

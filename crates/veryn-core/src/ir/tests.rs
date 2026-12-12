@@ -22,6 +22,245 @@ fn local(id: LocalId) -> Operand {
     Operand::Local(id)
 }
 
+#[test]
+fn completion_validates_shape_targets_and_temporary() {
+    for mode in [
+        "valid",
+        "empty",
+        "wrong",
+        "local",
+        "same",
+        "bad-normal",
+        "bad-unwind",
+        "parameter",
+        "twice",
+        "self",
+    ] {
+        let mut b = FunctionBuilder::new(key("m.ts", "run"));
+        let dst = if mode == "local" {
+            b.local("d")
+        } else {
+            b.temp()
+        };
+        let entry = b.entry();
+        let normal = b.block();
+        let unwind = b.block();
+        if mode == "parameter" {
+            b.param_local(dst);
+        }
+        if mode != "empty" {
+            b.push(
+                entry,
+                Instr::Await {
+                    dst,
+                    src: if mode == "self" {
+                        local(dst)
+                    } else {
+                        Operand::This
+                    },
+                },
+            );
+        }
+        if mode == "wrong" || mode == "twice" {
+            let other = if mode == "wrong" {
+                b.local("other")
+            } else {
+                dst
+            };
+            b.push(
+                entry,
+                Instr::Assign {
+                    dst: other,
+                    src: Operand::This,
+                },
+            );
+        }
+        if mode == "twice" {
+            b.push(
+                entry,
+                Instr::Await {
+                    dst,
+                    src: Operand::This,
+                },
+            );
+        }
+        let term = Terminator::Completion {
+            normal: if mode == "bad-normal" {
+                BlockId(8)
+            } else {
+                normal
+            },
+            unwind: match mode {
+                "same" => normal,
+                "bad-unwind" => BlockId(8),
+                _ => unwind,
+            },
+        };
+        b.terminate(entry, term)
+            .terminate(normal, Terminator::Return(Some(local(dst))))
+            .terminate(unwind, Terminator::Return(None));
+        let result = b.finish();
+        match mode {
+            "valid" => {
+                let f = result.unwrap();
+                assert_eq!(f.blocks()[0].terminator().successors(), [normal, unwind]);
+                assert!(f.to_text().contains("completion normal bb1, unwind bb2"));
+                assert_eq!(f.coverage(), FunctionCoverage::Complete);
+            }
+            "bad-normal" | "bad-unwind" => assert_eq!(result, Err(IrError::NoSuchBlock(8))),
+            "parameter" => assert_eq!(result, Err(IrError::TempDefinitions(0, 2))),
+            "twice" => assert_eq!(result, Err(IrError::TempDefinitions(0, 3))),
+            "self" => assert_eq!(result, Err(IrError::UnavailableResult(0, 0))),
+            _ => assert_eq!(result, Err(IrError::InvalidCompletion(0)), "{mode}"),
+        }
+    }
+}
+
+#[test]
+fn completion_checks_every_operand_even_through_a_join_or_retry() {
+    for bypass in [false, true] {
+        for use_at in [
+            "assign",
+            "receiver",
+            "dynamic",
+            "arg",
+            "read",
+            "write",
+            "await",
+            "array",
+            "capture",
+            "unsupported",
+            "branch",
+            "throw",
+            "return",
+        ] {
+            let key = key("m.ts", "run");
+            let mut b = FunctionBuilder::new(key.clone());
+            let t = b.temp();
+            let dst = b.local("x");
+            let entry = b.entry();
+            let call = b.block();
+            let normal = b.block();
+            let unwind = b.block();
+            let join = b.block();
+            let site = site(&key, SiteKind::Call, "run", 0);
+            b.terminate(
+                entry,
+                Terminator::Branch {
+                    cond: Operand::This,
+                    then_: call,
+                    else_: if bypass { join } else { call },
+                },
+            );
+            b.push(
+                call,
+                Instr::Call {
+                    dst: t,
+                    callee: import("p", "run", &[]),
+                    args: vec![],
+                    site: site.clone(),
+                },
+            );
+            b.terminate(call, Terminator::Completion { normal, unwind });
+            b.terminate(
+                normal,
+                Terminator::Branch {
+                    cond: local(t),
+                    then_: call,
+                    else_: join,
+                },
+            );
+            b.terminate(
+                unwind,
+                if bypass {
+                    Terminator::Throw(Operand::This)
+                } else {
+                    Terminator::Goto(join)
+                },
+            );
+            let value = local(t);
+            let mut term = Terminator::Return(None);
+            let read = match use_at {
+                "assign" => Some(Instr::Assign { dst, src: value }),
+                "receiver" => Some(Instr::Call {
+                    dst,
+                    callee: Callee::Opaque {
+                        reason: OpaqueReason::MethodOnValue,
+                        name: "m".into(),
+                        receiver: Some(value),
+                    },
+                    args: vec![],
+                    site,
+                }),
+                "dynamic" => Some(Instr::Call {
+                    dst,
+                    callee: Callee::Dynamic(value),
+                    args: vec![],
+                    site,
+                }),
+                "arg" => Some(Instr::Call {
+                    dst,
+                    callee: import("p", "x", &[]),
+                    args: vec![value],
+                    site,
+                }),
+                "read" => Some(Instr::FieldRead {
+                    dst,
+                    obj: value,
+                    field: Field::new("id"),
+                }),
+                "write" => Some(Instr::FieldWrite {
+                    obj: Operand::This,
+                    field: Field::new("id"),
+                    val: value,
+                }),
+                "await" => Some(Instr::Await { dst, src: value }),
+                "array" => Some(Instr::Alloc {
+                    dst,
+                    kind: AllocKind::Array(vec![value]),
+                }),
+                "capture" => Some(Instr::Alloc {
+                    dst,
+                    kind: AllocKind::Closure {
+                        func: key,
+                        captures: vec![t],
+                    },
+                }),
+                "unsupported" => Some(Instr::Unsupported {
+                    dst: None,
+                    reason: UnsupportedReason::ComputedRead,
+                    operands: vec![value],
+                }),
+                "branch" => {
+                    term = Terminator::Branch {
+                        cond: value,
+                        then_: entry,
+                        else_: entry,
+                    };
+                    None
+                }
+                "throw" => {
+                    term = Terminator::Throw(value);
+                    None
+                }
+                _ => {
+                    term = Terminator::Return(Some(value));
+                    None
+                }
+            };
+            if let Some(instr) = read {
+                b.push(join, instr);
+            }
+            b.terminate(join, term);
+            assert_eq!(
+                b.finish(),
+                Err(IrError::UnavailableResult(t.0, join.0)),
+                "{use_at} bypass={bypass}"
+            );
+        }
+    }
+}
+
 fn str_const(text: &str) -> Operand {
     Operand::Const(ConstValue::Str(text.to_owned()))
 }

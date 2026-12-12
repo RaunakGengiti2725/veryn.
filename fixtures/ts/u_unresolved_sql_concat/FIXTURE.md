@@ -9,3 +9,9 @@ Expect one obligation at `src/workspace.ts:4:9` with verdict `Unknown(Unresolved
 The SQL argument is a concatenation expression. Only direct SQL string literals can bind a row. The frontend treats this expression as opaque. Expect partial function coverage and a separate UnsupportedConstruct at `src/workspace.ts:4:18`. The only obligation cause is UnresolvedSql.
 
 The initial v0 reference will record the canonical report for this case after independent checks of the outcome and coverage.
+
+## Report version
+
+IR version 1 adds separate normal and exceptional exits for calls and awaits.
+The IR version is part of the analysis inputs, so the input digest and any
+evidence IDs derived from it change. The expected findings stay the same.

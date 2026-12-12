@@ -11,6 +11,7 @@ use veryn_core::ir::{
 };
 
 use super::closure::Closure;
+use super::loader::Loaders;
 use super::{Argument, FactKey, Facts, State, Triggers, Unsupported};
 use crate::policy::{
     ArgRole, CalleePattern, ExplicitSink, Guard, GuardKind, Loader, NonGuard, Policy, PolicyRule,
@@ -179,17 +180,83 @@ pub(super) struct Flow {
 pub(super) type Pending = BTreeMap<(ValueId, When), Facts>;
 pub(super) type Projections = BTreeMap<(ValueId, Field), ValueId>;
 
+pub(super) fn mentions(vn: &ValueNumbering, mut id: ValueId, fresh: ValueId) -> bool {
+    loop {
+        if id == fresh {
+            return true;
+        }
+        match vn.value_key(id) {
+            Some(ValueKey::Proj { base, .. }) => id = *base,
+            _ => return false,
+        }
+    }
+}
+
 impl Flow {
+    /// Loop iterations reuse a static definition id. Forget the previous
+    /// binding and its derived fields before either completion is observed.
+    fn redefine(&mut self, vn: &ValueNumbering, dst: ValueId) {
+        let stale = |id| mentions(vn, id, dst);
+        let forget = |facts: &mut Facts| {
+            facts.retain(|fact, _| {
+                !fact
+                    .args
+                    .iter()
+                    .any(|arg| matches!(arg, Argument::Value(id) if stale(*id)))
+            });
+        };
+        forget(&mut Arc::make_mut(&mut self.state).facts);
+        self.pending.retain(|(id, _), facts| {
+            forget(facts);
+            !stale(*id) && !facts.is_empty()
+        });
+        self.loaders.remove(&dst);
+        self.projections
+            .retain(|(base, _), id| !stale(*base) && !stale(*id));
+    }
+
+    /// No phi input is selected in MUST. Walk the converged inputs once,
+    /// including cyclic phis. Copies already have their source's value id.
+    fn retire_sources(&mut self, vn: &ValueNumbering, promise: ValueId, rejected: bool) {
+        let mut work = vec![promise];
+        let mut seen = BTreeSet::new();
+        while let Some(id) = work.pop() {
+            if !seen.insert(id) {
+                continue;
+            }
+            for when in [When::Await, When::AwaitThenBranch] {
+                let key = (id, when);
+                if rejected || self.pending.get(&key).is_some_and(Self::await_sensitive) {
+                    self.pending.remove(&key);
+                }
+            }
+            if rejected {
+                self.loaders.remove(&id);
+            }
+            if let Some(ValueKey::Phi(block, _)) = vn.value_key(id)
+                && let Some(phi) = vn
+                    .block(*block)
+                    .and_then(|b| b.phis.iter().find(|p| p.value == id))
+            {
+                work.extend(phi.inputs.iter().map(|input| input.value));
+            }
+        }
+    }
+
+    fn await_sensitive(facts: &Facts) -> bool {
+        facts.values().any(|origins| {
+            origins
+                .values()
+                .any(|triggers| triggers.contains(&InvalidationKind::Await))
+        })
+    }
+
     /// A settled promise can be awaited along more than one path. Keep the
     /// delayed derivation until a matching mutation invalidates it. For an
     /// await-sensitive predicate, a second await is itself such an event.
     fn awaited(&mut self, promise: ValueId, when: When) -> Option<Facts> {
         let generated = self.pending.get(&(promise, when))?.clone();
-        if generated.values().any(|origins| {
-            origins
-                .values()
-                .any(|triggers| triggers.contains(&InvalidationKind::Await))
-        }) {
+        if Self::await_sensitive(&generated) {
             // All conclusions of this one guard inherit its triggers.
             self.pending.remove(&(promise, when));
         }
@@ -357,7 +424,7 @@ pub(super) struct Transfer<'a> {
 }
 
 impl Transfer<'_> {
-    pub fn step(&self, flow: &mut Flow, at: InstrRef, instr: &Instr) {
+    pub fn effects(&self, flow: &mut Flow, at: InstrRef, instr: &Instr, split: bool) {
         let Some(events) = self.vn.instr(at) else {
             return;
         };
@@ -381,8 +448,15 @@ impl Transfer<'_> {
             }
         }
         kill(flow, self.vn, events);
-        if let Some(dst) = events.def {
-            self.generate(flow, at, instr, dst, std::convert::identity);
+        if split && let Some(dst) = events.def {
+            flow.redefine(self.vn, dst);
+        }
+    }
+
+    pub fn success(&self, flow: &mut Flow, loaders: &Loaders, at: InstrRef, instr: &Instr) {
+        if let Some(dst) = self.vn.instr(at).and_then(|event| event.def) {
+            self.generate(flow, at, instr, dst, false, std::convert::identity);
+            loaders.generate(flow, self.vn, at, dst);
         }
     }
 
@@ -394,6 +468,7 @@ impl Transfer<'_> {
         at: InstrRef,
         instr: &Instr,
         dst: ValueId,
+        retry: bool,
         select: impl Fn(ValueId) -> ValueId + Copy,
     ) {
         match instr {
@@ -419,7 +494,15 @@ impl Transfer<'_> {
                             });
                         return;
                     };
-                    bound.push(arg);
+                    // Delayed guards and completed retries keep their
+                    // producing argument. Otherwise keep the original VN
+                    // handle for defining-point invalidation.
+                    bound.push(match arg {
+                        Argument::Value(id) if retry || When::for_guard(guard.kind).is_some() => {
+                            Argument::Value(select(id))
+                        }
+                        _ => arg,
+                    });
                 }
                 let mut generated = self.closure.generate(guard, site, bound, select);
                 // Record possible dependencies at the call. A later phi can
@@ -440,13 +523,41 @@ impl Transfer<'_> {
                     return;
                 };
                 flow.await_result(promise, dst);
+                // Only an exact promise establishes a fact. Any selected
+                // input of a phi may have used up its suspension lifetime.
+                if matches!(self.vn.value_key(promise), Some(ValueKey::Phi(..))) {
+                    flow.retire_sources(self.vn, promise, false);
+                }
             }
             _ => {}
         }
     }
 
-    pub fn edges(&self, block: BlockId, term: &Terminator, flow: Flow) -> Vec<(BlockId, Flow)> {
-        match term {
+    pub fn edges(
+        &self,
+        block: BlockId,
+        body: &veryn_core::ir::Block,
+        loaders: &Loaders,
+        mut flow: Flow,
+    ) -> Vec<(BlockId, Flow)> {
+        match body.terminator() {
+            Terminator::Completion { normal, unwind } => {
+                // IR validation guarantees a final call or await.
+                let index = body.instrs().len() - 1;
+                let at = InstrRef {
+                    block,
+                    index: index as u32,
+                };
+                let instr = &body.instrs()[index];
+                let mut success = flow.clone();
+                self.success(&mut success, loaders, at, instr);
+                if let Instr::Await { src, .. } = instr
+                    && let Some(id) = value_at(self.vn, Point::Instr(at), src)
+                {
+                    flow.retire_sources(self.vn, id, true);
+                }
+                vec![(*normal, success), (*unwind, flow)]
+            }
             Terminator::Goto(target) => vec![(*target, flow)],
             Terminator::Branch { cond, then_, else_ } => {
                 let mut truthy = flow.clone();

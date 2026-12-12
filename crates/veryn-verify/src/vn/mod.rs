@@ -214,7 +214,8 @@ pub struct Phi {
 pub struct BlockValues {
     /// Each local's value at entry, by local index.
     pub entry: Vec<ValueId>,
-    /// Each local's value at exit, by local index.
+    /// Each local's value at exit, by local index. At a completion this
+    /// shows common effects only. The result is undefined until success.
     pub exit: Vec<ValueId>,
     /// Phis placed at entry, ordered by label (locals sharing a name keep declaration
     /// order).
@@ -256,6 +257,7 @@ pub struct ValueNumbering {
     reads: BTreeMap<(Point, LocalId), ValueId>,
     phi_inputs: BTreeMap<ValueId, BTreeSet<ValueId>>,
     rows: Rows,
+    normal_edges: BTreeMap<InstrRef, BlockId>,
     rounds: u32,
 }
 
@@ -357,8 +359,13 @@ impl ValueNumbering {
     }
 
     /// Whether a value is escaped at a block's exit, with escape closure applied.
+    /// A completion result and its projections require a path from success
+    /// to this exit, even if the local itself is no longer live.
     pub fn is_escaped_at_exit(&self, block: BlockId, value: ValueId) -> bool {
         self.block(block).is_some_and(|values| {
+            if !self.may_have_completed(block, value) {
+                return false;
+            }
             Escape {
                 values: &self.values,
                 roots: &values.escaped_at_exit,
@@ -367,6 +374,35 @@ impl ValueNumbering {
             }
             .contains(value)
         })
+    }
+
+    // Gate the requested value only. A saved loop phi can still refer to
+    // an earlier escaped result, and alias-based clobbers need that history.
+    fn may_have_completed(&self, block: BlockId, mut value: ValueId) -> bool {
+        while let Some(ValueKey::Proj { base, .. }) = self.value_key(value) {
+            value = *base;
+        }
+        let Some(ValueKey::Def(at)) = self.value_key(value) else {
+            return true;
+        };
+        let Some(&normal) = self.normal_edges.get(at) else {
+            return true;
+        };
+
+        // At the producer's common exit a new attempt has superseded
+        // the last one. Never walk through it to a previous success.
+        let mut work = vec![block];
+        let mut seen = BTreeSet::new();
+        while let Some(current) = work.pop() {
+            if current == at.block || !seen.insert(current) {
+                continue;
+            }
+            if current == normal {
+                return true;
+            }
+            work.extend(self.cfg.preds(current));
+        }
+        false
     }
 }
 
@@ -401,16 +437,18 @@ pub(crate) fn number_with_projection(
         interner: Interner::default(),
         phi_inputs: BTreeMap::new(),
         rows: Rows::default(),
+        aliases_changed: false,
     };
     let entry_state = run.entry_state();
     let block_count = function.blocks().len();
     let mut entries: Vec<Option<State>> = vec![None; block_count];
-    let mut exits: Vec<Option<State>> = vec![None; block_count];
+    let mut exits: Vec<Option<Exits>> = vec![None; block_count];
     let mut rounds = 0;
     let mut converged = false;
     while rounds < limits.max_rounds {
         rounds += 1;
         let mut changed = false;
+        run.aliases_changed = false;
         for block in cfg.rpo() {
             let entry = run.join(*block, &entry_state, &exits, None);
             if entries[block.index()].as_ref() != Some(&entry) {
@@ -423,7 +461,7 @@ pub(crate) fn number_with_projection(
             entries[block.index()] = Some(entry);
             exits[block.index()] = Some(exit);
         }
-        if !changed {
+        if !changed && !run.aliases_changed {
             converged = true;
             break;
         }
@@ -442,12 +480,13 @@ pub(crate) fn number_with_projection(
         let mut phis = Vec::new();
         let entry = run.join(*block, &entry_state, &exits, Some(&mut phis));
         let entry_env = entry.env.clone();
-        let exit = run.transfer(*block, entry, Some(&mut record));
+        let exits = run.transfer(*block, entry, Some(&mut record));
+        let exit = exits.unwind.unwrap_or(exits.normal);
         blocks[block.index()] = Some(BlockValues {
             entry: entry_env,
-            exit: exit.env.clone(),
+            exit: exit.env,
             phis,
-            escaped_at_exit: exit.escaped.clone(),
+            escaped_at_exit: exit.escaped,
         });
     }
     let Run {
@@ -477,6 +516,7 @@ pub(crate) fn number_with_projection(
             blocks,
             instrs: record.instrs,
             reads: record.reads,
+            normal_edges: record.normal_edges,
             phi_inputs,
             rows,
             rounds,
@@ -535,8 +575,15 @@ struct State {
     escaped: BTreeSet<ValueId>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Exits {
+    normal: State,
+    unwind: Option<State>,
+}
+
 #[derive(Default)]
 struct Record {
+    normal_edges: BTreeMap<InstrRef, BlockId>,
     request: Option<Projection>,
     projection: Option<ValueId>,
     instrs: BTreeMap<InstrRef, InstrValues>,
@@ -659,6 +706,8 @@ struct Run<'a> {
     /// Every input any phi ever had, across rounds (conservative for escape closure).
     phi_inputs: BTreeMap<ValueId, BTreeSet<ValueId>>,
     rows: Rows,
+    // Loop-carried row provenance can grow after local ids stabilize.
+    aliases_changed: bool,
 }
 
 impl Run<'_> {
@@ -685,7 +734,7 @@ impl Run<'_> {
         &mut self,
         block: BlockId,
         entry_state: &State,
-        exits: &[Option<State>],
+        exits: &[Option<Exits>],
         mut phis: Option<&mut Vec<Phi>>,
     ) -> State {
         let mut incoming: Vec<(Option<BlockId>, &State)> = Vec::new();
@@ -693,7 +742,16 @@ impl Run<'_> {
             incoming.push((None, entry_state));
         }
         for pred in self.cfg.preds(block) {
-            if let Some(state) = exits[pred.index()].as_ref() {
+            if let Some(exits) = &exits[pred.index()] {
+                let state = match (
+                    self.function.blocks()[pred.index()].terminator(),
+                    &exits.unwind,
+                ) {
+                    (Terminator::Completion { unwind, .. }, Some(state)) if *unwind == block => {
+                        state
+                    }
+                    _ => &exits.normal,
+                };
                 incoming.push((Some(*pred), state));
             }
         }
@@ -726,10 +784,10 @@ impl Run<'_> {
                 continue;
             }
             let phi = self.interner.intern(phi_key);
-            self.phi_inputs
-                .entry(phi)
-                .or_default()
-                .extend(incoming.iter().map(|(_, state)| state.env[index]));
+            let inputs = self.phi_inputs.entry(phi).or_default();
+            for (_, state) in &incoming {
+                self.aliases_changed |= inputs.insert(state.env[index]);
+            }
             if let Some(phis) = phis.as_deref_mut() {
                 phis.push(Phi {
                     local,
@@ -912,8 +970,9 @@ impl Run<'_> {
         block: BlockId,
         mut state: State,
         mut record: Option<&mut Record>,
-    ) -> State {
+    ) -> Exits {
         let body = &self.function.blocks()[block.index()];
+        let mut unwind = None;
         for (index, instr) in body.instrs().iter().enumerate() {
             let at = InstrRef {
                 block,
@@ -933,8 +992,15 @@ impl Run<'_> {
                         .insert((Point::Instr(at), local), state.env[local.index()]);
                 }
             }
-            let effects = self.step(&mut state, at, instr);
+            let split = body.completes(index);
+            let (effects, failed) = self.step(&mut state, at, instr, split);
+            if split {
+                unwind = failed;
+            }
             if let Some(record) = record.as_deref_mut() {
+                if split && let Terminator::Completion { normal, .. } = body.terminator() {
+                    record.normal_edges.insert(at, *normal);
+                }
                 record.instrs.insert(at, effects);
             }
         }
@@ -952,7 +1018,10 @@ impl Run<'_> {
             // Interns constant operands so every operand has a value.
             self.operand(&state, cond);
         }
-        state
+        Exits {
+            normal: state,
+            unwind,
+        }
     }
 
     fn project(&mut self, state: &State, obj: &Operand, field: &Field) -> ValueId {
@@ -984,12 +1053,20 @@ impl Run<'_> {
                     &self.function.blocks()[at.block.index()].instrs()[at.index as usize]
                 && self.model.returns_row(callee)
             {
-                self.rows.entry(result).or_default().insert(id);
+                self.aliases_changed |= self.rows.entry(result).or_default().insert(id);
             }
         }
     }
 
-    fn step(&mut self, state: &mut State, at: InstrRef, instr: &Instr) -> InstrValues {
+    fn step(
+        &mut self,
+        state: &mut State,
+        at: InstrRef,
+        instr: &Instr,
+        split: bool,
+    ) -> (InstrValues, Option<State>) {
+        let mut unwind = None;
+        let mut escape_result = false;
         let mut effects = InstrValues::default();
         let fresh = ValueKey::Def(at);
         let def = match instr {
@@ -1024,7 +1101,7 @@ impl Run<'_> {
                         self.escape(state, input, &mut effects.escaped);
                     }
                     effects.clobbered = self.clobber(state, at);
-                    self.escape(state, result, &mut effects.escaped);
+                    escape_result = true;
                 }
                 Some(result)
             }
@@ -1033,9 +1110,7 @@ impl Run<'_> {
                 let source = self.operand(state, src);
                 let result = self.interner.intern(fresh);
                 self.record_row(result, source);
-                if self.is_escaped(state, source) {
-                    self.escape(state, result, &mut effects.escaped);
-                }
+                escape_result = self.is_escaped(state, source);
                 Some(result)
             }
             Instr::FieldRead { obj, field, .. } => Some(self.project(state, obj, field)),
@@ -1091,10 +1166,19 @@ impl Run<'_> {
             }
         };
         if let (Some(dst), Some(value)) = (instr.dst(), def) {
+            if split {
+                // Input escapes and clobbers precede either outcome. Never
+                // let a preceding loop iteration supply the temporary.
+                state.env[dst.index()] = self.interner.intern(ValueKey::Undef(dst));
+                unwind = Some(state.clone());
+            }
+            if escape_result {
+                self.escape(state, value, &mut effects.escaped);
+            }
             state.env[dst.index()] = value;
             effects.def = Some(value);
         }
-        effects
+        (effects, unwind)
     }
 }
 

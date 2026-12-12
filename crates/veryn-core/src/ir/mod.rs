@@ -7,7 +7,7 @@
 //!
 //! - Instructions: [`Instr`] (`Assign`, `Call`, `Await`, `FieldRead`, `FieldWrite`, `Alloc`,
 //!   `Unsupported`).
-//! - Terminators: [`Terminator`] (`Goto`, `Branch`, `Return`, `Throw`, `Unknown`).
+//! - Terminators: [`Terminator`] (`Goto`, `Branch`, `Completion`, `Return`, `Throw`, `Unknown`).
 //! - Operands: [`Operand`] (`Local`, `Const`, `This`).
 //!
 //! Functions are built with [`FunctionBuilder`], which validates the graph and computes the
@@ -17,6 +17,7 @@
 //! addresses.
 
 mod builder;
+mod completion;
 mod print;
 #[cfg(test)]
 mod tests;
@@ -313,6 +314,14 @@ pub enum Terminator {
         /// The successor otherwise.
         else_: BlockId,
     },
+    /// The last instruction is a fallible call or await. Its input effects
+    /// reach both targets. Only normal completion defines its temporary.
+    Completion {
+        /// The operation succeeded.
+        normal: BlockId,
+        /// The call threw or the await rejected.
+        unwind: BlockId,
+    },
     /// Return, with a value if one is given.
     Return(Option<Operand>),
     /// Throw a value out of the function.
@@ -322,11 +331,12 @@ pub enum Terminator {
 }
 
 impl Terminator {
-    /// The successors, in order (`then_` before `else_`).
+    /// The successors, in order (true before false, normal before unwind).
     pub fn successors(&self) -> Vec<BlockId> {
         match self {
             Self::Goto(target) => vec![*target],
             Self::Branch { then_, else_, .. } => vec![*then_, *else_],
+            Self::Completion { normal, unwind } => vec![*normal, *unwind],
             Self::Return(_) | Self::Throw(_) | Self::Unknown(_) => Vec::new(),
         }
     }
@@ -343,6 +353,12 @@ impl Block {
     /// The instructions, in order.
     pub fn instrs(&self) -> &[Instr] {
         &self.instrs
+    }
+
+    /// Whether this instruction supplies the block's two completion edges.
+    pub fn completes(&self, index: usize) -> bool {
+        matches!(self.term, Terminator::Completion { .. })
+            && index.checked_add(1) == Some(self.instrs.len())
     }
 
     /// The terminator.
@@ -570,6 +586,12 @@ pub enum IrError {
     /// A temporary is not defined exactly once.
     #[error("temporary local {0} is defined {1} times")]
     TempDefinitions(u32, usize),
+    /// Completion requires a final call or await into a temporary and distinct targets.
+    #[error("invalid completion in bb{0}")]
+    InvalidCompletion(u32),
+    /// A path to a read bypasses successful completion of the defining operation.
+    #[error("completion result {0} is unavailable in bb{1}")]
+    UnavailableResult(u32, u32),
     /// A local is declared as a parameter twice.
     #[error("local {0} is a parameter twice")]
     DuplicateParam(u32),
