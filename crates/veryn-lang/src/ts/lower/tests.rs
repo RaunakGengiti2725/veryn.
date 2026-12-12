@@ -1,5 +1,6 @@
 use super::*;
 mod loops;
+mod require;
 mod switch;
 
 fn lower(source: &str) -> Lowered {
