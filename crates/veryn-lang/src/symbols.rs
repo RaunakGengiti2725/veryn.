@@ -13,6 +13,17 @@ pub struct Import {
     pub imported_name: Option<String>,
 }
 
+/// Explicit runtime exports that do not identify a local function.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OtherExport {
+    Forward {
+        specifier: String,
+        imported_name: String,
+    },
+    /// Includes conflicting declarations and unproved bindings.
+    Opaque,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Function {
     pub start: u32,
@@ -37,6 +48,10 @@ pub struct Symbols {
     pub imports: BTreeMap<String, Import>,
     /// Local runtime function exports, resolved while the semantic model is live.
     pub exports: BTreeMap<String, SemanticKey>,
+    /// Disjoint from `exports`, also keyed by the public name.
+    pub other_exports: BTreeMap<String, OtherExport>,
+    /// A runtime star can supply an otherwise unknown name except `default`.
+    pub export_star: bool,
     /// The module is first, even if a declaration also starts at byte zero.
     pub functions: Vec<Function>,
     pub calls: Vec<Call>,
