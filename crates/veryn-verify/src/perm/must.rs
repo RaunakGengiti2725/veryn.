@@ -1,0 +1,156 @@
+//! Forward MUST fixed point. Missing incoming edges are unreachable (the
+//! identity for intersection). A single reachable edge keeps all derivations.
+//! At a real join only facts on every edge survive, each with one conservative
+//! derivation that any incoming invalidation can kill.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use veryn_core::evidence::UnknownCause;
+use veryn_core::fact::MayEffectMask;
+use veryn_core::ir::{BlockId, Field, FunctionIr, InstrRef, Point};
+
+use super::closure::Closure;
+use super::transfer::{CallModel, Flow, Transfer};
+use super::{Facts, OriginKey, State, Triggers};
+use crate::budget::Budget;
+use crate::policy::{EntryTarget, Policy};
+use crate::vn::{self, ValueNumbering};
+
+/// A converged result. Value IDs in facts belong to this numbering.
+#[derive(Clone, Debug)]
+pub struct Analysis {
+    pub values: ValueNumbering,
+    pub effects: MayEffectMask,
+    before: BTreeMap<Point, Arc<State>>,
+}
+
+impl Analysis {
+    /// State immediately before the instruction or terminator. Unreachable
+    /// points have no state, distinct from a reachable point with no proofs.
+    pub fn before(&self, point: Point) -> Option<&State> {
+        self.before.get(&point).map(Arc::as_ref)
+    }
+}
+
+fn meet(left: &mut Facts, right: &Facts) {
+    left.retain(|fact, origins| {
+        let Some(other) = right.get(fact) else {
+            return false;
+        };
+        let mut sites = BTreeSet::new();
+        let mut triggers = Triggers::new();
+        for (origin, incoming) in origins.iter().chain(other) {
+            match origin {
+                OriginKey::Guard(site) => {
+                    sites.insert(site.clone());
+                }
+                OriginKey::Join(joined) => sites.extend(joined.iter().cloned()),
+            }
+            triggers.extend(incoming.iter().cloned());
+        }
+        *origins = BTreeMap::from([(OriginKey::Join(sites), triggers)]);
+        true
+    });
+}
+
+fn intersect(mut left: Flow, right: &Flow) -> Flow {
+    let state = Arc::make_mut(&mut left.state);
+    state
+        .unsupported
+        .extend(right.state.unsupported.iter().cloned());
+    meet(&mut state.facts, &right.state.facts);
+    left.pending.retain(|key, pending| {
+        let Some(other) = right.pending.get(key) else {
+            return false;
+        };
+        meet(pending, other);
+        true
+    });
+    left.projections
+        .retain(|key, value| right.projections.get(key) == Some(value));
+    left
+}
+
+fn entry_flow(values: &mut ValueNumbering, policy: &Policy) -> Flow {
+    let mut entry = Flow::default();
+    for rule in policy.entrypoints() {
+        let (EntryTarget::Export(name) | EntryTarget::Symbol(name)) = &rule.target;
+        if &rule.file != values.key().repo_path() || name != values.key().qualified_symbol() {
+            continue;
+        }
+        let principal = &rule.principal;
+        if let Some(field) = principal.field.as_ref().map(Field::new)
+            && let Some(base) = values.param(principal.index)
+            && let Some(value) = values.entry_proj(principal.index, &field)
+        {
+            entry.projections.insert((base, field), value);
+        }
+    }
+    entry
+}
+
+/// Run value numbering with policy-classified calls and solve the reachable
+/// CFG in reverse postorder. Both limits fail closed, with no partial facts.
+pub fn analyze(
+    function: &FunctionIr,
+    policy: &Policy,
+    mut budget: Budget,
+) -> Result<Analysis, UnknownCause> {
+    let calls = CallModel::new(policy);
+    let mut values = vn::number(function, &calls, vn::Limits::default())
+        .map_err(|vn::VnError::BudgetExceeded { .. }| UnknownCause::BudgetExceeded)?;
+    let entry = entry_flow(&mut values, policy);
+    let cfg = values.cfg();
+    let transfer = Transfer {
+        vn: &values,
+        calls,
+        closure: Closure::new(policy),
+    };
+    let mut exits: Vec<Vec<(BlockId, Flow)>> = vec![Vec::new(); function.blocks().len()];
+    let mut before = BTreeMap::new();
+    let mut work = BTreeSet::from([0]);
+    while let Some(position) = work.pop_first() {
+        let block = cfg.rpo()[position];
+        let body = &function.blocks()[block.index()];
+        budget.charge(body.instrs().len() + 1)?;
+        let mut incoming = (block == function.entry())
+            .then_some(&entry)
+            .into_iter()
+            .chain(
+                cfg.preds(block)
+                    .iter()
+                    .flat_map(|pred| &exits[pred.index()])
+                    .filter_map(|(target, flow)| (*target == block).then_some(flow)),
+            );
+        let Some(first) = incoming.next() else {
+            continue;
+        };
+        let mut flow = incoming.fold(first.clone(), intersect);
+        for (index, instr) in body.instrs().iter().enumerate() {
+            // The IR builder bounds the instruction count by u32::MAX.
+            let at = InstrRef {
+                block,
+                index: index as u32,
+            };
+            before.insert(Point::Instr(at), flow.state.clone());
+            transfer.step(&mut flow, at, instr);
+        }
+        before.insert(Point::Terminator(block), flow.state.clone());
+        let edges = transfer.edges(block, body.terminator(), flow);
+        if exits[block.index()] != edges {
+            for (target, _) in &edges {
+                if let Some(next) = cfg.position(*target) {
+                    work.insert(next as usize);
+                }
+            }
+            exits[block.index()] = edges;
+        }
+    }
+    let effects = transfer.calls.effects(function, cfg);
+    Ok(Analysis {
+        values,
+        before,
+        effects,
+    })
+}

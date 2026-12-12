@@ -14,6 +14,7 @@
 
 pub mod canon;
 pub mod evidence;
+pub mod fact;
 pub mod id;
 pub mod ir;
 pub mod snapshot;
