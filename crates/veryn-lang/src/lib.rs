@@ -7,6 +7,7 @@
 
 pub mod frontend;
 pub mod prescan;
+pub mod resolve;
 pub mod sql;
 pub mod symbols;
 pub mod ts;
