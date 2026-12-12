@@ -28,7 +28,7 @@ pub enum CallClass<'a> {
 }
 
 impl CallClass<'_> {
-    fn needs_context(self) -> bool {
+    pub(super) fn needs_context(self) -> bool {
         match self {
             Self::Guard(rule) => rule.unsupported_cause().is_some(),
             Self::Loader(rule) => rule.unsupported_cause().is_some(),
@@ -145,14 +145,28 @@ pub(super) enum When {
     Truthy,
 }
 
+impl When {
+    pub(super) fn for_guard(kind: GuardKind) -> Option<Self> {
+        match kind {
+            GuardKind::Throws | GuardKind::ReturnsChecked => None,
+            GuardKind::AsyncThrows => Some(Self::Await),
+            GuardKind::AsyncReturnsBool => Some(Self::AwaitThenBranch),
+            GuardKind::ReturnsBool => Some(Self::Truthy),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct Flow {
     pub state: Arc<State>,
     /// Delayed proofs must also survive any intervening invalidations.
-    pub pending: BTreeMap<(ValueId, When), Facts>,
+    pub pending: Pending,
     /// Only projections supplied by VN and still current on every path.
-    pub projections: BTreeMap<(ValueId, Field), ValueId>,
+    pub projections: Projections,
 }
+
+pub(super) type Pending = BTreeMap<(ValueId, When), Facts>;
+pub(super) type Projections = BTreeMap<(ValueId, Field), ValueId>;
 
 impl Flow {
     /// A settled promise can be awaited along more than one path. Keep the
@@ -171,6 +185,15 @@ impl Flow {
         Some(generated)
     }
 
+    pub(super) fn await_result(&mut self, promise: ValueId, dst: ValueId) {
+        if let Some(generated) = self.awaited(promise, When::Await) {
+            self.establish(generated);
+        }
+        if let Some(generated) = self.awaited(promise, When::AwaitThenBranch) {
+            self.pending.insert((dst, When::Truthy), generated);
+        }
+    }
+
     fn establish(&mut self, generated: Facts) {
         let state = Arc::make_mut(&mut self.state);
         for (fact, origins) in generated {
@@ -178,7 +201,7 @@ impl Flow {
         }
     }
 
-    fn bind(
+    pub(super) fn bind(
         &self,
         vn: &ValueNumbering,
         at: InstrRef,
@@ -203,11 +226,21 @@ impl Flow {
 /// Check value dependencies of projections. VN has already expanded each
 /// write to all affected bases. A projection depends only on its own field
 /// of the base, including when that projection is nested or feeds a phi.
-fn affected(
+pub(super) fn affected(
     vn: &ValueNumbering,
     events: &InstrValues,
     value: ValueId,
     trigger: &InvalidationKind,
+) -> bool {
+    affected_with(vn, events, value, trigger, std::convert::identity)
+}
+
+fn affected_with(
+    vn: &ValueNumbering,
+    events: &InstrValues,
+    value: ValueId,
+    trigger: &InvalidationKind,
+    select: impl Fn(ValueId) -> ValueId,
 ) -> bool {
     let matches_field = |field: &Field| {
         matches!(trigger, InvalidationKind::FieldWrite(name)
@@ -216,13 +249,14 @@ fn affected(
     if events
         .field_writes
         .iter()
-        .any(|(base, field)| *base == value && matches_field(field))
+        .any(|(base, field)| *base == select(value) && matches_field(field))
     {
         return true;
     }
     let mut seen = BTreeSet::new();
     let mut pending = vec![value];
     while let Some(next) = pending.pop() {
+        let next = select(next);
         if !seen.insert(next) {
             continue;
         }
@@ -231,7 +265,11 @@ fn affected(
         }
         match vn.value_key(next) {
             Some(ValueKey::Proj { base, field, .. }) => {
-                if matches_field(field) && events.field_writes.contains(&(*base, field.clone())) {
+                if matches_field(field)
+                    && events
+                        .field_writes
+                        .contains(&(select(*base), field.clone()))
+                {
                     return true;
                 }
                 pending.push(*base);
@@ -250,7 +288,24 @@ fn affected(
     false
 }
 
-fn killed(vn: &ValueNumbering, events: &InstrValues, fact: &FactKey, triggers: &Triggers) -> bool {
+pub(super) fn killed(
+    vn: &ValueNumbering,
+    events: &InstrValues,
+    fact: &FactKey,
+    triggers: &Triggers,
+) -> bool {
+    killed_with(vn, events, fact, triggers, std::convert::identity)
+}
+
+/// Use a selected phi input for path-specific field dependencies, including
+/// phis nested under projections. MUST leaves phi values unselected.
+pub(super) fn killed_with(
+    vn: &ValueNumbering,
+    events: &InstrValues,
+    fact: &FactKey,
+    triggers: &Triggers,
+    select: impl Fn(ValueId) -> ValueId + Copy,
+) -> bool {
     triggers.iter().any(|trigger| match trigger {
         InvalidationKind::Reassign => false,
         InvalidationKind::Await => events.suspends,
@@ -259,7 +314,7 @@ fn killed(vn: &ValueNumbering, events: &InstrValues, fact: &FactKey, triggers: &
         _ => fact
             .args
             .iter()
-            .any(|arg| matches!(arg, Argument::Value(id) if affected(vn, events, *id, trigger))),
+            .any(|arg| matches!(arg, Argument::Value(id) if affected_with(vn, events, *id, trigger, select))),
     })
 }
 
@@ -315,7 +370,21 @@ impl Transfer<'_> {
             }
         }
         kill(flow, self.vn, events);
-        let Some(dst) = events.def else { return };
+        if let Some(dst) = events.def {
+            self.generate(flow, at, instr, dst, std::convert::identity);
+        }
+    }
+
+    /// DM uses the same guard bindings, closure and deferred-result rules,
+    /// after applying its own definite kills and may-effect taints.
+    pub(super) fn generate(
+        &self,
+        flow: &mut Flow,
+        at: InstrRef,
+        instr: &Instr,
+        dst: ValueId,
+        select: impl Fn(ValueId) -> ValueId + Copy,
+    ) {
         match instr {
             Instr::FieldRead { field, obj, .. } => {
                 if let Some(base) = value_at(self.vn, Point::Instr(at), obj) {
@@ -341,7 +410,7 @@ impl Transfer<'_> {
                     };
                     bound.push(arg);
                 }
-                let mut generated = self.closure.generate(guard, site, bound);
+                let mut generated = self.closure.generate(guard, site, bound, select);
                 // Record possible dependencies at the call. A later phi can
                 // lose the exact promise/boolean without ruling out its use.
                 if !generated.unsupported.is_empty() {
@@ -350,13 +419,8 @@ impl Transfer<'_> {
                         .append(&mut generated.unsupported);
                 }
                 let generated = generated.facts;
-                let when = match guard.kind {
-                    GuardKind::Throws | GuardKind::ReturnsChecked => {
-                        return flow.establish(generated);
-                    }
-                    GuardKind::AsyncThrows => When::Await,
-                    GuardKind::AsyncReturnsBool => When::AwaitThenBranch,
-                    GuardKind::ReturnsBool => When::Truthy,
+                let Some(when) = When::for_guard(guard.kind) else {
+                    return flow.establish(generated);
                 };
                 flow.pending.insert((dst, when), generated);
             }
@@ -364,12 +428,7 @@ impl Transfer<'_> {
                 let Some(promise) = value_at(self.vn, Point::Instr(at), src) else {
                     return;
                 };
-                if let Some(generated) = flow.awaited(promise, When::Await) {
-                    flow.establish(generated);
-                }
-                if let Some(generated) = flow.awaited(promise, When::AwaitThenBranch) {
-                    flow.pending.insert((dst, When::Truthy), generated);
-                }
+                flow.await_result(promise, dst);
             }
             _ => {}
         }

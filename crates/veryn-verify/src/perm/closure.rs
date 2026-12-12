@@ -9,6 +9,7 @@ use veryn_core::id::SiteKey;
 
 use super::{Argument, FactKey, OriginKey, State, Triggers, Unsupported};
 use crate::policy::{BuiltinPredicate, Guard, Implication, Policy, PolicyRule, Term, Trigger};
+use crate::vn::ValueId;
 
 fn predicate(name: &str) -> PredicateKind {
     match BuiltinPredicate::from_name(name) {
@@ -23,7 +24,11 @@ fn predicate(name: &str) -> PredicateKind {
 }
 
 /// Match a whole premise, including constants and repeated variables.
-fn apply(rule: &Implication, args: &[Argument]) -> Option<Vec<Argument>> {
+fn apply(
+    rule: &Implication,
+    args: &[Argument],
+    select: impl Fn(ValueId) -> ValueId,
+) -> Option<Vec<Argument>> {
     if rule.from.args.len() != args.len() {
         return None;
     }
@@ -33,7 +38,12 @@ fn apply(rule: &Implication, args: &[Argument]) -> Option<Vec<Argument>> {
             Term::Const(text) if matches!(arg, Argument::Const(actual) if actual == text) => {}
             Term::Var(name) => {
                 let previous = bindings.insert(name, arg);
-                if previous.is_some_and(|bound| bound != arg) {
+                // Compare the selected inputs, retaining the original
+                // handles in facts for defining-point invalidation.
+                if previous.is_some_and(|bound| match (bound, arg) {
+                    (Argument::Value(x), Argument::Value(y)) => select(*x) != select(*y),
+                    _ => bound != arg,
+                }) {
                     return None;
                 }
             }
@@ -69,7 +79,89 @@ impl<'a> Closure<'a> {
             .is_some_and(|info| info.unsupported_cause().is_some())
     }
 
-    pub(super) fn generate(&self, guard: &Guard, site: &SiteKey, args: Vec<Argument>) -> State {
+    /// Guard predicates with a chain to a permission or equality through
+    /// a conditional implication or predicate. This is only a prefilter.
+    pub(super) fn conditional_sources(&self) -> BTreeSet<&'a str> {
+        let mut relevant = BTreeSet::from(["Allowed", "Equal"]);
+        let mut conditional = BTreeSet::new();
+        for rule in self.rules.iter().rev() {
+            let from = rule.from.pred.as_str();
+            let to = rule.to.pred.as_str();
+            if relevant.contains(to) {
+                relevant.insert(from);
+                if rule.unsupported_cause().is_some()
+                    || self.needs_context(to)
+                    || conditional.contains(to)
+                {
+                    conditional.insert(from);
+                }
+            }
+        }
+        conditional
+    }
+
+    /// Work backwards from a required atom for relevance only. A missing
+    /// guard argument is a wildcard here and can never generate a proof.
+    pub(super) fn may_establish(
+        &self,
+        guard: &Guard,
+        args: &[Option<Argument>],
+        predicate: &'static str,
+        target: Vec<Option<Argument>>,
+    ) -> bool {
+        let mut required = BTreeMap::<&str, BTreeSet<Vec<Option<Argument>>>>::new();
+        required.entry(predicate).or_default().insert(target);
+        for rule in self.rules.iter().rev() {
+            let Some(patterns) = required.get(rule.to.pred.as_str()) else {
+                continue;
+            };
+            let mut predecessors = BTreeSet::new();
+            for pattern in patterns {
+                let mut bindings = BTreeMap::new();
+                let matches = rule.to.args.iter().zip(pattern).all(|(term, arg)| {
+                    let Some(arg) = arg else { return true };
+                    match term {
+                        Term::Const(text) => matches!(arg, Argument::Const(c) if c == text),
+                        Term::Var(name) => bindings.insert(name, arg).is_none_or(|old| old == arg),
+                    }
+                });
+                if matches {
+                    predecessors.insert(
+                        rule.from
+                            .args
+                            .iter()
+                            .map(|term| match term {
+                                Term::Var(name) => bindings.get(name).copied().cloned(),
+                                Term::Const(text) => Some(Argument::Const(text.clone())),
+                            })
+                            .collect::<Vec<_>>(),
+                    );
+                }
+            }
+            required
+                .entry(&rule.from.pred)
+                .or_default()
+                .extend(predecessors);
+        }
+        required
+            .get(guard.establishes.pred.as_str())
+            .is_some_and(|patterns| {
+                patterns.iter().any(|pattern| {
+                    pattern
+                        .iter()
+                        .zip(args)
+                        .all(|(need, actual)| need.is_none() || actual.is_none() || need == actual)
+                })
+            })
+    }
+
+    pub(super) fn generate(
+        &self,
+        guard: &Guard,
+        site: &SiteKey,
+        args: Vec<Argument>,
+        select: impl Fn(ValueId) -> ValueId + Copy,
+    ) -> State {
         let pred = guard.establishes.pred.as_str();
         let mut state = State::default();
         // Policy validation guarantees an effective trigger set for every guard.
@@ -100,7 +192,7 @@ impl<'a> Closure<'a> {
             let outputs: Vec<_> = inputs
                 .iter()
                 .filter_map(|(args, blocked)| {
-                    apply(rule, args).map(|output| (output, *blocked || needs_context))
+                    apply(rule, args, select).map(|output| (output, *blocked || needs_context))
                 })
                 .collect();
             atoms.entry(&rule.to.pred).or_default().extend(outputs);
