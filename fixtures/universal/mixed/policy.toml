@@ -1,0 +1,71 @@
+schema_version = 0
+
+[[guard]]
+callee = { lang = "typescript", module = "documents", name = "checkDraft" }
+kind = "throws"
+establishes = { pred = "DraftChecked", args = ["arg:0", "arg:1"] }
+
+[[sink]]
+callee = { lang = "typescript", module = "documents", name = "publishDraft" }
+action = "publish"
+resource = "arg:0"
+
+[[guard]]
+callee = { lang = "python", name = "checkDraft" }
+kind = "throws"
+establishes = { pred = "DraftChecked", args = ["arg:0", "arg:1"] }
+
+[[sink]]
+callee = { lang = "python", name = "publishDraft" }
+action = "publish"
+resource = "arg:0"
+
+[[guard]]
+callee = { lang = "go", name = "checkDraft" }
+kind = "throws"
+establishes = { pred = "DraftChecked", args = ["arg:0", "arg:1"] }
+
+[[sink]]
+callee = { lang = "go", name = "publishDraft" }
+action = "publish"
+resource = "arg:0"
+
+[[guard]]
+callee = { lang = "java", name = "checkDraft" }
+kind = "throws"
+establishes = { pred = "DraftChecked", args = ["arg:0", "arg:1"] }
+
+[[sink]]
+callee = { lang = "java", name = "publishDraft" }
+action = "publish"
+resource = "arg:0"
+
+[[guard]]
+callee = { lang = "php", name = "checkDraft" }
+kind = "throws"
+establishes = { pred = "DraftChecked", args = ["arg:0", "arg:1"] }
+
+[[sink]]
+callee = { lang = "php", name = "publishDraft" }
+action = "publish"
+resource = "arg:0"
+
+[[guard]]
+callee = { lang = "ruby", name = "checkDraft" }
+kind = "throws"
+establishes = { pred = "DraftChecked", args = ["arg:0", "arg:1"] }
+
+[[sink]]
+callee = { lang = "ruby", name = "publishDraft" }
+action = "publish"
+resource = "arg:0"
+
+[[guard]]
+callee = { lang = "csharp", name = "CheckDraft" }
+kind = "throws"
+establishes = { pred = "DraftChecked", args = ["arg:0", "arg:1"] }
+
+[[sink]]
+callee = { lang = "csharp", name = "PublishDraft" }
+action = "publish"
+resource = "arg:0"

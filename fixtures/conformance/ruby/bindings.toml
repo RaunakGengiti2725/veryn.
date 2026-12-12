@@ -1,0 +1,326 @@
+# Bindings of the shared scenarios to this grammar's idiomatic cases.
+# Expected outcomes live only in ../scenarios.toml.
+
+schema_version = 1
+grammar = "ruby"
+
+[[case]]
+id = "straight"
+source = "cases.rb"
+entry = "straight"
+owner = "Docflow::PublishingCases"
+policy = "docflow.publish"
+sink = "publish"
+line = 14
+column = 13
+call_column = 7
+site = "Store.publish("
+sink_symbol = "Docflow::Store.publish"
+guard_symbol = "Docflow::Auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "include Auth"
+
+[[case]]
+id = "both_arms"
+source = "cases.rb"
+entry = "both_arms"
+owner = "Docflow::PublishingCases"
+policy = "docflow.publish"
+sink = "publish"
+line = 23
+column = 13
+call_column = 7
+site = "Store.publish("
+sink_symbol = "Docflow::Store.publish"
+guard_symbol = "Docflow::Auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "include Auth"
+
+[[case]]
+id = "alias"
+source = "cases.rb"
+entry = "aliased"
+owner = "Docflow::PublishingCases"
+policy = "docflow.publish"
+sink = "publish"
+line = 29
+column = 13
+call_column = 7
+site = "Store.publish("
+sink_symbol = "Docflow::Store.publish"
+guard_symbol = "Docflow::Auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "include Auth"
+
+[[case]]
+id = "stable_loop"
+source = "cases.rb"
+entry = "stable_loop"
+owner = "Docflow::PublishingCases"
+policy = "docflow.publish"
+sink = "publish"
+line = 35
+column = 15
+call_column = 9
+site = "Store.publish("
+sink_symbol = "Docflow::Store.publish"
+guard_symbol = "Docflow::Auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "include Auth"
+
+[[case]]
+id = "failure_exits"
+source = "cases.rb"
+entry = "failure_exits"
+owner = "Docflow::PublishingCases"
+policy = "docflow.publish"
+sink = "publish"
+line = 45
+column = 13
+call_column = 7
+site = "Store.publish("
+sink_symbol = "Docflow::Store.publish"
+guard_symbol = "Docflow::Auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "include Auth"
+
+[[case]]
+id = "imported_check"
+source = "cases.rb"
+entry = "imported_check"
+owner = "Docflow::PublishingCases"
+policy = "docflow.publish"
+sink = "publish"
+line = 50
+column = 13
+call_column = 7
+site = "Store.publish("
+sink_symbol = "Docflow::Store.publish"
+guard_symbol = "Docflow::Auth.require_publisher"
+guard_call = "Docflow::Auth.require_publisher"
+guard_origin = "require \"docflow/auth\""
+
+[[case]]
+id = "sql_key"
+source = "cases.rb"
+entry = "sql_key"
+owner = "Docflow::PublishingCases"
+policy = "docflow.sql"
+sink = "execute"
+line = 55
+column = 17
+call_column = 7
+site = "Store::DB.execute("
+sink_symbol = "Docflow::Store::DB.execute"
+guard_symbol = "Docflow::Auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "include Auth"
+
+[[case]]
+id = "loader_equal"
+source = "cases.rb"
+entry = "loader_equal"
+owner = "Docflow::PublishingCases"
+policy = "docflow.loader"
+sink = "execute"
+line = 61
+column = 17
+call_column = 7
+site = "Store::DB.execute("
+sink_symbol = "Docflow::Store::DB.execute"
+guard_symbol = "Docflow::Auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "include Auth"
+loader_symbol = "Docflow::Store::DB.load_document"
+
+[[case]]
+id = "wrong_resource"
+source = "cases.rb"
+entry = "wrong_resource"
+owner = "Docflow::PublishingCases"
+policy = "docflow.publish"
+sink = "publish"
+line = 66
+column = 13
+call_column = 7
+site = "Store.publish("
+sink_symbol = "Docflow::Store.publish"
+guard_symbol = "Docflow::Auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "include Auth"
+
+[[case]]
+id = "wrong_principal"
+source = "cases.rb"
+entry = "wrong_principal"
+owner = "Docflow::PublishingCases"
+policy = "docflow.publish"
+sink = "publish"
+line = 71
+column = 13
+call_column = 7
+site = "Store.publish("
+sink_symbol = "Docflow::Store.publish"
+guard_symbol = "Docflow::Auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "include Auth"
+
+[[case]]
+id = "one_arm"
+source = "cases.rb"
+entry = "one_arm"
+owner = "Docflow::PublishingCases"
+policy = "docflow.publish"
+sink = "publish"
+line = 76
+column = 13
+call_column = 7
+site = "Store.publish("
+sink_symbol = "Docflow::Store.publish"
+guard_symbol = "Docflow::Auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "include Auth"
+
+[[case]]
+id = "rebound"
+source = "cases.rb"
+entry = "rebound"
+owner = "Docflow::PublishingCases"
+policy = "docflow.publish"
+sink = "publish"
+line = 82
+column = 13
+call_column = 7
+site = "Store.publish("
+sink_symbol = "Docflow::Store.publish"
+guard_symbol = "Docflow::Auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "include Auth"
+
+[[case]]
+id = "loop_rebound"
+source = "cases.rb"
+entry = "loop_rebound"
+owner = "Docflow::PublishingCases"
+policy = "docflow.publish"
+sink = "publish"
+line = 88
+column = 15
+call_column = 9
+site = "Store.publish("
+sink_symbol = "Docflow::Store.publish"
+guard_symbol = "Docflow::Auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "include Auth"
+
+[[case]]
+id = "failure_swallowed"
+source = "cases.rb"
+entry = "failure_swallowed"
+owner = "Docflow::PublishingCases"
+policy = "docflow.publish"
+sink = "publish"
+line = 99
+column = 13
+call_column = 7
+site = "Store.publish("
+sink_symbol = "Docflow::Store.publish"
+guard_symbol = "Docflow::Auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "include Auth"
+
+[[case]]
+id = "sql_wrong_key"
+source = "cases.rb"
+entry = "sql_wrong_key"
+owner = "Docflow::PublishingCases"
+policy = "docflow.sql"
+sink = "execute"
+line = 104
+column = 17
+call_column = 7
+site = "Store::DB.execute("
+sink_symbol = "Docflow::Store::DB.execute"
+guard_symbol = "Docflow::Auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "include Auth"
+
+[[case]]
+id = "loader_other"
+source = "cases.rb"
+entry = "loader_other"
+owner = "Docflow::PublishingCases"
+policy = "docflow.loader"
+sink = "execute"
+line = 111
+column = 17
+call_column = 7
+site = "Store::DB.execute("
+sink_symbol = "Docflow::Store::DB.execute"
+guard_symbol = "Docflow::Auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "include Auth"
+loader_symbol = "Docflow::Store::DB.load_document"
+
+[[case]]
+id = "dynamic_call"
+source = "cases.rb"
+entry = "dynamic_call"
+owner = "Docflow::PublishingCases"
+policy = "docflow.publish"
+sink = "publish"
+line = 116
+column = 13
+call_column = 7
+site = "Store.publish("
+sink_symbol = "Docflow::Store.publish"
+guard_symbol = "Docflow::Auth.require_publisher"
+guard_call = "Auth.public_send"
+
+[[case]]
+id = "shadowed_check"
+source = "cases.rb"
+entry = "shadowed_check"
+owner = "Docflow::PublishingCases"
+policy = "docflow.publish"
+sink = "publish"
+line = 122
+column = 13
+call_column = 7
+site = "Store.publish("
+sink_symbol = "Docflow::Store.publish"
+guard_symbol = "Docflow::Auth.require_publisher"
+guard_call = "require_publisher.call"
+guard_origin = "include Auth"
+
+[[case]]
+id = "distinct_join"
+source = "cases.rb"
+entry = "distinct_join"
+owner = "Docflow::PublishingCases"
+policy = "docflow.publish"
+sink = "publish"
+line = 134
+column = 13
+call_column = 7
+site = "Store.publish("
+sink_symbol = "Docflow::Store.publish"
+guard_symbol = "Docflow::Auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "include Auth"
+
+[[case]]
+id = "sql_nonliteral"
+source = "cases.rb"
+entry = "sql_nonliteral"
+owner = "Docflow::PublishingCases"
+policy = "docflow.sql"
+sink = "execute"
+line = 139
+column = 17
+call_column = 7
+site = "Store::DB.execute("
+sink_symbol = "Docflow::Store::DB.execute"
+guard_symbol = "Docflow::Auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "include Auth"

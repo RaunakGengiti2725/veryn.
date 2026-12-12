@@ -1,0 +1,371 @@
+//! CST adapters. Only identifier-like nodes may contribute names.
+use super::Grammar;
+use tree_sitter::Node;
+
+pub(super) fn text<'a>(n: Node<'_>, s: &'a str) -> &'a str {
+    s.get(n.byte_range()).unwrap_or_default()
+}
+fn first(n: Node<'_>) -> Option<Node<'_>> {
+    let mut cursor = n.walk();
+    n.named_children(&mut cursor).find(|c| !c.is_extra())
+}
+fn last(n: Node<'_>) -> Option<Node<'_>> {
+    n.named_child(n.named_child_count().checked_sub(1)? as u32)
+}
+fn identifier(n: Node<'_>) -> bool {
+    !n.has_error()
+        && !n.is_missing()
+        && n.end_byte() > n.start_byte()
+        && matches!(
+            n.kind(),
+            "identifier"
+                | "simple_identifier"
+                | "property_identifier"
+                | "private_property_identifier"
+                | "field_identifier"
+                | "type_identifier"
+                | "name"
+                | "word"
+                | "constant"
+                | "alias"
+                | "this"
+                | "self"
+                | "operator"
+                | "operator_name"
+        )
+}
+
+pub(super) fn elixir_head(n: Node<'_>) -> Option<Node<'_>> {
+    let mut cursor = n.walk();
+    let args = n
+        .named_children(&mut cursor)
+        .find(|c| c.kind() == "arguments")?;
+    let head = first(args)?;
+    if head.kind() == "binary_operator" {
+        head.child_by_field_name("left")
+    } else {
+        Some(head)
+    }
+}
+
+fn bodyless(g: Grammar, n: Node<'_>) -> bool {
+    use Grammar::*;
+    match (g, n.kind()) {
+        (Java | Csharp | Php | Go, "method_declaration")
+        | (
+            Csharp,
+            "local_function_statement" | "constructor_declaration" | "destructor_declaration",
+        )
+        | (Go, "function_declaration") => n.child_by_field_name("body").is_none(),
+        (Cpp, "function_definition") => last(n)
+            .is_some_and(|c| matches!(c.kind(), "default_method_clause" | "delete_method_clause")),
+        (Scala, "function_declaration") => true,
+        (Kotlin, "function_declaration") => {
+            let mut cursor = n.walk();
+            !n.named_children(&mut cursor)
+                .any(|c| c.kind() == "function_body")
+        }
+        _ => false,
+    }
+}
+
+pub(super) enum Role<'a> {
+    Definition(Option<Node<'a>>),
+    Call(Node<'a>),
+    Unsupported,
+    Ambiguous,
+    Other,
+}
+
+pub(super) fn role<'a>(g: Grammar, n: Node<'a>, s: &str) -> Role<'a> {
+    use Role::*;
+    let kind = n.kind();
+    let field = |key: &str| n.child_by_field_name(key);
+    let name = field("name");
+    if bodyless(g, n) {
+        return Other;
+    }
+    // PHP's first-class callable syntax refers to a function. Argument
+    // unpacking instead has an argument node containing variadic_unpacking.
+    if g == Grammar::Php
+        && field("arguments")
+            .and_then(first)
+            .is_some_and(|a| a.kind() == "variadic_placeholder")
+    {
+        return Other;
+    }
+    // The Go grammar cannot distinguish a generic conversion from a
+    // single-argument instantiation call. Still visit its operand.
+    if g == Grammar::Go
+        && kind == "type_conversion_expression"
+        && field("type").is_some_and(|t| t.kind() == "generic_type")
+    {
+        return Ambiguous;
+    }
+    if g == Grammar::Php && kind == "text" && !text(n, s).trim().is_empty() {
+        return Unsupported;
+    }
+    // A command touching an error can be the recovered prefix of a broken
+    // declaration. Do not report it as an independent command.
+    if g == Grammar::Bash
+        && kind == "command"
+        && n.next_sibling()
+            .is_some_and(|next| next.is_error() && next.start_byte() == n.end_byte())
+    {
+        return Other;
+    }
+    if kind == "call_expression" && field("function").is_some_and(|f| f.kind() == "import") {
+        return Other;
+    }
+    // The trailing lambda is another argument of the inner invocation.
+    if g == Grammar::Kotlin
+        && kind == "call_expression"
+        && first(n).is_some_and(|c| c.kind() == "call_expression")
+        && last(n).is_some_and(|c| c.kind() == "annotated_lambda")
+    {
+        return Other;
+    }
+
+    if g == Grammar::Elixir && kind == "call" {
+        // &Module.name/arity is a reference, even though the left node is a call.
+        if let Some(div) = n.parent()
+            && div.kind() == "binary_operator"
+            && div.child_by_field_name("left") == Some(n)
+            && div
+                .child_by_field_name("operator")
+                .is_some_and(|op| text(op, s) == "/")
+            && div
+                .parent()
+                .is_some_and(|u| u.kind() == "unary_operator" && text(u, s).starts_with('&'))
+        {
+            return Other;
+        }
+        let Some(target) = field("target") else {
+            return Other;
+        };
+        match text(target, s) {
+            "def" | "defp" | "defmacro" | "defmacrop" | "defguard" | "defguardp" => {
+                return Definition(
+                    elixir_head(n)
+                        .and_then(|h| h.child_by_field_name("target").or(Some(h)))
+                        .filter(|h| identifier(*h)),
+                );
+            }
+            "quote" => return Unsupported,
+            "defmodule" | "defprotocol" | "defimpl" | "alias" | "import" | "require" | "use"
+            | "if" | "unless" | "case" | "cond" | "for" | "with" | "try" | "receive" | "raise" => {
+                return Other;
+            }
+            _ => return Call(target),
+        }
+    }
+    if g == Grammar::Ruby
+        && kind == "call"
+        && field("receiver").is_none()
+        && field("method")
+            .is_some_and(|m| matches!(text(m, s), "require" | "require_relative" | "load"))
+    {
+        return Other;
+    }
+    match kind {
+        "function_definition" if matches!(g, Grammar::C | Grammar::Cpp) => {
+            let mut declarator = field("declarator");
+            while let Some(d) = declarator {
+                if identifier(d) {
+                    break;
+                }
+                declarator = d
+                    .child_by_field_name("declarator")
+                    .or_else(|| d.child_by_field_name("name"))
+                    .or_else(|| first(d));
+            }
+            Definition(declarator)
+        }
+        "local_function_declaration" if g == Grammar::Dart => {
+            Definition(first(n).and_then(|sig| sig.child_by_field_name("name")))
+        }
+        "cascade_call_expression" => Call(field("property").unwrap_or(n)),
+        "constructor_expression" => Call(field("constructed_type").unwrap_or(n)),
+        "function_declaration" | "method_declaration" if g == Grammar::Dart => {
+            let sig = field("signature").and_then(|sig| {
+                if sig.kind() == "method_signature" {
+                    first(sig)
+                } else {
+                    Some(sig)
+                }
+            });
+            Definition(
+                sig.and_then(|sig| sig.child_by_field_name("name"))
+                    .filter(|t| identifier(*t)),
+            )
+        }
+        "function_definition"
+        | "function_declaration"
+        | "function_item"
+        | "method_declaration"
+        | "constructor_declaration"
+        | "destructor_declaration"
+        | "method"
+        | "singleton_method"
+        | "method_definition"
+        | "generator_function_declaration"
+        | "generator_function"
+        | "function_expression"
+        | "local_function_statement"
+        | "init_declaration"
+        | "deinit_declaration" => Definition(name.and_then(|a| terminal(a).0)),
+        "block" | "do_block"
+            if g == Grammar::Ruby && n.parent().is_some_and(|p| p.kind() == "call") =>
+        {
+            Definition(None)
+        }
+        "lambda"
+        | "lambda_literal"
+        | "lambda_expression"
+        | "arrow_function"
+        | "anonymous_function"
+        | "anonymous_method_expression"
+        | "closure_expression"
+        | "func_literal" => Definition(None),
+        "call" if g == Grammar::Ruby => Call(field("method").unwrap_or(n)),
+        "method_invocation"
+        | "function_call"
+        | "member_call_expression"
+        | "nullsafe_member_call_expression"
+        | "scoped_call_expression"
+        | "command" => Call(name.unwrap_or(n)),
+        "call_expression" | "call" | "function_call_expression" | "invocation_expression" => {
+            Call(field("function").or_else(|| first(n)).unwrap_or(n))
+        }
+        "new_expression" => Call(field("constructor").or_else(|| field("type")).unwrap_or(n)),
+        "object_creation_expression" => Call(field("type").or_else(|| first(n)).unwrap_or(n)),
+        _ => Other,
+    }
+}
+
+/// Unwrap only syntax that preserves the target. A subscript or the result
+/// of another call cannot be named by descending into its children.
+fn terminal(mut n: Node<'_>) -> (Option<Node<'_>>, Option<Node<'_>>) {
+    let mut receiver = None;
+    loop {
+        if identifier(n) {
+            return (Some(n), receiver);
+        }
+        let field = |key: &str| n.child_by_field_name(key);
+        let next = match n.kind() {
+            "member_expression"
+            | "null_aware_member_expression"
+            | "conditional_access_expression"
+            | "attribute"
+            | "selector_expression"
+            | "field_expression"
+            | "member_access_expression"
+            | "dot_index_expression"
+            | "method_index_expression"
+            | "navigation_expression"
+            | "dot"
+            | "scoped_identifier"
+            | "qualified_identifier"
+            | "qualified_name" => {
+                receiver = first(n);
+                match n.kind() {
+                    "dot" => field("right"),
+                    "qualified_name"
+                    | "navigation_expression"
+                    | "conditional_access_expression" => last(n),
+                    _ => field("property")
+                        .or_else(|| field("attribute"))
+                        .or_else(|| field("field"))
+                        .or_else(|| field("method"))
+                        .or_else(|| field("name")),
+                }
+            }
+            "member_binding_expression" => field("name"),
+            "navigation_suffix" => field("suffix"),
+            "dependent_name"
+            | "type"
+            | "user_type"
+            | "generic_type"
+            | "command_name"
+            | "parenthesized_expression"
+            | "generic_function"
+            | "generic_name"
+            | "template_function"
+            | "template_method"
+            | "non_null_expression" => first(n),
+            _ => None,
+        };
+        let Some(next) = next else {
+            return (None, receiver);
+        };
+        n = next;
+    }
+}
+
+// C++ qualified identifiers associate to the right. Retain the whole
+// namespace prefix only if every separator is exactly a scope operator.
+fn cpp_scope<'s>(mut node: Node<'_>, s: &'s str) -> Option<&'s str> {
+    let start = node.start_byte();
+    while node.kind() == "qualified_identifier" {
+        let scope = node.child_by_field_name("scope")?;
+        let name = node.child_by_field_name("name")?;
+        if scope.kind() != "namespace_identifier"
+            || scope.start_byte() != node.start_byte()
+            || s.get(scope.end_byte()..name.start_byte())? != "::"
+        {
+            return None;
+        }
+        node = name;
+    }
+    s.get(start..node.start_byte().checked_sub(2)?)
+}
+
+pub(super) fn target<'a, 's>(
+    call: Node<'a>,
+    callee: Node<'a>,
+    s: &'s str,
+) -> (Option<Node<'a>>, Option<&'s str>) {
+    let (name, receiver) = terminal(callee);
+    if callee.kind() == "qualified_identifier" {
+        return (name, cpp_scope(callee, s));
+    }
+    let receiver = receiver.or_else(|| {
+        ["object", "receiver", "scope"]
+            .iter()
+            .find_map(|k| call.child_by_field_name(k))
+    });
+    (
+        name,
+        receiver.filter(|n| simple_receiver(*n)).map(|q| text(q, s)),
+    )
+}
+
+// Accept dotted identifier paths only when every component is static.
+// Do not include comments, argument text, indexing or interpolated names.
+fn simple_receiver(mut n: Node<'_>) -> bool {
+    loop {
+        if identifier(n) {
+            return true;
+        }
+        if n.kind() == "variable_name" {
+            return first(n).is_some_and(identifier);
+        }
+        if !matches!(
+            n.kind(),
+            "member_expression"
+                | "attribute"
+                | "selector_expression"
+                | "field_expression"
+                | "dot_index_expression"
+                | "member_access_expression"
+                | "scoped_identifier"
+                | "qualified_identifier"
+        ) || n.named_child_count() != 2
+            || !last(n).is_some_and(identifier)
+        {
+            return false;
+        }
+        let Some(base) = first(n) else { return false };
+        n = base;
+    }
+}

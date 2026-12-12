@@ -50,6 +50,26 @@ serde_json = "=1.0.157"
 # enabled. Members cannot switch off defaults that this entry enables, so it is set here.
 proptest = { version = "=1.12.0", default-features = false, features = ["std"] }
 
+tree-sitter = "=0.27.2"
+tree-sitter-go = "=0.25.0"
+tree-sitter-java = "=0.23.5"
+tree-sitter-kotlin-ng = "=1.1.0"
+tree-sitter-c-sharp = "=0.24.0"
+tree-sitter-php = "=0.25.2"
+tree-sitter-ruby = "=0.23.1"
+tree-sitter-rust = "=0.24.2"
+tree-sitter-c = "=0.24.2"
+tree-sitter-cpp = "=0.23.4"
+tree-sitter-swift = "=0.7.4"
+tree-sitter-scala = "=0.26.14"
+tree-sitter-elixir = "=0.3.5"
+tree-sitter-dart = "=0.3.0"
+tree-sitter-lua = "=0.5.0"
+tree-sitter-bash = "=0.25.1"
+tree-sitter-python = "=0.25.0"
+tree-sitter-javascript = "=0.25.0"
+tree-sitter-typescript = "=0.23.2"
+
 # Pin registry: not yet used by any member. Add at first use with exactly these pins.
 #   oxc_ast_visit = "=0.162.0"
 #   oxc_cfg       = "=0.162.0"   # dev-only reachability cross-check (conflict C2)

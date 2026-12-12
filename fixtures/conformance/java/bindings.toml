@@ -1,0 +1,326 @@
+# Bindings of the shared scenarios to this grammar's idiomatic cases.
+# Expected outcomes live only in ../scenarios.toml.
+
+schema_version = 1
+grammar = "java"
+
+[[case]]
+id = "straight"
+source = "cases.java"
+entry = "straight"
+owner = "PublishingCases"
+policy = "docflow.publish"
+sink = "publish"
+line = 19
+column = 9
+call_column = 9
+site = "publish("
+sink_symbol = "com.example.docflow.store.Store.publish"
+guard_symbol = "com.example.docflow.auth.Access.requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import static com.example.docflow.auth.Access.requirePublisher;"
+
+[[case]]
+id = "both_arms"
+source = "cases.java"
+entry = "bothArms"
+owner = "PublishingCases"
+policy = "docflow.publish"
+sink = "publish"
+line = 28
+column = 9
+call_column = 9
+site = "publish("
+sink_symbol = "com.example.docflow.store.Store.publish"
+guard_symbol = "com.example.docflow.auth.Access.requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import static com.example.docflow.auth.Access.requirePublisher;"
+
+[[case]]
+id = "alias"
+source = "cases.java"
+entry = "alias"
+owner = "PublishingCases"
+policy = "docflow.publish"
+sink = "publish"
+line = 34
+column = 9
+call_column = 9
+site = "publish("
+sink_symbol = "com.example.docflow.store.Store.publish"
+guard_symbol = "com.example.docflow.auth.Access.requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import static com.example.docflow.auth.Access.requirePublisher;"
+
+[[case]]
+id = "stable_loop"
+source = "cases.java"
+entry = "stableLoop"
+owner = "PublishingCases"
+policy = "docflow.publish"
+sink = "publish"
+line = 40
+column = 13
+call_column = 13
+site = "publish("
+sink_symbol = "com.example.docflow.store.Store.publish"
+guard_symbol = "com.example.docflow.auth.Access.requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import static com.example.docflow.auth.Access.requirePublisher;"
+
+[[case]]
+id = "failure_exits"
+source = "cases.java"
+entry = "failureExits"
+owner = "PublishingCases"
+policy = "docflow.publish"
+sink = "publish"
+line = 50
+column = 9
+call_column = 9
+site = "publish("
+sink_symbol = "com.example.docflow.store.Store.publish"
+guard_symbol = "com.example.docflow.auth.Access.requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import static com.example.docflow.auth.Access.requirePublisher;"
+
+[[case]]
+id = "imported_check"
+source = "cases.java"
+entry = "importedCheck"
+owner = "PublishingCases"
+policy = "docflow.publish"
+sink = "publish"
+line = 55
+column = 9
+call_column = 9
+site = "publish("
+sink_symbol = "com.example.docflow.store.Store.publish"
+guard_symbol = "com.example.docflow.auth.Access.requirePublisher"
+guard_call = "Access.requirePublisher"
+guard_origin = "import com.example.docflow.auth.Access;"
+
+[[case]]
+id = "sql_key"
+source = "cases.java"
+entry = "sqlKey"
+owner = "PublishingCases"
+policy = "docflow.sql"
+sink = "execute"
+line = 60
+column = 12
+call_column = 9
+site = "db.execute("
+sink_symbol = "com.example.docflow.store.Store.db.execute"
+guard_symbol = "com.example.docflow.auth.Access.requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import static com.example.docflow.auth.Access.requirePublisher;"
+
+[[case]]
+id = "loader_equal"
+source = "cases.java"
+entry = "loaderEqual"
+owner = "PublishingCases"
+policy = "docflow.loader"
+sink = "execute"
+line = 66
+column = 12
+call_column = 9
+site = "db.execute("
+sink_symbol = "com.example.docflow.store.Store.db.execute"
+guard_symbol = "com.example.docflow.auth.Access.requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import static com.example.docflow.auth.Access.requirePublisher;"
+loader_symbol = "com.example.docflow.store.Store.db.loadDocument"
+
+[[case]]
+id = "wrong_resource"
+source = "cases.java"
+entry = "wrongResource"
+owner = "PublishingCases"
+policy = "docflow.publish"
+sink = "publish"
+line = 71
+column = 9
+call_column = 9
+site = "publish("
+sink_symbol = "com.example.docflow.store.Store.publish"
+guard_symbol = "com.example.docflow.auth.Access.requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import static com.example.docflow.auth.Access.requirePublisher;"
+
+[[case]]
+id = "wrong_principal"
+source = "cases.java"
+entry = "wrongPrincipal"
+owner = "PublishingCases"
+policy = "docflow.publish"
+sink = "publish"
+line = 76
+column = 9
+call_column = 9
+site = "publish("
+sink_symbol = "com.example.docflow.store.Store.publish"
+guard_symbol = "com.example.docflow.auth.Access.requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import static com.example.docflow.auth.Access.requirePublisher;"
+
+[[case]]
+id = "one_arm"
+source = "cases.java"
+entry = "oneArm"
+owner = "PublishingCases"
+policy = "docflow.publish"
+sink = "publish"
+line = 83
+column = 9
+call_column = 9
+site = "publish("
+sink_symbol = "com.example.docflow.store.Store.publish"
+guard_symbol = "com.example.docflow.auth.Access.requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import static com.example.docflow.auth.Access.requirePublisher;"
+
+[[case]]
+id = "rebound"
+source = "cases.java"
+entry = "rebound"
+owner = "PublishingCases"
+policy = "docflow.publish"
+sink = "publish"
+line = 89
+column = 9
+call_column = 9
+site = "publish("
+sink_symbol = "com.example.docflow.store.Store.publish"
+guard_symbol = "com.example.docflow.auth.Access.requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import static com.example.docflow.auth.Access.requirePublisher;"
+
+[[case]]
+id = "loop_rebound"
+source = "cases.java"
+entry = "loopRebound"
+owner = "PublishingCases"
+policy = "docflow.publish"
+sink = "publish"
+line = 95
+column = 13
+call_column = 13
+site = "publish("
+sink_symbol = "com.example.docflow.store.Store.publish"
+guard_symbol = "com.example.docflow.auth.Access.requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import static com.example.docflow.auth.Access.requirePublisher;"
+
+[[case]]
+id = "failure_swallowed"
+source = "cases.java"
+entry = "failureSwallowed"
+owner = "PublishingCases"
+policy = "docflow.publish"
+sink = "publish"
+line = 106
+column = 9
+call_column = 9
+site = "publish("
+sink_symbol = "com.example.docflow.store.Store.publish"
+guard_symbol = "com.example.docflow.auth.Access.requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import static com.example.docflow.auth.Access.requirePublisher;"
+
+[[case]]
+id = "sql_wrong_key"
+source = "cases.java"
+entry = "sqlWrongKey"
+owner = "PublishingCases"
+policy = "docflow.sql"
+sink = "execute"
+line = 111
+column = 12
+call_column = 9
+site = "db.execute("
+sink_symbol = "com.example.docflow.store.Store.db.execute"
+guard_symbol = "com.example.docflow.auth.Access.requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import static com.example.docflow.auth.Access.requirePublisher;"
+
+[[case]]
+id = "loader_other"
+source = "cases.java"
+entry = "loaderOther"
+owner = "PublishingCases"
+policy = "docflow.loader"
+sink = "execute"
+line = 118
+column = 12
+call_column = 9
+site = "db.execute("
+sink_symbol = "com.example.docflow.store.Store.db.execute"
+guard_symbol = "com.example.docflow.auth.Access.requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import static com.example.docflow.auth.Access.requirePublisher;"
+loader_symbol = "com.example.docflow.store.Store.db.loadDocument"
+
+[[case]]
+id = "dynamic_call"
+source = "cases.java"
+entry = "dynamicCall"
+owner = "PublishingCases"
+policy = "docflow.publish"
+sink = "publish"
+line = 123
+column = 9
+call_column = 9
+site = "publish("
+sink_symbol = "com.example.docflow.store.Store.publish"
+guard_symbol = "com.example.docflow.auth.Access.requirePublisher"
+guard_call = "Access.class.getMethod(kind, User.class, Document.class).invoke"
+
+[[case]]
+id = "shadowed_check"
+source = "cases.java"
+entry = "shadowedCheck"
+owner = "PublishingCases"
+policy = "docflow.publish"
+sink = "publish"
+line = 129
+column = 9
+call_column = 9
+site = "publish("
+sink_symbol = "com.example.docflow.store.Store.publish"
+guard_symbol = "com.example.docflow.auth.Access.requirePublisher"
+guard_call = "requirePublisher.check"
+guard_origin = "import static com.example.docflow.auth.Access.requirePublisher;"
+
+[[case]]
+id = "distinct_join"
+source = "cases.java"
+entry = "distinctJoin"
+owner = "PublishingCases"
+policy = "docflow.publish"
+sink = "publish"
+line = 141
+column = 9
+call_column = 9
+site = "publish("
+sink_symbol = "com.example.docflow.store.Store.publish"
+guard_symbol = "com.example.docflow.auth.Access.requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import static com.example.docflow.auth.Access.requirePublisher;"
+
+[[case]]
+id = "sql_nonliteral"
+source = "cases.java"
+entry = "sqlNonliteral"
+owner = "PublishingCases"
+policy = "docflow.sql"
+sink = "execute"
+line = 146
+column = 12
+call_column = 9
+site = "db.execute("
+sink_symbol = "com.example.docflow.store.Store.db.execute"
+guard_symbol = "com.example.docflow.auth.Access.requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import static com.example.docflow.auth.Access.requirePublisher;"
