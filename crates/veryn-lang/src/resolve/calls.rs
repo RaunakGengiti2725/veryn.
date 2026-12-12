@@ -1,6 +1,9 @@
 //! Snapshot-local function identities for indexed import calls.
 
-use super::graph::{ExportFailure, ExportGraph, Lookup};
+use super::{
+    ConfiguredEdges,
+    graph::{ExportFailure, ExportGraph, Lookup},
+};
 use crate::symbols::{Call, ImportEligibility};
 use veryn_core::{id::RepoPath, ir::Callee};
 
@@ -20,6 +23,16 @@ impl ExportGraph<'_> {
         importer: &RepoPath,
         hop_limit: usize,
     ) -> Result<Vec<CallResolution>, ExportFailure> {
+        self.resolve_calls_with_configured(importer, hop_limit, &ConfiguredEdges::default())
+    }
+
+    /// Apply configuration dependencies only to eligible import lookups.
+    pub fn resolve_calls_with_configured(
+        &self,
+        importer: &RepoPath,
+        hop_limit: usize,
+        configured: &ConfiguredEdges,
+    ) -> Result<Vec<CallResolution>, ExportFailure> {
         let symbols = self.importer_index(importer)?;
         Ok(symbols
             .calls
@@ -31,7 +44,13 @@ impl ExportGraph<'_> {
                         imported_name,
                         ..
                     }) if call.import_eligibility == ImportEligibility::Eligible => {
-                        Some(self.resolve(importer, specifier, imported_name, hop_limit))
+                        Some(self.resolve_with_configured(
+                            importer,
+                            specifier,
+                            imported_name,
+                            hop_limit,
+                            configured,
+                        ))
                     }
                     _ => None,
                 };
