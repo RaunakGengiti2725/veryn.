@@ -11,7 +11,9 @@
     deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
 )]
 
+pub mod bind;
 pub mod budget;
+pub mod cold;
 pub mod perm;
 pub mod policy;
 

@@ -80,6 +80,10 @@ fn entry_flow(values: &mut ValueNumbering, policy: &Policy, extra: Option<&Param
         .entrypoints()
         .iter()
         .filter_map(|rule| {
+            // A supplied principal has already been selected by the caller.
+            if extra.is_some() {
+                return None;
+            }
             let (EntryTarget::Export(name) | EntryTarget::Symbol(name)) = &rule.target;
             if &rule.file != values.key().repo_path() || name != values.key().qualified_symbol() {
                 return None;
@@ -105,7 +109,7 @@ pub fn analyze(
     policy: &Policy,
     budget: Budget,
 ) -> Result<Analysis, UnknownCause> {
-    with_principal(function, policy, budget, None)
+    with_principal(function, policy, budget, None, None)
 }
 
 pub(super) fn with_principal(
@@ -113,10 +117,13 @@ pub(super) fn with_principal(
     policy: &Policy,
     mut budget: Budget,
     principal: Option<&ParamRole>,
+    projection: Option<vn::Projection>,
 ) -> Result<Analysis, UnknownCause> {
     let calls = CallModel::new(policy);
-    let mut values = vn::number(function, &calls, vn::Limits::default())
-        .map_err(|vn::VnError::BudgetExceeded { .. }| UnknownCause::BudgetExceeded)?;
+    let point = projection.as_ref().map(|query| query.at);
+    let (mut values, observed) =
+        vn::number_with_projection(function, &calls, vn::Limits::default(), projection)
+            .map_err(|vn::VnError::BudgetExceeded { .. }| UnknownCause::BudgetExceeded)?;
     let entry = entry_flow(&mut values, policy, principal);
     let mut projections = BTreeMap::new();
     let cfg = values.cfg();
@@ -167,6 +174,16 @@ pub(super) fn with_principal(
             }
             exits[block.index()] = edges;
         }
+    }
+    // This observation belongs to the sink only. Never lend an implicit
+    // field read to another guard or use it to revive a stale saved key.
+    if let (Some(at), Some(id)) = (point, observed)
+        && let Some(vn::ValueKey::Proj { base, field, .. }) = values.value_key(id)
+    {
+        projections
+            .entry(at)
+            .or_default()
+            .insert((*base, field.clone()), id);
     }
     let effects = transfer.calls.effects(function, cfg);
     Ok(Analysis {

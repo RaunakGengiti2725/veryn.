@@ -13,8 +13,8 @@ use veryn_core::ir::{
 use super::closure::Closure;
 use super::{Argument, FactKey, Facts, State, Triggers, Unsupported};
 use crate::policy::{
-    ArgRole, CalleePattern, Guard, GuardKind, Loader, NonGuard, Policy, PolicyRule, SqlSink,
-    StatementKind,
+    ArgRole, CalleePattern, ExplicitSink, Guard, GuardKind, Loader, NonGuard, Policy, PolicyRule,
+    SqlSink, StatementKind,
 };
 use crate::vn::{self, CallEffect, InstrValues, ValueId, ValueKey, ValueNumbering};
 
@@ -23,6 +23,7 @@ pub enum CallClass<'a> {
     Guard(&'a Guard),
     Loader(&'a Loader),
     Sink(&'a SqlSink),
+    Explicit(&'a ExplicitSink),
     NonGuard(&'a NonGuard),
     Opaque,
 }
@@ -32,6 +33,7 @@ impl CallClass<'_> {
         match self {
             Self::Guard(rule) => rule.unsupported_cause().is_some(),
             Self::Loader(rule) => rule.unsupported_cause().is_some(),
+            Self::Explicit(rule) => rule.unsupported_cause().is_some(),
             Self::Sink(rule) => rule.unsupported_cause().is_some(),
             Self::NonGuard(rule) => rule.unsupported_cause().is_some(),
             Self::Opaque => false,
@@ -66,7 +68,7 @@ impl CallClass<'_> {
                         }
                     }
                 }),
-            Self::NonGuard(_) | Self::Opaque => MayEffectMask::default(),
+            Self::Explicit(_) | Self::NonGuard(_) | Self::Opaque => MayEffectMask::default(),
         };
         if self.effect() == CallEffect::Opaque {
             mask = mask | MayEffectMask::OPAQUE_CALL;
@@ -94,6 +96,9 @@ impl<'a> CallModel<'a> {
         }
         for loader in policy.loaders() {
             add(&loader.callee, CallClass::Loader(loader));
+        }
+        for sink in policy.explicit_sinks() {
+            add(&sink.callee, CallClass::Explicit(sink));
         }
         for sink in policy.sinks() {
             add(&sink.callee, CallClass::Sink(sink));

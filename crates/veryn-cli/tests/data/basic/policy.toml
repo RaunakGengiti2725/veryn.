@@ -1,0 +1,27 @@
+schema_version = 0
+
+[[entrypoint]]
+match = { file = "a.ts", export = "saveOther" }
+principal = "param:0"
+
+[[entrypoint]]
+match = { file = "a.ts", export = "saveUnknown" }
+principal = "param:0"
+
+[[entrypoint]]
+match = { file = "a.ts", export = "saveItem" }
+principal = "param:0"
+
+[[guard]]
+callee = { import = "./b", name = "check" }
+kind = "throws"
+establishes = { pred = "Checked", args = ["arg:0", "arg:1"] }
+
+[[implies]]
+from = "Checked(p,r)"
+to = "Allowed(p,'save',r)"
+
+[[sink]]
+callee = { import = "./b", name = "save" }
+action = "save"
+resource = "arg:0"

@@ -15,5 +15,14 @@ path = "src/main.rs"
 # `cargo::unused_dependencies` lint flags any declared but unused dependency.
 # Pins live in the root [workspace.dependencies] (IMPLEMENTATION_PLAN.md §1.4, §19 A0).
 
+[dependencies]
+veryn-core.workspace = true
+veryn-store.workspace = true
+veryn-verify.workspace = true
+
+[dev-dependencies]
+serde.workspace = true
+serde_json.workspace = true
+
 [lints]
 workspace = true

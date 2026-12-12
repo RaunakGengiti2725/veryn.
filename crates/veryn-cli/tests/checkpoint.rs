@@ -1,0 +1,376 @@
+//! End-to-end checks for the inert workspace family. The structural test
+//! and both twins can run before a JSON baseline exists.
+
+#[path = "checkpoint/wire.rs"]
+mod wire;
+
+use std::{
+    env, fs,
+    io::{self, Write},
+    path::{Path, PathBuf},
+    process::Command,
+    sync::OnceLock,
+};
+use wire::Case;
+
+const FAMILY: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/ts/cp01_workspace_family"
+);
+const SOURCE: &str = "src/workspace.ts";
+
+fn run(root: &Path, format: &str, pretty: bool) -> String {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_veryn"));
+    cmd.arg("analyze").arg(root).args(["--format", format]);
+    if pretty {
+        cmd.arg("--pretty");
+    }
+    let out = cmd.output().unwrap();
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert!(out.stderr.is_empty(), "{out:?}");
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(text.ends_with('\n') && !text.ends_with("\n\n"));
+    assert!(!text.contains('\r'));
+    assert!(!text.contains(root.to_str().unwrap()));
+    text
+}
+
+fn scratch() -> PathBuf {
+    let base = Path::new(env!("CARGO_TARGET_TMPDIR")).join("checkpoint");
+    fs::create_dir_all(&base).unwrap();
+    for i in 0.. {
+        let root = base.join(format!("{}-{i}", std::process::id()));
+        match fs::create_dir(&root) {
+            Ok(()) => {
+                fs::create_dir(root.join("src")).unwrap();
+                return root;
+            }
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => panic!("cannot create {}: {e}", root.display()),
+        }
+    }
+    unreachable!()
+}
+
+fn project(source: &str) -> PathBuf {
+    let root = scratch();
+    for file in ["policy.toml", "src/auth.ts", "src/db.ts"] {
+        fs::copy(Path::new(FAMILY).join(file), root.join(file)).unwrap();
+    }
+    fs::write(root.join(SOURCE), source).unwrap();
+    root
+}
+
+fn variant(old: &str, new: &str) -> PathBuf {
+    let source = fs::read_to_string(Path::new(FAMILY).join(SOURCE)).unwrap();
+    assert_eq!(source.matches(old).count(), 1);
+    project(&source.replace(old, new))
+}
+
+// Strip JSON whitespace without decoding or reordering members. A quoted
+// space or escaped quote belongs to the string, even in a witness note.
+fn compact(pretty: &str) -> String {
+    let mut out = String::new();
+    let (mut quoted, mut escaped) = (false, false);
+    for ch in pretty.chars() {
+        if !quoted && matches!(ch, ' ' | '\t' | '\n' | '\r') {
+            continue;
+        }
+        out.push(ch);
+        if escaped {
+            escaped = false;
+        } else if quoted && ch == '\\' {
+            escaped = true;
+        } else if ch == '"' {
+            quoted = !quoted;
+        }
+    }
+    assert!(!quoted && !escaped);
+    out.push('\n');
+    out
+}
+
+struct Output {
+    pretty: String,
+    compact: String,
+    ids: Vec<String>,
+}
+
+fn check_project(root: &Path, case: Case, expected: &str) -> Output {
+    let json = run(root, "json", false);
+    let pretty = run(root, "json", true);
+    assert!(pretty.lines().count() > 1);
+    assert_eq!(json, compact(&pretty));
+    let ids = wire::check(&json, case);
+    assert_eq!(wire::check(&pretty, case), ids);
+    assert_eq!(run(root, "json", false), json);
+    assert_eq!(run(root, "json", true), pretty);
+    for flag in [false, true] {
+        for _ in 0..2 {
+            assert_eq!(run(root, "summary", flag), expected);
+        }
+    }
+    Output {
+        pretty,
+        compact: json,
+        ids,
+    }
+}
+
+fn checked_checkpoint() -> &'static Output {
+    // Either test can run first, or alone. No caller gets bytes to record
+    // until the handwritten oracle and both independent edits have passed.
+    static CHECKED: OnceLock<Output> = OnceLock::new();
+    CHECKED.get_or_init(|| {
+        let root = Path::new(FAMILY);
+        let summary = fs::read_to_string(root.join("expected.summary")).unwrap();
+        let base = check_project(root, Case::Base, &summary);
+
+        // Leave the line break in place to isolate the change in control flow.
+        let no_guard = variant("    await requireWorkspaceAdmin(user, ws);", "");
+        let expected = summary
+            .replace("established=1 static_candidate=1", "established=0 static_candidate=2")
+            .replace("EstablishedUnderModel", "StaticCandidate")
+            .replace(
+                concat!(
+                    "  via: requireServiceWrite#0 at=src/workspace.ts:8:11 ServiceWrite(user#0,ws#0)\n",
+                    "  via: requireWorkspaceAdmin#0 at=src/workspace.ts:10:11 WorkspaceAdmin(user#0,ws#0)",
+                ),
+                "  witness: entry -> branch false at=src/workspace.ts:7:7 -> sink\n  missing: no derivation for ws#0",
+            );
+        assert_eq!(check_project(&no_guard, Case::NoElseGuard, &expected).ids, base.ids);
+
+        let literal = variant("checks[kind]", "checks.admin");
+        let expected = summary.replace("DynamicCall", "OpaqueCall")
+            .replace("complete=6 partial=1", "complete=7 partial=0");
+        assert_eq!(check_project(&literal, Case::Literal, &expected).ids, base.ids);
+        base
+    })
+}
+
+#[test]
+fn structural_verdicts_and_twins() {
+    checked_checkpoint();
+}
+
+#[test]
+fn canonical_json_baseline() {
+    let actual = checked_checkpoint();
+    let path = Path::new(FAMILY).join("expected.json");
+    if env::var_os("VERYN_BLESS").as_deref() == Some(std::ffi::OsStr::new("1")) {
+        // Only the first baseline can be recorded here. Never replace a file.
+        let mut file = fs::File::create_new(&path).unwrap();
+        file.write_all(actual.pretty.as_bytes()).unwrap();
+    }
+    let expected = fs::read_to_string(path).expect("missing workspace JSON baseline");
+    assert_eq!(actual.pretty, expected);
+    assert_eq!(actual.compact, compact(&expected));
+}
+
+#[test]
+fn zero_obligations_still_reports_skips_exclusions_and_unknown_functions() {
+    // Both the empty statement and a valid update of an unlisted table
+    // leave this SQL site in the unmodeled inventory.
+    for statement in ["", "UPDATE unlisted SET value = 1 WHERE id = 2"] {
+        check_inventory(statement);
+    }
+}
+
+fn check_inventory(statement: &str) {
+    let root = scratch();
+    fs::create_dir(root.join("node_modules")).unwrap();
+    fs::write(root.join("other.js"), "// skipped").unwrap();
+    fs::write(
+        root.join("policy.toml"),
+        r#"schema_version = 0
+[[sink]]
+callee = { import="./db", name="query" }
+sql_arg = 0
+params_arg = 1
+dialect = "sqlite"
+[sink.tables.t]
+key = "id"
+action_for = { UPDATE="update" }
+"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join(SOURCE),
+        format!(
+            r#"import {{ query }} from "./db";
+export function go() {{ query("{statement}", []); }}
+class A {{ @dec run() {{}} }}
+"#
+        ),
+    )
+    .unwrap();
+    assert_eq!(
+        run(&root, "summary", false),
+        concat!(
+            "veryn. summary v0\n",
+            "obligations=0 established=0 static_candidate=0 unknown=0 conflict=0 unresolved=0\n",
+            "coverage files=1 skipped=1 excluded_dirs=1 functions=2 complete=1 partial=0 unknown=1 unmodeled_sinks=1\n",
+        )
+    );
+}
+
+#[test]
+fn empty_reached_set_is_distinct_from_absent_taint() {
+    #[derive(serde::Deserialize)]
+    struct Report {
+        obligations: Vec<Finding>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Finding {
+        taints: Vec<Taint>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Taint {
+        cause: String,
+        at: String,
+        reached: Vec<String>,
+    }
+
+    let bad_guard = variant(
+        "\n  await requireWorkspaceAdmin(user, ws);",
+        "\n  await requireWorkspaceAdmin(user);",
+    );
+    let bad_sink = variant("saveWorkspace(other, { name })", "saveWorkspace()");
+    for (root, has_taint) in [(&bad_guard, true), (&bad_sink, false)] {
+        let report: Report = serde_json::from_str(&run(root, "json", false)).unwrap();
+        let [_, _, wrong] = report.obligations.as_slice() else {
+            panic!("expected three obligations")
+        };
+        let text = run(root, "summary", false);
+        assert_eq!(run(root, "summary", true), text);
+        assert!(text.contains("Unknown(UnboundResource) src/workspace.ts::renameWrongResource "));
+        assert!(
+            text.contains("  taint: DynamicCall at=src/workspace.ts:26:9 reaches user#0,ws#0\n")
+        );
+        if has_taint {
+            let [taint] = wrong.taints.as_slice() else {
+                panic!("expected one real guard taint")
+            };
+            assert_eq!(taint.cause, "UnboundResource");
+            assert_eq!(taint.at, "src/workspace.ts:19:9");
+            assert!(taint.reached.is_empty());
+            assert!(
+                text.contains("\n  taint: UnboundResource at=src/workspace.ts:19:9 reaches []\n")
+            );
+            assert_eq!(text.matches("  taint: ").count(), 2);
+        } else {
+            assert!(wrong.taints.is_empty());
+            assert_eq!(text.matches("  taint: ").count(), 1);
+            assert!(!text.contains("  taint: UnboundResource"));
+        }
+        assert!(text.lines().all(|line| line == line.trim_end()));
+    }
+}
+
+#[test]
+fn multiple_causes_count_once_and_only_real_taints_are_printed() {
+    let tainted = variant(
+        "await checks[kind](user, ws);",
+        "await checks[kind](user, ws);\n  await checks.admin(user, ws);",
+    );
+    let text = run(&tainted, "summary", false);
+    assert!(text.contains(concat!(
+        "obligations=3 established=1 static_candidate=1 unknown=1 conflict=0 unresolved=0\n",
+        "Unknown(DynamicCall,OpaqueCall) src/workspace.ts::renameDynamic sink=saveWorkspace#0 at=src/workspace.ts:28:9 need=Allowed(user#0,update,ws#0)\n",
+        "  taint: DynamicCall at=src/workspace.ts:26:9 reaches user#0,ws#0\n",
+        "  taint: OpaqueCall at=src/workspace.ts:27:9 reaches user#0,ws#0\n",
+    )));
+    assert_eq!(text.matches("  taint:").count(), 2);
+
+    let module = project(
+        "import { saveWorkspace } from './db';\n\nsaveWorkspace(0);\nclass A { @dec run() {} }\n",
+    );
+    assert_eq!(
+        run(&module, "summary", false),
+        concat!(
+            "veryn. summary v0\n",
+            "obligations=1 established=0 static_candidate=0 unknown=1 conflict=0 unresolved=0\n",
+            "Unknown(InterproceduralNotSupported,UnsupportedConstruct) src/workspace.ts::<module> sink=saveWorkspace#0 at=src/workspace.ts:3:1 need=Allowed(?,update,?)\n",
+            "coverage files=3 skipped=0 excluded_dirs=0 functions=6 complete=4 partial=1 unknown=1 unmodeled_sinks=0\n",
+        )
+    );
+}
+
+#[test]
+fn unbound_sink_has_no_fabricated_resource_or_witness() {
+    let root = variant("saveWorkspace(other, { name })", "saveWorkspace()");
+    let text = run(&root, "summary", false);
+    assert!(text.contains(
+        "obligations=3 established=1 static_candidate=0 unknown=2 conflict=0 unresolved=0\n"
+    ));
+    assert!(text.contains("Unknown(UnboundResource) src/workspace.ts::renameWrongResource sink=saveWorkspace#0 at=src/workspace.ts:20:9 need=Allowed(?,update,?)\ncoverage "));
+    assert!(!text.contains("  witness:") && !text.contains("  missing:"));
+}
+
+#[test]
+fn origins_and_near_misses_retain_numeric_order_and_guard_ordinals() {
+    let origins = variant(
+        "    await requireServiceWrite(user, ws);",
+        "    await requireServiceWrite(user, ws);\n    await requireWorkspaceAdmin(user, ws);",
+    );
+    let text = run(&origins, "summary", false);
+    assert_eq!(text.matches("  via:").count(), 3);
+    assert!(text.contains(concat!(
+        "  via: requireServiceWrite#0 at=src/workspace.ts:8:11 ServiceWrite(user#0,ws#0)\n",
+        "  via: requireWorkspaceAdmin#0 at=src/workspace.ts:9:11 WorkspaceAdmin(user#0,ws#0)\n",
+        "  via: requireWorkspaceAdmin#1 at=src/workspace.ts:11:11 WorkspaceAdmin(user#0,ws#0)\n",
+    )));
+
+    let text = join_summary(
+        "await requireWorkspaceAdmin(user,ws);\n\n\n\n\n\n  await requireWorkspaceAdmin(user,other);\n  saveWorkspace(flag);",
+    );
+    assert!(text.contains(concat!(
+        "  missing: no derivation for flag#0; requireWorkspaceAdmin#0 at=src/workspace.ts:4:9 covers ws#0; ",
+        "requireWorkspaceAdmin#1 at=src/workspace.ts:10:9 covers other#0\n",
+    )));
+}
+
+fn join_summary(body: &str) -> String {
+    let root = project(&format!(
+        "import {{ requireServiceWrite, requireWorkspaceAdmin }} from './auth';\n\
+         import {{ saveWorkspace }} from './db';\n\
+         export async function renameJoin(user,ws,other,flag) {{\n  {body}\n}}\n"
+    ));
+    run(&root, "summary", false)
+}
+
+#[test]
+fn witness_keeps_path_order_and_a_prior_explanation_without_a_sink_note() {
+    let nested = join_summary(
+        "if (flag) {\n    if (other) { await requireWorkspaceAdmin(user,ws); }\n  } else { await requireServiceWrite(user,ws); }\n  saveWorkspace(ws);",
+    );
+    assert!(nested.contains(concat!(
+        "  witness: entry -> branch true at=src/workspace.ts:4:7 -> branch false at=src/workspace.ts:5:9 -> sink\n",
+        "  missing: no derivation for ws#0\n",
+    )));
+    let changed = join_summary(
+        "await requireWorkspaceAdmin(user,ws);\n  ws=other;\n  if(flag) { await requireServiceWrite(user,ws); }\n  saveWorkspace(ws);",
+    );
+    assert!(changed.contains(concat!(
+        "  witness: entry -> branch false at=src/workspace.ts:6:6 -> sink\n",
+        "  missing: established on ws#0; sink resource is other#0 (reassigned at 5:6) at=src/workspace.ts:5:6; ",
+        "requireWorkspaceAdmin#0 at=src/workspace.ts:4:9 covers ws#0\n",
+    )));
+}
+
+#[test]
+fn repeated_sinks_use_original_utf8_byte_columns() {
+    let text = join_summary("/*é*/ saveWorkspace(ws); saveWorkspace(ws);");
+    assert_eq!(text.matches("StaticCandidate ").count(), 2);
+    assert!(text.contains("sink=saveWorkspace#0 at=src/workspace.ts:4:10 "));
+    assert!(text.contains("sink=saveWorkspace#1 at=src/workspace.ts:4:29 "));
+}
+
+#[test]
+fn compact_oracle_preserves_escaped_quotes_backslashes_and_inner_spaces() {
+    let pretty = r#"{ "z": "a \" b", "a": "\\", "b": [ "λ x" ] }"#;
+    assert_eq!(
+        compact(pretty),
+        concat!(r#"{"z":"a \" b","a":"\\","b":["λ x"]}"#, "\n")
+    );
+}

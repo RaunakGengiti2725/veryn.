@@ -16,10 +16,9 @@
 //!   join of disagreeing paths. Epochs are identified by origin, never counted, so two
 //!   different paths can't produce the same `Proj` for different contents.
 //! - A field write bumps the epoch of `(v, field)` for every `v` the written base may be
-//!   through phis: the base, its phi inputs (transitively), and every live phi with any of
-//!   those as an input (transitively). No other value and no other field is bumped:
-//!   may-aliasing between distinct non-phi values is not modeled. A clobber bumps every field
-//!   of the clobbered value.
+//!   through phis, including matching projection paths rooted in overlapping inputs.
+//!   Only the written field is bumped. A clobber bumps every field of the clobbered
+//!   value. Possible overlap never makes two values interchangeable in a proof.
 //! - **Escape set** (§7.4): a value escapes when passed to an opaque call (as an argument,
 //!   receiver, or dynamic target), stored into a field, placed in an array, captured by a
 //!   closure, or used by an `Unsupported` construct. The results of opaque calls and
@@ -359,6 +358,23 @@ pub fn number(
     model: &dyn CallModel,
     limits: Limits,
 ) -> Result<ValueNumbering, VnError> {
+    number_with_projection(function, model, limits, None).map(|(vn, _)| vn)
+}
+
+/// A policy can read an argument field at one call even if the program has
+/// no corresponding FieldRead. Observe the converged memory before the call.
+pub(crate) struct Projection {
+    pub at: InstrRef,
+    pub index: u32,
+    pub field: Field,
+}
+
+pub(crate) fn number_with_projection(
+    function: &FunctionIr,
+    model: &dyn CallModel,
+    limits: Limits,
+    request: Option<Projection>,
+) -> Result<(ValueNumbering, Option<ValueId>), VnError> {
     let cfg = Cfg::new(function);
     let mut run = Run {
         function,
@@ -398,7 +414,10 @@ pub fn number(
     }
 
     // Record a final pass over the converged states.
-    let mut record = Record::default();
+    let mut record = Record {
+        request,
+        ..Record::default()
+    };
     let mut blocks: Vec<Option<BlockValues>> = vec![None; block_count];
     for block in cfg.rpo() {
         let mut phis = Vec::new();
@@ -426,20 +445,23 @@ pub fn number(
             .phis
             .sort_by(|left, right| labels[left.value.index()].cmp(&labels[right.value.index()]));
     }
-    Ok(ValueNumbering {
-        key: function.key().clone(),
-        coverage: function.coverage(),
-        cfg,
-        values: interner.values,
-        ids: interner.ids,
-        labels,
-        def_labels,
-        blocks,
-        instrs: record.instrs,
-        reads: record.reads,
-        phi_inputs,
-        rounds,
-    })
+    Ok((
+        ValueNumbering {
+            key: function.key().clone(),
+            coverage: function.coverage(),
+            cfg,
+            values: interner.values,
+            ids: interner.ids,
+            labels,
+            def_labels,
+            blocks,
+            instrs: record.instrs,
+            reads: record.reads,
+            phi_inputs,
+            rounds,
+        },
+        record.projection,
+    ))
 }
 
 #[derive(Default)]
@@ -494,8 +516,63 @@ struct State {
 
 #[derive(Default)]
 struct Record {
+    request: Option<Projection>,
+    projection: Option<ValueId>,
     instrs: BTreeMap<InstrRef, InstrValues>,
     reads: BTreeMap<(Point, LocalId), ValueId>,
+}
+
+/// Two values may designate the same object when their alternatives overlap.
+/// Descend phis on either side, and strip matching field names in lockstep.
+/// Never walk back up a phi and down its sibling. Epochs distinguish
+/// proofs, but a conditional store or write via a phi can advance the
+/// epoch without replacing the object on every path. Invalidation must
+/// therefore also account for saved projections from earlier epochs.
+fn may_alias(
+    values: &[ValueKey],
+    inputs: &BTreeMap<ValueId, BTreeSet<ValueId>>,
+    left: ValueId,
+    right: ValueId,
+) -> bool {
+    if left == right {
+        return true;
+    }
+    if !matches!(
+        values[left.index()],
+        ValueKey::Phi(..) | ValueKey::Proj { .. }
+    ) && !matches!(values[right.index()], ValueKey::Phi(..))
+    {
+        return false;
+    }
+    let mut pending = vec![(left, right)];
+    let mut seen = BTreeSet::new();
+    while let Some((a, b)) = pending.pop() {
+        if a == b {
+            return true;
+        }
+        if !seen.insert((a, b)) {
+            continue;
+        }
+        if let Some(options) = inputs.get(&a) {
+            pending.extend(options.iter().map(|&v| (v, b)));
+        }
+        if let Some(options) = inputs.get(&b) {
+            pending.extend(options.iter().map(|&v| (a, v)));
+        }
+        if let (
+            ValueKey::Proj {
+                base: x, field: f, ..
+            },
+            ValueKey::Proj {
+                base: y, field: g, ..
+            },
+        ) = (&values[a.index()], &values[b.index()])
+            && f == g
+        {
+            pending.push((*x, *y));
+        }
+    }
+    false
 }
 
 /// Escape closure over a set of roots.
@@ -516,6 +593,17 @@ impl Escape<'_> {
                 continue;
             }
             if self.roots.contains(&next) {
+                return true;
+            }
+            // Escaping a projected phi input also escapes the corresponding
+            // projection through the phi, and conversely. Do not promote
+            // possible aliases into new escape roots.
+            if matches!(self.values[next.index()], ValueKey::Proj { .. })
+                && self.roots.iter().any(|root| {
+                    matches!(self.values[root.index()], ValueKey::Proj { .. })
+                        && may_alias(self.values, self.phi_inputs, next, *root)
+                })
+            {
                 return true;
             }
             match self.values.get(next.index()) {
@@ -712,39 +800,33 @@ impl Run<'_> {
                 _ => {}
             }
         }
+        // A join can discard the temporary that read a field while the
+        // object is still reachable by reading that field again. Interning
+        // puts bases before their projections, so one forward pass suffices.
+        for (i, key) in self.interner.values.iter().enumerate() {
+            if let ValueKey::Proj { base, field, epoch } = key
+                && live.contains(base)
+                && *epoch
+                    == state
+                        .mem
+                        .get(base)
+                        .map_or(Epoch::Entry, |mem| mem.epoch(field))
+            {
+                live.insert(ValueId(i as u32));
+            }
+        }
         live
     }
 
-    /// The values a field write to `base` may write through (F1): `base`; every phi input
-    /// reachable from it, transitively (the phi may be any of them); and every phi
-    /// reachable in the state that has any of those as an input, transitively (any of those
-    /// phis may be the object written). Going up never comes back down, so a sibling input
-    /// of a shared phi is not included.
     fn phi_connected(&self, state: &State, base: ValueId) -> BTreeSet<ValueId> {
-        let mut down = BTreeSet::new();
-        let mut pending = vec![base];
-        while let Some(next) = pending.pop() {
-            if down.insert(next)
-                && let Some(inputs) = self.phi_inputs.get(&next)
-            {
-                pending.extend(inputs.iter().copied());
-            }
+        if self.phi_inputs.is_empty()
+            && !matches!(self.interner.values[base.index()], ValueKey::Proj { .. })
+        {
+            return BTreeSet::from([base]);
         }
-        let live = self.live_values(state);
-        let mut connected = down;
-        let mut changed = true;
-        while changed {
-            changed = false;
-            for (phi, inputs) in &self.phi_inputs {
-                if !connected.contains(phi)
-                    && live.contains(phi)
-                    && inputs.iter().any(|input| connected.contains(input))
-                {
-                    connected.insert(*phi);
-                    changed = true;
-                }
-            }
-        }
+        let mut connected = self.live_values(state);
+        connected.retain(|&v| may_alias(&self.interner.values, &self.phi_inputs, base, v));
+        connected.insert(base);
         connected
     }
 
@@ -802,6 +884,13 @@ impl Run<'_> {
                 index: u32::try_from(index).unwrap_or(u32::MAX),
             };
             if let Some(record) = record.as_deref_mut() {
+                if let Some(query) = &record.request
+                    && query.at == at
+                    && let Instr::Call { args, .. } = instr
+                    && let Some(obj) = args.get(query.index as usize)
+                {
+                    record.projection = Some(self.project(&state, obj, &query.field));
+                }
                 for local in cfg::instr_reads(instr) {
                     record
                         .reads
@@ -828,6 +917,19 @@ impl Run<'_> {
             self.operand(&state, cond);
         }
         state
+    }
+
+    fn project(&mut self, state: &State, obj: &Operand, field: &Field) -> ValueId {
+        let base = self.operand(state, obj);
+        let epoch = state
+            .mem
+            .get(&base)
+            .map_or(Epoch::Entry, |mem| mem.epoch(field));
+        self.interner.intern(ValueKey::Proj {
+            base,
+            field: field.clone(),
+            epoch,
+        })
     }
 
     fn step(&mut self, state: &mut State, at: InstrRef, instr: &Instr) -> InstrValues {
@@ -878,18 +980,7 @@ impl Run<'_> {
                 }
                 Some(result)
             }
-            Instr::FieldRead { obj, field, .. } => {
-                let base = self.operand(state, obj);
-                let epoch = state
-                    .mem
-                    .get(&base)
-                    .map_or(Epoch::Entry, |mem| mem.epoch(field));
-                Some(self.interner.intern(ValueKey::Proj {
-                    base,
-                    field: field.clone(),
-                    epoch,
-                }))
-            }
+            Instr::FieldRead { obj, field, .. } => Some(self.project(state, obj, field)),
             Instr::FieldWrite { obj, field, val } => {
                 let base = self.operand(state, obj);
                 let stored = self.operand(state, val);

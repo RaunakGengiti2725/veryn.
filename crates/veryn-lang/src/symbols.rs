@@ -27,11 +27,16 @@ pub struct Call {
     pub construction: bool,
     /// Only statically resolved imports and local functions. No synthetic IR operands.
     pub resolved: Option<Callee>,
+    /// A statically named import behind optional chaining. Discovery only:
+    /// never a resolved callee or a source of policy facts.
+    pub optional_import: Option<Callee>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Symbols {
     pub imports: BTreeMap<String, Import>,
+    /// Local runtime function exports, resolved while the semantic model is live.
+    pub exports: BTreeMap<String, SemanticKey>,
     /// The module is first, even if a declaration also starts at byte zero.
     pub functions: Vec<Function>,
     pub calls: Vec<Call>,
