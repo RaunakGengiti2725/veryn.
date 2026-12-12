@@ -5,6 +5,7 @@
 //! change the winner without changing the selected file.
 
 pub mod calls;
+pub mod classified;
 mod configured;
 pub mod graph;
 
