@@ -10,6 +10,8 @@ mod graph;
 mod require;
 #[path = "resolve/require_members.rs"]
 mod require_members;
+#[path = "resolve/worker.rs"]
+mod worker;
 
 use veryn_core::{
     id::RepoPath,

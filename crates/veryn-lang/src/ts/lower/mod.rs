@@ -232,23 +232,45 @@ pub(crate) fn file_with_members(
     classify: impl Fn(&Call) -> SiteKind + Send,
 ) -> Result<(Lowered, Members), UnknownCause> {
     frontend::worker(&[(path, bytes)], move |path, bytes| {
-        parse::with_index(path, bytes, |sem, offset, mut symbols, bindings| {
-            symbols.classify(&classify);
-            let mut members = Members::new();
-            let lowered = lower_indexed(
-                path,
-                bytes,
-                sem,
-                offset,
-                symbols,
-                bindings,
-                Some(&mut members),
-            )?;
-            Ok((lowered, members))
-        })
+        lower_with_syntax(path, bytes, &classify).map(|(out, syntax)| (out, syntax.members))
     })
     .pop()
     .ok_or(UnknownCause::FrontendPanic)?
+}
+
+#[derive(Default)]
+pub(crate) struct ResolutionSyntax {
+    pub members: Members,
+    pub identifiers: BTreeSet<SiteKey>,
+}
+
+pub(crate) fn resolution_on_worker(
+    path: &RepoPath,
+    bytes: &[u8],
+    classify: impl Fn(&Call) -> SiteKind,
+) -> Result<(Lowered, ResolutionSyntax), UnknownCause> {
+    frontend::recover(|| lower_with_syntax(path, bytes, classify))
+}
+
+fn lower_with_syntax(
+    path: &RepoPath,
+    bytes: &[u8],
+    classify: impl Fn(&Call) -> SiteKind,
+) -> Result<(Lowered, ResolutionSyntax), UnknownCause> {
+    parse::with_index(path, bytes, |sem, offset, mut symbols, bindings| {
+        symbols.classify(classify);
+        let mut syntax = ResolutionSyntax::default();
+        let lowered = lower_indexed(
+            path,
+            bytes,
+            sem,
+            offset,
+            symbols,
+            bindings,
+            Some(&mut syntax),
+        )?;
+        Ok((lowered, syntax))
+    })
 }
 
 fn lower_module(
@@ -269,7 +291,7 @@ fn lower_indexed(
     offset: u32,
     symbols: Symbols,
     bindings: &super::scope::Bindings,
-    members: Option<&mut Members>,
+    mut syntax: Option<&mut ResolutionSyntax>,
 ) -> Outcome {
     let mut lines = vec![0];
     for (i, &b) in bytes.iter().enumerate() {
@@ -328,6 +350,17 @@ fn lower_indexed(
                 let args = match node.kind() {
                     AstKind::CallExpression(c) => {
                         if let Some(request) = require::inspect(c, sem) {
+                            // A sequence ending in an identifier can produce the
+                            // same operand as the identifier itself.
+                            if let Some(extra) = syntax.as_deref_mut()
+                                && let [arg] = c.arguments.as_slice()
+                                && matches!(
+                                    arg.as_expression().map(Expression::get_inner_expression),
+                                    Some(Expression::Identifier(_))
+                                )
+                            {
+                                extra.identifiers.insert(call.site.clone());
+                            }
                             let origin =
                                 request.origin(bindings.loader_scope_clear(sem.nodes(), id));
                             map.require_origins.insert(call.site.clone(), origin);
@@ -371,8 +404,8 @@ fn lower_indexed(
     if functions.next().is_some() || calls.next().is_some() {
         return Err(UnknownCause::UnsupportedConstruct);
     }
-    if let Some(members) = members {
-        require::link_members(&index, &locations, members);
+    if let Some(syntax) = syntax {
+        require::link_members(&index, &locations, &mut syntax.members);
     }
     let mut lowered = Vec::new();
     let mut coverage = ModuleCoverage::default();
