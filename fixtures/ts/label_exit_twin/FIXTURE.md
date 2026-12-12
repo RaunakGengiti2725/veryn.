@@ -1,0 +1,11 @@
+# Label exit twin
+
+This inert fixture tests path-sensitive permission evaluation under spec §3.1 and the paired fixture model in §12.1. Do not execute the source.
+
+Expect one `StaticCandidate` at `src/workspace.ts:11:9` for `saveWorkspace` in `updateWorkspace`. The true edge at `6:9` takes the named break past the only guard at `9:11`.
+
+The policy takes `user#0` from parameter zero and requires update permission on `ws#0`. The model assumes that awaited guards follow the policy, property reads are pure, the policy covers the entry point and guards remain unchanged. The witness must take the true edge at `6:9` and find no derivation for `ws#0` at `11:9`. Expect no proof origins or evidence assumptions.
+
+All three functions have complete coverage. Expect no unknowns.
+
+Compare [label_exit](../label_exit/FIXTURE.md). The first v0 reference will record this verdict, its evidence and coverage after independent checks.

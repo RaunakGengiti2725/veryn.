@@ -3,6 +3,8 @@
 mod boundaries;
 #[path = "fixtures_ts/cases.rs"]
 mod cases;
+#[path = "fixtures_ts/control_flow.rs"]
+mod control_flow;
 #[path = "fixtures_ts/wire.rs"]
 mod wire;
 use std::{collections::BTreeMap, fs, io::Write, path::Path, process::Command, sync::OnceLock};
@@ -31,14 +33,14 @@ fn names(dir: &Path) -> Vec<String> {
     names
 }
 
-fn inventory() -> Vec<&'static str> {
+fn inputs(manifest: &'static str, files: fn(&str) -> Vec<String>) -> Vec<&'static str> {
     let roots = Path::new(FIXTURES);
     let mut all = vec![];
-    for line in include_str!("fixtures_ts/inputs.txt").lines() {
+    for line in manifest.lines() {
         let (name, digest) = line.split_once(' ').unwrap();
         all.push(name);
         let dir = roots.join(name);
-        let sources = cases::files(name);
+        let sources = files(name);
         assert_eq!(
             names(&dir.join("src")),
             sources.iter().map(|s| &s[4..]).collect::<Vec<_>>()
@@ -76,8 +78,21 @@ fn inventory() -> Vec<&'static str> {
             "{name}"
         );
     }
+    assert!(all.windows(2).all(|pair| pair[0] < pair[1]));
+    all
+}
+
+fn inventory() -> Vec<&'static str> {
+    let all = inputs(include_str!("fixtures_ts/inputs.txt"), cases::files);
     assert_eq!(all.len(), 35);
-    assert_eq!(names(roots), all);
+    let controls = inputs(include_str!("fixtures_ts/control_inputs.txt"), |_| {
+        control_flow::files()
+    });
+    assert_eq!(controls, control_flow::NAMES);
+    let mut union = all.clone();
+    union.extend(controls);
+    union.sort_unstable();
+    assert_eq!(names(Path::new(FIXTURES)), union);
     all.into_iter().filter(|name| *name != CP).collect()
 }
 
