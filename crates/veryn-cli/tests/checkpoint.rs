@@ -361,6 +361,19 @@ fn unbound_sink_has_no_fabricated_resource_or_witness() {
     ));
     assert!(text.contains("Unknown(UnboundResource) src/workspace.ts::renameWrongResource sink=saveWorkspace#0 at=src/workspace.ts:20:9 need=Allowed(?,update,?)\ncoverage "));
     assert!(!text.contains("  witness:") && !text.contains("  missing:"));
+    let base = fs::read_to_string(Path::new(FAMILY).join("expected.summary")).unwrap();
+    let (before, rest) = base.split_once("StaticCandidate ").unwrap();
+    let (_, coverage) = rest.split_once("coverage ").unwrap();
+    let before = before.replace(
+        "static_candidate=1 unknown=1",
+        "static_candidate=0 unknown=2",
+    );
+    assert_eq!(
+        text,
+        format!(
+            "{before}Unknown(UnboundResource) src/workspace.ts::renameWrongResource sink=saveWorkspace#0 at=src/workspace.ts:20:9 need=Allowed(?,update,?)\ncoverage {coverage}"
+        )
+    );
 }
 
 #[test]
