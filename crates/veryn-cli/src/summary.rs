@@ -1,0 +1,195 @@
+//! The human-readable view of the same ordered findings as the JSON report.
+
+use veryn_core::{
+    evidence::{EvidenceClass, Location, PathWitness},
+    fact::PredicateKind,
+    report::{Coverage, Finding, Report},
+    task::TaskState,
+};
+
+pub fn render(report: &Report) -> String {
+    let mut out = String::from("veryn. summary v0\n");
+    let count = |class| {
+        report
+            .obligations
+            .iter()
+            .filter(|f| f.task.state.class() == class)
+            .count()
+    };
+    line(
+        &mut out,
+        format!(
+            "obligations={} established={} static_candidate={} unknown={} conflict={} unresolved={}",
+            report.obligations.len(),
+            count(Some(EvidenceClass::EstablishedUnderModel)),
+            count(Some(EvidenceClass::StaticCandidate)),
+            count(Some(EvidenceClass::Unknown)),
+            count(Some(EvidenceClass::Conflict)),
+            count(None),
+        ),
+    );
+    for finding in &report.obligations {
+        describe(&mut out, finding);
+    }
+    let inventory = &report.coverage;
+    let functions = |coverage| {
+        report
+            .functions
+            .iter()
+            .filter(|f| f.coverage == coverage)
+            .count()
+    };
+    line(
+        &mut out,
+        format!(
+            "coverage files={} skipped={} excluded_dirs={} functions={} complete={} partial={} unknown={} unmodeled_sinks={}",
+            inventory.files.len(),
+            inventory.skipped_files.len(),
+            inventory.excluded_dirs.len(),
+            report.functions.len(),
+            functions(Coverage::Complete),
+            functions(Coverage::Partial),
+            functions(Coverage::Unknown),
+            inventory.unmodeled_sinks.len(),
+        ),
+    );
+    out
+}
+
+// A control character in a repository path must never introduce a new line
+// or change how the terminal displays the rest of the report.
+fn line(out: &mut String, text: String) {
+    for ch in text.chars() {
+        if ch.is_control() {
+            out.extend(ch.escape_default());
+        } else {
+            out.push(ch);
+        }
+    }
+    out.push('\n');
+}
+
+fn predicate(kind: &PredicateKind) -> &str {
+    match kind {
+        PredicateKind::Allowed => "Allowed",
+        PredicateKind::Authenticated => "Authenticated",
+        PredicateKind::MemberOf => "MemberOf",
+        PredicateKind::Equal => "Equal",
+        PredicateKind::WithinRoot => "WithinRoot",
+        PredicateKind::InTx => "InTx",
+        PredicateKind::Custom(name) => name,
+    }
+}
+
+fn describe(out: &mut String, finding: &Finding) {
+    let task = &finding.task;
+    let root = &task.obligation.slice_root;
+    let sink = &task.obligation.site;
+    let need = &task.requirement;
+    let verdict = match &task.state {
+        TaskState::Resolved(class) => EvidenceClass::from(*class).to_string(),
+        TaskState::Conflict(_) => "Conflict".into(),
+        TaskState::Unresolved => "Unresolved".into(),
+        TaskState::Unknown(causes) => {
+            let names = causes.iter().map(|c| c.as_str()).collect::<Vec<_>>();
+            format!("Unknown({})", names.join(","))
+        }
+    };
+    line(
+        out,
+        format!(
+            "{verdict} {}::{} sink={}#{} at={} need={}({},{},{})",
+            root.repo_path(),
+            root.qualified_symbol(),
+            sink.callee_hint(),
+            sink.ordinal(),
+            finding.at,
+            predicate(&need.pred),
+            need.principal.as_deref().unwrap_or("?"),
+            need.action,
+            need.resource.as_deref().unwrap_or("?"),
+        ),
+    );
+
+    // Keep canonical evidence order for ties. Location compares numeric
+    // line and column fields, so e.g. line 8 precedes line 10.
+    let mut evidence: Vec<_> = task.ledger.evidence_log().collect();
+    evidence.sort_by_key(|e| (&e.body().checker, e.body().class.as_str(), e.id()));
+    let mut origins = Vec::new();
+    let mut misses = Vec::new();
+    for item in &evidence {
+        origins.extend(&item.body().fact_origins);
+        misses.extend(&item.body().near_misses);
+    }
+    origins.sort_by_key(|origin| &origin.at);
+    for origin in origins {
+        line(
+            out,
+            format!(
+                "  via: {}#{} at={} {}",
+                origin.site.callee_hint(),
+                origin.site.ordinal(),
+                origin.at,
+                origin.fact,
+            ),
+        );
+    }
+    let mut missing = Vec::new();
+    for item in evidence {
+        if let Some(path) = &item.body().path_witness {
+            witness(out, path, &finding.at, &mut missing);
+        }
+    }
+    misses.sort_by_key(|miss| &miss.at);
+    for miss in misses {
+        missing.push(format!(
+            "{}#{} at={} covers {}",
+            miss.guard.callee_hint(),
+            miss.guard.ordinal(),
+            miss.at,
+            miss.covers,
+        ));
+    }
+    if !missing.is_empty() {
+        line(out, format!("  missing: {}", missing.join("; ")));
+    }
+    for taint in &finding.taints {
+        let reached = if taint.reached.is_empty() {
+            "[]".to_owned()
+        } else {
+            taint
+                .reached
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+                .join(",")
+        };
+        line(
+            out,
+            format!("  taint: {} at={} reaches {reached}", taint.cause, taint.at,),
+        );
+    }
+}
+
+fn witness(out: &mut String, path: &PathWitness, sink: &Location, missing: &mut Vec<String>) {
+    let mut branches = Vec::new();
+    for step in &path.steps {
+        // An earlier invalidation can explain the failure instead of a sink
+        // note. The last step can then be a branch, just like any other.
+        if matches!(step.note.as_str(), "branch true" | "branch false") {
+            branches.push(format!("{} at={}", step.note, step.at));
+        } else if &step.at == sink {
+            missing.push(step.note.clone());
+        } else {
+            missing.push(format!("{} at={}", step.note, step.at));
+        }
+    }
+    if branches.is_empty() {
+        line(out, "  witness: entry -> sink (no branches)".into());
+    } else {
+        line(
+            out,
+            format!("  witness: entry -> {} -> sink", branches.join(" -> ")),
+        );
+    }
+}
