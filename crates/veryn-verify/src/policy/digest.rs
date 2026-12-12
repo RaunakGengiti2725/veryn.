@@ -26,7 +26,7 @@ use super::model::{Entrypoint, Guard, Implication, Loader, NonGuard, Policy, Pre
 use super::parse::SCHEMA_VERSION;
 
 /// A borrowed view of a policy without its version.
-struct CanonicalDocument<'a> {
+pub(super) struct CanonicalDocument<'a> {
     schema_version: i64,
     entrypoint: &'a [Entrypoint],
     guard: &'a [Guard],
@@ -38,7 +38,7 @@ struct CanonicalDocument<'a> {
 }
 
 impl<'a> CanonicalDocument<'a> {
-    fn of(policy: &'a Policy) -> Self {
+    pub(super) fn of(policy: &'a Policy) -> Self {
         // The wire format has one sink array, regardless of the rule form.
         let mut sink: Vec<&dyn ToCanonical> = policy
             .sinks()

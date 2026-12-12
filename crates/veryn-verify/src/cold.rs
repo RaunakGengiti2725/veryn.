@@ -1,7 +1,9 @@
 //! Cold analysis of an immutable snapshot, sequentially or on an explicit pool.
 
 mod driver;
+mod project;
 pub use driver::{Driver, Phase};
+pub use project::classify_project_path;
 
 use crate::{
     bind,
