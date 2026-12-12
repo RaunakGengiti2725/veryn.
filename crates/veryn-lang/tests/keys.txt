@@ -1,0 +1,16 @@
+<module>#0
+named#0
+arrow#0
+expr#0
+C::constructor#0
+C::run#0
+C::<static>run#0
+C::<get>x#0
+C::<set>x#0
+api::m#0
+outer#0
+outer::inner#0
+outer::<anon>#0
+outer::<anon>#1
+overload#0
+default#0

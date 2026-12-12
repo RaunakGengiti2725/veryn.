@@ -1,0 +1,60 @@
+//! Owned source-order index. Offsets are byte offsets in the original file.
+
+use std::collections::BTreeMap;
+use veryn_core::{
+    id::{SemanticKey, SiteKey, SiteKind},
+    ir::Callee,
+};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Import {
+    pub specifier: String,
+    /// Namespace bindings have no imported name until a member is selected.
+    pub imported_name: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Function {
+    pub start: u32,
+    pub key: SemanticKey,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Call {
+    pub start: u32,
+    pub site: SiteKey,
+    /// A constructor is always an opaque call, even for an imported name.
+    pub construction: bool,
+    /// Only statically resolved imports and local functions. No synthetic IR operands.
+    pub resolved: Option<Callee>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Symbols {
+    pub imports: BTreeMap<String, Import>,
+    /// The module is first, even if a declaration also starts at byte zero.
+    pub functions: Vec<Function>,
+    pub calls: Vec<Call>,
+}
+
+impl Symbols {
+    /// Policy-independent indexing uses Call. Recount after classification so
+    /// e.g. a guard and a sink with the same display name never shift each other.
+    pub fn classify(&mut self, mut kind: impl FnMut(&Call) -> SiteKind) {
+        let mut counts = BTreeMap::new();
+        for call in &mut self.calls {
+            let role = if call.construction {
+                SiteKind::Call
+            } else {
+                kind(call)
+            };
+            let function = call.site.function();
+            let hint = call.site.callee_hint();
+            let ordinal = counts
+                .entry((function.clone(), role, hint.to_owned()))
+                .or_insert(0);
+            call.site = SiteKey::new(function.clone(), role, hint, *ordinal);
+            *ordinal += 1;
+        }
+    }
+}
