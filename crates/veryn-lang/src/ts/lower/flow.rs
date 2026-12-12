@@ -1,23 +1,37 @@
 use super::*;
 mod iteration;
+mod labels;
 mod loops;
 mod switch;
 
 impl Index<'_, '_> {
     pub(super) fn record_iteration_write(&mut self, left: &ForStatementLeft<'_>) {
-        let symbol = match left {
-            ForStatementLeft::AssignmentTargetIdentifier(i) => self.symbol(i),
-            _ => iteration::binding(left).and_then(|b| b.symbol_id.get()),
-        };
-        if let Some(id) = symbol {
-            self.iteration_writes.insert(id);
+        match left {
+            ForStatementLeft::AssignmentTargetIdentifier(i) => {
+                self.iteration_writes.extend(self.symbol(i));
+            }
+            ForStatementLeft::VariableDeclaration(v) => {
+                // Iteration initializes every bound leaf even without an initializer.
+                for d in &v.declarations {
+                    self.iteration_writes.extend(d.id.get_symbol_ids());
+                }
+            }
+            _ => {}
         }
     }
 }
 
+#[derive(Default, PartialEq)]
+enum FrameKind {
+    #[default]
+    Loop,
+    Switch,
+    Label,
+}
+
 #[derive(Default)]
-pub(super) struct LoopFrame {
-    switch: bool,
+pub(super) struct JumpFrame {
+    kind: FrameKind,
     exit: Option<BlockId>,
     resume: Option<BlockId>,
     close_source: Option<LocalId>,
@@ -255,12 +269,12 @@ impl Context<'_, '_, '_> {
             }
             Statement::ReturnStatement(r) => {
                 let value = r.argument.as_ref().map(|e| self.expr(e)).transpose()?;
-                self.close_iterators(r.span)?;
+                self.close_iterators(0, r.span)?;
                 self.end(Terminator::Return(value), r.span);
             }
             Statement::ThrowStatement(t) => {
                 let value = self.expr(&t.argument)?;
-                self.close_iterators(t.span)?;
+                self.close_iterators(0, t.span)?;
                 self.end(Terminator::Throw(value), t.span);
             }
             Statement::WhileStatement(w) => {
@@ -277,9 +291,12 @@ impl Context<'_, '_, '_> {
             Statement::ForOfStatement(f) if !f.r#await => {
                 self.iteration(&f.left, &f.right, &f.body, true, f.span)?
             }
-            Statement::BreakStatement(b) if b.label.is_none() => self.loop_jump(true, b.span)?,
-            Statement::ContinueStatement(c) if c.label.is_none() => {
-                self.loop_jump(false, c.span)?
+            Statement::LabeledStatement(l) => self.labeled(l)?,
+            Statement::BreakStatement(b) => {
+                self.jump(true, b.label.as_ref().map(|l| l.name.as_str()), b.span)?
+            }
+            Statement::ContinueStatement(c) => {
+                self.jump(false, c.label.as_ref().map(|l| l.name.as_str()), c.span)?
             }
             Statement::IfStatement(i) => {
                 let yes = self.new_block();
