@@ -1,6 +1,5 @@
-use super::{Grammar, Kind, Role};
-use std::{collections::BTreeSet, sync::OnceLock};
-use tree_sitter::Query;
+use super::{Grammar, Kind, Role, adapter};
+use std::sync::OnceLock;
 
 /// A named child field, its operand role and whether it must be present.
 pub type Field = (&'static str, Role, bool);
@@ -79,7 +78,7 @@ const PY: &[Rule] = table! {
 };
 
 /// All languages use the same operation vocabulary. A grammar must opt in.
-pub fn rules(grammar: Grammar) -> Option<&'static [Rule]> {
+pub(super) fn baseline(grammar: Grammar) -> Option<&'static [Rule]> {
     static TYPESCRIPT: OnceLock<Vec<Rule>> = OnceLock::new();
     static PYTHON: OnceLock<Vec<Rule>> = OnceLock::new();
     let (cell, specific) = match grammar {
@@ -90,93 +89,30 @@ pub fn rules(grammar: Grammar) -> Option<&'static [Rule]> {
     Some(cell.get_or_init(|| [COMMON, specific].concat()))
 }
 
-// Required operand pairs are an operation invariant, independent of the
-// grammar's optional fields and of the dispatch table being validated.
-fn required_operands(rule: &Rule) -> &'static [Role] {
-    use Role::*;
-    match rule.kind {
-        Kind::Call => &[Callee, Arguments],
-        Kind::Member => &[Receiver, Property],
-        Kind::Assign => &[Target, Value],
-        Kind::Conditional => &[Test, Then],
-        Kind::Loop
-            if rule.node == "for_in_statement" || rule.fields.iter().any(|f| f.0 == "right") =>
-        {
-            &[Target, Iterable, Body]
-        }
-        Kind::Loop => &[Test, Body],
-        Kind::Function if matches!(rule.node, "arrow_function" | "lambda") => &[Body],
-        Kind::Function => &[Parameters, Body],
-        _ => &[],
-    }
+pub fn rules(grammar: Grammar) -> Option<&'static [Rule]> {
+    Some(adapter(grammar)?.rules)
 }
 
-/// Validate an entire dispatch table. The versioned contract fixes the
-/// required roles even where a field is optional in the grammar.
+/// Validate a complete replacement, allowing declaration reordering.
 pub fn validate(grammar: Grammar, table: &[Rule]) -> Result<(), &'static str> {
     let expected = rules(grammar).ok_or("unmapped grammar")?;
-    let language = grammar.language();
-    let mut kinds = BTreeSet::new();
-    let mut patterns = String::new();
-    for rule in table {
-        if !kinds.insert(rule.node) {
-            return Err("duplicate dispatch");
-        }
-        let id = language.id_for_node_kind(rule.node, true);
-        if !language.node_kind_is_named(id) || language.node_kind_for_id(id) != Some(rule.node) {
-            return Err("unknown kind");
-        }
-        let contract = expected
+    if table.len() != expected.len() {
+        return Err("missing or duplicate dispatch");
+    }
+    for original in expected {
+        let rule = table
             .iter()
-            .find(|r| r.node == rule.node)
-            .ok_or("unrecognized dispatch")?;
-        if rule.kind != contract.kind {
-            return Err("conflicting operation");
-        }
-        let mut fields = BTreeSet::new();
-        let mut roles = Vec::new();
-        for &(name, role, required) in rule.fields {
-            if roles.contains(&role) {
-                return Err("ambiguous role");
-            }
-            roles.push(role);
-            if !fields.insert(name) {
-                return Err("duplicate field");
-            }
-            if language.field_id_for_name(name).is_none() {
-                return Err("unknown field");
-            }
-            // A global field id does not imply this production accepts the field.
-            patterns.push_str(&format!("({} {}: (_))\n", rule.node, name));
-            if !contract.fields.contains(&(name, role, required)) {
-                return Err("invalid role or field");
-            }
-        }
-        if rule.fields.len() != contract.fields.len()
-            || required_operands(rule)
+            .find(|r| r.node == original.node)
+            .ok_or("missing dispatch")?;
+        if original.kind != rule.kind
+            || original.fields.len() != rule.fields.len()
+            || !original
+                .fields
                 .iter()
-                .any(|role| !rule.fields.iter().any(|field| field.1 == *role && field.2))
+                .all(|field| rule.fields.contains(field))
         {
-            return Err("missing field");
+            return Err("invalid operation or operands");
         }
     }
-    if kinds.len() != expected.len() {
-        return Err("missing dispatch");
-    }
-    Query::new(&language, &patterns).map_err(|_| "field invalid for node")?;
     Ok(())
-}
-
-pub(super) fn checked(grammar: Grammar) -> Option<&'static [Rule]> {
-    static TS_VALID: OnceLock<bool> = OnceLock::new();
-    static TSX_VALID: OnceLock<bool> = OnceLock::new();
-    static PY_VALID: OnceLock<bool> = OnceLock::new();
-    let valid = match grammar {
-        Grammar::Typescript => &TS_VALID,
-        Grammar::Tsx => &TSX_VALID,
-        Grammar::Python => &PY_VALID,
-        _ => return None,
-    };
-    let table = rules(grammar)?;
-    (*valid.get_or_init(|| validate(grammar, table).is_ok())).then_some(table)
 }
