@@ -1,0 +1,578 @@
+use super::{Grammar, Kind, Role, Rule, VERSION, rules};
+use std::{collections::BTreeSet, sync::OnceLock};
+use tree_sitter::Query;
+
+/// Static mapping format. A language module under `shared/adapters/<id>.rs`
+/// exports `pub(super) static ADAPTER: Adapter`. Only the engine registers it.
+/// No callbacks. Optional hooks are data in that module or its hooks.rs.
+/// Use `const RULES: &[Rule]` and `const HOOKS: &[Hook]` with
+/// `Adapter { grammar: Grammar::Java, version: VERSION, rules: RULES, hooks: HOOKS }`.
+/// The limit is 256 rules, 16 fields and 16 positions per production.
+/// Each Rule field is (grammar field name, operand role, required).
+/// For example a method may declare ("object", Receiver, false),
+/// ("name", Callee, true), ("arguments", Arguments, true).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Adapter {
+    pub grammar: Grammar,
+    /// Mapping format version. The grammar pin is grammar.version().
+    pub version: &'static str,
+    pub rules: &'static [Rule],
+    pub hooks: &'static [Hook],
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Order {
+    Source,
+    IterableFirst,
+    ChainedValueFirst,
+}
+
+/// At most one override per production. Positions are required, zero-based
+/// indices among unfielded named children excluding extras. When supplied,
+/// they must cover those children exactly. Fields never compete for slots.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Hook {
+    pub node: &'static str,
+    pub positions: &'static [(u8, Role)],
+    pub order: Order,
+}
+
+impl Adapter {
+    pub(super) fn hook(&self, node: &str) -> Option<&Hook> {
+        self.hooks.iter().find(|h| h.node == node)
+    }
+    pub(super) fn rule(&self, node: &str) -> Option<&Rule> {
+        self.rules.iter().find(|r| r.node == node)
+    }
+}
+
+const TS: &[Hook] = &[
+    Hook {
+        node: "else_clause",
+        positions: &[(0, Role::Body)],
+        order: Order::Source,
+    },
+    Hook {
+        node: "for_in_statement",
+        positions: &[],
+        order: Order::IterableFirst,
+    },
+];
+const PY: &[Hook] = &[
+    Hook {
+        node: "assignment",
+        positions: &[],
+        order: Order::ChainedValueFirst,
+    },
+    Hook {
+        node: "for_statement",
+        positions: &[],
+        order: Order::IterableFirst,
+    },
+];
+
+/// Only published, checked adapters are available to the walker.
+pub fn adapter(grammar: Grammar) -> Option<&'static Adapter> {
+    static TYPESCRIPT: OnceLock<Option<Adapter>> = OnceLock::new();
+    static TSX: OnceLock<Option<Adapter>> = OnceLock::new();
+    static PYTHON: OnceLock<Option<Adapter>> = OnceLock::new();
+    let (slot, hooks) = match grammar {
+        Grammar::Typescript => (&TYPESCRIPT, TS),
+        Grammar::Tsx => (&TSX, TS),
+        Grammar::Python => (&PYTHON, PY),
+        _ => return None,
+    };
+    slot.get_or_init(|| {
+        let candidate = Adapter {
+            grammar,
+            version: VERSION,
+            rules: rules::baseline(grammar)?,
+            hooks,
+        };
+        check(&candidate).ok()?;
+        Some(candidate)
+    })
+    .as_ref()
+}
+
+/// Check engine invariants and the independently registered production set.
+/// Supplying a candidate cannot extend the registry or relax its contract.
+pub fn validate_adapter(candidate: &Adapter) -> Result<(), &'static str> {
+    let expected = adapter(candidate.grammar).ok_or("unmapped grammar")?;
+    rules::validate(candidate.grammar, candidate.rules)?;
+    if candidate.hooks.len() != expected.hooks.len()
+        || !expected
+            .hooks
+            .iter()
+            .all(|h| candidate.hook(h.node) == Some(h))
+    {
+        return Err("invalid hooks");
+    }
+    check(candidate)
+}
+
+// A named syntax node alone does not authorize an operation. In particular,
+// the walker derives implicit child roles from the parent kind, even for
+// productions without fields. Admit only reviewed production families here.
+// This predicate cannot select fields, order children or register a grammar.
+fn production_allowed(grammar: Grammar, rule: &Rule) -> bool {
+    use Grammar::{Java, Kotlin, Python, Tsx, Typescript};
+    use Kind::*;
+    let ts = matches!(grammar, Typescript | Tsx);
+    let py = grammar == Python;
+    let common = ts || py;
+    match (rule.kind, rule.node) {
+        (Module, "program") => ts || grammar == Java,
+        (Module, "module") | (Block, "block") => py,
+        (Module, "source_file") => grammar == Kotlin,
+        (Block, "statement_block") => ts,
+        (Parameters, "formal_parameters") => ts,
+        (Parameters, "parameters" | "lambda_parameters") => py,
+        (Arguments, "arguments") => ts,
+        (Arguments, "argument_list") => py || grammar == Java,
+        (Arguments, "value_arguments") => grammar == Kotlin,
+        (Name, "identifier") => common || matches!(grammar, Java | Kotlin),
+        (Transparent, "expression_statement") => common || grammar == Java,
+        (Return, "return_statement")
+        | (Transparent, "parenthesized_expression" | "else_clause")
+        | (Conditional, "if_statement")
+        | (Loop, "for_statement" | "while_statement")
+        | (Literal, "string" | "true" | "false")
+        | (Trivia, "comment") => common,
+        (Name, "property_identifier")
+        | (
+            Function,
+            "function_declaration" | "function_expression" | "method_definition" | "arrow_function",
+        )
+        | (Transparent, "required_parameter" | "lexical_declaration" | "variable_declaration")
+        | (Assign, "variable_declarator" | "assignment_expression")
+        | (Member, "member_expression")
+        | (Loop, "for_in_statement")
+        | (Literal, "number" | "null")
+        | (Trivia, "string_fragment") => ts,
+        (Function, "function_definition" | "lambda")
+        | (Conditional, "elif_clause")
+        | (Assign, "assignment")
+        | (Member, "attribute")
+        | (Call, "call")
+        | (Literal, "integer" | "float" | "none")
+        | (Trivia, "string_start" | "string_end" | "string_content") => py,
+        (Call, "method_invocation") => grammar == Java,
+        (Call, "call_expression") => ts || grammar == Kotlin,
+        (Member, "navigation_expression") => grammar == Kotlin,
+        _ => false,
+    }
+}
+
+// Grammar fields alone cannot establish semantics. Keep these constraints
+// separate from adapter declarations, including the direction of each pair.
+fn field_allowed(kind: Kind, name: &str, role: Role) -> bool {
+    use Role::*;
+    matches!(
+        (kind, name, role),
+        (Kind::Call, "function" | "name" | "method", Callee)
+            | (Kind::Call, "arguments", Arguments)
+            | (Kind::Call | Kind::Member, "object" | "receiver", Receiver)
+            | (Kind::Member, "attribute" | "property" | "field", Property)
+            | (Kind::Assign, "left" | "name", Target)
+            | (Kind::Assign, "right" | "value", Value)
+            | (Kind::Conditional | Kind::Loop, "condition", Test)
+            | (Kind::Conditional, "consequence", Then)
+            | (Kind::Conditional | Kind::Loop, "alternative", Else)
+            | (
+                Kind::Function | Kind::Loop | Kind::Transparent,
+                "body",
+                Body
+            )
+            | (Kind::Loop, "left", Target)
+            | (Kind::Loop, "right", Iterable)
+            | (Kind::Loop, "initializer", Initializer)
+            | (Kind::Loop, "increment", Increment)
+            | (Kind::Function, "name", Name)
+            | (Kind::Function, "parameters", Parameters)
+            | (Kind::Function, "parameter", Parameter)
+            | (Kind::Transparent, "pattern", Parameter)
+    )
+}
+
+fn operands(grammar: Grammar, rule: &Rule, hook: Option<&Hook>) -> Result<(), &'static str> {
+    use Role::*;
+    let slots = hook.map_or(&[][..], |h| h.positions);
+    let mut roles = Vec::new();
+    let mut fields = BTreeSet::new();
+    for &(field, role, _) in rule.fields {
+        if !fields.insert(field) || roles.contains(&role) || !field_allowed(rule.kind, field, role)
+        {
+            return Err("invalid or ambiguous field");
+        }
+        roles.push(role);
+    }
+    // Only the engine may identify the semantics of an unlabelled slot.
+    // Require an exact layout, including both sides of positional calls.
+    let layout: &[Role] = match (grammar, rule.kind, rule.node) {
+        (Grammar::Typescript | Grammar::Tsx, Kind::Transparent, "else_clause") => &[Body],
+        (Grammar::Kotlin, Kind::Call, "call_expression") => &[Callee, Arguments],
+        (Grammar::Kotlin, Kind::Member, "navigation_expression") => &[Receiver, Property],
+        (_, Kind::Transparent, "expression_statement" | "parenthesized_expression")
+            if !slots.is_empty() =>
+        {
+            &[Value]
+        }
+        (_, Kind::Return, "return_statement") if !slots.is_empty() => &[Value],
+        _ => &[],
+    };
+    if slots.len() != layout.len() {
+        return Err("missing or unexpected position");
+    }
+    for &(index, role) in slots {
+        if layout.get(usize::from(index)) != Some(&role) || roles.contains(&role) {
+            return Err("invalid or ambiguous position");
+        }
+        roles.push(role);
+    }
+    let iteration =
+        rule.kind == Kind::Loop && (roles.contains(&Iterable) || roles.contains(&Target));
+    let required: &[Role] = match rule.kind {
+        Kind::Call => &[Callee, Arguments],
+        Kind::Member => &[Receiver, Property],
+        Kind::Assign => &[Target, Value],
+        Kind::Conditional => &[Test, Then],
+        Kind::Loop if iteration => &[Target, Iterable, Body],
+        Kind::Loop => &[Test, Body],
+        Kind::Function if rule.node == "arrow_function" => {
+            if !roles.contains(&Parameter) || !roles.contains(&Parameters) {
+                return Err("missing parameter alternative");
+            }
+            &[Body]
+        }
+        Kind::Function if rule.node == "lambda" => &[Body],
+        Kind::Transparent if rule.node == "else_clause" => &[Body],
+        Kind::Transparent if rule.node == "required_parameter" => &[Parameter],
+        Kind::Function => &[Parameters, Body],
+        _ => &[],
+    };
+    if !required.iter().all(|role| {
+        rule.fields.iter().any(|f| f.1 == *role && f.2) || slots.iter().any(|s| s.1 == *role)
+    }) {
+        return Err("missing required operand");
+    }
+    let order = if iteration {
+        if roles
+            .iter()
+            .any(|r| matches!(r, Test | Initializer | Increment))
+        {
+            return Err("conflicting loop forms");
+        }
+        Order::IterableFirst
+    } else if grammar == Grammar::Python && rule.kind == Kind::Assign {
+        Order::ChainedValueFirst
+    } else {
+        Order::Source
+    };
+    if hook.map_or(Order::Source, |h| h.order) != order
+        || (hook.is_some() && order == Order::Source && slots.is_empty())
+    {
+        return Err("invalid operand order");
+    }
+    Ok(())
+}
+
+fn check(a: &Adapter) -> Result<(), &'static str> {
+    if a.version != VERSION
+        || a.rules.is_empty()
+        || a.rules.len() > 256
+        || a.hooks.len() > a.rules.len()
+    {
+        return Err("invalid format or table size");
+    }
+    let language = a.grammar.language();
+    let mut nodes = BTreeSet::new();
+    for h in a.hooks {
+        if h.positions.len() > 16 || !nodes.insert(h.node) || a.rule(h.node).is_none() {
+            return Err("duplicate, oversized or unknown hook");
+        }
+    }
+    nodes.clear();
+    let mut patterns = String::new();
+    for r in a.rules {
+        if r.fields.len() > 16 || !nodes.insert(r.node) {
+            return Err("oversized or duplicate dispatch");
+        }
+        let id = language.id_for_node_kind(r.node, true);
+        if !language.node_kind_is_named(id) || language.node_kind_for_id(id) != Some(r.node) {
+            return Err("unknown production");
+        }
+        if !production_allowed(a.grammar, r) {
+            return Err("invalid operation for production");
+        }
+        operands(a.grammar, r, a.hook(r.node))?;
+        for &(name, _, _) in r.fields {
+            if language.field_id_for_name(name).is_none() {
+                return Err("unknown field");
+            }
+            patterns.push_str(&format!("({} {}: (_))\n", r.node, name));
+        }
+    }
+    if a.rules.iter().filter(|r| r.kind == Kind::Module).count() != 1 {
+        return Err("missing or ambiguous module");
+    }
+    if a.rules.iter().any(|r| r.kind == Kind::Call)
+        && !a.rules.iter().any(|r| r.kind == Kind::Arguments)
+    {
+        return Err("missing argument list");
+    }
+    Query::new(&language, &patterns).map_err(|_| "field invalid for node")?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{shared::walk, universal};
+    use veryn_core::id::RepoPath;
+
+    const JAVA: Adapter = Adapter {
+        grammar: Grammar::Java,
+        version: VERSION,
+        rules: &[
+            Rule {
+                node: "program",
+                kind: Kind::Module,
+                fields: &[],
+            },
+            Rule {
+                node: "expression_statement",
+                kind: Kind::Transparent,
+                fields: &[],
+            },
+            Rule {
+                node: "method_invocation",
+                kind: Kind::Call,
+                fields: &[
+                    ("object", Role::Receiver, false),
+                    ("name", Role::Callee, true),
+                    ("arguments", Role::Arguments, true),
+                ],
+            },
+            Rule {
+                node: "argument_list",
+                kind: Kind::Arguments,
+                fields: &[],
+            },
+            Rule {
+                node: "identifier",
+                kind: Kind::Name,
+                fields: &[],
+            },
+        ],
+        hooks: &[Hook {
+            node: "expression_statement",
+            positions: &[(0, Role::Value)],
+            order: Order::Source,
+        }],
+    };
+    const KOTLIN: Adapter = Adapter {
+        grammar: Grammar::Kotlin,
+        version: VERSION,
+        rules: &[
+            Rule {
+                node: "source_file",
+                kind: Kind::Module,
+                fields: &[],
+            },
+            Rule {
+                node: "call_expression",
+                kind: Kind::Call,
+                fields: &[],
+            },
+            Rule {
+                node: "value_arguments",
+                kind: Kind::Arguments,
+                fields: &[],
+            },
+            Rule {
+                node: "identifier",
+                kind: Kind::Name,
+                fields: &[],
+            },
+        ],
+        hooks: &[Hook {
+            node: "call_expression",
+            positions: &[(0, Role::Callee), (1, Role::Arguments)],
+            order: Order::Source,
+        }],
+    };
+
+    #[test]
+    fn private_call_shapes() {
+        for (a, bytes, expected) in [
+            (
+                JAVA,
+                "obj.run(inner()); plain();",
+                &[
+                    Role::Receiver,
+                    Role::Callee,
+                    Role::Arguments,
+                    Role::Callee,
+                    Role::Arguments,
+                    Role::Callee,
+                    Role::Arguments,
+                ][..],
+            ),
+            (KOTLIN, "plain()", &[Role::Callee, Role::Arguments]),
+        ] {
+            check(&a).unwrap();
+            assert!(adapter(a.grammar).is_none());
+            let p = RepoPath::new("demo").unwrap();
+            let files = [(a.grammar, &p, bytes.as_bytes())];
+            let results =
+                universal::with_index(&files, |index, root| walk::collect_with(&a, &index, root));
+            let (ops, order, reasons) = results[0].as_ref().unwrap().as_ref().unwrap();
+            assert!(reasons.is_empty(), "{reasons:?}");
+            assert_eq!(
+                order.iter().copied().collect::<BTreeSet<_>>(),
+                (0..ops.len()).collect()
+            );
+            let roles: Vec<_> = ops
+                .iter()
+                .filter(|op| {
+                    op.parent.is_some_and(|i| ops[i].kind == Kind::Call) && op.role != Role::Token
+                })
+                .map(|op| op.role)
+                .collect();
+            assert_eq!(roles, expected);
+        }
+    }
+
+    #[test]
+    fn private_unimplemented_shapes() {
+        for (a, bytes) in [(JAVA, "obj.<T>run();"), (KOTLIN, "plain() { next() }")] {
+            check(&a).unwrap();
+            let p = RepoPath::new("demo").unwrap();
+            let files = [(a.grammar, &p, bytes.as_bytes())];
+            let results =
+                universal::with_index(&files, |index, root| walk::collect_with(&a, &index, root));
+            let (ops, order, reasons) = results[0].as_ref().unwrap().as_ref().unwrap();
+            assert!(
+                reasons.iter().any(
+                    |r| r.syntax == a.rules.iter().find(|r| r.kind == Kind::Call).unwrap().node
+                ),
+                "{reasons:?}"
+            );
+            assert_eq!(order.len(), ops.len());
+            assert!(ops.iter().any(|op| op.call.is_some()));
+        }
+    }
+
+    #[test]
+    fn registration_kinds_and_implicit_roles() {
+        use Grammar::*;
+        for grammar in [Typescript, Tsx, Python] {
+            let (root, block, params, source) = if grammar == Python {
+                ("module", "block", "parameters", "def f(x):\n return g(x)")
+            } else {
+                (
+                    "program",
+                    "statement_block",
+                    "formal_parameters",
+                    "function f(x) {return g(x)}",
+                )
+            };
+            let candidate = Adapter {
+                grammar,
+                version: VERSION,
+                rules: rules::baseline(grammar).unwrap(),
+                hooks: if grammar == Python { PY } else { TS },
+            };
+            check(&candidate).unwrap();
+            let path = RepoPath::new("demo").unwrap();
+            let files = [(grammar, &path, source.as_bytes())];
+            let results = universal::with_index(&files, |index, root| {
+                walk::collect_with(&candidate, &index, root)
+            });
+            let (ops, _, reasons) = results[0].as_ref().unwrap().as_ref().unwrap();
+            assert!(reasons.is_empty(), "{reasons:?}");
+            assert_eq!((ops[0].kind, ops[0].role), (Kind::Module, Role::Root));
+            for (parent, role) in [
+                (Kind::Module, Role::Statement),
+                (Kind::Block, Role::Statement),
+                (Kind::Parameters, Role::Parameter),
+                (Kind::Return, Role::Value),
+                (Kind::Arguments, Role::Argument),
+            ] {
+                let roles: Vec<_> = ops
+                    .iter()
+                    .filter(|op| {
+                        op.role != Role::Token && op.parent.is_some_and(|i| ops[i].kind == parent)
+                    })
+                    .map(|op| op.role)
+                    .collect();
+                assert_eq!(roles, [role], "{grammar:?} {parent:?}");
+            }
+
+            // Mutate the declaration before publication, without comparing it
+            // to the registered adapter. Keep exactly one root in the swap.
+            let mut cases = vec![
+                (params, Kind::Arguments),
+                ("return_statement", Kind::Arguments),
+                (root, Kind::Name),
+                ("identifier", Kind::Literal),
+                (block, Kind::Arguments),
+            ];
+            if grammar == Python {
+                cases.push(("lambda_parameters", Kind::Arguments));
+            }
+            for (node, kind) in cases {
+                let mut rules = candidate.rules.to_vec();
+                rules.iter_mut().find(|r| r.node == node).unwrap().kind = kind;
+                if node == root {
+                    rules
+                        .iter_mut()
+                        .find(|r| r.node == "identifier")
+                        .unwrap()
+                        .kind = Kind::Module;
+                }
+                let altered = Adapter {
+                    rules: rules.leak(),
+                    ..candidate
+                };
+                assert!(check(&altered).is_err(), "{grammar:?} {node} as {kind:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn independent_operand_checks() {
+        let mut method = JAVA.rules[2];
+        for fields in [
+            &[
+                ("object", Role::Callee, true),
+                ("name", Role::Receiver, false),
+                ("arguments", Role::Arguments, true),
+            ][..],
+            &[
+                ("name", Role::Callee, true),
+                ("arguments", Role::Arguments, false),
+            ],
+            &[
+                ("name", Role::Callee, true),
+                ("name", Role::Callee, true),
+                ("arguments", Role::Arguments, true),
+            ],
+        ] {
+            method.fields = fields;
+            assert!(operands(JAVA.grammar, &method, None).is_err());
+        }
+        for positions in [
+            &[(0, Role::Arguments), (1, Role::Callee)][..],
+            &[(0, Role::Callee), (0, Role::Arguments)],
+            &[(0, Role::Callee)],
+        ] {
+            let hook = Hook {
+                positions,
+                ..KOTLIN.hooks[0]
+            };
+            assert!(operands(KOTLIN.grammar, &KOTLIN.rules[1], Some(&hook)).is_err());
+        }
+    }
+}

@@ -1,6 +1,6 @@
 use super::{
-    Grammar, Kind, Location, MAX_MAPPING_NODES, Operation, Role, Rule, SyntaxIndex, UnknownCause,
-    Unsupported, rules,
+    Adapter, Hook, Kind, Location, MAX_MAPPING_NODES, Operation, Order, Role, Rule, SyntaxIndex,
+    UnknownCause, Unsupported, adapter,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use tree_sitter::Node;
@@ -32,16 +32,27 @@ fn span(n: Node<'_>) -> Span {
 struct Child<'a> {
     node: Node<'a>,
     field: Option<&'a str>,
+    position: Option<usize>,
 }
 
 fn children(n: Node<'_>) -> Vec<Child<'_>> {
     let mut cursor = n.walk();
     let mut out = Vec::with_capacity(n.child_count() as usize);
+    let mut next = 0;
     if cursor.goto_first_child() {
         loop {
             out.push(Child {
                 node: cursor.node(),
                 field: cursor.field_name(),
+                position: if cursor.field_name().is_none()
+                    && cursor.node().is_named()
+                    && !cursor.node().is_extra()
+                {
+                    next += 1;
+                    Some(next - 1)
+                } else {
+                    None
+                },
             });
             if !cursor.goto_next_sibling() {
                 break;
@@ -51,15 +62,37 @@ fn children(n: Node<'_>) -> Vec<Child<'_>> {
     out
 }
 
-fn valid(rule: &Rule, children: &[Child<'_>]) -> bool {
+fn valid(a: &Adapter, rule: &Rule, hook: Option<&Hook>, children: &[Child<'_>]) -> bool {
+    let slots = hook.map_or(&[][..], |h| h.positions);
+    if (!slots.is_empty() || rule.kind == Kind::Call)
+        && children.iter().filter(|c| c.position.is_some()).count() != slots.len()
+    {
+        return false;
+    }
+    if rule.kind == Kind::Call
+        && !children.iter().any(|c| {
+            role(Some(rule), hook, c) == Role::Arguments
+                && a.rule(c.node.kind())
+                    .is_some_and(|r| r.kind == Kind::Arguments)
+        })
+    {
+        return false;
+    }
     for &(field, _, required) in rule.fields {
-        let mut matches = children
-            .iter()
-            .filter(|c| c.field == Some(field) && c.node.is_named() && !c.node.is_missing());
+        let mut matches = children.iter().filter(|c| {
+            c.field == Some(field)
+                && c.node.is_named()
+                && !c.node.is_extra()
+                && !c.node.is_missing()
+        });
         if matches.next().is_none() && required {
             return false;
         }
-        if matches.next().is_some() && field != "alternative" {
+        if matches.next().is_some()
+            && !(a.grammar == super::Grammar::Python
+                && rule.node == "if_statement"
+                && field == "alternative")
+        {
             return false;
         }
     }
@@ -100,9 +133,6 @@ fn valid(rule: &Rule, children: &[Child<'_>]) -> bool {
                 .count()
                 == 1
         }
-        "call_expression" | "call" => children.iter().any(|c| {
-            c.field == Some("arguments") && matches!(c.node.kind(), "arguments" | "argument_list")
-        }),
         "assignment" | "assignment_expression" | "variable_declarator" => {
             children.iter().any(|c| {
                 matches!(c.field, Some("name" | "left"))
@@ -128,7 +158,7 @@ fn token(n: Node<'_>) -> Kind {
     }
 }
 
-fn role(rule: Option<&Rule>, child: &Child<'_>) -> Role {
+fn role(rule: Option<&Rule>, hook: Option<&Hook>, child: &Child<'_>) -> Role {
     if !child.node.is_named() || child.node.kind() == "comment" {
         return Role::Token;
     }
@@ -140,12 +170,18 @@ fn role(rule: Option<&Rule>, child: &Child<'_>) -> Role {
             .find(|f| f.0 == field)
             .map_or(Role::Other, |f| f.1);
     }
+    if let Some(hook) = hook.filter(|h| !h.positions.is_empty()) {
+        return hook
+            .positions
+            .iter()
+            .find(|s| Some(usize::from(s.0)) == child.position)
+            .map_or(Role::Other, |s| s.1);
+    }
     match rule.kind {
         Kind::Module | Kind::Block => Role::Statement,
         Kind::Parameters => Role::Parameter,
         Kind::Arguments => Role::Argument,
         Kind::Return => Role::Value,
-        Kind::Transparent if rule.node == "else_clause" => Role::Body,
         Kind::Transparent => Role::Value,
         _ => Role::Other,
     }
@@ -160,7 +196,18 @@ struct Frame<'a> {
 }
 
 pub(super) fn collect(index: &SyntaxIndex, root: Node<'_>) -> Result<Output, UnknownCause> {
-    let table = rules::checked(index.grammar).ok_or(UnknownCause::UnsupportedConstruct)?;
+    let a = adapter(index.grammar).ok_or(UnknownCause::UnsupportedConstruct)?;
+    collect_with(a, index, root)
+}
+
+pub(super) fn collect_with(
+    a: &Adapter,
+    index: &SyntaxIndex,
+    root: Node<'_>,
+) -> Result<Output, UnknownCause> {
+    if a.grammar != index.grammar {
+        return Err(UnknownCause::UnsupportedConstruct);
+    }
     let count = root.descendant_count();
     if count > MAX_MAPPING_NODES {
         return Err(UnknownCause::BudgetExceeded);
@@ -202,7 +249,10 @@ pub(super) fn collect(index: &SyntaxIndex, root: Node<'_>) -> Result<Output, Unk
         let children = children(node);
         // A module or expression statement can span exactly its only child.
         // Consume an identity only at the introducing production.
+        let rule = a.rule(node.kind()).filter(|_| node.is_named());
+        let hook = rule.and_then(|r| a.hook(r.node));
         let definition = match node.kind() {
+            _ if rule.is_some_and(|r| r.kind == Kind::Function) => definitions.remove(&span(node)),
             "function_definition"
             | "function_declaration"
             | "function_expression"
@@ -210,29 +260,28 @@ pub(super) fn collect(index: &SyntaxIndex, root: Node<'_>) -> Result<Output, Unk
             | "generator_function_declaration"
             | "generator_function"
             | "arrow_function"
+            | "lambda_literal"
             | "lambda" => definitions.remove(&span(node)),
             _ => None,
         };
         let owner = definition.or(outer);
         let call = match node.kind() {
+            _ if rule.is_some_and(|r| r.kind == Kind::Call) => calls.remove(&span(node)),
             "call" | "call_expression" | "new_expression" => calls.remove(&span(node)),
             _ => None,
         };
-        let rule = table
-            .iter()
-            .find(|r| r.node == node.kind() && node.is_named());
         let recovery = recovery || node.is_error() || node.is_missing();
         let mut kind = if recovery || node.has_error() {
             Kind::Unsupported
         } else if !node.is_named() {
             token(node)
-        } else if let Some(rule) = rule.filter(|r| valid(r, &children)) {
+        } else if let Some(rule) = rule.filter(|r| valid(a, r, hook, &children)) {
             rule.kind
         } else {
             Kind::Unsupported
         };
-        if (kind == Kind::Call && call.is_none())
-            || (kind == Kind::Function && definition.is_none())
+        if (kind == Kind::Call) != call.is_some()
+            || (kind == Kind::Function) != definition.is_some()
         {
             kind = Kind::Unsupported;
         }
@@ -262,7 +311,7 @@ pub(super) fn collect(index: &SyntaxIndex, root: Node<'_>) -> Result<Output, Unk
             stack.push(Frame {
                 node: child.node,
                 parent: Some(id),
-                incoming: role(rule, child),
+                incoming: role(rule, hook, child),
                 outer: owner,
                 recovery,
             });
@@ -271,13 +320,13 @@ pub(super) fn collect(index: &SyntaxIndex, root: Node<'_>) -> Result<Output, Unk
     if !calls.is_empty() || !definitions.is_empty() || operations.len() != count {
         return Err(UnknownCause::UnsupportedConstruct);
     }
-    let order = operand_order(&operations, index.grammar);
+    let order = operand_order(&operations, a);
     Ok((operations, order, unsupported))
 }
 
 // Keep the source-ordered containment edges intact. Only the work list below
 // changes for operands whose evaluation order differs from source order.
-fn operand_order(ops: &[Operation], grammar: Grammar) -> Vec<usize> {
+fn operand_order(ops: &[Operation], a: &Adapter) -> Vec<usize> {
     let mut order = Vec::with_capacity(ops.len());
     let mut children = vec![Vec::new(); ops.len()];
     for (i, op) in ops.iter().enumerate() {
@@ -293,7 +342,8 @@ fn operand_order(ops: &[Operation], grammar: Grammar) -> Vec<usize> {
             continue;
         }
         stack.push((id, true));
-        if grammar == Grammar::Python && ops[id].kind == Kind::Assign {
+        let schedule = a.hook(&ops[id].syntax).map_or(Order::Source, |h| h.order);
+        if schedule == Order::ChainedValueFirst && ops[id].kind == Kind::Assign {
             // A chain is right-nested in the grammar. Schedule its final value
             // once, then evaluate targets left to right. Leave each assignment
             // marker below its operands on the stack.
@@ -321,7 +371,7 @@ fn operand_order(ops: &[Operation], grammar: Grammar) -> Vec<usize> {
             continue;
         }
         let operands = &mut children[id];
-        if ops[id].kind == Kind::Loop {
+        if schedule == Order::IterableFirst && ops[id].kind == Kind::Loop {
             // Compute the iterable before the per-iteration target. C-style
             // loops have neither role and retain structural source order.
             let position = |role| operands.iter().position(|&i| ops[i].role == role);
