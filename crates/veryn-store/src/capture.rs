@@ -29,6 +29,10 @@
 //!
 //! The policy path must name a regular file reached only through real directories: a
 //! symlink anywhere on it is an error.
+//!
+//! [`project`] is the universal entry point beside [`from_dir`]. It lists every entry
+//! with a route from an injected classifier and reads only grammar-route files; see its
+//! module docs.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
@@ -38,8 +42,13 @@ use std::path::{Path, PathBuf};
 
 use veryn_core::id::{RepoPath, RepoPathError};
 use veryn_core::snapshot::{
-    CapturedPath, FileEntry, Language, PolicySource, ReadErrorKind, SkipReason, Snapshot,
+    CapturedPath, FileEntry, Language, PolicySource, ProjectSnapshotError, ReadErrorKind,
+    SkipReason, Snapshot,
 };
+
+mod project;
+
+pub use project::{Classifier, ProjectOptions, project, project_traced};
 
 /// Default size cap: files larger than this are skipped as `TooLarge`. The spec's
 /// "2 MB" (§10.4) is read as 2 MiB (IMPLEMENTATION_PLAN.md §19 A2).
@@ -127,6 +136,10 @@ pub enum CaptureError {
     /// The policy file could not be captured.
     #[error("policy file: {0}")]
     Policy(#[from] PolicyError),
+    /// A project capture broke a [`ProjectSnapshot`](veryn_core::snapshot::ProjectSnapshot)
+    /// invariant. Strict capture never returns it.
+    #[error("project capture: {0}")]
+    Project(#[from] ProjectSnapshotError),
 }
 
 /// Why the policy file could not be captured.
@@ -295,24 +308,40 @@ enum Contents {
     NotRegularFile,
 }
 
+/// The raw bytes of a file read at most `max + 1` bytes deep.
+enum Bounded {
+    Bytes(Vec<u8>),
+    TooLarge,
+    NotRegularFile,
+}
+
 /// Opens `path` once and reads at most `max + 1` bytes. The caller has already checked
 /// with `symlink_metadata` that it is a regular file; the check on the open handle
 /// catches a replacement in between.
-fn read_bounded(path: &Path, max: u64) -> io::Result<Contents> {
+fn read_bounded_bytes(path: &Path, max: u64) -> io::Result<Bounded> {
     let file = File::open(path)?;
     let meta = file.metadata()?;
     if !meta.is_file() {
-        return Ok(Contents::NotRegularFile);
+        return Ok(Bounded::NotRegularFile);
     }
     let capacity = usize::try_from(meta.len().min(max)).unwrap_or(0);
     let mut bytes = Vec::with_capacity(capacity);
     file.take(max.saturating_add(1)).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > max {
-        return Ok(Contents::TooLarge);
+        return Ok(Bounded::TooLarge);
     }
-    Ok(match String::from_utf8(bytes) {
-        Ok(text) => Contents::Text(text),
-        Err(_) => Contents::NonUtf8,
+    Ok(Bounded::Bytes(bytes))
+}
+
+/// [`read_bounded_bytes`], then decoded as UTF-8.
+fn read_bounded(path: &Path, max: u64) -> io::Result<Contents> {
+    Ok(match read_bounded_bytes(path, max)? {
+        Bounded::Bytes(bytes) => match String::from_utf8(bytes) {
+            Ok(text) => Contents::Text(text),
+            Err(_) => Contents::NonUtf8,
+        },
+        Bounded::TooLarge => Contents::TooLarge,
+        Bounded::NotRegularFile => Contents::NotRegularFile,
     })
 }
 
