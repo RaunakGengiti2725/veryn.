@@ -26,9 +26,17 @@ fn usage_errors_never_write_stdout() {
     for args in [
         &[][..],
         &["analyze"],
-        &["analyze", ROOT, "--format", "summary"],
+        &["analyze", ROOT, "--format", "xml"],
         &["analyze", ROOT, "--format", "json", "--extra"],
         &["analyze", ROOT, "--format", "json", "--pretty", "--pretty"],
+        &["analyze", ROOT, "--format", "summary", "--extra"],
+        &[
+            "analyze", ROOT, "--format", "summary", "--pretty", "--pretty",
+        ],
+        &["analyze", ROOT, "--format", "json", "--format", "summary"],
+        &["analyze", ROOT, "--format", "summary", "--format", "json"],
+        &["analyze", ROOT, "--pretty", "--format", "summary"],
+        &["analyze", ROOT, "--pretty", "--format", "json"],
     ] {
         let out = invoke(args);
         assert_eq!(out.status.code(), Some(64));
@@ -39,10 +47,36 @@ fn usage_errors_never_write_stdout() {
 
 #[test]
 fn missing_directory_is_a_runtime_error() {
-    let out = invoke(&["analyze", &format!("{ROOT}/absent"), "--format", "json"]);
-    assert_eq!(out.status.code(), Some(1));
-    assert!(out.stdout.is_empty());
-    assert!(out.stderr.starts_with(b"veryn:"));
+    for format in ["json", "summary"] {
+        let out = invoke(&["analyze", &format!("{ROOT}/absent"), "--format", format]);
+        assert_eq!(out.status.code(), Some(1));
+        assert!(out.stdout.is_empty());
+        assert!(out.stderr.starts_with(b"veryn:"));
+    }
+}
+
+#[test]
+fn summary_uses_the_policy_and_symbols_of_the_selected_project() {
+    let expected = "\
+veryn. summary v0
+obligations=3 established=1 static_candidate=1 unknown=1 conflict=0 unresolved=0
+EstablishedUnderModel a.ts::saveItem sink=save#0 at=a.ts:10:3 need=Allowed(user#0,save,item#0)
+  via: check#0 at=a.ts:9:3 Checked(user#0,item#0)
+StaticCandidate a.ts::saveOther sink=save#0 at=a.ts:5:3 need=Allowed(user#0,save,other#0)
+  witness: entry -> sink (no branches)
+  missing: no derivation for other#0; check#0 at=a.ts:4:3 covers item#0
+Unknown(DynamicCall) a.ts::saveUnknown sink=save#0 at=a.ts:15:3 need=Allowed(user#0,save,item#0)
+  taint: DynamicCall at=a.ts:14:3 reaches item#0,user#0
+coverage files=2 skipped=0 excluded_dirs=0 functions=5 complete=4 partial=1 unknown=0 unmodeled_sinks=0
+";
+    for out in [
+        invoke(&["analyze", ROOT, "--format", "summary"]),
+        invoke(&["analyze", ROOT, "--format", "summary", "--pretty"]),
+    ] {
+        assert_eq!(out.status.code(), Some(0));
+        assert!(out.stderr.is_empty());
+        assert_eq!(out.stdout, expected.as_bytes());
+    }
 }
 
 #[derive(Deserialize)]

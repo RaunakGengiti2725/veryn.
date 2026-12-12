@@ -35,3 +35,16 @@ handwritten `expected.summary` unchanged.
 - In `renameDynamic`, replace `checks[kind]` with `checks.admin`.
   The field read is supported, so coverage becomes `Complete`. No rule
   matches the call receiving both values, so expect `Unknown(OpaqueCall)`.
+
+## JSON baseline
+
+`expected.json` records the first canonical pretty `veryn.analysis/0`
+report for this family. It fixes the field order, input digest and computed
+evidence identities for the verdicts above. The handwritten summary stays
+the independent reference for the human-readable output.
+
+Before recording the baseline, the checkpoint test checks all three
+verdicts, their supporting evidence and source locations, the coverage
+inventory, the exact summary bytes and both in-test twins. It compares the
+compact report with the pretty report after removing only whitespace
+outside strings. Ordinary runs require the recorded file and never write it.
