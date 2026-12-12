@@ -141,9 +141,9 @@ pub(super) fn collect(
     offset: u32,
     semantic: &Semantic<'_>,
     record: &ModuleRecord<'_>,
+    bindings: &mut Bindings,
 ) -> Outcome {
     let nodes = semantic.nodes();
-    let mut bindings = Bindings::new(semantic.scoping());
     let imports = bindings.imports(semantic, record);
     let mut functions = Vec::new();
     let mut owners = BTreeMap::new();
@@ -153,6 +153,7 @@ pub(super) fn collect(
     // Oxc visits parents before children. Resolve calls only after collecting all
     // declarations, including hoisted functions occurring later in the file.
     for (id, node) in nodes.iter_enumerated() {
+        bindings.record_loader_effect(semantic.scoping(), node.kind());
         let enclosing = nodes.ancestor_ids(id).find_map(|p| owners.get(&p));
         let symbol = match node.kind() {
             AstKind::Program(_) => "<module>".into(),

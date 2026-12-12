@@ -5,7 +5,7 @@ mod cp01;
 mod expr;
 mod flow;
 mod require;
-pub use require::{RequireArgument, RequireBinding, RequireSite};
+pub use require::{RequireArgument, RequireBinding, RequireOrigin, RequireSite};
 #[cfg(test)]
 mod tests;
 
@@ -81,6 +81,8 @@ pub struct SourceMap {
     /// `sites`. External struct literals must supply this field or use
     /// `..SourceMap::default()` when constructing a partial map.
     pub requires: BTreeMap<SiteKey, RequireSite>,
+    /// One origin decision per indexed direct request, including non-emitted calls.
+    pub require_origins: BTreeMap<SiteKey, RequireOrigin>,
     /// Direct literals by classified site and unshifted argument position.
     pub literals: BTreeMap<SiteKey, BTreeMap<usize, LiteralArg>>,
     pub spread: BTreeMap<SiteKey, Vec<usize>>,
@@ -117,9 +119,9 @@ pub fn file_on_worker(
 }
 
 fn lower_one(path: &RepoPath, bytes: &[u8], classify: impl Fn(&Call) -> SiteKind) -> Outcome {
-    parse::with_index(path, bytes, |semantic, offset, mut symbols| {
+    parse::with_index(path, bytes, |semantic, offset, mut symbols, bindings| {
         symbols.classify(&classify);
-        lower_module(path, bytes, semantic, offset, symbols)
+        lower_module(path, bytes, semantic, offset, symbols, bindings)
     })
 }
 
@@ -228,6 +230,7 @@ fn lower_module(
     sem: &Semantic<'_>,
     offset: u32,
     symbols: Symbols,
+    bindings: &super::scope::Bindings,
 ) -> Outcome {
     let mut lines = vec![0];
     for (i, &b) in bytes.iter().enumerate() {
@@ -286,6 +289,9 @@ fn lower_module(
                 let args = match node.kind() {
                     AstKind::CallExpression(c) => {
                         if let Some(request) = require::inspect(c, sem) {
+                            let origin =
+                                request.origin(bindings.loader_scope_clear(sem.nodes(), id));
+                            map.require_origins.insert(call.site.clone(), origin);
                             map.requires.insert(call.site.clone(), request);
                         }
                         &c.arguments

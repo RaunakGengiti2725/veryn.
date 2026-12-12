@@ -25,6 +25,7 @@ pub(super) struct Bindings {
     imports: BTreeMap<SymbolId, Import>,
     eligible_imports: BTreeSet<SymbolId>,
     namespaces: Namespaces,
+    loader_unstable: bool,
 }
 
 #[derive(Default)]
@@ -785,13 +786,13 @@ impl Bindings {
 
     /// Called in parent-first order, before looking up any call sites.
     pub fn record_namespace(&mut self, semantic: &Semantic<'_>, ns: &TSNamespaceDeclaration<'_>) {
-        if !self.eligible_imports.is_empty() {
-            self.namespaces.record(semantic, ns);
-        }
+        // An unresolved host name can also be hidden by a merged member
+        // in a script with no ES imports.
+        self.namespaces.record(semantic, ns);
     }
 
     pub fn record_alias(&mut self, scopes: &Scoping, decl: &TSImportEqualsDeclaration<'_>) {
-        if self.eligible_imports.is_empty() || decl.import_kind.is_type() {
+        if decl.import_kind.is_type() {
             return;
         }
         let Some(id) = decl.id.symbol_id.get() else {
@@ -821,14 +822,49 @@ impl Bindings {
         });
     }
 
+    // A later write, including one inside a nested body, may precede a
+    // call at runtime. A bound eval can still hold the intrinsic function.
+    pub fn record_loader_effect(&mut self, scopes: &Scoping, kind: AstKind<'_>) {
+        if self.loader_unstable {
+            return;
+        }
+        let (ident, delete) = match kind {
+            AstKind::CallExpression(call) if !call.optional => {
+                if matches!(call.callee.get_inner_expression(),
+                    Expression::Identifier(id) if id.name.as_str() == "eval")
+                {
+                    self.loader_unstable = true;
+                }
+                return;
+            }
+            AstKind::UnaryExpression(expr) if expr.operator.is_delete() => {
+                let Expression::Identifier(id) = expr.argument.get_inner_expression() else {
+                    return;
+                };
+                (id.as_ref(), true)
+            }
+            AstKind::IdentifierReference(id) => (id, false),
+            _ => return,
+        };
+        if ident.name.as_str() == "require" {
+            self.loader_unstable = ident.reference_id.get().is_none_or(|id| {
+                let reference = scopes.get_reference(id);
+                reference.symbol_id().is_none() && (delete || reference.is_write())
+            });
+        }
+    }
+
+    pub fn loader_scope_clear(&self, nodes: &AstNodes<'_>, call: NodeId) -> bool {
+        !self.loader_unstable
+            && self.namespaces.eligibility(nodes, call, "require") == ImportEligibility::Eligible
+    }
+
     pub fn link_namespaces(&mut self, semantic: &Semantic<'_>) {
         self.namespaces.link(semantic);
     }
 
     pub fn record_enum(&mut self, decl: &TSEnumDeclaration<'_>) {
-        if !self.eligible_imports.is_empty()
-            && let Some(id) = decl.id.symbol_id.get()
-        {
+        if let Some(id) = decl.id.symbol_id.get() {
             // The regular semantic pass binds each body separately and
             // does not enable optional enum constant evaluation.
             let members = self.namespaces.enum_members.entry(id).or_default();
