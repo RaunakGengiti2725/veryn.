@@ -153,7 +153,7 @@ struct Taint {
 fn inspect(bytes: &[u8], inputs_digest: &str) {
     let report: Document = serde_json::from_slice(bytes).unwrap();
     assert_eq!(report.schema, "veryn.analysis/0");
-    assert_eq!(report.analyzer.ir_version, 1);
+    assert_eq!(report.analyzer.ir_version, 2);
     assert_eq!(report.inputs.parser_ir_version, report.analyzer.ir_version);
     assert_eq!(report.inputs.resolver_config_hash, "none");
     assert_eq!(report.inputs.package_resolution_hash, "none");

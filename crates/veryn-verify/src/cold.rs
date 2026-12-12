@@ -33,7 +33,7 @@ pub enum Error {
 /// Capture must use the same extensions as the TypeScript frontend.
 pub const EXTENSIONS: [&str; 3] = ["ts", "mts", "cts"];
 
-const IR_VERSION: u32 = 1;
+const IR_VERSION: u32 = 2;
 
 /// Sequential reference for callers without a pool. Use [Driver] to run files in parallel.
 pub fn analyze(snapshot: &Snapshot) -> Result<Report, Error> {
@@ -194,7 +194,7 @@ mod tests {
         assert!(report.obligations.is_empty());
         let expected = format!(
             concat!(
-                r#"{{"snapshot":"{}","parser_ir_version":1,"resolver_config_hash":"none","#,
+                r#"{{"snapshot":"{}","parser_ir_version":2,"resolver_config_hash":"none","#,
                 r#""package_resolution_hash":"none","framework_pack_versions":[],"#,
                 r#""policy_version":"{}","rule_versions":["perm-dataflow/0"],"#,
                 r#""bounds":{{"max_transfers_per_fn":100000,"max_dm_states":64,"#,
@@ -208,7 +208,7 @@ mod tests {
         let digest = ContentDigest::of_bytes(expected.as_bytes());
         assert_eq!(report.inputs.digest(), digest);
         report.inputs.parser_ir_version += 1;
-        assert!(to_compact_string(&report).contains(r#""ir_version":2,"deps":"#));
+        assert!(to_compact_string(&report).contains(r#""ir_version":3,"deps":"#));
     }
 
     fn cp01_report() -> Report {

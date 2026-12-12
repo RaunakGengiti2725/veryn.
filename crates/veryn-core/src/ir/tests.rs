@@ -980,3 +980,194 @@ fn ir_python_sketch_examples_print_as_documented() {
     );
     assert_eq!(b.finish().unwrap().to_text(), expected);
 }
+
+#[test]
+fn region_requires_ordered_marks_and_current_visit_results() {
+    for mode in [
+        "valid",
+        "empty",
+        "duplicate",
+        "reverse",
+        "outside",
+        "ordinary",
+        "same",
+        "early",
+        "retry",
+        "handler",
+        "bypass",
+        "unreachable",
+    ] {
+        let mut b = FunctionBuilder::new(key("m.ts", "region"));
+        let entry = b.entry();
+        let owner = b.block();
+        let normal = b.block();
+        let unwind = b.block();
+        let first = b.temp();
+        let copy = b.local("saved");
+        let second = b.temp();
+        b.terminate(
+            entry,
+            match mode {
+                "bypass" => Terminator::Branch {
+                    cond: Operand::This,
+                    then_: owner,
+                    else_: normal,
+                },
+                "unreachable" => Terminator::Return(None),
+                _ => Terminator::Goto(owner),
+            },
+        );
+        b.push(
+            owner,
+            Instr::Await {
+                dst: first,
+                src: if mode == "retry" {
+                    local(first)
+                } else {
+                    Operand::This
+                },
+            },
+        );
+        b.push(
+            owner,
+            Instr::Assign {
+                dst: copy,
+                src: local(if mode == "early" { second } else { first }),
+            },
+        );
+        b.push(
+            owner,
+            Instr::Await {
+                dst: second,
+                src: local(first),
+            },
+        );
+        let marks = match mode {
+            "empty" => vec![],
+            "duplicate" => vec![0, 0],
+            "reverse" => vec![2, 0],
+            "outside" => vec![3],
+            "ordinary" => vec![1],
+            _ => vec![0, 2],
+        };
+        b.terminate(
+            owner,
+            Terminator::Region {
+                marks,
+                normal,
+                unwind: if mode == "same" { normal } else { unwind },
+            },
+        );
+        b.terminate(normal, Terminator::Return(Some(local(second))));
+        b.terminate(
+            unwind,
+            if mode == "handler" {
+                Terminator::Return(Some(local(first)))
+            } else {
+                Terminator::Goto(owner)
+            },
+        );
+        let result = b.finish();
+        match mode {
+            "valid" => {
+                let f = result.unwrap();
+                let body = f.block(owner).unwrap();
+                assert_eq!(body.terminator().successors(), [normal, unwind]);
+                assert!(body.completes(0) && !body.completes(1) && body.completes(2));
+                assert!(f.to_text().contains("region [0, 2] normal bb2, unwind bb3"));
+            }
+            "early" | "retry" | "handler" | "bypass" | "unreachable" => assert!(
+                matches!(result, Err(IrError::UnavailableResult(..))),
+                "{mode}"
+            ),
+            _ => assert_eq!(result, Err(IrError::InvalidCompletion(1)), "{mode}"),
+        }
+    }
+}
+
+#[test]
+fn region_shares_the_normal_departure_check_for_deferred_reads() {
+    for n in [8usize, 9, 64] {
+        for reverse in [false, true] {
+            for compact in [false, true] {
+                for mode in ["unused", "immediate", "deferred"] {
+                    let mut b = FunctionBuilder::new(key("m.ts", "reads"));
+                    let mut at = b.entry();
+                    let count = if compact { 1 } else { n };
+                    let mut blocks: Vec<_> = (0..=count).map(|_| b.block()).collect();
+                    if reverse {
+                        blocks.reverse();
+                    }
+                    let unwind = blocks.pop().unwrap();
+                    let mut marks = Vec::new();
+                    let mut results = Vec::new();
+                    for i in 0..n {
+                        let dst = b.temp();
+                        b.push(
+                            at,
+                            Instr::Await {
+                                dst,
+                                src: Operand::This,
+                            },
+                        );
+                        results.push(local(dst));
+                        if compact {
+                            marks.push(index_u32(i * if mode == "immediate" { 2 } else { 1 }));
+                        } else {
+                            let normal = blocks.pop().unwrap();
+                            b.terminate(at, Terminator::Completion { normal, unwind });
+                            at = normal;
+                        }
+                        if mode == "immediate" {
+                            let copy = b.temp();
+                            b.push(
+                                at,
+                                Instr::Assign {
+                                    dst: copy,
+                                    src: local(dst),
+                                },
+                            );
+                        }
+                    }
+                    if compact {
+                        let normal = blocks.pop().unwrap();
+                        b.terminate(
+                            at,
+                            Terminator::Region {
+                                marks,
+                                normal,
+                                unwind,
+                            },
+                        );
+                        at = normal;
+                    }
+                    if mode == "deferred" {
+                        let dst = b.temp();
+                        b.push(
+                            at,
+                            Instr::Alloc {
+                                dst,
+                                kind: AllocKind::Array(results),
+                            },
+                        );
+                    }
+                    b.terminate(at, Terminator::Return(None));
+                    b.terminate(unwind, Terminator::Throw(Operand::This));
+                    completion::VISITS.with(|v| v.set(0));
+                    b.finish().unwrap();
+                    let visits = completion::VISITS.with(|v| v.get());
+                    let expected = match (mode, compact) {
+                        ("immediate", false) => n,
+                        ("deferred", false) => n * (n + 1) / 2,
+                        ("deferred", true) => 1,
+                        _ => 0,
+                    };
+                    assert_eq!(visits, expected);
+                    eprintln!(
+                        "n={n} reverse={reverse} compact={compact} mode={mode} predecessor_visits={visits}"
+                    );
+                }
+            }
+        }
+    }
+}

@@ -84,9 +84,13 @@ impl ValueNumbering {
                         if index > 0 {
                             out.push_str(", ");
                         }
-                        match input.from.and_then(|from| self.cfg.position(from)) {
-                            Some(from) => write!(out, "b{from}: ")?,
-                            None => out.push_str("entry: "),
+                        match (
+                            input.from.and_then(|from| self.cfg.position(from)),
+                            input.failure,
+                        ) {
+                            (Some(from), Some(index)) => write!(out, "b{from}@{index}: ")?,
+                            (Some(from), None) => write!(out, "b{from}: ")?,
+                            (None, _) => out.push_str("entry: "),
                         }
                         out.push_str(self.label(input.value));
                     }

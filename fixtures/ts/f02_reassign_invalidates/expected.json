@@ -3,14 +3,14 @@
   "analyzer": {
     "name": "veryn-cold",
     "version": "0.0.0",
-    "ir_version": 1,
+    "ir_version": 2,
     "deps": {
       "oxc": "0.162.0"
     }
   },
   "inputs": {
     "snapshot": "b3:93103cbc1dc5b77d253cd767db53eeb5b3feb90bcb001686be216cd6d446870a",
-    "parser_ir_version": 1,
+    "parser_ir_version": 2,
     "resolver_config_hash": "none",
     "package_resolution_hash": "none",
     "framework_pack_versions": [],
@@ -65,11 +65,11 @@
       },
       "evidence": [
         {
-          "id": "b3:20eea0ba49ea24fe49b9002e6af2d248eb5ee459af04b0ac13e0d3e8595e8f43",
+          "id": "b3:d579d50ab5cc591340a5307f86e885b3472b2abee63713b29b3c73527174b602",
           "obligation": "b3:272884bc6eb0701f2f730078e8b73c8b6639506ff3d8b86285a64e67cbfa6a0f",
           "class": "StaticCandidate",
           "checker": "perm-dataflow/0",
-          "inputs_digest": "b3:ea5c644aef838d54a812e6817a101ccf9460d442599b50a69aa29064488411d6",
+          "inputs_digest": "b3:b1b7a4229b159eafd6b4b109b9059a02083dc7fa45b83b90deac908bf380b54a",
           "assumptions": [],
           "assumption_checks": {},
           "bounds": null,

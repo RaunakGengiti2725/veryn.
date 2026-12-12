@@ -4,39 +4,80 @@
 use super::{Block, BlockId, Instr, IrError, LocalId, LocalName, Terminator, index_u32};
 use std::collections::BTreeMap;
 
-pub(super) struct Results(BTreeMap<LocalId, (BlockId, Vec<BlockId>)>);
+struct ResultSite {
+    owner: BlockId,
+    index: usize,
+    normal: BlockId,
+    reads: Vec<(BlockId, usize)>,
+}
+
+pub(super) struct Results(BTreeMap<LocalId, ResultSite>);
+
+#[cfg(test)]
+thread_local! {
+    pub(super) static VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 impl Results {
     pub fn collect(blocks: &[Block]) -> Result<Self, IrError> {
         let mut results = BTreeMap::new();
         for (index, block) in blocks.iter().enumerate() {
-            let Terminator::Completion { normal, unwind } = block.term else {
-                continue;
-            };
             let id = BlockId(index_u32(index));
-            let Some(Instr::Call { dst, .. } | Instr::Await { dst, .. }) = block.instrs.last()
-            else {
-                return Err(IrError::InvalidCompletion(id.0));
+            let invalid = || IrError::InvalidCompletion(id.0);
+            let last;
+            let (marks, normal, unwind) = match &block.term {
+                Terminator::Completion { normal, unwind } => {
+                    last = [index_u32(
+                        block.instrs.len().checked_sub(1).ok_or_else(invalid)?,
+                    )];
+                    (last.as_slice(), normal, unwind)
+                }
+                Terminator::Region {
+                    marks,
+                    normal,
+                    unwind,
+                } => (marks.as_slice(), normal, unwind),
+                _ => continue,
             };
-            if normal == unwind {
-                return Err(IrError::InvalidCompletion(id.0));
+            if normal == unwind
+                || marks.is_empty()
+                || marks.windows(2).any(|pair| pair[0] >= pair[1])
+            {
+                return Err(invalid());
             }
-            results.insert(*dst, (id, Vec::new()));
+            for &mark in marks {
+                let index = mark as usize;
+                let Some(Instr::Call { dst, .. } | Instr::Await { dst, .. }) =
+                    block.instrs.get(index)
+                else {
+                    return Err(invalid());
+                };
+                results.insert(
+                    *dst,
+                    ResultSite {
+                        owner: id,
+                        index,
+                        normal: *normal,
+                        reads: Vec::new(),
+                    },
+                );
+            }
         }
         Ok(Self(results))
     }
 
-    pub fn read(&mut self, block: BlockId, local: LocalId) {
-        if let Some((_, reads)) = self.0.get_mut(&local)
-            && reads.last() != Some(&block)
+    pub fn read(&mut self, block: BlockId, index: usize, local: LocalId) {
+        if let Some(site) = self.0.get_mut(&local)
+            && site.reads.last().is_none_or(|&(last, _)| last != block)
         {
-            reads.push(block);
+            // Reads are visited in program order. Only the first can
+            // precede the definition if any read in this block does.
+            site.reads.push((block, index));
         }
     }
 
-    /// All ids and definition counts have already been checked. Starting
-    /// at each use, every incoming path must first cross the normal edge.
-    /// Visit a block at most once per demanded temporary, even in loops.
+    /// Outside a region every result needs the same normal departure.
+    /// Share predecessor walks by owner, stopping at its most recent visit.
     pub fn validate(self, blocks: &[Block], locals: &[LocalName]) -> Result<(), IrError> {
         if self.0.is_empty() {
             return Ok(());
@@ -54,26 +95,31 @@ impl Results {
             }
         }
         let mut seen = vec![None; blocks.len()];
-        for (dst, (def, reads)) in self.0 {
+        let mut sites: Vec<_> = self.0.into_iter().collect();
+        sites.sort_by_key(|(_, site)| site.owner);
+        for (dst, site) in sites {
+            let def = site.owner;
             if locals[dst.index()] != LocalName::Temp {
                 return Err(IrError::InvalidCompletion(def.0));
             }
-            let Terminator::Completion { normal, .. } = blocks[def.index()].term else {
-                return Err(IrError::InvalidCompletion(def.0));
-            };
-            for read in reads {
+            for (read, index) in site.reads {
+                if read == def && reachable[read.index()] && index > site.index {
+                    continue;
+                }
                 work.push(read);
                 while let Some(block) = work.pop() {
-                    if seen[block.index()] == Some(dst) {
+                    if seen[block.index()] == Some(def) {
                         continue;
                     }
-                    seen[block.index()] = Some(dst);
+                    seen[block.index()] = Some(def);
                     if block == BlockId(0) || !reachable[block.index()] || block == def {
                         return Err(IrError::UnavailableResult(dst.0, read.0));
                     }
                     for &pred in &preds[block.index()] {
+                        #[cfg(test)]
+                        VISITS.with(|n| n.set(n.get() + 1));
                         if pred == def {
-                            if block != normal {
+                            if block != site.normal {
                                 return Err(IrError::UnavailableResult(dst.0, read.0));
                             }
                         } else {

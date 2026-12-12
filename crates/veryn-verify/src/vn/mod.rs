@@ -194,6 +194,8 @@ impl std::error::Error for VnError {}
 pub struct PhiInput {
     /// The predecessor block; `None` for the function's entry edge into the entry block.
     pub from: Option<BlockId>,
+    /// Original instruction index on a shared region's exceptional edge.
+    pub failure: Option<u32>,
     /// The local's value on that edge.
     pub value: ValueId,
 }
@@ -258,10 +260,18 @@ pub struct ValueNumbering {
     phi_inputs: BTreeMap<ValueId, BTreeSet<ValueId>>,
     rows: Rows,
     normal_edges: BTreeMap<InstrRef, BlockId>,
+    region_edges: BTreeMap<InstrRef, Option<BlockId>>,
+    handler_inputs: BTreeMap<BlockId, Vec<ValueId>>,
     rounds: u32,
 }
 
 impl ValueNumbering {
+    // Delayed events need only the live names on entry. Share the list
+    // across all failures instead of scanning every local on each edge.
+    pub(crate) fn handler_inputs(&self, block: BlockId) -> Option<&[ValueId]> {
+        self.handler_inputs.get(&block).map(Vec::as_slice)
+    }
+
     /// The function numbered.
     pub fn key(&self) -> &SemanticKey {
         &self.key
@@ -389,6 +399,12 @@ impl ValueNumbering {
             return true;
         };
 
+        // A region exits normally after the whole suffix. Its handler
+        // can also observe this result by failing at a later mark.
+        let later = self.region_edges.get(at);
+        if later.is_some() && block == at.block {
+            return true;
+        }
         // At the producer's common exit a new attempt has superseded
         // the last one. Never walk through it to a previous success.
         let mut work = vec![block];
@@ -397,7 +413,7 @@ impl ValueNumbering {
             if current == at.block || !seen.insert(current) {
                 continue;
             }
-            if current == normal {
+            if current == normal || later == Some(&Some(current)) {
                 return true;
             }
             work.extend(self.cfg.preds(current));
@@ -475,10 +491,26 @@ pub(crate) fn number_with_projection(
         request,
         ..Record::default()
     };
+    let mut handler_inputs = BTreeMap::new();
     let mut blocks: Vec<Option<BlockValues>> = vec![None; block_count];
     for block in cfg.rpo() {
         let mut phis = Vec::new();
         let entry = run.join(*block, &entry_state, &exits, Some(&mut phis));
+        if cfg.preds(*block).iter().any(|pred| {
+            matches!(
+                function.blocks()[pred.index()].terminator(),
+                Terminator::Region { unwind, .. } if unwind == block
+            )
+        }) {
+            handler_inputs.insert(
+                *block,
+                function
+                    .local_ids()
+                    .filter(|&id| cfg.live_in(*block, id))
+                    .map(|id| entry.env[id.index()])
+                    .collect(),
+            );
+        }
         let entry_env = entry.env.clone();
         let exits = run.transfer(*block, entry, Some(&mut record));
         let exit = exits.unwind.unwrap_or(exits.normal);
@@ -517,6 +549,8 @@ pub(crate) fn number_with_projection(
             instrs: record.instrs,
             reads: record.reads,
             normal_edges: record.normal_edges,
+            region_edges: record.region_edges,
+            handler_inputs,
             phi_inputs,
             rows,
             rounds,
@@ -579,11 +613,15 @@ struct State {
 struct Exits {
     normal: State,
     unwind: Option<State>,
+    // Local vectors here contain only handler-live columns, in local
+    // declaration order. Memory and escapes include all input effects.
+    failures: Vec<(u32, State)>,
 }
 
 #[derive(Default)]
 struct Record {
     normal_edges: BTreeMap<InstrRef, BlockId>,
+    region_edges: BTreeMap<InstrRef, Option<BlockId>>,
     request: Option<Projection>,
     projection: Option<ValueId>,
     instrs: BTreeMap<InstrRef, InstrValues>,
@@ -737,32 +775,39 @@ impl Run<'_> {
         exits: &[Option<Exits>],
         mut phis: Option<&mut Vec<Phi>>,
     ) -> State {
-        let mut incoming: Vec<(Option<BlockId>, &State)> = Vec::new();
+        let mut incoming = Vec::new();
         if block == self.function.entry() {
-            incoming.push((None, entry_state));
+            incoming.push((None, None, entry_state));
         }
-        for pred in self.cfg.preds(block) {
-            if let Some(exits) = &exits[pred.index()] {
-                let state = match (
-                    self.function.blocks()[pred.index()].terminator(),
-                    &exits.unwind,
-                ) {
-                    (Terminator::Completion { unwind, .. }, Some(state)) if *unwind == block => {
-                        state
+        for &pred in self.cfg.preds(block) {
+            let Some(exits) = &exits[pred.index()] else {
+                continue;
+            };
+            match self.function.blocks()[pred.index()].terminator() {
+                Terminator::Region { unwind, .. } if *unwind == block => {
+                    incoming.extend(
+                        exits
+                            .failures
+                            .iter()
+                            .map(|(index, state)| (Some(pred), Some(*index), state)),
+                    );
+                }
+                Terminator::Completion { unwind, .. } if *unwind == block => {
+                    if let Some(state) = &exits.unwind {
+                        incoming.push((Some(pred), None, state));
                     }
-                    _ => &exits.normal,
-                };
-                incoming.push((Some(*pred), state));
+                }
+                _ => incoming.push((Some(pred), None, &exits.normal)),
             }
         }
-        let Some((_, first)) = incoming.first() else {
-            // Unreachable from computed blocks yet: start from the entry state shape.
+        let Some((_, failure, first)) = incoming.first() else {
             return entry_state.clone();
         };
-        if incoming.len() == 1 {
+        if incoming.len() == 1 && failure.is_none() {
             return (*first).clone();
         }
 
+        let mut column = 0;
         let mut env = Vec::with_capacity(self.function.locals().len());
         for local in self.function.local_ids() {
             let index = local.index();
@@ -770,11 +815,16 @@ impl Run<'_> {
                 env.push(self.interner.intern(ValueKey::Undef(local)));
                 continue;
             }
+            let slot = column;
+            column += 1;
+            let value = |failure: Option<u32>, state: &State| {
+                state.env[if failure.is_some() { slot } else { index }]
+            };
             let phi_key = ValueKey::Phi(block, local);
             let phi_id = self.interner.ids.get(&phi_key).copied();
             let distinct: BTreeSet<ValueId> = incoming
                 .iter()
-                .map(|(_, state)| state.env[index])
+                .map(|(_, failure, state)| value(*failure, state))
                 .filter(|value| Some(*value) != phi_id)
                 .collect();
             if distinct.len() == 1
@@ -785,8 +835,8 @@ impl Run<'_> {
             }
             let phi = self.interner.intern(phi_key);
             let inputs = self.phi_inputs.entry(phi).or_default();
-            for (_, state) in &incoming {
-                self.aliases_changed |= inputs.insert(state.env[index]);
+            for (_, failure, state) in &incoming {
+                self.aliases_changed |= inputs.insert(value(*failure, state));
             }
             if let Some(phis) = phis.as_deref_mut() {
                 phis.push(Phi {
@@ -794,9 +844,10 @@ impl Run<'_> {
                     value: phi,
                     inputs: incoming
                         .iter()
-                        .map(|(from, state)| PhiInput {
+                        .map(|(from, failure, state)| PhiInput {
+                            failure: *failure,
                             from: *from,
-                            value: state.env[index],
+                            value: value(*failure, state),
                         })
                         .collect(),
                 });
@@ -806,7 +857,7 @@ impl Run<'_> {
 
         let mut escaped = BTreeSet::new();
         let mut keys = BTreeSet::new();
-        for (_, state) in &incoming {
+        for (_, _, state) in &incoming {
             escaped.extend(state.escaped.iter().copied());
             keys.extend(state.mem.keys().copied());
         }
@@ -826,7 +877,7 @@ impl Run<'_> {
         for value in keys {
             let states: Vec<&Mem> = incoming
                 .iter()
-                .map(|(_, state)| state.mem.get(&value).unwrap_or(&default))
+                .map(|(_, _, state)| state.mem.get(&value).unwrap_or(&default))
                 .collect();
             let joined = Epoch::Join(block);
             let wild = agree(states.iter().map(|mem| mem.wild), joined);
@@ -973,6 +1024,16 @@ impl Run<'_> {
     ) -> Exits {
         let body = &self.function.blocks()[block.index()];
         let mut unwind = None;
+        let mut failures = Vec::new();
+        let columns = match body.terminator() {
+            Terminator::Region { unwind, .. } => Some(
+                self.function
+                    .local_ids()
+                    .filter(|&id| self.cfg.live_in(*unwind, id))
+                    .collect::<Vec<_>>(),
+            ),
+            _ => None,
+        };
         for (index, instr) in body.instrs().iter().enumerate() {
             let at = InstrRef {
                 block,
@@ -993,13 +1054,32 @@ impl Run<'_> {
                 }
             }
             let split = body.completes(index);
-            let (effects, failed) = self.step(&mut state, at, instr, split);
-            if split {
-                unwind = failed;
+            let (effects, failed) = self.step(&mut state, at, instr, split, columns.as_deref());
+            if let Some(failed) = failed {
+                if columns.is_some() {
+                    failures.push((at.index, failed));
+                } else {
+                    unwind = Some(failed);
+                }
             }
             if let Some(record) = record.as_deref_mut() {
-                if split && let Terminator::Completion { normal, .. } = body.terminator() {
-                    record.normal_edges.insert(at, *normal);
+                if split {
+                    match body.terminator() {
+                        Terminator::Completion { normal, .. } => {
+                            record.normal_edges.insert(at, *normal);
+                        }
+                        Terminator::Region {
+                            marks,
+                            normal,
+                            unwind,
+                        } => {
+                            record.normal_edges.insert(at, *normal);
+                            record
+                                .region_edges
+                                .insert(at, (marks.last() != Some(&at.index)).then_some(*unwind));
+                        }
+                        _ => unreachable!(),
+                    }
                 }
                 record.instrs.insert(at, effects);
             }
@@ -1021,6 +1101,7 @@ impl Run<'_> {
         Exits {
             normal: state,
             unwind,
+            failures,
         }
     }
 
@@ -1064,6 +1145,7 @@ impl Run<'_> {
         at: InstrRef,
         instr: &Instr,
         split: bool,
+        columns: Option<&[LocalId]>,
     ) -> (InstrValues, Option<State>) {
         let mut unwind = None;
         let mut escape_result = false;
@@ -1170,7 +1252,14 @@ impl Run<'_> {
                 // Input escapes and clobbers precede either outcome. Never
                 // let a preceding loop iteration supply the temporary.
                 state.env[dst.index()] = self.interner.intern(ValueKey::Undef(dst));
-                unwind = Some(state.clone());
+                unwind = Some(match columns {
+                    None => state.clone(),
+                    Some(live) => State {
+                        env: live.iter().map(|id| state.env[id.index()]).collect(),
+                        mem: state.mem.clone(),
+                        escaped: state.escaped.clone(),
+                    },
+                });
             }
             if escape_result {
                 self.escape(state, value, &mut effects.escaped);

@@ -533,12 +533,21 @@ impl Transfer<'_> {
         }
     }
 
+    pub fn failure(&self, mut flow: Flow, at: InstrRef, instr: &Instr) -> Flow {
+        if let Instr::Await { src, .. } = instr
+            && let Some(id) = value_at(self.vn, Point::Instr(at), src)
+        {
+            flow.retire_sources(self.vn, id, true);
+        }
+        flow
+    }
+
     pub fn edges(
         &self,
         block: BlockId,
         body: &veryn_core::ir::Block,
         loaders: &Loaders,
-        mut flow: Flow,
+        flow: Flow,
     ) -> Vec<(BlockId, Flow)> {
         match body.terminator() {
             Terminator::Completion { normal, unwind } => {
@@ -551,13 +560,9 @@ impl Transfer<'_> {
                 let instr = &body.instrs()[index];
                 let mut success = flow.clone();
                 self.success(&mut success, loaders, at, instr);
-                if let Instr::Await { src, .. } = instr
-                    && let Some(id) = value_at(self.vn, Point::Instr(at), src)
-                {
-                    flow.retire_sources(self.vn, id, true);
-                }
-                vec![(*normal, success), (*unwind, flow)]
+                vec![(*normal, success), (*unwind, self.failure(flow, at, instr))]
             }
+            Terminator::Region { normal, .. } => vec![(*normal, flow)],
             Terminator::Goto(target) => vec![(*target, flow)],
             Terminator::Branch { cond, then_, else_ } => {
                 let mut truthy = flow.clone();

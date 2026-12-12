@@ -3,14 +3,14 @@
   "analyzer": {
     "name": "veryn-cold",
     "version": "0.0.0",
-    "ir_version": 1,
+    "ir_version": 2,
     "deps": {
       "oxc": "0.162.0"
     }
   },
   "inputs": {
     "snapshot": "b3:1559ab11d6145888ebd08f2948ee8b25c73eb263196463cdbf1b997df8d85a00",
-    "parser_ir_version": 1,
+    "parser_ir_version": 2,
     "resolver_config_hash": "none",
     "package_resolution_hash": "none",
     "framework_pack_versions": [],
@@ -63,11 +63,11 @@
       },
       "evidence": [
         {
-          "id": "b3:b4b842a484bcf2b3df333b922470cc0082cea34d8491b1bcffaa85ea788cd320",
+          "id": "b3:82c6b9e0b0ddab236ad0f530083dd3935ef46af08a9440d717406891a131906b",
           "obligation": "b3:b33ebcd5cbf679dbf540f716dc9dfa7015213712bd2a9921bb2f231d652ef4cd",
           "class": "EstablishedUnderModel",
           "checker": "perm-dataflow/0",
-          "inputs_digest": "b3:725df2f40a2fd45baa185b9a63a884f010bc4db61c0d75889700c818290c0355",
+          "inputs_digest": "b3:d47ec5feb78d2345ba9b9c60d0cab4864f47f4ddea4dec130bdf1987a902923e",
           "assumptions": [
             "A1-guard-semantics-per-policy",
             "A2-property-reads-pure",

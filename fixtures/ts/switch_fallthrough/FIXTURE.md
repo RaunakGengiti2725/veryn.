@@ -15,3 +15,7 @@ Compare [switch_fallthrough_twin](../switch_fallthrough_twin/FIXTURE.md). The fi
 IR version 1 adds separate normal and exceptional exits for calls and awaits.
 The IR version is part of the analysis inputs, so the input digest and any
 evidence IDs derived from it change. The expected findings stay the same.
+
+IR version 2 lets calls and awaits in one region share an exceptional exit.
+The new version changes the input digest and any evidence IDs derived from it.
+The expected findings stay the same.
