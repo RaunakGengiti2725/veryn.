@@ -123,6 +123,12 @@ pub fn file(path: &RepoPath, bytes: &[u8], classify: impl Fn(&Call) -> SiteKind 
         .ok_or(UnknownCause::FrontendPanic)?
 }
 
+struct CaptureOrigin {
+    function: Option<NodeId>,
+    region: Span,
+    protected: bool,
+}
+
 struct Index<'s, 'a> {
     sem: &'s Semantic<'a>,
     offset: u32,
@@ -132,7 +138,7 @@ struct Index<'s, 'a> {
     deep: BTreeSet<NodeId>,
     direct_eval: BTreeSet<u32>,
     iteration_writes: BTreeSet<SymbolId>,
-    switch_initializers: BTreeMap<SymbolId, Span>,
+    capture_origins: BTreeMap<SymbolId, CaptureOrigin>,
 }
 impl Index<'_, '_> {
     fn location(&self, span: Span) -> Location {
@@ -235,7 +241,7 @@ fn lower_module(
         deep: BTreeSet::new(),
         direct_eval: BTreeSet::new(),
         iteration_writes: BTreeSet::new(),
-        switch_initializers: BTreeMap::new(),
+        capture_origins: BTreeMap::new(),
     };
     let mut functions = symbols.functions.iter();
     let mut calls = symbols.calls.iter();
@@ -261,7 +267,7 @@ fn lower_module(
                 );
                 continue;
             }
-            AstKind::VariableDeclaration(v) => index.record_switch_initializers(id, v),
+            AstKind::VariableDeclaration(v) => index.record_capture_origins(id, v),
             AstKind::ForInStatement(f) => index.record_iteration_write(&f.left),
             AstKind::ForOfStatement(f) => index.record_iteration_write(&f.left),
             AstKind::CallExpression(_) | AstKind::NewExpression(_) => {
@@ -395,7 +401,8 @@ struct Context<'b, 's, 'a> {
     open: BTreeSet<BlockId>,
     defined: BTreeSet<LocalId>,
     captured: BTreeSet<LocalId>,
-    loops: Vec<flow::LoopFrame>,
+    labels: BTreeMap<String, usize>,
+    frames: Vec<flow::JumpFrame>,
     // Forward edges carry var targets. Repeated regions invalidate changing
     // targets before their first instruction is lowered.
     vars: BTreeMap<BlockId, BTreeMap<LocalId, VarTarget>>,
@@ -410,7 +417,8 @@ impl<'b, 's, 'a> Context<'b, 's, 'a> {
             open: BTreeSet::from([builder.entry()]),
             defined: BTreeSet::new(),
             captured: BTreeSet::new(),
-            loops: Vec::new(),
+            labels: BTreeMap::new(),
+            frames: Vec::new(),
             vars: BTreeMap::new(),
             builder,
             locals: BTreeMap::new(),
@@ -437,7 +445,7 @@ impl<'b, 's, 'a> Context<'b, 's, 'a> {
             .points
             .insert(Point::Instr(at), self.index.location(span));
         if let Some(dst) = instr.dst() {
-            for frame in &mut self.loops {
+            for frame in &mut self.frames {
                 frame.writes.insert(dst);
             }
             self.defined.insert(dst);

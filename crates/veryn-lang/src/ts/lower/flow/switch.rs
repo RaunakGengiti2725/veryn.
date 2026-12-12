@@ -74,10 +74,10 @@ impl Context<'_, '_, '_> {
         // Only default-only switches still have an open selection block.
         self.end(Terminator::Goto(miss), s.span);
 
-        self.loops.push(LoopFrame {
-            switch: true,
+        self.frames.push(JumpFrame {
+            kind: FrameKind::Switch,
             exit,
-            ..LoopFrame::default()
+            ..JumpFrame::default()
         });
         let mut start = 0;
         for ((case, body), end) in s.cases.iter().zip(bodies).zip(boundaries) {
@@ -95,7 +95,7 @@ impl Context<'_, '_, '_> {
             }
             start = end;
         }
-        if let Some(end) = self.loops.pop().ok_or((Reason::ControlFlow, s.span))?.exit {
+        if let Some(end) = self.frames.pop().ok_or((Reason::ControlFlow, s.span))?.exit {
             self.end(Terminator::Goto(end), s.span);
             self.block = Some(end);
         }
@@ -105,43 +105,87 @@ impl Context<'_, '_, '_> {
 
 impl Index<'_, '_> {
     // Nested functions do not inherit the owner's flow slots. A declaration
-    // inside a case may be skipped even when its symbol has a unique arrow.
-    pub(in super::super) fn record_switch_initializers(
+    // inside a case or labeled statement may be skipped even when its symbol has a unique arrow.
+    pub(in super::super) fn record_capture_origins(
         &mut self,
         id: NodeId,
         v: &VariableDeclaration<'_>,
     ) {
         let nodes = self.sem.nodes();
-        if !nodes
-            .ancestor_kinds(id)
-            .take_while(|k| {
-                !matches!(
-                    k,
-                    AstKind::Function(_) | AstKind::ArrowFunctionExpression(_)
-                )
-            })
-            .any(|k| matches!(k, AstKind::SwitchCase(_)))
-        {
-            return;
+        // Require the closure creation to follow the initializer in the
+        // same statement list. In particular, neither a conditional arm nor
+        // a zero-trip loop body dominates the statement after it. A classic
+        // for initializer, unlike its body, executes on entry to the loop.
+        let mut parents = nodes.ancestor_kinds(id);
+        let mut parent = parents.next();
+        if matches!(parent, Some(AstKind::ExportDeclaration(_))) {
+            parent = parents.next();
         }
-        let end = match nodes.parent_kind(id) {
-            AstKind::SwitchCase(case) => case.span.end,
-            AstKind::BlockStatement(block) => block.span.end,
-            _ => v.span.end,
+        let mut statement_end = v.span.end;
+        if let Some(AstKind::ForStatement(f)) = parent
+            && matches!(&f.init, Some(ForStatementInit::VariableDeclaration(init)) if init.node_id.get() == id)
+        {
+            statement_end = f.span.end;
+            parent = parents.next();
+            while matches!(parent, Some(AstKind::LabeledStatement(_))) {
+                parent = parents.next();
+            }
+        }
+        let (end, protected) = match parent {
+            Some(AstKind::Program(p)) => (p.span.end, false),
+            Some(AstKind::FunctionBody(body)) => (body.span.end, false),
+            Some(AstKind::SwitchCase(case)) => (case.span.end, true),
+            Some(AstKind::BlockStatement(block)) => (block.span.end, true),
+            _ => (statement_end, true),
         };
         for d in &v.declarations {
-            if d.init.is_some()
-                && let Some(symbol) =
-                    d.id.get_binding_identifier()
-                        .and_then(|b| b.symbol_id.get())
-            {
-                // Only a later creation in this same statement list can rely
-                // on the initializer. Multiple initializers need flow evidence.
-                self.switch_initializers
-                    .entry(symbol)
-                    .and_modify(|region| *region = Span::default())
-                    .or_insert(Span::new(d.span.end, end));
-            }
+            let Some(init) = &d.init else {
+                // A bare var redeclaration leaves even a hoisted function intact.
+                continue;
+            };
+            let Some(binding) = d.id.get_binding_identifier() else {
+                // Destructuring writes the bound leaves, never the property
+                // keys or default expressions. No leaf inherits the RHS key.
+                for symbol in d.id.get_symbol_ids() {
+                    self.capture_origins.insert(
+                        symbol,
+                        CaptureOrigin {
+                            function: None,
+                            region: d.span,
+                            protected: true,
+                        },
+                    );
+                }
+                continue;
+            };
+            let Some(symbol) = binding.symbol_id.get() else {
+                continue;
+            };
+            let function = match init.get_inner_expression() {
+                Expression::ArrowFunctionExpression(f) => Some(f.node_id.get()),
+                Expression::FunctionExpression(f) => Some(f.node_id.get()),
+                _ => None,
+            };
+            let origin = CaptureOrigin {
+                function,
+                region: Span::new(d.span.end, end),
+                protected,
+            };
+            // A single protected initializer can supersede an earlier ordinary
+            // value on its own straight-line suffix. A later write outside that
+            // suffix or multiple protected writes require flow evidence.
+            self.capture_origins
+                .entry(symbol)
+                .and_modify(|old| {
+                    if protected && !old.protected {
+                        old.protected = true;
+                        old.function = function;
+                        old.region = origin.region;
+                    } else {
+                        old.function = None;
+                    }
+                })
+                .or_insert(origin);
         }
     }
 
@@ -150,13 +194,28 @@ impl Index<'_, '_> {
         symbol: SymbolId,
         i: &IdentifierReference<'_>,
     ) -> bool {
-        let Some(region) = self.switch_initializers.get(&symbol) else {
+        let Some(origin) = self.capture_origins.get(&symbol) else {
             return true;
         };
+        // The symbol index can name a different declaration of this binding.
+        // Compare the full key, including its disambiguator, before trusting it.
+        let nodes = self.sem.nodes();
+        let Some(function) = origin.function else {
+            return false;
+        };
+        let Some(key) = self.functions.get(&function) else {
+            return false;
+        };
+        let call = nodes
+            .ancestor_ids(i.node_id.get())
+            .find_map(|id| self.calls.get(&id));
+        if !matches!(call.and_then(|c|c.resolved.as_ref()),Some(Callee::Local(target)) if target==key)
+        {
+            return false;
+        }
+        let region = origin.region;
         region.contains_inclusive(i.span)
-            && !self
-                .sem
-                .nodes()
+            && !nodes
                 .ancestor_kinds(i.node_id.get())
                 .take_while(|k| region.contains_inclusive(k.span()))
                 .any(|k| matches!(k,AstKind::Function(f) if f.is_declaration()))
