@@ -97,11 +97,23 @@ pub fn batch(
     files: &[(&RepoPath, &[u8])],
     classify: impl Fn(&Call) -> SiteKind + Send,
 ) -> Vec<Outcome> {
-    frontend::worker(files, move |path, bytes| {
-        parse::with_index(path, bytes, |semantic, offset, mut symbols| {
-            symbols.classify(&classify);
-            lower_module(path, bytes, semantic, offset, symbols)
-        })
+    frontend::worker(files, move |path, bytes| lower_one(path, bytes, &classify))
+}
+
+/// Lower one file on the calling worker. The caller supplies the
+/// [worker stack budget](crate::frontend::WORKER_STACK_SIZE).
+pub fn file_on_worker(
+    path: &RepoPath,
+    bytes: &[u8],
+    classify: impl Fn(&Call) -> SiteKind,
+) -> Outcome {
+    frontend::recover(|| lower_one(path, bytes, classify))
+}
+
+fn lower_one(path: &RepoPath, bytes: &[u8], classify: impl Fn(&Call) -> SiteKind) -> Outcome {
+    parse::with_index(path, bytes, |semantic, offset, mut symbols| {
+        symbols.classify(&classify);
+        lower_module(path, bytes, semantic, offset, symbols)
     })
 }
 

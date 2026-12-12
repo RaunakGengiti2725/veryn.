@@ -234,3 +234,102 @@ fn two_files_both_encodings_are_canonical_and_repeatable() {
         }
     }
 }
+
+#[test]
+fn invalid_parallel_options_are_usage_errors_and_seed_stays_hidden() {
+    for flags in [
+        &["--threads"][..],
+        &["--debug-shuffle-input"],
+        &["--threads", "0"],
+        &["--threads", "18446744073709551615"],
+        &["--threads", "1", "--threads", "2"],
+        &[
+            "--debug-shuffle-input",
+            "1",
+            "--pretty",
+            "--debug-shuffle-input",
+            "0",
+        ],
+        &["--threads=2"],
+        &["--debug-shuffle-input=1"],
+        &["--threads", "--pretty"],
+        &["--pretty", "--threads", "1", "extra"],
+    ] {
+        reject_flags(flags);
+    }
+    for flag in ["--threads", "--debug-shuffle-input"] {
+        for value in [
+            "",
+            " 1",
+            "-1",
+            "+1",
+            "1.0",
+            "1_0",
+            "１２",
+            "18446744073709551616",
+        ] {
+            reject_flags(&[flag, value]);
+        }
+        for misplaced in [
+            ["analyze", ROOT, flag, "1", "--format", "json"],
+            ["analyze", ROOT, "--format", flag, "1", "json"],
+        ] {
+            let output = invoke(&misplaced);
+            assert_eq!(output.status.code(), Some(64));
+            assert!(output.stdout.is_empty());
+        }
+    }
+}
+
+fn reject_flags(flags: &[&str]) {
+    let mut args = vec!["analyze", ROOT, "--format", "json"];
+    args.extend_from_slice(flags);
+    let output = invoke(&args);
+    assert_eq!(output.status.code(), Some(64), "{args:?}");
+    assert!(output.stdout.is_empty());
+    let usage = String::from_utf8(output.stderr).unwrap();
+    assert!(usage.starts_with("usage:") && usage.contains("--threads"));
+    assert!(!usage.contains("debug-shuffle"));
+}
+
+#[test]
+fn parallel_flags_preserve_each_encoding_and_run_errors() {
+    for format in ["json", "summary"] {
+        for pretty in [false, true] {
+            let mut base = vec!["analyze", ROOT, "--format", format];
+            if pretty {
+                base.push("--pretty");
+            }
+            let reference = invoke(&base);
+            assert!(reference.status.success() && !reference.stdout.is_empty());
+            let mut flagged = vec![
+                "analyze",
+                ROOT,
+                "--format",
+                format,
+                "--debug-shuffle-input",
+                "18446744073709551615",
+            ];
+            if pretty {
+                flagged.push("--pretty");
+            }
+            flagged.extend(["--threads", "02"]);
+            let actual = invoke(&flagged);
+            assert_eq!(actual.status.code(), Some(0));
+            assert!(actual.stderr.is_empty());
+            assert_eq!(actual.stdout, reference.stdout);
+        }
+    }
+    let missing = invoke(&[
+        "analyze",
+        &format!("{ROOT}/absent"),
+        "--format",
+        "summary",
+        "--threads",
+        "8",
+        "--debug-shuffle-input",
+        "0",
+    ]);
+    assert_eq!(missing.status.code(), Some(1));
+    assert!(missing.stdout.is_empty() && missing.stderr.starts_with(b"veryn:"));
+}

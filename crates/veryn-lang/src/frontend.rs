@@ -1,4 +1,4 @@
-//! Sequential, per-file isolation for frontends. Only owned results leave the worker.
+//! Per-file isolation for frontends. Only owned results leave the worker.
 
 use crate::symbols::Symbols;
 use std::{
@@ -8,6 +8,16 @@ use std::{
 use veryn_core::{evidence::UnknownCause, id::RepoPath, snapshot::Language};
 
 pub type Outcome = Result<Symbols, UnknownCause>;
+
+/// Stack budget for parsing and lowering one file.
+pub const WORKER_STACK_SIZE: usize = 16 * 1024 * 1024;
+
+pub(crate) fn recover<T>(
+    parse: impl FnOnce() -> Result<T, UnknownCause>,
+) -> Result<T, UnknownCause> {
+    // Each invocation owns its arena. Never reuse a partially built semantic model.
+    catch_unwind(AssertUnwindSafe(parse)).unwrap_or(Err(UnknownCause::FrontendPanic))
+}
 
 pub trait UastFrontend: Send + Sync {
     fn language(&self) -> Language;
@@ -21,15 +31,11 @@ pub(crate) fn worker<T: Send>(
 ) -> Vec<Result<T, UnknownCause>> {
     thread::scope(|scope| {
         let worker = thread::Builder::new()
-            .stack_size(16 * 1024 * 1024)
+            .stack_size(WORKER_STACK_SIZE)
             .spawn_scoped(scope, move || {
                 files
                     .iter()
-                    .map(|&(path, bytes)| {
-                        // Each invocation owns its arena. Never reuse a partially built semantic model.
-                        catch_unwind(AssertUnwindSafe(|| parse(path, bytes)))
-                            .unwrap_or(Err(UnknownCause::FrontendPanic))
-                    })
+                    .map(|&(path, bytes)| recover(|| parse(path, bytes)))
                     .collect()
             });
         worker
