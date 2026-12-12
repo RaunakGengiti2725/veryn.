@@ -1,0 +1,11 @@
+# F01 login vs admin
+
+Inert TypeScript input for static analysis only. Do not execute it. Permission evaluation follows spec §3.1. See §12.1 for the fixture model.
+
+The policy takes the principal from parameter zero. It maps PostgreSQL updates of `workspaces` to update permission on the row selected by `id`. Awaited guards behave as declared. Property reads are pure, guards stay unchanged and parameters start unescaped.
+
+Expect one obligation at `src/workspace.ts:6:9` with verdict `StaticCandidate`. Require a path witness to the write.
+
+Login establishes only Authenticated. The straight path lacks update permission for ws.
+
+The initial v0 reference will record the canonical report for this case after independent checks of the outcome and coverage.

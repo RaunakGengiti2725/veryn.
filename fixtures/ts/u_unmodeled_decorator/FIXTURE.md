@@ -1,0 +1,11 @@
+# U unmodeled decorator
+
+Inert TypeScript input for static analysis only. Do not execute it. See spec §3.3 for TypeScript semantics and §3.1 for permission evaluation.
+
+The policy takes the principal from parameter zero. It maps PostgreSQL updates of `workspaces` to update permission on the row selected by `id`.
+
+Expect one obligation at `src/workspace.ts:5:11` with verdict `Unknown(UnmodeledDecorator)`. Expect neither a proof nor a missing-permission witness.
+
+Record the decorated method under unknown functions. Its decorator has no transparency declaration.
+
+The initial v0 reference will record the canonical report for this case after independent checks of the outcome and coverage.

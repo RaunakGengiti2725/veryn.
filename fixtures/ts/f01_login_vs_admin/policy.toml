@@ -1,0 +1,20 @@
+schema_version = 0
+
+[[entrypoint]]
+match = { file = "src/workspace.ts", export = "updateWorkspace" }
+principal = "param:0"
+
+[[guard]]
+callee = { import = "./auth", name = "requireLogin" }
+kind = "async_throws"
+establishes = { pred = "Authenticated", args = ["arg:0"] }
+
+[[sink]]
+callee = { import = "./db", name = "db", method = "query" }
+sql_arg = 0
+params_arg = 1
+dialect = "postgres"
+
+[sink.tables.workspaces]
+key = "id"
+action_for = { UPDATE = "update", DELETE = "delete" }
