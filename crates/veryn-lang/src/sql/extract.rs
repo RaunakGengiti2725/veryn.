@@ -1,0 +1,341 @@
+use super::{
+    Dialect, Error, Parsed,
+    parse::{components, ident},
+};
+use Error::{MissingKey, UnsupportedMarker, UnsupportedSql};
+use sqlparser::{
+    ast::{
+        AssignmentTarget, BinaryOperator as Op, Expr, FunctionArg, FunctionArgExpr,
+        FunctionArguments, GroupByExpr, SelectItem, SetExpr, Statement, Value,
+    },
+    tokenizer::{Span, Token, TokenWithSpan},
+};
+use std::collections::BTreeMap;
+
+/// Return the zero-based parameter slot of the sole direct key equality.
+pub fn extract(parsed: &Parsed, key: &str) -> Result<usize, Error> {
+    let pairs = parsed.equalities.as_ref().map_err(|e| *e)?;
+    let mut matches = pairs.iter().filter(|(column, _)| column == key);
+    let (_, slot) = matches.next().ok_or(MissingKey)?;
+    if matches.next().is_some() {
+        return Err(UnsupportedSql);
+    }
+    slot.ok_or(MissingKey)
+}
+
+/// Lexical order includes every marker, independently of AST traversal order.
+/// Remove each matched span exactly once so skipped or synthetic markers fail.
+pub(super) struct Markers {
+    by_span: BTreeMap<Span, (String, usize)>,
+    pub slots: usize,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Style {
+    Dollar,
+    Bare,
+    Numbered,
+    Named(char),
+}
+
+fn style(token: &Token) -> Option<Style> {
+    match token {
+        Token::Question => Some(Style::Bare),
+        Token::Colon => Some(Style::Named(':')),
+        Token::AtSign => Some(Style::Named('@')),
+        Token::Placeholder(s) if s == "?" => Some(Style::Bare),
+        Token::Placeholder(s) if s.starts_with('?') => Some(Style::Numbered),
+        Token::Placeholder(s)
+            if s.strip_prefix('$')
+                .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())) =>
+        {
+            Some(Style::Dollar)
+        }
+        Token::Placeholder(s) => Some(Style::Named(s.chars().next()?)),
+        _ => None,
+    }
+}
+
+impl Markers {
+    pub fn new(dialect: Dialect, tokens: &[TokenWithSpan]) -> Result<Self, Error> {
+        let mut styles = tokens.iter().filter_map(|t| style(&t.token));
+        if let Some(first) = styles.next() {
+            if styles.any(|other| first != other) {
+                return Err(UnsupportedSql);
+            }
+            match (dialect, first) {
+                (Dialect::Sqlite, Style::Bare) | (Dialect::Postgres, Style::Dollar) => {}
+                (_, Style::Named(_)) | (Dialect::Sqlite, Style::Numbered) => {
+                    return Err(UnsupportedMarker);
+                }
+                _ => return Err(UnsupportedSql),
+            }
+        }
+        let mut by_span: BTreeMap<Span, (String, usize)> = BTreeMap::new();
+        let mut slots = 0;
+        for token in tokens {
+            let Token::Placeholder(text) = &token.token else {
+                continue;
+            };
+            let slot = match dialect {
+                Dialect::Sqlite if text == "?" => by_span.len(),
+                Dialect::Sqlite => return Err(UnsupportedMarker),
+                Dialect::Postgres => text
+                    .strip_prefix('$')
+                    .filter(|s| s.bytes().all(|b| b.is_ascii_digit()))
+                    .and_then(|s| s.parse::<usize>().ok())
+                    .and_then(|n| n.checked_sub(1))
+                    .ok_or(UnsupportedMarker)?,
+            };
+            let span = token.span;
+            if span.start.line == 0
+                || span.start.column == 0
+                || span.start >= span.end
+                || by_span
+                    .last_key_value()
+                    .is_some_and(|(prior, _)| prior.end > span.start)
+            {
+                return Err(UnsupportedSql);
+            }
+            by_span.insert(span, (text.clone(), slot));
+            slots = slots.max(slot + 1);
+        }
+        Ok(Self { by_span, slots })
+    }
+}
+
+struct Scope<'a> {
+    table: &'a [String],
+    alias: Option<&'a str>,
+    markers: Markers,
+}
+
+enum Operand<'a> {
+    Column(&'a str),
+    Marker(usize),
+    Other,
+}
+
+fn inner(mut e: &Expr) -> &Expr {
+    while let Expr::Nested(x) = e {
+        e = x;
+    }
+    e
+}
+
+impl Scope<'_> {
+    fn visible(&self, prefix: &[String]) -> bool {
+        match self.alias {
+            Some(alias) => prefix == [alias],
+            None => {
+                prefix == self.table || (prefix.len() == 1 && prefix.last() == self.table.last())
+            }
+        }
+    }
+
+    // Only a bare column and a bare marker can form the binding. Other
+    // supported expressions still need validation, including their markers.
+    fn operand<'a>(&mut self, e: &'a Expr) -> Result<Operand<'a>, Error> {
+        match inner(e) {
+            Expr::Identifier(id) => return Ok(Operand::Column(ident(id)?)),
+            Expr::CompoundIdentifier(ids) => {
+                let (id, prefix) = ids.split_last().ok_or(UnsupportedSql)?;
+                let parts = prefix
+                    .iter()
+                    .map(|i| ident(i).map(str::to_owned))
+                    .collect::<Result<Vec<_>, _>>()?;
+                if !self.visible(&parts) {
+                    return Err(UnsupportedSql);
+                }
+                return Ok(Operand::Column(ident(id)?));
+            }
+            Expr::Value(v) => {
+                if let Value::Placeholder(text) = &v.value {
+                    let (original, slot) = self
+                        .markers
+                        .by_span
+                        .remove(&v.span)
+                        .ok_or(UnsupportedMarker)?;
+                    if original != *text {
+                        return Err(UnsupportedSql);
+                    }
+                    return Ok(Operand::Marker(slot));
+                }
+            }
+            Expr::IsNull(x) | Expr::IsNotNull(x) => {
+                self.operand(x)?;
+            }
+            Expr::BinaryOp {
+                left,
+                op:
+                    Op::Plus
+                    | Op::Minus
+                    | Op::Multiply
+                    | Op::Divide
+                    | Op::StringConcat
+                    | Op::Gt
+                    | Op::GtEq
+                    | Op::Lt
+                    | Op::LtEq
+                    | Op::NotEq,
+                right,
+            } => {
+                self.operand(left)?;
+                self.operand(right)?;
+            }
+            Expr::Function(f)
+                if f.filter.is_none()
+                    && f.over.is_none()
+                    && f.within_group.is_empty()
+                    && matches!(f.parameters, FunctionArguments::None) =>
+            {
+                let FunctionArguments::List(args) = &f.args else {
+                    return Err(UnsupportedSql);
+                };
+                if !args.clauses.is_empty() {
+                    return Err(UnsupportedSql);
+                }
+                for arg in &args.args {
+                    let FunctionArg::Unnamed(FunctionArgExpr::Expr(expr)) = arg else {
+                        return Err(UnsupportedSql);
+                    };
+                    self.operand(expr)?;
+                }
+            }
+            _ => return Err(UnsupportedSql),
+        }
+        Ok(Operand::Other)
+    }
+
+    fn projection(&mut self, items: &[SelectItem]) -> Result<(), Error> {
+        for item in items {
+            match item {
+                SelectItem::UnnamedExpr(e) | SelectItem::ExprWithAlias { expr: e, .. } => {
+                    self.operand(e)?;
+                }
+                SelectItem::Wildcard(opts) if opts == &Default::default() => {}
+                _ => return Err(UnsupportedSql),
+            }
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn equalities(
+    statement: &Statement,
+    table: &[String],
+    alias: Option<&str>,
+    markers: Markers,
+) -> Result<Vec<(String, Option<usize>)>, Error> {
+    let mut scope = Scope {
+        table,
+        alias,
+        markers,
+    };
+    let selection = match statement {
+        Statement::Update(u)
+            if u.on_cluster.is_none()
+                && u.output.is_none()
+                && u.or.is_none()
+                && u.order_by.is_empty()
+                && u.limit.is_none()
+                && u.settings.is_none() =>
+        {
+            for assignment in &u.assignments {
+                let AssignmentTarget::ColumnName(name) = &assignment.target else {
+                    return Err(UnsupportedSql);
+                };
+                if components(name)?.len() != 1 {
+                    return Err(UnsupportedSql);
+                }
+                scope.operand(&assignment.value)?;
+            }
+            if let Some(items) = &u.returning {
+                scope.projection(items)?;
+            }
+            &u.selection
+        }
+        Statement::Delete(d)
+            if d.on_cluster.is_none()
+                && d.output.is_none()
+                && d.order_by.is_empty()
+                && d.limit.is_none()
+                && d.settings.is_none() =>
+        {
+            if let Some(items) = &d.returning {
+                scope.projection(items)?;
+            }
+            &d.selection
+        }
+        Statement::Query(q)
+            if q.order_by.is_none()
+                && q.limit_clause.is_none()
+                && q.fetch.is_none()
+                && q.locks.is_empty()
+                && q.for_clause.is_none()
+                && q.settings.is_none()
+                && q.format_clause.is_none() =>
+        {
+            let SetExpr::Select(s) = q.body.as_ref() else {
+                return Err(UnsupportedSql);
+            };
+            if s.distinct.is_some()
+                || s.top.is_some()
+                || !s.lateral_views.is_empty()
+                || s.prewhere.is_some()
+                || !s.connect_by.is_empty()
+                || s.having.is_some()
+                || !s.named_window.is_empty()
+                || s.qualify.is_some()
+                || !s.cluster_by.is_empty()
+                || !s.distribute_by.is_empty()
+                || !s.sort_by.is_empty()
+                || !matches!(&s.group_by,GroupByExpr::Expressions(a,b) if a.is_empty() && b.is_empty())
+            {
+                return Err(UnsupportedSql);
+            }
+            scope.projection(&s.projection)?;
+            &s.selection
+        }
+        _ => return Err(UnsupportedSql),
+    };
+    let mut pairs = Vec::new();
+    let mut pending: Vec<_> = selection.iter().collect();
+    while let Some(expr) = pending.pop() {
+        match inner(expr) {
+            Expr::BinaryOp {
+                left,
+                op: Op::And,
+                right,
+            } => {
+                pending.push(right);
+                pending.push(left);
+            }
+            Expr::BinaryOp {
+                left,
+                op: Op::Eq,
+                right,
+            } => {
+                let left = scope.operand(left)?;
+                let right = scope.operand(right)?;
+                for (column, value) in [(&left, &right), (&right, &left)] {
+                    if let Operand::Column(id) = column {
+                        let slot = if let Operand::Marker(i) = value {
+                            Some(*i)
+                        } else {
+                            None
+                        };
+                        pairs.push(((*id).to_owned(), slot));
+                    }
+                }
+            }
+            other => {
+                scope.operand(other)?;
+            }
+        }
+    }
+    if !scope.markers.by_span.is_empty() {
+        return Err(UnsupportedSql);
+    }
+    Ok(pairs)
+}

@@ -32,12 +32,51 @@ pub struct Location {
     pub column: u32,
 }
 
+/// Syntax at an emitted argument, after transparent TypeScript wrappers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LiteralKind {
+    String,
+    /// Read the elements at the input to this allocation, before later arguments.
+    DenseArray(InstrRef),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LiteralArg {
+    pub call: InstrRef,
+    pub kind: LiteralKind,
+}
+
+impl LiteralArg {
+    fn matches(self, f: &FunctionIr, site: &SiteKey, slot: usize) -> bool {
+        let instruction = |at: InstrRef| f.block(at.block)?.instrs().get(at.index as usize);
+        let Some(Instr::Call {
+            site: actual, args, ..
+        }) = instruction(self.call)
+        else {
+            return false;
+        };
+        if actual != site {
+            return false;
+        }
+        match (self.kind, args.get(slot)) {
+            (LiteralKind::String, Some(Operand::Const(ConstValue::Str(_)))) => true,
+            (LiteralKind::DenseArray(at), Some(Operand::Local(local))) => matches!(
+                instruction(at),
+                Some(Instr::Alloc { dst, kind: AllocKind::Array(_) }) if dst == local
+            ),
+            _ => false,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SourceMap {
     pub definition: Option<Location>,
     pub points: BTreeMap<Point, Location>,
     /// Includes indexed sites for which no call instruction could be emitted.
     pub sites: BTreeMap<SiteKey, Location>,
+    /// Direct literals by classified site and unshifted argument position.
+    pub literals: BTreeMap<SiteKey, BTreeMap<usize, LiteralArg>>,
     pub spread: BTreeMap<SiteKey, Vec<usize>>,
     pub non_literal_strings: BTreeSet<InstrRef>,
     pub captures: Vec<Location>,
@@ -287,11 +326,15 @@ fn lower_module(
                 cx.end(Terminator::Unknown(reason), span);
             }
         }
-        lowered.push(
-            cx.builder
-                .finish()
-                .map_err(|_| UnknownCause::UnsupportedConstruct)?,
-        );
+        let function = cx
+            .builder
+            .finish()
+            .map_err(|_| UnknownCause::UnsupportedConstruct)?;
+        map.literals.retain(|site, args| {
+            args.retain(|&slot, arg| arg.matches(&function, site, slot));
+            !args.is_empty()
+        });
+        lowered.push(function);
     }
     let imports = symbols
         .imports
