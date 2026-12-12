@@ -388,8 +388,9 @@ struct Context<'b, 's, 'a> {
     open: BTreeSet<BlockId>,
     defined: BTreeSet<LocalId>,
     captured: BTreeSet<LocalId>,
-    // A7a resolution is independent of execution order. Track var values
-    // along the acyclic CFG so one branch cannot initialize its sibling.
+    loops: Vec<flow::LoopFrame>,
+    // Forward edges carry var targets. Repeated regions invalidate changing
+    // targets before their first instruction is lowered.
     vars: BTreeMap<BlockId, BTreeMap<LocalId, VarTarget>>,
 }
 impl<'b, 's, 'a> Context<'b, 's, 'a> {
@@ -402,6 +403,7 @@ impl<'b, 's, 'a> Context<'b, 's, 'a> {
             open: BTreeSet::from([builder.entry()]),
             defined: BTreeSet::new(),
             captured: BTreeSet::new(),
+            loops: Vec::new(),
             vars: BTreeMap::new(),
             builder,
             locals: BTreeMap::new(),
@@ -428,6 +430,9 @@ impl<'b, 's, 'a> Context<'b, 's, 'a> {
             .points
             .insert(Point::Instr(at), self.index.location(span));
         if let Some(dst) = instr.dst() {
+            for frame in &mut self.loops {
+                frame.writes.insert(dst);
+            }
             self.defined.insert(dst);
             if let Some(state) = self.vars.get_mut(&block)
                 && let Some(value) = state.get_mut(&dst)
@@ -456,6 +461,9 @@ impl<'b, 's, 'a> Context<'b, 's, 'a> {
             self.open.remove(&block);
             if let Some(values) = self.vars.remove(&block) {
                 let mut propagate = |next| {
+                    if !self.open.contains(&next) {
+                        return;
+                    }
                     let entry = self.vars.entry(next).or_default();
                     for (&slot, target) in &values {
                         let prior = entry.entry(slot).or_insert_with(|| target.clone());
