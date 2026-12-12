@@ -10,7 +10,8 @@ use veryn_core::id::SiteKey;
 use veryn_core::ir::{BlockId, Callee, Instr, InstrRef, Point, Terminator};
 
 use super::closure::Closure;
-use super::compile::{Context, Error, Goal};
+use super::compile::{Context, Error, Goal, Resource};
+use super::loader::Loaders;
 use super::transfer::{
     CallClass, CallModel, Flow, Pending, Transfer, When, affected, killed, killed_with, value_at,
 };
@@ -43,6 +44,7 @@ pub struct Outcome {
     pub(super) missing: Option<Vec<Segment>>,
     pub(super) join_loss: bool,
     pub(super) needs_context: bool,
+    pub(super) loader_causes: BTreeSet<UnknownCause>,
 }
 
 impl Outcome {
@@ -57,6 +59,9 @@ struct Path {
     pending: Pending,
     dependencies: BTreeMap<ResultKey, GuardUse>,
     inputs: Inputs,
+    // Promises whose key was definitely replaced on this path, plus the
+    // projection ids of saved reads made after that replacement.
+    replaced: BTreeSet<ValueId>,
     // Only used when an omitted role could supply a direct Equal edge.
     // These permissions can explain uncertainty, never satisfy the goal.
     other: Facts,
@@ -173,6 +178,7 @@ impl Inputs {
     fn write(
         &self,
         vn: &ValueNumbering,
+        loaders: &Loaders,
         events: &InstrValues,
         at: InstrRef,
         instr: &Instr,
@@ -181,8 +187,19 @@ impl Inputs {
             return None;
         };
         let base = value_at(vn, Point::Instr(at), obj)?;
+        let mut field_writes = BTreeSet::from([(self.value(base), field.clone())]);
+        let source = |row| loaders.source(row, |id| self.value(id));
+        if let Some(promise) = source(base) {
+            field_writes.extend(
+                events
+                    .field_writes
+                    .iter()
+                    .filter(|(row, _)| source(*row) == Some(promise))
+                    .cloned(),
+            );
+        }
         Some(InstrValues {
-            field_writes: BTreeSet::from([(self.value(base), field.clone())]),
+            field_writes,
             ..events.clone()
         })
     }
@@ -296,6 +313,7 @@ impl Path {
                     .any(|arg| matches!(arg, Argument::Value(v) if mentions(vn,*v,fresh)))
             });
         };
+        self.replaced.retain(|id| !mentions(vn, *id, fresh));
         forget(&mut self.live);
         forget(&mut self.other);
         self.dependencies
@@ -522,6 +540,75 @@ impl Solver<'_> {
         Ok(found)
     }
 
+    // A joined epoch alone cannot tell whether this edge wrote the key.
+    // A later write cannot change the provenance of a previously saved read.
+    fn loader_access(&self, path: &mut Path, at: InstrRef, instr: &Instr, events: &InstrValues) {
+        let (obj, field) = match instr {
+            Instr::FieldWrite { obj, field, .. } | Instr::FieldRead { obj, field, .. } => {
+                (obj, field)
+            }
+            _ => return,
+        };
+        let Some(row) = value_at(self.transfer.vn, Point::Instr(at), obj) else {
+            return;
+        };
+        let Some((promise, _)) = self
+            .analysis
+            .loaders
+            .issues(row, field, |id| path.inputs.value(id))
+        else {
+            return;
+        };
+        if matches!(instr, Instr::FieldWrite { .. }) {
+            path.replaced.insert(promise);
+        } else if let Some(key) = events.def {
+            if path.replaced.contains(&promise) {
+                path.replaced.insert(key);
+            } else {
+                path.replaced.remove(&key);
+            }
+        }
+    }
+
+    // The value, its base, and the promise itself may each be selected
+    // by a different phi. Resolve them only on the path reaching the sink.
+    fn loader_issue(&self, path: &Path, out: &mut Outcome) -> Result<bool, Error> {
+        let key = path.inputs.value(self.goal.resource);
+        let Some(ValueKey::Proj { base, field, .. }) = self.transfer.vn.value_key(key) else {
+            return Ok(false);
+        };
+        let Some((promise, load)) = self
+            .analysis
+            .loaders
+            .issues(*base, field, |id| path.inputs.value(id))
+        else {
+            return Ok(false);
+        };
+        // A field role reads at the sink. Other roles use the value at the
+        // original read, even if the row was subsequently overwritten.
+        let implicit = matches!(
+            self.cx.sink.resource,
+            Resource::Argument { field: Some(_), .. }
+        );
+        if path
+            .replaced
+            .contains(&if implicit { promise } else { key })
+        {
+            return Ok(false);
+        }
+        out.needs_context |= load.causes.contains(&UnknownCause::ContextUnsupported);
+        out.loader_causes.extend(&load.causes);
+        for &cause in &load.causes {
+            out.taints.insert(Taint {
+                cause,
+                at: self.cx.location(Point::Instr(load.at))?,
+                site: Some(load.site.clone()),
+                reached: BTreeSet::new(),
+            });
+        }
+        Ok(true)
+    }
+
     fn taint(
         &self,
         path: &mut Path,
@@ -622,7 +709,10 @@ impl Solver<'_> {
         let Some(events) = vn.instr(at) else {
             return Ok(());
         };
-        let write = path.inputs.write(vn, events, at, instr);
+        self.loader_access(path, at, instr, events);
+        let write = path
+            .inputs
+            .write(vn, &self.analysis.loaders, events, at, instr);
         let events = write.as_ref().unwrap_or(events);
         self.taint(path, at, instr, events, history)?;
         if events.suspends || !events.clobbered.is_empty() || !events.field_writes.is_empty() {
@@ -901,17 +991,18 @@ pub(super) fn solve(
                 index: index as u32,
             };
             if at == sink {
+                let loader_issue = solver.loader_issue(&path, &mut out)?;
                 if path.live.is_empty() {
                     all_live = false;
                     let partner = solver.missing_partner(&path, &mut out)?;
-                    if history.active.is_empty() && !partner {
+                    if history.active.is_empty() && !partner && !loader_issue {
                         missing.insert(id, segment.clone());
                     }
                 }
                 out.taints
                     .extend(history.active.iter().map(|(_, note)| note.clone()));
                 out.needs_context |= history.needs_context;
-                sink_states.insert((path.clone(), !history.active.is_empty()));
+                sink_states.insert((path.clone(), loader_issue || !history.active.is_empty()));
                 if stop {
                     break;
                 }
