@@ -122,22 +122,31 @@ impl Context<'_, '_, '_> {
             return Ok(Callee::Dynamic(value));
         }
         // A resolved local arrow may still be in its temporal dead zone.
-        let mut trust_index = true;
-        if let E::Identifier(i) = base
-            && let Some(local) = self.local(i)?
-            && let Some(target) = self
-                .block
-                .and_then(|b| self.vars.get(&b))
-                .and_then(|v| v.get(&local))
-        {
-            trust_index = match target {
-                VarTarget::Undefined => return Err((Reason::ControlFlow, i.span)),
-                VarTarget::Closure(key) => {
-                    matches!(&call.resolved, Some(Callee::Local(k)) if k == key)
+        let trust_index = if let E::Identifier(i) = base {
+            if let Some(local) = self.local(i)? {
+                let target = self
+                    .block
+                    .and_then(|b| self.vars.get(&b))
+                    .and_then(|v| v.get(&local));
+                match target {
+                    Some(VarTarget::Undefined) => return Err((Reason::ControlFlow, i.span)),
+                    Some(VarTarget::Closure(key)) => {
+                        matches!(&call.resolved, Some(Callee::Local(k)) if k == key)
+                    }
+                    Some(VarTarget::Dynamic) => false,
+                    None => true,
                 }
-                VarTarget::Dynamic => false,
-            };
-        }
+            } else {
+                // A captured var has no flow slot here. Iteration declarations can
+                // overwrite its initializer without an explicit assignment reference.
+                self.index.symbol(i).is_none_or(|id| {
+                    !self.index.iteration_writes.contains(&id)
+                        && self.index.switch_initialized(id, i)
+                })
+            }
+        } else {
+            true
+        };
         if trust_index && let Some(resolved) = &call.resolved {
             return Ok(resolved.clone());
         }

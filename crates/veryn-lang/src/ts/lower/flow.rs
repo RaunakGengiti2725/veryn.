@@ -1,10 +1,26 @@
 use super::*;
+mod iteration;
 mod loops;
+mod switch;
+
+impl Index<'_, '_> {
+    pub(super) fn record_iteration_write(&mut self, left: &ForStatementLeft<'_>) {
+        let symbol = match left {
+            ForStatementLeft::AssignmentTargetIdentifier(i) => self.symbol(i),
+            _ => iteration::binding(left).and_then(|b| b.symbol_id.get()),
+        };
+        if let Some(id) = symbol {
+            self.iteration_writes.insert(id);
+        }
+    }
+}
 
 #[derive(Default)]
 pub(super) struct LoopFrame {
+    switch: bool,
     exit: Option<BlockId>,
     resume: Option<BlockId>,
+    close_source: Option<LocalId>,
     pub(super) writes: BTreeSet<LocalId>,
 }
 
@@ -239,10 +255,12 @@ impl Context<'_, '_, '_> {
             }
             Statement::ReturnStatement(r) => {
                 let value = r.argument.as_ref().map(|e| self.expr(e)).transpose()?;
+                self.close_iterators(r.span)?;
                 self.end(Terminator::Return(value), r.span);
             }
             Statement::ThrowStatement(t) => {
                 let value = self.expr(&t.argument)?;
+                self.close_iterators(t.span)?;
                 self.end(Terminator::Throw(value), t.span);
             }
             Statement::WhileStatement(w) => {
@@ -251,7 +269,14 @@ impl Context<'_, '_, '_> {
             Statement::DoWhileStatement(d) => {
                 self.repeated(&d.body, Some(&d.test), None, true, d.span)?
             }
+            Statement::SwitchStatement(s) => self.switch(s)?,
             Statement::ForStatement(f) => self.classic_for(f)?,
+            Statement::ForInStatement(f) => {
+                self.iteration(&f.left, &f.right, &f.body, false, f.span)?
+            }
+            Statement::ForOfStatement(f) if !f.r#await => {
+                self.iteration(&f.left, &f.right, &f.body, true, f.span)?
+            }
             Statement::BreakStatement(b) if b.label.is_none() => self.loop_jump(true, b.span)?,
             Statement::ContinueStatement(c) if c.label.is_none() => {
                 self.loop_jump(false, c.span)?
