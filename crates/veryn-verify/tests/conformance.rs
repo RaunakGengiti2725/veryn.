@@ -1,0 +1,2220 @@
+//! Cross-language conformance harness over `fixtures/conformance`.
+//!
+//! The corpus is inert data: nothing is executed or parsed as a language here.
+//! These tests check the shared scenario catalog, the per-grammar bindings and
+//! their byte coordinates, and the comparison of recorded outcomes. No frontend
+//! is connected yet, so every lane is explicitly `NotRun` and nothing passes.
+//! Synthetic reports below exercise the comparison only.
+#[path = "conformance/bindings.rs"]
+mod bindings;
+#[path = "conformance/catalog.rs"]
+mod catalog;
+#[path = "conformance/mutations.rs"]
+mod mutations;
+#[path = "conformance/results.rs"]
+mod results;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::Path;
+
+use veryn_core::evidence::EvidenceClass;
+
+use bindings::{Bindings, Case};
+use catalog::{Catalog, Expected};
+use mutations::Corpus;
+use results::{Frontend, Lane, Observation, Origin, Outcome, Report, Row, State, Witness};
+
+const CORPUS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/conformance");
+
+/// The reviewed catalog. Changing any expected verdict, cause, evidence kind,
+/// feature or control set changes this digest.
+const CATALOG_DIGEST: &str = "4edec02e31c868cc9341d0eeb256c65063b6e751d35bd755ecf31e2229f2ea67";
+
+/// Digest of the rendered all-`NotRun` inventory.
+const INVENTORY_RENDER_DIGEST: &str =
+    "716a47846db9a3f0943e745b4c9429aba85c99b54805beda11c446fc6a0b007f";
+
+fn load_corpus() -> Corpus {
+    let mut corpus = Corpus::new();
+    let mut stack = vec![Path::new(CORPUS).to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        for item in fs::read_dir(&dir).expect("read corpus directory") {
+            let path = item.expect("corpus entry").path();
+            if path.is_dir() {
+                stack.push(path);
+                continue;
+            }
+            let rel = path
+                .strip_prefix(CORPUS)
+                .expect("corpus-relative path")
+                .components()
+                .map(|c| c.as_os_str().to_str().expect("UTF-8 path").to_owned())
+                .collect::<Vec<_>>()
+                .join("/");
+            corpus.insert(rel, fs::read(&path).expect("read corpus file"));
+        }
+    }
+    corpus
+}
+
+/// Structure first, then the reviewed pin.
+fn check(corpus: &Corpus) -> Result<(Catalog, Vec<Bindings>), String> {
+    let scenarios = corpus
+        .get("scenarios.toml")
+        .ok_or("missing path \"scenarios.toml\" in the corpus")?;
+    let text = std::str::from_utf8(scenarios).map_err(|e| format!("scenarios.toml: {e}"))?;
+    let catalog = catalog::parse(text)?;
+    let bound = bindings::parse_corpus(corpus, &catalog)?;
+    let digest = catalog.digest();
+    if digest != CATALOG_DIGEST {
+        return Err(format!(
+            "catalog digest {digest} differs from the reviewed pin"
+        ));
+    }
+    Ok((catalog, bound))
+}
+
+fn corpus_ok() -> (Corpus, Catalog, Vec<Bindings>) {
+    let corpus = load_corpus();
+    let (catalog, bound) = check(&corpus).unwrap_or_else(|e| panic!("corpus rejected: {e}"));
+    (corpus, catalog, bound)
+}
+
+fn lane(frontend: Frontend, grammar: &'static str) -> Lane {
+    Lane { frontend, grammar }
+}
+
+const TS: Lane = Lane {
+    frontend: Frontend::TreeSitter,
+    grammar: "typescript",
+};
+const OXC: Lane = Lane {
+    frontend: Frontend::Oxc,
+    grammar: "typescript",
+};
+
+fn case<'a>(bound: &'a [Bindings], grammar: &str, id: &str) -> &'a Case {
+    bound
+        .iter()
+        .find(|b| b.grammar == grammar)
+        .and_then(|b| b.case(id))
+        .unwrap_or_else(|| panic!("no case {grammar}/{id}"))
+}
+
+/// A synthetic report that matches the catalog exactly for one bound case.
+fn exact_report(catalog: &Catalog, case: &Case) -> Report {
+    let scenario = catalog.get(&case.id).expect("scenario");
+    let mut report = Report {
+        verdict: EvidenceClass::Unknown,
+        entry: case.entry.clone(),
+        sink: case.sink.clone(),
+        line: case.line,
+        column: case.column,
+        call_column: case.call_column,
+        causes: Vec::new(),
+        origin: None,
+        witness: None,
+    };
+    match scenario.expected {
+        Expected::EstablishedUnderModel => {
+            report.verdict = EvidenceClass::EstablishedUnderModel;
+            let (line, column) = case.guard_sites[0];
+            report.origin = Some(Origin {
+                symbol: case.guard_symbol.clone(),
+                line,
+                column,
+            });
+        }
+        Expected::StaticCandidate => {
+            report.verdict = EvidenceClass::StaticCandidate;
+            report.witness = Some(Witness {
+                definite: true,
+                missing: results::required_permission(&case.policy).into(),
+                line: case.line,
+                column: case.call_column,
+            });
+        }
+        Expected::Unknown => {
+            report.causes = scenario
+                .causes
+                .iter()
+                .map(|c| c.as_str().to_owned())
+                .collect();
+        }
+    }
+    report
+}
+
+/// The inventory with `lanes` replaced by exact synthetic reports.
+fn synthetic(catalog: &Catalog, bound: &[Bindings], lanes: &[Lane]) -> Vec<Observation> {
+    results::inventory(catalog, bound)
+        .into_iter()
+        .map(|mut obs| {
+            if lanes.contains(&obs.lane) {
+                let grammar = obs.lane.grammar;
+                obs.outcome =
+                    Outcome::Reported(exact_report(catalog, case(bound, grammar, &obs.id)));
+            }
+            obs
+        })
+        .collect()
+}
+
+fn report_mut<'a>(obs: &'a mut [Observation], lane: Lane, id: &str) -> &'a mut Report {
+    let found = obs
+        .iter_mut()
+        .find(|o| o.lane == lane && o.id == id)
+        .unwrap_or_else(|| panic!("no observation {} {id}", lane.name()));
+    match &mut found.outcome {
+        Outcome::Reported(r) => r,
+        _ => panic!("{} {id} is not a report", lane.name()),
+    }
+}
+
+fn row<'a>(rows: &'a [Row], lane: Lane, id: &str) -> &'a Row {
+    rows.iter()
+        .find(|r| r.lane == lane && r.id == id)
+        .unwrap_or_else(|| panic!("no row {} {id}", lane.name()))
+}
+
+fn counts(rows: &[Row]) -> BTreeMap<State, usize> {
+    let mut m = BTreeMap::new();
+    for r in rows {
+        *m.entry(r.state).or_insert(0) += 1;
+    }
+    m
+}
+
+/// Deterministic Fisher-Yates permutation from a fixed linear congruential seed.
+fn shuffled<T: Clone>(items: &[T], mut seed: u64) -> Vec<T> {
+    let mut out = items.to_vec();
+    for i in (1..out.len()).rev() {
+        seed = seed
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        let j = usize::try_from((seed >> 33) % (i as u64 + 1)).expect("index");
+        out.swap(i, j);
+    }
+    out
+}
+
+#[test]
+fn exact_scenarios() {
+    let (corpus, catalog, _) = corpus_ok();
+    assert_eq!(catalog.len(), 20, "scenario count");
+    let ids: BTreeSet<&str> = catalog.sorted_ids().collect();
+    assert_eq!(ids.len(), 20, "unique ids");
+    let mut by_kind: BTreeMap<Expected, usize> = BTreeMap::new();
+    for s in &catalog.scenarios {
+        *by_kind.entry(s.expected).or_insert(0) += 1;
+    }
+    assert_eq!(by_kind.get(&Expected::EstablishedUnderModel), Some(&8));
+    assert_eq!(by_kind.get(&Expected::StaticCandidate), Some(&8));
+    assert_eq!(by_kind.get(&Expected::Unknown), Some(&4));
+    assert_eq!(catalog.digest(), CATALOG_DIGEST, "reviewed catalog pin");
+
+    // Reordering intact rows keeps the catalog, its pin and every result.
+    let text = String::from_utf8(corpus["scenarios.toml"].clone()).expect("UTF-8");
+    let header_end = text.find("[[scenario]]").expect("first row");
+    let mut rows: Vec<String> = catalog
+        .scenarios
+        .iter()
+        .map(|s| mutations::block(&text, &s.id).trim_end().to_owned())
+        .collect();
+    rows.reverse();
+    let reordered = format!("{}{}\n", &text[..header_end], rows.join("\n\n"));
+    assert_ne!(reordered, text);
+    let mut corpus2 = corpus.clone();
+    corpus2.insert("scenarios.toml".into(), reordered.into_bytes());
+    let (catalog2, bound2) = check(&corpus2).expect("reordered catalog accepted");
+    assert_eq!(catalog2.digest(), CATALOG_DIGEST);
+    assert_ne!(
+        catalog2.scenarios.first().map(|s| &s.id),
+        catalog.scenarios.first().map(|s| &s.id)
+    );
+    let (_, bound) = check(&corpus).expect("corpus");
+    let obs = synthetic(&catalog, &bound, &[TS]);
+    let obs2 = synthetic(&catalog2, &bound2, &[TS]);
+    assert_eq!(
+        results::evaluate(&catalog, &bound, &obs),
+        results::evaluate(&catalog2, &bound2, &obs2),
+        "results survive reordering"
+    );
+
+    // Prose is outside the pin; semantics are inside it.
+    let mut prose = corpus.clone();
+    mutations_edit(
+        &mut prose,
+        "scenarios.toml",
+        "The checker succeeds",
+        "The check succeeds",
+    );
+    assert!(check(&prose).is_ok(), "description wording is not pinned");
+}
+
+fn mutations_edit(corpus: &mut Corpus, path: &str, old: &str, new: &str) {
+    let t = String::from_utf8(corpus[path].clone()).expect("UTF-8");
+    assert!(t.contains(old));
+    corpus.insert(path.into(), t.replacen(old, new, 1).into_bytes());
+}
+
+#[test]
+fn complete_bindings() {
+    let (corpus, catalog, bound) = corpus_ok();
+    assert_eq!(bound.len(), 9, "nine source and binding pairs");
+    let grammars: Vec<&str> = bound.iter().map(|b| b.grammar.as_str()).collect();
+    let expected: Vec<&str> = bindings::SOURCES.iter().map(|(g, _)| *g).collect();
+    assert_eq!(grammars, expected);
+    let mut unique = BTreeSet::new();
+    for b in &bound {
+        let ids: Vec<&str> = b.cases.keys().map(String::as_str).collect();
+        let want: Vec<&str> = catalog.sorted_ids().collect();
+        assert_eq!(ids, want, "{}: exactly the catalog ids", b.grammar);
+        let entries: BTreeSet<&str> = b.cases.values().map(|c| c.entry.as_str()).collect();
+        assert_eq!(entries.len(), 20, "{}: distinct entries", b.grammar);
+        assert!(corpus.contains_key(&format!("{}/{}", b.grammar, b.source)));
+        for c in b.cases.values() {
+            assert_eq!(c.source, b.source);
+            assert!(c.guard_symbol.len() > 1 && c.sink_symbol.len() > 1);
+            unique.insert((b.grammar.clone(), c.id.clone()));
+        }
+    }
+    assert_eq!(unique.len(), 180, "180 unique case bindings");
+    let paths: BTreeSet<&str> = corpus.keys().map(String::as_str).collect();
+    assert_eq!(paths.len(), 2 + 2 * 9, "no extra corpus files");
+
+    // The Oxc lane reuses the TypeScript bindings; TSX is bound on its own.
+    let ts = case(&bound, "typescript", "straight");
+    let tsx = case(&bound, "tsx", "straight");
+    assert_eq!(ts.entry, tsx.entry);
+    assert_eq!(
+        (ts.source.as_str(), tsx.source.as_str()),
+        ("cases.ts", "cases.tsx")
+    );
+    let tsx_src = std::str::from_utf8(&corpus["tsx/cases.tsx"]).expect("UTF-8");
+    assert!(
+        tsx_src.contains("<p className="),
+        "TSX carries real JSX syntax"
+    );
+    assert!(
+        !std::str::from_utf8(&corpus["typescript/cases.ts"])
+            .expect("UTF-8")
+            .contains("<p ")
+    );
+
+    // Unsupported: a grammar without bound cases is not silently accepted.
+    let err = bindings::parse("kotlin", "", b"", &catalog).expect_err("unbound grammar");
+    assert!(err.contains("unbound grammar"), "{err}");
+}
+
+#[test]
+fn terminal_positions() {
+    let (corpus, _, bound) = corpus_ok();
+    let mut checked = 0;
+    for b in &bound {
+        let src = &corpus[&format!("{}/{}", b.grammar, b.source)];
+        let lines: Vec<&[u8]> = src.split(|&x| x == b'\n').collect();
+        let mut coords = BTreeSet::new();
+        for c in b.cases.values() {
+            let line = lines[c.line - 1];
+            let name = &line[c.column - 1..c.column - 1 + c.sink.len()];
+            assert_eq!(
+                name,
+                c.sink.as_bytes(),
+                "{}/{} terminal spelling",
+                b.grammar,
+                c.id
+            );
+            assert_eq!(line[c.column - 1 + c.sink.len()], b'(');
+            let site = &line[c.call_column - 1..c.call_column - 1 + c.site.len()];
+            assert_eq!(
+                site,
+                c.site.as_bytes(),
+                "{}/{} whole-call site",
+                b.grammar,
+                c.id
+            );
+            assert!(c.call_column <= c.column);
+            assert!(
+                coords.insert((c.line, c.column)),
+                "{}/{} distinct coordinates",
+                b.grammar,
+                c.id
+            );
+            checked += 1;
+        }
+    }
+    assert_eq!(checked, 180);
+
+    // Case-sensitive terminal and qualified call starts are kept apart.
+    let go = case(&bound, "go", "straight");
+    assert_eq!(
+        (go.sink.as_str(), go.site.as_str()),
+        ("Publish", "store.Publish(")
+    );
+    assert_eq!(go.column - go.call_column, "store.".len());
+    let cs = case(&bound, "csharp", "straight");
+    assert_eq!(cs.sink, "Publish");
+    let ts_sql = case(&bound, "typescript", "sql_key");
+    assert_eq!(
+        (ts_sql.sink.as_str(), ts_sql.column - ts_sql.call_column),
+        ("execute", 3)
+    );
+
+    // A multibyte prefix is accepted when the columns count its bytes.
+    let mut corpus2 = corpus.clone();
+    mutations::multibyte_control(&mut corpus2);
+    let (_, bound2) = check(&corpus2).expect("multibyte control accepted");
+    assert_eq!(case(&bound2, "typescript", "straight").column, 12);
+}
+
+#[test]
+fn paired_controls() {
+    let (_, catalog, _) = corpus_ok();
+    let mut references = 0;
+    for s in &catalog.scenarios {
+        let kinds: BTreeSet<Expected> = s
+            .controls
+            .iter()
+            .map(|c| catalog.get(c).expect("valid control").expected)
+            .collect();
+        references += s.controls.len();
+        match s.expected {
+            Expected::EstablishedUnderModel => {
+                assert!(kinds.contains(&Expected::StaticCandidate), "{}", s.id)
+            }
+            Expected::StaticCandidate => {
+                assert!(kinds.contains(&Expected::EstablishedUnderModel), "{}", s.id)
+            }
+            Expected::Unknown => {
+                assert!(kinds.contains(&Expected::StaticCandidate), "{}", s.id);
+                assert!(kinds.contains(&Expected::EstablishedUnderModel), "{}", s.id);
+            }
+        }
+        assert!(!s.controls.contains(&s.id));
+    }
+    assert_eq!(references, 30, "control references");
+}
+
+#[test]
+fn reject_mutations() {
+    let corpus = load_corpus();
+    assert!(check(&corpus).is_ok(), "unmodified control accepted");
+    let mut control = corpus.clone();
+    mutations::multibyte_control(&mut control);
+    assert!(check(&control).is_ok(), "multibyte control accepted");
+    let all = mutations::all();
+    let mut names = BTreeSet::new();
+    let mut detected = Vec::new();
+    for m in &all {
+        assert!(names.insert(m.name), "duplicate mutation name {}", m.name);
+        let mut mutated = corpus.clone();
+        (m.apply)(&mut mutated);
+        assert_ne!(mutated, corpus, "{} changed nothing", m.name);
+        match check(&mutated) {
+            Ok(_) => panic!("mutation {} was accepted", m.name),
+            Err(e) => {
+                assert!(
+                    e.contains(m.error),
+                    "mutation {}: error {e:?} lacks {:?}",
+                    m.name,
+                    m.error
+                );
+                detected.push(format!("{}: {e}", m.name));
+            }
+        }
+    }
+    eprintln!(
+        "detected {} corpus mutations:\n{}",
+        detected.len(),
+        detected.join("\n")
+    );
+    assert_eq!(detected.len(), all.len());
+    assert!(all.len() >= 40, "mutation coverage");
+}
+
+#[test]
+fn matrix_all_lanes() {
+    let (_, catalog, bound) = corpus_ok();
+    let lanes = results::lanes();
+    assert_eq!(lanes.len(), 20);
+    assert!(
+        results::REGISTRY.windows(2).all(|w| w[0] < w[1]),
+        "registry in strict grammar id order"
+    );
+    for (g, _) in bindings::SOURCES {
+        assert!(results::REGISTRY.contains(&g), "{g} is a registry grammar");
+    }
+    assert_eq!(lanes.last(), Some(&OXC), "Oxc comparison lane last");
+    assert_eq!(
+        lanes
+            .iter()
+            .filter(|l| l.frontend == Frontend::TreeSitter)
+            .count(),
+        19
+    );
+    let names: BTreeSet<String> = lanes.iter().map(|l| l.name()).collect();
+    assert_eq!(
+        names.len(),
+        20,
+        "channel identity includes frontend and grammar"
+    );
+
+    let inventory = results::inventory(&catalog, &bound);
+    assert_eq!(inventory.len(), 400);
+    let keys: BTreeSet<(Lane, &str)> = inventory.iter().map(|o| (o.lane, o.id.as_str())).collect();
+    assert_eq!(keys.len(), 400, "unique observations");
+    for o in &inventory {
+        let Outcome::NotRun(reason) = &o.outcome else {
+            panic!("{} {}: inventory holds only NotRun", o.lane.name(), o.id)
+        };
+        assert!(!reason.trim().is_empty());
+    }
+    let rows = results::evaluate(&catalog, &bound, &inventory).expect("inventory evaluates");
+    assert_eq!(rows.len(), 400);
+    assert_eq!(
+        counts(&rows),
+        BTreeMap::from([(State::NotRun, 400)]),
+        "zero actual passes"
+    );
+    for l in &lanes {
+        assert_eq!(
+            rows.iter().filter(|r| r.lane == *l).count(),
+            20,
+            "{}",
+            l.name()
+        );
+    }
+    let kotlin = row(&rows, lane(Frontend::TreeSitter, "kotlin"), "straight");
+    assert_eq!(kotlin.detail, "no idiomatic cases bound for this grammar");
+    assert_eq!(
+        row(&rows, TS, "straight").detail,
+        "adapter not connected to the conformance harness"
+    );
+    assert_eq!(
+        row(&rows, OXC, "straight").detail,
+        "Oxc route not connected to the conformance harness"
+    );
+}
+
+#[test]
+fn missing_is_not_passed() {
+    let (_, catalog, bound) = corpus_ok();
+    let perfect = synthetic(&catalog, &bound, &[TS]);
+    // Skipping any single row rejects the matrix rather than passing it.
+    for skip in [0, 150, 399] {
+        let mut obs = perfect.clone();
+        let gone = obs.remove(skip);
+        let err = results::evaluate(&catalog, &bound, &obs).expect_err("skipped row");
+        assert!(err.contains("missing observation"), "{err}");
+        assert!(err.contains(&gone.id), "{err}");
+    }
+    // Unsupported and NotRun never count as passes and need a reason.
+    let mut obs = perfect.clone();
+    for o in obs.iter_mut().filter(|o| o.lane == TS) {
+        o.outcome = Outcome::Unsupported("construct not lowered".into());
+    }
+    let rows = results::evaluate(&catalog, &bound, &obs).expect("unsupported lane");
+    assert_eq!(
+        counts(&rows),
+        BTreeMap::from([(State::Unsupported, 20), (State::NotRun, 380)])
+    );
+    for reason in ["", "   "] {
+        let mut obs = perfect.clone();
+        obs[0].outcome = Outcome::NotRun(reason.into());
+        assert!(
+            results::evaluate(&catalog, &bound, &obs)
+                .expect_err("empty reason")
+                .contains("reason")
+        );
+        obs[0].outcome = Outcome::Unsupported(reason.into());
+        assert!(
+            results::evaluate(&catalog, &bound, &obs)
+                .expect_err("empty reason")
+                .contains("reason")
+        );
+    }
+    // A lane with one Unsupported scenario loses that scenario's paired passes.
+    let mut obs = perfect.clone();
+    let o = obs
+        .iter_mut()
+        .find(|o| o.lane == TS && o.id == "wrong_resource")
+        .expect("row");
+    o.outcome = Outcome::Unsupported("not lowered".into());
+    let rows = results::evaluate(&catalog, &bound, &obs).expect("evaluates");
+    assert_eq!(row(&rows, TS, "wrong_resource").state, State::Unsupported);
+    assert_eq!(row(&rows, TS, "straight").state, State::Failed);
+    assert!(row(&rows, TS, "straight").detail.contains("wrong_resource"));
+    // An unbound lane cannot carry a report.
+    let mut obs = perfect.clone();
+    let kotlin = lane(Frontend::TreeSitter, "kotlin");
+    let ts_report = report_mut(&mut obs, TS, "straight").clone();
+    let o = obs
+        .iter_mut()
+        .find(|o| o.lane == kotlin && o.id == "straight")
+        .expect("row");
+    o.outcome = Outcome::Reported(ts_report);
+    assert!(
+        results::evaluate(&catalog, &bound, &obs)
+            .expect_err("unbound")
+            .contains("unbound case")
+    );
+}
+
+/// Apply `f` to a copy of `base` and evaluate it.
+fn eval_with(
+    catalog: &Catalog,
+    bound: &[Bindings],
+    base: &[Observation],
+    f: impl FnOnce(&mut Vec<Observation>),
+) -> Result<Vec<Row>, String> {
+    let mut obs = base.to_vec();
+    f(&mut obs);
+    results::evaluate(catalog, bound, &obs)
+}
+
+#[test]
+fn compare_evidence() {
+    let (_, catalog, bound) = corpus_ok();
+    let perfect = synthetic(&catalog, &bound, &[TS, OXC]);
+    let rows = results::evaluate(&catalog, &bound, &perfect).expect("exact synthetic reports");
+    assert_eq!(
+        counts(&rows),
+        BTreeMap::from([(State::Passed, 40), (State::NotRun, 360)]),
+        "only the synthetic lanes match"
+    );
+
+    let mut detected = Vec::new();
+    let mut failed = |name: &str, f: &dyn Fn(&mut Vec<Observation>), id: &str, detail: &str| {
+        let rows = eval_with(&catalog, &bound, &perfect, |o| f(o))
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+        let r = row(&rows, TS, id);
+        assert_eq!(r.state, State::Failed, "{name}");
+        assert!(r.detail.contains(detail), "{name}: {}", r.detail);
+        assert_eq!(
+            row(&rows, OXC, id).state,
+            State::Passed,
+            "{name}: other lane untouched"
+        );
+        detected.push(format!("{name}: Failed {id} ({})", r.detail));
+        rows
+    };
+    // Wrong verdict fails, and the paired control fails with it.
+    let rows = failed(
+        "wrong_verdict",
+        &|o| {
+            let r = report_mut(o, TS, "wrong_resource");
+            r.verdict = EvidenceClass::EstablishedUnderModel;
+            r.witness = None;
+            r.origin = Some(Origin {
+                symbol: "./auth#requirePublisher".into(),
+                line: 1,
+                column: 1,
+            });
+        },
+        "wrong_resource",
+        "verdict EstablishedUnderModel, expected StaticCandidate",
+    );
+    let straight = row(&rows, TS, "straight");
+    assert_eq!(
+        (straight.state, straight.detail.as_str()),
+        (State::Failed, "paired controls not passed: wrong_resource")
+    );
+    // Wrong cause fails even though every control of the scenario passes.
+    let rows = failed(
+        "wrong_cause",
+        &|o| report_mut(o, TS, "shadowed_check").causes = vec!["DynamicCall".into()],
+        "shadowed_check",
+        "causes [\"DynamicCall\"]",
+    );
+    // Its own controls still match; those that pair with it lose their pass.
+    assert_eq!(row(&rows, TS, "wrong_principal").state, State::Passed);
+    for c in ["imported_check", "dynamic_call"] {
+        let r = row(&rows, TS, c);
+        assert_eq!(
+            (r.state, r.detail.as_str()),
+            (State::Failed, "paired controls not passed: shadowed_check"),
+            "{c}"
+        );
+    }
+    failed(
+        "extra_cause",
+        &|o| {
+            report_mut(o, TS, "dynamic_call")
+                .causes
+                .push("OpaqueCall".into())
+        },
+        "dynamic_call",
+        "causes",
+    );
+    failed(
+        "other_verdict",
+        &|o| {
+            let r = report_mut(o, TS, "dynamic_call");
+            r.verdict = EvidenceClass::ReproducedViolation;
+            r.causes.clear();
+        },
+        "dynamic_call",
+        "verdict ReproducedViolation",
+    );
+    failed(
+        "proof_without_origin",
+        &|o| report_mut(o, TS, "alias").origin = None,
+        "alias",
+        "without an origin",
+    );
+    failed(
+        "proof_from_other_symbol",
+        &|o| {
+            if let Some(origin) = &mut report_mut(o, TS, "alias").origin {
+                origin.symbol = "./hooks#requirePublisher".into();
+            }
+        },
+        "alias",
+        "not the bound checker",
+    );
+    failed(
+        "candidate_without_witness",
+        &|o| report_mut(o, TS, "rebound").witness = None,
+        "rebound",
+        "without a missing-step witness",
+    );
+    failed(
+        "indefinite_witness",
+        &|o| {
+            if let Some(w) = &mut report_mut(o, TS, "rebound").witness {
+                w.definite = false;
+            }
+        },
+        "rebound",
+        "not definite",
+    );
+
+    let mut rejected = |name: &str, f: &dyn Fn(&mut Vec<Observation>), error: &str| {
+        let err = eval_with(&catalog, &bound, &perfect, |o| f(o)).expect_err(name);
+        assert!(err.contains(error), "{name}: {err}");
+        detected.push(format!("{name}: rejected ({err})"));
+    };
+    let ts_witness = |o: &mut Vec<Observation>, id: &str| {
+        let c = case(&bound, "typescript", id);
+        report_mut(o, TS, id).witness = Some(Witness {
+            definite: true,
+            missing: "Allowed".into(),
+            line: c.line,
+            column: c.call_column,
+        });
+    };
+    rejected(
+        "extra_witness",
+        &|o| ts_witness(o, "straight"),
+        "inconsistent evidence for EstablishedUnderModel",
+    );
+    rejected(
+        "unknown_with_witness",
+        &|o| ts_witness(o, "distinct_join"),
+        "inconsistent evidence for Unknown",
+    );
+    rejected(
+        "unknown_with_origin",
+        &|o| {
+            report_mut(o, TS, "distinct_join").origin = Some(Origin {
+                symbol: "./auth#requirePublisher".into(),
+                line: 1,
+                column: 1,
+            });
+        },
+        "inconsistent evidence for Unknown",
+    );
+    rejected(
+        "candidate_with_proof",
+        &|o| {
+            report_mut(o, TS, "one_arm").origin = Some(Origin {
+                symbol: "./auth#requirePublisher".into(),
+                line: 1,
+                column: 1,
+            });
+        },
+        "inconsistent evidence for StaticCandidate",
+    );
+    rejected(
+        "known_with_cause",
+        &|o| report_mut(o, TS, "straight").causes = vec!["OpaqueCall".into()],
+        "inconsistent evidence",
+    );
+    rejected(
+        "unknown_without_cause",
+        &|o| report_mut(o, TS, "sql_nonliteral").causes.clear(),
+        "inconsistent evidence for Unknown",
+    );
+    rejected(
+        "foreign_cause",
+        &|o| report_mut(o, TS, "sql_nonliteral").causes = vec!["Guesswork".into()],
+        "foreign cause \"Guesswork\"",
+    );
+    rejected(
+        "duplicate_cause",
+        &|o| {
+            report_mut(o, TS, "sql_nonliteral").causes =
+                vec!["UnresolvedSql".into(), "UnresolvedSql".into()]
+        },
+        "duplicate cause",
+    );
+    rejected(
+        "malformed_origin",
+        &|o| {
+            if let Some(origin) = &mut report_mut(o, TS, "straight").origin {
+                origin.symbol = " ".into();
+            }
+        },
+        "malformed proof origin",
+    );
+    rejected(
+        "malformed_witness",
+        &|o| {
+            if let Some(w) = &mut report_mut(o, TS, "one_arm").witness {
+                w.missing = String::new();
+            }
+        },
+        "malformed witness",
+    );
+    rejected(
+        "witness_elsewhere",
+        &|o| {
+            if let Some(w) = &mut report_mut(o, TS, "one_arm").witness {
+                w.line += 1;
+            }
+        },
+        "witness ends at",
+    );
+    rejected(
+        "mismatched_site",
+        &|o| report_mut(o, TS, "straight").call_column += 1,
+        "mismatched site",
+    );
+    rejected(
+        "mismatched_line",
+        &|o| report_mut(o, TS, "straight").line += 1,
+        "mismatched site",
+    );
+    rejected(
+        "mismatched_entry",
+        &|o| report_mut(o, TS, "straight").entry = "bothArms".into(),
+        "unmatched entry",
+    );
+    rejected(
+        "mismatched_sink",
+        &|o| report_mut(o, TS, "straight").sink = "Publish".into(),
+        "unmatched sink",
+    );
+    rejected(
+        "crossed_case",
+        &|o| {
+            let other = report_mut(o, TS, "both_arms").clone();
+            *report_mut(o, TS, "straight") = other;
+        },
+        "unmatched entry",
+    );
+    rejected(
+        "duplicate_observation",
+        &|o| {
+            let dup = o[3].clone();
+            o.push(dup);
+        },
+        "duplicate observation",
+    );
+    rejected(
+        "skipped_row",
+        &|o| o.retain(|x| !(x.lane == OXC && x.id == "loader_other")),
+        "missing observation",
+    );
+    rejected(
+        "foreign_lane",
+        &|o| {
+            let mut extra = o[0].clone();
+            extra.lane = lane(Frontend::TreeSitter, "fortran");
+            o.push(extra);
+        },
+        "foreign lane",
+    );
+    rejected(
+        "foreign_scenario",
+        &|o| {
+            let mut extra = o[0].clone();
+            extra.id = "straight_extra".into();
+            o.push(extra);
+        },
+        "foreign scenario",
+    );
+    eprintln!(
+        "detected {} comparison mutations:\n{}",
+        detected.len(),
+        detected.join("\n")
+    );
+    assert_eq!(detected.len(), 28);
+}
+
+#[test]
+fn ordered_rendering() {
+    let (_, catalog, bound) = corpus_ok();
+    let inventory = results::inventory(&catalog, &bound);
+    let synthetic_obs = synthetic(
+        &catalog,
+        &bound,
+        &[TS, OXC, lane(Frontend::TreeSitter, "ruby")],
+    );
+    for (label, obs) in [("inventory", &inventory), ("synthetic", &synthetic_obs)] {
+        let base = results::render(&results::evaluate(&catalog, &bound, obs).expect("evaluates"));
+        let mut reversed = obs.clone();
+        reversed.reverse();
+        let variants = [
+            reversed,
+            shuffled(obs, 7),
+            shuffled(obs, 0x5eed),
+            shuffled(obs, u64::MAX),
+        ];
+        for (k, v) in variants.iter().enumerate() {
+            assert_ne!(v, obs, "{label} variant {k} is a real permutation");
+            let text = results::render(&results::evaluate(&catalog, &bound, v).expect("evaluates"));
+            assert_eq!(
+                text.as_bytes(),
+                base.as_bytes(),
+                "{label} variant {k} renders identically"
+            );
+        }
+    }
+    let rows = results::evaluate(&catalog, &bound, &inventory).expect("inventory");
+    let text = results::render(&rows);
+    assert!(text.starts_with("lane\tscenario\tstate\tdetail\ntree-sitter/bash\talias\tNotRun\t"));
+    assert!(
+        text.ends_with("total 400: Passed=0 Failed=0 Unsupported=0 NotRun=400\n"),
+        "{text}"
+    );
+    assert!(text.contains("lane oxc/typescript: Passed=0 Failed=0 Unsupported=0 NotRun=20\n"));
+    let order: Vec<String> = rows
+        .iter()
+        .map(|r| format!("{} {}", r.lane.name(), r.id))
+        .collect();
+    let lane_order: Vec<String> = results::lanes().iter().map(|l| l.name()).collect();
+    let mut expected = Vec::new();
+    for l in &lane_order {
+        for id in catalog.sorted_ids() {
+            expected.push(format!("{l} {id}"));
+        }
+    }
+    assert_eq!(order, expected, "rows ordered by lane, then scenario id");
+    assert_eq!(
+        blake3::hash(text.as_bytes()).to_hex().as_str(),
+        INVENTORY_RENDER_DIGEST,
+        "stable rendering"
+    );
+}
+
+/// Independently located checker calls for every positive case: the first byte
+/// of the whole checker spelling, then the second eligible site where a case has
+/// two (both arms). Located by the integrated parser, not by this harness.
+/// Grammar, scenario id, first site, second site.
+type OriginRow = (&'static str, &'static str, (usize, usize), (usize, usize));
+
+const POSITIVE_ORIGINS: [OriginRow; 72] = [
+    ("csharp", "straight", (16, 9), (16, 9)),
+    ("csharp", "both_arms", (24, 13), (28, 13)),
+    ("csharp", "alias", (36, 9), (36, 9)),
+    ("csharp", "stable_loop", (42, 9), (42, 9)),
+    ("csharp", "failure_exits", (53, 13), (53, 13)),
+    ("csharp", "imported_check", (64, 9), (64, 9)),
+    ("csharp", "sql_key", (70, 9), (70, 9)),
+    ("csharp", "loader_equal", (77, 9), (77, 9)),
+    ("go", "straight", (11, 12), (11, 12)),
+    ("go", "both_arms", (19, 13), (23, 13)),
+    ("go", "alias", (32, 12), (32, 12)),
+    ("go", "stable_loop", (39, 12), (39, 12)),
+    ("go", "failure_exits", (51, 9), (51, 9)),
+    ("go", "imported_check", (59, 12), (59, 12)),
+    ("go", "sql_key", (66, 12), (66, 12)),
+    ("go", "loader_equal", (77, 12), (77, 12)),
+    ("java", "straight", (18, 9), (18, 9)),
+    ("java", "both_arms", (24, 13), (26, 13)),
+    ("java", "alias", (33, 9), (33, 9)),
+    ("java", "stable_loop", (38, 9), (38, 9)),
+    ("java", "failure_exits", (46, 13), (46, 13)),
+    ("java", "imported_check", (54, 9), (54, 9)),
+    ("java", "sql_key", (59, 9), (59, 9)),
+    ("java", "loader_equal", (65, 9), (65, 9)),
+    ("javascript", "straight", (7, 3), (7, 3)),
+    ("javascript", "both_arms", (13, 5), (15, 5)),
+    ("javascript", "alias", (22, 3), (22, 3)),
+    ("javascript", "stable_loop", (27, 3), (27, 3)),
+    ("javascript", "failure_exits", (35, 5), (35, 5)),
+    ("javascript", "imported_check", (43, 3), (43, 3)),
+    ("javascript", "sql_key", (48, 3), (48, 3)),
+    ("javascript", "loader_equal", (54, 3), (54, 3)),
+    ("php", "straight", (18, 5), (18, 5)),
+    ("php", "both_arms", (25, 9), (27, 9)),
+    ("php", "alias", (35, 5), (35, 5)),
+    ("php", "stable_loop", (41, 5), (41, 5)),
+    ("php", "failure_exits", (50, 9), (50, 9)),
+    ("php", "imported_check", (59, 5), (59, 5)),
+    ("php", "sql_key", (65, 5), (65, 5)),
+    ("php", "loader_equal", (72, 5), (72, 5)),
+    ("python", "straight", (9, 5), (9, 5)),
+    ("python", "both_arms", (15, 9), (17, 9)),
+    ("python", "alias", (23, 5), (23, 5)),
+    ("python", "stable_loop", (28, 5), (28, 5)),
+    ("python", "failure_exits", (35, 9), (35, 9)),
+    ("python", "imported_check", (42, 5), (42, 5)),
+    ("python", "sql_key", (47, 5), (47, 5)),
+    ("python", "loader_equal", (53, 5), (53, 5)),
+    ("ruby", "straight", (13, 7), (13, 7)),
+    ("ruby", "both_arms", (19, 9), (21, 9)),
+    ("ruby", "alias", (28, 7), (28, 7)),
+    ("ruby", "stable_loop", (33, 7), (33, 7)),
+    ("ruby", "failure_exits", (41, 9), (41, 9)),
+    ("ruby", "imported_check", (49, 7), (49, 7)),
+    ("ruby", "sql_key", (54, 7), (54, 7)),
+    ("ruby", "loader_equal", (60, 7), (60, 7)),
+    ("tsx", "straight", (10, 3), (10, 3)),
+    ("tsx", "both_arms", (16, 5), (18, 5)),
+    ("tsx", "alias", (25, 3), (25, 3)),
+    ("tsx", "stable_loop", (30, 3), (30, 3)),
+    ("tsx", "failure_exits", (38, 5), (38, 5)),
+    ("tsx", "imported_check", (46, 3), (46, 3)),
+    ("tsx", "sql_key", (51, 3), (51, 3)),
+    ("tsx", "loader_equal", (57, 3), (57, 3)),
+    ("typescript", "straight", (10, 3), (10, 3)),
+    ("typescript", "both_arms", (16, 5), (18, 5)),
+    ("typescript", "alias", (25, 3), (25, 3)),
+    ("typescript", "stable_loop", (30, 3), (30, 3)),
+    ("typescript", "failure_exits", (38, 5), (38, 5)),
+    ("typescript", "imported_check", (46, 3), (46, 3)),
+    ("typescript", "sql_key", (51, 3), (51, 3)),
+    ("typescript", "loader_equal", (57, 3), (57, 3)),
+];
+
+/// Every bound lane, including the Oxc lane over the TypeScript bindings.
+fn bound_lanes(bound: &[Bindings]) -> Vec<Lane> {
+    results::lanes()
+        .into_iter()
+        .filter(|l| bound.iter().any(|b| b.grammar == l.grammar))
+        .collect()
+}
+
+fn state_of(
+    catalog: &Catalog,
+    bound: &[Bindings],
+    obs: &[Observation],
+    lane: Lane,
+    id: &str,
+) -> State {
+    let rows = results::evaluate(catalog, bound, obs).expect("evaluates");
+    row(&rows, lane, id).state
+}
+
+#[test]
+fn origin_sites() {
+    let (corpus, catalog, bound) = corpus_ok();
+    // Derived sites agree with the independent locations, and every case has a
+    // real checker-like call before its terminal, spelled exactly at the site.
+    let mut positives = 0;
+    for &(grammar, id, first, second) in &POSITIVE_ORIGINS {
+        let c = case(&bound, grammar, id);
+        let want = if first == second {
+            vec![first]
+        } else {
+            vec![first, second]
+        };
+        assert_eq!(c.guard_sites, want, "{grammar}/{id}");
+        assert_eq!(first != second, id == "both_arms", "{grammar}/{id}");
+        positives += 1;
+    }
+    assert_eq!(positives, 9 * 8);
+    for b in &bound {
+        let src = &corpus[&format!("{}/{}", b.grammar, b.source)];
+        let lines: Vec<&[u8]> = src.split(|&x| x == b'\n').collect();
+        for c in b.cases.values() {
+            assert!(!c.guard_sites.is_empty(), "{}/{}", b.grammar, c.id);
+            for &(line, column) in &c.guard_sites {
+                let text = &lines[line - 1][column - 1..];
+                let call = format!("{}(", c.guard_call);
+                assert!(
+                    text.starts_with(call.as_bytes()),
+                    "{}/{} at {line}:{column}",
+                    b.grammar,
+                    c.id
+                );
+                assert!(
+                    (line, column) < (c.line, c.call_column),
+                    "{}/{} before its terminal",
+                    b.grammar,
+                    c.id
+                );
+            }
+        }
+    }
+    // Qualified and imported spellings start at their first byte.
+    assert_eq!(
+        case(&bound, "go", "imported_check").guard_call,
+        "access.RequirePublisher"
+    );
+    assert_eq!(
+        case(&bound, "ruby", "imported_check").guard_call,
+        "Docflow::Auth.require_publisher"
+    );
+    assert_eq!(
+        case(&bound, "java", "imported_check").guard_call,
+        "Access.requirePublisher"
+    );
+
+    // Exact synthetic reports on all ten bound lanes pass; only real sites do.
+    let lanes = bound_lanes(&bound);
+    assert_eq!(lanes.len(), 10);
+    let clean = synthetic(&catalog, &bound, &lanes);
+    let rows = results::evaluate(&catalog, &bound, &clean).expect("clean");
+    assert_eq!(
+        counts(&rows),
+        BTreeMap::from([(State::Passed, 200), (State::NotRun, 200)])
+    );
+    let mut detected = 0;
+    for &lane in &lanes {
+        let g = lane.grammar;
+        let straight = case(&bound, g, "straight");
+        let guard = straight.guard_sites[0];
+        let other_entry = case(&bound, g, "both_arms").guard_sites[0];
+        let wrong = [
+            ("other_entry", other_entry),
+            ("at_sink", (straight.line, straight.call_column)),
+            ("whitespace", (guard.0, 1)),
+            ("inside_call", (guard.0, guard.1 + 1)),
+            ("far", (usize::MAX, usize::MAX)),
+        ];
+        for (name, at) in wrong {
+            assert_ne!(at, guard);
+            let mut obs = clean.clone();
+            if let Some(o) = &mut report_mut(&mut obs, lane, "straight").origin {
+                (o.line, o.column) = at;
+            }
+            let rows = results::evaluate(&catalog, &bound, &obs).expect("evaluates");
+            let r = row(&rows, lane, "straight");
+            assert_eq!(
+                (r.state, r.detail.as_str()),
+                (
+                    State::Failed,
+                    "proof origin is not a bound checker call site"
+                ),
+                "{} {name}",
+                lane.name()
+            );
+            detected += 1;
+        }
+        let mut obs = clean.clone();
+        if let Some(o) = &mut report_mut(&mut obs, lane, "straight").origin {
+            (o.line, o.column) = (0, 0);
+        }
+        assert!(
+            results::evaluate(&catalog, &bound, &obs)
+                .expect_err("zero")
+                .contains("malformed proof origin")
+        );
+        // Both arms: either eligible site proves; alias proves at its own check.
+        let arms = case(&bound, g, "both_arms").guard_sites.clone();
+        for at in &arms {
+            let mut obs = clean.clone();
+            if let Some(o) = &mut report_mut(&mut obs, lane, "both_arms").origin {
+                (o.line, o.column) = *at;
+            }
+            assert_eq!(
+                state_of(&catalog, &bound, &obs, lane, "both_arms"),
+                State::Passed
+            );
+        }
+        let alias = case(&bound, g, "alias").guard_sites[0];
+        let mut obs = clean.clone();
+        if let Some(o) = &mut report_mut(&mut obs, lane, "alias").origin {
+            (o.line, o.column) = alias;
+        }
+        assert_eq!(
+            state_of(&catalog, &bound, &obs, lane, "alias"),
+            State::Passed
+        );
+        if let Some(o) = &mut report_mut(&mut obs, lane, "alias").origin {
+            (o.line, o.column) = case(&bound, g, "straight").guard_sites[0];
+        }
+        assert_eq!(
+            state_of(&catalog, &bound, &obs, lane, "alias"),
+            State::Failed
+        );
+    }
+    assert_eq!(
+        detected, 50,
+        "wrong origin coordinates rejected on every lane"
+    );
+
+    // A real checker call after the sink is not an eligible origin.
+    let mut after = corpus.clone();
+    mutations_edit(
+        &mut after,
+        "typescript/cases.ts",
+        "  requirePublisher(user, doc);\n  publish(doc);\n",
+        "  requirePublisher(user, doc);\n  publish(doc); requirePublisher(user, doc);\n",
+    );
+    let (_, bound2) = check(&after).expect("after-sink call is valid data");
+    let s2 = case(&bound2, "typescript", "straight");
+    assert_eq!(s2.guard_sites, vec![(10, 3)], "after-sink call excluded");
+    let mut obs = synthetic(&catalog, &bound2, &[TS]);
+    if let Some(o) = &mut report_mut(&mut obs, TS, "straight").origin {
+        (o.line, o.column) = (11, 17);
+    }
+    assert_eq!(
+        state_of(&catalog, &bound2, &obs, TS, "straight"),
+        State::Failed
+    );
+}
+
+#[test]
+fn witness_permissions() {
+    let (_, catalog, bound) = corpus_ok();
+    let lanes = bound_lanes(&bound);
+    let clean = synthetic(&catalog, &bound, &lanes);
+    let negatives: Vec<&str> = catalog
+        .scenarios
+        .iter()
+        .filter(|s| s.expected == Expected::StaticCandidate)
+        .map(|s| s.id.as_str())
+        .collect();
+    assert_eq!(negatives.len(), 8);
+    let publish = "Allowed(user, \"publish\", arg 0)";
+    let row_perm = "Allowed(user, \"publish\", row)";
+    assert_eq!(results::required_permission("docflow.publish"), publish);
+    assert_eq!(results::required_permission("docflow.sql"), row_perm);
+    assert_eq!(results::required_permission("docflow.loader"), row_perm);
+    let mut detected = 0;
+    for &lane in &lanes {
+        for &id in &negatives {
+            let c = case(&bound, lane.grammar, id);
+            let right = results::required_permission(&c.policy);
+            let crossed = if right == publish { row_perm } else { publish };
+            assert_eq!(state_of(&catalog, &bound, &clean, lane, id), State::Passed);
+            for wrong in [
+                "x",
+                "Allowed(user, \"other\", row)",
+                "Allowed(user, \"publish\", doc)",
+                crossed,
+                " Allowed(user, \"publish\", arg 0)",
+            ] {
+                if wrong == right {
+                    continue;
+                }
+                let mut obs = clean.clone();
+                if let Some(w) = &mut report_mut(&mut obs, lane, id).witness {
+                    w.missing = wrong.into();
+                }
+                let rows = results::evaluate(&catalog, &bound, &obs).expect("evaluates");
+                let r = row(&rows, lane, id);
+                assert_eq!(
+                    (r.state, r.detail.as_str()),
+                    (State::Failed, "witness names a different requirement"),
+                    "{} {id} {wrong:?}",
+                    lane.name()
+                );
+                detected += 1;
+            }
+        }
+    }
+    assert_eq!(detected, 10 * 8 * 5);
+}
+
+/// Every final Passed row has only final Passed controls in its lane.
+fn assert_closed(catalog: &Catalog, rows: &[Row]) {
+    for r in rows.iter().filter(|r| r.state == State::Passed) {
+        for c in &catalog.get(&r.id).expect("scenario").controls {
+            assert_eq!(
+                row(rows, r.lane, c).state,
+                State::Passed,
+                "{} {} control {c}",
+                r.lane.name(),
+                r.id
+            );
+        }
+    }
+}
+
+#[test]
+fn control_closure() {
+    let (corpus, catalog, bound) = corpus_ok();
+    let lanes = bound_lanes(&bound);
+    let clean = synthetic(&catalog, &bound, &lanes);
+    let clean_rows = results::evaluate(&catalog, &bound, &clean).expect("clean");
+    // Clean matching cycles (straight and wrong_resource name each other) stay intact.
+    assert_eq!(row(&clean_rows, TS, "straight").state, State::Passed);
+    assert_eq!(row(&clean_rows, TS, "wrong_resource").state, State::Passed);
+    assert_closed(&catalog, &clean_rows);
+    let mut detected = 0;
+    for &lane in &lanes {
+        for k in 0..3 {
+            let mut obs = clean.clone();
+            let o = obs
+                .iter_mut()
+                .find(|o| o.lane == lane && o.id == "wrong_resource")
+                .expect("row");
+            match k {
+                0 => o.outcome = Outcome::NotRun("not connected".into()),
+                1 => o.outcome = Outcome::Unsupported("not lowered".into()),
+                _ => {
+                    if let Outcome::Reported(r) = &mut o.outcome
+                        && let Some(w) = &mut r.witness
+                    {
+                        w.definite = false;
+                    }
+                }
+            }
+            let rows = results::evaluate(&catalog, &bound, &obs).expect("evaluates");
+            let base_state = [State::NotRun, State::Unsupported, State::Failed][k];
+            assert_eq!(
+                row(&rows, lane, "wrong_resource").state,
+                base_state,
+                "never upgraded"
+            );
+            let straight = row(&rows, lane, "straight");
+            assert_eq!(
+                (straight.state, straight.detail.as_str()),
+                (State::Failed, "paired controls not passed: wrong_resource")
+            );
+            let wp = row(&rows, lane, "wrong_principal");
+            assert_eq!(
+                (wp.state, wp.detail.as_str()),
+                (
+                    State::Failed,
+                    "paired controls not passed: straight (round 2)"
+                ),
+                "{} transitive control",
+                lane.name()
+            );
+            assert_closed(&catalog, &rows);
+            // The positive independent lanes are untouched.
+            assert_eq!(
+                rows.iter()
+                    .filter(|r| r.lane != lane && r.state == State::Passed)
+                    .count(),
+                180
+            );
+            // Order of observations never changes any row.
+            for perm in [shuffled(&obs, 11), shuffled(&obs, 12)] {
+                assert_eq!(
+                    results::evaluate(&catalog, &bound, &perm).expect("perm"),
+                    rows
+                );
+            }
+            detected += 1;
+        }
+    }
+    assert_eq!(detected, 30);
+
+    // Reversing every control list keeps the pin and every row.
+    let text = String::from_utf8(corpus["scenarios.toml"].clone()).expect("UTF-8");
+    let reversed: String = text
+        .lines()
+        .map(|l| {
+            match l
+                .strip_prefix("controls = [")
+                .and_then(|r| r.strip_suffix(']'))
+            {
+                Some(list) => {
+                    let mut items: Vec<&str> = list.split(", ").collect();
+                    items.reverse();
+                    format!("controls = [{}]\n", items.join(", "))
+                }
+                None => format!("{l}\n"),
+            }
+        })
+        .collect();
+    assert_ne!(reversed, text);
+    let mut corpus2 = corpus.clone();
+    corpus2.insert("scenarios.toml".into(), reversed.into_bytes());
+    let (catalog2, bound2) = check(&corpus2).expect("reordered controls");
+    let mut obs = synthetic(&catalog2, &bound2, &lanes);
+    let o = obs
+        .iter_mut()
+        .find(|o| o.lane == OXC && o.id == "one_arm")
+        .expect("row");
+    o.outcome = Outcome::Unsupported("x".into());
+    let mut obs1 = clean.clone();
+    let o = obs1
+        .iter_mut()
+        .find(|o| o.lane == OXC && o.id == "one_arm")
+        .expect("row");
+    o.outcome = Outcome::Unsupported("x".into());
+    assert_eq!(
+        results::evaluate(&catalog2, &bound2, &obs).expect("evaluates"),
+        results::evaluate(&catalog, &bound, &obs1).expect("evaluates")
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Inert text cannot stand in for a call.
+//
+// The same spelling at the same coordinates inside a comment, a string, a
+// template, markup or any other inert context is not a checker call or a
+// terminal. Each substitute below keeps the exact bytes and column of the
+// call it replaces. It must be rejected as an invalid binding, or leave the
+// copy ineligible as a proof origin. Nothing may pass.
+// ---------------------------------------------------------------------------
+
+fn source_path(grammar: &str) -> String {
+    let source = bindings::source_name(grammar).unwrap_or_else(|| panic!("no source {grammar}"));
+    format!("{grammar}/{source}")
+}
+
+fn line_of(corpus: &Corpus, path: &str, n: usize) -> String {
+    let text = std::str::from_utf8(&corpus[path]).expect("UTF-8");
+    text.split('\n').nth(n - 1).expect("line").to_owned()
+}
+
+fn set_line(corpus: &mut Corpus, path: &str, n: usize, new: &str) {
+    let text = String::from_utf8(corpus[path].clone()).expect("UTF-8");
+    let mut lines: Vec<&str> = text.split('\n').collect();
+    lines[n - 1] = new;
+    corpus.insert(path.into(), lines.join("\n").into_bytes());
+}
+
+/// Inert wrappers for one grammar: (name, opener, closer). The opener
+/// overwrites the first bytes of the text before the call, so the call keeps
+/// its column; the closer ends the line.
+fn inert_forms(grammar: &str) -> Vec<(&'static str, &'static str, &'static str)> {
+    let mut forms = vec![("double_quote", "\"", "\""), ("single_quote", "'", "'")];
+    match grammar {
+        "python" => forms.extend([("hash", "#", ""), ("triple", "\"\"\"", "\"\"\"")]),
+        "ruby" => forms.extend([("hash", "#", ""), ("percent", "%q(", ")")]),
+        "php" => forms.extend([
+            ("slash", "//", ""),
+            ("hash", "#", ""),
+            ("block", "/*", "*/"),
+        ]),
+        "csharp" | "java" => forms.extend([("slash", "//", ""), ("block", "/*", "*/")]),
+        _ => forms.extend([
+            ("slash", "//", ""),
+            ("block", "/*", "*/"),
+            ("raw", "`", "`"),
+        ]),
+    }
+    forms
+}
+
+/// `text` with the call at one-based `column` wrapped in an inert form, or
+/// `None` when the text before the call is shorter than the opener.
+/// The rejection names the lexical check, not an incidental coordinate error.
+fn lexical(err: &str) -> bool {
+    [
+        "no call of guard_call",
+        "is not in a reviewed code line form",
+        "not the reviewed pin",
+    ]
+    .iter()
+    .any(|reason| err.contains(reason))
+}
+
+fn wrap_inert(text: &str, column: usize, open: &str, close: &str) -> Option<String> {
+    let prefix = &text[..column - 1];
+    (prefix.len() >= open.len()).then(|| {
+        format!(
+            "{open}{}{}{close}",
+            &prefix[open.len()..],
+            &text[column - 1..]
+        )
+    })
+}
+
+#[test]
+fn inert_same_columns() {
+    // The independent review's sixteen substitutes, byte for byte: the
+    // TypeScript and TSX `straight` checker (line 10) or terminal (line 11)
+    // moved into a line comment, block comment, string or template.
+    let (corpus, catalog, _) = corpus_ok();
+    let mut rejected = Vec::new();
+    for (grammar, file) in [
+        ("typescript", "typescript/cases.ts"),
+        ("tsx", "tsx/cases.tsx"),
+    ] {
+        for (n, token) in [(10, "requirePublisher(user, doc);"), (11, "publish(doc);")] {
+            assert_eq!(line_of(&corpus, file, n), format!("  {token}"));
+            for (name, left, right) in [
+                ("line", "//", ""),
+                ("block", "/*", "*/"),
+                ("quoted", " \"", "\";"),
+                ("template", " `", "`;"),
+            ] {
+                let mut test = corpus.clone();
+                mutations_edit(
+                    &mut test,
+                    file,
+                    &format!("  {token}"),
+                    &format!("{left}{token}{right}"),
+                );
+                let err = match check(&test) {
+                    Err(e) => e,
+                    Ok((c2, b2)) => {
+                        let target = lane(
+                            Frontend::TreeSitter,
+                            if grammar == "tsx" {
+                                "tsx"
+                            } else {
+                                "typescript"
+                            },
+                        );
+                        let obs = synthetic(&catalog, &b2, &[target]);
+                        let state = results::evaluate(&c2, &b2, &obs)
+                            .map(|rows| row(&rows, target, "straight").state);
+                        panic!("{grammar} {n} {name} accepted as data, straight {state:?}");
+                    }
+                };
+                let want = if n == 10 {
+                    "case straight: no call of guard_call \"requirePublisher\""
+                } else {
+                    "case straight: terminal 11:3 is not in a reviewed code line form"
+                };
+                assert!(err.contains(want), "{grammar} {n} {name}: {err}");
+                rejected.push(format!("{grammar} {n}:3 {name}: {err}"));
+            }
+        }
+    }
+    eprintln!(
+        "rejected {} same-column substitutes:\n{}",
+        rejected.len(),
+        rejected.join("\n")
+    );
+    assert_eq!(rejected.len(), 16);
+}
+
+#[test]
+fn inert_every_grammar() {
+    // Every grammar, every case: each eligible checker site and each terminal
+    // wrapped in each of the grammar's comment and string forms, column kept.
+    // Qualified (`auth.RequirePublisher`, `Docflow::Auth.require_publisher`),
+    // imported alias and Go `if err :=` / `err :=` / `return` forms included.
+    let (corpus, _, bound) = corpus_ok();
+    let mut terminals = 0;
+    let mut sole_guards = 0;
+    let mut arms = 0;
+    let mut arm_rejected = 0;
+    for b in &bound {
+        let grammar = bindings::SOURCES
+            .iter()
+            .map(|(g, _)| *g)
+            .find(|g| *g == b.grammar)
+            .expect("bound grammar");
+        let path = source_path(grammar);
+        let target = lane(Frontend::TreeSitter, grammar);
+        for c in b.cases.values() {
+            for (name, open, close) in inert_forms(grammar) {
+                let text = line_of(&corpus, &path, c.line);
+                let Some(new) = wrap_inert(&text, c.call_column, open, close) else {
+                    panic!("{grammar}/{} terminal prefix shorter than {name}", c.id);
+                };
+                let mut test = corpus.clone();
+                set_line(&mut test, &path, c.line, &new);
+                let err = check(&test).expect_err("inert terminal");
+                assert!(lexical(&err), "{grammar}/{} terminal {name}: {err}", c.id);
+                terminals += 1;
+                for &(line, column) in &c.guard_sites {
+                    let text = line_of(&corpus, &path, line);
+                    let Some(new) = wrap_inert(&text, column, open, close) else {
+                        panic!("{grammar}/{} guard prefix shorter than {name}", c.id);
+                    };
+                    let mut test = corpus.clone();
+                    set_line(&mut test, &path, line, &new);
+                    if c.guard_sites.len() == 1 {
+                        let err = check(&test).expect_err("sole checker made inert");
+                        assert!(lexical(&err), "{grammar}/{} {name}: {err}", c.id);
+                        sole_guards += 1;
+                        continue;
+                    }
+                    // Two eligible branches: the inert arm changes a pinned
+                    // line, so the whole binding is rejected. Were it ever
+                    // accepted, only the live arm may remain eligible.
+                    arms += 1;
+                    let (c2, b2) = match check(&test) {
+                        Ok(ok) => ok,
+                        Err(err) => {
+                            assert!(lexical(&err), "{grammar}/{} arm {name}: {err}", c.id);
+                            arm_rejected += 1;
+                            continue;
+                        }
+                    };
+                    let live: Vec<_> = c
+                        .guard_sites
+                        .iter()
+                        .copied()
+                        .filter(|&s| s != (line, column))
+                        .collect();
+                    let c2case = case(&b2, grammar, &c.id);
+                    assert_eq!(c2case.guard_sites, live, "{grammar}/{} {name}", c.id);
+                    if c2.get(&c.id).expect("scenario").expected == Expected::EstablishedUnderModel
+                    {
+                        let mut obs = synthetic(&c2, &b2, &[target]);
+                        assert_eq!(
+                            state_of(&c2, &b2, &obs, target, &c.id),
+                            State::Passed,
+                            "{grammar}/{} live arm",
+                            c.id
+                        );
+                        if let Some(o) = &mut report_mut(&mut obs, target, &c.id).origin {
+                            (o.line, o.column) = (line, column);
+                        }
+                        assert_eq!(
+                            state_of(&c2, &b2, &obs, target, &c.id),
+                            State::Failed,
+                            "{grammar}/{} dead arm {name}",
+                            c.id
+                        );
+                    }
+                }
+            }
+        }
+    }
+    eprintln!(
+        "inert terminals {terminals}, sole checkers {sole_guards}, arms {arms} ({arm_rejected} rejected outright)"
+    );
+    let forms: usize = bound.iter().map(|b| inert_forms(&b.grammar).len()).sum();
+    assert_eq!(terminals, forms * 20, "every terminal in every form");
+    assert_eq!((sole_guards, arms, arm_rejected), (738, 164, 164));
+}
+
+#[test]
+fn inert_neighbors() {
+    // A real checker call with a commented or quoted copy on the same line
+    // stays the only eligible origin; the copy fails as an origin.
+    let (corpus, _, bound) = corpus_ok();
+    let mut checked = 0;
+    for &(grammar, _) in &bindings::SOURCES {
+        let path = source_path(grammar);
+        let target = lane(Frontend::TreeSitter, grammar);
+        let straight = case(&bound, grammar, "straight");
+        let (line, column) = straight.guard_sites[0];
+        let text = line_of(&corpus, &path, line);
+        let start = column - 1;
+        let end = start + text[start..].find(')').expect("call close") + 1;
+        let copy = &text[start..end];
+        // An inert string statement: after `; ` where statements do not end
+        // in `;`, else after a space and closed with `;`.
+        let quoted = if matches!(grammar, "go" | "python" | "ruby") {
+            format!("{text}; \"{copy}\"")
+        } else {
+            format!("{text} \"{copy}\";")
+        };
+        let marker = if matches!(grammar, "python" | "ruby") {
+            "#"
+        } else {
+            "//"
+        };
+        for (name, new) in [
+            ("commented", format!("{text} {marker} {copy}")),
+            ("quoted", quoted),
+        ] {
+            let at = new.rfind(copy).expect("copy") + 1;
+            assert!(at > column);
+            let mut test = corpus.clone();
+            set_line(&mut test, &path, line, &new);
+            let (c2, b2) =
+                check(&test).unwrap_or_else(|e| panic!("{grammar} {name} neighbor rejected: {e}"));
+            assert_eq!(
+                case(&b2, grammar, "straight").guard_sites,
+                vec![(line, column)],
+                "{grammar} {name}"
+            );
+            let mut obs = synthetic(&c2, &b2, &[target]);
+            assert_eq!(
+                state_of(&c2, &b2, &obs, target, "straight"),
+                State::Passed,
+                "{grammar} {name} real call"
+            );
+            if let Some(o) = &mut report_mut(&mut obs, target, "straight").origin {
+                (o.line, o.column) = (line, at);
+            }
+            assert_eq!(
+                state_of(&c2, &b2, &obs, target, "straight"),
+                State::Failed,
+                "{grammar} {name} copy at {line}:{at}"
+            );
+            checked += 1;
+        }
+    }
+    assert_eq!(checked, 18);
+}
+
+/// Multi-line inert contexts that keep every checked line's own prefix: each
+/// opener sits on another line, or after the call. All must be rejected.
+const MULTILINE: [(&str, &str, &str, &str, &str, &str); 23] = [
+    (
+        "ts def block",
+        "typescript/cases.ts",
+        "straight(user: User, doc: Document): void {\n",
+        "straight(user: User, doc: Document): void { /*\n",
+        "  publish(doc);\n}\n",
+        "  publish(doc);\n} */\n",
+    ),
+    (
+        "ts guard tail block",
+        "typescript/cases.ts",
+        "  requirePublisher(user, doc);\n  publish(doc);\n}\n",
+        "  requirePublisher(user, doc); /*\n  publish(doc);\n}\n",
+        "export function bothArms",
+        "*/ export function bothArms",
+    ),
+    (
+        "ts terminal tail block",
+        "typescript/cases.ts",
+        "  publish(doc);\n}\n\nexport function bothArms",
+        "  publish(doc); /*\n}\n\nexport function bothArms",
+        "export function alias(",
+        "*/ export function alias(",
+    ),
+    (
+        "ts def template",
+        "typescript/cases.ts",
+        "straight(user: User, doc: Document): void {\n",
+        "straight(user: User, doc: Document): void { const t = `\n",
+        "  publish(doc);\n}\n",
+        "  publish(doc);\n`; }\n",
+    ),
+    (
+        "tsx def jsx",
+        "tsx/cases.tsx",
+        "straight(user: User, doc: Document): void {\n",
+        "straight(user: User, doc: Document): void { const v = <div>\n",
+        "  publish(doc);\n}\n",
+        "  publish(doc);\n</div>; }\n",
+    ),
+    (
+        "js backslash string",
+        "javascript/cases.js",
+        "  requirePublisher(user, doc);\n  publish(doc);\n}\n",
+        "  requirePublisher(user, doc); const s = \"a\\\n  publish(doc);\n\"; }\n",
+        "export function",
+        "export function",
+    ),
+    (
+        "js def block",
+        "javascript/cases.js",
+        "export function straight(user, doc) {\n",
+        "export function straight(user, doc) { /*\n",
+        "  publish(doc);\n}\n",
+        "  publish(doc);\n*/ }\n",
+    ),
+    (
+        "java def block",
+        "java/cases.java",
+        "static void straight(User user, Document doc) {\n",
+        "static void straight(User user, Document doc) { /*\n",
+        "        publish(doc);\n    }\n",
+        "        publish(doc);\n    */ }\n",
+    ),
+    (
+        "csharp if false",
+        "csharp/cases.cs",
+        "namespace Docflow.Publishing;\n\n",
+        "namespace Docflow.Publishing;\n#if false\n",
+        "        Publish(doc);\n    }\n\n",
+        "        Publish(doc);\n    }\n#endif\n",
+    ),
+    (
+        "csharp verbatim",
+        "csharp/cases.cs",
+        "        RequirePublisher(user, doc);\n        Publish(doc);\n",
+        "        RequirePublisher(user, doc); var s = @\"\n        Publish(doc);\n",
+        "        Publish(doc);\n    }\n",
+        "        Publish(doc);\n    \"; }\n",
+    ),
+    (
+        "go raw string",
+        "go/cases.go",
+        "\tif err := auth.RequirePublisher(user, doc); err != nil {\n\t\treturn err\n\t}\n\treturn store.Publish(doc)\n}\n",
+        "\tif err := auth.RequirePublisher(user, doc); err != nil { _ = `\n\t\treturn err\n\t}\n\treturn store.Publish(doc)\n}\n",
+        "}\n\nfunc BothArms(",
+        "}\n`\nfunc BothArms(",
+    ),
+    (
+        "go def block",
+        "go/cases.go",
+        "func Straight(user auth.User, doc *store.Document) error {\n",
+        "func Straight(user auth.User, doc *store.Document) error { /*\n",
+        "\treturn store.Publish(doc)\n}\n",
+        "\treturn store.Publish(doc)\n*/ }\n",
+    ),
+    (
+        "php def string",
+        "php/cases.php",
+        "function straight($user, $doc): void\n{\n",
+        "function straight($user, $doc): void\n{ $s = '\n",
+        "    publish($doc);\n}\n",
+        "    publish($doc);\n'; }\n",
+    ),
+    (
+        "php close tag",
+        "php/cases.php",
+        "    require_publisher($user, $doc);\n    publish($doc);\n",
+        "    require_publisher($user, $doc); ?>\n    publish($doc);\n",
+        "    publish($doc);\n}\n",
+        "    publish($doc);\n<?php }\n",
+    ),
+    (
+        "php halt",
+        "php/cases.php",
+        "    require_publisher($user, $doc);\n    publish($doc);\n}\n",
+        "    require_publisher($user, $doc);\n    publish($doc); __halt_compiler();\n}\n",
+        "function",
+        "function",
+    ),
+    (
+        "php heredoc",
+        "php/cases.php",
+        "function straight($user, $doc): void\n{\n",
+        "function straight($user, $doc): void\n{ $s = <<<TXT\n",
+        "    publish($doc);\n}\n",
+        "    publish($doc);\nTXT; }\n",
+    ),
+    (
+        "python def triple",
+        "python/cases.py",
+        "def straight(user, doc):\n",
+        "def straight(user, doc): \"\"\"\n",
+        "    publish(doc)\n\n",
+        "    publish(doc)\n\"\"\"\n",
+    ),
+    (
+        "python guard tail triple",
+        "python/cases.py",
+        "    require_publisher(user, doc)\n    publish(doc)\n\n",
+        "    require_publisher(user, doc); x = \"\"\"\n    publish(doc)\n\"\"\"\n",
+        "def",
+        "def",
+    ),
+    (
+        "python continuation",
+        "python/cases.py",
+        "    require_publisher(user, doc)\n    publish(doc)\n",
+        "    require_publisher(user, doc) \\\n    publish(doc)\n",
+        "def",
+        "def",
+    ),
+    (
+        "ruby string",
+        "ruby/cases.rb",
+        "      require_publisher(user, doc)\n      Store.publish(doc)\n    end\n",
+        "      require_publisher(user, doc); x = \"\n      Store.publish(doc)\n    end\n",
+        "    end\n\n    def both_arms(",
+        "    end\n\"\n    def both_arms(",
+    ),
+    (
+        "ruby begin",
+        "ruby/cases.rb",
+        "    include Auth\n\n    def straight(",
+        "    include Auth\n=begin\n    def straight(",
+        "      Store.publish(doc)\n    end\n\n",
+        "      Store.publish(doc)\n    end\n=end\n",
+    ),
+    (
+        "ruby heredoc",
+        "ruby/cases.rb",
+        "    def straight(user, doc)\n",
+        "    def straight(user, doc) x = <<~TXT\n",
+        "      Store.publish(doc)\n    end\n\n",
+        "      Store.publish(doc)\n    end\nTXT\n",
+    ),
+    (
+        "ruby end marker",
+        "ruby/cases.rb",
+        "    include Auth\n\n    def straight(",
+        "    include Auth\n__END__\n    def straight(",
+        "def",
+        "def",
+    ),
+];
+
+#[test]
+fn inert_multiline_context() {
+    let corpus = load_corpus();
+    let mut rejected = Vec::new();
+    for (name, path, old1, new1, old2, new2) in MULTILINE {
+        let mut test = corpus.clone();
+        mutations_edit(&mut test, path, old1, new1);
+        if old2 != new2 {
+            mutations_edit(&mut test, path, old2, new2);
+        }
+        assert_ne!(test, corpus, "{name} changed nothing");
+        let count = |c: &Corpus| c[path].iter().filter(|&&b| b == b'\n').count();
+        assert_eq!(
+            count(&test),
+            count(&corpus),
+            "{name} keeps every line number"
+        );
+        match check(&test) {
+            Ok(_) => panic!("multi-line inert context {name} accepted"),
+            Err(e) => {
+                assert!(lexical(&e), "{name}: {e}");
+                rejected.push(format!("{name}: {e}"));
+            }
+        }
+    }
+    eprintln!(
+        "rejected {} multi-line contexts:\n{}",
+        rejected.len(),
+        rejected.join("\n")
+    );
+    assert_eq!(rejected.len(), MULTILINE.len());
+}
+
+/// Plain code that keeps every lexical rule but changes what the bound lines
+/// are: a type or overload signature, a conditional, a nested declaration.
+/// (path, one-based line, replacement line); the line count is kept.
+const STRUCTURE: [(&str, &str, usize, &str); 18] = [
+    (
+        "ruby interpolated neighbor runs code",
+        "ruby/cases.rb",
+        13,
+        "      require_publisher(user, doc); \"#{require_publisher(user, doc)}\"",
+    ),
+    (
+        "php close tag in trailing comment",
+        "php/cases.php",
+        18,
+        "    require_publisher($user, $doc); // ?>",
+    ),
+    (
+        "ts def closes into interface",
+        "typescript/cases.ts",
+        9,
+        "export function straight(user: User, doc: Document): void {} interface Straight {",
+    ),
+    (
+        "ts guard tail opens interface",
+        "typescript/cases.ts",
+        10,
+        "  requirePublisher(user, doc); } interface I {",
+    ),
+    (
+        "ts guard tail overload",
+        "typescript/cases.ts",
+        10,
+        "  requirePublisher(user, doc); function",
+    ),
+    (
+        "tsx def closes into interface",
+        "tsx/cases.tsx",
+        9,
+        "export function straight(user: User, doc: Document): void {} interface Straight {",
+    ),
+    (
+        "tsx guard tail opens interface",
+        "tsx/cases.tsx",
+        10,
+        "  requirePublisher(user, doc); } interface I {",
+    ),
+    (
+        "tsx guard tail overload",
+        "tsx/cases.tsx",
+        10,
+        "  requirePublisher(user, doc); function",
+    ),
+    (
+        "js def closes into class",
+        "javascript/cases.js",
+        6,
+        "export function straight(user, doc) {} class Straight {",
+    ),
+    (
+        "java def closes into interface",
+        "java/cases.java",
+        17,
+        "    static void straight(User user, Document doc) {} interface Straight {",
+    ),
+    (
+        "csharp def closes into interface",
+        "csharp/cases.cs",
+        15,
+        "    {} interface IStraight {",
+    ),
+    (
+        "php def closes",
+        "php/cases.php",
+        17,
+        "{} function straight_dead($user, $doc) {",
+    ),
+    (
+        "python decorator replaces entry",
+        "python/cases.py",
+        7,
+        "@disabled",
+    ),
+    (
+        "ruby guard modifier false",
+        "ruby/cases.rb",
+        13,
+        "      require_publisher(user, doc) if false",
+    ),
+    (
+        "ruby guard modifier reviewed elsewhere",
+        "ruby/cases.rb",
+        13,
+        "      require_publisher(user, doc) if urgent",
+    ),
+    (
+        "go guard reindented",
+        "go/cases.go",
+        11,
+        "\t\tif err := auth.RequirePublisher(user, doc); err != nil {",
+    ),
+    (
+        "go terminal deferred",
+        "go/cases.go",
+        14,
+        "\tdefer  store.Publish(doc)",
+    ),
+    (
+        "ts terminal reindented",
+        "typescript/cases.ts",
+        11,
+        "\t publish(doc);",
+    ),
+];
+
+#[test]
+fn inert_structure() {
+    let corpus = load_corpus();
+    let mut rejected = Vec::new();
+    for (name, path, n, new) in STRUCTURE {
+        let mut test = corpus.clone();
+        assert_ne!(line_of(&corpus, path, n), new, "{name} changes its line");
+        set_line(&mut test, path, n, new);
+        let count = |c: &Corpus| c[path].iter().filter(|&&b| b == b'\n').count();
+        assert_eq!(
+            count(&test),
+            count(&corpus),
+            "{name} keeps every line number"
+        );
+        assert_ne!(test, corpus);
+        match check(&test) {
+            Ok(_) => panic!("structural substitute {name} accepted"),
+            Err(e) => {
+                assert!(lexical(&e), "{name}: {e}");
+                rejected.push(format!("{name}: {e}"));
+            }
+        }
+    }
+    eprintln!(
+        "rejected {} structural substitutes:\n{}",
+        rejected.len(),
+        rejected.join("\n")
+    );
+    assert_eq!(rejected.len(), STRUCTURE.len());
+}
+
+/// Characters that end a line or control text in some grammar: NEL, LS, PS,
+/// VT, FF, NUL, DEL, TAB and CR. See `bindings::breaks_line`.
+const LINE_BREAKS: [char; 9] = [
+    '\u{0085}', '\u{2028}', '\u{2029}', '\u{000B}', '\u{000C}', '\u{0000}', '\u{007F}', '\t', '\r',
+];
+
+fn line_break_reason(line: usize, c: char) -> String {
+    format!(
+        "line {line} holds a line terminator or control character U+{:04X}",
+        u32::from(c)
+    )
+}
+
+/// `text` with `insert` placed after its spaces and tabs of indentation.
+fn after_indent(text: &str, insert: &str) -> String {
+    let body = text.trim_start_matches([' ', '\t']);
+    format!("{}{insert}{body}", &text[..text.len() - body.len()])
+}
+
+/// The free text forms of one line: (name, new line). `free` is the free text.
+fn free_text_forms(grammar: &str, text: &str, free: &str) -> Vec<(&'static str, String)> {
+    let marker = if matches!(grammar, "python" | "ruby") {
+        "#"
+    } else {
+        "//"
+    };
+    let quoted = if matches!(grammar, "go" | "python" | "ruby") {
+        format!("{text}; \"{free}\"")
+    } else {
+        format!("{text} \"{free}\";")
+    };
+    let mut forms = vec![
+        ("line comment", format!("{text} {marker} {free}")),
+        ("inert string", quoted),
+    ];
+    if !matches!(grammar, "python" | "ruby") {
+        forms.push((
+            "prefix block",
+            after_indent(text, &format!("/* {free} */ ")),
+        ));
+    }
+    forms
+}
+
+#[test]
+fn inert_line_terminators() {
+    let (corpus, catalog, bound) = corpus_ok();
+
+    // (a) The independent review's eight cases, byte for byte: a line
+    // separator ends the TypeScript or TSX line comment, `/*` after it opens a
+    // block comment that swallows the next checked call.
+    let mut lead = 0;
+    let mut accepted_lead = Vec::new();
+    for (grammar, file) in [
+        ("typescript", "typescript/cases.ts"),
+        ("tsx", "tsx/cases.tsx"),
+    ] {
+        let target = lane(Frontend::TreeSitter, grammar);
+        for sep in ['\u{2028}', '\u{2029}'] {
+            for (id, edits) in [
+                (
+                    "straight",
+                    [
+                        (10, format!("  requirePublisher(user, doc); // a{sep}/*")),
+                        (11, "  publish(doc); // */".to_owned()),
+                    ],
+                ),
+                (
+                    "both_arms",
+                    [
+                        (16, format!("    requirePublisher(user, doc); // a{sep}/*")),
+                        (18, "    requirePublisher(user, doc); // */".to_owned()),
+                    ],
+                ),
+            ] {
+                let mut test = corpus.clone();
+                for (n, new) in &edits {
+                    let old = line_of(&corpus, file, *n);
+                    assert!(new.starts_with(old.as_str()), "{file}:{n} {old:?}");
+                    set_line(&mut test, file, *n, new);
+                }
+                match check(&test) {
+                    Ok((c2, b2)) => {
+                        let obs = synthetic(&catalog, &b2, &[target]);
+                        let state = results::evaluate(&c2, &b2, &obs)
+                            .map(|rows| row(&rows, target, id).state);
+                        accepted_lead.push(format!("{grammar} {id} {sep:?} accepted, {state:?}"));
+                    }
+                    Err(e) => {
+                        let want = line_break_reason(edits[0].0, sep);
+                        assert!(e.contains(&want), "{grammar} {id} {sep:?}: {e}");
+                    }
+                }
+                lead += 1;
+            }
+        }
+    }
+    assert_eq!(lead, 8);
+    assert!(
+        accepted_lead.is_empty(),
+        "{} of 8 accepted:\n{}",
+        accepted_lead.len(),
+        accepted_lead.join("\n")
+    );
+
+    // (b) Every grammar, every separator or control: in a trailing line
+    // comment, an inert string neighbor and (C-family) a prefix block comment,
+    // on the `straight` checker line and its terminal line. Each is rejected
+    // for the line terminator reason; the same forms with multibyte text that
+    // is no terminator stay accepted on the checker line.
+    let mut rejected = 0;
+    let mut accepted = 0;
+    for &(grammar, _) in &bindings::SOURCES {
+        let path = source_path(grammar);
+        let straight = case(&bound, grammar, "straight");
+        let guard_line = straight.guard_sites[0].0;
+        for n in [guard_line, straight.line] {
+            let text = line_of(&corpus, &path, n);
+            // TAB is whitespace to every grammar, so only the free text
+            // parts reject it (checked directly below), not the source scan.
+            for c in LINE_BREAKS.into_iter().filter(|&c| c != '\t') {
+                for (name, new) in free_text_forms(grammar, &text, &format!("a{c}b")) {
+                    let mut test = corpus.clone();
+                    set_line(&mut test, &path, n, &new);
+                    let err = check(&test)
+                        .err()
+                        .unwrap_or_else(|| panic!("{grammar}:{n} {name} {c:?} accepted"));
+                    let want = line_break_reason(n, c);
+                    assert!(err.contains(&want), "{grammar}:{n} {name} {c:?}: {err}");
+                    rejected += 1;
+                }
+            }
+        }
+        let text = line_of(&corpus, &path, guard_line);
+        for (name, new) in free_text_forms(grammar, &text, "a é b") {
+            let mut test = corpus.clone();
+            set_line(&mut test, &path, guard_line, &new);
+            let (_, b2) = check(&test)
+                .unwrap_or_else(|e| panic!("{grammar} {name} multibyte control rejected: {e}"));
+            assert_eq!(case(&b2, grammar, "straight").guard_sites.len(), 1);
+            accepted += 1;
+        }
+    }
+    // 9 grammars x 2 lines x 8 characters x 2 forms, plus 7 C-family block
+    // forms on 2 lines x 8 characters; 9 x 2 + 7 multibyte controls.
+    assert_eq!(rejected, 9 * 2 * 8 * 2 + 7 * 2 * 8);
+    assert_eq!(accepted, 9 * 2 + 7);
+
+    // (c) The C# NEL and JavaScript LS variants of the `straight` case.
+    for (grammar, sep) in [("csharp", '\u{0085}'), ("javascript", '\u{2028}')] {
+        let path = source_path(grammar);
+        let straight = case(&bound, grammar, "straight");
+        let guard_line = straight.guard_sites[0].0;
+        assert_eq!(guard_line + 1, straight.line, "{grammar}");
+        let mut test = corpus.clone();
+        let guard = line_of(&corpus, &path, guard_line);
+        let terminal = line_of(&corpus, &path, straight.line);
+        set_line(
+            &mut test,
+            &path,
+            guard_line,
+            &format!("{guard} // a{sep}/*"),
+        );
+        set_line(
+            &mut test,
+            &path,
+            straight.line,
+            &format!("{terminal} // */"),
+        );
+        let err = check(&test)
+            .err()
+            .unwrap_or_else(|| panic!("{grammar} {sep:?} variant accepted"));
+        assert!(
+            err.contains(&line_break_reason(guard_line, sep)),
+            "{grammar}: {err}"
+        );
+    }
+
+    // Each free text part rejects the characters on its own, not only through
+    // the source-wide check: trailing comment, inert string, prefix comment.
+    let mut callees = BTreeSet::new();
+    for b in &bound {
+        for c in b.cases.values() {
+            callees.insert(c.guard_call.clone());
+            callees.insert(c.site.trim_end_matches('(').to_owned());
+        }
+    }
+    let ts = case(&bound, "typescript", "straight");
+    let guard = line_of(&corpus, "typescript/cases.ts", ts.guard_sites[0].0);
+    let tail = &guard[ts.guard_sites[0].1 - 1 + ts.guard_call.len() + 1..];
+    assert_eq!(tail, "user, doc);");
+    for (free, ok) in LINE_BREAKS
+        .iter()
+        .map(|c| (format!("a{c}b"), false))
+        .chain([("a é b".to_owned(), true)])
+    {
+        for rest in [format!(" // {free}"), format!(" \"{free}\";")] {
+            let got = bindings::reviewed_tail("typescript", &format!("{tail}{rest}"), &callees);
+            assert_eq!(got.is_some(), ok, "tail {rest:?}");
+        }
+        let prefix = format!("  /* {free} */ ");
+        let got = bindings::reviewed_prefix("typescript", &prefix);
+        assert_eq!(got.is_some(), ok, "prefix {prefix:?}");
+    }
+
+    // (d) The multibyte prefix control is unchanged.
+    let mut control = corpus.clone();
+    mutations::multibyte_control(&mut control);
+    check(&control).expect("multibyte control accepted");
+    eprintln!("lead {lead}, rejected {rejected}, accepted {accepted}");
+}

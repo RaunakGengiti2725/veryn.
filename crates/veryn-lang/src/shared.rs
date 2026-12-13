@@ -1,6 +1,7 @@
 //! Shared syntax operations. Mapping describes containment and operands only.
 //! It neither resolves bindings nor implies execution or a verdict.
 mod adapters;
+pub mod lower;
 mod rules;
 pub mod scope;
 mod walk;
@@ -32,6 +33,11 @@ pub enum Kind {
     Call,
     Arguments,
     Conditional,
+    /// Adapter dispatch only. The walker specializes it from the operator token.
+    ShortCircuit,
+    And,
+    Or,
+    Nullish,
     Return,
     Loop,
     Transparent,
@@ -53,6 +59,8 @@ pub enum Role {
     Callee,
     Arguments,
     Argument,
+    Left,
+    Right,
     Test,
     Then,
     Else,

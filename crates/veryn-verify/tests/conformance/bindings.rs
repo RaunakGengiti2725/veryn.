@@ -1,0 +1,1027 @@
+//! Per-grammar bindings of the shared scenarios to idiomatic source cases.
+//!
+//! These checks are byte facts only: coordinates, token boundaries, spelling and
+//! occurrence. They are not a language parser. Syntax-level ownership and the
+//! actual call shape remain separate checks against the integrated parser.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use toml::{Table, Value};
+
+use super::catalog::{Catalog, text};
+
+/// The bound grammars and their source basenames, in grammar id order.
+pub(super) const SOURCES: [(&str, &str); 9] = [
+    ("csharp", "cases.cs"),
+    ("go", "cases.go"),
+    ("java", "cases.java"),
+    ("javascript", "cases.js"),
+    ("php", "cases.php"),
+    ("python", "cases.py"),
+    ("ruby", "cases.rb"),
+    ("tsx", "cases.tsx"),
+    ("typescript", "cases.ts"),
+];
+
+/// Files at the corpus root besides the grammar directories.
+pub(super) const ROOT_FILES: [&str; 2] = ["README.md", "scenarios.toml"];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Case {
+    pub(super) id: String,
+    pub(super) source: String,
+    pub(super) entry: String,
+    pub(super) owner: Option<String>,
+    pub(super) policy: String,
+    pub(super) sink: String,
+    /// One-based line of the terminal name.
+    pub(super) line: usize,
+    /// One-based UTF-8 byte column of the terminal name's first byte.
+    pub(super) column: usize,
+    /// One-based UTF-8 byte column where the whole call expression starts.
+    pub(super) call_column: usize,
+    pub(super) site: String,
+    pub(super) sink_symbol: String,
+    pub(super) guard_symbol: String,
+    pub(super) guard_call: String,
+    pub(super) guard_origin: Option<String>,
+    pub(super) loader_symbol: Option<String>,
+    /// Derived, not read: every `(line, column)` where the whole `guard_call`
+    /// spelling starts a call (`guard_call` then `(`, token-bounded) inside this
+    /// case's entry and before its terminal. These are the only sites a proof
+    /// origin may name. Never taken from an observation.
+    pub(super) guard_sites: Vec<(usize, usize)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Bindings {
+    pub(super) grammar: String,
+    pub(super) source: String,
+    /// Cases keyed by scenario id.
+    pub(super) cases: BTreeMap<String, Case>,
+}
+
+impl Bindings {
+    pub(super) fn case(&self, id: &str) -> Option<&Case> {
+        self.cases.get(id)
+    }
+}
+
+const REQUIRED: [&str; 12] = [
+    "call_column",
+    "column",
+    "entry",
+    "guard_call",
+    "guard_symbol",
+    "id",
+    "line",
+    "policy",
+    "sink",
+    "sink_symbol",
+    "site",
+    "source",
+];
+const OPTIONAL: [&str; 3] = ["guard_origin", "loader_symbol", "owner"];
+
+/// The expected source basename for a bound grammar.
+pub(super) fn source_name(grammar: &str) -> Option<&'static str> {
+    SOURCES
+        .iter()
+        .find(|(g, _)| *g == grammar)
+        .map(|(_, source)| *source)
+}
+
+/// Parse one grammar's `bindings.toml` and check it against its source bytes.
+pub(super) fn parse(
+    grammar: &str,
+    text_in: &str,
+    source: &[u8],
+    catalog: &Catalog,
+) -> Result<Bindings, String> {
+    let at = |e: String| format!("{grammar}/bindings.toml: {e}");
+    let basename = source_name(grammar).ok_or_else(|| at("unbound grammar".into()))?;
+    let doc: Table = text_in
+        .parse()
+        .map_err(|e| at(format!("invalid TOML: {e}")))?;
+    let keys: Vec<&str> = doc.keys().map(String::as_str).collect();
+    if keys != ["case", "grammar", "schema_version"] {
+        return Err(at(format!("top-level keys {keys:?}")));
+    }
+    match doc.get("schema_version") {
+        Some(Value::Integer(1)) => {}
+        other => return Err(at(format!("schema_version {other:?}, want 1"))),
+    }
+    let declared = text(&doc, "grammar").map_err(at)?;
+    if declared != grammar {
+        return Err(at(format!("wrong grammar {declared:?}")));
+    }
+    let src =
+        std::str::from_utf8(source).map_err(|e| at(format!("{basename} is not UTF-8: {e}")))?;
+    if !src.ends_with('\n') {
+        return Err(at(format!("{basename} must end with a newline")));
+    }
+    check_line_breaks(src).map_err(at)?;
+    let lines = Lines::new(src);
+    let Some(Value::Array(rows)) = doc.get("case") else {
+        return Err(at("case must be an array of tables".into()));
+    };
+    let mut cases = BTreeMap::new();
+    for (index, row) in rows.iter().enumerate() {
+        let Value::Table(row) = row else {
+            return Err(at(format!("case #{index}: not a table")));
+        };
+        let case = parse_case(index, row).map_err(at)?;
+        let where_ = |e: String| at(format!("case {}: {e}", case.id));
+        let scenario = catalog
+            .get(&case.id)
+            .ok_or_else(|| where_("foreign scenario id".into()))?;
+        if case.source != basename {
+            return Err(where_(format!(
+                "source {:?}, want {basename:?}",
+                case.source
+            )));
+        }
+        if case.policy != scenario.policy() {
+            return Err(where_(format!(
+                "policy {:?}, want {:?}",
+                case.policy,
+                scenario.policy()
+            )));
+        }
+        let terminal = if case.policy == "docflow.publish" {
+            "publish"
+        } else {
+            "execute"
+        };
+        if !case.sink.eq_ignore_ascii_case(terminal) || !is_ident(&case.sink) {
+            return Err(where_(format!(
+                "sink {:?} is not the {terminal} terminal",
+                case.sink
+            )));
+        }
+        if case.loader_symbol.is_some() != (case.policy == "docflow.loader") {
+            return Err(where_(
+                "loader_symbol belongs to exactly the loader cases".into(),
+            ));
+        }
+        if case.guard_origin.is_none() != scenario.dynamic_guard() {
+            return Err(where_(
+                "guard_origin is absent exactly for the computed-dispatch case".into(),
+            ));
+        }
+        check_terminal(&lines, &case).map_err(where_)?;
+        if cases.insert(case.id.clone(), case).is_some() {
+            return Err(at(format!("case #{index}: duplicate scenario id")));
+        }
+    }
+    for id in catalog.sorted_ids() {
+        if !cases.contains_key(id) {
+            return Err(at(format!("missing case {id}")));
+        }
+    }
+    check_file(grammar, &lines, &mut cases).map_err(at)?;
+    Ok(Bindings {
+        grammar: grammar.to_owned(),
+        source: basename.to_owned(),
+        cases,
+    })
+}
+
+fn parse_case(index: usize, row: &Table) -> Result<Case, String> {
+    let id = text(row, "id").map_err(|e| format!("case #{index}: {e}"))?;
+    let at = |e: String| format!("case {id}: {e}");
+    for key in row.keys() {
+        if key == "expected" || key == "causes" || key == "evidence" {
+            return Err(at(format!("expected outcome override {key:?}")));
+        }
+        if !REQUIRED.contains(&key.as_str()) && !OPTIONAL.contains(&key.as_str()) {
+            return Err(at(format!("unknown field {key:?}")));
+        }
+    }
+    let optional = |key: &str| -> Result<Option<String>, String> {
+        if row.contains_key(key) {
+            text(row, key).map(Some).map_err(at)
+        } else {
+            Ok(None)
+        }
+    };
+    Ok(Case {
+        source: text(row, "source").map_err(at)?,
+        entry: text(row, "entry").map_err(at)?,
+        owner: optional("owner")?,
+        policy: text(row, "policy").map_err(at)?,
+        sink: text(row, "sink").map_err(at)?,
+        line: position(row, "line").map_err(at)?,
+        column: position(row, "column").map_err(at)?,
+        call_column: position(row, "call_column").map_err(at)?,
+        site: text(row, "site").map_err(at)?,
+        sink_symbol: text(row, "sink_symbol").map_err(at)?,
+        guard_symbol: text(row, "guard_symbol").map_err(at)?,
+        guard_call: text(row, "guard_call").map_err(at)?,
+        guard_origin: optional("guard_origin")?,
+        loader_symbol: optional("loader_symbol")?,
+        guard_sites: Vec::new(),
+        id,
+    })
+}
+
+/// A one-based positive integer.
+fn position(row: &Table, key: &str) -> Result<usize, String> {
+    match row.get(key) {
+        Some(Value::Integer(n)) => match usize::try_from(*n) {
+            Ok(n) if n >= 1 => Ok(n),
+            _ => Err(format!("{key} {n} is not a one-based position")),
+        },
+        Some(other) => Err(format!(
+            "{key} must be an integer, found {}",
+            other.type_str()
+        )),
+        None => Err(format!("missing {key}")),
+    }
+}
+
+/// A character that ends a line or controls text in some grammar: every
+/// Unicode control (Cc: NUL, TAB, LF, VT, FF, CR, DEL, U+0080..U+009F with
+/// NEL U+0085) and the line and paragraph separators (Zl U+2028, Zp U+2029).
+/// ECMAScript ends a line comment at U+2028 and U+2029, C# also at U+0085, so
+/// such a character inside free text can turn the rest of a line into code.
+pub(super) fn breaks_line(c: char) -> bool {
+    c.is_control() || matches!(c, '\u{2028}' | '\u{2029}')
+}
+
+/// No line of a source holds a line terminator or control character other
+/// than its `\n` and tabs. A tab is whitespace in every bound grammar; the
+/// free text parts of a checked line reject it too (see [`breaks_line`]).
+fn check_line_breaks(src: &str) -> Result<(), String> {
+    for (n, line) in src.split('\n').enumerate() {
+        if let Some(c) = line.chars().find(|&c| c != '\t' && breaks_line(c)) {
+            return Err(format!(
+                "line {} holds a line terminator or control character U+{:04X}",
+                n + 1,
+                u32::from(c)
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Source text with byte offsets of each line. A line excludes its `\n`.
+pub(super) struct Lines<'a> {
+    src: &'a str,
+    /// (start, end) byte offsets of each line.
+    spans: Vec<(usize, usize)>,
+}
+
+impl<'a> Lines<'a> {
+    pub(super) fn new(src: &'a str) -> Self {
+        let mut spans = Vec::new();
+        let mut start = 0;
+        for (i, b) in src.bytes().enumerate() {
+            if b == b'\n' {
+                spans.push((start, i));
+                start = i + 1;
+            }
+        }
+        if start < src.len() {
+            spans.push((start, src.len()));
+        }
+        Self { src, spans }
+    }
+
+    fn line(&self, line: usize) -> Option<&'a str> {
+        let &(start, end) = self.spans.get(line.checked_sub(1)?)?;
+        self.src.get(start..end)
+    }
+
+    fn count(&self) -> usize {
+        self.spans.len()
+    }
+}
+
+/// Bytes that may continue an identifier. Non-ASCII bytes count as identifier
+/// bytes so that no boundary is ever assumed inside a multibyte name.
+fn ident_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_' || b == b'$' || b >= 0x80
+}
+
+/// Bytes that join a receiver or qualifier to a member name.
+fn accessor_byte(b: u8) -> bool {
+    matches!(b, b'.' | b':' | b'>' | b'\\')
+}
+
+fn is_ident(text: &str) -> bool {
+    !text.is_empty() && text.bytes().all(ident_byte)
+}
+
+/// Exact terminal coordinates: the name at `column`, the whole call at
+/// `call_column`, both on `line`, on character and token boundaries, with
+/// `site` running from the call start through the `(` after the name.
+fn check_terminal(lines: &Lines<'_>, case: &Case) -> Result<(), String> {
+    let line = lines
+        .line(case.line)
+        .ok_or_else(|| format!("line {} is out of range (1..={})", case.line, lines.count()))?;
+    let bytes = line.as_bytes();
+    let call = case.call_column - 1;
+    let name = case.column - 1;
+    let site_end = call
+        .checked_add(case.site.len())
+        .ok_or("site end overflows")?;
+    let name_end = name
+        .checked_add(case.sink.len())
+        .ok_or("name end overflows")?;
+    if site_end > bytes.len() || name_end >= bytes.len() {
+        return Err(format!(
+            "column {} or call_column {} is out of range on line {} ({} bytes)",
+            case.column,
+            case.call_column,
+            case.line,
+            bytes.len()
+        ));
+    }
+    for offset in [call, name, name_end, site_end] {
+        if !line.is_char_boundary(offset) {
+            return Err(format!(
+                "byte offset {} on line {} is not a character boundary",
+                offset + 1,
+                case.line
+            ));
+        }
+    }
+    let Some(stripped) = case.site.strip_suffix('(') else {
+        return Err(format!("site {:?} must end with '('", case.site));
+    };
+    if !stripped.ends_with(case.sink.as_str()) {
+        return Err(format!(
+            "site {:?} does not end with the sink {:?}",
+            case.site, case.sink
+        ));
+    }
+    let expect_name = call
+        .checked_add(stripped.len())
+        .and_then(|n| n.checked_sub(case.sink.len()))
+        .ok_or("site arithmetic overflows")?;
+    if name != expect_name {
+        return Err(format!(
+            "crossed coordinates: column {} with call_column {} and site {:?} puts the name at {}",
+            case.column,
+            case.call_column,
+            case.site,
+            expect_name + 1
+        ));
+    }
+    if line.get(call..site_end) != Some(case.site.as_str()) {
+        return Err(format!(
+            "site {:?} is not at {}:{}",
+            case.site, case.line, case.call_column
+        ));
+    }
+    if line.get(name..name_end) != Some(case.sink.as_str()) {
+        return Err(format!(
+            "terminal {:?} is not at {}:{}",
+            case.sink, case.line, case.column
+        ));
+    }
+    if call > 0
+        && bytes
+            .get(call - 1)
+            .is_some_and(|&b| ident_byte(b) || accessor_byte(b))
+    {
+        return Err(format!(
+            "call start {}:{} is not a token boundary",
+            case.line, case.call_column
+        ));
+    }
+    if name > call && !bytes.get(name - 1).copied().is_some_and(accessor_byte) {
+        return Err(format!(
+            "terminal {}:{} does not follow a member accessor",
+            case.line, case.column
+        ));
+    }
+    if bytes.get(name_end) != Some(&b'(') {
+        return Err(format!("terminal {:?} is not followed by '('", case.sink));
+    }
+    Ok(())
+}
+
+/// Token-bounded occurrences of `needle`, as (line, column), one-based.
+fn occurrences(lines: &Lines<'_>, needle: &str) -> Vec<(usize, usize)> {
+    let mut hits = Vec::new();
+    for n in 1..=lines.count() {
+        let Some(line) = lines.line(n) else { continue };
+        let bytes = line.as_bytes();
+        for (i, _) in line.match_indices(needle) {
+            let bounded = i == 0
+                || bytes
+                    .get(i - 1)
+                    .is_some_and(|&b| !ident_byte(b) && !accessor_byte(b));
+            if bounded {
+                hits.push((n, i + 1));
+            }
+        }
+    }
+    hits
+}
+
+/// File-level checks: distinct coordinates, every terminal occurrence bound,
+/// entries spelled once in the source and each terminal between its own entry
+/// and the next bound entry. Last, the lexical context of every checked call
+/// (see [`check_context`]).
+fn check_file(
+    grammar: &str,
+    lines: &Lines<'_>,
+    cases: &mut BTreeMap<String, Case>,
+) -> Result<(), String> {
+    let mut coords = BTreeSet::new();
+    let mut entries = BTreeMap::new();
+    let mut owners = BTreeSet::new();
+    for case in cases.values() {
+        if !coords.insert((case.line, case.column)) {
+            return Err(format!(
+                "case {}: terminal coordinate {}:{} is bound twice",
+                case.id, case.line, case.column
+            ));
+        }
+        if !is_ident(&case.entry) {
+            return Err(format!(
+                "case {}: entry {:?} is not an identifier",
+                case.id, case.entry
+            ));
+        }
+        let defs = occurrences(lines, &format!("{}(", case.entry));
+        let [(def_line, _)] = defs[..] else {
+            return Err(format!(
+                "case {}: entry {:?} is spelled {} times in the source, want 1",
+                case.id,
+                case.entry,
+                defs.len()
+            ));
+        };
+        if entries.insert(def_line, case.id.clone()).is_some() {
+            return Err(format!(
+                "case {}: entry shares a line with another entry",
+                case.id
+            ));
+        }
+        owners.insert(case.owner.as_deref());
+        for (what, needle) in [
+            ("guard_call", Some(&case.guard_call)),
+            ("guard_origin", case.guard_origin.as_ref()),
+        ] {
+            if let Some(needle) = needle
+                && !lines.src.contains(needle.as_str())
+            {
+                return Err(format!(
+                    "case {}: {what} {needle:?} is not in the source",
+                    case.id
+                ));
+            }
+        }
+    }
+    if owners.len() != 1 {
+        return Err(format!("owner differs between cases: {owners:?}"));
+    }
+    let callees = bound_callees(cases);
+    let starts: Vec<(usize, String)> = entries.into_iter().collect();
+    for (k, (def_line, id)) in starts.iter().enumerate() {
+        let def_line = *def_line;
+        let next = starts.get(k + 1).map_or(usize::MAX, |(line, _)| *line);
+        let Some(case) = cases.get_mut(id) else {
+            continue;
+        };
+        if !(def_line < case.line && case.line < next) {
+            return Err(format!(
+                "case {id}: terminal line {} is outside entry {:?} (line {def_line} up to {next})",
+                case.line, case.entry
+            ));
+        }
+        let call = format!("{}(", case.guard_call);
+        case.guard_sites = occurrences(lines, &call)
+            .into_iter()
+            .filter(|&(line, column)| {
+                def_line < line
+                    && (line < case.line || (line == case.line && column < case.call_column))
+                    && reviewed_call(
+                        grammar,
+                        lines,
+                        &callees,
+                        (line, column),
+                        call.len(),
+                        "guard",
+                    )
+                    .is_some()
+            })
+            .collect();
+        if case.guard_sites.is_empty() {
+            return Err(format!(
+                "case {id}: no call of guard_call {:?} inside entry {:?} before its terminal",
+                case.guard_call, case.entry
+            ));
+        }
+    }
+    let mut sites: BTreeMap<&str, usize> = BTreeMap::new();
+    for case in cases.values() {
+        *sites.entry(case.site.as_str()).or_default() += 1;
+    }
+    for (site, bound) in sites {
+        let found = occurrences(lines, site).len();
+        if found != bound {
+            return Err(format!(
+                "site {site:?} occurs {found} times in the source but {bound} are bound"
+            ));
+        }
+    }
+    check_context(grammar, lines, &callees, cases)
+}
+
+// ---------------------------------------------------------------------------
+// Reviewed context of checked calls.
+//
+// Spelling and coordinates alone cannot tell a call from the same bytes inside
+// a comment, a string, a template, markup, a type or overload signature or
+// other text that holds no call. This is not a parser. It accepts only the
+// reviewed line forms of these fixtures and pins everything else:
+//
+// 1. A checked call (each eligible guard site and each bound terminal) starts
+//    after spaces or tabs, at most one closed `/* ... */` comment in the
+//    C-family grammars, and then exactly one reviewed prefix for its grammar.
+// 2. Its line continues with exactly one reviewed suffix for its grammar (the
+//    arguments, `)` and statement end as the reviewed sources spell them).
+//    After that, the line may hold only a line comment, an inert single-line
+//    string statement or another call of a bound callee in reviewed form.
+// 3. Every other line of the source is pinned, by line number and exact
+//    bytes, in [`CONTEXT_PINS`]: entries, conditions, loops, handlers,
+//    closers, imports and declarations stay exactly as reviewed.
+//
+// A guard occurrence that fails 1 or 2 is not eligible as a proof origin; a
+// bound terminal that fails them is an invalid binding.
+// ---------------------------------------------------------------------------
+
+/// Grammars where `/* ... */` is a block comment.
+fn block_comments(grammar: &str) -> bool {
+    matches!(
+        grammar,
+        "csharp" | "go" | "java" | "javascript" | "php" | "tsx" | "typescript"
+    )
+}
+
+/// The line comment marker accepted at the end of a checked line.
+fn line_comment(grammar: &str) -> &'static str {
+    match grammar {
+        "python" | "ruby" => "#",
+        _ => "//",
+    }
+}
+
+/// Grammars whose reviewed statements do not end in `;`, so anything after a
+/// call on the same line starts with an explicit `; `.
+fn needs_separator(grammar: &str) -> bool {
+    matches!(grammar, "go" | "python" | "ruby")
+}
+
+/// Reviewed text between the indentation and a checked call, per grammar.
+fn reviewed_prefixes(grammar: &str) -> &'static [&'static str] {
+    match grammar {
+        "go" => &["", "err := ", "if err := ", "return "],
+        _ => &[""],
+    }
+}
+
+/// Reviewed text after a checked call's `(`, per grammar: the arguments, the
+/// closing parenthesis and the statement end exactly as the reviewed sources
+/// spell them.
+const REVIEWED_SUFFIXES: [(&str, &[&str]); 9] = [
+    (
+        "csharp",
+        &[
+            "\"UPDATE documents SET status = $1 WHERE id = $2\", new object[] { status, doc.Id });",
+            "\"UPDATE documents SET status = $1 WHERE id = $2\", new object[] { status, docId });",
+            "\"UPDATE documents SET status = $1 WHERE id = $2\", new object[] { status, other.Id });",
+            "\"UPDATE documents SET status = $1 WHERE id = $2\", new object[] { status, targetId });",
+            "doc);",
+            "reviewer, doc);",
+            "statement, new object[] { status, doc.Id });",
+            "target);",
+            "user, doc);",
+            "user, draft);",
+        ],
+    ),
+    (
+        "go",
+        &[
+            "\"UPDATE documents SET status = $1 WHERE id = $2\", []any{status, doc.ID})",
+            "\"UPDATE documents SET status = $1 WHERE id = $2\", []any{status, docID})",
+            "\"UPDATE documents SET status = $1 WHERE id = $2\", []any{status, other.ID})",
+            "\"UPDATE documents SET status = $1 WHERE id = $2\", []any{status, targetID})",
+            "doc)",
+            "doc); err != nil {",
+            "reviewer, doc); err != nil {",
+            "statement, []any{status, doc.ID})",
+            "target)",
+            "user, doc)",
+            "user, doc); err != nil {",
+            "user, draft); err != nil {",
+        ],
+    ),
+    (
+        "java",
+        &[
+            "\"UPDATE documents SET status = $1 WHERE id = $2\", List.of(status, doc.id));",
+            "\"UPDATE documents SET status = $1 WHERE id = $2\", List.of(status, docId));",
+            "\"UPDATE documents SET status = $1 WHERE id = $2\", List.of(status, other.id));",
+            "\"UPDATE documents SET status = $1 WHERE id = $2\", List.of(status, targetId));",
+            "doc);",
+            "null, user, doc);",
+            "reviewer, doc);",
+            "statement, List.of(status, doc.id));",
+            "target);",
+            "user, doc);",
+            "user, draft);",
+        ],
+    ),
+    (
+        "javascript",
+        &[
+            "\"UPDATE documents SET status = $1 WHERE id = $2\", [status, doc.id]);",
+            "\"UPDATE documents SET status = $1 WHERE id = $2\", [status, docId]);",
+            "\"UPDATE documents SET status = $1 WHERE id = $2\", [status, other.id]);",
+            "\"UPDATE documents SET status = $1 WHERE id = $2\", [status, targetId]);",
+            "doc);",
+            "reviewer, doc);",
+            "statement, [status, doc.id]);",
+            "target);",
+            "user, doc);",
+            "user, draft);",
+        ],
+    ),
+    (
+        "php",
+        &[
+            "$doc);",
+            "$reviewer, $doc);",
+            "$statement, [$status, $doc->id]);",
+            "$target);",
+            "$user, $doc);",
+            "$user, $draft);",
+            "'UPDATE documents SET status = $1 WHERE id = $2', [$status, $doc->id]);",
+            "'UPDATE documents SET status = $1 WHERE id = $2', [$status, $docId]);",
+            "'UPDATE documents SET status = $1 WHERE id = $2', [$status, $other->id]);",
+            "'UPDATE documents SET status = $1 WHERE id = $2', [$status, $targetId]);",
+        ],
+    ),
+    (
+        "python",
+        &[
+            "\"UPDATE documents SET status = $1 WHERE id = $2\", [status, doc.id])",
+            "\"UPDATE documents SET status = $1 WHERE id = $2\", [status, doc_id])",
+            "\"UPDATE documents SET status = $1 WHERE id = $2\", [status, other.id])",
+            "\"UPDATE documents SET status = $1 WHERE id = $2\", [status, target_id])",
+            "doc)",
+            "reviewer, doc)",
+            "statement, [status, doc.id])",
+            "target)",
+            "user, doc)",
+            "user, draft)",
+        ],
+    ),
+    (
+        "ruby",
+        &[
+            "'UPDATE documents SET status = $1 WHERE id = $2', [status, doc.id])",
+            "'UPDATE documents SET status = $1 WHERE id = $2', [status, doc_id])",
+            "'UPDATE documents SET status = $1 WHERE id = $2', [status, other.id])",
+            "'UPDATE documents SET status = $1 WHERE id = $2', [status, target_id])",
+            "doc)",
+            "kind, user, doc)",
+            "reviewer, doc)",
+            "statement, [status, doc.id])",
+            "target)",
+            "user, doc)",
+            "user, doc) if urgent",
+            "user, draft)",
+        ],
+    ),
+    (
+        "tsx",
+        &[
+            "\"UPDATE documents SET status = $1 WHERE id = $2\", [status, doc.id]);",
+            "\"UPDATE documents SET status = $1 WHERE id = $2\", [status, docId]);",
+            "\"UPDATE documents SET status = $1 WHERE id = $2\", [status, other.id]);",
+            "\"UPDATE documents SET status = $1 WHERE id = $2\", [status, targetId]);",
+            "doc);",
+            "reviewer, doc);",
+            "statement, [status, doc.id]);",
+            "target);",
+            "user, doc);",
+            "user, draft);",
+        ],
+    ),
+    (
+        "typescript",
+        &[
+            "\"UPDATE documents SET status = $1 WHERE id = $2\", [status, doc.id]);",
+            "\"UPDATE documents SET status = $1 WHERE id = $2\", [status, docId]);",
+            "\"UPDATE documents SET status = $1 WHERE id = $2\", [status, other.id]);",
+            "\"UPDATE documents SET status = $1 WHERE id = $2\", [status, targetId]);",
+            "doc);",
+            "reviewer, doc);",
+            "statement, [status, doc.id]);",
+            "target);",
+            "user, doc);",
+            "user, draft);",
+        ],
+    ),
+];
+
+fn reviewed_suffixes(grammar: &str) -> &'static [&'static str] {
+    REVIEWED_SUFFIXES
+        .iter()
+        .find(|(g, _)| *g == grammar)
+        .map_or(&[], |(_, s)| *s)
+}
+
+/// The byte length of one closed single-line string at the start of `text`:
+/// a quote, inert content (no quote, `\`, `{`, `}`, `#`, line terminator or
+/// control character, see [`breaks_line`]) and the same
+/// quote, not doubled.
+fn inert_string(text: &str) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let quote = *bytes.first()?;
+    if quote != b'"' && quote != b'\'' {
+        return None;
+    }
+    let len = bytes[1..].iter().position(|&c| c == quote)?;
+    let content = &bytes[1..=len];
+    if content.is_empty()
+        || content
+            .iter()
+            .any(|c| matches!(c, b'"' | b'\'' | b'\\' | b'{' | b'}' | b'#'))
+        || text[1..=len].contains(breaks_line)
+    {
+        return None;
+    }
+    let end = len + 2;
+    (bytes.get(end) != Some(&quote)).then_some(end)
+}
+
+/// The text after a checked call's `(`: one reviewed suffix, then only
+/// reviewed neighbors (see [`reviewed_rest`]). Returns the longest suffix that
+/// fits, which the context pin then fixes per checked call.
+pub(super) fn reviewed_tail(
+    grammar: &str,
+    tail: &str,
+    callees: &BTreeSet<String>,
+) -> Option<&'static str> {
+    reviewed_suffixes(grammar)
+        .iter()
+        .copied()
+        .filter(|suffix| {
+            tail.strip_prefix(suffix)
+                .is_some_and(|rest| reviewed_rest(grammar, rest, callees, 0))
+        })
+        .max_by_key(|suffix| suffix.len())
+}
+
+/// What may follow a reviewed suffix on the same line: nothing, a line comment
+/// (no `\`, `?`, line terminator or control character), or, after a space (`; ` in grammars without `;`
+/// statements), an inert string statement or another bound callee's call in
+/// reviewed form, then the same again.
+fn reviewed_rest(grammar: &str, rest: &str, callees: &BTreeSet<String>, depth: usize) -> bool {
+    if rest.is_empty() {
+        return true;
+    }
+    let spaced = rest.trim_start_matches(' ');
+    if spaced.len() < rest.len()
+        && let Some(comment) = spaced.strip_prefix(line_comment(grammar))
+    {
+        return !comment.contains(['\\', '?']) && !comment.contains(breaks_line);
+    }
+    if depth >= 4 {
+        return false;
+    }
+    let item = if needs_separator(grammar) {
+        rest.strip_prefix("; ")
+    } else {
+        rest.strip_prefix(' ')
+    };
+    let Some(item) = item else {
+        return false;
+    };
+    if let Some(end) = inert_string(item) {
+        let after = &item[end..];
+        let after = if needs_separator(grammar) {
+            after
+        } else {
+            after.strip_prefix(';').unwrap_or("\u{0}")
+        };
+        return reviewed_rest(grammar, after, callees, depth + 1);
+    }
+    callees.iter().any(|callee| {
+        item.strip_prefix(callee.as_str())
+            .and_then(|s| s.strip_prefix('('))
+            .is_some_and(|tail| {
+                reviewed_suffixes(grammar).iter().any(|suffix| {
+                    tail.strip_prefix(suffix)
+                        .is_some_and(|r| reviewed_rest(grammar, r, callees, depth + 1))
+                })
+            })
+    })
+}
+
+/// The text before a checked call is indentation, at most one closed block
+/// comment in the C-family grammars, then exactly one reviewed prefix.
+/// Returns the indentation and the reviewed prefix, which the context pin
+/// then fixes per checked call.
+pub(super) fn reviewed_prefix<'p>(grammar: &str, prefix: &'p str) -> Option<(&'p str, &'p str)> {
+    let mut rest = prefix.trim_start_matches([' ', '\t']);
+    let indent = &prefix[..prefix.len() - rest.len()];
+    if block_comments(grammar)
+        && let Some(open) = rest.strip_prefix("/*")
+    {
+        let end = open.find("*/")?;
+        if open[..end].contains(['\\', '?']) || open[..end].contains(breaks_line) {
+            return None;
+        }
+        rest = open[end + 2..].trim_start_matches([' ', '\t']);
+    }
+    reviewed_prefixes(grammar)
+        .contains(&rest)
+        .then_some((indent, rest))
+}
+
+/// Every callee a checked line may call: each case's `guard_call` and the
+/// callee part of each terminal `site`.
+fn bound_callees(cases: &BTreeMap<String, Case>) -> BTreeSet<String> {
+    let mut callees = BTreeSet::new();
+    for case in cases.values() {
+        callees.insert(case.guard_call.clone());
+        if let Some(callee) = case.site.strip_suffix('(') {
+            callees.insert(callee.to_owned());
+        }
+    }
+    callees
+}
+
+/// The reviewed form of one checked call: line, indentation, prefix and
+/// suffix. Pinned with the context.
+type Form = (usize, String, &'static str, String, &'static str);
+
+/// A call spelled `width` bytes from `line:column` through its `(` sits in a
+/// reviewed line form: a reviewed prefix before it and a reviewed tail after.
+fn reviewed_call(
+    grammar: &str,
+    lines: &Lines<'_>,
+    callees: &BTreeSet<String>,
+    (line, column): (usize, usize),
+    width: usize,
+    kind: &'static str,
+) -> Option<Form> {
+    let text = lines.line(line)?;
+    let start = column.checked_sub(1)?;
+    let prefix = text.get(..start)?;
+    let tail = text.get(start.checked_add(width)?..)?;
+    let (indent, keyword) = reviewed_prefix(grammar, prefix)?;
+    let suffix = reviewed_tail(grammar, tail, callees)?;
+    Some((line, indent.to_owned(), kind, keyword.to_owned(), suffix))
+}
+
+/// Reviewed context pins: BLAKE3 over the line count, every line that holds
+/// no checked call (by one-based line number and exact bytes) and the reviewed
+/// form of every checked call (line, indentation, kind, prefix and suffix).
+pub(super) const CONTEXT_PINS: [(&str, &str); 9] = [
+    (
+        "csharp",
+        "87f80bc0eb39b4c36123570a7b348e5ff627af84f4485c2dc68066bb2a17173a",
+    ),
+    (
+        "go",
+        "13d3c97e90019ef1478e1bc391024bc3471d08a4ccbe16b8ead3a9374e21257f",
+    ),
+    (
+        "java",
+        "a04984b86e58f214e2c17b2687cd8e667e3702936027fd356447f3ffc199f489",
+    ),
+    (
+        "javascript",
+        "54ee69fdda1831ba2b2bac0b48fb34b6a0c95678e74c1d94370ee87601c5fe5a",
+    ),
+    (
+        "php",
+        "d9000ad8e31993997c56739e2cfe3abccc13e805adb49ebb3a0974f2ddbc2733",
+    ),
+    (
+        "python",
+        "2e1d1ce821f5e542c4cad744cb5cb7e96dd8f73857b4b57bee191435e7daa3cd",
+    ),
+    (
+        "ruby",
+        "f7501ea31822912ced62dead21dde673423fad75c5de228bf47335e98285d03d",
+    ),
+    (
+        "tsx",
+        "1f119df38daa97f77f8b6bb872982b5896fa6c4e2d14c17437738dbdcdcfc012",
+    ),
+    (
+        "typescript",
+        "5554d88614ee84a330f8341484e5b8444afb5b44a26bffdcd2a3ff6addd5f754",
+    ),
+];
+
+/// The digest a context pin covers, and how many lines it pins whole.
+pub(super) fn context_digest(lines: &Lines<'_>, forms: &BTreeSet<Form>) -> (usize, String) {
+    let checked: BTreeSet<usize> = forms.iter().map(|f| f.0).collect();
+    let mut hasher = blake3::Hasher::new();
+    let put = |h: &mut blake3::Hasher, bytes: &[u8]| {
+        h.update(&(bytes.len() as u64).to_le_bytes());
+        h.update(bytes);
+    };
+    hasher.update(&(lines.count() as u64).to_le_bytes());
+    let mut pinned = 0;
+    for n in 1..=lines.count() {
+        let Some(text) = lines.line(n) else { continue };
+        if checked.contains(&n) {
+            continue;
+        }
+        pinned += 1;
+        hasher.update(&(n as u64).to_le_bytes());
+        put(&mut hasher, text.as_bytes());
+    }
+    for (line, indent, kind, keyword, suffix) in forms {
+        hasher.update(&(*line as u64).to_le_bytes());
+        for part in [indent.as_str(), kind, keyword.as_str(), suffix] {
+            put(&mut hasher, part.as_bytes());
+        }
+    }
+    (pinned, hasher.finalize().to_hex().to_string())
+}
+
+/// Terminals in reviewed line forms, then the reviewed context pin.
+fn check_context(
+    grammar: &str,
+    lines: &Lines<'_>,
+    callees: &BTreeSet<String>,
+    cases: &BTreeMap<String, Case>,
+) -> Result<(), String> {
+    let mut forms = BTreeSet::new();
+    for case in cases.values() {
+        let at = (case.line, case.call_column);
+        let Some(form) = reviewed_call(grammar, lines, callees, at, case.site.len(), "terminal")
+        else {
+            let text = lines.line(case.line).unwrap_or_default();
+            return Err(format!(
+                "case {}: terminal {}:{} is not in a reviewed code line form ({text:?})",
+                case.id, case.line, case.call_column
+            ));
+        };
+        forms.insert(form);
+        for &site in &case.guard_sites {
+            let width = case.guard_call.len() + 1;
+            let form = reviewed_call(grammar, lines, callees, site, width, "guard")
+                .ok_or_else(|| format!("case {}: guard site {site:?} lost its form", case.id))?;
+            forms.insert(form);
+        }
+    }
+    let (pinned, digest) = context_digest(lines, &forms);
+    let pin = CONTEXT_PINS
+        .iter()
+        .find(|(g, _)| *g == grammar)
+        .map(|(_, pin)| *pin);
+    if pin != Some(digest.as_str()) {
+        return Err(format!(
+            "context of {pinned} lines without a checked call or of a checked call's form has digest {digest}, not the reviewed pin"
+        ));
+    }
+    Ok(())
+}
+
+/// Every bound grammar, read from a memory snapshot of the corpus directory.
+///
+/// The snapshot maps `/`-separated relative paths to bytes. It must hold exactly
+/// the root files and one bindings and source pair per bound grammar.
+pub(super) fn parse_corpus(
+    corpus: &BTreeMap<String, Vec<u8>>,
+    catalog: &Catalog,
+) -> Result<Vec<Bindings>, String> {
+    let mut want: BTreeSet<String> = ROOT_FILES.iter().map(|f| (*f).to_owned()).collect();
+    for (grammar, source) in SOURCES {
+        want.insert(format!("{grammar}/bindings.toml"));
+        want.insert(format!("{grammar}/{source}"));
+    }
+    for path in corpus.keys() {
+        if !want.contains(path) {
+            return Err(format!("foreign path {path:?} in the corpus"));
+        }
+    }
+    if let Some(path) = want.iter().find(|p| !corpus.contains_key(*p)) {
+        return Err(format!("missing path {path:?} in the corpus"));
+    }
+    let mut out = Vec::with_capacity(SOURCES.len());
+    for (grammar, source) in SOURCES {
+        let get = |name: String| corpus.get(&name).ok_or(format!("missing {name}"));
+        let toml_bytes = get(format!("{grammar}/bindings.toml"))?;
+        let toml_text = std::str::from_utf8(toml_bytes)
+            .map_err(|e| format!("{grammar}/bindings.toml is not UTF-8: {e}"))?;
+        let src = get(format!("{grammar}/{source}"))?;
+        out.push(parse(grammar, toml_text, src, catalog)?);
+    }
+    Ok(out)
+}

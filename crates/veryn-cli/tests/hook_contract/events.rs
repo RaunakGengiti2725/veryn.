@@ -1,6 +1,7 @@
-use super::report;
+use super::{project, report};
 use std::{collections::BTreeSet, process::Output};
 use veryn_core::id::{ContentDigest, RepoPath};
+use veryn_core::report::project::ProjectReport;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Reason {
@@ -57,6 +58,7 @@ impl Event {
 #[derive(Default)]
 pub struct Simulator {
     sent: BTreeSet<(String, ContentDigest, RepoPath)>,
+    project_sent: BTreeSet<(String, ContentDigest, RepoPath)>,
 }
 
 impl Simulator {
@@ -68,14 +70,37 @@ impl Simulator {
         if !output.status.success() {
             return Outcome::Unavailable(Reason::Exit(output.status.code()));
         }
-        // Validate before deduplication: even a repeat can carry stale data.
-        match report::brief(&output.stdout, event.snapshot, &event.path) {
+        let brief = report::brief(&output.stdout, event.snapshot, &event.path);
+        Self::deliver(&mut self.sent, event, brief)
+    }
+
+    pub fn respond_project(
+        &mut self,
+        event: Result<Event, Reason>,
+        report: &ProjectReport,
+    ) -> Outcome {
+        let event = match event {
+            Ok(event) => event,
+            Err(reason) => return Outcome::Unavailable(reason),
+        };
+        if event.snapshot != report.inputs().project_digest {
+            return Outcome::Unavailable(Reason::Stale);
+        }
+        let brief = project::brief(report, &event.path);
+        Self::deliver(&mut self.project_sent, event, brief)
+    }
+
+    // Validate before deduplication: even a repeat can carry stale data.
+    fn deliver(
+        sent: &mut BTreeSet<(String, ContentDigest, RepoPath)>,
+        event: Event,
+        brief: Result<Option<Vec<u8>>, Reason>,
+    ) -> Outcome {
+        match brief {
             Err(reason) => Outcome::Unavailable(reason),
             Ok(Some(bytes))
                 if matches!(event.kind, Kind::BeforeEdit)
-                    && self
-                        .sent
-                        .insert((event.session, event.snapshot, event.path)) =>
+                    && sent.insert((event.session, event.snapshot, event.path)) =>
             {
                 Outcome::Brief(bytes)
             }

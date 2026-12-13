@@ -3,6 +3,8 @@
 mod events;
 #[path = "hook_contract/opt_in.rs"]
 mod opt_in;
+#[path = "hook_contract/project.rs"]
+mod project;
 #[path = "hook_contract/report.rs"]
 mod report;
 
