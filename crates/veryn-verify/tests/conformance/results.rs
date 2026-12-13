@@ -1,8 +1,10 @@
 //! Conformance lanes, observations and the comparison of recorded outcomes
 //! against the shared catalog.
 //!
-//! Nothing here runs a frontend. The inventory holds only explicit `NotRun`
-//! entries until real adapters are connected. Synthetic reports exercise the
+//! Nothing here runs a frontend. The inventory holds one explicit `NotRun`
+//! placeholder per lane and scenario. The Oxc lane's placeholders are replaced
+//! by the real Oxc route observations from `oxc.rs`; the tree-sitter lanes are
+//! not connected yet and stay `NotRun`. Synthetic reports exercise the
 //! comparison logic in tests only and are never conformance results.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -164,8 +166,9 @@ fn lane_bindings(lane: Lane, bindings: &[Bindings]) -> Option<&Bindings> {
     bindings.iter().find(|b| b.grammar == lane.grammar)
 }
 
-/// The current inventory: one explicit `NotRun` per lane and scenario, because
-/// no adapter is connected to this harness yet.
+/// The placeholder inventory: one explicit `NotRun` per lane and scenario. The
+/// harness replaces the Oxc lane's rows with real Oxc route observations; the
+/// tree-sitter lanes have no connected adapter yet, so their rows stay `NotRun`.
 pub(super) fn inventory(catalog: &Catalog, bindings: &[Bindings]) -> Vec<Observation> {
     let mut out = Vec::new();
     for lane in lanes() {

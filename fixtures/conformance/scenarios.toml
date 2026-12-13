@@ -173,7 +173,7 @@ id = "distinct_join"
 feature = "branching"
 description = "Each alternative checks and chooses its own document, and the merged choice is published after the join."
 expected = "Unknown"
-causes = ["JoinApproximation"]
+causes = ["UnsupportedConstruct"]
 evidence = "none"
 controls = ["both_arms", "one_arm"]
 

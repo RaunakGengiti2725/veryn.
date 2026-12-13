@@ -143,28 +143,6 @@ fn gap(r: &Run) {
     );
 }
 
-/// Observed outcomes that differ from the table and are not covered by this
-/// lane. Each is weaker than the table, never a grant.
-fn deviation(c: &Case, r: &Run) -> bool {
-    if c.name == DISTINCT_JOIN.name {
-        // A join that selects distinct guarded documents gains no common
-        // fact and has no missing-fact path, so it stays Unknown with
-        // UnsupportedConstruct (D126; the Oxc route agrees) in every grammar.
-        // The catalog row names JoinApproximation; that cause is settled
-        // separately.
-        never_proves(r);
-        let task = one(r);
-        assert_eq!(
-            task.state,
-            TaskState::Unknown(vec![Cause::UnsupportedConstruct])
-        );
-        assert!(evidence(task).fact_origins.is_empty());
-        assert_eq!(evidence(task).path_witness, None);
-        return true;
-    }
-    false
-}
-
 /// (TypeScript and TSX, Python) witness pins.
 fn by(
     g: Grammar,
@@ -249,16 +227,16 @@ fn branch_early_exit() {
 
 #[test]
 fn branch_distinct_join() {
+    // A join that selects distinct guarded documents gains no common fact and
+    // has no missing-fact path, so it stays Unknown with UnsupportedConstruct
+    // (D126) in every grammar.
     for g in ALL {
         let r = case(g, &DISTINCT_JOIN);
         never_proves(&r);
-        if deviation(&DISTINCT_JOIN, &r) {
-            continue;
-        }
         let task = one(&r);
         assert_eq!(
             task.state,
-            TaskState::Unknown(vec![Cause::JoinApproximation])
+            TaskState::Unknown(vec![Cause::UnsupportedConstruct])
         );
         assert!(evidence(task).fact_origins.is_empty());
         assert_eq!(evidence(task).path_witness, None);
