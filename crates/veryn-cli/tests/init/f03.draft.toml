@@ -1,0 +1,30 @@
+# veryn. starter policy draft. Every proposal below is UNCONFIRMED.
+#
+# veryn init wrote this file from call names alone. It is not proof, and
+# veryn analyze never reads it: analyze reads only policy.toml.
+# To use a proposal, check it against your code, uncomment it, replace every
+# EDIT value, and save the result as policy.toml.
+
+schema_version = 0
+
+# Proposed entrypoint (UNCONFIRMED): exported function that calls a proposed sink.
+# [[entrypoint]]
+# match = { file = "src/workspace.ts", export = "updateWorkspace" }
+# principal = "param:0"  # EDIT: the parameter that holds the acting user
+
+# Proposed guard (UNCONFIRMED): name starts with "require". 1 call site, first at src/workspace.ts:7:27.
+# [[guard]]
+# callee = { import = "./auth", name = "requireServiceWrite" }
+# kind = "throws"  # EDIT: throws, async_throws, returns_bool, async_returns_bool or returns_checked
+# establishes = { pred = "ServiceWrite", args = ["arg:0"] }  # EDIT: predicate and argument roles
+
+# Proposed guard (UNCONFIRMED): name starts with "require". 1 call site, first at src/workspace.ts:8:27.
+# [[guard]]
+# callee = { import = "./auth", name = "requireWorkspaceAdmin" }
+# kind = "throws"  # EDIT: throws, async_throws, returns_bool, async_returns_bool or returns_checked
+# establishes = { pred = "WorkspaceAdmin", args = ["arg:0"] }  # EDIT: predicate and argument roles
+
+# Proposed sink (UNCONFIRMED): name starts with "query". 1 call site, first at src/workspace.ts:9:9.
+# [[sink]]
+# callee = { import = "./db", name = "db", method = "query" }
+# EDIT: add either the SQL form (sql_arg, params_arg, dialect, [sink.tables.<table>]) or an explicit action and resource. See docs/init.md.

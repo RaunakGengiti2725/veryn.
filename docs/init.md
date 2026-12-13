@@ -1,0 +1,111 @@
+# `veryn init`: a starter policy draft
+
+```
+veryn init <dir> [--print] [--force]
+```
+
+`veryn init` reads the source files in `<dir>` and writes a draft policy to
+`<dir>/policy.draft.toml`. Every entry in the draft is a proposal, and every proposal is
+UNCONFIRMED. A proposal comes from the name of a called function. It is a guess about
+what your code might mean, not a result of analysis, and never proof of anything.
+
+## What init does
+
+- It captures the project the same way `veryn analyze` does.
+- It reads TypeScript files (`.ts`, `.mts`, `.cts`, but not `.d.ts`) and looks at the
+  calls in them.
+- It writes `policy.draft.toml`. With `--print` it writes the draft to standard output
+  instead and creates no file.
+- Without `--print` it prints a short summary: the number of proposals and one line for
+  each proposal.
+
+## What init does not do
+
+- It never creates, reads, edits or replaces `policy.toml`.
+- `veryn analyze` never reads `policy.draft.toml`. A draft cannot change any result
+  until a person turns it into `policy.toml`.
+- It never replaces an existing `policy.draft.toml` unless you pass `--force`, and even
+  then it only replaces a regular file. It refuses a symbolic link or a directory.
+- It proposes nothing for other languages in this version. Files in other languages are
+  counted at the end of the draft under "Not scanned".
+- It never proposes loaders, implications, predicates or non-guards. Those always come
+  from a person.
+- It does not guess how a guard behaves. Every proposed guard says `kind = "throws"`
+  and must be checked.
+
+## How a proposal is chosen
+
+init only looks at a call when all of these hold:
+
+- the call is not a construction (`new X()`),
+- the callee is a statically resolved import with a runtime origin, such as
+  `import { requireAdmin } from "./auth"` or `import * as auth from "./auth"`,
+- the call does not pass spread arguments,
+- the callee is the import itself or one member of it (`db.query`, but not
+  `db.raw.query`).
+
+Calls to local functions, calls through optional chaining (`auth.check?.()`), computed
+calls (`obj[name]()`) and any other call give no proposal.
+
+The matched name is the member name if there is one (`query` in `db.query`), otherwise
+the imported name.
+
+### Lexicons
+
+- Guard words, in this order: `require`, `ensure`, `assert`, `check`, `authorize`,
+  `authorise`, `verify`, `can`, `has`, `must`, `guard`, `permit`, `allow`.
+- Sink words, in this order: `query`, `execute`, `exec`, `raw`, `run`, `insert`,
+  `update`, `delete`, `destroy`, `remove`, `save`, `create`, `upsert`, `write`.
+
+Guard words are checked first. A name that matches a guard word is a guard proposal and
+never a sink proposal, so `canDelete` is a guard. The reported word is the first word in
+the list that matches.
+
+### Word-boundary rule
+
+A name matches a lexicon word `w` when it equals `w`, or starts with `w` and the next
+character is an ASCII uppercase letter, `_` or an ASCII digit. So `checkOut`,
+`check_out`, `check2` and `check` match `check`; `checkout`, `checker` and `Check` do
+not. The match is case-sensitive.
+
+### Proposed predicate name
+
+A guard proposal suggests a predicate name, which is only a placeholder to edit. It is
+the rest of the name after the matched word, with leading `_` characters removed and the
+first letter uppercased: `requireServiceWrite` gives `ServiceWrite` and `require_admin`
+gives `Admin`. When nothing is left, or what is left starts with a digit, the whole name
+with its first letter uppercased is used instead: `require` gives `Require`, `require_`
+gives `Require_` and `assert2` gives `Assert2`.
+
+### Entrypoints
+
+An exported function is proposed as an entrypoint when it calls at least one proposed
+sink. An exported function that only calls guards is not proposed. A default export is
+skipped and counted at the end of the draft, because default-export entrypoints have no
+agreed name yet.
+
+## Reading the draft
+
+The only active line in the draft is `schema_version = 0`. Every proposal is commented
+out, and each one says why it was proposed, how many call sites it has and where the
+first one is. Values marked `EDIT` are placeholders.
+
+The end of the draft may list:
+
+- `Not scanned`: files in other languages, counted by language.
+- `Could not scan`: TypeScript files the frontend could not read, with the reason.
+- `Default exports skipped`: how many default exports were left out.
+
+## Turning a draft into a policy
+
+1. Read each proposal and check it against your code. Delete the ones that are wrong.
+2. Uncomment the ones you keep.
+3. Replace every `EDIT` value. For a guard, set the real `kind` and the predicate and
+   argument roles it establishes. For a sink, add either the SQL form (`sql_arg`,
+   `params_arg`, `dialect` and `[sink.tables.<table>]`) or an explicit action and
+   resource. For an entrypoint, set the parameter that holds the acting user.
+4. Add the predicates, loaders and implications your project needs. init never proposes
+   them.
+5. Save the result as `policy.toml` and run `veryn analyze <dir>`.
+
+Until step 5, nothing in the draft affects any result.
