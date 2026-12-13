@@ -5,6 +5,7 @@ mod gcc;
 mod hook;
 mod init;
 mod project;
+mod stats;
 mod summary;
 
 use std::{
@@ -36,6 +37,7 @@ struct Options<'a> {
     coverage: bool,
     threads: Option<usize>,
     seed: Option<u64>,
+    stats_out: Option<&'a Path>,
 }
 
 fn decimal<T: FromStr>(value: &OsStr) -> Option<T> {
@@ -72,11 +74,19 @@ fn parse(args: &[OsString]) -> Option<Options<'_>> {
         _ => return None,
     };
     let (mut pretty, mut threads, mut seed) = (false, None, None);
+    let mut stats_out = None;
     let mut rest = options.iter();
     while let Some(option) = rest.next() {
         match option.to_str()? {
             "--coverage" if !coverage => coverage = true,
             "--pretty" if !pretty => pretty = true,
+            "--stats-out" if stats_out.is_none() => {
+                let path = rest.next()?;
+                if path.is_empty() || path.as_encoded_bytes().starts_with(b"-") {
+                    return None;
+                }
+                stats_out = Some(Path::new(path));
+            }
             "--threads" if threads.is_none() => {
                 let n = decimal(rest.next()?)?;
                 if !cold::Driver::supports_threads(n) {
@@ -100,6 +110,7 @@ fn parse(args: &[OsString]) -> Option<Options<'_>> {
         coverage,
         threads,
         seed,
+        stats_out,
     })
 }
 
@@ -118,23 +129,28 @@ fn analyze(
     };
     let driver = cold::Driver::new(threads)?;
     let report = driver.analyze_project_observed(&snapshot, options.seed, observe)?;
-    if !options.coverage
+    let document = if !options.coverage
         && report.legacy_output_eligible()
         && let Some(inner) = report.analysis()
     {
-        return Ok(match options.format {
+        match options.format {
             Format::Json { pretty: true } => to_pretty_document(inner),
             Format::Json { pretty: false } => to_compact_document(inner),
             Format::Summary => summary::render(inner),
             Format::Gcc => gcc::render(inner),
-        });
+        }
+    } else {
+        match options.format {
+            Format::Json { pretty: true } => to_pretty_document(&report),
+            Format::Json { pretty: false } => to_compact_document(&report),
+            Format::Summary => project::render(&report, false),
+            Format::Gcc => project::render(&report, true),
+        }
+    };
+    if let Some(path) = options.stats_out {
+        std::fs::write(path, to_compact_document(&stats::from_report(&report)))?;
     }
-    Ok(match options.format {
-        Format::Json { pretty: true } => to_pretty_document(&report),
-        Format::Json { pretty: false } => to_compact_document(&report),
-        Format::Summary => project::render(&report, false),
-        Format::Gcc => project::render(&report, true),
-    })
+    Ok(document)
 }
 
 fn write_report(options: Options<'_>) -> Result<(), Box<dyn std::error::Error>> {
@@ -161,7 +177,7 @@ fn main() -> ExitCode {
     }
     let Some(options) = parse(&args) else {
         eprintln!(
-            "usage: veryn analyze <dir> [--coverage] [--format <json|summary|gcc> [--pretty] [--threads <n>]]"
+            "usage: veryn analyze <dir> [--coverage] [--format <json|summary|gcc> [--pretty] [--threads <n>] [--stats-out <path>]]"
         );
         eprintln!("{}", diff::USAGE);
         eprintln!("{}", init::USAGE);

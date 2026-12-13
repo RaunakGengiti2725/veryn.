@@ -37,6 +37,44 @@ impl Chains {
         chains
     }
 
+    pub fn optional_calls(
+        &self,
+        ops: &[Operation],
+        sites: &[Option<(usize, InstrRef)>],
+    ) -> BTreeSet<usize> {
+        let mut calls = BTreeSet::new();
+        if self.tests.is_empty() {
+            return calls;
+        }
+        // Reverse preorder carries each link outwards once. Parentheses stop
+        // control-flow bypass but preserve the optional origin of a callee.
+        let mut linked = vec![false; ops.len()];
+        for &i in self.tests.keys() {
+            linked[i] = true;
+        }
+        for (i, op) in ops.iter().enumerate().rev() {
+            if !linked[i] {
+                continue;
+            }
+            if let Some(site) = op.call
+                && sites[site].is_some()
+            {
+                calls.insert(site);
+            }
+            if let Some(p) = op.parent
+                && matches!(
+                    (ops[p].kind, op.role),
+                    (Kind::Member, Role::Receiver)
+                        | (Kind::Call, Role::Callee)
+                        | (Kind::Transparent, Role::Value)
+                )
+            {
+                linked[p] = true;
+            }
+        }
+        calls
+    }
+
     pub fn ends_inside(&self, c: usize, t: &Tree<'_>) -> bool {
         self.roots
             .range(c..)
