@@ -272,6 +272,23 @@ fn shared_recovery() {
         }
     }
     let unit = mapped(Grammar::Typescript, "let x;");
+    assert!(unit.index.complete && unit.complete);
+    let (id, decl) = unit
+        .operations
+        .iter()
+        .enumerate()
+        .find(|(_, o)| o.syntax == "variable_declarator")
+        .unwrap();
+    assert_eq!((decl.kind, decl.location.offset), (Kind::Assign, 4));
+    assert_eq!(
+        unit.operations
+            .iter()
+            .filter(|o| o.parent == Some(id))
+            .map(|o| (o.syntax.as_str(), o.role))
+            .collect::<Vec<_>>(),
+        [("identifier", Role::Target)]
+    );
+    let unit = mapped(Grammar::Typescript, "let [a] = o;");
     assert!(unit.index.complete && !unit.complete);
     assert!(
         unit.unsupported

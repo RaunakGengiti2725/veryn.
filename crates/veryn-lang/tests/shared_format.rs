@@ -236,3 +236,107 @@ fn adapter_unavailable() {
         }
     }
 }
+
+#[test]
+fn branch_operands() {
+    use Kind::*;
+    for g in ACTIVE {
+        let py = g == Grammar::Python;
+        let input = if py { "a and b or c" } else { "a && b || c" };
+        let m = map(g, &path(), input.as_bytes()).unwrap();
+        assert!(m.complete, "{:?}", m.unsupported);
+        let check = |m: &shared::MappedUnit, k, side, inner| {
+            let (i, _) = m
+                .operations
+                .iter()
+                .enumerate()
+                .find(|(_, o)| o.kind == k)
+                .unwrap();
+            let children: Vec<_> = m
+                .operations
+                .iter()
+                .filter(|o| o.parent == Some(i) && o.role != Role::Token)
+                .collect();
+            assert_eq!(
+                children.iter().map(|o| o.role).collect::<Vec<_>>(),
+                [Role::Left, Role::Right]
+            );
+            assert_eq!(children[side as usize].kind, inner);
+        };
+        check(&m, Or, 0, And);
+        if !py {
+            let m = map(g, &path(), b"a ?? (b || c)").unwrap();
+            check(&m, Nullish, 1, Transparent);
+            let nested = m.operations.iter().find(|o| o.kind == Or).unwrap();
+            assert_eq!(
+                m.operations[nested.parent.unwrap()].syntax,
+                "parenthesized_expression"
+            );
+            for input in ["a /* && */ + b", "a == '||'", "a instanceof b", "a in b"] {
+                let m = map(g, &path(), input.as_bytes()).unwrap();
+                assert!(
+                    m.operations
+                        .iter()
+                        .any(|o| o.syntax == "binary_expression" && o.kind == Unsupported)
+                );
+                assert!(
+                    m.operations
+                        .iter()
+                        .all(|o| !matches!(o.kind, And | Or | Nullish))
+                );
+            }
+        }
+        let input = if py { "a if c else b" } else { "c ? a : b" };
+        let m = map(g, &path(), input.as_bytes()).unwrap();
+        assert!(m.complete, "{:?}", m.unsupported);
+        for (r, s) in [(Role::Test, "c"), (Role::Then, "a"), (Role::Else, "b")] {
+            let o = m.operations.iter().find(|o| o.role == r).unwrap();
+            assert_eq!(&input[o.span.clone()], s);
+        }
+        let a = adapter(g).unwrap();
+        for (node, fields) in [
+            (
+                "if_statement",
+                &[("consequence", Role::Then, true)] as &'static [Field],
+            ),
+            (
+                "if_statement",
+                &[
+                    ("condition", Role::Test, true),
+                    ("consequence", Role::Then, true),
+                    ("alternative", Role::Then, false),
+                ],
+            ),
+            (
+                if py {
+                    "boolean_operator"
+                } else {
+                    "binary_expression"
+                },
+                &[("left", Role::Right, true), ("right", Role::Left, true)],
+            ),
+            (
+                if py {
+                    "boolean_operator"
+                } else {
+                    "binary_expression"
+                },
+                &[
+                    ("left", Role::Left, true),
+                    ("right", Role::Right, true),
+                    ("unknown_operator", Role::Token, true),
+                ],
+            ),
+        ] {
+            let mut rules = a.rules.to_vec();
+            rules.iter_mut().find(|r| r.node == node).unwrap().fields = fields;
+            assert!(
+                validate_adapter(&Adapter {
+                    rules: rules.leak(),
+                    ..*a
+                })
+                .is_err()
+            );
+        }
+    }
+}

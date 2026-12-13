@@ -60,6 +60,11 @@ const TS: &[Hook] = &[
 ];
 const PY: &[Hook] = &[
     Hook {
+        node: "conditional_expression",
+        positions: &[(0, Role::Then), (1, Role::Test), (2, Role::Else)],
+        order: Order::Source,
+    },
+    Hook {
         node: "assignment",
         positions: &[],
         order: Order::ChainedValueFirst,
@@ -139,7 +144,9 @@ fn production_allowed(grammar: Grammar, rule: &Rule) -> bool {
         | (Loop, "for_statement" | "while_statement")
         | (Literal, "string" | "true" | "false")
         | (Trivia, "comment") => common,
-        (Name, "property_identifier")
+        (Conditional, "ternary_expression")
+        | (ShortCircuit, "binary_expression")
+        | (Name, "property_identifier")
         | (
             Function,
             "function_declaration" | "function_expression" | "method_definition" | "arrow_function",
@@ -151,7 +158,8 @@ fn production_allowed(grammar: Grammar, rule: &Rule) -> bool {
         | (Literal, "number" | "null")
         | (Trivia, "string_fragment") => ts,
         (Function, "function_definition" | "lambda")
-        | (Conditional, "elif_clause")
+        | (Conditional, "elif_clause" | "conditional_expression")
+        | (ShortCircuit, "boolean_operator")
         | (Assign, "assignment")
         | (Member, "attribute")
         | (Call, "call")
@@ -174,6 +182,8 @@ fn field_allowed(kind: Kind, name: &str, role: Role) -> bool {
             | (Kind::Call, "arguments", Arguments)
             | (Kind::Call | Kind::Member, "object" | "receiver", Receiver)
             | (Kind::Member, "attribute" | "property" | "field", Property)
+            | (Kind::ShortCircuit, "left", Left)
+            | (Kind::ShortCircuit, "right", Right)
             | (Kind::Assign, "left" | "name", Target)
             | (Kind::Assign, "right" | "value", Value)
             | (Kind::Conditional | Kind::Loop, "condition", Test)
@@ -211,6 +221,7 @@ fn operands(grammar: Grammar, rule: &Rule, hook: Option<&Hook>) -> Result<(), &'
     // Require an exact layout, including both sides of positional calls.
     let layout: &[Role] = match (grammar, rule.kind, rule.node) {
         (Grammar::Typescript | Grammar::Tsx, Kind::Transparent, "else_clause") => &[Body],
+        (Grammar::Python, Kind::Conditional, "conditional_expression") => &[Then, Test, Else],
         (Grammar::Kotlin, Kind::Call, "call_expression") => &[Callee, Arguments],
         (Grammar::Kotlin, Kind::Member, "navigation_expression") => &[Receiver, Property],
         (_, Kind::Transparent, "expression_statement" | "parenthesized_expression")
@@ -235,7 +246,14 @@ fn operands(grammar: Grammar, rule: &Rule, hook: Option<&Hook>) -> Result<(), &'
     let required: &[Role] = match rule.kind {
         Kind::Call => &[Callee, Arguments],
         Kind::Member => &[Receiver, Property],
+        Kind::Assign if rule.node == "variable_declarator" && roles.contains(&Value) => &[Target],
         Kind::Assign => &[Target, Value],
+        Kind::ShortCircuit => &[Left, Right],
+        Kind::Conditional
+            if matches!(rule.node, "conditional_expression" | "ternary_expression") =>
+        {
+            &[Test, Then, Else]
+        }
         Kind::Conditional => &[Test, Then],
         Kind::Loop if iteration => &[Target, Iterable, Body],
         Kind::Loop => &[Test, Body],

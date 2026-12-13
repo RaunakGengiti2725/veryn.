@@ -1,11 +1,14 @@
-//! Straight-line syntax lowering. Each body is an independent transaction.
+//! Structured syntax lowering. Each body is an independent transaction.
 //! Calls keep their syntax identities and have no policy classification.
 use super::{Grammar, Kind, Location, Operation, RepoPath, Role, UnknownCause, frontend, scope};
 use std::collections::{BTreeMap, BTreeSet};
 use veryn_core::ir::{
-    Callee, ConstValue, Field, FunctionBuilder, FunctionIr, Instr, InstrRef, LocalId, OpaqueReason,
-    Operand, Point, Terminator,
+    BlockId, Callee, ConstValue, Field, FunctionBuilder, FunctionIr, Instr, InstrRef, LocalId,
+    OpaqueReason, Operand, Point, Terminator,
 };
+
+mod branches;
+mod provenance;
 
 /// In addition to the shared file, mapping, name and key budgets.
 pub const MAX_INSTRUCTIONS: usize = 1024;
@@ -110,6 +113,8 @@ pub fn lower(grammar: Grammar, path: &RepoPath, bytes: &[u8]) -> Result<Lowered,
     // lexical inventory. Wildcard imports and dynamic code leave scope
     // gaps, so absence of a declaration cannot establish an unbound name.
     let mut unbound = vec![None; ops.len()];
+    // Defense in depth: resolution currently rewrites unbound references
+    // to Unsupported whenever the lexical inventory has a gap.
     if inventory.lexical.unsupported.is_empty() {
         for call in &inventory.lexical.calls {
             if call.target == Err(scope::Reason::Unbound)
@@ -121,13 +126,15 @@ pub fn lower(grammar: Grammar, path: &RepoPath, bytes: &[u8]) -> Result<Lowered,
             }
         }
     }
-    let tree = Tree {
+    let mut tree = Tree {
+        proof: Default::default(),
         unbound,
         ops,
         source,
         children,
         inventory: &inventory,
     };
+    tree.prove(&mut unsafe_names);
     let mut bodies = vec![];
     let mut sites = vec![None; index.calls.len()];
     let mut gaps = vec![];
@@ -144,12 +151,14 @@ pub fn lower(grammar: Grammar, path: &RepoPath, bytes: &[u8]) -> Result<Lowered,
             for &i in group {
                 current = Some(i);
                 let op = &ops[i];
-                // Reject control flow before a postorder return can truncate
-                // its enclosing conditional, loop or unsupported construct.
+                if tree.proof.skip.contains(&i) || tree.proof.computed.contains_key(&i) {
+                    continue;
+                }
+                // Validate the entire owner, including unreachable syntax.
+                // A truthiness branch cannot represent a nullish test.
                 if op.owner != owner
                     || unsafe_names.contains(&i)
-                    || matches!(op.kind, Kind::Conditional | Kind::Loop | Kind::Unsupported)
-                    || (op.kind == Kind::Block && op.role != Role::Body)
+                    || matches!(op.kind, Kind::Nullish | Kind::Loop | Kind::Unsupported)
                     || (op.kind == Kind::Return && owner.is_none())
                     || (op.kind == Kind::Assign
                         && op.syntax == "assignment"
@@ -172,13 +181,7 @@ pub fn lower(grammar: Grammar, path: &RepoPath, bytes: &[u8]) -> Result<Lowered,
             {
                 return Err(UNSUPPORTED);
             }
-            for &i in group {
-                current = Some(i);
-                if let Some(result) = state.step(&tree, i)? {
-                    return state.finish(&tree, owner, i, result);
-                }
-            }
-            state.finish(&tree, owner, root, None)
+            state.run(&tree, owner, root, &mut current)
         });
         match result {
             Ok(body) => {
@@ -230,6 +233,7 @@ fn slot(owner: Option<usize>) -> usize {
 }
 
 struct Tree<'a> {
+    proof: provenance::Provenance,
     unbound: Vec<Option<usize>>,
     ops: &'a [Operation],
     source: &'a str,
@@ -264,6 +268,12 @@ impl Tree<'_> {
 }
 
 struct State<'a> {
+    block: BlockId,
+    live: bool,
+    index: u32,
+    instructions: usize,
+    writable: BTreeSet<LocalId>,
+    regions: BTreeMap<LocalId, std::ops::Range<usize>>,
     builder: FunctionBuilder,
     locations: BTreeMap<Point, Source>,
     locals: BTreeMap<&'a str, LocalId>,
@@ -275,6 +285,12 @@ struct State<'a> {
 impl<'a> State<'a> {
     fn new(builder: FunctionBuilder) -> Self {
         Self {
+            block: builder.entry(),
+            live: true,
+            index: 0,
+            instructions: 0,
+            writable: BTreeSet::new(),
+            regions: BTreeMap::new(),
             builder,
             locations: BTreeMap::new(),
             locals: BTreeMap::new(),
@@ -314,6 +330,23 @@ impl<'a> State<'a> {
             }
             let id = self.builder.local(name);
             self.locals.insert(name, id);
+            if t.ops[p].syntax == "variable_declarator" {
+                let declaration = t.ops[p].parent.ok_or(UNSUPPORTED)?;
+                let block = t.ops[declaration].parent.ok_or(UNSUPPORTED)?;
+                if !matches!(t.ops[block].kind, Kind::Module | Kind::Block) {
+                    return Err(UNSUPPORTED);
+                }
+                if t.ops[block].kind == Kind::Block
+                    && !t.ops[block]
+                        .parent
+                        .is_some_and(|q| t.ops[q].kind == Kind::Function)
+                {
+                    if t.ops[declaration].syntax == "variable_declaration" {
+                        return Err(UNSUPPORTED);
+                    }
+                    self.regions.insert(id, t.ops[block].span.clone());
+                }
+            }
             if let Some(parent) = t.ops[p].parent
                 && t.children[parent]
                     .iter()
@@ -326,12 +359,13 @@ impl<'a> State<'a> {
     }
 
     fn emit(&mut self, t: &Tree<'_>, i: usize, instr: Instr) -> Result<(), UnknownCause> {
-        if self.locations.len() >= MAX_INSTRUCTIONS {
+        if self.instructions >= MAX_INSTRUCTIONS {
             return Err(UnknownCause::BudgetExceeded);
         }
-        let block = self.builder.entry();
-        let index =
-            u32::try_from(self.locations.len()).map_err(|_| UnknownCause::BudgetExceeded)?;
+        let block = self.block;
+        let index = self.index;
+        self.index += 1;
+        self.instructions += 1;
         self.locations
             .insert(Point::Instr(InstrRef { block, index }), t.at(i));
         self.builder.push(block, instr);
@@ -342,36 +376,38 @@ impl<'a> State<'a> {
         self.values.remove(&i).ok_or(UNSUPPORTED)
     }
 
-    fn finish(
-        mut self,
-        t: &Tree<'_>,
-        owner: Option<usize>,
-        i: usize,
-        result: Option<Operand>,
-    ) -> Result<Body, UnknownCause> {
-        let block = self.builder.entry();
-        self.builder.terminate(block, Terminator::Return(result));
-        self.locations.insert(Point::Terminator(block), t.at(i));
-        let ir = self.builder.finish().map_err(|_| UNSUPPORTED)?;
-        Ok(Body {
-            owner,
-            ir,
-            locations: self.locations,
-        })
-    }
-
-    /// The mapper provides a bounded postorder. A read snapshots a mutable
-    /// slot before any later operand can write it.
+    /// A read snapshots a mutable slot before any later operand can write it.
     fn step(&mut self, t: &Tree<'_>, i: usize) -> Result<Option<Option<Operand>>, UnknownCause> {
         let op = &t.ops[i];
+        if let Some(&(obj, key)) = t.proof.computed.get(&i) {
+            let object = self.take(obj)?;
+            let key = if op.kind == Kind::Member {
+                Operand::Const(ConstValue::Str(t.text(key).into()))
+            } else {
+                self.take(key)?
+            };
+            let dst = self.builder.temp();
+            self.emit(
+                t,
+                i,
+                Instr::Unsupported {
+                    dst: Some(dst),
+                    reason: veryn_core::ir::UnsupportedReason::ComputedCallee,
+                    operands: vec![object, key],
+                },
+            )?;
+            self.values.insert(i, Operand::Local(dst));
+            return Ok(None);
+        }
         let value = match op.kind {
             Kind::Trivia | Kind::Arguments | Kind::Parameters | Kind::Module | Kind::Function => {
                 return Ok(None);
             }
-            Kind::Block if op.role == Role::Body => return Ok(None),
+            Kind::Block => return Ok(None),
             Kind::Transparent => match op.syntax.as_str() {
                 "parenthesized_expression" => self.take(t.one(i, Role::Value)?)?,
                 "required_parameter"
+                | "else_clause"
                 | "expression_statement"
                 | "lexical_declaration"
                 | "variable_declaration" => return Ok(None),
@@ -379,6 +415,15 @@ impl<'a> State<'a> {
             },
             Kind::Literal => Operand::Const(literal(&op.syntax, t.text(i))?),
             Kind::Name => {
+                if !matches!(op.role, Role::Name | Role::Property)
+                    && let Some(id) = self.locals.get(t.text(i))
+                    && self
+                        .regions
+                        .get(id)
+                        .is_some_and(|span| !span.contains(&op.span.start))
+                {
+                    return Err(UNSUPPORTED);
+                }
                 if matches!(
                     op.role,
                     Role::Target | Role::Name | Role::Property | Role::Parameter
@@ -414,6 +459,14 @@ impl<'a> State<'a> {
             }
             Kind::Assign => {
                 let target = t.one(i, Role::Target)?;
+                if op.syntax == "variable_declarator" && t.parts(i, Role::Value).next().is_none() {
+                    let id = *self.locals.get(t.text(target)).ok_or(UNSUPPORTED)?;
+                    if self.immutable.contains(&id) {
+                        return Err(UNSUPPORTED);
+                    }
+                    self.writable.insert(id);
+                    return Ok(None);
+                }
                 let mut src = self.take(t.one(i, Role::Value)?)?;
                 // Materialize large literals once even in chained assignments.
                 if matches!(src, Operand::Const(ConstValue::Str(_) | ConstValue::Num(_))) {
@@ -424,7 +477,9 @@ impl<'a> State<'a> {
                 match t.ops[target].kind {
                     Kind::Name => {
                         let dst = *self.locals.get(t.text(target)).ok_or(UNSUPPORTED)?;
-                        if op.syntax == "assignment_expression" && !self.initialized.contains(&dst)
+                        if op.syntax == "assignment_expression"
+                            && !self.initialized.contains(&dst)
+                            && !self.writable.contains(&dst)
                         {
                             return Err(UNSUPPORTED);
                         }
@@ -482,26 +537,35 @@ impl<'a> State<'a> {
 
     fn call(&mut self, t: &Tree<'_>, i: usize) -> Result<Operand, UnknownCause> {
         let c = t.one(i, Role::Callee)?;
-        let callee = match t.ops[c].kind {
-            Kind::Member => {
-                let (obj, field) = self.member(t, c)?;
-                Callee::Opaque {
-                    reason: OpaqueReason::MethodOnValue,
-                    name: field.as_str().into(),
-                    receiver: Some(obj),
+        if t.proof.shadowed.contains(&i) {
+            return Err(UNSUPPORTED);
+        }
+        let callee = if let Some(target) = t.proof.targets.get(&i) {
+            target.clone()
+        } else if t.proof.computed.contains_key(&c) {
+            Callee::Dynamic(self.take(c)?)
+        } else {
+            match t.ops[c].kind {
+                Kind::Member => {
+                    let (obj, field) = self.member(t, c)?;
+                    Callee::Opaque {
+                        reason: OpaqueReason::MethodOnValue,
+                        name: field.as_str().into(),
+                        receiver: Some(obj),
+                    }
                 }
+                Kind::Name if !self.locals.contains_key(t.text(c)) => {
+                    if t.unbound[i] != Some(c) {
+                        return Err(UNSUPPORTED);
+                    }
+                    Callee::Opaque {
+                        reason: OpaqueReason::UnresolvedGlobal,
+                        name: t.text(c).into(),
+                        receiver: None,
+                    }
+                }
+                _ => Callee::Dynamic(self.take(c)?),
             }
-            Kind::Name if !self.locals.contains_key(t.text(c)) => {
-                if t.unbound[i] != Some(c) {
-                    return Err(UNSUPPORTED);
-                }
-                Callee::Opaque {
-                    reason: OpaqueReason::UnresolvedGlobal,
-                    name: t.text(c).into(),
-                    receiver: None,
-                }
-            }
-            _ => Callee::Dynamic(self.take(c)?),
         };
         let arguments = t.one(i, Role::Arguments)?;
         let args = t
