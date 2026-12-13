@@ -6,9 +6,9 @@ use veryn_core::{
     evidence::UnknownCause as Cause,
     ir::{AllocKind, ConstValue, FunctionIr, Instr, InstrRef, Operand},
 };
-use veryn_lang::{sql, symbols::Call, ts::lower::LiteralKind};
+use veryn_lang::{sql, ts::lower::LiteralKind};
 
-use super::Scope;
+use super::{Scope, input::CallRecord};
 use crate::{
     perm::compile::{self, Evaluation, Resource, Sink},
     policy::{Dialect, PolicyRule, SqlSink, StatementKind},
@@ -82,10 +82,10 @@ fn params(
 impl Scope<'_> {
     pub(super) fn sql(
         &self,
-        call: &Call,
+        call: &CallRecord<'_>,
         rule: &SqlSink,
     ) -> Result<Option<Evaluation>, compile::Error> {
-        let site = &call.site;
+        let site = call.site;
         let mut causes = self.entry.causes.clone();
         causes.extend(rule.unsupported_cause());
         if call.optional_import.is_some() {
@@ -104,10 +104,10 @@ impl Scope<'_> {
         let Some(Instr::Call { args, .. }) = instruction(f, at) else {
             return Err(compile::Error::InvalidSink);
         };
-        let spread = self.map.spread.get(site);
+        let spread = self.func.spread.get(site);
         let shifted = |i: u32| spread.is_some_and(|s| s.iter().any(|&n| n <= i as usize));
         let literal = |i: u32| {
-            let arg = self.map.literals.get(site)?.get(&(i as usize))?;
+            let arg = self.func.literals.get(site)?.get(&(i as usize))?;
             (arg.call == at && !shifted(i)).then_some(arg.kind)
         };
         let sql = args
@@ -221,7 +221,7 @@ action_for={UPDATE="write"}
     .unwrap();
     let model = CallModel::new(&policy);
     let src = br#"import {guard,query} from 'p';
-export function go(u,x,y) { guard(u,x);query("UPDATE t SET v=1 WHERE id=?", [x], [y]); }"#;
+export function go(u,x,y) { guard(u,x);query("UPDATE t SET v=1 WHERE id=?", [x], [x]); }"#;
     let file = lower::file(&RepoPath::new("a.ts").unwrap(), src, |call| {
         bind::classify(&model, call)
     })
@@ -237,8 +237,10 @@ export function go(u,x,y) { guard(u,x);query("UPDATE t SET v=1 WHERE id=?", [x],
     };
     let key = call.site.function();
     let evaluate = |input: &Lowered| {
-        let scope = Scope::new(input, key, &policy, &model, ContentDigest::of_bytes(src)).unwrap();
-        scope.sql(call, rule).unwrap().unwrap().task.state
+        let input = bind::input::BindingInput::from_oxc(input);
+        let record = input.calls.iter().find(|c| c.site == &call.site).unwrap();
+        let scope = Scope::new(&input, key, &policy, &model, ContentDigest::of_bytes(src)).unwrap();
+        scope.sql(record, rule).unwrap().unwrap().task.state
     };
     assert_eq!(
         evaluate(&file),
@@ -270,6 +272,8 @@ export function go(u,x,y) { guard(u,x);query("UPDATE t SET v=1 WHERE id=?", [x],
         .literals
         .get_mut(&call.site)
         .unwrap();
+    // The decoy is a real array holding the guarded key, but it is not this
+    // argument's array, so the key is unbound (a proof here would be false).
     args.insert(1, args[&2]);
     assert_eq!(
         evaluate(&copy),
