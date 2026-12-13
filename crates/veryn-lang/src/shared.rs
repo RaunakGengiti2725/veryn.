@@ -40,6 +40,8 @@ pub enum Kind {
     Nullish,
     Return,
     Loop,
+    Break,
+    Continue,
     Transparent,
     Trivia,
     Unsupported,
