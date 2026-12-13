@@ -11,14 +11,18 @@ use toml::{Table, Value};
 use super::catalog::{Catalog, text};
 
 /// The bound grammars and their source basenames, in grammar id order.
-pub(super) const SOURCES: [(&str, &str); 15] = [
+pub(super) const SOURCES: [(&str, &str); 19] = [
+    ("bash", "cases.sh"),
     ("c", "cases.c"),
     ("cpp", "cases.cpp"),
     ("csharp", "cases.cs"),
+    ("dart", "cases.dart"),
+    ("elixir", "cases.ex"),
     ("go", "cases.go"),
     ("java", "cases.java"),
     ("kotlin", "cases.kt"),
     ("javascript", "cases.js"),
+    ("lua", "cases.lua"),
     ("php", "cases.php"),
     ("python", "cases.py"),
     ("ruby", "cases.rb"),
@@ -175,7 +179,7 @@ pub(super) fn parse(
                 "guard_origin is absent exactly for the computed-dispatch case".into(),
             ));
         }
-        check_terminal(&lines, &case).map_err(where_)?;
+        check_terminal(grammar, &lines, &case).map_err(where_)?;
         if cases.insert(case.id.clone(), case).is_some() {
             return Err(at(format!("case #{index}: duplicate scenario id")));
         }
@@ -321,8 +325,9 @@ fn is_ident(text: &str) -> bool {
 
 /// Exact terminal coordinates: the name at `column`, the whole call at
 /// `call_column`, both on `line`, on character and token boundaries, with
-/// `site` running from the call start through the `(` after the name.
-fn check_terminal(lines: &Lines<'_>, case: &Case) -> Result<(), String> {
+/// `site` running from the call start through the grammar's call opener
+/// after the name (see [`call_open`]).
+fn check_terminal(grammar: &str, lines: &Lines<'_>, case: &Case) -> Result<(), String> {
     let line = lines
         .line(case.line)
         .ok_or_else(|| format!("line {} is out of range (1..={})", case.line, lines.count()))?;
@@ -353,8 +358,9 @@ fn check_terminal(lines: &Lines<'_>, case: &Case) -> Result<(), String> {
             ));
         }
     }
-    let Some(stripped) = case.site.strip_suffix('(') else {
-        return Err(format!("site {:?} must end with '('", case.site));
+    let open = call_open(grammar);
+    let Some(stripped) = case.site.strip_suffix(open) else {
+        return Err(format!("site {:?} must end with {open:?}", case.site));
     };
     if !stripped.ends_with(case.sink.as_str()) {
         return Err(format!(
@@ -403,8 +409,14 @@ fn check_terminal(lines: &Lines<'_>, case: &Case) -> Result<(), String> {
             case.line, case.column
         ));
     }
-    if bytes.get(name_end) != Some(&b'(') {
-        return Err(format!("terminal {:?} is not followed by '('", case.sink));
+    if !line
+        .get(name_end..)
+        .is_some_and(|after| after.starts_with(open))
+    {
+        return Err(format!(
+            "terminal {:?} is not followed by {open:?}",
+            case.sink
+        ));
     }
     Ok(())
 }
@@ -453,7 +465,7 @@ fn check_file(
                 case.id, case.entry
             ));
         }
-        let defs = occurrences(lines, &format!("{}(", case.entry));
+        let defs = occurrences(lines, &entry_needle(grammar, &case.entry));
         let [(def_line, _)] = defs[..] else {
             return Err(format!(
                 "case {}: entry {:?} is spelled {} times in the source, want 1",
@@ -486,7 +498,7 @@ fn check_file(
     if owners.len() != 1 {
         return Err(format!("owner differs between cases: {owners:?}"));
     }
-    let callees = bound_callees(cases);
+    let callees = bound_callees(grammar, cases);
     let starts: Vec<(usize, String)> = entries.into_iter().collect();
     for (k, (def_line, id)) in starts.iter().enumerate() {
         let def_line = *def_line;
@@ -500,7 +512,7 @@ fn check_file(
                 case.line, case.entry
             ));
         }
-        let call = format!("{}(", case.guard_call);
+        let call = format!("{}{}", case.guard_call, call_open(grammar));
         case.guard_sites = occurrences(lines, &call)
             .into_iter()
             .filter(|&(line, column)| {
@@ -562,12 +574,35 @@ fn check_file(
 // bound terminal that fails them is an invalid binding.
 // ---------------------------------------------------------------------------
 
+/// The text that opens a call's arguments after the callee: a space for Bash,
+/// whose commands take words, and `(` everywhere else. Sites end with it.
+pub(super) fn call_open(grammar: &str) -> &'static str {
+    match grammar {
+        "bash" => " ",
+        "dart" | "elixir" | "lua" => "(",
+        _ => "(",
+    }
+}
+
+/// The text that finds an entry's definition in the source: Bash spells
+/// `function <id> {`, Lua `function M.<id>(` (a member of the module table),
+/// and every other grammar `<id>(`.
+fn entry_needle(grammar: &str, entry: &str) -> String {
+    match grammar {
+        "bash" => format!("function {entry} {{"),
+        "lua" => format!("M.{entry}("),
+        "dart" | "elixir" => format!("{entry}("),
+        _ => format!("{entry}("),
+    }
+}
+
 /// Grammars where `/* ... */` is a block comment.
-fn block_comments(grammar: &str) -> bool {
+pub(super) fn block_comments(grammar: &str) -> bool {
     matches!(
         grammar,
         "c" | "cpp"
             | "csharp"
+            | "dart"
             | "go"
             | "java"
             | "javascript"
@@ -584,31 +619,37 @@ fn block_comments(grammar: &str) -> bool {
 /// Grammars where block comments nest, so `/* /* */` leaves the outer
 /// comment open.
 pub(super) fn nested_comments(grammar: &str) -> bool {
-    matches!(grammar, "kotlin" | "rust" | "scala" | "swift")
+    matches!(grammar, "dart" | "kotlin" | "rust" | "scala" | "swift")
 }
 
 /// The line comment marker accepted at the end of a checked line.
-fn line_comment(grammar: &str) -> &'static str {
+pub(super) fn line_comment(grammar: &str) -> &'static str {
     match grammar {
-        "python" | "ruby" => "#",
+        "python" | "ruby" | "elixir" | "bash" => "#",
+        "lua" => "--",
+        "dart" => "//",
         _ => "//",
     }
 }
 
 /// Grammars whose reviewed statements do not end in `;`, so anything after a
 /// call on the same line starts with an explicit `; `.
-fn needs_separator(grammar: &str) -> bool {
+pub(super) fn needs_separator(grammar: &str) -> bool {
     matches!(
         grammar,
-        "go" | "kotlin" | "python" | "ruby" | "scala" | "swift"
+        "go" | "kotlin" | "python" | "ruby" | "scala" | "swift" | "elixir" | "lua" | "bash"
     )
 }
 
 /// Reviewed text between the indentation and a checked call, per grammar.
 fn reviewed_prefixes(grammar: &str) -> &'static [&'static str] {
     match grammar {
+        "bash" => &["", "if ! "],
         "c" => &["", "if (", "int err = ", "return "],
+        "dart" => &[""],
+        "elixir" => &["", "_ -> "],
         "go" => &["", "err := ", "if err := ", "return "],
+        "lua" => &["", "if not ", "local ok = ", "return "],
         "rust" => &["", "let _ = "],
         "swift" => &["", "try ", "try? "],
         _ => &[""],
@@ -618,7 +659,24 @@ fn reviewed_prefixes(grammar: &str) -> &'static [&'static str] {
 /// Reviewed text after a checked call's `(`, per grammar: the arguments, the
 /// closing parenthesis and the statement end exactly as the reviewed sources
 /// spell them.
-const REVIEWED_SUFFIXES: [(&str, &[&str]); 15] = [
+const REVIEWED_SUFFIXES: [(&str, &[&str]); 19] = [
+    (
+        "bash",
+        &[
+            "\"$doc\"",
+            "\"$doc\"; then",
+            "\"$reviewer\" \"$doc\"; then",
+            "\"$statement\" \"$status\" \"$doc\"",
+            "\"$target\"",
+            "\"$user\" \"$doc\"",
+            "\"$user\" \"$doc\"; then",
+            "\"$user\" \"$draft\"; then",
+            "'UPDATE documents SET status = $1 WHERE id = $2' \"$status\" \"$doc\"",
+            "'UPDATE documents SET status = $1 WHERE id = $2' \"$status\" \"$doc_id\"",
+            "'UPDATE documents SET status = $1 WHERE id = $2' \"$status\" \"$other\"",
+            "'UPDATE documents SET status = $1 WHERE id = $2' \"$status\" \"$target_id\"",
+        ],
+    ),
     (
         "c",
         &[
@@ -665,6 +723,39 @@ const REVIEWED_SUFFIXES: [(&str, &[&str]); 15] = [
             "target);",
             "user, doc);",
             "user, draft);",
+        ],
+    ),
+    (
+        "dart",
+        &[
+            "doc);",
+            "r\"UPDATE documents SET status = $1 WHERE id = $2\", [status, doc.id]);",
+            "r\"UPDATE documents SET status = $1 WHERE id = $2\", [status, docId]);",
+            "r\"UPDATE documents SET status = $1 WHERE id = $2\", [status, other.id]);",
+            "r\"UPDATE documents SET status = $1 WHERE id = $2\", [status, targetId]);",
+            "reviewer, doc);",
+            "statement, [status, doc.id]);",
+            "target);",
+            "user, doc);",
+            "user, draft);",
+            "user, target);",
+        ],
+    ),
+    (
+        "elixir",
+        &[
+            "\"UPDATE documents SET status = $1 WHERE id = $2\", [status, Map.get(doc, :id)])",
+            "\"UPDATE documents SET status = $1 WHERE id = $2\", [status, Map.get(other, :id)])",
+            "\"UPDATE documents SET status = $1 WHERE id = $2\", [status, doc_id])",
+            "\"UPDATE documents SET status = $1 WHERE id = $2\", [status, target_id])",
+            "Auth, kind, [user, doc])",
+            "current)",
+            "doc)",
+            "reviewer, doc)",
+            "statement, [status, Map.get(doc, :id)])",
+            "target)",
+            "user, doc)",
+            "user, draft)",
         ],
     ),
     (
@@ -729,6 +820,23 @@ const REVIEWED_SUFFIXES: [(&str, &[&str]); 15] = [
             "user, doc)",
             "user, draft)",
             "user, target)",
+        ],
+    ),
+    (
+        "lua",
+        &[
+            "\"UPDATE documents SET status = $1 WHERE id = $2\", {status, doc.id})",
+            "\"UPDATE documents SET status = $1 WHERE id = $2\", {status, doc_id})",
+            "\"UPDATE documents SET status = $1 WHERE id = $2\", {status, other.id})",
+            "\"UPDATE documents SET status = $1 WHERE id = $2\", {status, target_id})",
+            "doc)",
+            "doc) then",
+            "reviewer, doc) then",
+            "statement, {status, doc.id})",
+            "target)",
+            "user, doc)",
+            "user, doc) then",
+            "user, draft) then",
         ],
     ),
     (
@@ -859,7 +967,7 @@ const REVIEWED_SUFFIXES: [(&str, &[&str]); 15] = [
     ),
 ];
 
-fn reviewed_suffixes(grammar: &str) -> &'static [&'static str] {
+pub(super) fn reviewed_suffixes(grammar: &str) -> &'static [&'static str] {
     REVIEWED_SUFFIXES
         .iter()
         .find(|(g, _)| *g == grammar)
@@ -869,8 +977,13 @@ fn reviewed_suffixes(grammar: &str) -> &'static [&'static str] {
 /// The byte length of one closed single-line string at the start of `text`:
 /// a quote, inert content (no quote, `\`, `{`, `}`, `#`, line terminator or
 /// control character, see [`breaks_line`]) and the same
-/// quote, not doubled.
-fn inert_string(text: &str) -> Option<usize> {
+/// quote, not doubled. Bash and Lua have none: a Bash string in command
+/// position is a command name, and a Lua string is no statement. A Dart `$`
+/// interpolates, so Dart strings must not hold one.
+fn inert_string(grammar: &str, text: &str) -> Option<usize> {
+    if matches!(grammar, "bash" | "lua") {
+        return None;
+    }
     let bytes = text.as_bytes();
     let quote = *bytes.first()?;
     if quote != b'"' && quote != b'\'' {
@@ -882,6 +995,7 @@ fn inert_string(text: &str) -> Option<usize> {
         || content
             .iter()
             .any(|c| matches!(c, b'"' | b'\'' | b'\\' | b'{' | b'}' | b'#'))
+        || (grammar == "dart" && content.contains(&b'$'))
         || text[1..=len].contains(breaks_line)
     {
         return None;
@@ -920,7 +1034,11 @@ fn reviewed_rest(grammar: &str, rest: &str, callees: &BTreeSet<String>, depth: u
     if spaced.len() < rest.len()
         && let Some(comment) = spaced.strip_prefix(line_comment(grammar))
     {
-        return !comment.contains(['\\', '?']) && !comment.contains(breaks_line);
+        // A Lua `--[` may open a long-bracket comment that runs past the
+        // line end and hides the code after it, so it is never reviewed.
+        return !comment.contains(['\\', '?'])
+            && !comment.contains(breaks_line)
+            && !(grammar == "lua" && comment.starts_with('['));
     }
     if depth >= 4 {
         return false;
@@ -933,7 +1051,7 @@ fn reviewed_rest(grammar: &str, rest: &str, callees: &BTreeSet<String>, depth: u
     let Some(item) = item else {
         return false;
     };
-    if let Some(end) = inert_string(item) {
+    if let Some(end) = inert_string(grammar, item) {
         let after = &item[end..];
         let after = if needs_separator(grammar) {
             after
@@ -944,7 +1062,7 @@ fn reviewed_rest(grammar: &str, rest: &str, callees: &BTreeSet<String>, depth: u
     }
     callees.iter().any(|callee| {
         item.strip_prefix(callee.as_str())
-            .and_then(|s| s.strip_prefix('('))
+            .and_then(|s| s.strip_prefix(call_open(grammar)))
             .is_some_and(|tail| {
                 reviewed_suffixes(grammar).iter().any(|suffix| {
                     tail.strip_prefix(suffix)
@@ -982,11 +1100,11 @@ pub(super) fn reviewed_prefix<'p>(grammar: &str, prefix: &'p str) -> Option<(&'p
 
 /// Every callee a checked line may call: each case's `guard_call` and the
 /// callee part of each terminal `site`.
-fn bound_callees(cases: &BTreeMap<String, Case>) -> BTreeSet<String> {
+fn bound_callees(grammar: &str, cases: &BTreeMap<String, Case>) -> BTreeSet<String> {
     let mut callees = BTreeSet::new();
     for case in cases.values() {
         callees.insert(case.guard_call.clone());
-        if let Some(callee) = case.site.strip_suffix('(') {
+        if let Some(callee) = case.site.strip_suffix(call_open(grammar)) {
             callees.insert(callee.to_owned());
         }
     }
@@ -1019,7 +1137,23 @@ fn reviewed_call(
 /// Reviewed context pins: BLAKE3 over the line count, every line that holds
 /// no checked call (by one-based line number and exact bytes) and the reviewed
 /// form of every checked call (line, indentation, kind, prefix and suffix).
-pub(super) const CONTEXT_PINS: [(&str, &str); 15] = [
+pub(super) const CONTEXT_PINS: [(&str, &str); 19] = [
+    (
+        "bash",
+        "a49a31f19bec92978fcbae8c80495a93d7c9bd37ffafa341a5e070426256c18c",
+    ),
+    (
+        "dart",
+        "2e8cd9d363479d447cca4cb2abe48c4dd89b745431924e6cba913acd5ba0759a",
+    ),
+    (
+        "elixir",
+        "d490cbb1ebfb77d96075152e13e7f8ac4a7fe3ac8d5b7ce95095830b167aea92",
+    ),
+    (
+        "lua",
+        "f3b8eb48b2b99107f16d9ed8636a00721a73c1fe5e3518646ded64a967aabd07",
+    ),
     (
         "c",
         "d27f8048571a9246d68bfae141a6d89b962409677a8a314b95f66e3280e6bc9e",
@@ -1130,7 +1264,7 @@ fn check_context(
         };
         forms.insert(form);
         for &site in &case.guard_sites {
-            let width = case.guard_call.len() + 1;
+            let width = case.guard_call.len() + call_open(grammar).len();
             let form = reviewed_call(grammar, lines, callees, site, width, "guard")
                 .ok_or_else(|| format!("case {}: guard site {site:?} lost its form", case.id))?;
             forms.insert(form);
