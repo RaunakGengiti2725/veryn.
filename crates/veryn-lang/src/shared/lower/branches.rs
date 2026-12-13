@@ -8,6 +8,8 @@ fn logical_assignment(kind: Kind) -> bool {
 // Continuations keep deeply nested expressions off the native stack.
 pub(super) enum Task {
     FinishTry(usize),
+    Finalize(usize),
+    Resume(usize, Vec<cleanup::Site>),
     Dispatch(usize, Option<Operand>),
     Match(usize, Option<Operand>),
     Propagate(usize, Operand),
@@ -121,11 +123,18 @@ impl<'a> State<'a> {
     ) -> Result<Body, UnknownCause> {
         use Task::*;
         let mut chains = BTreeMap::<usize, chain::Exit>::new();
-        let mut loops: Vec<LoopFrame> = Vec::new();
         let mut exits = Vec::new();
         let mut stack = vec![Visit(root)];
         while let Some(task) = stack.pop() {
             match task {
+                Finalize(i) => {
+                    *current = Some(i);
+                    self.finalize(t, i, &mut stack)?;
+                }
+                Resume(i, sites) => {
+                    *current = Some(i);
+                    self.resume(t, i, sites)?;
+                }
                 FinishTry(i) => self.finish_try(t, i, &mut stack)?,
                 Delete(id) => {
                     self.aliases.pop();
@@ -149,7 +158,7 @@ impl<'a> State<'a> {
                     if !self.live && first.is_none() {
                         continue;
                     }
-                    let join = self.builder.block();
+                    let join = self.new_block();
                     if self.live {
                         self.end(t, node, self.block, Terminator::Goto(join))?;
                     }
@@ -163,13 +172,16 @@ impl<'a> State<'a> {
                     self.start(join);
                 }
                 Tail(node) => {
-                    let frame = loops.last_mut().ok_or(UNSUPPORTED)?;
+                    if self.loops.last().ok_or(UNSUPPORTED)?.iterator {
+                        self.finish_iterator(t, node)?;
+                    }
                     if self.live {
-                        let next = frame.back(&mut self);
+                        let next = self.loop_back()?;
                         self.end(t, node, self.block, Terminator::Goto(next))?;
                     }
                     stack.push(Updated(node));
                     self.live = false;
+                    let frame = self.loops.last_mut().ok_or(UNSUPPORTED)?;
                     if let (Some(increment), Some((block, ready))) =
                         (frame.increment, frame.update.take())
                     {
@@ -179,7 +191,7 @@ impl<'a> State<'a> {
                     }
                 }
                 Updated(node) => {
-                    let frame = loops.pop().ok_or(UNSUPPORTED)?;
+                    let frame = self.loops.pop().ok_or(UNSUPPORTED)?;
                     if self.live {
                         self.end(t, node, self.block, Terminator::Goto(frame.header))?;
                     }
@@ -210,7 +222,7 @@ impl<'a> State<'a> {
                             self.initialized.remove(&id);
                         }
                     }
-                    let header = self.builder.block();
+                    let header = self.new_block();
                     self.end(t, node, self.block, Terminator::Goto(header))?;
                     self.start(header);
                     stack.push(Test(node, header));
@@ -231,15 +243,18 @@ impl<'a> State<'a> {
                     } else {
                         value.clone()
                     };
-                    let then_ = self.builder.block();
-                    let else_ = self.builder.block();
+                    let then_ = self.new_block();
+                    let else_ = self.new_block();
                     self.end(
                         t,
                         test,
                         self.block,
                         Terminator::Branch { cond, then_, else_ },
                     )?;
-                    loops.push(LoopFrame {
+                    self.loops.push(LoopFrame {
+                        depth: self.handlers.len(),
+                        owner: self.cleanup.depth,
+                        iterator: iterable.is_some(),
                         header,
                         exit: else_,
                         after_test: self.initialized.clone(),
@@ -263,8 +278,16 @@ impl<'a> State<'a> {
                         {
                             return Err(UNSUPPORTED);
                         }
-                        let src =
-                            self.iterator_read(t, target, value, UnsupportedReason::Expression)?;
+                        let src = self.iterator_read(
+                            t,
+                            target,
+                            value.clone(),
+                            UnsupportedReason::Expression,
+                        )?;
+                        self.flush(t, node)?;
+                        let mut h = self.handler();
+                        h.iterator = Some(value);
+                        self.handlers.push(h);
                         self.emit(t, target, Instr::Assign { dst, src })?;
                         self.initialized.insert(dst);
                         if t.loop_keyword(node) == Some("const") {
@@ -308,9 +331,16 @@ impl<'a> State<'a> {
                     }
                     if op.kind == Kind::Try {
                         self.flush(t, i)?;
-                        self.handlers
-                            .push(failures::Handler::new(self.aliases.len()));
-                        stack.push(FinishTry(i));
+                        if t.parts(i, Role::Finalizer).next().is_some() {
+                            let mut h = self.handler();
+                            h.pending = Some(Vec::new());
+                            self.handlers.push(h);
+                            stack.push(Finalize(i));
+                        }
+                        if t.parts(i, Role::Handler).next().is_some() {
+                            self.handlers.push(self.handler());
+                            stack.push(FinishTry(i));
+                        }
                         stack.push(Visit(t.one(i, Role::Body)?));
                     } else if op.kind == Kind::Not {
                         let test = t.one(i, Role::Value)?;
@@ -339,14 +369,17 @@ impl<'a> State<'a> {
                             stack.push(Visit(init));
                         }
                     } else if matches!(op.kind, Kind::Break | Kind::Continue) {
-                        let frame = loops.last_mut().ok_or(UNSUPPORTED)?;
-                        let dest = if op.kind == Kind::Break {
-                            frame.exit
+                        let frame = self.loops.last().ok_or(UNSUPPORTED)?;
+                        let (kind, stop, dest) = if op.kind == Kind::Break {
+                            (PendingKind::Break, frame.depth, Some(frame.exit))
                         } else {
-                            frame.back(&mut self)
+                            (
+                                PendingKind::Continue,
+                                frame.depth + usize::from(frame.iterator),
+                                None,
+                            )
                         };
-                        self.end(t, i, self.block, Terminator::Goto(dest))?;
-                        self.live = false;
+                        self.abrupt(t, i, kind, None, stop, dest)?;
                     } else if matches!(
                         op.kind,
                         Kind::Conditional | Kind::And | Kind::Or | Kind::Nullish
@@ -400,11 +433,11 @@ impl<'a> State<'a> {
                     let then_ = chains
                         .entry(root)
                         .or_insert_with(|| chain::Exit {
-                            bypass: self.builder.block(),
+                            bypass: self.new_block(),
                             ready: self.initialized.clone(),
                         })
                         .bypass;
-                    let else_ = self.builder.block();
+                    let else_ = self.new_block();
                     self.end(t, i, self.block, Terminator::Branch { cond, then_, else_ })?;
                     self.start(else_);
                 }
@@ -412,7 +445,7 @@ impl<'a> State<'a> {
                     *current = Some(i);
                     let exit = chains.remove(&i).ok_or(UNSUPPORTED)?;
                     let dst = self.builder.local(&format!("#chain{i}"));
-                    let join = self.builder.block();
+                    let join = self.new_block();
                     let src = self.take(i)?;
                     self.emit(t, i, Instr::Assign { dst, src })?;
                     self.end(t, i, self.block, Terminator::Goto(join))?;
@@ -433,8 +466,7 @@ impl<'a> State<'a> {
                 Step(i) => {
                     *current = Some(i);
                     if let Some(result) = self.step(t, i)? {
-                        self.end(t, i, self.block, Terminator::Return(result))?;
-                        self.live = false;
+                        self.abrupt(t, i, PendingKind::Return, result, 0, None)?;
                     }
                 }
                 Store {
@@ -467,8 +499,8 @@ impl<'a> State<'a> {
                     };
                     // Allocate in opposite orders across the two grammar families.
                     // Successor meaning always comes from the role, never the id.
-                    let a = self.builder.block();
-                    let b = self.builder.block();
+                    let a = self.new_block();
+                    let b = self.new_block();
                     let (then_, else_) = if t.inventory.mapped.index.grammar == Grammar::Python {
                         (b, a)
                     } else {
@@ -578,7 +610,10 @@ impl<'a> State<'a> {
 
 // Each active loop owns its break destination and (if present) one
 // increment block shared by fallthrough and all continues.
-struct LoopFrame {
+pub(super) struct LoopFrame {
+    depth: usize,
+    owner: usize,
+    iterator: bool,
     header: BlockId,
     exit: BlockId,
     after_test: BTreeSet<LocalId>,
@@ -586,16 +621,22 @@ struct LoopFrame {
     update: Option<(BlockId, BTreeSet<LocalId>)>,
 }
 
-impl LoopFrame {
-    fn back(&mut self, state: &mut State<'_>) -> BlockId {
-        if self.increment.is_none() {
-            return self.header;
-        }
-        let (block, ready) = self
-            .update
-            .get_or_insert_with(|| (state.builder.block(), state.initialized.clone()));
-        ready.retain(|id| state.initialized.contains(id));
-        *block
+impl State<'_> {
+    // Only a surviving continue reaches the update. A crossed finalizer
+    // can replace the jump or initialize locals used by the increment.
+    pub(super) fn loop_back(&mut self) -> Result<BlockId, UnknownCause> {
+        let mut frame = self.loops.pop().ok_or(UNSUPPORTED)?;
+        let block = if frame.increment.is_some() {
+            let (block, ready) = frame
+                .update
+                .get_or_insert_with(|| (self.new_at(frame.owner), self.initialized.clone()));
+            ready.retain(|id| self.initialized.contains(id));
+            *block
+        } else {
+            frame.header
+        };
+        self.loops.push(frame);
+        Ok(block)
     }
 }
 

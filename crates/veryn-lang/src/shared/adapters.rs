@@ -127,7 +127,7 @@ fn production_allowed(grammar: Grammar, rule: &Rule) -> bool {
     let py = grammar == Python;
     let common = ts || py;
     match (rule.kind, rule.node) {
-        (Try, "try_statement") => common,
+        (Try, "try_statement") | (Transparent, "finally_clause") => common,
         (Handler, "catch_clause") | (Throw, "throw_statement") | (Await, "await_expression") => ts,
         (Transparent, "as_pattern" | "as_pattern_target")
         | (Handler, "except_clause")
@@ -200,6 +200,7 @@ fn field_allowed(kind: Kind, name: &str, role: Role) -> bool {
         (kind, name, role),
         (Kind::Try | Kind::Handler, "body", Body)
             | (Kind::Try, "handler", Handler)
+            | (Kind::Try, "finalizer", Finalizer)
             | (Kind::Handler, "parameter", Binding)
             | (Kind::Transparent, "alias", Binding)
             | (Kind::Handler, "value", ExceptionType)
@@ -275,7 +276,13 @@ fn operands(grammar: Grammar, rule: &Rule, hook: Option<&Hook>) -> Result<(), &'
     let iteration =
         rule.kind == Kind::Loop && (roles.contains(&Iterable) || roles.contains(&Target));
     let required: &[Role] = match rule.kind {
-        Kind::Try if grammar != Grammar::Python => &[Body, Handler],
+        Kind::Try if grammar != Grammar::Python => {
+            if !roles.contains(&Handler) || !roles.contains(&Finalizer) {
+                return Err("missing try alternatives");
+            }
+            &[Body]
+        }
+        Kind::Transparent if rule.node == "finally_clause" && grammar != Grammar::Python => &[Body],
         Kind::Try => &[Body],
         Kind::Handler if grammar != Grammar::Python => &[Body],
         Kind::Subscript => &[Receiver, Value],
@@ -386,6 +393,61 @@ mod tests {
     use super::*;
     use crate::{shared::walk, universal};
     use veryn_core::id::RepoPath;
+
+    #[test]
+    fn finalizer_format() {
+        for g in [Grammar::Typescript, Grammar::Tsx, Grammar::Python] {
+            let a = adapter(g).unwrap();
+            let path = RepoPath::new("demo").unwrap();
+            for (ts, py, handlers, accepted) in [
+                ("try {} finally {}", "try: pass\nfinally: pass", 0, true),
+                (
+                    "try {} catch {} finally {}",
+                    "try: pass\nexcept: pass\nfinally: pass",
+                    1,
+                    true,
+                ),
+                ("try {}", "try: pass", 0, false),
+                ("try {} finally", "try: pass\nfinally:", 0, false),
+            ] {
+                let source = if g == Grammar::Python { py } else { ts };
+                let files = [(g, &path, source.as_bytes())];
+                let results = universal::with_index(&files, |index, root| {
+                    walk::collect_with(a, &index, root)
+                });
+                if let Err(veryn_core::evidence::UnknownCause::ParseError) = &results[0] {
+                    assert!(!accepted, "{source}");
+                    continue;
+                }
+                let (ops, _, reasons) = results[0].as_ref().unwrap().as_ref().unwrap();
+                assert_eq!(reasons.is_empty(), accepted, "{source} {ops:?}");
+                if accepted {
+                    assert_eq!(
+                        ops.iter().filter(|o| o.role == Role::Handler).count(),
+                        handlers
+                    );
+                    let clauses: Vec<_> = ops
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, o)| o.role == Role::Finalizer)
+                        .collect();
+                    let [(i, clause)] = clauses.as_slice() else {
+                        panic!("{ops:?}")
+                    };
+                    assert_eq!(clause.kind, Kind::Transparent);
+                    assert_eq!(ops[clause.parent.unwrap()].kind, Kind::Try);
+                    assert_eq!(
+                        ops.iter()
+                            .filter(|o| o.parent == Some(*i)
+                                && o.role == Role::Body
+                                && o.kind == Kind::Block)
+                            .count(),
+                        1
+                    );
+                }
+            }
+        }
+    }
 
     const JAVA: Adapter = Adapter {
         grammar: Grammar::Java,
