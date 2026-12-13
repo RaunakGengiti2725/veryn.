@@ -126,12 +126,20 @@ fn erased(g: super::Grammar, parent: &str, c: &Child<'_>) -> bool {
     }
 }
 
-// Only a module declaration (possibly exported) introduces an async body.
-// Never infer permission from a surrounding try or from an async expression.
+// Each callable starts a new await context. Only its own async token
+// permits await, and only in the body, never in a parameter initializer.
 fn async_declaration(node: Node<'_>, children: &[Child<'_>]) -> bool {
     let keyword = match node.kind() {
         "function_definition" => "def",
-        "function_declaration" => "function",
+        "function_declaration" | "function_expression" => "function",
+        "arrow_function" => {
+            return children
+                .iter()
+                .find(|c| !c.node.is_extra())
+                .is_some_and(|c| {
+                    c.node.kind() == "async" && !c.node.is_named() && c.field.is_none()
+                });
+        }
         _ => return false,
     };
     let mut parts = children.iter().filter(|c| !c.node.is_extra());
@@ -147,7 +155,19 @@ fn async_declaration(node: Node<'_>, children: &[Child<'_>]) -> bool {
     let Some(parent) = node.parent() else {
         return false;
     };
+    if node.kind() == "function_expression" {
+        return true;
+    }
     match parent.kind() {
+        "block" | "statement_block" => parent.parent().is_some_and(|p| {
+            matches!(
+                p.kind(),
+                "function_declaration"
+                    | "function_definition"
+                    | "function_expression"
+                    | "arrow_function"
+            )
+        }),
         "module" | "program" => true,
         "export_statement" if parent.parent().is_some_and(|p| p.kind() == "program") => {
             let mut cursor = parent.walk();
@@ -272,6 +292,19 @@ fn valid(
         "block" => children
             .iter()
             .any(|c| c.node.is_named() && !c.node.is_extra() && !c.node.is_missing()),
+        "array" | "list" => {
+            let mut element = true;
+            for c in children.iter().filter(|c| !c.node.is_extra()) {
+                match c.node.kind() {
+                    "[" | "]" => {}
+                    "," if !element => element = true,
+                    "spread_element" | "list_splat" => return false,
+                    _ if element && c.node.is_named() => element = false,
+                    _ => return false,
+                }
+            }
+            true
+        }
         "arrow_function" => {
             children
                 .iter()
@@ -545,11 +578,28 @@ pub(super) fn collect_with(
                         r.node,
                         "as_pattern" | "as_pattern_target" | "finally_clause"
                     )))
+                && (r.node != "default_parameter"
+                    || (parent.and_then(|p| operations[p].parent).is_some_and(|f| {
+                        operations[f].syntax == "lambda"
+                            || (operations[f].syntax == "function_definition"
+                                && operations[f]
+                                    .parent
+                                    .is_some_and(|p| operations[p].owner.is_some()))
+                    }) && children
+                        .iter()
+                        .any(|c| c.field == Some("name") && c.node.kind() == "identifier")
+                        && children.iter().any(|c| {
+                            c.field == Some("value")
+                                && matches!(
+                                    c.node.kind(),
+                                    "integer" | "float" | "string" | "none" | "true" | "false"
+                                )
+                        })))
                 && (r.node != "as_pattern" || incoming == Role::ExceptionType)
                 && (r.node != "as_pattern_target" || incoming == Role::Binding)
                 && (protected || !matches!(r.kind, Kind::Subscript | Kind::Not))
                 && (async_body || r.kind != Kind::Await)
-                && !(async_body && r.kind == Kind::Function)
+                && !(async_body && r.kind == Kind::Function && r.node == "method_definition")
                 && (r.kind != Kind::LogicalAssign
                     || logical_assign(&children, &mut chains).is_some())
                 && (r.kind != Kind::ShortCircuit || logical(&children).is_some())
@@ -582,6 +632,13 @@ pub(super) fn collect_with(
             Kind::Trivia
         } else if !node.is_named() {
             match (parent.map(|p| operations[p].kind), node.kind()) {
+                (Some(Kind::Arguments), "[" | "]")
+                    if parent.is_some_and(|p| {
+                        matches!(operations[p].syntax.as_str(), "array" | "list")
+                    }) =>
+                {
+                    Kind::Trivia
+                }
                 (Some(Kind::Transparent), "as")
                     if parent.is_some_and(|p| operations[p].syntax == "as_pattern") =>
                 {

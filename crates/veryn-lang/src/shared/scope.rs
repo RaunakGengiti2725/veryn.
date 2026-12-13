@@ -2,6 +2,7 @@
 //! never runtime values, successful imports, execution or policy evidence.
 //! Operation indices address the retained mapping (including byte locations).
 pub(super) mod exports;
+mod identity;
 mod imports;
 mod resolve;
 mod table;
@@ -146,7 +147,8 @@ pub enum Reason {
 }
 
 pub fn resolve(grammar: Grammar, path: &RepoPath, bytes: &[u8]) -> Result<Inventory, UnknownCause> {
-    let mapped = map(grammar, path, bytes)?;
+    let mut mapped = map(grammar, path, bytes)?;
+    identity::normalize(&mut mapped, bytes)?;
     let (lexical, exports) = match frontend::recover(|| resolve::collect(&mapped, bytes)) {
         Ok(lexical) => {
             let exports = frontend::recover(|| table::build(grammar, &mapped, &lexical, bytes))

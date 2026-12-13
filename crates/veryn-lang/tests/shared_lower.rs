@@ -206,12 +206,15 @@ fn lower_owners() {
             "function f(){function g(){inner();} return outer(); late();}",
             "def f():\n def g():\n  inner()\n return outer()\n late()",
         );
-        for (i, name) in ["outer", "inner"].iter().enumerate() {
+        for (i, start, name) in [(0, 1, "outer"), (1, 0, "inner")] {
             let ir = &body(&u, i).ir;
             assert!(
-                matches!(ir.blocks()[0].instrs(),[Instr::Call{callee:Callee::Opaque{name:n,..},..}] if n==name)
+                matches!(&ir.blocks()[0].instrs()[start..],[Instr::Call{callee:Callee::Opaque{name:n,..},..}] if n==name)
             );
         }
+        assert!(
+            matches!(&body(&u,0).ir.blocks()[0].instrs()[0],Instr::Alloc{kind:AllocKind::Closure{func,captures},..} if func.qualified_symbol()=="f::g" && captures.is_empty())
+        );
         assert_eq!(u.sites.len(), 3);
         assert_eq!(u.sites.iter().filter(|s| s.is_none()).count(), 1);
         assert!(u.sites[2].is_none());
@@ -310,7 +313,31 @@ fn lower_callee_bindings() {
             "function f(u){ function check(x){ return x; }\n    check(u); }",
             "def f(u):\n    def check(x):\n        return x\n    check(u)",
         );
-        call_gap(&nested, Some(0), (if g == Python { 4 } else { 2 }, 5));
+        let [
+            Instr::Alloc {
+                dst,
+                kind: AllocKind::Closure { func, captures },
+            },
+            Instr::Assign {
+                dst: tmp,
+                src: Operand::Local(src),
+            },
+            _,
+            Instr::Call { .. },
+        ] = body(&nested, 0).ir.blocks()[0].instrs()
+        else {
+            panic!()
+        };
+        assert_eq!(func.qualified_symbol(), "f::check");
+        assert!(captures.is_empty());
+        assert_eq!(dst, src);
+        resolved(
+            &nested,
+            0,
+            Some(0),
+            Callee::Dynamic(Operand::Local(*tmp)),
+            (if g == Python { 4 } else { 2 }, 5),
+        );
         body(&nested, 1);
         let module = unit(
             g,
@@ -345,7 +372,21 @@ fn lower_callee_bindings() {
             "function outer(check){ function f(u){\n    check(u); } }",
             "def outer(check):\n    def f(u):\n        check(u)",
         );
-        call_gap(&outer, Some(1), if g == Python { (3, 9) } else { (2, 5) });
+        assert_eq!(outer.sites, [None]);
+        let child = body(&outer, 1);
+        assert_eq!(
+            child.ir.blocks()[0].terminator(),
+            &Terminator::Unknown(UnsupportedReason::Expression)
+        );
+        let stop = &child.locations[&Point::Terminator(child.ir.entry())];
+        assert_eq!(
+            (stop.location.line, stop.location.column),
+            if g == Python { (3, 9) } else { (2, 5) }
+        );
+        assert_eq!(
+            outer.inventory.mapped.operations[stop.operation].span,
+            if g == Python { 40..45 } else { 42..47 }
+        );
         if g != Python {
             let dynamic = unit(g, r#"function f(u){ eval("x"); check(u); }"#, "");
             assert_eq!(dynamic.sites, [None, None]);

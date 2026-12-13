@@ -141,7 +141,8 @@ fn production_allowed(grammar: Grammar, rule: &Rule) -> bool {
         (Block, "statement_block") => ts,
         (Parameters, "formal_parameters") => ts,
         (Parameters, "parameters" | "lambda_parameters") => py,
-        (Arguments, "arguments") => ts,
+        (Arguments, "arguments" | "array") => ts,
+        (Arguments, "list") => py,
         (Arguments, "argument_list") => py || grammar == Java,
         (Arguments, "value_arguments") => grammar == Kotlin,
         (Name, "identifier") => common || matches!(grammar, Java | Kotlin),
@@ -177,7 +178,7 @@ fn production_allowed(grammar: Grammar, rule: &Rule) -> bool {
         | (Loop, "for_in_statement")
         | (Literal, "number" | "null")
         | (Trivia, "string_fragment") => ts,
-        (Transparent, "typed_parameter")
+        (Transparent, "typed_parameter" | "default_parameter")
         | (Function, "function_definition" | "lambda")
         | (Conditional, "elif_clause" | "conditional_expression")
         | (ShortCircuit, "boolean_operator")
@@ -244,7 +245,11 @@ fn operands(grammar: Grammar, rule: &Rule, hook: Option<&Hook>) -> Result<(), &'
     let mut roles = Vec::new();
     let mut fields = BTreeSet::new();
     for &(field, role, _) in rule.fields {
-        if !fields.insert(field) || roles.contains(&role) || !field_allowed(rule.kind, field, role)
+        let default_field = rule.node == "default_parameter"
+            && matches!((field, role), ("name", Parameter) | ("value", Value));
+        if !fields.insert(field)
+            || roles.contains(&role)
+            || !(default_field || field_allowed(rule.kind, field, role))
         {
             return Err("invalid or ambiguous field");
         }
@@ -308,6 +313,7 @@ fn operands(grammar: Grammar, rule: &Rule, hook: Option<&Hook>) -> Result<(), &'
             &[Body]
         }
         Kind::Function if rule.node == "lambda" => &[Body],
+        Kind::Transparent if rule.node == "default_parameter" => &[Parameter, Value],
         Kind::Transparent if rule.node == "else_clause" => &[Body],
         Kind::Transparent if matches!(rule.node, "required_parameter" | "optional_parameter") => {
             &[Parameter]
