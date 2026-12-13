@@ -94,3 +94,10 @@ The binary has no code signature. If macOS quarantines it, confirm that you
 trust the source and that the checksum matched. After the blocked launch,
 open System Settings > Privacy & Security, choose Open Anyway for `veryn`,
 and run the analysis command again.
+
+## Supply chain
+
+CI runs `cargo-deny` daily and on changes to dependency manifests, the lockfile,
+the policy or its workflow. It checks licenses, dependency bans and sources.
+The separate advisory check is optional for merges because new advisories can
+affect dependencies even when the lockfile stays the same.

@@ -1,0 +1,45 @@
+name: Dependency checks
+
+on:
+  pull_request:
+    branches: [main]
+    paths: [Cargo.lock, '**/Cargo.toml', deny.toml, .github/workflows/deny.yml]
+  push:
+    branches: [main]
+    paths: [Cargo.lock, '**/Cargo.toml', deny.toml, .github/workflows/deny.yml]
+  schedule:
+    - cron: '17 6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  licenses-bans-sources:
+    name: cargo-deny policy
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.100.1 --profile minimal
+      - run: cargo +1.100.1 install cargo-deny --locked --version 0.22.3
+      - run: cargo +1.100.1 deny --locked check licenses bans sources
+
+  # New advisories can affect an unchanged lockfile, so this is not a required check.
+  advisories:
+    name: cargo-deny advisories
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.100.1 --profile minimal
+      - run: cargo +1.100.1 install cargo-deny --locked --version 0.22.3
+      - run: cargo +1.100.1 deny check advisories
