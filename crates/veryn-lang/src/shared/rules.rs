@@ -56,6 +56,7 @@ const TS: &[Rule] = table! {
     "lexical_declaration" => Transparent,
     "variable_declaration" => Transparent,
     "ternary_expression" => Conditional ["condition": Test true, "consequence": Then true, "alternative": Else true],
+    "augmented_assignment_expression" => LogicalAssign ["left": Target true, "right": Value true],
     "binary_expression" => ShortCircuit ["left": Left true, "right": Right true],
     "variable_declarator" => Assign ["name": Target true, "value": Value false],
     "assignment_expression" => Assign ["left": Target true, "right": Value true],

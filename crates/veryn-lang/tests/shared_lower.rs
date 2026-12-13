@@ -10,6 +10,8 @@ mod branches;
 mod exports;
 #[path = "shared_lower/failures.rs"]
 mod failures;
+#[path = "shared_lower/logical.rs"]
+mod logical;
 #[path = "shared_lower/loops.rs"]
 mod loops;
 #[path = "shared_lower/nullish.rs"]

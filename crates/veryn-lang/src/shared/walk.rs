@@ -223,7 +223,7 @@ fn valid(a: &Adapter, rule: &Rule, hook: Option<&Hook>, children: &[Child<'_>]) 
     }
 }
 
-fn logical(children: &[Child<'_>]) -> Option<Kind> {
+fn operator<'a>(children: &[Child<'a>]) -> Option<&'a str> {
     let mut operators = children
         .iter()
         .filter(|c| c.field == Some("operator") && !c.node.is_named());
@@ -231,7 +231,50 @@ fn logical(children: &[Child<'_>]) -> Option<Kind> {
     if operators.next().is_some() {
         return None;
     }
-    match op {
+    Some(op)
+}
+
+// Nested assignments can share most of a receiver subtree. Scan each
+// outermost member target once, then query nested targets by byte range.
+#[derive(Default)]
+struct OptionalChains {
+    through: usize,
+    offsets: BTreeSet<usize>,
+}
+
+impl OptionalChains {
+    fn contains(&mut self, target: Node<'_>) -> bool {
+        if target.end_byte() > self.through {
+            self.through = target.end_byte();
+            let mut todo = vec![target];
+            while let Some(n) = todo.pop() {
+                if matches!(n.kind(), "optional_chain" | "?.") {
+                    self.offsets.insert(n.start_byte());
+                }
+                todo.extend(n.children(&mut n.walk()));
+            }
+        }
+        self.offsets.range(target.byte_range()).next().is_some()
+    }
+}
+
+fn logical_assign(children: &[Child<'_>], chains: &mut OptionalChains) -> Option<Kind> {
+    let kind = match operator(children)? {
+        "&&=" => Kind::AndAssign,
+        "||=" => Kind::OrAssign,
+        "??=" => Kind::NullishAssign,
+        _ => return None,
+    };
+    let left = children.iter().find(|c| c.field == Some("left"))?.node;
+    match left.kind() {
+        "identifier" => Some(kind),
+        "member_expression" if !chains.contains(left) => Some(kind),
+        _ => None,
+    }
+}
+
+fn logical(children: &[Child<'_>]) -> Option<Kind> {
+    match operator(children)? {
         "&&" | "and" => Some(Kind::And),
         "||" | "or" => Some(Kind::Or),
         "??" => Some(Kind::Nullish),
@@ -342,6 +385,7 @@ pub(super) fn collect_with(
         .map(|(i, c)| ((c.span.start, c.span.end), i))
         .collect();
     let mut seen = BTreeSet::new();
+    let mut chains = OptionalChains::default();
     let mut operations: Vec<Operation> = Vec::with_capacity(count);
 
     let mut unsupported = vec![];
@@ -392,6 +436,8 @@ pub(super) fn collect_with(
                 && (r.node != "as_pattern" || incoming == Role::ExceptionType)
                 && (r.node != "as_pattern_target" || incoming == Role::Binding)
                 && (protected || !matches!(r.kind, Kind::Subscript | Kind::Await | Kind::Not))
+                && (r.kind != Kind::LogicalAssign
+                    || logical_assign(&children, &mut chains).is_some())
                 && (r.kind != Kind::ShortCircuit || logical(&children).is_some())
         });
         let hook = rule.and_then(|r| a.hook(r.node));
@@ -432,14 +478,20 @@ pub(super) fn collect_with(
                 | (Some(Kind::Subscript), "[" | "]")
                 | (Some(Kind::Await), "await")
                 | (Some(Kind::Not), "not") => Kind::Trivia,
-                (Some(Kind::And | Kind::Or | Kind::Nullish), "&&" | "||" | "??" | "and" | "or")
+                (
+                    Some(Kind::AndAssign | Kind::OrAssign | Kind::NullishAssign),
+                    "&&=" | "||=" | "??=",
+                )
+                | (Some(Kind::And | Kind::Or | Kind::Nullish), "&&" | "||" | "??" | "and" | "or")
                 | (Some(Kind::Break), "break")
                 | (Some(Kind::Continue), "continue")
                 | (Some(Kind::Conditional), "?") => Kind::Trivia,
                 _ => token(node),
             }
         } else if let Some(rule) = rule.filter(|r| valid(a, r, hook, &children)) {
-            if rule.kind == Kind::ShortCircuit {
+            if rule.kind == Kind::LogicalAssign {
+                logical_assign(&children, &mut chains).unwrap_or(Kind::Unsupported)
+            } else if rule.kind == Kind::ShortCircuit {
                 logical(&children).unwrap_or(Kind::Unsupported)
             } else {
                 rule.kind
