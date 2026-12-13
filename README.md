@@ -78,13 +78,21 @@ Inventory and analyze one project folder:
 veryn analyze <dir>
 ```
 
+Write a starter policy draft for a TypeScript project:
+
+```sh
+veryn init <dir>
+```
+
+`veryn init` writes `<dir>/policy.draft.toml`. Every proposal in it is UNCONFIRMED, guessed from the names of called functions, and commented out. `veryn analyze` never reads the draft. Review each proposal, edit it, and save the result as `policy.toml`. [docs/init.md](docs/init.md) explains the draft.
+
 Compare two copies of a project, for example a checkout before an edit and a checkout after it:
 
 ```sh
 veryn diff <base> <head>
 ```
 
-Coming, with no date promised: prebuilt binaries (the release workflow exists, but no release has been published) and a `veryn init` command that helps write a first policy.
+Coming, with no date promised: prebuilt binaries (the release workflow exists, but no release has been published).
 
 ## Honest limits
 
