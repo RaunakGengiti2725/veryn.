@@ -1649,3 +1649,392 @@ fn finally_validator_forward_cycle() {
         }
     }
 }
+
+fn iterator_close() -> Instr {
+    Instr::Unsupported {
+        dst: None,
+        reason: UnsupportedReason::ControlFlow,
+        operands: vec![Operand::This],
+    }
+}
+
+// Entry 0, body 1, resume 2, continuation 3, handler 4. The handler
+// also has a protected predecessor when the enter is split off into 5.
+fn chain_case(mode: &str) -> Result<FunctionIr, IrError> {
+    use PendingKind::{Return, Throw};
+    let mut b = FunctionBuilder::new(key("m.ts", "f"));
+    let start = b.entry();
+    let body = b.block();
+    let resume = b.block();
+    let next = b.block();
+    let handler = b.block();
+    let f = if mode == "owner" {
+        b.finalizer(body, [body, next])
+    } else {
+        b.finalizer(body, [body])
+    };
+    let t = b.temp();
+    let slot = b.local("#exception");
+    let copy = Instr::Assign {
+        dst: slot,
+        src: local(t),
+    };
+    let ret = Terminator::Return(Some(local(t)));
+    let throw = Terminator::Throw(local(t));
+    let close = iterator_close();
+    b.push(
+        if matches!(mode, "late" | "copy_late") {
+            body
+        } else {
+            start
+        },
+        Instr::Assign {
+            dst: t,
+            src: Operand::This,
+        },
+    );
+    b.exit_finally(body, f);
+    let mut kind = Return;
+    let mut enter = start;
+    let mut end = ret.clone();
+    let mut landing = Terminator::Return(None);
+    let term = match mode {
+        "marked" | "late" | "same" | "second" | "completion" => {
+            b.push(resume, close);
+            if mode == "second" {
+                landing = Terminator::Goto(next);
+            }
+            if mode == "completion" {
+                Terminator::Completion {
+                    normal: next,
+                    unwind: handler,
+                }
+            } else {
+                Terminator::Region {
+                    marks: vec![0],
+                    normal: next,
+                    unwind: if mode == "same" { next } else { handler },
+                }
+            }
+        }
+        "rethrow" | "wrong_return" | "wrong_throw" => {
+            b.push(resume, close);
+            if mode != "wrong_return" {
+                kind = Throw;
+            }
+            if mode == "wrong_throw" {
+                ret.clone()
+            } else {
+                throw
+            }
+        }
+        "dst" | "zero" | "two" | "reason" => {
+            b.push(
+                resume,
+                Instr::Unsupported {
+                    dst: (mode == "dst").then_some(slot),
+                    reason: if mode == "reason" {
+                        UnsupportedReason::Expression
+                    } else {
+                        UnsupportedReason::ControlFlow
+                    },
+                    operands: vec![
+                        Operand::This;
+                        match mode {
+                            "zero" => 0,
+                            "two" => 2,
+                            _ => 1,
+                        }
+                    ],
+                },
+            );
+            ret
+        }
+        "call" | "owner" | "cycle" | "goto" | "backedge" => {
+            if mode == "call" {
+                b.push(
+                    next,
+                    Instr::Call {
+                        dst: slot,
+                        callee: import("./f", "f", &[]),
+                        args: vec![],
+                        site: site(&key("m.ts", "f"), SiteKind::Call, "f", 0),
+                    },
+                );
+            } else {
+                b.push(next, close);
+            }
+            if mode == "backedge" {
+                let back = b.block();
+                end = Terminator::Goto(back);
+                b.terminate(back, Terminator::Goto(next));
+                landing = Terminator::Goto(next);
+            }
+            if mode == "cycle" {
+                end = Terminator::Goto(next);
+            }
+            Terminator::Goto(next)
+        }
+        "copy" | "copy_late" | "bare" | "return_copy" | "temp" | "source" | "early" | "double"
+        | "constant" | "mutable" | "private" | "entry" | "zero_target" => {
+            if mode != "return_copy" {
+                kind = Throw;
+            }
+            enter = b.block();
+            b.push(start, close.clone()).terminate(
+                start,
+                Terminator::Region {
+                    marks: vec![u32::from(mode != "copy_late")],
+                    normal: enter,
+                    unwind: handler,
+                },
+            );
+            if matches!(mode, "copy" | "copy_late") {
+                b.push(resume, close.clone());
+            }
+            let dst = match mode {
+                "temp" => b.temp(),
+                "source" => b.local("e"),
+                _ => slot,
+            };
+            let src = match mode {
+                "constant" => Operand::Const(ConstValue::Null),
+                "mutable" => local(slot),
+                _ => local(t),
+            };
+            b.push(resume, Instr::Assign { dst, src });
+            if mode == "early" {
+                b.push(resume, close);
+            }
+            if mode == "double" {
+                b.push(resume, copy);
+            }
+            Terminator::Goto(match mode {
+                "private" => {
+                    let other = b.block();
+                    b.enter_finally(other, f, Return, next);
+                    next
+                }
+                "entry" => body,
+                "zero_target" => start,
+                _ => handler,
+            })
+        }
+        _ => panic!("unknown chain case {mode}"),
+    };
+    b.enter_finally(enter, f, kind, resume)
+        .terminate(resume, term)
+        .terminate(next, end)
+        .terminate(handler, landing);
+    b.finish()
+}
+
+#[test]
+fn finally_chain_return_close() {
+    chain_case("marked").unwrap();
+    chain_case("goto").unwrap();
+    assert_eq!(chain_case("late"), Err(IrError::UnavailablePayload(0, 0)));
+}
+
+#[test]
+fn finally_chain_throw_close_rethrow() {
+    chain_case("rethrow").unwrap();
+}
+
+#[test]
+fn finally_chain_throw_handler_copy() {
+    chain_case("copy").unwrap();
+    assert_eq!(
+        chain_case("copy_late"),
+        Err(IrError::UnavailablePayload(0, 5))
+    );
+}
+
+#[test]
+fn finally_chain_throw_copy_only() {
+    chain_case("bare").unwrap();
+}
+
+macro_rules! chain_rejected {
+    ($name:ident, $error:expr, $($case:literal),+) => {
+        #[test]
+        fn $name() {
+            $(assert_eq!(chain_case($case), Err($error), "{}", $case);)+
+        }
+    };
+}
+
+chain_rejected!(finally_chain_close_dst, IrError::ResumeKind(2), "dst");
+chain_rejected!(
+    finally_chain_close_operands,
+    IrError::ResumeKind(2),
+    "zero",
+    "two"
+);
+chain_rejected!(finally_chain_close_reason, IrError::ResumeKind(2), "reason");
+chain_rejected!(finally_chain_call, IrError::ResumeKind(3), "call");
+chain_rejected!(
+    finally_chain_copy_in_return,
+    IrError::ResumeKind(2),
+    "return_copy"
+);
+chain_rejected!(finally_chain_copy_temp_dst, IrError::ResumeKind(2), "temp");
+chain_rejected!(
+    finally_chain_copy_source_dst,
+    IrError::ResumeKind(2),
+    "source"
+);
+chain_rejected!(
+    finally_chain_copy_not_last,
+    IrError::ResumeKind(2),
+    "early",
+    "double"
+);
+chain_rejected!(
+    finally_chain_copy_const_src,
+    IrError::ResumeKind(2),
+    "constant"
+);
+chain_rejected!(
+    finally_chain_copy_source_src,
+    IrError::UnavailablePayload(1, 5),
+    "mutable"
+);
+chain_rejected!(
+    finally_chain_copy_targets,
+    IrError::ResumeKind(2),
+    "private",
+    "entry",
+    "zero_target"
+);
+chain_rejected!(
+    finally_chain_second_predecessor,
+    IrError::ResumePredecessor(3),
+    "second"
+);
+chain_rejected!(
+    finally_chain_other_owner,
+    IrError::InvalidBodyEdge(2, 3),
+    "owner"
+);
+chain_rejected!(finally_chain_cycle, IrError::ResumeKind(3), "cycle");
+chain_rejected!(
+    finally_chain_kind_mismatch,
+    IrError::ResumeKind(2),
+    "wrong_return",
+    "wrong_throw"
+);
+chain_rejected!(
+    finally_chain_completion,
+    IrError::ResumeKind(2),
+    "completion"
+);
+
+#[test]
+fn finally_chain_region_same_edges() {
+    // The public builder checks completion shape before finalizer structure.
+    assert_eq!(chain_case("same"), Err(IrError::InvalidCompletion(2)));
+    let mut ir = chain_case("marked").unwrap();
+    let results = completion::Results::collect(&ir.blocks).unwrap();
+    let Terminator::Region { normal, unwind, .. } = &mut ir.blocks[2].term else {
+        unreachable!()
+    };
+    *unwind = *normal;
+    assert_eq!(
+        finally::validate(&ir.finalizers, &mut ir.blocks, &[], &ir.locals, results),
+        Err(IrError::ResumePredecessor(3))
+    );
+}
+
+fn chain_forward(cycle: bool) -> Result<FunctionIr, IrError> {
+    let mut b = FunctionBuilder::new(key("m.ts", "f"));
+    let start = b.entry();
+    let a = b.block();
+    let z = b.block();
+    let first = b.block();
+    let second = b.block();
+    let f = b.finalizer(a, [a]);
+    let g = b.finalizer(z, [z]);
+    let t = b.temp();
+    b.push(
+        b.entry(),
+        Instr::Assign {
+            dst: t,
+            src: Operand::This,
+        },
+    )
+    .enter_finally(start, f, PendingKind::Return, first)
+    .exit_finally(a, f)
+    .exit_finally(z, g);
+    let mut at = first;
+    let mut end = second;
+    if cycle {
+        at = b.block();
+        let back = b.block();
+        end = b.block();
+        b.terminate(first, Terminator::Goto(at))
+            .terminate(second, Terminator::Goto(back))
+            .push(back, iterator_close())
+            .enter_finally(back, f, PendingKind::Return, end);
+    }
+    b.push(at, iterator_close())
+        .enter_finally(at, g, PendingKind::Return, second)
+        .terminate(end, Terminator::Return(Some(local(t))));
+    b.finish()
+}
+
+#[test]
+fn finally_chain_forward_through_close() {
+    chain_forward(false).unwrap();
+}
+
+#[test]
+fn finally_chain_forward_cycle() {
+    assert_eq!(chain_forward(true), Err(IrError::RecursiveFinalizer(0)));
+}
+
+#[test]
+fn finally_chain_untrusted_exit_cache() {
+    let mut b = FunctionBuilder::new(key("m.ts", "f"));
+    let body = b.block();
+    let resume = b.block();
+    let f = b.finalizer(body, [body]);
+    b.enter_finally(b.entry(), f, PendingKind::Return, resume)
+        .terminate(
+            body,
+            Terminator::ExitFinally {
+                finalizer: f,
+                resumes: vec![BlockId(u32::MAX)].into(),
+            },
+        )
+        .terminate(resume, Terminator::Return(None));
+    assert_eq!(b.finish(), Err(IrError::FinalizerCache(1)));
+}
+
+chain_rejected!(
+    finally_chain_backedge_and_predecessor,
+    IrError::ResumeKind(3),
+    "backedge"
+);
+
+#[test]
+fn finally_chain_owner_escape() {
+    // An ordinary edge may leave the outer body. A chain may not.
+    let mut b = FunctionBuilder::new(key("m.ts", "f"));
+    let outer = b.block();
+    let inner = b.block();
+    let resume = b.block();
+    let outside = b.block();
+    let done = b.block();
+    let normal = b.block();
+    let f = b.finalizer(outer, [outer, resume]);
+    let g = b.finalizer(inner, [inner]);
+    b.enter_finally(b.entry(), f, PendingKind::Normal, done)
+        .enter_finally(outer, g, PendingKind::Return, resume)
+        .exit_finally(inner, g)
+        .terminate(resume, Terminator::Goto(outside))
+        .terminate(outside, Terminator::Return(None))
+        .terminate(done, Terminator::Goto(normal))
+        .terminate(normal, Terminator::Return(None));
+    assert_eq!(b.finish(), Err(IrError::InvalidBodyEdge(3, 4)));
+}
