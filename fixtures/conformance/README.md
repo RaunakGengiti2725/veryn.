@@ -20,7 +20,7 @@ the expected outcomes.
   states expected outcomes.
 - `<grammar>/cases.<ext>` holds one idiomatic function or method per scenario,
   for `python`, `javascript`, `typescript`, `tsx`, `go`, `java`, `csharp`,
-  `php`, `ruby`, `kotlin`, `rust` and `swift`.
+  `php`, `ruby`, `kotlin`, `rust`, `swift`, `c`, `cpp` and `scala`.
 - `<grammar>/bindings.toml` binds every scenario id to its case: the entry,
   the shared model, the terminal effect and its exact position.
 
@@ -80,6 +80,13 @@ the language's usual way:
   path. Cases propagate the error with `?`, and `failure_swallowed` discards
   it with `let _ =`.
 - Swift `throws`. Calls use `try`, and `failure_swallowed` uses `try?`.
+- C returns an `int` that is nonzero on denial. The fact holds only on the
+  path where it is zero. Cases test it with `!= 0`, and `failure_exits` keeps
+  it in `err` first.
+- C++ throws `AccessDeniedException`. `failure_swallowed` catches it with an
+  empty handler.
+- Scala throws `AccessDeniedException`. `failure_swallowed` catches it with a
+  `case _: AccessDeniedException => ()` clause.
 
 ### Models
 
@@ -149,6 +156,9 @@ These notes record where the languages differ in how they spell the same event.
   module, which exposes `require_publisher` as a module function. Kotlin and
   Rust use a renamed import (`as mayPublish`, `as may_publish`). Swift has no
   symbol rename, so it calls the module-qualified `Auth.requirePublisher`.
+  Scala uses a renamed import (`{requirePublisher => mayPublish}`). C++ calls
+  the checker through a namespace alias, `access::require_publisher`, and the
+  other C++ cases use a using-declaration.
 - Dynamic dispatch. `dynamic_call` selects the callee with a runtime key:
   subscript or index calls in Python, JavaScript, TypeScript, TSX, Go, C# and
   PHP,
@@ -156,12 +166,16 @@ These notes record where the languages differ in how they spell the same event.
   syntax. Rust uses an index expression, `checks[kind]`. Kotlin and Swift call
   the result of a lookup call, `checks.getValue(kind)` and
   `(checks.lookup(kind))`; Swift avoids a subscript, and the parentheses keep
-  its `try` on the whole call.
+  its `try` on the whole call. C calls through a function-pointer table,
+  `checks[kind]`. C++ and Scala call the result of a lookup call,
+  `checks.at(kind)` and `checks(kind)`; in C++ a bare `checks[kind](user, doc);`
+  statement parses as a declaration.
 - Shadowing. `shadowed_check` binds a runtime value to the checker's local
   spelling and calls it on `user` and `doc`. The value comes from an opaque
   `hooks` lookup. Python, JavaScript, TypeScript, TSX and C# call it with the
-  same syntax as the checker, as do Kotlin, Rust and Swift (with `?` in Rust
-  and `try` in Swift). Go shadows the `auth` package name, so `auth.RequirePublisher` has
+  same syntax as the checker, as do Kotlin, Rust, Swift, C, C++ and Scala
+  (with `?` in Rust and `try` in Swift). C binds a `check_fn` local from
+  `hooks_lookup`, and C++ an `auto` local from `hooks.lookup`. Go shadows the `auth` package name, so `auth.RequirePublisher` has
   the same spelling. Three languages differ:
   - PHP variables use a separate namespace, so the value is `$require_publisher`.
   - A Java local cannot shadow a static-imported method in call syntax, so the
@@ -171,6 +185,10 @@ These notes record where the languages differ in how they spell the same event.
 - Attribute reads. `doc.id` is a field or property read, except in Ruby, where
   it is an attribute reader call.
 - Ruby has `alias` as a keyword, so the `alias` scenario's entry is `aliased`.
+- C has no symbol rename, so `imported_check` is a plain call reached through
+  `#include "docflow/auth.h"`.
+- Scala has no uninitialized local, so `distinctJoin` declares
+  `var target: Document = null`.
 - TypeScript and TSX use the JavaScript cases with type annotations and
   extensionless module specifiers. Types come from a type-only import, which
   binds no runtime value. The TSX source adds one inert JSX view declaration

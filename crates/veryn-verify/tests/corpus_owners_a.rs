@@ -30,11 +30,14 @@
 //!   its own `if`. A header or brace in a comment or literal anchors nothing.
 
 mod corpus_owners_a {
+    pub mod c;
+    pub mod cpp;
     pub mod csharp;
     pub mod go;
     pub mod java;
     pub mod kotlin;
     pub mod rust;
+    pub mod scala;
     pub mod swift;
 }
 
@@ -149,7 +152,7 @@ pub struct Lang {
     pub expects: &'static [Expect],
 }
 
-fn langs() -> [&'static Lang; 6] {
+fn langs() -> [&'static Lang; 9] {
     [
         &corpus_owners_a::go::LANG,
         &corpus_owners_a::java::LANG,
@@ -157,12 +160,19 @@ fn langs() -> [&'static Lang; 6] {
         &corpus_owners_a::kotlin::LANG,
         &corpus_owners_a::rust::LANG,
         &corpus_owners_a::swift::LANG,
+        &corpus_owners_a::c::LANG,
+        &corpus_owners_a::cpp::LANG,
+        &corpus_owners_a::scala::LANG,
     ]
 }
 
 /// The grammars bound before Kotlin, Rust and Swift. Their aggregate counts
 /// are pinned separately at their earlier values.
 const FIRST_WAVE: [&str; 3] = ["go", "java", "csharp"];
+
+/// The grammars bound before C, C++ and Scala. Their aggregate counts are
+/// pinned separately at their earlier values.
+const BEFORE_WAVE_2A: [&str; 6] = ["go", "java", "csharp", "kotlin", "rust", "swift"];
 
 type Check<T = ()> = Result<T, String>;
 
@@ -496,7 +506,15 @@ fn simple_ident(s: &str) -> bool {
 
 /// Name and qualifier of a callee spelling under the grammar's receiver rule.
 fn spelling(lang: &Lang, callee: &str) -> (Option<String>, Option<String>) {
-    let (prefix, name) = match callee.rsplit_once('.') {
+    // C++ also qualifies a name with a namespace path: `access::name`.
+    let split = match lang.grammar {
+        "cpp" => callee
+            .rsplit_once("::")
+            .filter(|(_, n)| !n.contains('.'))
+            .or_else(|| callee.rsplit_once('.')),
+        _ => callee.rsplit_once('.'),
+    };
+    let (prefix, name) = match split {
         Some((p, n)) => (Some(p), n),
         None => (None, callee),
     };
@@ -577,9 +595,13 @@ fn entry_extent(
         return Err(format!("{} declarations of {entry}", decls.len()));
     };
     let from = decl + lang.decl.len();
+    // C entries all return `int`, as does the `int err` local of
+    // `failure_exits`, so for C only a declaration that starts a line ends
+    // the entry. An indented entry then joins the one before it, and its
+    // calls fail that entry's exact pins.
     let end = tokens(src, from..owner.end, lang.decl)
-        .first()
-        .copied()
+        .into_iter()
+        .find(|&at| lang.grammar != "c" || at == 0 || src.as_bytes()[at - 1] == b'\n')
         .unwrap_or(owner.end);
     Ok((from, decl..end))
 }
@@ -856,9 +878,10 @@ fn check_calls(lang: &Lang, b: &Binding, src: &str, ix: &SyntaxIndex, bound: &Bo
         .iter()
         .find(|c| c.role == Role::Terminal)
         .ok_or_else(|| format!("{id}: no terminal"))?;
+    // C symbols name the header: `docflow/auth.h#require_publisher`.
     let checker = b
         .guard_symbol
-        .rsplit(['.', ':', '/'])
+        .rsplit(['.', ':', '/', '#'])
         .next()
         .unwrap_or_default();
     let guards: Vec<_> = bound
@@ -917,7 +940,7 @@ fn check_calls(lang: &Lang, b: &Binding, src: &str, ix: &SyntaxIndex, bound: &Bo
         .collect();
     match &b.loader_symbol {
         Some(symbol) => {
-            let name = symbol.rsplit('.').next().unwrap_or_default();
+            let name = symbol.rsplit(['.', '#']).next().unwrap_or_default();
             ensure!(
                 !loaders.is_empty() && loaders.iter().all(|l| l.name.as_deref() == Some(name)),
                 "{id}: loader calls {loaders:?} for {symbol}"
@@ -988,7 +1011,7 @@ fn pins<'l>(lang: &'l Lang, b: &Binding) -> &'l [Pin] {
 
 #[test]
 fn corpus_bound_sites() {
-    let (mut keys, mut first) = (BTreeSet::new(), BTreeSet::new());
+    let (mut keys, mut first, mut before) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
     for c in load() {
         let mut mine = BTreeSet::new();
         for b in &c.bindings {
@@ -997,13 +1020,17 @@ fn corpus_bound_sites() {
             if FIRST_WAVE.contains(&c.lang.grammar) {
                 first.insert(bound.key.clone());
             }
+            if BEFORE_WAVE_2A.contains(&c.lang.grammar) {
+                before.insert(bound.key.clone());
+            }
             keys.insert(bound.key);
         }
         eprintln!("{}: terminal site keys {}", c.lang.grammar, mine.len());
         assert_eq!(mine.len(), 20, "{}", c.lang.grammar);
     }
     assert_eq!(first.len(), 60);
-    assert_eq!(keys.len(), 120);
+    assert_eq!(before.len(), 120);
+    assert_eq!(keys.len(), 180);
 }
 
 #[test]
@@ -1033,6 +1060,21 @@ fn corpus_guard_calls() {
             let p = pins(c.lang, b);
             let bound = check_site(c.lang, b, p, &c.source, &c.index).unwrap();
             check_calls(c.lang, b, &c.source, &c.index, &bound).unwrap();
+            if c.lang.grammar == "c" {
+                c_result_polarity(&b.id, &c.source, &bound.calls).unwrap();
+                // The same calls with the denial test inverted are rejected.
+                let entry = &c.source[bound.entry.clone()];
+                let inverted = entry.replacen(" != 0) {", " == 0) {", 1).replacen(
+                    "(err != 0)",
+                    "(err == 0)",
+                    1,
+                );
+                let mut edited = c.source.clone();
+                edited.replace_range(bound.entry.clone(), &inverted);
+                let err = c_result_polarity(&b.id, &edited, &bound.calls)
+                    .expect_err("inverted denial test accepted");
+                assert!(err.contains("!= 0 test"), "{}: {err}", b.id);
+            }
             for d in &bound.calls {
                 match d.role {
                     Role::Guard => guards += 1,
@@ -1061,6 +1103,9 @@ fn corpus_guard_calls() {
             "kotlin" => Some((21, 7, 1, 3, 7)),
             "rust" => Some((21, 5, 1, 3, 1)),
             "swift" => Some((21, 6, 1, 3, 2)),
+            "c" => Some((21, 5, 1, 3, 1)),
+            "cpp" => Some((21, 7, 1, 3, 2)),
+            "scala" => Some((21, 7, 1, 3, 7)),
             _ => None,
         };
         if let Some(want) = exact {
@@ -1077,6 +1122,36 @@ fn corpus_guard_calls() {
     forbidden_syntax_rules();
 }
 
+/// C reports a denial as a nonzero result: every checker-like call is tested
+/// with `!= 0` on its own line, except `failure_exits`, which keeps the result
+/// in `err` and tests it on the next line.
+fn c_result_polarity(id: &str, src: &str, calls: &[Derived]) -> Check {
+    for d in calls
+        .iter()
+        .filter(|d| matches!(d.role, Role::Guard | Role::Dynamic))
+    {
+        let (line, _) = coords(src, d.span.start);
+        let text = &src[line_text(src, line)?];
+        let rest = &src[d.span.end..line_text(src, line)?.end];
+        if id == "failure_exits" {
+            let next = &src[line_text(src, line + 1)?];
+            ensure!(
+                text == "    int err = require_publisher(user, doc);"
+                    && next == "    if (err != 0) {",
+                "{id}: {:?} lost its err != 0 test",
+                d.callee
+            );
+        } else {
+            ensure!(
+                rest == " != 0) {",
+                "{id}: {:?} lost its != 0 test",
+                d.callee
+            );
+        }
+    }
+    Ok(())
+}
+
 /// Constructs the corpus must not contain, found in the raw source bytes
 /// outside comments and literals: Swift subscripts and `#if`, Rust macro
 /// invocations, attributes and closures, Kotlin annotations, and `forEach`
@@ -1084,6 +1159,8 @@ fn corpus_guard_calls() {
 fn forbidden_syntax(grammar: &str, src: &str) -> Vec<String> {
     let bytes = src.as_bytes();
     let mut found = vec![];
+    let top = include_block_end(src);
+    let mut autos = 0;
     let mut i = 0;
     while i < bytes.len() {
         if let Some(next) = skip_trivia(bytes, i) {
@@ -1104,15 +1181,163 @@ fn forbidden_syntax(grammar: &str, src: &str) -> Vec<String> {
                     || bytes[i] == b'|'
             }
             "kotlin" => bytes[i] == b'@',
+            "c" | "cpp" => c_family_hit(grammar, src, i, top),
+            "scala" => scala_hit(src, i),
             _ => false,
         } || (rest.starts_with("forEach") && !prev.is_some_and(is_ident));
         if hit {
             let (line, column) = coords(src, i);
             found.push(format!("{line}:{column}"));
         }
+        if grammar == "cpp" && word_at(src, i, "auto") {
+            autos += 1;
+        }
         i += 1;
     }
+    if autos > 1 {
+        found.push(format!("{autos} auto tokens"));
+    }
+    // Raw rules scan every byte, comments and literals included, because the
+    // token scan above skips them.
+    for (at, _) in src.char_indices() {
+        let rest = &src[at..];
+        let hit = match grammar {
+            "c" => rest.starts_with('\''),
+            "cpp" => rest.starts_with('\'') || rest.starts_with("R\""),
+            "scala" => {
+                rest.starts_with('\'')
+                    || rest.starts_with("\"\"\"")
+                    || rest.strip_prefix("/*").is_some_and(|body| {
+                        body.find("*/")
+                            .is_some_and(|end| body[..end].contains("/*"))
+                    })
+            }
+            _ => false,
+        };
+        if hit {
+            let (line, column) = coords(src, at);
+            found.push(format!("raw {line}:{column}"));
+        }
+    }
     found
+}
+
+/// Whether the token-bounded word `word` starts at `i`.
+fn word_at(src: &str, i: usize, word: &str) -> bool {
+    let bytes = src.as_bytes();
+    src[i..].starts_with(word)
+        && !i.checked_sub(1).is_some_and(|j| is_ident(bytes[j]))
+        && !bytes.get(i + word.len()).is_some_and(|&b| is_ident(b))
+}
+
+/// The end of the leading block of comment, blank and `#include "` lines.
+fn include_block_end(src: &str) -> usize {
+    let mut at = 0;
+    for line in src.split_inclusive('\n') {
+        let t = line.trim();
+        if !(t.is_empty() || t.starts_with("//") || line.starts_with("#include \"")) {
+            break;
+        }
+        at += line.len();
+    }
+    at
+}
+
+/// C and C++ token rules, outside comments and literals.
+fn c_family_hit(grammar: &str, src: &str, i: usize, top: usize) -> bool {
+    let bytes = src.as_bytes();
+    let prev = i.checked_sub(1).map(|j| bytes[j]);
+    let next = bytes.get(i + 1).copied();
+    let rest = &src[i..];
+    let line_start = prev.is_none_or(|b| b == b'\n');
+    let common = match bytes[i] {
+        b'#' => !(i < top && line_start && rest.starts_with("#include \"")),
+        b'&' => {
+            grammar == "c"
+                || !["Hooks ", "CheckTable ", "AccessDeniedException "]
+                    .iter()
+                    .any(|t| src[..i].ends_with(t))
+        }
+        b'*' => {
+            // A declarator star: a space after a type word, then a name or `[`.
+            let word = src[..i.saturating_sub(1)]
+                .rsplit(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                .next()
+                .unwrap_or("");
+            !(prev == Some(b' ')
+                && !word.is_empty()
+                && word != "return"
+                && next.is_some_and(|b| is_ident(b) || b == b'['))
+        }
+        _ => word_at(src, i, "goto"),
+    };
+    common
+        || (grammar == "cpp"
+            && (bytes[i] == b'<'
+                || (bytes[i] == b'>' && prev != Some(b'-'))
+                || (bytes[i] == b'['
+                    && !prev.is_some_and(|b| is_ident(b) || b == b')' || b == b']'))
+                || word_at(src, i, "template")
+                || word_at(src, i, "operator")
+                || (rest.starts_with("std::") && !prev.is_some_and(is_ident))
+                || (word_at(src, i, "using") && rest.starts_with("using namespace"))))
+}
+
+/// Scala token rules, outside comments and literals.
+fn scala_hit(src: &str, i: usize) -> bool {
+    let bytes = src.as_bytes();
+    let prev = i.checked_sub(1).map(|j| bytes[j]);
+    let next = bytes.get(i + 1).copied();
+    let rest = &src[i..];
+    let line = src[..i].rfind('\n').map_or(0, |p| p + 1);
+    let trimmed = src[line..].trim_start();
+    // An interpolator: an identifier directly before a string.
+    if is_ident(bytes[i]) && next == Some(b'"') {
+        return true;
+    }
+    if [
+        "implicit", "given", "using", "yield", "match", "then", "end",
+    ]
+    .iter()
+    .any(|w| word_at(src, i, w))
+    {
+        return true;
+    }
+    match bytes[i] {
+        b'@' => return true,
+        b'=' if next == Some(b'>') => {
+            return !(trimmed.starts_with("case ") || trimmed.starts_with("import "));
+        }
+        b'_' if !prev.is_some_and(is_ident) && !next.is_some_and(is_ident) => {
+            return !(rest.starts_with("_:") && src[..i].ends_with("case "));
+        }
+        b'+' | b'*' | b'/' | b'%' | b'&' | b'|' | b'^' | b'!' | b'~' | b'?' | b'#' => {
+            return true;
+        }
+        b'<' => return next != Some(b'-'),
+        b'-' => return prev != Some(b'<'),
+        b'>' => return prev != Some(b'='),
+        _ => {}
+    }
+    // Two identifiers separated only by spaces: an infix or postfix call,
+    // unless the first is a keyword that takes a following name.
+    if is_ident(bytes[i]) && !bytes[i].is_ascii_digit() && !prev.is_some_and(is_ident) {
+        let end = i + rest.bytes().take_while(|&b| is_ident(b)).count();
+        let after = end + src[end..].bytes().take_while(|&b| b == b' ').count();
+        let keywords = [
+            "def", "val", "var", "case", "import", "package", "return", "catch", "try", "for",
+            "if", "else", "new", "object",
+        ];
+        if after > end
+            && bytes
+                .get(after)
+                .is_some_and(|&b| is_ident(b) && !b.is_ascii_digit())
+            && !keywords.contains(&&src[i..end])
+        {
+            return true;
+        }
+    }
+    false
 }
 
 /// The forbidden-syntax scan finds each construct and ignores comments,
@@ -1128,6 +1353,57 @@ fn forbidden_syntax_rules() {
         ("rust", "let f = |x| x;"),
         ("kotlin", "@Suppress(\"x\") fun f() {}"),
         ("kotlin", "xs.forEach { publish(it) }"),
+        ("c", "char c = 'a';"),
+        ("c", "int n = 1'000;"),
+        ("c", "// 'a'"),
+        ("c", "#define X 1"),
+        ("c", "#if X\n#endif"),
+        ("c", "#include \"a.h\"\nint f(void) {\n}\n#include \"b.h\""),
+        ("c", "f(&doc);"),
+        ("c", "if (a && b) {"),
+        ("c", "publish(*doc);"),
+        ("c", "return *doc;"),
+        ("c", "x = a * b;"),
+        ("c", "goto done;"),
+        ("cpp", "f(&doc);"),
+        ("cpp", "char c = 'a';"),
+        ("cpp", "int n = 1'000;"),
+        ("cpp", "#define X 1"),
+        ("cpp", "publish(*doc);"),
+        ("cpp", "goto done;"),
+        ("cpp", "if (a < b) {"),
+        ("cpp", "if (a > b) {"),
+        ("cpp", "auto f = [&]() {};"),
+        ("cpp", "auto f = []() {};"),
+        ("cpp", "template <typename T> void f();"),
+        ("cpp", "bool operator==(const A &a);"),
+        ("cpp", "std::string s;"),
+        ("cpp", "using namespace docflow;"),
+        ("cpp", "auto s = R\"(x)\";"),
+        ("cpp", "auto a = f();\nauto b = g();"),
+        ("scala", "val c = 'a'"),
+        ("scala", "// 'a'"),
+        ("scala", "val s = \"\"\"x\"\"\""),
+        ("scala", "/* /* */ x */"),
+        ("scala", "val s = s\"x\""),
+        ("scala", "val s = f\"x\""),
+        ("scala", "val s = raw\"x\""),
+        ("scala", "implicit val x = 1"),
+        ("scala", "def f(using x: Int) = x"),
+        ("scala", "given Int = 1"),
+        ("scala", "for (x <- xs) yield x"),
+        ("scala", "x match {"),
+        ("scala", "if (x) then y"),
+        ("scala", "end f"),
+        ("scala", "@deprecated def f() = {}"),
+        ("scala", "val f = (x: Int) => x"),
+        ("scala", "xs.map(_.id)"),
+        ("scala", "val n = a + b"),
+        ("scala", "if (!ok) {"),
+        ("scala", "val n = a - b"),
+        ("scala", "if (a < b) {"),
+        ("scala", "xs max ys"),
+        ("scala", "doc id"),
     ] {
         assert!(
             !forbidden_syntax(grammar, text).is_empty(),
@@ -1140,6 +1416,34 @@ fn forbidden_syntax_rules() {
         ("rust", "if a != b { f(&[&x]) } // vec![]"),
         ("rust", "let s = \"#[x] y!\";"),
         ("kotlin", "val s = \"a@b\" // @x"),
+        (
+            "c",
+            "// Inert.\n\n#include \"docflow/auth.h\"\n#include \"docflow/db.h\"\n",
+        ),
+        ("c", "const Document *doc = d;"),
+        ("c", "f((const char *[]){status, doc->id});"),
+        ("c", "f(const Document *const *queue);"),
+        ("c", "if (a != b) { // a && *b #x goto\n}"),
+        ("c", "f(\"a && *b # goto\");"),
+        ("cpp", "void f(const Hooks &hooks);"),
+        ("cpp", "} catch (const AccessDeniedException &denied) {"),
+        ("cpp", "void f(const CheckTable &checks);"),
+        ("cpp", "g(doc->id);"),
+        ("cpp", "checks[kind](user, doc);"),
+        ("cpp", "checks.at(kind)(user, doc);"),
+        ("cpp", "auto f = g(); // auto"),
+        ("scala", "f(List(\"x\"))"),
+        ("scala", "case denied: AccessDeniedException => return"),
+        ("scala", "case _: AccessDeniedException => ()"),
+        (
+            "scala",
+            "import docflow.auth.{requirePublisher => mayPublish}",
+        ),
+        ("scala", "for (item <- queue) {"),
+        ("scala", "var target: Document = null"),
+        ("scala", "} catch {"),
+        ("scala", "} else {"),
+        ("scala", "/* a */ /* b */ val x = 1 // a + b @c"),
     ] {
         assert_eq!(
             forbidden_syntax(grammar, text),
@@ -1252,8 +1556,15 @@ fn corpus_rejects_drift() {
         );
         // Call start on the name of a qualified call, or past an unqualified one.
         let mut m = sql.clone();
-        m.call_column = m.column;
-        m.site = format!("{}(", m.sink);
+        if m.call_column == m.column {
+            // C's SQL terminal is unqualified, so the call already starts on
+            // its name. The site takes in the preceding `return ` instead.
+            m.call_column -= "return ".len();
+            m.site.insert_str(0, "return ");
+        } else {
+            m.call_column = m.column;
+            m.site = format!("{}(", m.sink);
+        }
         reject(
             "call start on the name",
             run(&m, pins(lang, &sql), &c.source, &c.index),
@@ -1483,7 +1794,13 @@ fn corpus_rejects_drift() {
         );
         let mut ix = c.index.clone();
         let k = slot(&ix, &sql);
-        ix.calls[k].location.offset = ix.calls[k].span.start;
+        // An unqualified terminal (C) already has its name at the call start,
+        // so its name location moves one byte into the name instead.
+        ix.calls[k].location.offset = if ix.calls[k].location.offset == ix.calls[k].span.start {
+            ix.calls[k].span.start + 1
+        } else {
+            ix.calls[k].span.start
+        };
         reject(
             "indexed name location",
             run(&sql, pins(lang, &sql), &c.source, &ix),
@@ -1528,8 +1845,14 @@ fn corpus_rejects_drift() {
             .iter()
             .map(|x| {
                 if x.role == Role::Terminal {
+                    // An unqualified terminal (C) loses its first byte instead.
+                    let bare = x.callee.rsplit('.').next().unwrap();
                     Pin {
-                        callee: x.callee.rsplit('.').next().unwrap(),
+                        callee: if bare == x.callee {
+                            &x.callee[1..]
+                        } else {
+                            bare
+                        },
                         ..*x
                     }
                 } else {
@@ -1821,7 +2144,7 @@ fn edit_entry(c: &Corpus, entry: &str, edits: &[(&str, &str)]) -> (String, Synta
 #[test]
 fn corpus_branch_extents() {
     block_extent_rules();
-    let (mut totals, mut first) = ([0usize; 2], [0usize; 2]);
+    let (mut totals, mut first, mut before) = ([0usize; 2], [0usize; 2], [0usize; 2]);
     for c in load() {
         let lang = c.lang;
         let g = lang.grammar;
@@ -1859,7 +2182,8 @@ fn corpus_branch_extents() {
         let literal = match g {
             "go" => "_ = \"if urgent {\"; {",
             "java" => "String h = \"if (urgent) {\"; {",
-            "kotlin" => "val h = \"if (urgent) {\"; if (true) {",
+            "kotlin" | "scala" => "val h = \"if (urgent) {\"; if (true) {",
+            "c" | "cpp" => "const char *h = \"if (urgent) {\"; {",
             "rust" => "let _h = \"if urgent {\"; {",
             "swift" => "let h = \"if urgent {\"; do {",
             _ => "var h = \"if (urgent)\";",
@@ -1894,6 +2218,20 @@ fn corpus_branch_extents() {
                 "if (urgent) {}; if (true) {",
                 "if (urgent) { /* ok */",
                 "if (urgent) { val s = \"} else {\"; // } else {",
+            ),
+            "scala" => (
+                "if (urgent) {",
+                "/* if (urgent) { */ if (true) {",
+                "if (urgent) {}; if (true) {",
+                "if (urgent) { /* ok */",
+                "if (urgent) { val s = \"} else {\"; // } else {",
+            ),
+            "c" | "cpp" => (
+                "if (urgent) {",
+                "/* if (urgent) { */ {",
+                "if (urgent) {} {",
+                "if (urgent) { /* ok */",
+                "if (urgent) { const char *s = \"} else {\"; // } else {",
             ),
             "rust" => (
                 "if urgent {",
@@ -1976,11 +2314,17 @@ fn corpus_branch_extents() {
                 "} else { /* ok */",
                 "} /* else */ {",
             ),
-            "kotlin" => (
+            "kotlin" | "scala" => (
                 "} else {",
                 "} else {}; if (true) {",
                 "} else { /* ok */",
                 "}; /* else */ if (true) {",
+            ),
+            "c" | "cpp" => (
+                "} else {",
+                "} else {} {",
+                "} else { /* ok */",
+                "} /* else */ {",
             ),
             "rust" => (
                 "} else {",
@@ -2000,8 +2344,8 @@ fn corpus_branch_extents() {
         // and not a longer identifier that starts with `else`.
         let not_else = match g {
             "go" => "}; {",
-            "java" => "} ;;;; {",
-            "kotlin" => "}; if (true) {",
+            "java" | "c" | "cpp" => "} ;;;; {",
+            "kotlin" | "scala" => "}; if (true) {",
             "rust" => "}; {",
             "swift" => "}; do {",
             _ => ";;;;",
@@ -2022,8 +2366,8 @@ fn corpus_branch_extents() {
             // statement that starts with `else` in its place. The plain-text
             // rules below cover the identifier prefix for every grammar.
             let label = match g {
-                "go" | "kotlin" | "swift" => None,
-                "java" => Some("} elsewhere: {"),
+                "go" | "kotlin" | "scala" | "swift" => None,
+                "java" | "c" | "cpp" => Some("} elsewhere: {"),
                 "rust" => Some("} elsewhere; {"),
                 _ => Some("elsewhere:"),
             };
@@ -2081,7 +2425,8 @@ fn corpus_branch_extents() {
         // Ambiguous or braceless anchors fail explicitly.
         let ambiguous = match g {
             "go" => "auth.RequirePublisher(user, doc)",
-            "java" | "kotlin" | "swift" => "requirePublisher(user, doc)",
+            "java" | "kotlin" | "scala" | "swift" => "requirePublisher(user, doc)",
+            "c" | "cpp" => "require_publisher(user, doc)",
             "rust" => "require_publisher(user, doc)",
             _ => "RequirePublisher(user, doc)",
         };
@@ -2159,7 +2504,7 @@ fn corpus_branch_extents() {
             } else {
                 let semi = if g == "go" { ";" } else { "" };
                 let open = match g {
-                    "kotlin" => "; if (true) {",
+                    "kotlin" | "scala" => "; if (true) {",
                     "swift" => "; do {",
                     _ => " {",
                 };
@@ -2167,7 +2512,7 @@ fn corpus_branch_extents() {
                 // Kotlin and Swift: a block comment that opens the line after
                 // a call statement changes the parse, so the inactive header
                 // follows the stand-in brace instead.
-                let inactive = if matches!(g, "kotlin" | "swift") {
+                let inactive = if matches!(g, "kotlin" | "scala" | "swift") {
                     format!("{bare} /* {h} {{ */")
                 } else {
                     format!("/* {h} {{ */ {bare}")
@@ -2209,7 +2554,7 @@ fn corpus_branch_extents() {
                 continue;
             }
             try_blocks += 1;
-            let catch = if matches!(g, "java" | "kotlin" | "swift") {
+            let catch = if matches!(g, "java" | "kotlin" | "swift" | "cpp" | "scala") {
                 let src =
                     &c.source[entry_extent(lang, &c.source, &by(id).entry, 0..c.source.len())
                         .unwrap()
@@ -2262,6 +2607,42 @@ fn corpus_branch_extents() {
                     own(&[
                         ("try {", "try {} finally {".to_owned()),
                         (&catch, "}; /* } catch */ if (true) {".to_owned()),
+                    ]),
+                ),
+                // Scala catch blocks hold case clauses, so a `match` on a
+                // stand-in value keeps them in a valid expression.
+                "scala" => (
+                    "try {",
+                    own(&[
+                        ("try {", "/* try */ if (true) {".to_owned()),
+                        (&catch, format!("}}; /* {inner} */ null match {{")),
+                    ]),
+                    own(&[
+                        ("try {", "try {} finally {}; if (true) {".to_owned()),
+                        (&catch, "}; null match {".to_owned()),
+                    ]),
+                    "try { /* ok */",
+                    own(&[
+                        ("try {", "try {} finally {".to_owned()),
+                        (&catch, "}; /* } catch */ null match {".to_owned()),
+                    ]),
+                ),
+                // No finally: the checker moves into a catch-all handler
+                // instead. The catch first: the new `try` text has a catch.
+                "cpp" => (
+                    "try {",
+                    own(&[
+                        ("try {", "/* try */ {".to_owned()),
+                        (&catch, format!("}} /* {inner} */ {{")),
+                    ]),
+                    own(&[
+                        (&catch, "} {".to_owned()),
+                        ("try {", "try {} catch (...) {} {".to_owned()),
+                    ]),
+                    "try { /* ok */",
+                    own(&[
+                        (&catch, "} /* } catch */ {".to_owned()),
+                        ("try {", "try {} catch (...) {".to_owned()),
                     ]),
                 ),
                 // No finally: the checker moves into the catch block instead.
@@ -2320,14 +2701,14 @@ fn corpus_branch_extents() {
             "{g}: branch extents rejected {rejected} accepted {accepted} labels {labels} tries {try_blocks}"
         );
         let want_tries = match g {
-            "go" | "rust" => 0,
+            "go" | "rust" | "c" => 0,
             "swift" => 1,
             _ => 2,
         };
         assert_eq!(try_blocks, want_tries, "{g}");
         assert_eq!(
             labels,
-            usize::from(!matches!(g, "go" | "kotlin" | "swift")) * 2,
+            usize::from(!matches!(g, "go" | "kotlin" | "scala" | "swift")) * 2,
             "{g}"
         );
         // One arm 5, two else entries 8 or 10, foreign anchor 1, header
@@ -2338,11 +2719,23 @@ fn corpus_branch_extents() {
             first[0] += rejected;
             first[1] += accepted;
         }
+        if BEFORE_WAVE_2A.contains(&g) {
+            before[0] += rejected;
+            before[1] += accepted;
+        }
         totals[0] += rejected;
         totals[1] += accepted;
     }
     assert_eq!(first, [21 + 29 + 29, 6 + 8 + 8]);
-    assert_eq!(totals, [21 + 29 + 29 + 27 + 23 + 24, 6 + 8 + 8 + 8 + 6 + 7]);
+    assert_eq!(before, [21 + 29 + 29 + 27 + 23 + 24, 6 + 8 + 8 + 8 + 6 + 7]);
+    // C, C++ and Scala: 23, 29 and 27 rejected; 6, 8 and 8 accepted.
+    assert_eq!(
+        totals,
+        [
+            21 + 29 + 29 + 27 + 23 + 24 + 23 + 29 + 27,
+            6 + 8 + 8 + 8 + 6 + 7 + 6 + 8 + 8
+        ]
+    );
 }
 
 /// Block extents on plain text, for limits the corpus cannot show: a block

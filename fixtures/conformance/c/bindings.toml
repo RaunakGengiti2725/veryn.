@@ -1,0 +1,306 @@
+# Bindings of the shared scenarios to this grammar's idiomatic cases.
+# Expected outcomes live only in ../scenarios.toml.
+
+schema_version = 1
+grammar = "c"
+
+[[case]]
+id = "straight"
+source = "cases.c"
+entry = "straight"
+policy = "docflow.publish"
+sink = "publish"
+line = 11
+column = 12
+call_column = 12
+site = "publish("
+sink_symbol = "docflow/store.h#publish"
+guard_symbol = "docflow/auth.h#require_publisher"
+guard_call = "require_publisher"
+guard_origin = "#include \"docflow/auth.h\""
+
+[[case]]
+id = "both_arms"
+source = "cases.c"
+entry = "both_arms"
+policy = "docflow.publish"
+sink = "publish"
+line = 24
+column = 12
+call_column = 12
+site = "publish("
+sink_symbol = "docflow/store.h#publish"
+guard_symbol = "docflow/auth.h#require_publisher"
+guard_call = "require_publisher"
+guard_origin = "#include \"docflow/auth.h\""
+
+[[case]]
+id = "alias"
+source = "cases.c"
+entry = "alias"
+policy = "docflow.publish"
+sink = "publish"
+line = 32
+column = 12
+call_column = 12
+site = "publish("
+sink_symbol = "docflow/store.h#publish"
+guard_symbol = "docflow/auth.h#require_publisher"
+guard_call = "require_publisher"
+guard_origin = "#include \"docflow/auth.h\""
+
+[[case]]
+id = "stable_loop"
+source = "cases.c"
+entry = "stable_loop"
+policy = "docflow.publish"
+sink = "publish"
+line = 40
+column = 13
+call_column = 13
+site = "publish("
+sink_symbol = "docflow/store.h#publish"
+guard_symbol = "docflow/auth.h#require_publisher"
+guard_call = "require_publisher"
+guard_origin = "#include \"docflow/auth.h\""
+
+[[case]]
+id = "failure_exits"
+source = "cases.c"
+entry = "failure_exits"
+policy = "docflow.publish"
+sink = "publish"
+line = 52
+column = 12
+call_column = 12
+site = "publish("
+sink_symbol = "docflow/store.h#publish"
+guard_symbol = "docflow/auth.h#require_publisher"
+guard_call = "require_publisher"
+guard_origin = "#include \"docflow/auth.h\""
+
+[[case]]
+id = "imported_check"
+source = "cases.c"
+entry = "imported_check"
+policy = "docflow.publish"
+sink = "publish"
+line = 59
+column = 12
+call_column = 12
+site = "publish("
+sink_symbol = "docflow/store.h#publish"
+guard_symbol = "docflow/auth.h#require_publisher"
+guard_call = "require_publisher"
+guard_origin = "#include \"docflow/auth.h\""
+
+[[case]]
+id = "sql_key"
+source = "cases.c"
+entry = "sql_key"
+policy = "docflow.sql"
+sink = "execute"
+line = 66
+column = 12
+call_column = 12
+site = "execute("
+sink_symbol = "docflow/db.h#execute"
+guard_symbol = "docflow/auth.h#require_publisher"
+guard_call = "require_publisher"
+guard_origin = "#include \"docflow/auth.h\""
+
+[[case]]
+id = "loader_equal"
+source = "cases.c"
+entry = "loader_equal"
+policy = "docflow.loader"
+sink = "execute"
+line = 77
+column = 12
+call_column = 12
+site = "execute("
+sink_symbol = "docflow/db.h#execute"
+guard_symbol = "docflow/auth.h#require_publisher"
+guard_call = "require_publisher"
+guard_origin = "#include \"docflow/auth.h\""
+loader_symbol = "docflow/db.h#db_load_document"
+
+[[case]]
+id = "wrong_resource"
+source = "cases.c"
+entry = "wrong_resource"
+policy = "docflow.publish"
+sink = "publish"
+line = 84
+column = 12
+call_column = 12
+site = "publish("
+sink_symbol = "docflow/store.h#publish"
+guard_symbol = "docflow/auth.h#require_publisher"
+guard_call = "require_publisher"
+guard_origin = "#include \"docflow/auth.h\""
+
+[[case]]
+id = "wrong_principal"
+source = "cases.c"
+entry = "wrong_principal"
+policy = "docflow.publish"
+sink = "publish"
+line = 91
+column = 12
+call_column = 12
+site = "publish("
+sink_symbol = "docflow/store.h#publish"
+guard_symbol = "docflow/auth.h#require_publisher"
+guard_call = "require_publisher"
+guard_origin = "#include \"docflow/auth.h\""
+
+[[case]]
+id = "one_arm"
+source = "cases.c"
+entry = "one_arm"
+policy = "docflow.publish"
+sink = "publish"
+line = 100
+column = 12
+call_column = 12
+site = "publish("
+sink_symbol = "docflow/store.h#publish"
+guard_symbol = "docflow/auth.h#require_publisher"
+guard_call = "require_publisher"
+guard_origin = "#include \"docflow/auth.h\""
+
+[[case]]
+id = "rebound"
+source = "cases.c"
+entry = "rebound"
+policy = "docflow.publish"
+sink = "publish"
+line = 108
+column = 12
+call_column = 12
+site = "publish("
+sink_symbol = "docflow/store.h#publish"
+guard_symbol = "docflow/auth.h#require_publisher"
+guard_call = "require_publisher"
+guard_origin = "#include \"docflow/auth.h\""
+
+[[case]]
+id = "loop_rebound"
+source = "cases.c"
+entry = "loop_rebound"
+policy = "docflow.publish"
+sink = "publish"
+line = 116
+column = 13
+call_column = 13
+site = "publish("
+sink_symbol = "docflow/store.h#publish"
+guard_symbol = "docflow/auth.h#require_publisher"
+guard_call = "require_publisher"
+guard_origin = "#include \"docflow/auth.h\""
+
+[[case]]
+id = "failure_swallowed"
+source = "cases.c"
+entry = "failure_swallowed"
+policy = "docflow.publish"
+sink = "publish"
+line = 128
+column = 12
+call_column = 12
+site = "publish("
+sink_symbol = "docflow/store.h#publish"
+guard_symbol = "docflow/auth.h#require_publisher"
+guard_call = "require_publisher"
+guard_origin = "#include \"docflow/auth.h\""
+
+[[case]]
+id = "sql_wrong_key"
+source = "cases.c"
+entry = "sql_wrong_key"
+policy = "docflow.sql"
+sink = "execute"
+line = 135
+column = 12
+call_column = 12
+site = "execute("
+sink_symbol = "docflow/db.h#execute"
+guard_symbol = "docflow/auth.h#require_publisher"
+guard_call = "require_publisher"
+guard_origin = "#include \"docflow/auth.h\""
+
+[[case]]
+id = "loader_other"
+source = "cases.c"
+entry = "loader_other"
+policy = "docflow.loader"
+sink = "execute"
+line = 150
+column = 12
+call_column = 12
+site = "execute("
+sink_symbol = "docflow/db.h#execute"
+guard_symbol = "docflow/auth.h#require_publisher"
+guard_call = "require_publisher"
+guard_origin = "#include \"docflow/auth.h\""
+loader_symbol = "docflow/db.h#db_load_document"
+
+[[case]]
+id = "dynamic_call"
+source = "cases.c"
+entry = "dynamic_call"
+policy = "docflow.publish"
+sink = "publish"
+line = 157
+column = 12
+call_column = 12
+site = "publish("
+sink_symbol = "docflow/store.h#publish"
+guard_symbol = "docflow/auth.h#require_publisher"
+guard_call = "checks[kind]"
+
+[[case]]
+id = "shadowed_check"
+source = "cases.c"
+entry = "shadowed_check"
+policy = "docflow.publish"
+sink = "publish"
+line = 165
+column = 12
+call_column = 12
+site = "publish("
+sink_symbol = "docflow/store.h#publish"
+guard_symbol = "docflow/auth.h#require_publisher"
+guard_call = "require_publisher"
+guard_origin = "#include \"docflow/auth.h\""
+
+[[case]]
+id = "distinct_join"
+source = "cases.c"
+entry = "distinct_join"
+policy = "docflow.publish"
+sink = "publish"
+line = 181
+column = 12
+call_column = 12
+site = "publish("
+sink_symbol = "docflow/store.h#publish"
+guard_symbol = "docflow/auth.h#require_publisher"
+guard_call = "require_publisher"
+guard_origin = "#include \"docflow/auth.h\""
+
+[[case]]
+id = "sql_nonliteral"
+source = "cases.c"
+entry = "sql_nonliteral"
+policy = "docflow.sql"
+sink = "execute"
+line = 188
+column = 12
+call_column = 12
+site = "execute("
+sink_symbol = "docflow/db.h#execute"
+guard_symbol = "docflow/auth.h#require_publisher"
+guard_call = "require_publisher"
+guard_origin = "#include \"docflow/auth.h\""
