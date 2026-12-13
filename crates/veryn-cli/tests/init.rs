@@ -177,9 +177,8 @@ fn init_draft_is_never_policy() {
     assert_eq!(out.status.code(), Some(0), "{out:?}");
     assert_eq!(fs::read(dir.join("policy.toml")).unwrap(), before);
 
-    // (d) The draft changes no verdict. The default document switches from the
-    // legacy shape to the project shape because the draft is a captured file of unknown
-    // language, so the legacy document must reappear unchanged as `analysis`.
+    // (d) The draft is non-source metadata. The default document stays the same;
+    // only the coverage listing and project digest change.
     let default_after = analyze_json(&dir, false);
     assert_eq!(
         default_before["obligations"][0]["state"]["Resolved"],
@@ -191,10 +190,23 @@ fn init_draft_is_never_policy() {
 
     // Negatives: one changed obligation verdict fails both comparisons.
     let mut changed = default_after.clone();
-    flip_verdict(&mut changed["analysis"]);
+    flip_verdict(&mut changed);
     assert!(same_default(&default_before, &changed).is_err());
     let mut changed = coverage_after.clone();
     flip_verdict(&mut changed["analysis"]);
+    assert!(same_coverage(&coverage_before, &changed).is_err());
+
+    let mut changed = default_after.clone();
+    changed["schema"] = Value::from("veryn.analysis/1");
+    assert!(same_default(&default_before, &changed).is_err());
+    let mut changed = coverage_after.clone();
+    changed["coverage"]["languages"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({
+            "language": "unknown:toml", "files": 1, "functions": 0, "sink_sites": 0,
+            "unanalyzed_sink_sites": 0, "enumeration_complete": false
+        }));
     assert!(same_coverage(&coverage_before, &changed).is_err());
 
     // (c) Without policy.toml, the report says so before and after init.
@@ -571,26 +583,18 @@ fn init_empty_project() {
     assert!(!dir.join("policy.toml").exists());
 }
 
-/// The default document before init is the legacy one; after init it must be the
-/// project document whose `analysis` is exactly the document from before.
+/// Init preserves the entire legacy document.
 fn same_default(before: &Value, after: &Value) -> Result<(), String> {
     if before["schema"] != "veryn.analysis/0" {
         return Err(format!("before schema {}", before["schema"]));
     }
-    if after["schema"] != "veryn.analysis/1" || after["policy_status"] != "loaded" {
-        return Err(format!(
-            "after {} {}",
-            after["schema"], after["policy_status"]
-        ));
-    }
-    if after["analysis"] != *before {
-        return Err("analysis differs".into());
+    if after != before {
+        return Err("default documents differ".into());
     }
     Ok(())
 }
 
-/// With --coverage the documents must be equal once exactly the draft's file row, its
-/// own language row and the project digest (which hashes every captured file) are gone.
+/// The project digest includes non-source entries, including the new draft.
 fn same_coverage(before: &Value, after: &Value) -> Result<(), String> {
     let (mut before, mut after) = (before.clone(), after.clone());
     if before["inputs"]["project_digest"] == after["inputs"]["project_digest"] {
@@ -602,29 +606,13 @@ fn same_coverage(before: &Value, after: &Value) -> Result<(), String> {
             .and_then(|inputs| inputs.remove("project_digest"))
             .ok_or("no project digest")?;
     }
-    let files = after["coverage"]["files"]
-        .as_array_mut()
-        .ok_or("no files")?;
-    let n = files.len();
-    files.retain(|f| f["path"] != "policy.draft.toml");
-    if files.len() + 1 != n {
-        return Err("expected exactly one draft row".into());
+    let draft = after["coverage"]["non_source"]
+        .as_object_mut()
+        .and_then(|entries| entries.remove("policy.draft.toml"))
+        .ok_or("missing non-source draft")?;
+    if draft != "metadata" {
+        return Err(format!("unexpected draft kind {draft}"));
     }
-    let draft_row = serde_json::json!({
-        "language": "unknown:toml", "files": 1, "functions": 0, "sink_sites": 0,
-        "unanalyzed_sink_sites": 0, "enumeration_complete": false
-    });
-    let languages = after["coverage"]["languages"]
-        .as_array_mut()
-        .ok_or("no languages")?;
-    let at = languages
-        .iter()
-        .position(|row| row["language"] == "unknown:toml")
-        .ok_or("no unknown:toml row")?;
-    if languages[at] != draft_row {
-        return Err(format!("unexpected language row {}", languages[at]));
-    }
-    languages.remove(at);
     if after != before {
         return Err("documents differ".into());
     }

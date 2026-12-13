@@ -23,7 +23,8 @@ what your code might mean, not a result of analysis, and never proof of anything
 
 - It never creates, reads, edits or replaces `policy.toml`.
 - `veryn analyze` never reads `policy.draft.toml`. A draft cannot change any result
-  until a person turns it into `policy.toml`.
+  until a person turns it into `policy.toml`. The draft is listed as non-source
+  metadata, so the default `veryn analyze` document stays the same after `init`.
 - It never replaces an existing `policy.draft.toml` unless you pass `--force`, and even
   then it only replaces a regular file. It refuses a symbolic link or a directory.
 - It proposes nothing for other languages in this version. Files in other languages are
