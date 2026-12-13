@@ -40,7 +40,7 @@ impl Tree<'_> {
             return None;
         }
         let raw = self.text(source);
-        if raw.len() < 2 || raw.contains('\\') {
+        if !super::exports::valid_source(raw) {
             return None;
         }
         if erased {

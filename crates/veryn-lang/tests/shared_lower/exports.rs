@@ -139,18 +139,18 @@ fn export_forms_stay_gapped() {
     for g in [Typescript, Tsx] {
         use scope::Reason::{Dynamic, Unsupported};
         for (form, indices) in OTHER.iter().zip([
-            &[1, 2][..],
-            &[1, 2],
-            &[1, 2],
-            &[1, 2, 3, 4, 5, 6],
-            &[1, 2],
-            &[1, 2],
-            &[1, 2, 3, 5],
-            &[1, 2, 3, 5, 7],
-            &[1, 2, 3, 4, 6],
-            &[1, 2, 3, 4],
-            &[1, 2, 3, 4, 5, 7],
-            &[1, 2, 3],
+            &[][..],
+            &[],
+            &[],
+            &[3, 4, 5, 6],
+            &[],
+            &[],
+            &[],
+            &[],
+            &[],
+            &[],
+            &[],
+            &[],
             &[1, 2, 3],
             &[1, 2],
             &[1, 2, 3, 4, 4, 7],
@@ -184,9 +184,9 @@ fn export_forms_stay_gapped() {
                 g,
                 &format!("{IMPORTS} {form} function test(u,d){{requirePublisher(u,d);}}"),
             );
-            assert!(!u.inventory.lexical.unsupported.is_empty());
+            assert_eq!(u.inventory.lexical.unsupported, vec![]);
             writeln!(std::io::stdout().lock(), "{form} {:?}", callee(&u, 0)).unwrap();
-            if form == "export const x = 1;" {
+            if matches!(form, "export const x = 1;" | "export { requirePublisher };") {
                 assert_eq!(
                     callee(&u, 0),
                     Some(&import("./auth", "requirePublisher", &[]))
@@ -216,9 +216,19 @@ fn export_shape_agreement() {
                 .unwrap();
             let accepted = scope_shape::exports::function(ops, &children, p).is_some();
             assert_eq!(accepted, VALID.contains(form), "{form}");
+            let transparent = accepted || OTHER[..12].contains(form);
             assert_eq!(
-                accepted,
-                u.inventory.lexical.unsupported.is_empty(),
+                scope_shape::exports::classify(ops, &children, p, form).is_some(),
+                transparent,
+                "{form}"
+            );
+            assert_eq!(
+                transparent,
+                !u.inventory
+                    .lexical
+                    .unsupported
+                    .iter()
+                    .any(|gap| gap.operation == Some(p)),
                 "{form}"
             );
         }
@@ -329,7 +339,13 @@ fn type_import_value_use_fails_closed() {
             })
         ));
         let unsupported = inspect(g, "export const x = 1; function f(){missing();}");
-        assert_eq!(callee(&unsupported, 0), None);
+        assert!(matches!(
+            callee(&unsupported, 0),
+            Some(Callee::Opaque {
+                reason: OpaqueReason::UnresolvedGlobal,
+                ..
+            })
+        ));
         for spec in ["type {requirePublisher}", "{type requirePublisher}"] {
             let u = inspect(
                 g,

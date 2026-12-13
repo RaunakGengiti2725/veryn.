@@ -1,3 +1,5 @@
+#[path = "shared_lower/export_forms.rs"]
+mod export_forms;
 use veryn_core::{evidence::UnknownCause, id::RepoPath, ir::*};
 use veryn_lang::{
     shared::{lower::*, scope},
