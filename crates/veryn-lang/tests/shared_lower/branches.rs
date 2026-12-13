@@ -203,12 +203,13 @@ fn lower_branch_short_circuit() {
             ]
         );
         if g != Python {
+            super::logical::diamond(g, "function f(a,d){return a ??= check(d);}", "??=");
+            super::logical::located(g, "function f(a,d){return a += check(d);}", 25);
             for expr in ["0 ?? compute()", "a ?? check(d)"] {
                 let code = format!("function f(a,d){{return {expr};}}");
                 let u = unit(g, &code, "");
                 let lowered = diamond(g, &u, &[(a, u32::from(expr.starts_with('a')))]);
                 super::nullish::check_diamond(lowered);
-                gap(&unit(g, "function f(a,d){return a ??= check(d);}", ""));
                 diamond(
                     g,
                     &unit(g, &code.replace("??", "||"), ""),
