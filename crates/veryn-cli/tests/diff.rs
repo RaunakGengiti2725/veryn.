@@ -1,0 +1,806 @@
+//! `veryn diff` on real fixture pairs. Expected classes come from each fixture's
+//! committed expected.json through an independent classification, never from
+//! the diff code.
+use serde_json::Value;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::{Path, PathBuf},
+    process::{Command, Output},
+    sync::atomic::{AtomicUsize, Ordering},
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+const TS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/ts");
+const MIXED: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/universal/mixed"
+);
+const ID: &str = "b3:272884bc6eb0701f2f730078e8b73c8b6639506ff3d8b86285a64e67cbfa6a0f";
+const TITLE: &str = "veryn. diff v0: comparison of two cold analyses, not a relational proof\n";
+const CLEAN: &str = "no lost protections and no new unknowns between these two cold analyses\n";
+const POLICY_LINE: &str =
+    "\npolicy changed: base and head were analyzed under different policies\n";
+const CLASSES: [&str; 7] = [
+    "removed",
+    "added",
+    "lost",
+    "gained",
+    "new_unknown",
+    "changed",
+    "unchanged",
+];
+
+fn fixture(name: &str) -> String {
+    format!("{TS}/{name}")
+}
+
+fn veryn(args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_veryn"))
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+fn code(out: &Output) -> i32 {
+    out.status.code().unwrap()
+}
+
+/// The JSON document and exit code for one comparison.
+fn json(base: &str, head: &str) -> (Value, i32) {
+    let out = veryn(&["diff", base, head, "--format", "json"]);
+    assert!(
+        out.stderr.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    (serde_json::from_slice(&out.stdout).unwrap(), code(&out))
+}
+
+/// The default summary and exit code for one comparison.
+fn text(base: &str, head: &str) -> (String, i32) {
+    let out = veryn(&["diff", base, head]);
+    assert!(
+        out.stderr.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let exit = code(&out);
+    (String::from_utf8(out.stdout).unwrap(), exit)
+}
+
+/// One obligation as the fixture oracle records it.
+#[derive(Clone, Debug, PartialEq)]
+struct Oracle {
+    state: String,
+    causes: Vec<String>,
+    at: String,
+    missing: Vec<String>,
+}
+
+fn expected(name: &str) -> (BTreeMap<String, Oracle>, String) {
+    let path = format!("{}/expected.json", fixture(name));
+    let doc: Value = serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
+    let mut out = BTreeMap::new();
+    for o in doc["obligations"].as_array().unwrap() {
+        let (state, causes) = match &o["state"] {
+            Value::String(s) => (s.clone(), Vec::new()),
+            Value::Object(m) => {
+                let (k, v) = m.iter().next().unwrap();
+                match k.as_str() {
+                    "Resolved" => (v.as_str().unwrap().to_owned(), Vec::new()),
+                    "Unknown" => (
+                        "Unknown".to_owned(),
+                        v.as_array()
+                            .unwrap()
+                            .iter()
+                            .map(|c| c.as_str().unwrap().to_owned())
+                            .collect(),
+                    ),
+                    other => (other.to_owned(), Vec::new()),
+                }
+            }
+            other => panic!("{other}"),
+        };
+        let at = o["site"]["at"].as_str().unwrap().to_owned();
+        // A StaticCandidate names what is missing: the witness notes that are
+        // not branch decisions, then near misses in source order.
+        let mut missing = Vec::new();
+        if state == "StaticCandidate" {
+            let mut misses = Vec::new();
+            for e in o["evidence"].as_array().unwrap() {
+                for step in e["path_witness"]["steps"].as_array().into_iter().flatten() {
+                    let note = step["note"].as_str().unwrap();
+                    if note.starts_with("branch ") || note.starts_with("completion ") {
+                        continue;
+                    }
+                    let step_at = step["at"].as_str().unwrap();
+                    missing.push(if step_at == at {
+                        note.to_owned()
+                    } else {
+                        format!("{note} at={step_at}")
+                    });
+                }
+                for miss in e["near_misses"].as_array().unwrap() {
+                    let miss_at = miss["at"].as_str().unwrap();
+                    let key: Vec<u64> = miss_at
+                        .rsplitn(3, ':')
+                        .take(2)
+                        .map(|n| n.parse().unwrap())
+                        .collect();
+                    misses.push((
+                        (key[1], key[0]),
+                        format!(
+                            "{}#{} at={miss_at} covers {}",
+                            miss["guard"]["callee_hint"].as_str().unwrap(),
+                            miss["guard"]["ordinal"],
+                            miss["covers"].as_str().unwrap()
+                        ),
+                    ));
+                }
+            }
+            misses.sort();
+            missing.extend(misses.into_iter().map(|(_, text)| text));
+        }
+        let id = o["id"].as_str().unwrap().to_owned();
+        let prior = out.insert(
+            id,
+            Oracle {
+                state,
+                causes,
+                at,
+                missing,
+            },
+        );
+        assert!(prior.is_none(), "oracle ids are unique");
+    }
+    let policy = doc["inputs"]["policy_version"].as_str().unwrap().to_owned();
+    (out, policy)
+}
+
+/// The class rules, written independently of the product.
+fn oracle_class(base: Option<&Oracle>, head: Option<&Oracle>) -> &'static str {
+    const EUM: &str = "EstablishedUnderModel";
+    match (base, head) {
+        (Some(_), None) => "removed",
+        (None, Some(_)) => "added",
+        (Some(b), Some(h)) if b.state == EUM && h.state != EUM => "lost",
+        (Some(b), Some(h)) if h.state == EUM && b.state != EUM => "gained",
+        (Some(b), Some(h)) if h.state == "Unknown" && b.state != "Unknown" && b.state != EUM => {
+            "new_unknown"
+        }
+        (Some(b), Some(h)) if (&b.state, &b.causes) != (&h.state, &h.causes) => "changed",
+        (Some(_), Some(_)) => "unchanged",
+        (None, None) => unreachable!(),
+    }
+}
+
+fn side(entry: &Value) -> Option<Oracle> {
+    if entry.is_null() {
+        return None;
+    }
+    let strings = |v: &Value| -> Vec<String> {
+        v.as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s.as_str().unwrap().to_owned())
+            .collect()
+    };
+    Some(Oracle {
+        state: entry["state"].as_str().unwrap().to_owned(),
+        causes: strings(&entry["causes"]),
+        at: entry["at"].as_str().unwrap().to_owned(),
+        missing: strings(&entry["missing"]),
+    })
+}
+
+/// Checks every entry, class, count and the ordering against both oracles.
+/// Returns the class of each id.
+fn check_oracle(doc: &Value, base: &str, head: &str) -> BTreeMap<String, String> {
+    let (b, bp) = expected(base);
+    let (h, hp) = expected(head);
+    assert_eq!(doc["schema"], "veryn.diff/0");
+    assert_eq!(
+        doc["comparison"],
+        "two cold analyses; not a relational proof"
+    );
+    assert_eq!(doc["base"]["policy_version"], bp.as_str());
+    assert_eq!(doc["head"]["policy_version"], hp.as_str());
+    let ids: BTreeSet<&String> = b.keys().chain(h.keys()).collect();
+    let mut want: Vec<(usize, String, &'static str)> = ids
+        .iter()
+        .map(|id| {
+            let class = oracle_class(b.get(*id), h.get(*id));
+            let rank = CLASSES.iter().position(|c| *c == class).unwrap();
+            ((rank), (*id).clone(), class)
+        })
+        .collect();
+    want.sort();
+    let entries = doc["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), want.len(), "{doc:#}");
+    let mut classes = BTreeMap::new();
+    for (entry, (_, id, class)) in entries.iter().zip(&want) {
+        assert_eq!(entry["id"], id.as_str());
+        assert_eq!(entry["class"], *class, "{entry:#}");
+        assert_eq!(side(&entry["base"]).as_ref(), b.get(id), "{entry:#}");
+        assert_eq!(side(&entry["head"]).as_ref(), h.get(id), "{entry:#}");
+        classes.insert(id.clone(), (*class).to_owned());
+    }
+    for class in CLASSES {
+        let n = want.iter().filter(|(_, _, c)| *c == class).count();
+        assert_eq!(doc["counts"][class], n as u64, "{class}");
+    }
+    classes
+}
+
+fn incomplete(doc: &Value, side: &str) -> Vec<String> {
+    doc[side]["incomplete"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s.as_str().unwrap().to_owned())
+        .collect()
+}
+
+fn only(doc: &Value, class: &str) -> Value {
+    for c in CLASSES {
+        let n = if c == class { 1 } else { 0 };
+        assert_eq!(doc["counts"][c], n, "{c}: {doc:#}");
+    }
+    doc["entries"][0].clone()
+}
+
+/// Every TS fixture below keeps src/db.ts as a partial file (a definition span
+/// gap), so the project enumeration is a lower bound on both sides.
+fn assert_f03_family_incomplete(doc: &Value) {
+    assert_eq!(doc["complete"], false);
+    for s in ["base", "head"] {
+        let reasons = incomplete(doc, s);
+        assert!(
+            reasons.contains(&"enumeration_incomplete".to_owned())
+                && reasons.contains(&"lower_bound".to_owned()),
+            "{s}: {reasons:?}"
+        );
+    }
+}
+
+fn no_success_words(summary: &str) {
+    let lower = summary.to_lowercase();
+    for word in ["safe", "no issues", "verified", "no changes"] {
+        assert!(!lower.contains(word), "{word}: {summary}");
+    }
+    assert!(!summary.contains(CLEAN), "{summary}");
+}
+
+fn temp_dir(tag: &str) -> PathBuf {
+    // Parallel tests can read the same clock tick.
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let id = NEXT.fetch_add(1, Ordering::Relaxed);
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!(
+        "veryn-diff-{tag}-{}-{id}-{stamp}",
+        std::process::id()
+    ));
+    fs::create_dir(&dir).unwrap();
+    dir
+}
+
+/// Copies a fixture into a fresh directory, with or without its policy.
+fn copy_fixture(name: &str, policy: bool) -> PathBuf {
+    fn copy(from: &Path, to: &Path, policy: bool) {
+        for entry in fs::read_dir(from).unwrap() {
+            let entry = entry.unwrap();
+            let target = to.join(entry.file_name());
+            if entry.file_type().unwrap().is_dir() {
+                fs::create_dir(&target).unwrap();
+                copy(&entry.path(), &target, policy);
+            } else if policy || entry.file_name() != "policy.toml" {
+                fs::copy(entry.path(), target).unwrap();
+            }
+        }
+    }
+    let dir = temp_dir(name);
+    copy(Path::new(&fixture(name)), &dir, policy);
+    assert_eq!(dir.join("policy.toml").exists(), policy);
+    dir
+}
+
+fn copy_without_policy(name: &str) -> PathBuf {
+    copy_fixture(name, false)
+}
+
+#[test]
+fn diff_lost_protection() {
+    let (base, head) = (fixture("f03_alt_branch_join"), fixture("f03_twin"));
+    let (doc, exit) = json(&base, &head);
+    assert_eq!(exit, 3);
+    let classes = check_oracle(&doc, "f03_alt_branch_join", "f03_twin");
+    assert_eq!(classes.get(ID).map(String::as_str), Some("lost"));
+    let entry = only(&doc, "lost");
+    assert_eq!(entry["id"], ID);
+    assert_eq!(entry["attention"], true);
+    assert_eq!(entry["callee_hint"], "query");
+    assert_eq!(entry["requirement"]["pred"], "Allowed");
+    assert_eq!(entry["requirement"]["action"], "update");
+    assert_eq!(entry["base"]["state"], "EstablishedUnderModel");
+    assert_eq!(entry["base"]["at"], "src/workspace.ts:9:9");
+    assert_eq!(entry["head"]["state"], "StaticCandidate");
+    assert_eq!(entry["head"]["at"], "src/workspace.ts:9:9");
+    assert_eq!(entry["head"]["missing"][0], "no derivation for ws#0.id@0");
+    assert_eq!(doc["policy_changed"], false);
+    assert_eq!(doc["comparable"], true);
+    assert_f03_family_incomplete(&doc);
+
+    let (summary, exit) = text(&base, &head);
+    assert_eq!(exit, 3);
+    assert!(summary.starts_with(TITLE), "{summary}");
+    assert!(
+        summary.contains("\nlost src/workspace.ts:9:9 query EstablishedUnderModel -> StaticCandidate missing: no derivation for ws#0.id@0\n"),
+        "{summary}"
+    );
+    assert!(
+        summary
+            .contains("\nremoved=0 added=0 lost=1 gained=0 new_unknown=0 changed=0 unchanged=0\n")
+    );
+    no_success_words(&summary);
+
+    // Both sides complete still exit 3 for a lost protection.
+    let (doc, exit) = json(&fixture("label_exit"), &fixture("label_exit_twin"));
+    assert_eq!((exit, &doc["complete"]), (3, &Value::Bool(true)), "{doc:#}");
+    check_oracle(&doc, "label_exit", "label_exit_twin");
+    assert_eq!(only(&doc, "lost")["head"]["at"], "src/workspace.ts:11:9");
+}
+
+#[test]
+fn diff_gained() {
+    // The f03 pair is incomplete (src/db.ts definition span gap), so no exit 0.
+    let (base, head) = (fixture("f03_twin"), fixture("f03_alt_branch_join"));
+    let (doc, exit) = json(&base, &head);
+    check_oracle(&doc, "f03_twin", "f03_alt_branch_join");
+    let entry = only(&doc, "gained");
+    assert_eq!(entry["attention"], false);
+    assert_eq!(doc["attention"], 0);
+    assert_f03_family_incomplete(&doc);
+    assert_eq!(exit, 3);
+    let (summary, exit) = text(&base, &head);
+    assert_eq!(exit, 3);
+    assert!(summary.contains("\nincomplete base: "), "{summary}");
+    no_success_words(&summary);
+
+    // A complete pair: exit 0 with the one allowed success sentence.
+    let (base, head) = (fixture("label_exit_twin"), fixture("label_exit"));
+    let (doc, exit) = json(&base, &head);
+    check_oracle(&doc, "label_exit_twin", "label_exit");
+    only(&doc, "gained");
+    assert_eq!(doc["complete"], true);
+    assert_eq!(incomplete(&doc, "base"), Vec::<String>::new());
+    assert_eq!(incomplete(&doc, "head"), Vec::<String>::new());
+    assert_eq!(doc["policy_attention"], false);
+    assert_eq!(exit, 0);
+    let (summary, exit) = text(&base, &head);
+    assert_eq!(exit, 0);
+    assert!(
+        summary.starts_with(TITLE) && summary.ends_with(CLEAN),
+        "{summary}"
+    );
+}
+
+#[test]
+fn diff_unrelated_edit() {
+    let (doc, exit) = json(
+        &fixture("f03_alt_branch_join"),
+        &fixture("f03_alt_branch_join_edit"),
+    );
+    check_oracle(&doc, "f03_alt_branch_join", "f03_alt_branch_join_edit");
+    let entry = only(&doc, "unchanged");
+    assert_eq!(entry["id"], ID);
+    // The same id at a moved site.
+    assert_eq!(entry["base"]["at"], "src/workspace.ts:9:9");
+    assert_eq!(entry["head"]["at"], "src/workspace.ts:10:9");
+    assert_eq!(doc["attention"], 0);
+    assert_eq!(doc["policy_changed"], false);
+    assert_f03_family_incomplete(&doc);
+    assert_eq!(exit, 3);
+
+    // A comment in the policy changes its file digest but not its version.
+    let edited = copy_fixture("f03_alt_branch_join", true);
+    let mut policy = fs::read_to_string(edited.join("policy.toml")).unwrap();
+    policy.push_str("\n# comment only\n");
+    fs::write(edited.join("policy.toml"), policy).unwrap();
+    let (doc, exit) = json(&fixture("f03_alt_branch_join"), edited.to_str().unwrap());
+    assert_eq!(doc["base"]["policy_version"], doc["head"]["policy_version"]);
+    assert_ne!(doc["base"]["policy_digest"], doc["head"]["policy_digest"]);
+    assert_eq!(doc["policy_changed"], true);
+    assert_eq!(doc["policy_attention"], true);
+    only(&doc, "unchanged");
+    assert_eq!(exit, 3);
+    let (summary, exit) = text(&fixture("f03_alt_branch_join"), edited.to_str().unwrap());
+    assert_eq!(exit, 3);
+    assert!(summary.contains(POLICY_LINE), "{summary}");
+    no_success_words(&summary);
+}
+
+/// Writes `text` over the file, after checking that `old` occurs exactly once.
+fn replace_once(path: &Path, old: &str, new: &str) {
+    let text = fs::read_to_string(path).unwrap();
+    assert_eq!(text.matches(old).count(), 1, "{}: {old}", path.display());
+    fs::write(path, text.replacen(old, new, 1)).unwrap();
+}
+
+#[test]
+fn diff_policy_changed() {
+    // Each side is judged under its own policy. A head that relabels a logging
+    // call as a guard turns a lost protection into a gain on paper, so a
+    // changed policy must never exit 0, and the gain is listed for review.
+    let base = fixture("label_exit_twin");
+    let head = copy_fixture("label_exit_twin", true);
+    replace_once(
+        &head.join("src/auth.ts"),
+        "export async function requireWorkspaceAdmin(user, ws) {}\n",
+        "export async function requireWorkspaceAdmin(user, ws) {}\n\nexport async function logAccess(user, ws) {}\n",
+    );
+    replace_once(
+        &head.join("src/workspace.ts"),
+        "import { requireWorkspaceAdmin } from \"./auth\";",
+        "import { requireWorkspaceAdmin, logAccess } from \"./auth\";",
+    );
+    replace_once(
+        &head.join("src/workspace.ts"),
+        "  await saveWorkspace(ws, {});",
+        "  await logAccess(user, ws);\n  await saveWorkspace(ws, {});",
+    );
+    replace_once(
+        &head.join("policy.toml"),
+        "\n[[implies]]",
+        "\n[[guard]]\ncallee = { import = \"./auth\", name = \"logAccess\" }\nkind = \"async_throws\"\nestablishes = { pred = \"WorkspaceAdmin\", args = [\"arg:0\", \"arg:1\"] }\n\n[[implies]]",
+    );
+    let head = head.to_str().unwrap();
+    let (doc, exit) = json(&base, head);
+    let entry = only(&doc, "gained");
+    assert_eq!(entry["base"]["state"], "StaticCandidate");
+    assert_eq!(entry["head"]["state"], "EstablishedUnderModel");
+    assert_eq!(entry["attention"], false);
+    assert_eq!(doc["attention"], 0);
+    assert_eq!(doc["comparable"], true);
+    assert_eq!(doc["complete"], true);
+    assert_eq!(doc["policy_changed"], true);
+    assert_eq!(doc["policy_attention"], true);
+    assert_ne!(doc["base"]["policy_digest"], doc["head"]["policy_digest"]);
+    assert_eq!(exit, 3);
+    let (summary, exit) = text(&base, head);
+    assert_eq!(exit, 3);
+    assert!(
+        summary.starts_with(&format!(
+            "{TITLE}comparable=true complete=true policy_changed=true{POLICY_LINE}gained "
+        )),
+        "{summary}"
+    );
+    let gained: Vec<_> = summary
+        .lines()
+        .filter(|l| l.starts_with("gained "))
+        .collect();
+    assert_eq!(gained.len(), 1, "{summary}");
+    assert_eq!(
+        gained[0],
+        "gained src/workspace.ts:12:9 saveWorkspace StaticCandidate -> EstablishedUnderModel"
+    );
+    assert!(
+        summary
+            .contains("\nremoved=0 added=0 lost=0 gained=1 new_unknown=0 changed=0 unchanged=0\n"),
+        "{summary}"
+    );
+    assert!(
+        summary.ends_with(
+            "needs attention: attention_items=0 complete=true comparable=true policy_changed=true\n"
+        ),
+        "{summary}"
+    );
+    no_success_words(&summary);
+
+    // A comment-only policy edit on a complete pair changes only the digest.
+    let edited = copy_fixture("label_exit_twin", true);
+    let mut policy = fs::read_to_string(edited.join("policy.toml")).unwrap();
+    policy.push_str("\n# comment only\n");
+    fs::write(edited.join("policy.toml"), policy).unwrap();
+    let edited = edited.to_str().unwrap();
+    let (doc, exit) = json(&base, edited);
+    only(&doc, "unchanged");
+    assert_eq!(doc["complete"], true);
+    assert_eq!(doc["base"]["policy_version"], doc["head"]["policy_version"]);
+    assert_eq!(doc["policy_attention"], true);
+    assert_eq!(exit, 3);
+    let (summary, exit) = text(&base, edited);
+    assert_eq!(exit, 3);
+    assert!(summary.contains(POLICY_LINE), "{summary}");
+    assert!(!summary.contains("\ngained "), "{summary}");
+    no_success_words(&summary);
+
+    // The same tree on both sides: one policy, exit 0, no policy line.
+    let (doc, exit) = json(&base, &base);
+    assert_eq!(doc["policy_attention"], false);
+    assert_eq!(exit, 0);
+    let (summary, exit) = text(&base, &base);
+    assert_eq!(exit, 0);
+    assert!(!summary.contains(POLICY_LINE), "{summary}");
+    assert!(summary.ends_with(CLEAN), "{summary}");
+}
+
+#[test]
+fn diff_rebind() {
+    let (doc, exit) = json(
+        &fixture("f06_rebind_cold_v1"),
+        &fixture("f06_rebind_cold_v2"),
+    );
+    check_oracle(&doc, "f06_rebind_cold_v1", "f06_rebind_cold_v2");
+    let entry = only(&doc, "lost");
+    assert_eq!(entry["id"], ID);
+    assert_eq!(entry["head"]["at"], "src/workspace.ts:5:9");
+    assert_eq!(entry["head"]["state"], "StaticCandidate");
+    assert_eq!(exit, 3);
+}
+
+#[test]
+fn diff_new_unknown() {
+    let (base, head) = (fixture("f06_rebind_cold_v2"), fixture("u_dynamic_call"));
+    let (doc, exit) = json(&base, &head);
+    check_oracle(&doc, "f06_rebind_cold_v2", "u_dynamic_call");
+    let entry = only(&doc, "new_unknown");
+    assert_eq!(entry["id"], ID);
+    assert_eq!(entry["base"]["state"], "StaticCandidate");
+    assert_eq!(entry["head"]["state"], "Unknown");
+    assert_eq!(entry["head"]["causes"], serde_json::json!(["DynamicCall"]));
+    assert_eq!(doc["policy_changed"], true);
+    assert!(
+        doc["base"]["policy_version"]
+            .as_str()
+            .unwrap()
+            .starts_with("b3:7f81d2c6")
+    );
+    assert!(
+        doc["head"]["policy_version"]
+            .as_str()
+            .unwrap()
+            .starts_with("b3:f16dd686")
+    );
+    assert_ne!(doc["base"]["policy_digest"], doc["head"]["policy_digest"]);
+    assert_eq!(exit, 3);
+    let (summary, _) = text(&base, &head);
+    assert!(summary.contains("policy_changed=true"), "{summary}");
+    assert!(
+        summary.contains(
+            "\nnew_unknown src/workspace.ts:5:9 query StaticCandidate -> Unknown [DynamicCall]\n"
+        ),
+        "{summary}"
+    );
+
+    // A lost protection whose head is Unknown stays lost and keeps its causes.
+    let (base, head) = (fixture("f06_rebind_cold_v1"), fixture("u_dynamic_call"));
+    let (doc, exit) = json(&base, &head);
+    check_oracle(&doc, "f06_rebind_cold_v1", "u_dynamic_call");
+    let entry = only(&doc, "lost");
+    assert_eq!(entry["id"], ID);
+    assert_eq!(entry["head"]["causes"], serde_json::json!(["DynamicCall"]));
+    assert_eq!(exit, 3);
+    let (summary, _) = text(&base, &head);
+    assert!(
+        summary.contains(
+            "\nlost src/workspace.ts:5:9 query EstablishedUnderModel -> Unknown [DynamicCall]\n"
+        ),
+        "{summary}"
+    );
+}
+
+#[test]
+fn diff_removed_and_incomplete() {
+    let (base, head) = (
+        fixture("f03_alt_branch_join"),
+        fixture("u_parse_error_fatal"),
+    );
+    let (doc, exit) = json(&base, &head);
+    check_oracle(&doc, "f03_alt_branch_join", "u_parse_error_fatal");
+    let entry = only(&doc, "removed");
+    assert_eq!(entry["id"], ID);
+    assert_eq!(entry["attention"], true);
+    assert!(entry["head"].is_null());
+    assert_eq!(doc["complete"], false);
+    assert!(incomplete(&doc, "head").contains(&"parse_error".to_owned()));
+    assert_eq!(exit, 3);
+    let (summary, exit) = text(&base, &head);
+    assert_eq!(exit, 3);
+    assert!(
+        summary.contains("\nremoved src/workspace.ts:9:9 query EstablishedUnderModel -> absent\n"),
+        "{summary}"
+    );
+    no_success_words(&summary);
+
+    // Same callee hint, different ids: an id key gives removed plus added.
+    // Keying by callee hint would have reported one lost obligation instead.
+    let head = fixture("u_unresolved_sql_template");
+    let (doc, exit) = json(&base, &head);
+    let classes = check_oracle(&doc, "f03_alt_branch_join", "u_unresolved_sql_template");
+    assert_eq!(classes.len(), 2);
+    assert_eq!(doc["counts"]["removed"], 1);
+    assert_eq!(doc["counts"]["added"], 1);
+    assert_eq!(doc["counts"]["lost"], 0);
+    let entries = doc["entries"].as_array().unwrap();
+    assert_eq!(entries[0]["class"], "removed");
+    assert_eq!(entries[0]["id"], ID);
+    assert_eq!(entries[1]["class"], "added");
+    assert_eq!(entries[1]["callee_hint"], entries[0]["callee_hint"]);
+    assert_eq!(entries[1]["head"]["state"], "Unknown");
+    assert_eq!(entries[1]["attention"], true);
+    assert_eq!(doc["attention"], 2);
+    assert_eq!(exit, 3);
+
+    // Reversed, class order and id order disagree: removed still comes first.
+    let (doc, _) = json(&head, &base);
+    check_oracle(&doc, "u_unresolved_sql_template", "f03_alt_branch_join");
+    let entries = doc["entries"].as_array().unwrap();
+    assert_eq!(entries[0]["class"], "removed");
+    assert_eq!(entries[1]["class"], "added");
+    assert_eq!(entries[1]["id"], ID);
+    assert!(entries[0]["id"].as_str().unwrap() > ID);
+}
+
+#[test]
+fn diff_no_policy() {
+    let (base, head) = (
+        copy_without_policy("f03_alt_branch_join"),
+        copy_without_policy("f03_alt_branch_join"),
+    );
+    let (base, head) = (base.to_str().unwrap(), head.to_str().unwrap());
+    let (doc, exit) = json(base, head);
+    assert_eq!(exit, 3);
+    assert_eq!(doc["comparable"], false);
+    assert_eq!(doc["complete"], false);
+    for s in ["base", "head"] {
+        assert_eq!(doc[s]["deep_analysis"], false);
+        assert_eq!(doc[s]["policy_present"], false);
+        let reasons = incomplete(&doc, s);
+        assert!(reasons.contains(&"no_policy".to_owned()), "{reasons:?}");
+        assert!(
+            reasons.contains(&"no_deep_analysis".to_owned()),
+            "{reasons:?}"
+        );
+    }
+    let (summary, exit) = text(base, head);
+    assert_eq!(exit, 3);
+    assert!(summary.contains("comparable=false"), "{summary}");
+    assert!(
+        summary.contains("\nbase: no deep analysis (no policy); syntax_sinks=0 sink_sites=0 Unknown(UnsupportedLanguage)\n"),
+        "{summary}"
+    );
+    assert!(!summary.contains("unchanged="), "{summary}");
+    no_success_words(&summary);
+
+    // Policy on one side only: the deep obligation is removed, not unchanged.
+    let (doc, exit) = json(&fixture("f03_alt_branch_join"), head);
+    assert_eq!((exit, &doc["comparable"]), (3, &Value::Bool(false)));
+    assert_eq!(doc["policy_changed"], true);
+    assert_eq!(only(&doc, "removed")["id"], ID);
+
+    // A policy but no frontend for the languages: real syntax sinks, all Unknown.
+    let (doc, exit) = json(MIXED, MIXED);
+    assert_eq!((exit, &doc["comparable"]), (3, &Value::Bool(false)));
+    let sinks = doc["base"]["syntax_sinks"].as_u64().unwrap();
+    assert!(sinks > 0);
+    assert!(incomplete(&doc, "base").contains(&"syntax_sinks".to_owned()));
+    let (summary, _) = text(MIXED, MIXED);
+    assert!(
+        summary.contains(&format!(
+            "\nhead: no deep analysis; syntax_sinks={sinks} sink_sites="
+        )),
+        "{summary}"
+    );
+    no_success_words(&summary);
+}
+
+#[test]
+fn diff_same_dir() {
+    // Incomplete enumeration on both sides keeps exit 3.
+    let dir = fixture("f03_alt_branch_join");
+    let (doc, exit) = json(&dir, &dir);
+    check_oracle(&doc, "f03_alt_branch_join", "f03_alt_branch_join");
+    only(&doc, "unchanged");
+    assert_f03_family_incomplete(&doc);
+    assert_eq!(exit, 3);
+
+    let dir = fixture("loop_guard");
+    let (doc, exit) = json(&dir, &dir);
+    check_oracle(&doc, "loop_guard", "loop_guard");
+    only(&doc, "unchanged");
+    assert_eq!((exit, &doc["complete"]), (0, &Value::Bool(true)));
+    let (summary, exit) = text(&dir, &dir);
+    assert_eq!(exit, 0);
+    assert!(summary.ends_with(CLEAN), "{summary}");
+
+    // Several obligations under one callee hint stay distinct.
+    let dir = fixture("cp01_workspace_family");
+    let (doc, _) = json(&dir, &dir);
+    let classes = check_oracle(&doc, "cp01_workspace_family", "cp01_workspace_family");
+    assert_eq!(classes.len(), 3);
+    assert_eq!(doc["counts"]["unchanged"], 3);
+    // Its dynamic call and unmatched calls each make the side incomplete.
+    let reasons = incomplete(&doc, "base");
+    for reason in ["dynamic_calls", "unmatched_calls"] {
+        assert!(reasons.contains(&reason.to_owned()), "{reasons:?}");
+    }
+    assert_eq!(doc["complete"], false);
+}
+
+#[test]
+fn diff_determinism() {
+    let pairs = [
+        ("f03_alt_branch_join", "f03_twin"),
+        ("f03_alt_branch_join", "u_unresolved_sql_template"),
+        ("f06_rebind_cold_v1", "u_dynamic_call"),
+        ("cp01_workspace_family", "cp01_workspace_family"),
+    ];
+    for (base, head) in pairs {
+        let (base, head) = (fixture(base), fixture(head));
+        let run = |extra: &[&str]| {
+            let mut args = vec!["diff", base.as_str(), head.as_str()];
+            args.extend(extra);
+            let out = veryn(&args);
+            assert_eq!(code(&out), 3);
+            out.stdout
+        };
+        let one = run(&["--format", "json", "--threads", "1"]);
+        assert_eq!(one, run(&["--format", "json", "--threads", "1"]));
+        assert_eq!(one, run(&["--threads", "4", "--format", "json"]));
+        assert_eq!(one, run(&["--format=json"]));
+        let pretty = run(&["--format", "json", "--pretty", "--threads", "4"]);
+        assert_ne!(one, pretty);
+        let (a, b): (Value, Value) = (
+            serde_json::from_slice(&one).unwrap(),
+            serde_json::from_slice(&pretty).unwrap(),
+        );
+        assert_eq!(a, b);
+        let summary = run(&["--threads", "1"]);
+        assert_eq!(summary, run(&["--format", "summary", "--threads", "4"]));
+    }
+}
+
+#[test]
+fn diff_usage() {
+    let dir = fixture("f03_alt_branch_join");
+    let d = dir.as_str();
+    for args in [
+        &["diff"][..],
+        &["diff", d],
+        &["diff", d, d, "--pretty"],
+        &["diff", d, d, "--format", "summary", "--pretty"],
+        &["diff", d, d, "--format", "xml"],
+        &["diff", d, d, "--format", "gcc"],
+        &["diff", d, d, "--format"],
+        &["diff", d, d, "--threads"],
+        &["diff", d, d, "--threads", "x"],
+        &["diff", d, d, "--format", "json", "--format", "json"],
+        &["diff", d, d, "--extra"],
+        &["diff", d, d, d],
+        &["diff", "--format", "json", d, d],
+        &["diff", "", d],
+    ] {
+        let out = veryn(args);
+        assert_eq!(code(&out), 64, "{args:?}");
+        assert!(out.stdout.is_empty(), "{args:?}");
+        assert!(out.stderr.starts_with(b"usage: veryn diff "), "{args:?}");
+    }
+    let missing = format!("{d}/does-not-exist");
+    for args in [["diff", missing.as_str(), d], ["diff", d, missing.as_str()]] {
+        let out = veryn(&args);
+        assert_eq!(code(&out), 1, "{args:?}");
+        assert!(out.stdout.is_empty(), "{args:?}");
+        assert!(out.stderr.starts_with(b"veryn: "), "{args:?}");
+    }
+    // The analyze usage line is still first, then the diff line.
+    let out = veryn(&["analyze"]);
+    assert_eq!(code(&out), 64);
+    let usage = String::from_utf8(out.stderr).unwrap();
+    let mut lines = usage.lines();
+    assert!(lines.next().unwrap().starts_with("usage: veryn analyze "));
+    assert!(lines.next().unwrap().starts_with("usage: veryn diff "));
+}
