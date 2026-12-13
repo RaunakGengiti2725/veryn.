@@ -5,6 +5,8 @@ use std::collections::VecDeque;
 enum Task {
     Visit(usize),
     Step(usize),
+    Optional(usize, bool),
+    EndChain(usize),
     Split {
         node: usize,
         test: usize,
@@ -47,6 +49,7 @@ impl<'a> State<'a> {
         current: &mut Option<usize>,
     ) -> Result<Body, UnknownCause> {
         use Task::*;
+        let mut chains = BTreeMap::<usize, chain::Exit>::new();
         let mut loops: Vec<LoopFrame> = Vec::new();
         let mut exits = Vec::new();
         let mut stack = vec![Visit(root)];
@@ -182,8 +185,34 @@ impl<'a> State<'a> {
                 Visit(i) => {
                     *current = Some(i);
                     let op = &t.ops[i];
-                    if op.owner != owner || t.proof.skip.contains(&i) {
+                    if op.owner != owner {
                         continue;
+                    }
+                    if t.proof.skip.contains(&i) {
+                        // Static import resolution normally skips the callee
+                        // subtree. Preserve all tests on its member spine.
+                        if let Some(call) = op.parent
+                            && matches!(t.proof.targets.get(&call), Some(Callee::Import { .. }))
+                        {
+                            let mut link = i;
+                            while matches!(t.ops[link].kind, Kind::Member | Kind::Transparent) {
+                                if t.chains.tests.contains_key(&link) {
+                                    stack.push(Optional(link, true));
+                                }
+                                link = t.one(
+                                    link,
+                                    if t.ops[link].kind == Kind::Member {
+                                        Role::Receiver
+                                    } else {
+                                        Role::Value
+                                    },
+                                )?;
+                            }
+                        }
+                        continue;
+                    }
+                    if t.chains.roots.contains(&i) {
+                        stack.push(EndChain(i));
                     }
                     if op.kind == Kind::Loop {
                         if matches!(t.loop_keyword(i), Some("let" | "const")) {
@@ -212,7 +241,10 @@ impl<'a> State<'a> {
                         };
                         self.end(t, i, self.block, Terminator::Goto(dest));
                         self.live = false;
-                    } else if matches!(op.kind, Kind::Conditional | Kind::And | Kind::Or) {
+                    } else if matches!(
+                        op.kind,
+                        Kind::Conditional | Kind::And | Kind::Or | Kind::Nullish
+                    ) {
                         let test = t.one(
                             i,
                             if op.kind == Kind::Conditional {
@@ -234,9 +266,60 @@ impl<'a> State<'a> {
                             stack.push(Visit(t.one(i, Role::Target)?));
                             stack.push(Visit(t.one(i, Role::Value)?));
                         } else {
-                            stack.extend(t.children[i].iter().rev().copied().map(Visit));
+                            for &child in t.children[i].iter().rev() {
+                                if t.chains.tests.contains_key(&i)
+                                    && matches!(t.ops[child].role, Role::Receiver | Role::Callee)
+                                {
+                                    stack.push(Optional(i, false));
+                                }
+                                stack.push(Visit(child));
+                            }
                         }
                     }
+                }
+                Optional(i, imported) => {
+                    *current = Some(i);
+                    let root = t.chains.tests[&i];
+                    let src = if imported {
+                        self.opaque_binding(t, i)?
+                    } else {
+                        self.tested_value(t, i)?
+                    };
+                    let cond = self.nullish(t, i, src)?;
+                    // Initialization only grows within an expression. The
+                    // first short circuit determines what survives the join.
+                    let then_ = chains
+                        .entry(root)
+                        .or_insert_with(|| chain::Exit {
+                            bypass: self.builder.block(),
+                            ready: self.initialized.clone(),
+                        })
+                        .bypass;
+                    let else_ = self.builder.block();
+                    self.end(t, i, self.block, Terminator::Branch { cond, then_, else_ });
+                    self.start(else_);
+                }
+                EndChain(i) => {
+                    *current = Some(i);
+                    let exit = chains.remove(&i).ok_or(UNSUPPORTED)?;
+                    let dst = self.builder.local(&format!("#chain{i}"));
+                    let join = self.builder.block();
+                    let src = self.take(i)?;
+                    self.emit(t, i, Instr::Assign { dst, src })?;
+                    self.end(t, i, self.block, Terminator::Goto(join));
+                    self.start(exit.bypass);
+                    self.emit(
+                        t,
+                        i,
+                        Instr::Assign {
+                            dst,
+                            src: Operand::Const(ConstValue::Undefined),
+                        },
+                    )?;
+                    self.end(t, i, self.block, Terminator::Goto(join));
+                    self.initialized = exit.ready;
+                    self.start(join);
+                    self.values.insert(i, Operand::Local(dst));
                 }
                 Step(i) => {
                     *current = Some(i);
@@ -276,11 +359,11 @@ impl<'a> State<'a> {
                         (a, b)
                     };
                     let (yes, no) = match op.kind {
-                        Kind::And => (Some(t.one(node, Role::Right)?), None),
+                        Kind::And | Kind::Nullish => (Some(t.one(node, Role::Right)?), None),
                         Kind::Or => (None, Some(t.one(node, Role::Right)?)),
                         _ => (Some(t.one(node, Role::Then)?), alternatives.pop_front()),
                     };
-                    let expression = matches!(op.kind, Kind::And | Kind::Or)
+                    let expression = matches!(op.kind, Kind::And | Kind::Or | Kind::Nullish)
                         || matches!(
                             op.syntax.as_str(),
                             "ternary_expression" | "conditional_expression"
@@ -331,6 +414,11 @@ impl<'a> State<'a> {
                     if let Some(i) = yes {
                         stack.push(Visit(i))
                     }
+                    let cond = if op.kind == Kind::Nullish {
+                        self.nullish(t, node, cond)?
+                    } else {
+                        cond
+                    };
                     self.end(
                         t,
                         test,

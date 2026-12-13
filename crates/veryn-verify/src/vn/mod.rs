@@ -1187,6 +1187,7 @@ impl Run<'_> {
                 }
                 Some(result)
             }
+            Instr::IsNullish { .. } => Some(self.interner.intern(fresh)),
             Instr::Await { src, .. } => {
                 effects.suspends = true;
                 let source = self.operand(state, src);

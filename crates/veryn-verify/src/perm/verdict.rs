@@ -365,6 +365,7 @@ fn witness(
             }
             if segment.kills.contains(&at) {
                 let event = match instr {
+                    Instr::IsNullish { .. } => "nullish test".to_owned(),
                     Instr::Await { .. } => "await".to_owned(),
                     Instr::FieldWrite { field, .. } => format!("field write to {}", field.as_str()),
                     _ => "fresh definition".to_owned(),
