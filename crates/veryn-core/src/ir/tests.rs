@@ -1215,6 +1215,10 @@ fn fallible_kind(b: &mut FunctionBuilder, kind: &str) -> (Instr, Option<LocalId>
             dst,
             kind: AllocKind::Object,
         },
+        "is_nullish" => Instr::IsNullish {
+            dst,
+            src: Operand::This,
+        },
         _ => unreachable!("{kind}"),
     };
     let defined = instr.dst();
@@ -1242,6 +1246,8 @@ fn ir_region_marks_fallible() {
         ("unsupported-void", true),
         ("assign", false),
         ("alloc", false),
+        // A nullish test runs no user code, so it is never a failure point.
+        ("is_nullish", false),
     ];
     for (kind, fallible) in kinds {
         for terminator in ["region", "completion"] {
@@ -1308,4 +1314,74 @@ fn ir_fallible_result_is_unavailable_on_unwind() {
             "{kind}"
         );
     }
+}
+
+#[test]
+fn ir_is_nullish_print() {
+    let mut b = FunctionBuilder::new(key("m.ts", "test"));
+    let entry = b.entry();
+    let a = b.temp();
+    let dst = b.temp();
+    b.push(
+        entry,
+        Instr::IsNullish {
+            dst: a,
+            src: Operand::Const(ConstValue::Null),
+        },
+    );
+    b.push(entry, Instr::IsNullish { dst, src: local(a) });
+    b.terminate(entry, Terminator::Return(Some(local(dst))));
+    let text = b.finish().unwrap().to_text();
+    assert!(
+        text.contains("  %t0 = is_nullish null\n  %t1 = is_nullish %t0\n"),
+        "{text}"
+    );
+}
+
+#[test]
+fn ir_is_nullish_validate() {
+    for mode in 0..3 {
+        let mut b = FunctionBuilder::new(key("m.ts", "test"));
+        let src = local(b.param("p"));
+        let dst = b.temp();
+        let entry = b.entry();
+        b.push(entry, Instr::IsNullish { dst, src });
+        if mode == 0 {
+            b.terminate(entry, Terminator::Return(Some(local(dst))));
+            assert_eq!(b.finish().unwrap().coverage(), FunctionCoverage::Complete);
+            continue;
+        }
+        let normal = b.block();
+        let unwind = b.block();
+        b.terminate(
+            entry,
+            if mode == 1 {
+                Terminator::Completion { normal, unwind }
+            } else {
+                Terminator::Region {
+                    marks: vec![0],
+                    normal,
+                    unwind,
+                }
+            },
+        );
+        b.terminate(normal, Terminator::Return(Some(local(dst))));
+        b.terminate(unwind, Terminator::Return(None));
+        assert_eq!(b.finish(), Err(IrError::InvalidCompletion(0)));
+    }
+}
+
+#[test]
+fn ir_is_nullish_dst_reads() {
+    let mut b = FunctionBuilder::new(key("m.ts", "test"));
+    let dst = b.temp();
+    let entry = b.entry();
+    let instr = Instr::IsNullish {
+        dst,
+        src: local(LocalId(9)),
+    };
+    assert_eq!(instr.dst(), Some(dst));
+    b.push(entry, instr);
+    b.terminate(entry, Terminator::Return(None));
+    assert_eq!(b.finish(), Err(IrError::NoSuchLocal(9)));
 }

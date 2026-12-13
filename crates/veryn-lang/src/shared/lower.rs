@@ -8,6 +8,7 @@ use veryn_core::ir::{
 };
 
 mod branches;
+mod chain;
 mod provenance;
 
 /// In addition to the shared file, mapping, name and key budgets.
@@ -129,6 +130,7 @@ pub fn lower(grammar: Grammar, path: &RepoPath, bytes: &[u8]) -> Result<Lowered,
         }
     }
     let mut tree = Tree {
+        chains: chain::Chains::new(ops, &children),
         proof: Default::default(),
         unbound,
         ops,
@@ -157,13 +159,13 @@ pub fn lower(grammar: Grammar, path: &RepoPath, bytes: &[u8]) -> Result<Lowered,
                     continue;
                 }
                 // Validate the entire owner, including unreachable syntax.
-                // A truthiness branch cannot represent a nullish test.
                 if op.owner != owner
                     || unsafe_names.contains(&i)
                     // Lexical declarations require a new binding on every trip.
                     || (in_loop[i] && op.syntax == "lexical_declaration")
                     || (!in_loop[i] && matches!(op.kind,Kind::Break|Kind::Continue))
-                    || matches!(op.kind, Kind::Nullish | Kind::Unsupported)
+                    || op.kind == Kind::Unsupported
+                    || (op.kind == Kind::Nullish && !matches!(grammar, Grammar::Typescript|Grammar::Tsx))
                     || (op.kind == Kind::Return && owner.is_none())
                     || (op.kind == Kind::Assign
                         && op.syntax == "assignment"
@@ -194,7 +196,13 @@ pub fn lower(grammar: Grammar, path: &RepoPath, bytes: &[u8]) -> Result<Lowered,
         match result {
             Ok(body) => {
                 for (&point, src) in &body.locations {
-                    if let (Point::Instr(r), Some(site)) = (point, ops[src.operation].call) {
+                    // A chain test and its join can share the call's location.
+                    if let (Point::Instr(r), Some(site)) = (point, ops[src.operation].call)
+                        && matches!(
+                            body.ir.blocks()[r.block.index()].instrs()[r.index as usize],
+                            Instr::Call { .. }
+                        )
+                    {
                         sites[site] = Some((bodies.len(), r));
                     }
                 }
@@ -241,6 +249,7 @@ fn slot(owner: Option<usize>) -> usize {
 }
 
 struct Tree<'a> {
+    chains: chain::Chains,
     proof: provenance::Provenance,
     unbound: Vec<Option<usize>>,
     ops: &'a [Operation],
@@ -437,6 +446,7 @@ impl<'a> State<'a> {
                 _ => return Err(UNSUPPORTED),
             },
             Kind::Literal => Operand::Const(literal(&op.syntax, t.text(i))?),
+            Kind::Name if t.proof.import_values.contains(&i) => self.opaque_binding(t, i)?,
             Kind::Name => {
                 if !matches!(op.role, Role::Name | Role::Property)
                     && let Some(id) = self.locals.get(t.text(i))

@@ -8,6 +8,8 @@ use veryn_lang::{
 mod branches;
 #[path = "shared_lower/loops.rs"]
 mod loops;
+#[path = "shared_lower/nullish.rs"]
+mod nullish;
 #[path = "shared_lower/provenance.rs"]
 mod provenance;
 use provenance::{import, resolved};
@@ -483,3 +485,6 @@ fn lower_limits() {
         }
     }
 }
+
+#[path = "shared_lower/shadow.rs"]
+mod shadow;

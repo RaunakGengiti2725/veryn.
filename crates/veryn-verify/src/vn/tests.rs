@@ -1825,3 +1825,71 @@ fn an_unsupported_mark_clobbers_before_its_handler() {
         }
     }
 }
+
+#[test]
+fn vn_is_nullish_fresh() {
+    let mut f = F::new("fresh");
+    let p = f.b.param("p");
+    let bb = f.b.entry();
+    for _ in 0..2 {
+        let dst = f.b.temp();
+        f.b.push(bb, Instr::IsNullish { dst, src: l(p) });
+    }
+    f.b.terminate(bb, Terminator::Return(None));
+    let v = vn(&f.finish());
+    assert_ne!(def(&v, bb, 0), def(&v, bb, 1));
+    for index in 0..2 {
+        let id = def(&v, bb, index);
+        assert_ne!(Some(id), v.param(0));
+        assert_eq!(
+            v.value_key(id),
+            Some(&ValueKey::Def(InstrRef { block: bb, index }))
+        );
+    }
+}
+
+#[test]
+fn vn_is_nullish_pure() {
+    for pure in [true, false] {
+        let mut f = F::new("projection");
+        let p = f.b.param("p");
+        let bb = f.b.entry();
+        let before = f.b.temp();
+        let dst = f.b.temp();
+        let after = f.b.temp();
+        f.read(bb, before, p, "f");
+        f.b.push(
+            bb,
+            if pure {
+                Instr::IsNullish { dst, src: l(p) }
+            } else {
+                Instr::Unsupported {
+                    dst: Some(dst),
+                    reason: UnsupportedReason::Expression,
+                    operands: vec![l(p)],
+                }
+            },
+        );
+        f.read(bb, after, p, "f");
+        f.b.terminate(bb, Terminator::Return(Some(l(after))));
+        let v = vn(&f.finish());
+        assert_eq!(def(&v, bb, 0) == def(&v, bb, 2), pure);
+        let e = v
+            .instr(InstrRef {
+                block: bb,
+                index: 1,
+            })
+            .unwrap();
+        if pure {
+            assert!(
+                !e.opaque_call
+                    && !e.suspends
+                    && e.clobbered.is_empty()
+                    && e.field_writes.is_empty()
+                    && e.escaped.is_empty()
+            );
+        } else {
+            assert!(e.clobbered.contains(&v.param(0).unwrap()));
+        }
+    }
+}

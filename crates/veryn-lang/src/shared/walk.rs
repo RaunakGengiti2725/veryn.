@@ -92,6 +92,10 @@ fn simple_annotation(node: Node<'_>) -> bool {
 
 fn erased(g: super::Grammar, parent: &str, c: &Child<'_>) -> bool {
     let k = c.node.kind();
+    if matches!(k, "optional_chain" | "?.") {
+        return matches!(g, super::Grammar::Typescript | super::Grammar::Tsx)
+            && matches!(parent, "member_expression" | "call_expression");
+    }
     match g {
         super::Grammar::Python => match (parent, c.field, k) {
             (_, _, "pass_statement")
@@ -125,7 +129,11 @@ fn erased(g: super::Grammar, parent: &str, c: &Child<'_>) -> bool {
 fn valid(a: &Adapter, rule: &Rule, hook: Option<&Hook>, children: &[Child<'_>]) -> bool {
     let slots = hook.map_or(&[][..], |h| h.positions);
     if (!slots.is_empty() || rule.kind == Kind::Call)
-        && children.iter().filter(|c| c.position.is_some()).count() != slots.len()
+        && children
+            .iter()
+            .filter(|c| c.position.is_some() && !(c.inert && c.node.kind() == "optional_chain"))
+            .count()
+            != slots.len()
     {
         return false;
     }

@@ -259,7 +259,9 @@ impl Check<'_> {
             self.local(dst)?;
         }
         match instr {
-            Instr::Assign { src, .. } | Instr::Await { src, .. } => self.operand(src),
+            Instr::Assign { src, .. } | Instr::IsNullish { src, .. } | Instr::Await { src, .. } => {
+                self.operand(src)
+            }
             Instr::Call {
                 callee, args, site, ..
             } => {

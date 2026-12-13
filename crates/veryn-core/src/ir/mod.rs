@@ -248,6 +248,13 @@ pub enum Instr {
         /// The awaited value.
         src: Operand,
     },
+    /// Pure test for null or undefined. Runs no user code.
+    IsNullish {
+        /// The fresh boolean result.
+        dst: LocalId,
+        /// The value tested.
+        src: Operand,
+    },
     /// `dst = obj.field`.
     FieldRead {
         /// The local receiving the field's value.
@@ -298,7 +305,8 @@ impl Instr {
             | Self::FieldRead { .. }
             | Self::FieldWrite { .. }
             | Self::Unsupported { .. } => true,
-            Self::Assign { .. } | Self::Alloc { .. } => false,
+            // A nullish test only compares a value; it runs no user code.
+            Self::Assign { .. } | Self::Alloc { .. } | Self::IsNullish { .. } => false,
         }
     }
 
@@ -307,6 +315,7 @@ impl Instr {
         match self {
             Self::Assign { dst, .. }
             | Self::Call { dst, .. }
+            | Self::IsNullish { dst, .. }
             | Self::Await { dst, .. }
             | Self::FieldRead { dst, .. }
             | Self::Alloc { dst, .. } => Some(*dst),

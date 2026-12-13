@@ -5,6 +5,7 @@ use scope::{Import, Origin, Reason};
 
 #[derive(Default)]
 pub(super) struct Provenance {
+    pub(super) import_values: BTreeSet<usize>,
     pub(super) targets: BTreeMap<usize, Callee>,
     pub(super) skip: BTreeSet<usize>,
     pub(super) shadowed: BTreeSet<usize>,
@@ -198,6 +199,7 @@ impl Tree<'_> {
         let mut enclosing: Vec<Option<usize>> = vec![None; self.ops.len()];
         let mut signatures = BTreeSet::new();
         let mut wrappers = BTreeSet::new();
+        let mut exported = BTreeSet::new();
         for (i, o) in self.ops.iter().enumerate() {
             let p = o.parent.unwrap_or(0);
             if p == 0
@@ -211,6 +213,7 @@ impl Tree<'_> {
                 enclosing[i] = Some(root);
             }
             if let Some(f) = self.export(i) {
+                exported.extend(self.ops[f].owner);
                 wrappers.insert(i);
                 wrappers.extend(self.children[i].iter().copied().filter(|&j| j != f));
             }
@@ -264,24 +267,88 @@ impl Tree<'_> {
             }
             candidates.entry(name).or_insert(id);
         }
-        // A shadow is never evidence about the outer declaration, even
-        // when the ordinary lowering would emit a dynamic parameter call.
-        for r in &l.references {
-            let name = &*r.key.name;
-            if let Some(&Direct { call: i, .. }) = uses.get(&r.operation)
-                && (conditional.contains(name)
-                    || (candidates.contains_key(name)
-                        && counts[name] > 1
-                        && !r.binding.is_ok_and(|d| iteration_bindings.contains(&d))
-                        && matches!(
-                            r.binding,
-                            Ok(_)
-                                | Err(Reason::Unsupported
-                                    | Reason::BeforeInitialization
-                                    | Reason::Written)
-                        )))
+        // An export wrapper invalidates all lexical bindings. Recover only
+        // direct reads of unique, unwritten function bindings. Count nested
+        // block declarations too so no other local can hide that binding.
+        let wrappers_only = !l.unsupported.is_empty()
+            && l.unsupported.iter().all(|g| {
+                g.reason == Reason::Unsupported
+                    && g.operation.is_some_and(|i| wrappers.contains(&i))
+            });
+        let mut unique = BTreeMap::new();
+        if wrappers_only {
+            for d in &l.declarations {
+                if let Some(owner) = self.ops[d.operation].owner
+                    && exported.contains(&owner)
+                {
+                    unique
+                        .entry((owner, d.key.name.as_ref()))
+                        .and_modify(|v| *v = None)
+                        .or_insert(Some(d));
+                }
+            }
+        }
+        let exported_local = |r: &scope::Reference| {
+            let Some(owner) = self.ops[r.operation].owner else {
+                return false;
+            };
+            let Some(&Some(d)) = unique.get(&(owner, r.key.name.as_ref())) else {
+                return false;
+            };
+            if d.invalid != Some(Reason::Unsupported)
+                || d.key.scope.block != 0
+                || d.key.scope.owner != r.key.scope.owner
             {
-                self.proof.shadowed.insert(i);
+                return false;
+            }
+            match d.origin {
+                Origin::Parameter => true,
+                Origin::Local => self.ops[d.operation].parent.is_some_and(|p| {
+                    self.ops[p].syntax == "variable_declarator"
+                        && self.children[p]
+                            .iter()
+                            .any(|&v| self.ops[v].role == Role::Value)
+                        && self.ops[p].span.end <= r.location.offset
+                }),
+                _ => false,
+            }
+        };
+        // A local read supplies an operand, never evidence for the outer
+        // target. The uniqueness check below still excludes both declarations.
+        for r in &l.references {
+            let Some(direct) = uses.get(&r.operation) else {
+                continue;
+            };
+            let name = &*r.key.name;
+            if conditional.contains(name) {
+                self.proof.shadowed.insert(direct.call);
+                continue;
+            }
+            let Some(&outer) = candidates.get(name) else {
+                continue;
+            };
+            if counts[name] <= 1 {
+                continue;
+            }
+            let shadowed = match r.binding {
+                Ok(id) if iteration_bindings.contains(&id) => false,
+                Ok(id) => {
+                    let decl = &l.declarations[id];
+                    let local = id != outer
+                        && direct.path.is_empty()
+                        && matches!(decl.origin, Origin::Parameter | Origin::Local)
+                        && decl.key.scope.owner != l.scopes[0].key.owner
+                        && decl.key.scope.owner == r.key.scope.owner;
+                    !local
+                }
+                Err(Reason::Unsupported) if direct.path.is_empty() && exported_local(r) => false,
+                Err(reason) => matches!(
+                    reason,
+                    Reason::Unsupported | Reason::BeforeInitialization | Reason::Written
+                ),
+            };
+            if shadowed {
+                self.proof.shadowed.insert(direct.call);
             }
         }
         let syntax_only = l.unsupported.iter().all(|g| {
@@ -432,6 +499,18 @@ impl Tree<'_> {
         // Bound amplification from repeatedly copying one large key or specifier.
         let mut remaining = scope::MAX_NAME_BYTES;
         for (n, r) in l.references.iter().enumerate() {
+            // A coalesced import is a value, never a direct call target.
+            if !py
+                && !r.write
+                && self.ops[r.operation].role == Role::Left
+                && self.ops[r.operation]
+                    .parent
+                    .is_some_and(|p| self.ops[p].kind == Kind::Nullish)
+                && let Some(id) = r.binding.ok().or_else(|| captures.get(&n).copied())
+                && matches!(l.declarations[id].origin, Origin::Import { .. })
+            {
+                self.proof.import_values.insert(r.operation);
+            }
             let Some(&Direct {
                 call: i,
                 callee: c,
@@ -500,6 +579,11 @@ impl Tree<'_> {
                 }
                 _ => continue,
             };
+            // Parentheses around a chain end it. The enclosing invocation
+            // consumes a joined value and cannot inherit the inner target.
+            if self.chains.ends_inside(c, self) {
+                continue;
+            }
             self.proof.targets.insert(i, target);
             self.proof.skip.insert(c);
         }
