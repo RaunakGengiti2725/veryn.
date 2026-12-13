@@ -4,7 +4,7 @@ use veryn_core::{
     ir::{Callee, Instr, LocalName, Operand},
 };
 use veryn_lang::{
-    shared::{Kind, lower::*, scope::Reason},
+    shared::{Kind, lower::*},
     universal::Grammar::{self, *},
 };
 
@@ -197,7 +197,7 @@ fn inert_python_noops() {
 #[test]
 fn inert_provenance_narrow() {
     for g in [Typescript, Tsx, Python] {
-        let run = |extra: &str| {
+        let original = |extra: &str| {
             if g == Python {
                 unit(
                     g,
@@ -213,6 +213,28 @@ fn inert_provenance_narrow() {
                     ),
                 )
             }
+        };
+        // Keep the original unsupported-span controls on a finally suite.
+        // A supported except suite no longer makes comments into scope gaps.
+        let run = |extra: &str| {
+            let u = original(extra);
+            if g != Python {
+                return u;
+            }
+            if extra == "; check=1" {
+                gap(&u, 0);
+            } else {
+                assert!(u.gaps.is_empty());
+                assert_eq!(u.sites.len(), 1);
+                assert!(u.sites[0].is_some());
+                assert_eq!(imports(body(&u, 0)), [("m", "check")]);
+            }
+            unit(
+                g,
+                &format!(
+                    "from m import check, other\ntry:\n x=1 {extra}\nfinally:\n pass\ndef run(u): check(u)"
+                ),
+            )
         };
         let shadow = if g == Python {
             "from m import check\ndef run(check): check(1)"
@@ -315,17 +337,24 @@ fn inert_conformance_files() {
         } else {
             ("requirePublisher", "ensurePublisher", "./auth", "./store")
         };
-        // Both try blocks mention the original binding. This blocks the alias
-        // from the same module as well. The TS spelling contains the dynamic
-        // marker "require", and the Python spelling contains "publish".
-        let mut tries = vec![];
-        for reason in &u.inventory.lexical.unsupported {
-            let o = &u.inventory.mapped.operations[reason.operation.unwrap()];
-            if o.syntax == "try_statement" {
+        // Both try statements are mapped. The same-name local in owner
+        // 17 still prevents unique resolution of the original import.
+        let ops = &u.inventory.mapped.operations;
+        assert!(
+            !u.inventory
+                .lexical
+                .unsupported
+                .iter()
+                .any(|reason| ops[reason.operation.unwrap()].syntax == "try_statement")
+        );
+        let tries: Vec<_> = ops
+            .iter()
+            .filter(|o| o.kind == Kind::Try)
+            .map(|o| {
                 assert!(src[o.span.clone()].contains(name));
-                tries.push(o.owner);
-            }
-        }
+                o.owner
+            })
+            .collect();
         assert_eq!(tries, [Some(4), Some(13)]);
         assert!(if g == Python {
             name.contains("publish")
@@ -342,10 +371,77 @@ fn inert_conformance_files() {
             .collect();
         assert_eq!(declarations, [None, Some(17)]);
         assert_eq!(defs.len(), 20);
-        assert_eq!(u.gaps.len(), 21);
-        assert!(u.sites.iter().all(Option::is_none));
-        for i in 0..defs.len() {
+        let missing: &[usize] = if g == Python {
+            &[
+                0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 17, 18, 19,
+            ]
+        } else {
+            &[
+                0, 1, 2, 3, 4, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 17, 18, 19,
+            ]
+        };
+        assert_eq!(u.gaps.len(), missing.len() + 1);
+        assert_eq!(u.gaps[0].owner, None);
+        for &i in missing {
             gap(&u, i);
+        }
+        let expected: &[usize] = if g == Python {
+            &[36, 37]
+        } else {
+            &[11, 12, 36, 37]
+        };
+        assert_eq!(
+            u.sites
+                .iter()
+                .enumerate()
+                .filter_map(|(i, s)| s.map(|_| i))
+                .collect::<Vec<_>>(),
+            expected
+        );
+        let import = |module: &str, name: &str| Callee::Import {
+            specifier: module.into(),
+            imported_name: name.into(),
+            member_path: vec![],
+        };
+        assert_eq!(u.bodies.len(), expected.len() / 2);
+        let (pairs, remainder) = expected.as_chunks::<2>();
+        assert!(remainder.is_empty());
+        for pair in pairs {
+            let owner = if pair[0] == 11 { 5 } else { 16 };
+            let b = body(&u, owner);
+            let calls: Vec<_> =
+                b.ir.blocks()
+                    .iter()
+                    .flat_map(|block| block.instrs())
+                    .filter_map(|i| {
+                        if let Instr::Call { callee, .. } = i {
+                            Some(callee)
+                        } else {
+                            None
+                        }
+                    })
+                    .collect();
+            let first = if owner == 5 {
+                import(auth, name)
+            } else {
+                let Instr::Unsupported {
+                    reason: veryn_core::ir::UnsupportedReason::ComputedCallee,
+                    dst: Some(dst),
+                    ..
+                } = b.ir.blocks()[0].instrs()[2]
+                else {
+                    panic!()
+                };
+                Callee::Dynamic(Operand::Local(dst))
+            };
+            assert_eq!(calls, [&first, &import(store, "publish")]);
+            for (&n, callee) in pair.iter().zip(calls) {
+                let (id, r) = u.sites[n].unwrap();
+                assert_eq!(u.bodies[id].owner, Some(owner));
+                assert!(
+                    matches!(&b.ir.blocks()[r.block.index()].instrs()[r.index as usize],Instr::Call{callee:c,site,..} if c==callee && site==&u.inventory.mapped.index.calls[n].key)
+                );
+            }
         }
         // Removing the unrelated owners leaves the original entry bodies intact.
         let prefix = &src[..src
@@ -360,19 +456,7 @@ fn inert_conformance_files() {
             assert!(text.contains(if i == 5 { alias } else { name }));
             let source = format!("{prefix}\n{text}");
             let isolated = unit(g, &source);
-            if i == 17 && g != Python {
-                gap(&isolated, 0);
-                let [unsupported] = isolated.inventory.lexical.unsupported.as_slice() else {
-                    panic!("{:?}", isolated.inventory.lexical.unsupported);
-                };
-                assert_eq!(unsupported.reason, Reason::Unsupported);
-                let op = &isolated.inventory.mapped.operations[unsupported.operation.unwrap()];
-                assert_eq!(op.syntax, "import_statement");
-                assert_eq!(
-                    &source[op.span.clone()],
-                    r#"import type { Document, Hooks, User } from "./model";"#
-                );
-            } else if i == 17 {
+            if i == 17 {
                 let lexical = &isolated.inventory.lexical;
                 assert!(
                     lexical

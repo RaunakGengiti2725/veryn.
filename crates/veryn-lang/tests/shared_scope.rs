@@ -55,8 +55,18 @@ fn scope_import_aliases() {
             "import type {run} from 'lib'; run();",
             "from lib import *\nrun()",
         );
-        assert!(!bad.lexical.unsupported.is_empty());
-        assert!(targets(&bad)[0].is_err());
+        if g == Python {
+            assert!(!bad.lexical.unsupported.is_empty());
+            assert!(targets(&bad)[0].is_err());
+        } else {
+            let l = &bad.lexical;
+            assert!(l.unsupported.is_empty());
+            assert!(l.declarations.is_empty());
+            assert_eq!(l.references.len(), 1);
+            assert_eq!(l.references[0].binding, Err(Reason::Unbound));
+            assert_eq!(targets(&bad), [Err(Reason::Unbound)]);
+            assert!(!l.complete());
+        }
     }
 }
 
@@ -472,4 +482,27 @@ fn scope_loop_target_patterns() {
             );
         }
     }
+}
+
+#[test]
+fn py_except_as_scope_local() {
+    let u = unit(
+        Python,
+        "from m import check\ndef f(T,u):\n check(u)\n try: work()\n except T as check: check(u)",
+    );
+    let local = u
+        .lexical
+        .declarations
+        .iter()
+        .position(|d| &*d.key.name == "check" && d.origin == Origin::Local)
+        .unwrap();
+    let refs: Vec<_> = u
+        .lexical
+        .references
+        .iter()
+        .filter(|r| &*r.key.name == "check")
+        .map(|r| r.binding)
+        .collect();
+    assert_eq!(refs, [Err(Reason::BeforeInitialization), Ok(local)]);
+    assert_ne!(targets(&u)[0], Ok(0));
 }

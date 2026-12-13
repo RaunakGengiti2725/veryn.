@@ -391,3 +391,39 @@ fn iteration_roles() {
         );
     }
 }
+
+#[test]
+fn failure_operands() {
+    for g in ACTIVE {
+        let a = adapter(g).unwrap();
+        let mut rules = a.rules.to_vec();
+        let rule = rules.iter_mut().find(|r| r.kind == Kind::Try).unwrap();
+        assert_eq!(rule.fields[0], ("body", Role::Body, true));
+        rule.fields = &[("body", Role::Handler, true)];
+        assert!(
+            validate_adapter(&Adapter {
+                rules: rules.leak(),
+                ..*a
+            })
+            .is_err()
+        );
+        let s = if g == Grammar::Python {
+            "try: raise x\nexcept T as e: raise e"
+        } else {
+            "try{throw x;}catch(e){throw e;}"
+        };
+        let u = map(g, &path(), s.as_bytes()).unwrap();
+        assert!(u.complete, "{:?}", u.unsupported);
+        for (kind, role) in [
+            (Kind::Name, Role::Binding),
+            (Kind::Handler, Role::Handler),
+            (Kind::Throw, Role::Statement),
+        ] {
+            assert!(
+                u.operations
+                    .iter()
+                    .any(|o| o.kind == kind && o.role == role)
+            );
+        }
+    }
+}

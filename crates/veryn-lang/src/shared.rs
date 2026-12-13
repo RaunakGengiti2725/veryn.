@@ -38,6 +38,12 @@ pub enum Kind {
     And,
     Or,
     Nullish,
+    Try,
+    Handler,
+    Throw,
+    Await,
+    Subscript,
+    Not,
     Return,
     Loop,
     Break,
@@ -48,6 +54,10 @@ pub enum Kind {
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Role {
+    Handler,
+    ExceptionType,
+    Binding,
+    Cause,
     Root,
     Statement,
     Name,

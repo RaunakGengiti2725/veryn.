@@ -306,7 +306,12 @@ pub(super) fn collect(m: &MappedUnit, bytes: &[u8]) -> Result<Lexical, UnknownCa
         if matches!(t.syntax(i), "import_statement" | "import_from_statement") {
             imported[i] = true;
             if (!t.python && p != 0)
-                || (t.python && t.syntax(p) == "block" && t.ops[p].role != Role::Body)
+                || (t.python
+                    && t.syntax(p) == "block"
+                    && (t.ops[p].role != Role::Body
+                        || t.ops[p]
+                            .parent
+                            .is_some_and(|q| matches!(t.ops[q].kind, Kind::Try | Kind::Handler))))
             {
                 table.gap(i, Reason::Unsupported);
             }
@@ -341,7 +346,9 @@ pub(super) fn collect(m: &MappedUnit, bytes: &[u8]) -> Result<Lexical, UnknownCa
                     table.gap(i, Reason::Unsupported);
                 }
             }
-            Kind::Block | Kind::Loop if !t.python && t.ops[p].kind != Kind::Function => {
+            Kind::Block | Kind::Loop | Kind::Handler
+                if !t.python && t.ops[p].kind != Kind::Function =>
+            {
                 blocks[function[i]] += 1;
                 let owner = table.out.scopes[outer].key.owner.clone();
                 scopes[i] = table.scope(
@@ -362,6 +369,18 @@ pub(super) fn collect(m: &MappedUnit, bytes: &[u8]) -> Result<Lexical, UnknownCa
                         == 1
                     && t.child(i, Role::Target)
                         .is_some_and(|j| t.syntax(j) == "identifier") => {}
+            Kind::Unsupported
+                if matches!(t.syntax(i), "export_statement" | "export" | "default")
+                    && exports::function(
+                        t.ops,
+                        &t.children,
+                        if t.syntax(i) == "export_statement" {
+                            i
+                        } else {
+                            p
+                        },
+                    )
+                    .is_some() => {}
             Kind::Unsupported => table.gap(i, Reason::Unsupported),
             _ => {}
         }
@@ -394,6 +413,13 @@ pub(super) fn collect(m: &MappedUnit, bytes: &[u8]) -> Result<Lexical, UnknownCa
         }
         let parent = &t.ops[p];
         match o.role {
+            Role::Binding => table.declare(
+                if t.python { function[i] } else { outer },
+                name,
+                i,
+                Origin::Local,
+                o.span.end,
+            ),
             Role::Parameter => table.declare(outer, name, i, Origin::Parameter, 0),
             Role::Name if parent.kind == Kind::Function => {
                 let scope = if t.syntax(p) == "function_expression" {
