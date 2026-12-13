@@ -1,4 +1,5 @@
 //! Syntax inventory only. Names and qualifiers are observations, never resolved bindings.
+mod pylayout;
 mod registry;
 mod syntax;
 mod walk;
@@ -131,13 +132,17 @@ pub(crate) fn parse(grammar: Grammar, bytes: &[u8]) -> Result<Tree, UnknownCause
         }
     };
     let options = ParseOptions::new().progress_callback(&mut limit);
-    parser
+    let tree = parser
         .parse_with_options(
             &mut |offset, _| bytes.get(offset..).unwrap_or_default(),
             None,
             Some(options),
         )
-        .ok_or(UnknownCause::BudgetExceeded)
+        .ok_or(UnknownCause::BudgetExceeded)?;
+    if grammar == Grammar::Python && !pylayout::valid(&tree, bytes) {
+        return Err(UnknownCause::ParseError);
+    }
+    Ok(tree)
 }
 
 #[cfg(test)]
