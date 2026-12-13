@@ -18,6 +18,7 @@ path = "src/main.rs"
 [dependencies]
 serde_json.workspace = true
 veryn-core.workspace = true
+veryn-lang.workspace = true
 veryn-store.workspace = true
 veryn-verify.workspace = true
 
