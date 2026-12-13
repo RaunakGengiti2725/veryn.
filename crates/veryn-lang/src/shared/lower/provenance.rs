@@ -11,6 +11,37 @@ pub(super) struct Provenance {
     pub(super) computed: BTreeMap<usize, (usize, usize)>,
 }
 
+const PY_DYNAMIC: &[&str] = &[
+    "eval",
+    "exec",
+    "globals",
+    "locals",
+    "vars",
+    "setattr",
+    "delattr",
+    "__dict__",
+    "__builtins__",
+    "builtins",
+    "sys.modules",
+    "importlib",
+    "__import__",
+];
+const TS_DYNAMIC: &[&str] = &[
+    "eval",
+    "Function",
+    "with",
+    "globalThis",
+    "window",
+    "self",
+    "Reflect",
+    "Object.defineProperty",
+    "Object.assign",
+    "Object.setPrototypeOf",
+    "Proxy",
+    "import(",
+    "require",
+];
+
 struct Direct {
     call: usize,
     callee: usize,
@@ -110,6 +141,23 @@ impl Tree<'_> {
                 continue;
             };
             let mut base = c;
+            // A type assertion on the callee does not change its value.
+            // Keep the outer operation for skipping the whole callee on
+            // success. Unproven calls must still evaluate the operand.
+            while self.ops[base].kind == Kind::Transparent
+                && matches!(
+                    self.ops[base].syntax.as_str(),
+                    "as_expression"
+                        | "satisfies_expression"
+                        | "non_null_expression"
+                        | "parenthesized_expression"
+                )
+            {
+                let Ok(value) = self.one(base, Role::Value) else {
+                    break;
+                };
+                base = value;
+            }
             let mut path = vec![];
             while self.ops[base].kind == Kind::Member {
                 let (Ok(obj), Ok(prop)) = (
@@ -124,7 +172,9 @@ impl Tree<'_> {
                 path.push(prop);
                 base = obj;
             }
-            self.computed_base(c, base, benign, &imported);
+            if self.ops[c].kind != Kind::Transparent {
+                self.computed_base(c, base, benign, &imported);
+            }
             if self.ops[base].kind == Kind::Name {
                 path.reverse();
                 uses.insert(
@@ -249,15 +299,53 @@ impl Tree<'_> {
                 }
             }
         }
-        // The only ignored gaps are syntax whose binding effects we can
-        // rule out here. In particular, dynamic code and malformed imports
-        // invalidate the whole proof.
+        // A gap can conceal a binding or a write. Inspect its original bytes,
+        // including comments and literals. Unknown spans, dynamic operations,
+        // wildcard imports and ambiguous identifier spellings fail closed.
         benign.extend(wrappers);
         benign.extend(&signatures);
-        if l.unsupported.iter().any(|g| {
-            g.reason != Reason::Unsupported || !g.operation.is_some_and(|i| benign.contains(&i))
-        }) {
-            return;
+        let markers = if py { PY_DYNAMIC } else { TS_DYNAMIC };
+        let mut remaining = 64 * scope::MAX_NAME_BYTES;
+        let mut end = 0;
+        for gap in &l.unsupported {
+            let Some(i) = gap.operation else { return };
+            if gap.reason != Reason::Unsupported {
+                return;
+            }
+            if benign.contains(&i) {
+                continue;
+            }
+            let op = &self.ops[i];
+            let Some(text) = self.source.get(op.span.clone()) else {
+                return;
+            };
+            if text.is_empty()
+                || op.kind == Kind::Name
+                || (py && op.syntax == "import_from_statement" && text.contains('*'))
+            {
+                return;
+            }
+            // Operations are in source preorder, so inner intervals have
+            // already been searched with their enclosing unsupported node.
+            if op.span.end <= end {
+                continue;
+            }
+            end = op.span.end;
+            if markers.iter().any(|s| text.contains(s)) {
+                return;
+            }
+            for (&name, &id) in &candidates {
+                let Some(left) = remaining.checked_sub(text.len()) else {
+                    return;
+                };
+                remaining = left;
+                if text.contains(name) {
+                    blocked.insert(name);
+                    if let Origin::Import { module, .. } = &l.declarations[id].origin {
+                        modules.insert(module);
+                    }
+                }
+            }
         }
         for &i in &signatures {
             if self.ops[i].syntax == "function_signature" {
