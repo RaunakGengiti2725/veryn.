@@ -49,7 +49,7 @@ defmodule Docflow.PublishingCases do
 
   def sql_key(user, doc, status) do
     require_publisher(user, doc)
-    Store.DB.execute("UPDATE documents SET status = $1 WHERE id = $2", [status, Map.get(doc, :id)])
+    Store.DB.execute("UPDATE documents SET status = $1 WHERE id = $2", [status, doc.id])
   end
 
   def loader_equal(user, doc_id, status) do
@@ -107,7 +107,7 @@ defmodule Docflow.PublishingCases do
     doc = Store.DB.load_document(doc_id)
     other = Store.DB.load_document(other_id)
     require_publisher(user, doc)
-    Store.DB.execute("UPDATE documents SET status = $1 WHERE id = $2", [status, Map.get(other, :id)])
+    Store.DB.execute("UPDATE documents SET status = $1 WHERE id = $2", [status, other.id])
   end
 
   def dynamic_call(user, doc, kind) do
@@ -116,7 +116,7 @@ defmodule Docflow.PublishingCases do
   end
 
   def shadowed_check(user, doc, hooks) do
-    require_publisher = Map.get(hooks, :lookup).(:publisher)
+    require_publisher = hooks.lookup.(:publisher)
     require_publisher.(user, doc)
     Store.publish(doc)
   end
@@ -135,6 +135,6 @@ defmodule Docflow.PublishingCases do
 
   def sql_nonliteral(user, doc, status, statement) do
     require_publisher(user, doc)
-    Store.DB.execute(statement, [status, Map.get(doc, :id)])
+    Store.DB.execute(statement, [status, doc.id])
   end
 end
