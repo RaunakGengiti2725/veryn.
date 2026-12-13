@@ -1,12 +1,107 @@
 # veryn.
 
-**veryn. is an experimental local-first tool for reviewing what a code change actually does.** The goal is to show which behavior checks still hold, which findings need attention, and what the tool cannot establish. A skipped or unsupported check is not a pass.
+**veryn. is an experimental local-first tool that analyzes a code change and reports which authorization checks it can still establish under its policy and model before a sensitive call, which ones it can no longer establish, and what it cannot analyze at all.**
 
-## Current status
+## The 30-second demo
 
-Run `veryn analyze <dir>` to inventory a local project. The report lists files, functions and observed calls by language. With a `policy.toml` at the project root, it also shows which calls match the policy. Without one, the report says `no policy`: matching is unavailable, so zero matches tell you nothing about whether checks would pass.
+An AI-style edit swaps a permission check. In the base, the `else` branch of `updateWorkspace` calls `requireWorkspaceAdmin(user, ws)` before writing to the database. In the head, the same branch calls `requireLogin(user)` instead. The edited function still looks guarded.
 
-The project inventory uses 19 pinned grammars. Syntax matches use terminal names and do not verify scope. Every syntax-only sink is `Unknown(UnsupportedLanguage)`. A nearby guard is a hint, not evidence. The separate TypeScript analysis can report findings for the subset it models. A call can appear in both views; the project total counts that site once. If enumeration is incomplete, treat observed counts as lower bounds. Check file-level gaps and exclusions before interpreting the totals.
+<!-- veryn:demo:source:begin -->
+```diff
+--- a/fixtures/ts/f03_alt_branch_join/src/workspace.ts
++++ b/fixtures/ts/f03_twin/src/workspace.ts
+@@ -1,10 +1,10 @@
+ // src/workspace.ts
+-import { requireServiceWrite, requireWorkspaceAdmin } from "./auth";
++import { requireServiceWrite, requireWorkspaceAdmin, requireLogin } from "./auth";
+ import { db } from "./db";
+
+ export async function updateWorkspace(user, wsId, name, viaService) {
+   const ws = await db.loadWorkspace(wsId);
+   if (viaService) { await requireServiceWrite(user, ws); }
+-  else            { await requireWorkspaceAdmin(user, ws); }
++  else            { await requireLogin(user); }
+   await db.query("UPDATE workspaces SET name = $1 WHERE id = $2", [name, ws.id]);
+ }
+```
+<!-- veryn:demo:source:end -->
+
+Compare the two directories from the checkout root:
+
+```sh
+veryn diff fixtures/ts/f03_alt_branch_join fixtures/ts/f03_twin
+```
+
+<!-- veryn:demo:diff:begin -->
+```text
+veryn. diff v0: comparison of two cold analyses, not a relational proof
+comparable=true complete=false policy_changed=false
+incomplete base: enumeration_incomplete,file_causes,file_enumeration_incomplete,files_not_indexed,lower_bound
+incomplete head: enumeration_incomplete,file_causes,file_enumeration_incomplete,files_not_indexed,lower_bound
+removed=0 added=0 lost=1 gained=0 new_unknown=0 changed=0 unchanged=0
+lost src/workspace.ts:9:9 query EstablishedUnderModel -> StaticCandidate missing: no derivation for ws#0.id@0
+needs attention: attention_items=1 complete=false comparable=true policy_changed=false
+```
+
+Exit status: `3`
+<!-- veryn:demo:diff:end -->
+
+## What it just did
+
+veryn. analyzed each directory on its own, from scratch, under the `policy.toml` in that directory. The policy names the entry point (`updateWorkspace`), the guards (`requireServiceWrite`, `requireWorkspaceAdmin`, `requireLogin`) and what each one establishes, and the sensitive call (`db.query` with an `UPDATE` on `workspaces`). Here both policies are identical. For the sensitive call, the policy requires `Allowed(user, update, workspace)` on every path that reaches it.
+
+The `lost` line is the finding. At `src/workspace.ts:9:9`, the `db.query` call, the requirement went from `EstablishedUnderModel` in the base to `StaticCandidate` in the head:
+
+- `EstablishedUnderModel` means that, within the model veryn. uses (the policy, plus the TypeScript subset it understands), every path from the entry point to the call establishes the requirement. In the base, both branches do: `requireServiceWrite` and `requireWorkspaceAdmin` each imply `Allowed(user, update, workspace)`.
+- `StaticCandidate` means veryn. found a path, within its model, on which no step establishes the requirement. In the head, the `else` branch runs `requireLogin(user)`, which only establishes that the user is logged in. The text after `missing:` names what no step on that path derives: permission over the workspace row (`ws#0.id`). A `StaticCandidate` is a candidate for review, not a confirmed defect: the model may be missing a fact that the real program has, and veryn. did not run the code.
+- `Unknown`, which does not appear here, means veryn. could not decide, for example because a call was dynamic or a language has no deep analysis. Unknown is never a pass.
+
+This is a comparison of two cold analyses, not a relational proof. veryn. did not prove anything about how the head behaves relative to the base; it compared what each separate analysis could establish.
+
+Both sides also say `complete=false`. The deep TypeScript analysis and the syntax inventory do not record the same definitions for the two methods of `db` in `src/db.ts` (cause `DefinitionSpanGap`), so the report marks the inventory incomplete and treats its counts as lower bounds. veryn. says so instead of hiding it. Exit status `3` means something needs attention: here both the lost protection and the incomplete sides. Exit `0` happens only when both sides are comparable and complete, the policy is unchanged, and nothing needs attention. [docs/demo.md](docs/demo.md) walks through every line of the output, and [docs/diff.md](docs/diff.md) defines every class and reason.
+
+## Quick start
+
+Build from source with the pinned toolchain, from the checkout root. The fetch needs network access once; the build and install then work offline.
+
+```sh
+cargo +1.100.1 fetch --locked
+cargo +1.100.1 build --offline --locked -p veryn-cli --bin veryn
+cargo +1.100.1 install --locked --path crates/veryn-cli
+```
+
+The `build` command builds `veryn` into `target/debug` (or `$CARGO_TARGET_DIR/debug`). The `install` command installs it into Cargo's bin directory so that `veryn` is on your `PATH`. [docs/install.md](docs/install.md) has offline and minimum-toolchain details.
+
+Inventory and analyze one project folder:
+
+```sh
+veryn analyze <dir>
+```
+
+Compare two copies of a project, for example a checkout before an edit and a checkout after it:
+
+```sh
+veryn diff <base> <head>
+```
+
+Coming, with no date promised: prebuilt binaries (the release workflow exists, but no release has been published) and a `veryn init` command that helps write a first policy.
+
+## Honest limits
+
+- Deep analysis today covers TypeScript only, and only for a project with a `policy.toml`. Without a policy, veryn. reports an inventory and says `no policy`; zero matches then tell you nothing.
+- veryn. parses 19 pinned grammars. The other 18 are syntax-only, and so is TypeScript outside that analysis: each sensitive call the policy matches there is reported as `Unknown(UnsupportedLanguage)`. Syntax matches use names and do not resolve scope, and a nearby guard is a hint, not evidence. A file with no grammar stays visible and makes the inventory incomplete.
+- There is no Git integration yet. `veryn diff` compares two directories; check out each revision into its own directory.
+- Agent hook adapters ([docs/hooks.md](docs/hooks.md)) give advisory context only and do not approve or block edits. They are tested only with simulated events, never with a live agent, and no support for any agent provider is claimed.
+- Unknown is never a pass. A skipped, unsupported or incomplete check is reported as such.
+- veryn. never calls code safe, secure, verified or proven; it reports what one analysis, under one policy and one model, could establish.
+
+Reports come as a summary (default), JSON (`--format json`, with `--pretty`) and GCC-style diagnostics (`--format gcc`) with one-based lines and UTF-8 byte columns. `veryn analyze` exits `0` when it wrote a report, even when checks are unknown, `1` on invalid input or a runtime error, and `64` on incorrect usage. [docs/diagnostics.md](docs/diagnostics.md) describes the formats.
+
+## Feature matrix
+
+<!-- veryn:matrix:begin -->
+Generated from conformance runs; no language is promoted yet.
+<!-- veryn:matrix:end -->
 
 ## Build and test
 
@@ -19,26 +114,6 @@ cargo test --locked --workspace
 ```
 
 To check the minimum version locally, install Rust 1.98.0 and run `cargo +1.98.0 test --locked --workspace`.
-
-## Try the CLI
-
-From the checkout root, with the pinned toolchain and locked dependencies already cached:
-
-```sh
-cargo +1.100.1 build --offline --locked -p veryn-cli --bin veryn
-binary="${CARGO_TARGET_DIR:-target}/debug/veryn"
-"$binary" analyze fixtures/universal/mixed
-"$binary" analyze fixtures/universal/mixed --format json --pretty --threads 2
-"$binary" analyze fixtures/universal/mixed --format=gcc
-"$binary" analyze fixtures/ts/cp01_workspace_family --format summary
-"$binary" analyze fixtures/ts/cp01_workspace_family --coverage --format=json
-```
-
-The mixed example has seven matched sites, all unanalyzed, and one file with an unknown extension. The summary and GCC diagnostics use one-based lines and UTF-8 byte columns. In positioned paths, `%HH` encodes a byte of a delimiter, control character or literal percent sign. Coverage notes without a location do not imply a source position.
-
-The bare command always prints a project summary. Explicit `--format json`, `--format summary` and `--format gcc` preserve the original output for eligible TypeScript projects with a legacy analysis (JSON schema `veryn.analysis/0`). Use `--coverage` to request the project view (`veryn.analysis/1`) even there. Other projects use the project view automatically. `--pretty` indents JSON and cannot be combined with GCC.
-
-Exit status `0` means the CLI wrote a report, including when checks are unknown. Invalid input such as an empty `policy.toml` or another runtime error returns `1`. Incorrect usage returns `64`. Status `2` is reserved.
 
 ## Contributing
 
