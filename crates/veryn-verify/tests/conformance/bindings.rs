@@ -744,15 +744,15 @@ const REVIEWED_SUFFIXES: [(&str, &[&str]); 19] = [
     (
         "elixir",
         &[
-            "\"UPDATE documents SET status = $1 WHERE id = $2\", [status, Map.get(doc, :id)])",
-            "\"UPDATE documents SET status = $1 WHERE id = $2\", [status, Map.get(other, :id)])",
+            "\"UPDATE documents SET status = $1 WHERE id = $2\", [status, doc.id])",
+            "\"UPDATE documents SET status = $1 WHERE id = $2\", [status, other.id])",
             "\"UPDATE documents SET status = $1 WHERE id = $2\", [status, doc_id])",
             "\"UPDATE documents SET status = $1 WHERE id = $2\", [status, target_id])",
             "Auth, kind, [user, doc])",
             "current)",
             "doc)",
             "reviewer, doc)",
-            "statement, [status, Map.get(doc, :id)])",
+            "statement, [status, doc.id])",
             "target)",
             "user, doc)",
             "user, draft)",
@@ -1148,7 +1148,7 @@ pub(super) const CONTEXT_PINS: [(&str, &str); 19] = [
     ),
     (
         "elixir",
-        "d490cbb1ebfb77d96075152e13e7f8ac4a7fe3ac8d5b7ce95095830b167aea92",
+        "f2f3dd31042dd14ae4d4466b17d0a9c68b92593827ce8ee828c7c23b7daed363",
     ),
     (
         "lua",
