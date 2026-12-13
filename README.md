@@ -108,7 +108,58 @@ Reports come as a summary (default), JSON (`--format json`, with `--pretty`) and
 ## Feature matrix
 
 <!-- veryn:matrix:begin -->
-Generated from conformance runs; no language is promoted yet.
+Generated from fixtures/conformance/matrix.tsv. Do not edit by hand.
+
+| Lane | Status | Passed | Failed | Unsupported | Not run |
+| --- | --- | ---: | ---: | ---: | ---: |
+| tree-sitter/bash | coverage only | 0 | 0 | 0 | 20 |
+| tree-sitter/c | coverage only | 0 | 0 | 0 | 20 |
+| tree-sitter/cpp | coverage only | 0 | 0 | 0 | 20 |
+| tree-sitter/csharp | coverage only | 0 | 0 | 0 | 20 |
+| tree-sitter/dart | coverage only | 0 | 0 | 0 | 20 |
+| tree-sitter/elixir | coverage only | 0 | 0 | 0 | 20 |
+| tree-sitter/go | coverage only | 0 | 0 | 0 | 20 |
+| tree-sitter/java | coverage only | 0 | 0 | 0 | 20 |
+| tree-sitter/javascript | coverage only | 0 | 0 | 0 | 20 |
+| tree-sitter/kotlin | coverage only | 0 | 0 | 0 | 20 |
+| tree-sitter/lua | coverage only | 0 | 0 | 0 | 20 |
+| tree-sitter/php | coverage only | 0 | 0 | 0 | 20 |
+| tree-sitter/python | coverage only | 0 | 0 | 0 | 20 |
+| tree-sitter/ruby | coverage only | 0 | 0 | 0 | 20 |
+| tree-sitter/rust | coverage only | 0 | 0 | 0 | 20 |
+| tree-sitter/scala | coverage only | 0 | 0 | 0 | 20 |
+| tree-sitter/swift | coverage only | 0 | 0 | 0 | 20 |
+| tree-sitter/tsx | coverage only | 0 | 0 | 0 | 20 |
+| tree-sitter/typescript | coverage only | 0 | 0 | 0 | 20 |
+| oxc/typescript | coverage only | 18 | 2 | 0 | 0 |
+
+all passed: every conformance scenario passed for this route in the test harness. coverage only: at least one scenario did not pass.
+
+| Scenario | tree-sitter/bash | tree-sitter/c | tree-sitter/cpp | tree-sitter/csharp | tree-sitter/dart | tree-sitter/elixir | tree-sitter/go | tree-sitter/java | tree-sitter/javascript | tree-sitter/kotlin | tree-sitter/lua | tree-sitter/php | tree-sitter/python | tree-sitter/ruby | tree-sitter/rust | tree-sitter/scala | tree-sitter/swift | tree-sitter/tsx | tree-sitter/typescript | oxc/typescript |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| alias | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | P |
+| both_arms | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | P |
+| distinct_join | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | P |
+| dynamic_call | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | P |
+| failure_exits | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | P |
+| failure_swallowed | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | P |
+| imported_check | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | P |
+| loader_equal | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | F |
+| loader_other | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | F |
+| loop_rebound | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | P |
+| one_arm | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | P |
+| rebound | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | P |
+| shadowed_check | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | P |
+| sql_key | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | P |
+| sql_nonliteral | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | P |
+| sql_wrong_key | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | P |
+| stable_loop | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | P |
+| straight | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | P |
+| wrong_principal | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | P |
+| wrong_resource | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | P |
+
+P = passed, F = failed, U = unsupported, - = not run.
+Blockers for every cell that did not pass: docs/conformance-blockers.md
 <!-- veryn:matrix:end -->
 
 ## Build and test
