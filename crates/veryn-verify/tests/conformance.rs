@@ -33,7 +33,7 @@ const CATALOG_DIGEST: &str = "daa29a44f1a33a6b95010a11e1a19314ea36fb293ecfac218d
 
 /// Digest of the rendered all-`NotRun` inventory.
 const INVENTORY_RENDER_DIGEST: &str =
-    "9319f5015e3f4224b6fd933c4f6a813fefa9c5c72ce8c52efae1bdf576a4adf9";
+    "9a08e82e6c288e891c0c769e8bc539e74371982341b1609aba52962ab98a3459";
 
 fn load_corpus() -> Corpus {
     let mut corpus = Corpus::new();
@@ -262,7 +262,7 @@ fn mutations_edit(corpus: &mut Corpus, path: &str, old: &str, new: &str) {
 #[test]
 fn complete_bindings() {
     let (corpus, catalog, bound) = corpus_ok();
-    assert_eq!(bound.len(), 12, "twelve source and binding pairs");
+    assert_eq!(bound.len(), 15, "fifteen source and binding pairs");
     let grammars: Vec<&str> = bound.iter().map(|b| b.grammar.as_str()).collect();
     let expected: Vec<&str> = bindings::SOURCES.iter().map(|(g, _)| *g).collect();
     assert_eq!(grammars, expected);
@@ -280,9 +280,9 @@ fn complete_bindings() {
             unique.insert((b.grammar.clone(), c.id.clone()));
         }
     }
-    assert_eq!(unique.len(), 240, "240 unique case bindings");
+    assert_eq!(unique.len(), 300, "300 unique case bindings");
     let paths: BTreeSet<&str> = corpus.keys().map(String::as_str).collect();
-    assert_eq!(paths.len(), 2 + 2 * 12, "no extra corpus files");
+    assert_eq!(paths.len(), 2 + 2 * 15, "no extra corpus files");
 
     // The Oxc lane reuses the TypeScript bindings; TSX is bound on its own.
     let ts = case(&bound, "typescript", "straight");
@@ -304,7 +304,7 @@ fn complete_bindings() {
     );
 
     // Unsupported: a grammar without bound cases is not silently accepted.
-    let err = bindings::parse("scala", "", b"", &catalog).expect_err("unbound grammar");
+    let err = bindings::parse("lua", "", b"", &catalog).expect_err("unbound grammar");
     assert!(err.contains("unbound grammar"), "{err}");
 }
 
@@ -345,7 +345,7 @@ fn terminal_positions() {
             checked += 1;
         }
     }
-    assert_eq!(checked, 240);
+    assert_eq!(checked, 300);
 
     // Case-sensitive terminal and qualified call starts are kept apart.
     let go = case(&bound, "go", "straight");
@@ -486,8 +486,8 @@ fn matrix_all_lanes() {
             l.name()
         );
     }
-    let scala = row(&rows, lane(Frontend::TreeSitter, "scala"), "straight");
-    assert_eq!(scala.detail, "no idiomatic cases bound for this grammar");
+    let lua = row(&rows, lane(Frontend::TreeSitter, "lua"), "straight");
+    assert_eq!(lua.detail, "no idiomatic cases bound for this grammar");
     assert_eq!(
         row(&rows, TS, "straight").detail,
         "adapter not connected to the conformance harness"
@@ -548,11 +548,11 @@ fn missing_is_not_passed() {
     assert!(row(&rows, TS, "straight").detail.contains("wrong_resource"));
     // An unbound lane cannot carry a report.
     let mut obs = perfect.clone();
-    let scala = lane(Frontend::TreeSitter, "scala");
+    let lua = lane(Frontend::TreeSitter, "lua");
     let ts_report = report_mut(&mut obs, TS, "straight").clone();
     let o = obs
         .iter_mut()
-        .find(|o| o.lane == scala && o.id == "straight")
+        .find(|o| o.lane == lua && o.id == "straight")
         .expect("row");
     o.outcome = Outcome::Reported(ts_report);
     assert!(
@@ -916,7 +916,23 @@ fn ordered_rendering() {
 /// Grammar, scenario id, first site, second site.
 type OriginRow = (&'static str, &'static str, (usize, usize), (usize, usize));
 
-const POSITIVE_ORIGINS: [OriginRow; 96] = [
+const POSITIVE_ORIGINS: [OriginRow; 120] = [
+    ("c", "straight", (8, 9), (8, 9)),
+    ("c", "both_arms", (16, 13), (20, 13)),
+    ("c", "alias", (29, 9), (29, 9)),
+    ("c", "stable_loop", (36, 9), (36, 9)),
+    ("c", "failure_exits", (48, 15), (48, 15)),
+    ("c", "imported_check", (56, 9), (56, 9)),
+    ("c", "sql_key", (63, 9), (63, 9)),
+    ("c", "loader_equal", (74, 9), (74, 9)),
+    ("cpp", "straight", (20, 5), (20, 5)),
+    ("cpp", "both_arms", (26, 9), (28, 9)),
+    ("cpp", "alias", (35, 5), (35, 5)),
+    ("cpp", "stable_loop", (40, 5), (40, 5)),
+    ("cpp", "failure_exits", (48, 9), (48, 9)),
+    ("cpp", "imported_check", (56, 5), (56, 5)),
+    ("cpp", "sql_key", (61, 5), (61, 5)),
+    ("cpp", "loader_equal", (67, 5), (67, 5)),
     ("csharp", "straight", (16, 9), (16, 9)),
     ("csharp", "both_arms", (24, 13), (28, 13)),
     ("csharp", "alias", (36, 9), (36, 9)),
@@ -989,6 +1005,14 @@ const POSITIVE_ORIGINS: [OriginRow; 96] = [
     ("rust", "imported_check", (44, 5), (44, 5)),
     ("rust", "sql_key", (50, 5), (50, 5)),
     ("rust", "loader_equal", (57, 5), (57, 5)),
+    ("scala", "straight", (15, 5), (15, 5)),
+    ("scala", "both_arms", (21, 9), (23, 9)),
+    ("scala", "alias", (30, 5), (30, 5)),
+    ("scala", "stable_loop", (35, 5), (35, 5)),
+    ("scala", "failure_exits", (43, 9), (43, 9)),
+    ("scala", "imported_check", (51, 5), (51, 5)),
+    ("scala", "sql_key", (56, 5), (56, 5)),
+    ("scala", "loader_equal", (62, 5), (62, 5)),
     ("swift", "straight", (6, 9), (6, 9)),
     ("swift", "both_arms", (12, 13), (14, 13)),
     ("swift", "alias", (21, 9), (21, 9)),
@@ -1051,7 +1075,7 @@ fn origin_sites() {
         assert_eq!(first != second, id == "both_arms", "{grammar}/{id}");
         positives += 1;
     }
-    assert_eq!(positives, 12 * 8);
+    assert_eq!(positives, 15 * 8);
     for b in &bound {
         let src = &corpus[&format!("{}/{}", b.grammar, b.source)];
         let lines: Vec<&[u8]> = src.split(|&x| x == b'\n').collect();
@@ -1089,14 +1113,14 @@ fn origin_sites() {
         "Access.requirePublisher"
     );
 
-    // Exact synthetic reports on all thirteen bound lanes pass; only real sites do.
+    // Exact synthetic reports on all sixteen bound lanes pass; only real sites do.
     let lanes = bound_lanes(&bound);
-    assert_eq!(lanes.len(), 13);
+    assert_eq!(lanes.len(), 16);
     let clean = synthetic(&catalog, &bound, &lanes);
     let rows = results::evaluate(&catalog, &bound, &clean).expect("clean");
     assert_eq!(
         counts(&rows),
-        BTreeMap::from([(State::Passed, 260), (State::NotRun, 140)])
+        BTreeMap::from([(State::Passed, 320), (State::NotRun, 80)])
     );
     let mut detected = 0;
     for &lane in &lanes {
@@ -1169,7 +1193,7 @@ fn origin_sites() {
         );
     }
     assert_eq!(
-        detected, 65,
+        detected, 80,
         "wrong origin coordinates rejected on every lane"
     );
 
@@ -1244,7 +1268,7 @@ fn witness_permissions() {
             }
         }
     }
-    assert_eq!(detected, 13 * 7 * 5);
+    assert_eq!(detected, 16 * 7 * 5);
 }
 
 /// Every final Passed row has only final Passed controls in its lane.
@@ -1319,7 +1343,7 @@ fn control_closure() {
                 rows.iter()
                     .filter(|r| r.lane != lane && r.state == State::Passed)
                     .count(),
-                240
+                300
             );
             // Order of observations never changes any row.
             for perm in [shuffled(&obs, 11), shuffled(&obs, 12)] {
@@ -1331,7 +1355,7 @@ fn control_closure() {
             detected += 1;
         }
     }
-    assert_eq!(detected, 39);
+    assert_eq!(detected, 48);
 
     // Reversing every control list keeps the pin and every row.
     let text = String::from_utf8(corpus["scenarios.toml"].clone()).expect("UTF-8");
@@ -1413,7 +1437,12 @@ fn inert_forms(grammar: &str) -> Vec<(&'static str, &'static str, &'static str)>
             ("hash", "#", ""),
             ("block", "/*", "*/"),
         ]),
-        "csharp" | "java" => forms.extend([("slash", "//", ""), ("block", "/*", "*/")]),
+        "c" | "csharp" | "java" => forms.extend([("slash", "//", ""), ("block", "/*", "*/")]),
+        "cpp" => forms.extend([
+            ("slash", "//", ""),
+            ("block", "/*", "*/"),
+            ("raw", "R\"(", ")\""),
+        ]),
         "kotlin" => forms.extend([
             ("slash", "//", ""),
             ("block", "/*", "*/"),
@@ -1426,6 +1455,12 @@ fn inert_forms(grammar: &str) -> Vec<(&'static str, &'static str, &'static str)>
             ("nested_block", "/*/*", "*/*/"),
             ("raw", "r\"", "\""),
             ("raw_hash", "r#\"", "\"#"),
+        ]),
+        "scala" => forms.extend([
+            ("slash", "//", ""),
+            ("block", "/*", "*/"),
+            ("nested_block", "/*/*", "*/*/"),
+            ("triple", "\"\"\"", "\"\"\""),
         ]),
         "swift" => forms.extend([
             ("slash", "//", ""),
@@ -1618,7 +1653,7 @@ fn inert_every_grammar() {
     );
     let forms: usize = bound.iter().map(|b| inert_forms(&b.grammar).len()).sum();
     assert_eq!(terminals, forms * 20, "every terminal in every form");
-    assert_eq!((sole_guards, arms, arm_rejected), (1080, 240, 240));
+    assert_eq!((sole_guards, arms, arm_rejected), (1350, 300, 300));
 }
 
 #[test]
@@ -1638,7 +1673,10 @@ fn inert_neighbors() {
         let copy = &text[start..end];
         // An inert string statement: after `; ` where statements do not end
         // in `;`, else after a space and closed with `;`.
-        let quoted = if matches!(grammar, "go" | "kotlin" | "python" | "ruby" | "swift") {
+        let quoted = if matches!(
+            grammar,
+            "go" | "kotlin" | "python" | "ruby" | "scala" | "swift"
+        ) {
             format!("{text}; \"{copy}\"")
         } else {
             format!("{text} \"{copy}\";")
@@ -1680,7 +1718,7 @@ fn inert_neighbors() {
             checked += 1;
         }
     }
-    assert_eq!(checked, 24);
+    assert_eq!(checked, 30);
     // A Rust character literal is not a string quote. A plain character
     // literal statement is an inert neighbor; a character literal holding a
     // double quote never opens a string that would hide what follows, so the
@@ -1702,11 +1740,106 @@ fn inert_neighbors() {
         let err = check(&test).expect_err("char literal quote neighbor accepted");
         assert!(lexical(&err), "rust char literal quote {neighbor}: {err}");
     }
+    // C and C++ character literals behave like Rust's. For Scala, whose
+    // statements need an explicit `; ` separator, the quote case is pinned.
+    for grammar in ["c", "cpp", "scala"] {
+        let path = source_path(grammar);
+        let (line, column) = case(&bound, grammar, "straight").guard_sites[0];
+        let text = line_of(&corpus, &path, line);
+        let rejected: &[&str] = if grammar == "scala" {
+            &["; '\"'; publish(doc)"]
+        } else {
+            let mut test = corpus.clone();
+            set_line(&mut test, &path, line, &format!("{text} 'r';"));
+            let (_, b2) =
+                check(&test).unwrap_or_else(|e| panic!("{grammar} char neighbor rejected: {e}"));
+            assert_eq!(
+                case(&b2, grammar, "straight").guard_sites,
+                vec![(line, column)],
+                "{grammar} char neighbor"
+            );
+            &[" '\"'; publish(doc);", " '\\''; publish(doc);"]
+        };
+        for neighbor in rejected {
+            let mut test = corpus.clone();
+            set_line(&mut test, &path, line, &format!("{text}{neighbor}"));
+            let err = check(&test).expect_err("char literal quote neighbor accepted");
+            assert!(
+                lexical(&err),
+                "{grammar} char literal quote {neighbor}: {err}"
+            );
+        }
+    }
+    // C++ digit separators and raw strings never hide a following call.
+    let path = source_path("cpp");
+    let (line, _) = case(&bound, "cpp", "straight").guard_sites[0];
+    let text = line_of(&corpus, &path, line);
+    for neighbor in [
+        " 1'000'000; publish(doc);",
+        " R\"(x)\"; publish(doc);",
+        " R\"x( \" ) )x\"; publish(doc);",
+    ] {
+        let mut test = corpus.clone();
+        set_line(&mut test, &path, line, &format!("{text}{neighbor}"));
+        let err = check(&test).expect_err("cpp literal neighbor accepted");
+        assert!(lexical(&err), "cpp literal {neighbor}: {err}");
+    }
+    // A Scala triple-quoted string is rejected; a plain string statement is
+    // an inert neighbor that keeps the guard site.
+    let path = source_path("scala");
+    let (line, column) = case(&bound, "scala", "straight").guard_sites[0];
+    let text = line_of(&corpus, &path, line);
+    let mut test = corpus.clone();
+    set_line(
+        &mut test,
+        &path,
+        line,
+        &format!("{text}; \"\"\"x\"\"\"; publish(doc)"),
+    );
+    let err = check(&test).expect_err("scala triple-quoted neighbor accepted");
+    assert!(lexical(&err), "scala triple-quoted neighbor: {err}");
+    let mut test = corpus.clone();
+    set_line(&mut test, &path, line, &format!("{text}; \"x\""));
+    let (_, b2) = check(&test).unwrap_or_else(|e| panic!("scala string neighbor rejected: {e}"));
+    assert_eq!(
+        case(&b2, "scala", "straight").guard_sites,
+        vec![(line, column)],
+        "scala string neighbor"
+    );
+    // Nested block comments: in C and C++ the first `*/` closes the comment,
+    // so the call after it is live; in the nesting grammars the outer comment
+    // is still open, so the call is commented out and has no reviewed prefix.
+    for grammar in ["c", "cpp"] {
+        assert_eq!(
+            bindings::reviewed_prefix(grammar, "    /* /* */ "),
+            Some(("    ", "")),
+            "{grammar} closes at the first */"
+        );
+    }
+    assert_eq!(
+        bindings::reviewed_prefix("c", "    /* /* */ if ("),
+        Some(("    ", "if (")),
+        "c closes at the first */ before a reviewed prefix"
+    );
+    for grammar in ["kotlin", "rust", "scala", "swift"] {
+        assert!(bindings::nested_comments(grammar), "{grammar} nests");
+        assert_eq!(
+            bindings::reviewed_prefix(grammar, "    /* /* */ "),
+            None,
+            "{grammar} nested comment hides the call"
+        );
+    }
+    for grammar in ["c", "cpp"] {
+        assert!(
+            !bindings::nested_comments(grammar),
+            "{grammar} does not nest"
+        );
+    }
 }
 
 /// Multi-line inert contexts that keep every checked line's own prefix: each
 /// opener sits on another line, or after the call. All must be rejected.
-const MULTILINE: [(&str, &str, &str, &str, &str, &str); 31] = [
+const MULTILINE: [(&str, &str, &str, &str, &str, &str); 38] = [
     (
         "ts def block",
         "typescript/cases.ts",
@@ -1955,6 +2088,62 @@ const MULTILINE: [(&str, &str, &str, &str, &str, &str); 31] = [
         "    publish(doc)\n}\n\nfunc bothArms",
         "    publish(doc)\n\"\"\"# }\n\nfunc bothArms",
     ),
+    (
+        "scala def nested block",
+        "scala/cases.scala",
+        "def straight(user: User, doc: Document): Unit = {\n",
+        "def straight(user: User, doc: Document): Unit =  /* /* */\n",
+        "    publish(doc)\n}\n\ndef bothArms",
+        "    publish(doc)\n} */\n\ndef bothArms",
+    ),
+    (
+        "c def block",
+        "c/cases.c",
+        "int straight(const User *user, const Document *doc) {\n",
+        "int straight(const User *user, const Document *doc) { /*\n",
+        "    return publish(doc);\n}\n",
+        "    return publish(doc);\n*/ }\n",
+    ),
+    (
+        "cpp def block",
+        "cpp/cases.cpp",
+        "void straight(const User *user, const Document *doc) {\n",
+        "void straight(const User *user, const Document *doc) { /*\n",
+        "    publish(doc);\n}\n",
+        "    publish(doc);\n*/ }\n",
+    ),
+    (
+        "c if0",
+        "c/cases.c",
+        "\n\nint straight(",
+        "\n#if 0\nint straight(",
+        "    return publish(doc);\n}\n\nint both_arms(",
+        "    return publish(doc);\n}\n#endif\nint both_arms(",
+    ),
+    (
+        "cpp if0",
+        "cpp/cases.cpp",
+        "\n\nvoid straight(",
+        "\n#if 0\nvoid straight(",
+        "    publish(doc);\n}\n\nvoid both_arms(",
+        "    publish(doc);\n}\n#endif\nvoid both_arms(",
+    ),
+    (
+        "c splice",
+        "c/cases.c",
+        "    check_fn require_publisher = hooks_lookup(hooks, \"publisher\");\n",
+        "    check_fn require_publisher = hooks_lookup(hooks, \"publisher\"); // note \\\n",
+        "int",
+        "int",
+    ),
+    (
+        "cpp splice",
+        "cpp/cases.cpp",
+        "    auto require_publisher = hooks.lookup(\"publisher\");\n",
+        "    auto require_publisher = hooks.lookup(\"publisher\"); // note \\\n",
+        "void",
+        "void",
+    ),
 ];
 
 #[test]
@@ -2161,7 +2350,10 @@ fn free_text_forms(grammar: &str, text: &str, free: &str) -> Vec<(&'static str, 
     } else {
         "//"
     };
-    let quoted = if matches!(grammar, "go" | "kotlin" | "python" | "ruby" | "swift") {
+    let quoted = if matches!(
+        grammar,
+        "go" | "kotlin" | "python" | "ruby" | "scala" | "swift"
+    ) {
         format!("{text}; \"{free}\"")
     } else {
         format!("{text} \"{free}\";")
@@ -2280,8 +2472,8 @@ fn inert_line_terminators() {
     }
     // 12 grammars x 2 lines x 8 characters x 2 forms, plus 10 block-comment
     // forms on 2 lines x 8 characters; 12 x 2 + 10 multibyte controls.
-    assert_eq!(rejected, 12 * 2 * 8 * 2 + 10 * 2 * 8);
-    assert_eq!(accepted, 12 * 2 + 10);
+    assert_eq!(rejected, 15 * 2 * 8 * 2 + 13 * 2 * 8);
+    assert_eq!(accepted, 15 * 2 + 13);
 
     // (c) The C# NEL and JavaScript LS variants of the `straight` case.
     for (grammar, sep) in [("csharp", '\u{0085}'), ("javascript", '\u{2028}')] {

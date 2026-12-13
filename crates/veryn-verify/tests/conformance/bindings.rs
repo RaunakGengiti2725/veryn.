@@ -11,7 +11,9 @@ use toml::{Table, Value};
 use super::catalog::{Catalog, text};
 
 /// The bound grammars and their source basenames, in grammar id order.
-pub(super) const SOURCES: [(&str, &str); 12] = [
+pub(super) const SOURCES: [(&str, &str); 15] = [
+    ("c", "cases.c"),
+    ("cpp", "cases.cpp"),
     ("csharp", "cases.cs"),
     ("go", "cases.go"),
     ("java", "cases.java"),
@@ -21,6 +23,7 @@ pub(super) const SOURCES: [(&str, &str); 12] = [
     ("python", "cases.py"),
     ("ruby", "cases.rb"),
     ("rust", "cases.rs"),
+    ("scala", "cases.scala"),
     ("swift", "cases.swift"),
     ("tsx", "cases.tsx"),
     ("typescript", "cases.ts"),
@@ -563,17 +566,25 @@ fn check_file(
 fn block_comments(grammar: &str) -> bool {
     matches!(
         grammar,
-        "csharp"
+        "c" | "cpp"
+            | "csharp"
             | "go"
             | "java"
             | "javascript"
             | "kotlin"
             | "php"
             | "rust"
+            | "scala"
             | "swift"
             | "tsx"
             | "typescript"
     )
+}
+
+/// Grammars where block comments nest, so `/* /* */` leaves the outer
+/// comment open.
+pub(super) fn nested_comments(grammar: &str) -> bool {
+    matches!(grammar, "kotlin" | "rust" | "scala" | "swift")
 }
 
 /// The line comment marker accepted at the end of a checked line.
@@ -587,12 +598,16 @@ fn line_comment(grammar: &str) -> &'static str {
 /// Grammars whose reviewed statements do not end in `;`, so anything after a
 /// call on the same line starts with an explicit `; `.
 fn needs_separator(grammar: &str) -> bool {
-    matches!(grammar, "go" | "kotlin" | "python" | "ruby" | "swift")
+    matches!(
+        grammar,
+        "go" | "kotlin" | "python" | "ruby" | "scala" | "swift"
+    )
 }
 
 /// Reviewed text between the indentation and a checked call, per grammar.
 fn reviewed_prefixes(grammar: &str) -> &'static [&'static str] {
     match grammar {
+        "c" => &["", "if (", "int err = ", "return "],
         "go" => &["", "err := ", "if err := ", "return "],
         "rust" => &["", "let _ = "],
         "swift" => &["", "try ", "try? "],
@@ -603,7 +618,40 @@ fn reviewed_prefixes(grammar: &str) -> &'static [&'static str] {
 /// Reviewed text after a checked call's `(`, per grammar: the arguments, the
 /// closing parenthesis and the statement end exactly as the reviewed sources
 /// spell them.
-const REVIEWED_SUFFIXES: [(&str, &[&str]); 12] = [
+const REVIEWED_SUFFIXES: [(&str, &[&str]); 15] = [
+    (
+        "c",
+        &[
+            "\"UPDATE documents SET status = $1 WHERE id = $2\", (const char *[]){status, doc->id});",
+            "\"UPDATE documents SET status = $1 WHERE id = $2\", (const char *[]){status, doc_id});",
+            "\"UPDATE documents SET status = $1 WHERE id = $2\", (const char *[]){status, other->id});",
+            "\"UPDATE documents SET status = $1 WHERE id = $2\", (const char *[]){status, target_id});",
+            "doc) != 0) {",
+            "doc);",
+            "reviewer, doc) != 0) {",
+            "statement, (const char *[]){status, doc->id});",
+            "target);",
+            "user, doc) != 0) {",
+            "user, doc);",
+            "user, draft) != 0) {",
+        ],
+    ),
+    (
+        "cpp",
+        &[
+            "\"UPDATE documents SET status = $1 WHERE id = $2\", {status, doc->id});",
+            "\"UPDATE documents SET status = $1 WHERE id = $2\", {status, doc_id});",
+            "\"UPDATE documents SET status = $1 WHERE id = $2\", {status, other->id});",
+            "\"UPDATE documents SET status = $1 WHERE id = $2\", {status, target_id});",
+            "doc);",
+            "reviewer, doc);",
+            "statement, {status, doc->id});",
+            "target);",
+            "user, doc);",
+            "user, draft);",
+            "user, target);",
+        ],
+    ),
     (
         "csharp",
         &[
@@ -745,6 +793,22 @@ const REVIEWED_SUFFIXES: [(&str, &[&str]); 12] = [
             "user, doc);",
             "user, doc)?;",
             "user, draft)?;",
+        ],
+    ),
+    (
+        "scala",
+        &[
+            "\"UPDATE documents SET status = $1 WHERE id = $2\", List(status, doc.id))",
+            "\"UPDATE documents SET status = $1 WHERE id = $2\", List(status, docId))",
+            "\"UPDATE documents SET status = $1 WHERE id = $2\", List(status, other.id))",
+            "\"UPDATE documents SET status = $1 WHERE id = $2\", List(status, targetId))",
+            "doc)",
+            "reviewer, doc)",
+            "statement, List(status, doc.id))",
+            "target)",
+            "user, doc)",
+            "user, draft)",
+            "user, target)",
         ],
     ),
     (
@@ -904,6 +968,11 @@ pub(super) fn reviewed_prefix<'p>(grammar: &str, prefix: &'p str) -> Option<(&'p
         if open[..end].contains(['\\', '?']) || open[..end].contains(breaks_line) {
             return None;
         }
+        // In a nesting grammar the first `*/` closes only the inner comment,
+        // so the call after it would still be commented out.
+        if nested_comments(grammar) && open[..end].contains("/*") {
+            return None;
+        }
         rest = open[end + 2..].trim_start_matches([' ', '\t']);
     }
     reviewed_prefixes(grammar)
@@ -950,7 +1019,19 @@ fn reviewed_call(
 /// Reviewed context pins: BLAKE3 over the line count, every line that holds
 /// no checked call (by one-based line number and exact bytes) and the reviewed
 /// form of every checked call (line, indentation, kind, prefix and suffix).
-pub(super) const CONTEXT_PINS: [(&str, &str); 12] = [
+pub(super) const CONTEXT_PINS: [(&str, &str); 15] = [
+    (
+        "c",
+        "d27f8048571a9246d68bfae141a6d89b962409677a8a314b95f66e3280e6bc9e",
+    ),
+    (
+        "cpp",
+        "fcd5417aee39edb9d3762ea9b0aefd8fe95d46ed7a1db77f5b2b1810343c4ffe",
+    ),
+    (
+        "scala",
+        "33154f3ee6a9489f24cc94270858839c038cd78108c5d563872cf305cb868779",
+    ),
     (
         "csharp",
         "87f80bc0eb39b4c36123570a7b348e5ff627af84f4485c2dc68066bb2a17173a",
