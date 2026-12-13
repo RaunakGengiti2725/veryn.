@@ -280,22 +280,35 @@ fn lower_loop_unreachable() {
 #[test]
 fn lower_loop_gaps() {
     for g in ALL {
-        let unresolved = unit(
+        let supported = unit(
             g,
             "function f(xs,x){for(x of xs)show(x);}",
             "def f(xs):\n for x in xs: show(x)",
         );
-        assert!(!unresolved.inventory.lexical.unsupported.is_empty());
-        gap(&unresolved);
-        gap(&unit(
+        assert!(supported.inventory.lexical.unsupported.is_empty());
+        iterator(&supported, 0);
+        let unresolved = unit(
             g,
-            "function f(xs,show){for(const x of xs)show(x);}",
+            "function f(xs,x){for(x.attr of xs)show(x);}",
+            "def f(xs):\n for x.attr in xs: show(x)",
+        );
+        assert!(!unresolved.inventory.lexical.unsupported.is_empty());
+        located(&unresolved, if g == Python { (2, 2) } else { (1, 18) });
+        let pattern = unit(
+            g,
+            "function f(xs,show){for(const [x] of xs)show(x);}",
             "def f(xs,show):\n for x in xs: show(x)\n else: return 2",
-        ));
+        );
+        located(&pattern, if g == Python { (2, 2) } else { (1, 31) });
         if g != Python {
+            located(
+                &unit(g, "function f(xs,x,show){for(let [x] of xs)show(x);}", ""),
+                (1, 31),
+            );
             for src in [
                 "for(x in xs)show(x);",
-                "for(let x of xs)show(x);",
+                "for(const x of xs){x=1;}",
+                "for await(x of xs)show(x);",
                 "for(let i=0;x;i=1)show(i);",
                 "while(x){let y=x;show(y);}",
                 "outer: while(x){break outer;}",
@@ -343,5 +356,279 @@ fn lower_loop_provenance_back_edge() {
                 }
             ));
         }
+    }
+}
+
+// The element read and binding belong on the taken edge, even when
+// the source never reads the target.
+fn iterator(u: &Lowered, owner: usize) -> &FunctionIr {
+    let ir = &u
+        .bodies
+        .iter()
+        .find(|b| b.owner == Some(owner))
+        .unwrap_or_else(|| panic!("{:?}", u.gaps))
+        .ir;
+    assert!(!u.gaps.iter().any(|g| g.owner == Some(owner)));
+    assert_eq!(ir.blocks().len(), 4);
+    for (block, edges) in ir.blocks().iter().zip(SIMPLE) {
+        assert_eq!(
+            block
+                .terminator()
+                .successors()
+                .iter()
+                .map(|id| id.index())
+                .collect::<Vec<_>>(),
+            *edges
+        );
+    }
+    let [
+        Instr::Unsupported {
+            dst: Some(cond),
+            reason: UnsupportedReason::ControlFlow,
+            operands,
+        },
+    ] = ir.blocks()[1].instrs()
+    else {
+        panic!()
+    };
+    assert!(
+        matches!(ir.blocks()[1].terminator(),Terminator::Branch{cond:Operand::Local(c),..} if c==cond)
+    );
+    assert!(matches!(ir.blocks()[2].instrs(),
+        [Instr::Unsupported{dst:Some(value),reason:UnsupportedReason::Expression,operands:source},
+        Instr::Assign{dst,src:Operand::Local(v)},..] if value==v && dst!=v && operands==source));
+    ir
+}
+
+#[test]
+fn lower_loop_target_after() {
+    for g in ALL {
+        gap(&unit(
+            g,
+            "function f(xs){for(var x of xs){show(x);}return x;}",
+            "def f(xs):\n for x in xs: show(x)\n return x",
+        ));
+        let u = unit(
+            g,
+            "function f(x,xs){for(x of xs)show(x);return x;}",
+            "def f(x,xs):\n for x in xs: show(x)\n return x",
+        );
+        let ir = iterator(&u, 0);
+        assert!(
+            matches!(&ir.blocks()[2].instrs()[1],Instr::Assign{dst,..} if *dst==ir.params()[0])
+        );
+        if g == Python {
+            continue;
+        }
+        for s in [
+            "function f(xs){for(const x of xs){}return x;}",
+            "function f(xs){for(x of xs){}}",
+            "let x=1;function f(xs){for(x of xs){}}",
+            "import {x} from 'm';function f(xs){for(x of xs){}}",
+            "function f(x){for(const x of x){}}",
+            "function f(xs){const x=1;for(x of xs){}}",
+        ] {
+            gap(&unit(g, s, ""));
+        }
+        for s in [
+            "function f(xs,show){for(const x of xs)show(x);}",
+            "function f(xs,x,show){for(let x of xs)show(x);}",
+            "function f(xs){for(var x of xs)show(x);}",
+            "function f(xs){let x=1;for(x of xs)show(x);return x;}",
+        ] {
+            let u = unit(g, s, "");
+            let ir = iterator(&u, 0);
+            assert!(
+                matches!(ir.blocks()[2].instrs(),[_,Instr::Assign{dst,..},..,Instr::Assign{src:Operand::Local(r),..},Instr::Call{..}] if dst==r)
+            );
+        }
+        let u = unit(g, "function f(xs,x){for(let x of xs){x=1;}return x;}", "");
+        let ir = iterator(&u, 0);
+        assert!(
+            matches!(&ir.blocks()[2].instrs()[1],Instr::Assign{dst,..} if *dst!=ir.params()[1])
+        );
+        assert!(
+            matches!(ir.blocks()[3].instrs(),[Instr::Assign{src:Operand::Local(r),..}] if *r==ir.params()[1])
+        );
+    }
+}
+
+#[test]
+fn lower_loop_target_shadow() {
+    for g in ALL {
+        for (ts, py, n) in [
+            ("import {check} from 'm';", "from m import check\n", 0),
+            (
+                "function check(a,b){return a;}",
+                "def check(a,b): return a\n",
+                1,
+            ),
+        ] {
+            let u = unit(
+                g,
+                &format!(
+                    "{ts}function f(checks,user,doc){{for(const check of checks){{check(user,doc);}}check(user,doc);}}"
+                ),
+                &format!("{py}def f(checks,user,doc):\n for check in checks: check(user,doc)"),
+            );
+            let ir = iterator(&u, n);
+            assert!(
+                matches!(ir.blocks()[2].instrs(),[_,Instr::Assign{dst,..},Instr::Assign{src:Operand::Local(r),dst:c},_,_,Instr::Call{callee:Callee::Dynamic(Operand::Local(v)),..}] if dst==r && c==v)
+            );
+            if g != Python {
+                let expected = if n == 0 {
+                    import("m", "check", &[])
+                } else {
+                    Callee::Local(u.inventory.mapped.index.definitions[0].key.clone())
+                };
+                assert!(
+                    matches!(ir.blocks()[3].instrs().last(),Some(Instr::Call{callee,..}) if *callee==expected)
+                );
+            }
+        }
+        if g == Python {
+            gap(&unit(
+                g,
+                "",
+                "from m import check\ndef f(checks,user,doc):\n for check in checks: check(user,doc)\n check(user,doc)",
+            ));
+        }
+    }
+}
+
+#[test]
+fn lower_loop_conformance_shapes() {
+    const TS: &str =
+        "import { requirePublisher } from './auth';\nimport { publish } from './store';\n";
+    const PY: &str =
+        "from docflow.auth import require_publisher\nfrom docflow.store import publish\n";
+    for g in ALL {
+        for (ts, py, rebound) in [
+            (
+                "export function stableLoop(user, doc, channels) {\n  requirePublisher(user, doc);\n  for (const _channel of channels) {\n    publish(doc);\n  }\n}",
+                "def stable_loop(user, doc, channels):\n    require_publisher(user, doc)\n    for _channel in channels:\n        publish(doc)",
+                false,
+            ),
+            (
+                "export function loopRebound(user, doc, queue) {\n  requirePublisher(user, doc);\n  for (const item of queue) {\n    publish(doc);\n    doc = item;\n  }\n}",
+                "def loop_rebound(user, doc, queue):\n    require_publisher(user, doc)\n    for item in queue:\n        publish(doc)\n        doc = item",
+                true,
+            ),
+        ] {
+            let u = unit(g, &format!("{TS}{ts}"), &format!("{PY}{py}"));
+            let ir = iterator(&u, 0);
+            if g == Python {
+                assert!(u.gaps.is_empty(), "{:?}", u.gaps);
+            } else {
+                // Export wrappers still have a separate module gap.
+                assert_eq!(u.gaps.len(), 1);
+                let wrapper = &u.gaps[0];
+                assert_eq!(wrapper.owner, None);
+                assert_eq!(wrapper.cause, UnknownCause::UnsupportedConstruct);
+                assert_eq!((wrapper.location.line, wrapper.location.column), (3, 8));
+                let plain = unit(
+                    g,
+                    &format!("{TS}{}", ts.strip_prefix("export ").unwrap()),
+                    "",
+                );
+                assert!(plain.gaps.is_empty(), "{:?}", plain.gaps);
+                iterator(&plain, 0);
+            }
+            let doc = ir.params()[1];
+            assert!(
+                matches!(ir.blocks()[0].instrs(),[_,Instr::Assign{src:Operand::Local(d),..},Instr::Call{callee:Callee::Import{..},..},_] if *d==doc)
+            );
+            let [
+                _,
+                Instr::Assign { dst: item, .. },
+                Instr::Assign {
+                    dst: arg,
+                    src: Operand::Local(d),
+                },
+                Instr::Call {
+                    callee: Callee::Import { imported_name, .. },
+                    args,
+                    ..
+                },
+                rest @ ..,
+            ] = ir.blocks()[2].instrs()
+            else {
+                panic!("{:?}", ir.blocks()[2])
+            };
+            assert_eq!(imported_name, "publish");
+            assert_eq!(*d, doc);
+            assert_eq!(args, &[Operand::Local(*arg)]);
+            if rebound {
+                assert!(
+                    matches!(rest,[Instr::Assign{dst:v,src:Operand::Local(i)},Instr::Assign{dst:w,src:Operand::Local(r)}] if i==item && v==r && *w==doc)
+                );
+            } else {
+                assert!(rest.is_empty());
+            }
+        }
+    }
+}
+
+#[test]
+fn lower_loop_nested_targets() {
+    for g in [Typescript, Tsx] {
+        let u = unit(
+            g,
+            "function f(xs,x){for(let x of xs){for(const x of xs){show(x);}show(x);}return x;}",
+            "",
+        );
+        let ir = &u.bodies.iter().find(|b| b.owner == Some(0)).unwrap().ir;
+        let blocks = ir.blocks();
+        let slot = |n: usize| {
+            let Instr::Assign { dst, .. } = blocks[n].instrs()[1] else {
+                panic!()
+            };
+            dst
+        };
+        let (outer, inner) = (slot(2), slot(5));
+        assert_ne!(outer, inner);
+        assert_ne!(outer, ir.params()[1]);
+        for (block, idx, id) in [(5, 2, inner), (6, 0, outer), (3, 0, ir.params()[1])] {
+            assert!(
+                matches!(blocks[block].instrs()[idx],Instr::Assign{src:Operand::Local(r),..} if r==id)
+            );
+        }
+        let module = unit(g, "let xs=1;let x=1;for(x of xs)show(x);", "");
+        assert!(
+            module
+                .gaps
+                .iter()
+                .any(|gap| gap.owner.is_none() && gap.cause == UnknownCause::UnsupportedConstruct)
+        );
+        assert!(module.bodies.is_empty());
+        assert_eq!(module.sites, [None]);
+    }
+}
+
+fn located(u: &Lowered, at: (usize, usize)) {
+    gap(u);
+    let loc = &u.gaps.iter().find(|g| g.owner == Some(0)).unwrap().location;
+    assert_eq!((loc.line, loc.column), at);
+}
+
+#[test]
+fn lower_loop_conditional_declarations() {
+    for src in [
+        "def f(xs):\n for item in xs: other=item\n show(xs)",
+        "def f(xs):\n for item in xs: import other\n show(xs)",
+        "def f(xs):\n for item in xs: from m import other\n show(xs)",
+        "def f(xs):\n for item in xs:\n  def other(): return 1\n show(xs)",
+        "def f(xs,doc):\n if xs: doc=xs\n show(doc)",
+        "def f(xs,doc):\n while xs: doc=xs\n show(doc)",
+    ] {
+        let u = unit(Python, "", src);
+        assert!(
+            u.inventory
+                .lexical
+                .unsupported
+                .iter()
+                .any(|g| g.reason == scope::Reason::Unsupported)
+        );
+        gap(&u);
     }
 }
