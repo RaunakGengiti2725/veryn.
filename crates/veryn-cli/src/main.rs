@@ -3,6 +3,7 @@
 mod diff;
 mod gcc;
 mod hook;
+mod init;
 mod project;
 mod summary;
 
@@ -155,11 +156,15 @@ fn main() -> ExitCode {
     ) {
         return hook::run(&args);
     }
+    if args.first().is_some_and(|c| c == "init") {
+        return init::main(&args[1..]);
+    }
     let Some(options) = parse(&args) else {
         eprintln!(
             "usage: veryn analyze <dir> [--coverage] [--format <json|summary|gcc> [--pretty] [--threads <n>]]"
         );
         eprintln!("{}", diff::USAGE);
+        eprintln!("{}", init::USAGE);
         return ExitCode::from(64);
     };
     match write_report(options) {

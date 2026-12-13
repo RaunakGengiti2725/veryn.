@@ -1,0 +1,6 @@
+veryn init: 4 proposals, all UNCONFIRMED. They come from call names, not analysis.
+entrypoint src/workspace.ts updateWorkspace
+guard ./auth requireServiceWrite (1 site)
+guard ./auth requireWorkspaceAdmin (1 site)
+sink ./db db.query (1 site)
+Wrote policy.draft.toml. veryn analyze reads only policy.toml.

@@ -29,22 +29,29 @@ fn charge(remaining: &mut usize, n: usize) -> Result<(), UnknownCause> {
     Ok(())
 }
 
+fn opener(g: Grammar, kind: &str) -> bool {
+    kind == "#if"
+        || (matches!(g, Grammar::C | Grammar::Cpp) && matches!(kind, "#ifdef" | "#ifndef"))
+}
+
 // Swift directives can be part of a callee. C# can put directive tokens
 // under ERROR instead of preproc_if. Pair the tokens before resolving sites.
-fn conditional_regions(g: Grammar, root: Node<'_>, eof: usize) -> Vec<Range<usize>> {
+fn conditional_regions(g: Grammar, root: Node<'_>, s: &str) -> Vec<Range<usize>> {
     let mut regions = Vec::new();
-    if !matches!(g, Grammar::Swift | Grammar::Csharp) {
-        return regions;
-    }
+    let guard = match g {
+        Grammar::C | Grammar::Cpp => syntax::include_guard(root, s),
+        Grammar::Swift | Grammar::Csharp => None,
+        _ => return regions,
+    };
     let mut depth = 0;
     let mut cursor = root.walk();
     loop {
         let n = cursor.node();
-        if !n.is_missing() {
+        if !n.is_missing() && !guard.is_some_and(|tokens| tokens.contains(&n)) {
             match n.kind() {
-                "#if" => {
+                kind if opener(g, kind) => {
                     if depth == 0 {
-                        regions.push(n.start_byte()..eof);
+                        regions.push(n.start_byte()..s.len());
                     }
                     depth += 1;
                 }
@@ -87,7 +94,7 @@ pub(super) fn collect(g: Grammar, path: &RepoPath, s: &str, root: Node<'_>) -> O
     let mut heads = BTreeSet::new();
     let mut pending = vec![];
     let mut remaining = MAX_KEY_BYTES;
-    let regions = conditional_regions(g, root, s.len());
+    let regions = conditional_regions(g, root, s);
     let hidden = |at: Node<'_>| {
         let offset = at.start_byte();
         let i = regions.partition_point(|r| r.end <= offset);
@@ -119,11 +126,21 @@ pub(super) fn collect(g: Grammar, path: &RepoPath, s: &str, root: Node<'_>) -> O
             result.complete = false;
             broken = true;
         }
-        if n.kind() == "#if"
+        let region_start = opener(g, n.kind())
             && regions
                 .binary_search_by_key(&n.start_byte(), |r| r.start)
-                .is_ok()
-        {
+                .is_ok();
+        let opaque_macro = matches!(g, Grammar::C | Grammar::Cpp)
+            && match n.kind() {
+                "preproc_function_def" => !hidden(n),
+                "preproc_def" => {
+                    !hidden(n)
+                        && n.child_by_field_name("value")
+                            .is_some_and(|v| syntax::macro_value_has_identifier(text(v, s)))
+                }
+                _ => false,
+            };
+        if region_start || opaque_macro {
             result.complete = false;
             result.diagnostics.push(Diagnostic {
                 cause: UnknownCause::UnsupportedConstruct,
