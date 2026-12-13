@@ -125,6 +125,15 @@ impl<'a> State<'a> {
         let mut chains = BTreeMap::<usize, chain::Exit>::new();
         let mut exits = Vec::new();
         let mut stack = vec![Visit(root)];
+        if owner.is_some() {
+            let body = t.one(root, Role::Body)?;
+            for &i in &t.children[body] {
+                if t.ops[i].syntax == "function_declaration" && t.ops[i].kind == Kind::Function {
+                    *current = Some(i);
+                    self.closure(t, i)?;
+                }
+            }
+        }
         while let Some(task) = stack.pop() {
             match task {
                 Finalize(i) => {
@@ -301,6 +310,18 @@ impl<'a> State<'a> {
                     *current = Some(i);
                     let op = &t.ops[i];
                     if op.owner != owner {
+                        if op.kind == Kind::Function
+                            && self.live
+                            && (owner.is_some() || op.role != Role::Statement)
+                        {
+                            if op.syntax == "function_declaration" {
+                                if op.parent != Some(t.one(root, Role::Body)?) {
+                                    return Err(UNSUPPORTED);
+                                }
+                            } else {
+                                self.closure(t, i)?;
+                            }
+                        }
                         continue;
                     }
                     if t.proof.skip.contains(&i) {
@@ -597,7 +618,17 @@ impl<'a> State<'a> {
             }
         }
         if self.live {
-            self.end(t, root, self.block, Terminator::Return(None))?;
+            let result = if matches!(t.ops[root].syntax.as_str(), "arrow_function" | "lambda") {
+                let body = t.one(root, Role::Body)?;
+                if t.ops[body].kind == Kind::Block {
+                    None
+                } else {
+                    Some(self.take(body)?)
+                }
+            } else {
+                None
+            };
+            self.end(t, root, self.block, Terminator::Return(result))?;
         }
         let ir = self.builder.finish().map_err(|_| UNSUPPORTED)?;
         Ok(Body {

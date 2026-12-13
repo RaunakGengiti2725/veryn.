@@ -605,6 +605,54 @@ fn await_spans_distinct() {
     }
 }
 #[test]
+fn async_closure_owners() {
+    for g in ALL {
+        let rows = if g == Python {
+            vec![
+                ("async def f():\n async def h(): await g()", 1, 1, 1),
+                ("async def f():\n def h(): pass", 1, 0, 0),
+            ]
+        } else {
+            vec![
+                ("const f=async()=>await g()", 0, 1, 1),
+                ("const f=async function(){await g()}", 0, 1, 1),
+                ("async function f(){async function h(){await g()}}", 1, 1, 1),
+                ("async function f(){function h(){}}", 1, 0, 0),
+                ("async function f(){return ()=>g()}", 1, 1, 0),
+            ]
+        };
+        for (s, id, calls, awaits) in rows {
+            let u = unit(g, s);
+            assert!(u.gaps.is_empty(), "{s} {:?}", u.gaps);
+            let child = u.bodies.iter().find(|b| b.owner == Some(id)).unwrap();
+            let parent = u
+                .bodies
+                .iter()
+                .find(|b| b.owner == id.checked_sub(1))
+                .unwrap();
+            assert!(
+                matches!(parent.ir.blocks()[0].instrs().first(),Some(Instr::Alloc{kind:AllocKind::Closure{func,captures},..}) if func==child.ir.key() && captures.is_empty())
+            );
+            assert_eq!(u.sites.len(), calls);
+            assert!(
+                u.sites
+                    .iter()
+                    .all(|x| x.is_some_and(|(b, _)| u.bodies[b].owner == Some(id)))
+            );
+            assert_eq!(
+                child
+                    .ir
+                    .blocks()
+                    .iter()
+                    .flat_map(|b| b.instrs())
+                    .filter(|i| matches!(i, Instr::Await { .. }))
+                    .count(),
+                awaits
+            );
+        }
+    }
+}
+#[test]
 fn async_deferred_gaps() {
     for g in ALL {
         let rows = if g == Python {
@@ -621,12 +669,12 @@ fn async_deferred_gaps() {
                     22..23,
                 ),
                 ("async def f(): return lambda: await g()", Some(0), 22..39),
+                ("async def f(): return lambda: await g()", Some(1), 30..35),
                 ("async lambda: await g()", Some(0), 14..19),
                 ("class C:\n async def f(self): await g()", Some(0), 10..15),
                 ("class C:\n await g()", None, 0..5),
-                ("async def f():\n async def h(): await g()", Some(0), 16..40),
                 ("async def f():\n def h(): await g()", Some(0), 16..34),
-                ("async def f():\n def h(): pass", Some(0), 16..29),
+                ("async def f():\n def h(): await g()", Some(1), 25..30),
                 ("@d\nasync def f(): pass", Some(0), 3..8),
             ]
         } else {
@@ -643,22 +691,18 @@ fn async_deferred_gaps() {
                 ("async function f(){await using x=g()}", Some(0), 25..30),
                 ("async function* f(){yield x}", Some(0), 0..5),
                 ("async function f(){yield x}", Some(0), 19..24),
-                ("const f=async()=>await g()", Some(0), 8..13),
-                ("const f=async function(){await g()}", Some(0), 8..13),
                 ("class C{async f(){await g()}}", Some(0), 8..13),
                 ("class C{ x=await g() }", None, 0..5),
-                (
-                    "async function f(){async function h(){await g()}}",
-                    Some(0),
-                    19..48,
-                ),
                 (
                     "async function f(){function h(){await g()}}",
                     Some(0),
                     19..42,
                 ),
-                ("async function f(){function h(){}}", Some(0), 19..33),
-                ("async function f(){return ()=>g()}", Some(0), 26..33),
+                (
+                    "async function f(){function h(){await g()}}",
+                    Some(1),
+                    32..37,
+                ),
             ]
         };
         for (s, id, span) in rows {
