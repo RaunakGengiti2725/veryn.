@@ -118,6 +118,16 @@ impl Display for FunctionIr {
             f.write_str(names.get(*param))?;
         }
         writeln!(f, ") {}", coverage_text(self.coverage()))?;
+        for (i, body) in self.finalizers.iter().enumerate() {
+            write!(f, "finally f{i} entry bb{} body [", body.entry.index())?;
+            for (n, id) in body.body.iter().enumerate() {
+                if n > 0 {
+                    f.write_str(", ")?;
+                }
+                write!(f, "bb{}", id.index())?;
+            }
+            writeln!(f, "]")?;
+        }
         for (index, block) in self.blocks.iter().enumerate() {
             let block_id = BlockId(index_u32(index));
             writeln!(f, "bb{index}:")?;
@@ -400,6 +410,20 @@ impl Display for TerminatorText<'_> {
         } = *self;
         let point = Point::Terminator(block);
         match term {
+            Terminator::EnterFinally {
+                finalizer,
+                kind,
+                resume,
+                ..
+            } => write!(
+                f,
+                "enter finally f{} {kind} resume bb{}",
+                finalizer.index(),
+                resume.index()
+            ),
+            Terminator::ExitFinally { finalizer, .. } => {
+                write!(f, "exit finally f{}", finalizer.index())
+            }
             Terminator::Goto(target) => {
                 f.write_str("goto ")?;
                 naming.block(f, *target)

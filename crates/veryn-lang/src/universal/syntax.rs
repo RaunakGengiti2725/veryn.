@@ -5,6 +5,92 @@ use tree_sitter::Node;
 pub(super) fn text<'a>(n: Node<'_>, s: &'a str) -> &'a str {
     s.get(n.byte_range()).unwrap_or_default()
 }
+
+// Return only the two directive tokens. Nested conditionals still need pairing.
+pub(super) fn include_guard<'a>(root: Node<'a>, s: &str) -> Option<[Node<'a>; 2]> {
+    let mut cursor = root.walk();
+    let mut items = root
+        .named_children(&mut cursor)
+        .filter(|n| n.kind() != "comment");
+    let guard = items.next()?;
+    if items.next().is_some() || guard.kind() != "preproc_ifdef" {
+        return None;
+    }
+    let open = guard.child(0)?;
+    let close = guard.child(guard.child_count().checked_sub(1)?)?;
+    if open.kind() != "#ifndef"
+        || close.kind() != "#endif"
+        || close.is_missing()
+        || guard.child_by_field_name("alternative").is_some()
+    {
+        return None;
+    }
+    let name = guard.child_by_field_name("name")?;
+    let mut next = name.next_named_sibling()?;
+    while next.kind() == "comment" {
+        next = next.next_named_sibling()?;
+    }
+    (next.kind() == "preproc_def"
+        && next.child_by_field_name("value").is_none()
+        && text(next.child_by_field_name("name")?, s) == text(name, s))
+    .then_some([open, close])
+}
+
+pub(super) fn macro_value_has_identifier(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'/' if bytes.get(i + 1) == Some(&b'/') => {
+                i += 2;
+                while i < bytes.len() && bytes[i] != b'\n' {
+                    i += 1;
+                }
+            }
+            b'/' if bytes.get(i + 1) == Some(&b'*') => {
+                i += 2;
+                while i < bytes.len() && !bytes[i..].starts_with(b"*/") {
+                    i += 1;
+                }
+                i += 2;
+            }
+            quote @ (b'"' | b'\'') => {
+                i += 1;
+                while i < bytes.len() {
+                    let c = bytes[i];
+                    i += 1;
+                    if c == quote {
+                        break;
+                    }
+                    if c == b'\\' {
+                        i += 1;
+                    }
+                }
+            }
+            c if c.is_ascii_digit()
+                || (c == b'.' && bytes.get(i + 1).is_some_and(u8::is_ascii_digit)) =>
+            {
+                // A preprocessing number absorbs suffixes and signed exponents.
+                i += 1;
+                while let Some(&b) = bytes.get(i) {
+                    if b.is_ascii_alphanumeric()
+                        || matches!(b, b'_' | b'.')
+                        || (matches!(b, b'+' | b'-')
+                            && matches!(bytes[i - 1], b'e' | b'E' | b'p' | b'P'))
+                    {
+                        i += 1;
+                    } else {
+                        break;
+                    }
+                }
+            }
+            b'a'..=b'z' | b'A'..=b'Z' | b'_' => return true,
+            _ => i += 1,
+        }
+    }
+    false
+}
+
 fn first(n: Node<'_>) -> Option<Node<'_>> {
     let mut cursor = n.walk();
     n.named_children(&mut cursor).find(|c| !c.is_extra())
