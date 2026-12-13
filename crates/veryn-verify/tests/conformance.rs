@@ -307,7 +307,7 @@ fn complete_bindings() {
     }
     assert_eq!(unique.len(), 380, "380 unique case bindings");
     let paths: BTreeSet<&str> = corpus.keys().map(String::as_str).collect();
-    assert_eq!(paths.len(), 2 + 2 * 19, "no extra corpus files");
+    assert_eq!(paths.len(), 3 + 2 * 19, "no extra corpus files");
 
     // The Oxc lane reuses the TypeScript bindings; TSX is bound on its own.
     let ts = case(&bound, "typescript", "straight");
@@ -792,6 +792,58 @@ fn oxc_lane_never_proves_a_non_proof_case() {
     // Control: the check is not vacuous; the route does prove the proof cases
     // it can model.
     assert_eq!(proofs, 7);
+}
+
+/// The checked-in result matrix (`fixtures/conformance/matrix.tsv`).
+const MATRIX: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/conformance/matrix.tsv"
+);
+
+/// Set to `1` to rewrite `matrix.tsv`. A bless run always fails.
+const BLESS_MATRIX: &str = "VERYN_BLESS_MATRIX";
+
+const REGENERATE_MATRIX: &str = "VERYN_BLESS_MATRIX=1 cargo test -p veryn-verify \
+     --test conformance matrix_file_is_current, then rerun without the variable";
+
+/// The public feature-by-language matrix is the exact render of the full
+/// measured run, never a hand-edited table. Drift fails; a missing file fails.
+#[test]
+fn matrix_file_is_current() {
+    let bless = std::env::var(BLESS_MATRIX).as_deref() == Ok("1");
+    let mut corpus = load_corpus();
+    if bless {
+        // Only a bless run may start without the file; it still fails below.
+        corpus.entry("matrix.tsv".to_owned()).or_default();
+    }
+    let (catalog, bound) = check(&corpus).unwrap_or_else(|e| panic!("corpus rejected: {e}"));
+    let oxc = oxc_observations(&corpus, &catalog, &bound);
+    let rows = results::evaluate(&catalog, &bound, &measured(&catalog, &bound, oxc))
+        .expect("measured matrix evaluates");
+    let text = results::render(&rows);
+    if bless {
+        fs::write(MATRIX, &text).unwrap_or_else(|e| panic!("write {MATRIX}: {e}"));
+        panic!("matrix.tsv rewritten; rerun without {BLESS_MATRIX}");
+    }
+    let on_disk = fs::read(MATRIX)
+        .unwrap_or_else(|e| panic!("read {MATRIX}: {e}; regenerate with {REGENERATE_MATRIX}"));
+    assert_eq!(
+        corpus.get("matrix.tsv"),
+        Some(&on_disk),
+        "the corpus guard and the drift check read the same matrix.tsv"
+    );
+    let on_disk = String::from_utf8(on_disk).expect("matrix.tsv is UTF-8");
+    if on_disk != text {
+        let line = on_disk
+            .lines()
+            .zip(text.lines())
+            .position(|(a, b)| a != b)
+            .unwrap_or_else(|| on_disk.lines().count().min(text.lines().count()));
+        panic!(
+            "matrix.tsv differs from the measured run at line {}; regenerate with {REGENERATE_MATRIX}",
+            line + 1
+        );
+    }
 }
 
 #[test]

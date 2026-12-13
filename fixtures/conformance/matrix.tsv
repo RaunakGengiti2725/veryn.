@@ -1,0 +1,422 @@
+lane	scenario	state	detail
+tree-sitter/bash	alias	NotRun	adapter not connected to the conformance harness
+tree-sitter/bash	both_arms	NotRun	adapter not connected to the conformance harness
+tree-sitter/bash	distinct_join	NotRun	adapter not connected to the conformance harness
+tree-sitter/bash	dynamic_call	NotRun	adapter not connected to the conformance harness
+tree-sitter/bash	failure_exits	NotRun	adapter not connected to the conformance harness
+tree-sitter/bash	failure_swallowed	NotRun	adapter not connected to the conformance harness
+tree-sitter/bash	imported_check	NotRun	adapter not connected to the conformance harness
+tree-sitter/bash	loader_equal	NotRun	adapter not connected to the conformance harness
+tree-sitter/bash	loader_other	NotRun	adapter not connected to the conformance harness
+tree-sitter/bash	loop_rebound	NotRun	adapter not connected to the conformance harness
+tree-sitter/bash	one_arm	NotRun	adapter not connected to the conformance harness
+tree-sitter/bash	rebound	NotRun	adapter not connected to the conformance harness
+tree-sitter/bash	shadowed_check	NotRun	adapter not connected to the conformance harness
+tree-sitter/bash	sql_key	NotRun	adapter not connected to the conformance harness
+tree-sitter/bash	sql_nonliteral	NotRun	adapter not connected to the conformance harness
+tree-sitter/bash	sql_wrong_key	NotRun	adapter not connected to the conformance harness
+tree-sitter/bash	stable_loop	NotRun	adapter not connected to the conformance harness
+tree-sitter/bash	straight	NotRun	adapter not connected to the conformance harness
+tree-sitter/bash	wrong_principal	NotRun	adapter not connected to the conformance harness
+tree-sitter/bash	wrong_resource	NotRun	adapter not connected to the conformance harness
+tree-sitter/c	alias	NotRun	adapter not connected to the conformance harness
+tree-sitter/c	both_arms	NotRun	adapter not connected to the conformance harness
+tree-sitter/c	distinct_join	NotRun	adapter not connected to the conformance harness
+tree-sitter/c	dynamic_call	NotRun	adapter not connected to the conformance harness
+tree-sitter/c	failure_exits	NotRun	adapter not connected to the conformance harness
+tree-sitter/c	failure_swallowed	NotRun	adapter not connected to the conformance harness
+tree-sitter/c	imported_check	NotRun	adapter not connected to the conformance harness
+tree-sitter/c	loader_equal	NotRun	adapter not connected to the conformance harness
+tree-sitter/c	loader_other	NotRun	adapter not connected to the conformance harness
+tree-sitter/c	loop_rebound	NotRun	adapter not connected to the conformance harness
+tree-sitter/c	one_arm	NotRun	adapter not connected to the conformance harness
+tree-sitter/c	rebound	NotRun	adapter not connected to the conformance harness
+tree-sitter/c	shadowed_check	NotRun	adapter not connected to the conformance harness
+tree-sitter/c	sql_key	NotRun	adapter not connected to the conformance harness
+tree-sitter/c	sql_nonliteral	NotRun	adapter not connected to the conformance harness
+tree-sitter/c	sql_wrong_key	NotRun	adapter not connected to the conformance harness
+tree-sitter/c	stable_loop	NotRun	adapter not connected to the conformance harness
+tree-sitter/c	straight	NotRun	adapter not connected to the conformance harness
+tree-sitter/c	wrong_principal	NotRun	adapter not connected to the conformance harness
+tree-sitter/c	wrong_resource	NotRun	adapter not connected to the conformance harness
+tree-sitter/cpp	alias	NotRun	adapter not connected to the conformance harness
+tree-sitter/cpp	both_arms	NotRun	adapter not connected to the conformance harness
+tree-sitter/cpp	distinct_join	NotRun	adapter not connected to the conformance harness
+tree-sitter/cpp	dynamic_call	NotRun	adapter not connected to the conformance harness
+tree-sitter/cpp	failure_exits	NotRun	adapter not connected to the conformance harness
+tree-sitter/cpp	failure_swallowed	NotRun	adapter not connected to the conformance harness
+tree-sitter/cpp	imported_check	NotRun	adapter not connected to the conformance harness
+tree-sitter/cpp	loader_equal	NotRun	adapter not connected to the conformance harness
+tree-sitter/cpp	loader_other	NotRun	adapter not connected to the conformance harness
+tree-sitter/cpp	loop_rebound	NotRun	adapter not connected to the conformance harness
+tree-sitter/cpp	one_arm	NotRun	adapter not connected to the conformance harness
+tree-sitter/cpp	rebound	NotRun	adapter not connected to the conformance harness
+tree-sitter/cpp	shadowed_check	NotRun	adapter not connected to the conformance harness
+tree-sitter/cpp	sql_key	NotRun	adapter not connected to the conformance harness
+tree-sitter/cpp	sql_nonliteral	NotRun	adapter not connected to the conformance harness
+tree-sitter/cpp	sql_wrong_key	NotRun	adapter not connected to the conformance harness
+tree-sitter/cpp	stable_loop	NotRun	adapter not connected to the conformance harness
+tree-sitter/cpp	straight	NotRun	adapter not connected to the conformance harness
+tree-sitter/cpp	wrong_principal	NotRun	adapter not connected to the conformance harness
+tree-sitter/cpp	wrong_resource	NotRun	adapter not connected to the conformance harness
+tree-sitter/csharp	alias	NotRun	adapter not connected to the conformance harness
+tree-sitter/csharp	both_arms	NotRun	adapter not connected to the conformance harness
+tree-sitter/csharp	distinct_join	NotRun	adapter not connected to the conformance harness
+tree-sitter/csharp	dynamic_call	NotRun	adapter not connected to the conformance harness
+tree-sitter/csharp	failure_exits	NotRun	adapter not connected to the conformance harness
+tree-sitter/csharp	failure_swallowed	NotRun	adapter not connected to the conformance harness
+tree-sitter/csharp	imported_check	NotRun	adapter not connected to the conformance harness
+tree-sitter/csharp	loader_equal	NotRun	adapter not connected to the conformance harness
+tree-sitter/csharp	loader_other	NotRun	adapter not connected to the conformance harness
+tree-sitter/csharp	loop_rebound	NotRun	adapter not connected to the conformance harness
+tree-sitter/csharp	one_arm	NotRun	adapter not connected to the conformance harness
+tree-sitter/csharp	rebound	NotRun	adapter not connected to the conformance harness
+tree-sitter/csharp	shadowed_check	NotRun	adapter not connected to the conformance harness
+tree-sitter/csharp	sql_key	NotRun	adapter not connected to the conformance harness
+tree-sitter/csharp	sql_nonliteral	NotRun	adapter not connected to the conformance harness
+tree-sitter/csharp	sql_wrong_key	NotRun	adapter not connected to the conformance harness
+tree-sitter/csharp	stable_loop	NotRun	adapter not connected to the conformance harness
+tree-sitter/csharp	straight	NotRun	adapter not connected to the conformance harness
+tree-sitter/csharp	wrong_principal	NotRun	adapter not connected to the conformance harness
+tree-sitter/csharp	wrong_resource	NotRun	adapter not connected to the conformance harness
+tree-sitter/dart	alias	NotRun	adapter not connected to the conformance harness
+tree-sitter/dart	both_arms	NotRun	adapter not connected to the conformance harness
+tree-sitter/dart	distinct_join	NotRun	adapter not connected to the conformance harness
+tree-sitter/dart	dynamic_call	NotRun	adapter not connected to the conformance harness
+tree-sitter/dart	failure_exits	NotRun	adapter not connected to the conformance harness
+tree-sitter/dart	failure_swallowed	NotRun	adapter not connected to the conformance harness
+tree-sitter/dart	imported_check	NotRun	adapter not connected to the conformance harness
+tree-sitter/dart	loader_equal	NotRun	adapter not connected to the conformance harness
+tree-sitter/dart	loader_other	NotRun	adapter not connected to the conformance harness
+tree-sitter/dart	loop_rebound	NotRun	adapter not connected to the conformance harness
+tree-sitter/dart	one_arm	NotRun	adapter not connected to the conformance harness
+tree-sitter/dart	rebound	NotRun	adapter not connected to the conformance harness
+tree-sitter/dart	shadowed_check	NotRun	adapter not connected to the conformance harness
+tree-sitter/dart	sql_key	NotRun	adapter not connected to the conformance harness
+tree-sitter/dart	sql_nonliteral	NotRun	adapter not connected to the conformance harness
+tree-sitter/dart	sql_wrong_key	NotRun	adapter not connected to the conformance harness
+tree-sitter/dart	stable_loop	NotRun	adapter not connected to the conformance harness
+tree-sitter/dart	straight	NotRun	adapter not connected to the conformance harness
+tree-sitter/dart	wrong_principal	NotRun	adapter not connected to the conformance harness
+tree-sitter/dart	wrong_resource	NotRun	adapter not connected to the conformance harness
+tree-sitter/elixir	alias	NotRun	adapter not connected to the conformance harness
+tree-sitter/elixir	both_arms	NotRun	adapter not connected to the conformance harness
+tree-sitter/elixir	distinct_join	NotRun	adapter not connected to the conformance harness
+tree-sitter/elixir	dynamic_call	NotRun	adapter not connected to the conformance harness
+tree-sitter/elixir	failure_exits	NotRun	adapter not connected to the conformance harness
+tree-sitter/elixir	failure_swallowed	NotRun	adapter not connected to the conformance harness
+tree-sitter/elixir	imported_check	NotRun	adapter not connected to the conformance harness
+tree-sitter/elixir	loader_equal	NotRun	adapter not connected to the conformance harness
+tree-sitter/elixir	loader_other	NotRun	adapter not connected to the conformance harness
+tree-sitter/elixir	loop_rebound	NotRun	adapter not connected to the conformance harness
+tree-sitter/elixir	one_arm	NotRun	adapter not connected to the conformance harness
+tree-sitter/elixir	rebound	NotRun	adapter not connected to the conformance harness
+tree-sitter/elixir	shadowed_check	NotRun	adapter not connected to the conformance harness
+tree-sitter/elixir	sql_key	NotRun	adapter not connected to the conformance harness
+tree-sitter/elixir	sql_nonliteral	NotRun	adapter not connected to the conformance harness
+tree-sitter/elixir	sql_wrong_key	NotRun	adapter not connected to the conformance harness
+tree-sitter/elixir	stable_loop	NotRun	adapter not connected to the conformance harness
+tree-sitter/elixir	straight	NotRun	adapter not connected to the conformance harness
+tree-sitter/elixir	wrong_principal	NotRun	adapter not connected to the conformance harness
+tree-sitter/elixir	wrong_resource	NotRun	adapter not connected to the conformance harness
+tree-sitter/go	alias	NotRun	adapter not connected to the conformance harness
+tree-sitter/go	both_arms	NotRun	adapter not connected to the conformance harness
+tree-sitter/go	distinct_join	NotRun	adapter not connected to the conformance harness
+tree-sitter/go	dynamic_call	NotRun	adapter not connected to the conformance harness
+tree-sitter/go	failure_exits	NotRun	adapter not connected to the conformance harness
+tree-sitter/go	failure_swallowed	NotRun	adapter not connected to the conformance harness
+tree-sitter/go	imported_check	NotRun	adapter not connected to the conformance harness
+tree-sitter/go	loader_equal	NotRun	adapter not connected to the conformance harness
+tree-sitter/go	loader_other	NotRun	adapter not connected to the conformance harness
+tree-sitter/go	loop_rebound	NotRun	adapter not connected to the conformance harness
+tree-sitter/go	one_arm	NotRun	adapter not connected to the conformance harness
+tree-sitter/go	rebound	NotRun	adapter not connected to the conformance harness
+tree-sitter/go	shadowed_check	NotRun	adapter not connected to the conformance harness
+tree-sitter/go	sql_key	NotRun	adapter not connected to the conformance harness
+tree-sitter/go	sql_nonliteral	NotRun	adapter not connected to the conformance harness
+tree-sitter/go	sql_wrong_key	NotRun	adapter not connected to the conformance harness
+tree-sitter/go	stable_loop	NotRun	adapter not connected to the conformance harness
+tree-sitter/go	straight	NotRun	adapter not connected to the conformance harness
+tree-sitter/go	wrong_principal	NotRun	adapter not connected to the conformance harness
+tree-sitter/go	wrong_resource	NotRun	adapter not connected to the conformance harness
+tree-sitter/java	alias	NotRun	adapter not connected to the conformance harness
+tree-sitter/java	both_arms	NotRun	adapter not connected to the conformance harness
+tree-sitter/java	distinct_join	NotRun	adapter not connected to the conformance harness
+tree-sitter/java	dynamic_call	NotRun	adapter not connected to the conformance harness
+tree-sitter/java	failure_exits	NotRun	adapter not connected to the conformance harness
+tree-sitter/java	failure_swallowed	NotRun	adapter not connected to the conformance harness
+tree-sitter/java	imported_check	NotRun	adapter not connected to the conformance harness
+tree-sitter/java	loader_equal	NotRun	adapter not connected to the conformance harness
+tree-sitter/java	loader_other	NotRun	adapter not connected to the conformance harness
+tree-sitter/java	loop_rebound	NotRun	adapter not connected to the conformance harness
+tree-sitter/java	one_arm	NotRun	adapter not connected to the conformance harness
+tree-sitter/java	rebound	NotRun	adapter not connected to the conformance harness
+tree-sitter/java	shadowed_check	NotRun	adapter not connected to the conformance harness
+tree-sitter/java	sql_key	NotRun	adapter not connected to the conformance harness
+tree-sitter/java	sql_nonliteral	NotRun	adapter not connected to the conformance harness
+tree-sitter/java	sql_wrong_key	NotRun	adapter not connected to the conformance harness
+tree-sitter/java	stable_loop	NotRun	adapter not connected to the conformance harness
+tree-sitter/java	straight	NotRun	adapter not connected to the conformance harness
+tree-sitter/java	wrong_principal	NotRun	adapter not connected to the conformance harness
+tree-sitter/java	wrong_resource	NotRun	adapter not connected to the conformance harness
+tree-sitter/javascript	alias	NotRun	adapter not connected to the conformance harness
+tree-sitter/javascript	both_arms	NotRun	adapter not connected to the conformance harness
+tree-sitter/javascript	distinct_join	NotRun	adapter not connected to the conformance harness
+tree-sitter/javascript	dynamic_call	NotRun	adapter not connected to the conformance harness
+tree-sitter/javascript	failure_exits	NotRun	adapter not connected to the conformance harness
+tree-sitter/javascript	failure_swallowed	NotRun	adapter not connected to the conformance harness
+tree-sitter/javascript	imported_check	NotRun	adapter not connected to the conformance harness
+tree-sitter/javascript	loader_equal	NotRun	adapter not connected to the conformance harness
+tree-sitter/javascript	loader_other	NotRun	adapter not connected to the conformance harness
+tree-sitter/javascript	loop_rebound	NotRun	adapter not connected to the conformance harness
+tree-sitter/javascript	one_arm	NotRun	adapter not connected to the conformance harness
+tree-sitter/javascript	rebound	NotRun	adapter not connected to the conformance harness
+tree-sitter/javascript	shadowed_check	NotRun	adapter not connected to the conformance harness
+tree-sitter/javascript	sql_key	NotRun	adapter not connected to the conformance harness
+tree-sitter/javascript	sql_nonliteral	NotRun	adapter not connected to the conformance harness
+tree-sitter/javascript	sql_wrong_key	NotRun	adapter not connected to the conformance harness
+tree-sitter/javascript	stable_loop	NotRun	adapter not connected to the conformance harness
+tree-sitter/javascript	straight	NotRun	adapter not connected to the conformance harness
+tree-sitter/javascript	wrong_principal	NotRun	adapter not connected to the conformance harness
+tree-sitter/javascript	wrong_resource	NotRun	adapter not connected to the conformance harness
+tree-sitter/kotlin	alias	NotRun	adapter not connected to the conformance harness
+tree-sitter/kotlin	both_arms	NotRun	adapter not connected to the conformance harness
+tree-sitter/kotlin	distinct_join	NotRun	adapter not connected to the conformance harness
+tree-sitter/kotlin	dynamic_call	NotRun	adapter not connected to the conformance harness
+tree-sitter/kotlin	failure_exits	NotRun	adapter not connected to the conformance harness
+tree-sitter/kotlin	failure_swallowed	NotRun	adapter not connected to the conformance harness
+tree-sitter/kotlin	imported_check	NotRun	adapter not connected to the conformance harness
+tree-sitter/kotlin	loader_equal	NotRun	adapter not connected to the conformance harness
+tree-sitter/kotlin	loader_other	NotRun	adapter not connected to the conformance harness
+tree-sitter/kotlin	loop_rebound	NotRun	adapter not connected to the conformance harness
+tree-sitter/kotlin	one_arm	NotRun	adapter not connected to the conformance harness
+tree-sitter/kotlin	rebound	NotRun	adapter not connected to the conformance harness
+tree-sitter/kotlin	shadowed_check	NotRun	adapter not connected to the conformance harness
+tree-sitter/kotlin	sql_key	NotRun	adapter not connected to the conformance harness
+tree-sitter/kotlin	sql_nonliteral	NotRun	adapter not connected to the conformance harness
+tree-sitter/kotlin	sql_wrong_key	NotRun	adapter not connected to the conformance harness
+tree-sitter/kotlin	stable_loop	NotRun	adapter not connected to the conformance harness
+tree-sitter/kotlin	straight	NotRun	adapter not connected to the conformance harness
+tree-sitter/kotlin	wrong_principal	NotRun	adapter not connected to the conformance harness
+tree-sitter/kotlin	wrong_resource	NotRun	adapter not connected to the conformance harness
+tree-sitter/lua	alias	NotRun	adapter not connected to the conformance harness
+tree-sitter/lua	both_arms	NotRun	adapter not connected to the conformance harness
+tree-sitter/lua	distinct_join	NotRun	adapter not connected to the conformance harness
+tree-sitter/lua	dynamic_call	NotRun	adapter not connected to the conformance harness
+tree-sitter/lua	failure_exits	NotRun	adapter not connected to the conformance harness
+tree-sitter/lua	failure_swallowed	NotRun	adapter not connected to the conformance harness
+tree-sitter/lua	imported_check	NotRun	adapter not connected to the conformance harness
+tree-sitter/lua	loader_equal	NotRun	adapter not connected to the conformance harness
+tree-sitter/lua	loader_other	NotRun	adapter not connected to the conformance harness
+tree-sitter/lua	loop_rebound	NotRun	adapter not connected to the conformance harness
+tree-sitter/lua	one_arm	NotRun	adapter not connected to the conformance harness
+tree-sitter/lua	rebound	NotRun	adapter not connected to the conformance harness
+tree-sitter/lua	shadowed_check	NotRun	adapter not connected to the conformance harness
+tree-sitter/lua	sql_key	NotRun	adapter not connected to the conformance harness
+tree-sitter/lua	sql_nonliteral	NotRun	adapter not connected to the conformance harness
+tree-sitter/lua	sql_wrong_key	NotRun	adapter not connected to the conformance harness
+tree-sitter/lua	stable_loop	NotRun	adapter not connected to the conformance harness
+tree-sitter/lua	straight	NotRun	adapter not connected to the conformance harness
+tree-sitter/lua	wrong_principal	NotRun	adapter not connected to the conformance harness
+tree-sitter/lua	wrong_resource	NotRun	adapter not connected to the conformance harness
+tree-sitter/php	alias	NotRun	adapter not connected to the conformance harness
+tree-sitter/php	both_arms	NotRun	adapter not connected to the conformance harness
+tree-sitter/php	distinct_join	NotRun	adapter not connected to the conformance harness
+tree-sitter/php	dynamic_call	NotRun	adapter not connected to the conformance harness
+tree-sitter/php	failure_exits	NotRun	adapter not connected to the conformance harness
+tree-sitter/php	failure_swallowed	NotRun	adapter not connected to the conformance harness
+tree-sitter/php	imported_check	NotRun	adapter not connected to the conformance harness
+tree-sitter/php	loader_equal	NotRun	adapter not connected to the conformance harness
+tree-sitter/php	loader_other	NotRun	adapter not connected to the conformance harness
+tree-sitter/php	loop_rebound	NotRun	adapter not connected to the conformance harness
+tree-sitter/php	one_arm	NotRun	adapter not connected to the conformance harness
+tree-sitter/php	rebound	NotRun	adapter not connected to the conformance harness
+tree-sitter/php	shadowed_check	NotRun	adapter not connected to the conformance harness
+tree-sitter/php	sql_key	NotRun	adapter not connected to the conformance harness
+tree-sitter/php	sql_nonliteral	NotRun	adapter not connected to the conformance harness
+tree-sitter/php	sql_wrong_key	NotRun	adapter not connected to the conformance harness
+tree-sitter/php	stable_loop	NotRun	adapter not connected to the conformance harness
+tree-sitter/php	straight	NotRun	adapter not connected to the conformance harness
+tree-sitter/php	wrong_principal	NotRun	adapter not connected to the conformance harness
+tree-sitter/php	wrong_resource	NotRun	adapter not connected to the conformance harness
+tree-sitter/python	alias	NotRun	adapter not connected to the conformance harness
+tree-sitter/python	both_arms	NotRun	adapter not connected to the conformance harness
+tree-sitter/python	distinct_join	NotRun	adapter not connected to the conformance harness
+tree-sitter/python	dynamic_call	NotRun	adapter not connected to the conformance harness
+tree-sitter/python	failure_exits	NotRun	adapter not connected to the conformance harness
+tree-sitter/python	failure_swallowed	NotRun	adapter not connected to the conformance harness
+tree-sitter/python	imported_check	NotRun	adapter not connected to the conformance harness
+tree-sitter/python	loader_equal	NotRun	adapter not connected to the conformance harness
+tree-sitter/python	loader_other	NotRun	adapter not connected to the conformance harness
+tree-sitter/python	loop_rebound	NotRun	adapter not connected to the conformance harness
+tree-sitter/python	one_arm	NotRun	adapter not connected to the conformance harness
+tree-sitter/python	rebound	NotRun	adapter not connected to the conformance harness
+tree-sitter/python	shadowed_check	NotRun	adapter not connected to the conformance harness
+tree-sitter/python	sql_key	NotRun	adapter not connected to the conformance harness
+tree-sitter/python	sql_nonliteral	NotRun	adapter not connected to the conformance harness
+tree-sitter/python	sql_wrong_key	NotRun	adapter not connected to the conformance harness
+tree-sitter/python	stable_loop	NotRun	adapter not connected to the conformance harness
+tree-sitter/python	straight	NotRun	adapter not connected to the conformance harness
+tree-sitter/python	wrong_principal	NotRun	adapter not connected to the conformance harness
+tree-sitter/python	wrong_resource	NotRun	adapter not connected to the conformance harness
+tree-sitter/ruby	alias	NotRun	adapter not connected to the conformance harness
+tree-sitter/ruby	both_arms	NotRun	adapter not connected to the conformance harness
+tree-sitter/ruby	distinct_join	NotRun	adapter not connected to the conformance harness
+tree-sitter/ruby	dynamic_call	NotRun	adapter not connected to the conformance harness
+tree-sitter/ruby	failure_exits	NotRun	adapter not connected to the conformance harness
+tree-sitter/ruby	failure_swallowed	NotRun	adapter not connected to the conformance harness
+tree-sitter/ruby	imported_check	NotRun	adapter not connected to the conformance harness
+tree-sitter/ruby	loader_equal	NotRun	adapter not connected to the conformance harness
+tree-sitter/ruby	loader_other	NotRun	adapter not connected to the conformance harness
+tree-sitter/ruby	loop_rebound	NotRun	adapter not connected to the conformance harness
+tree-sitter/ruby	one_arm	NotRun	adapter not connected to the conformance harness
+tree-sitter/ruby	rebound	NotRun	adapter not connected to the conformance harness
+tree-sitter/ruby	shadowed_check	NotRun	adapter not connected to the conformance harness
+tree-sitter/ruby	sql_key	NotRun	adapter not connected to the conformance harness
+tree-sitter/ruby	sql_nonliteral	NotRun	adapter not connected to the conformance harness
+tree-sitter/ruby	sql_wrong_key	NotRun	adapter not connected to the conformance harness
+tree-sitter/ruby	stable_loop	NotRun	adapter not connected to the conformance harness
+tree-sitter/ruby	straight	NotRun	adapter not connected to the conformance harness
+tree-sitter/ruby	wrong_principal	NotRun	adapter not connected to the conformance harness
+tree-sitter/ruby	wrong_resource	NotRun	adapter not connected to the conformance harness
+tree-sitter/rust	alias	NotRun	adapter not connected to the conformance harness
+tree-sitter/rust	both_arms	NotRun	adapter not connected to the conformance harness
+tree-sitter/rust	distinct_join	NotRun	adapter not connected to the conformance harness
+tree-sitter/rust	dynamic_call	NotRun	adapter not connected to the conformance harness
+tree-sitter/rust	failure_exits	NotRun	adapter not connected to the conformance harness
+tree-sitter/rust	failure_swallowed	NotRun	adapter not connected to the conformance harness
+tree-sitter/rust	imported_check	NotRun	adapter not connected to the conformance harness
+tree-sitter/rust	loader_equal	NotRun	adapter not connected to the conformance harness
+tree-sitter/rust	loader_other	NotRun	adapter not connected to the conformance harness
+tree-sitter/rust	loop_rebound	NotRun	adapter not connected to the conformance harness
+tree-sitter/rust	one_arm	NotRun	adapter not connected to the conformance harness
+tree-sitter/rust	rebound	NotRun	adapter not connected to the conformance harness
+tree-sitter/rust	shadowed_check	NotRun	adapter not connected to the conformance harness
+tree-sitter/rust	sql_key	NotRun	adapter not connected to the conformance harness
+tree-sitter/rust	sql_nonliteral	NotRun	adapter not connected to the conformance harness
+tree-sitter/rust	sql_wrong_key	NotRun	adapter not connected to the conformance harness
+tree-sitter/rust	stable_loop	NotRun	adapter not connected to the conformance harness
+tree-sitter/rust	straight	NotRun	adapter not connected to the conformance harness
+tree-sitter/rust	wrong_principal	NotRun	adapter not connected to the conformance harness
+tree-sitter/rust	wrong_resource	NotRun	adapter not connected to the conformance harness
+tree-sitter/scala	alias	NotRun	adapter not connected to the conformance harness
+tree-sitter/scala	both_arms	NotRun	adapter not connected to the conformance harness
+tree-sitter/scala	distinct_join	NotRun	adapter not connected to the conformance harness
+tree-sitter/scala	dynamic_call	NotRun	adapter not connected to the conformance harness
+tree-sitter/scala	failure_exits	NotRun	adapter not connected to the conformance harness
+tree-sitter/scala	failure_swallowed	NotRun	adapter not connected to the conformance harness
+tree-sitter/scala	imported_check	NotRun	adapter not connected to the conformance harness
+tree-sitter/scala	loader_equal	NotRun	adapter not connected to the conformance harness
+tree-sitter/scala	loader_other	NotRun	adapter not connected to the conformance harness
+tree-sitter/scala	loop_rebound	NotRun	adapter not connected to the conformance harness
+tree-sitter/scala	one_arm	NotRun	adapter not connected to the conformance harness
+tree-sitter/scala	rebound	NotRun	adapter not connected to the conformance harness
+tree-sitter/scala	shadowed_check	NotRun	adapter not connected to the conformance harness
+tree-sitter/scala	sql_key	NotRun	adapter not connected to the conformance harness
+tree-sitter/scala	sql_nonliteral	NotRun	adapter not connected to the conformance harness
+tree-sitter/scala	sql_wrong_key	NotRun	adapter not connected to the conformance harness
+tree-sitter/scala	stable_loop	NotRun	adapter not connected to the conformance harness
+tree-sitter/scala	straight	NotRun	adapter not connected to the conformance harness
+tree-sitter/scala	wrong_principal	NotRun	adapter not connected to the conformance harness
+tree-sitter/scala	wrong_resource	NotRun	adapter not connected to the conformance harness
+tree-sitter/swift	alias	NotRun	adapter not connected to the conformance harness
+tree-sitter/swift	both_arms	NotRun	adapter not connected to the conformance harness
+tree-sitter/swift	distinct_join	NotRun	adapter not connected to the conformance harness
+tree-sitter/swift	dynamic_call	NotRun	adapter not connected to the conformance harness
+tree-sitter/swift	failure_exits	NotRun	adapter not connected to the conformance harness
+tree-sitter/swift	failure_swallowed	NotRun	adapter not connected to the conformance harness
+tree-sitter/swift	imported_check	NotRun	adapter not connected to the conformance harness
+tree-sitter/swift	loader_equal	NotRun	adapter not connected to the conformance harness
+tree-sitter/swift	loader_other	NotRun	adapter not connected to the conformance harness
+tree-sitter/swift	loop_rebound	NotRun	adapter not connected to the conformance harness
+tree-sitter/swift	one_arm	NotRun	adapter not connected to the conformance harness
+tree-sitter/swift	rebound	NotRun	adapter not connected to the conformance harness
+tree-sitter/swift	shadowed_check	NotRun	adapter not connected to the conformance harness
+tree-sitter/swift	sql_key	NotRun	adapter not connected to the conformance harness
+tree-sitter/swift	sql_nonliteral	NotRun	adapter not connected to the conformance harness
+tree-sitter/swift	sql_wrong_key	NotRun	adapter not connected to the conformance harness
+tree-sitter/swift	stable_loop	NotRun	adapter not connected to the conformance harness
+tree-sitter/swift	straight	NotRun	adapter not connected to the conformance harness
+tree-sitter/swift	wrong_principal	NotRun	adapter not connected to the conformance harness
+tree-sitter/swift	wrong_resource	NotRun	adapter not connected to the conformance harness
+tree-sitter/tsx	alias	NotRun	adapter not connected to the conformance harness
+tree-sitter/tsx	both_arms	NotRun	adapter not connected to the conformance harness
+tree-sitter/tsx	distinct_join	NotRun	adapter not connected to the conformance harness
+tree-sitter/tsx	dynamic_call	NotRun	adapter not connected to the conformance harness
+tree-sitter/tsx	failure_exits	NotRun	adapter not connected to the conformance harness
+tree-sitter/tsx	failure_swallowed	NotRun	adapter not connected to the conformance harness
+tree-sitter/tsx	imported_check	NotRun	adapter not connected to the conformance harness
+tree-sitter/tsx	loader_equal	NotRun	adapter not connected to the conformance harness
+tree-sitter/tsx	loader_other	NotRun	adapter not connected to the conformance harness
+tree-sitter/tsx	loop_rebound	NotRun	adapter not connected to the conformance harness
+tree-sitter/tsx	one_arm	NotRun	adapter not connected to the conformance harness
+tree-sitter/tsx	rebound	NotRun	adapter not connected to the conformance harness
+tree-sitter/tsx	shadowed_check	NotRun	adapter not connected to the conformance harness
+tree-sitter/tsx	sql_key	NotRun	adapter not connected to the conformance harness
+tree-sitter/tsx	sql_nonliteral	NotRun	adapter not connected to the conformance harness
+tree-sitter/tsx	sql_wrong_key	NotRun	adapter not connected to the conformance harness
+tree-sitter/tsx	stable_loop	NotRun	adapter not connected to the conformance harness
+tree-sitter/tsx	straight	NotRun	adapter not connected to the conformance harness
+tree-sitter/tsx	wrong_principal	NotRun	adapter not connected to the conformance harness
+tree-sitter/tsx	wrong_resource	NotRun	adapter not connected to the conformance harness
+tree-sitter/typescript	alias	NotRun	adapter not connected to the conformance harness
+tree-sitter/typescript	both_arms	NotRun	adapter not connected to the conformance harness
+tree-sitter/typescript	distinct_join	NotRun	adapter not connected to the conformance harness
+tree-sitter/typescript	dynamic_call	NotRun	adapter not connected to the conformance harness
+tree-sitter/typescript	failure_exits	NotRun	adapter not connected to the conformance harness
+tree-sitter/typescript	failure_swallowed	NotRun	adapter not connected to the conformance harness
+tree-sitter/typescript	imported_check	NotRun	adapter not connected to the conformance harness
+tree-sitter/typescript	loader_equal	NotRun	adapter not connected to the conformance harness
+tree-sitter/typescript	loader_other	NotRun	adapter not connected to the conformance harness
+tree-sitter/typescript	loop_rebound	NotRun	adapter not connected to the conformance harness
+tree-sitter/typescript	one_arm	NotRun	adapter not connected to the conformance harness
+tree-sitter/typescript	rebound	NotRun	adapter not connected to the conformance harness
+tree-sitter/typescript	shadowed_check	NotRun	adapter not connected to the conformance harness
+tree-sitter/typescript	sql_key	NotRun	adapter not connected to the conformance harness
+tree-sitter/typescript	sql_nonliteral	NotRun	adapter not connected to the conformance harness
+tree-sitter/typescript	sql_wrong_key	NotRun	adapter not connected to the conformance harness
+tree-sitter/typescript	stable_loop	NotRun	adapter not connected to the conformance harness
+tree-sitter/typescript	straight	NotRun	adapter not connected to the conformance harness
+tree-sitter/typescript	wrong_principal	NotRun	adapter not connected to the conformance harness
+tree-sitter/typescript	wrong_resource	NotRun	adapter not connected to the conformance harness
+oxc/typescript	alias	Passed	proof at the bound checker
+oxc/typescript	both_arms	Passed	proof at the bound checker
+oxc/typescript	distinct_join	Passed	exact causes
+oxc/typescript	dynamic_call	Passed	exact causes
+oxc/typescript	failure_exits	Passed	proof at the bound checker
+oxc/typescript	failure_swallowed	Passed	definite missing-step witness
+oxc/typescript	imported_check	Passed	proof at the bound checker
+oxc/typescript	loader_equal	Failed	verdict StaticCandidate, expected EstablishedUnderModel
+oxc/typescript	loader_other	Failed	paired controls not passed: loader_equal
+oxc/typescript	loop_rebound	Passed	exact causes
+oxc/typescript	one_arm	Passed	definite missing-step witness
+oxc/typescript	rebound	Passed	definite missing-step witness
+oxc/typescript	shadowed_check	Passed	exact causes
+oxc/typescript	sql_key	Passed	proof at the bound checker
+oxc/typescript	sql_nonliteral	Passed	exact causes
+oxc/typescript	sql_wrong_key	Passed	definite missing-step witness
+oxc/typescript	stable_loop	Passed	proof at the bound checker
+oxc/typescript	straight	Passed	proof at the bound checker
+oxc/typescript	wrong_principal	Passed	definite missing-step witness
+oxc/typescript	wrong_resource	Passed	definite missing-step witness
+lane tree-sitter/bash: Passed=0 Failed=0 Unsupported=0 NotRun=20
+lane tree-sitter/c: Passed=0 Failed=0 Unsupported=0 NotRun=20
+lane tree-sitter/cpp: Passed=0 Failed=0 Unsupported=0 NotRun=20
+lane tree-sitter/csharp: Passed=0 Failed=0 Unsupported=0 NotRun=20
+lane tree-sitter/dart: Passed=0 Failed=0 Unsupported=0 NotRun=20
+lane tree-sitter/elixir: Passed=0 Failed=0 Unsupported=0 NotRun=20
+lane tree-sitter/go: Passed=0 Failed=0 Unsupported=0 NotRun=20
+lane tree-sitter/java: Passed=0 Failed=0 Unsupported=0 NotRun=20
+lane tree-sitter/javascript: Passed=0 Failed=0 Unsupported=0 NotRun=20
+lane tree-sitter/kotlin: Passed=0 Failed=0 Unsupported=0 NotRun=20
+lane tree-sitter/lua: Passed=0 Failed=0 Unsupported=0 NotRun=20
+lane tree-sitter/php: Passed=0 Failed=0 Unsupported=0 NotRun=20
+lane tree-sitter/python: Passed=0 Failed=0 Unsupported=0 NotRun=20
+lane tree-sitter/ruby: Passed=0 Failed=0 Unsupported=0 NotRun=20
+lane tree-sitter/rust: Passed=0 Failed=0 Unsupported=0 NotRun=20
+lane tree-sitter/scala: Passed=0 Failed=0 Unsupported=0 NotRun=20
+lane tree-sitter/swift: Passed=0 Failed=0 Unsupported=0 NotRun=20
+lane tree-sitter/tsx: Passed=0 Failed=0 Unsupported=0 NotRun=20
+lane tree-sitter/typescript: Passed=0 Failed=0 Unsupported=0 NotRun=20
+lane oxc/typescript: Passed=18 Failed=2 Unsupported=0 NotRun=0
+total 400: Passed=18 Failed=2 Unsupported=0 NotRun=380
