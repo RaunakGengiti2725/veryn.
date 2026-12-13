@@ -700,6 +700,30 @@ fn owner_of(
     "<module>".to_owned()
 }
 
+pub const EXPECTED_INCOMPLETE: &[(&str, &str)] = &[("rust-run", "println!(\"{}\", inc(note))")];
+
+pub fn check_completeness(case_id: &str, source: &str, index: &SyntaxIndex) -> Check {
+    if let Some((_, text)) = EXPECTED_INCOMPLETE.iter().find(|(id, _)| *id == case_id) {
+        let offset = locate(source, text, 0)?.start;
+        let (line, column) = coords(source, offset);
+        ensure!(
+            !index.complete
+                && matches!(index.diagnostics.as_slice(), [d]
+                if d.cause == UnknownCause::UnsupportedConstruct
+                && (d.location.offset, d.location.line, d.location.column) == (offset, line, column)),
+            "{case_id}: expected index incomplete at {offset}, got {:?}",
+            index.diagnostics
+        );
+    } else {
+        ensure!(
+            index.complete && index.diagnostics.is_empty(),
+            "{case_id}: index incomplete {:?}",
+            index.diagnostics
+        );
+    }
+    Ok(())
+}
+
 /// Intended owners and exact call names, ordinals, qualifiers, locations and
 /// spans against the public index on the same bytes.
 pub fn check_calls(language: &Language, case: &Case<'_>) -> Check {
@@ -708,11 +732,7 @@ pub fn check_calls(language: &Language, case: &Case<'_>) -> Check {
     let path = RepoPath::new(case.path).map_err(|e| format!("{e:?}"))?;
     let index = universal::index(grammar, &path, case.source.as_bytes())
         .map_err(|e| format!("{id}: {e:?}"))?;
-    ensure!(
-        index.complete && index.diagnostics.is_empty(),
-        "{id}: index incomplete {:?}",
-        index.diagnostics
-    );
+    check_completeness(id, case.source, &index)?;
 
     let mut expected_defs = vec![];
     for d in case.defs {

@@ -581,21 +581,11 @@ fn wave1_owners() {
             .any(|d| d.span == closure && d.key.qualified_symbol() == "run::<anon>")
     );
 
-    // Swift, observed limitation: this grammar parses a subscript as a call
-    // suffix, so the index reports a static call at a plain subscript. It is
-    // kept out of the clean records.
+    // A bracketed Swift call suffix is a subscript, not an invocation.
     let source = "func f() -> Int {\n    return fns[0]\n}\n";
     let path = RepoPath::new("app/Sub.swift").unwrap();
     let index = universal::index(Grammar::Swift, &path, source.as_bytes()).unwrap();
-    let got: Vec<_> = index
-        .calls
-        .iter()
-        .map(|c| (c.name.clone(), c.span.clone()))
-        .collect();
-    assert_eq!(
-        got,
-        [(Some("fns".to_owned()), locate(source, "fns[0]", 0).unwrap())]
-    );
+    assert!(index.complete && index.diagnostics.is_empty() && index.calls.is_empty());
 
     // Rust, macro tokens: `inc(note)` is spelled inside the macro and `inc`
     // is called elsewhere, yet no site starts inside the macro.
@@ -677,7 +667,8 @@ fn wave1_neighbors() {
         let [Ok(run), Ok(pick), Ok(bad), Ok(other)] = &single[..] else {
             panic!("{}: unexpected outcome {single:?}", p.id);
         };
-        for good in [run, pick, other] {
+        crate::check_completeness(p.records[0].id, p.records[0].source, run).unwrap();
+        for good in [pick, other] {
             assert!(good.complete && good.diagnostics.is_empty(), "{}", p.id);
         }
         // The malformed neighbor is explicitly incomplete, located exactly.
@@ -752,11 +743,19 @@ fn wave1_neighbors() {
     let mut got = universal::index_batch(&reversed);
     got.reverse();
     assert_eq!(got, single, "mixed reversed");
-    let incomplete = single
+    // Kotlin, Rust and Swift malformed neighbors, plus the rust-run macro.
+    let incomplete_paths: Vec<_> = single
         .iter()
-        .filter(|r| r.as_ref().is_ok_and(|i| !i.complete))
-        .count();
-    assert_eq!(incomplete, 3);
+        .zip(&paths)
+        .filter(|(r, _)| !r.as_ref().unwrap().complete)
+        .map(|(_, path)| path.as_str())
+        .collect();
+    let incomplete = incomplete_paths.len();
+    assert_eq!(incomplete, 4);
+    assert_eq!(
+        incomplete_paths,
+        ["svc/Bad.kt", "src/demo.rs", "src/bad.rs", "app/Bad.swift"]
+    );
 }
 
 /// The shared checks plus the local receiver and shape assertions.
