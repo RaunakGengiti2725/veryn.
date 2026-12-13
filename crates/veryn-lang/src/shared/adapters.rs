@@ -154,6 +154,7 @@ fn production_allowed(grammar: Grammar, rule: &Rule) -> bool {
         | (Literal, "string" | "true" | "false")
         | (Trivia, "comment") => common,
         (Conditional, "ternary_expression")
+        | (LogicalAssign, "augmented_assignment_expression")
         | (ShortCircuit, "binary_expression")
         | (Name, "property_identifier")
         | (
@@ -210,6 +211,8 @@ fn field_allowed(kind: Kind, name: &str, role: Role) -> bool {
             | (Kind::Call, "arguments", Arguments)
             | (Kind::Call | Kind::Member, "object" | "receiver", Receiver)
             | (Kind::Member, "attribute" | "property" | "field", Property)
+            | (Kind::LogicalAssign, "left", Target)
+            | (Kind::LogicalAssign, "right", Value)
             | (Kind::ShortCircuit, "left", Left)
             | (Kind::ShortCircuit, "right", Right)
             | (Kind::Assign, "left" | "name", Target)
@@ -280,7 +283,7 @@ fn operands(grammar: Grammar, rule: &Rule, hook: Option<&Hook>) -> Result<(), &'
         Kind::Call => &[Callee, Arguments],
         Kind::Member => &[Receiver, Property],
         Kind::Assign if rule.node == "variable_declarator" && roles.contains(&Value) => &[Target],
-        Kind::Assign => &[Target, Value],
+        Kind::Assign | Kind::LogicalAssign => &[Target, Value],
         Kind::ShortCircuit => &[Left, Right],
         Kind::Conditional
             if matches!(rule.node, "conditional_expression" | "ternary_expression") =>

@@ -1,6 +1,10 @@
 use super::*;
 use std::collections::VecDeque;
 
+fn logical_assignment(kind: Kind) -> bool {
+    matches!(kind, Kind::AndAssign | Kind::OrAssign | Kind::NullishAssign)
+}
+
 // Continuations keep deeply nested expressions off the native stack.
 pub(super) enum Task {
     FinishTry(usize),
@@ -58,6 +62,54 @@ impl<'a> State<'a> {
         self.block = block;
         self.index = 0;
         self.live = true;
+    }
+
+    // Visiting a Target checks the lexical region and evaluates its receiver.
+    // Retain the receiver operand across the split, even if the RHS rebinds it.
+    fn read_target(&mut self, t: &Tree<'_>, target: usize) -> Result<Operand, UnknownCause> {
+        match t.ops[target].kind {
+            Kind::Name => {
+                let id = *self.locals.get(t.text(target)).ok_or(UNSUPPORTED)?;
+                if !self.initialized.contains(&id) || self.immutable.contains(&id) {
+                    return Err(UNSUPPORTED);
+                }
+                Ok(Operand::Local(id))
+            }
+            Kind::Member => {
+                let (obj, field) = self.member(t, target)?;
+                self.values
+                    .insert(t.one(target, Role::Receiver)?, obj.clone());
+                let dst = self.builder.temp();
+                self.emit(t, target, Instr::FieldRead { dst, obj, field })?;
+                Ok(Operand::Local(dst))
+            }
+            _ => Err(UNSUPPORTED),
+        }
+    }
+
+    fn write_target(
+        &mut self,
+        t: &Tree<'_>,
+        node: usize,
+        src: Operand,
+    ) -> Result<(), UnknownCause> {
+        let target = t.one(node, Role::Target)?;
+        let write = match t.ops[target].kind {
+            Kind::Name => {
+                let dst = *self.locals.get(t.text(target)).ok_or(UNSUPPORTED)?;
+                Instr::Assign { dst, src }
+            }
+            Kind::Member => {
+                let (obj, field) = self.member(t, target)?;
+                Instr::FieldWrite {
+                    obj,
+                    field,
+                    val: src,
+                }
+            }
+            _ => return Err(UNSUPPORTED),
+        };
+        self.emit(t, node, write)
     }
 
     pub(super) fn run(
@@ -298,11 +350,14 @@ impl<'a> State<'a> {
                     } else if matches!(
                         op.kind,
                         Kind::Conditional | Kind::And | Kind::Or | Kind::Nullish
-                    ) {
+                    ) || logical_assignment(op.kind)
+                    {
                         let test = t.one(
                             i,
                             if op.kind == Kind::Conditional {
                                 Role::Test
+                            } else if logical_assignment(op.kind) {
+                                Role::Target
                             } else {
                                 Role::Left
                             },
@@ -393,6 +448,9 @@ impl<'a> State<'a> {
                         Some(v) => self.take(v)?,
                         None => bypass.ok_or(UNSUPPORTED)?,
                     };
+                    if value.is_some() && logical_assignment(t.ops[node].kind) {
+                        self.write_target(t, node, src.clone())?;
+                    }
                     self.emit(t, node, Instr::Assign { dst, src })?;
                 }
                 Split {
@@ -402,7 +460,11 @@ impl<'a> State<'a> {
                 } => {
                     *current = Some(node);
                     let op = &t.ops[node];
-                    let cond = self.take(test)?;
+                    let cond = if logical_assignment(op.kind) {
+                        self.read_target(t, test)?
+                    } else {
+                        self.take(test)?
+                    };
                     // Allocate in opposite orders across the two grammar families.
                     // Successor meaning always comes from the role, never the id.
                     let a = self.builder.block();
@@ -414,16 +476,20 @@ impl<'a> State<'a> {
                     };
                     let (yes, no) = match op.kind {
                         Kind::Not => (None, None),
+                        Kind::AndAssign | Kind::NullishAssign => {
+                            (Some(t.one(node, Role::Value)?), None)
+                        }
+                        Kind::OrAssign => (None, Some(t.one(node, Role::Value)?)),
                         Kind::And | Kind::Nullish => (Some(t.one(node, Role::Right)?), None),
                         Kind::Or => (None, Some(t.one(node, Role::Right)?)),
                         _ => (Some(t.one(node, Role::Then)?), alternatives.pop_front()),
                     };
-                    let expression =
-                        matches!(op.kind, Kind::Not | Kind::And | Kind::Or | Kind::Nullish)
-                            || matches!(
-                                op.syntax.as_str(),
-                                "ternary_expression" | "conditional_expression"
-                            );
+                    let expression = logical_assignment(op.kind)
+                        || matches!(op.kind, Kind::Not | Kind::And | Kind::Or | Kind::Nullish)
+                        || matches!(
+                            op.syntax.as_str(),
+                            "ternary_expression" | "conditional_expression"
+                        );
                     // LIFO: evaluate the first arm, save its live exit at Switch,
                     // then evaluate the second arm before consuming both exits.
                     stack.push(Join(node));
@@ -483,7 +549,7 @@ impl<'a> State<'a> {
                     if let Some(i) = yes {
                         stack.push(Visit(i))
                     }
-                    let cond = if op.kind == Kind::Nullish {
+                    let cond = if matches!(op.kind, Kind::Nullish | Kind::NullishAssign) {
                         self.nullish(t, node, cond)?
                     } else {
                         cond

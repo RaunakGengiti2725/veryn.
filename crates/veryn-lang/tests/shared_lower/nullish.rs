@@ -294,9 +294,9 @@ fn optional_gaps() {
             "a?.[k]",
             "missing?.(x)",
             "delete a?.b",
-            "x ??= v",
-            "x &&= v",
-            "x ||= v",
+            "x += v",
+            "x **= v",
+            "a[k] ??= v",
             "a?.b(await g())",
         ] {
             branches::gap(&unit(g, &format!("function f(a,k,x,v){{{s};}}"), ""));
