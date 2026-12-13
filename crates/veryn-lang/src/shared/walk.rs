@@ -292,11 +292,12 @@ fn valid(
         "block" => children
             .iter()
             .any(|c| c.node.is_named() && !c.node.is_extra() && !c.node.is_missing()),
-        "array" | "list" => {
+        "array" | "list" | "tuple" => {
             let mut element = true;
             for c in children.iter().filter(|c| !c.node.is_extra()) {
                 match c.node.kind() {
-                    "[" | "]" => {}
+                    "[" | "]" if rule.node != "tuple" => {}
+                    "(" | ")" if rule.node == "tuple" => {}
                     "," if !element => element = true,
                     "spread_element" | "list_splat" => return false,
                     _ if element && c.node.is_named() => element = false,

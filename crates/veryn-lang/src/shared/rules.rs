@@ -81,6 +81,7 @@ const PY: &[Rule] = table! {
     "not_operator" => Not ["argument": Value true],
     "module" => Module,
     "list" => Arguments,
+    "tuple" => Arguments,
     "default_parameter" => Transparent ["name": Parameter true, "value": Value true],
     "while_statement" => Loop ["condition": Test true, "body": Body true, "alternative": Else false],
     "block" => Block,
