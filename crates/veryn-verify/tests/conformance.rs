@@ -29,7 +29,7 @@ const CORPUS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/confor
 
 /// The reviewed catalog. Changing any expected verdict, cause, evidence kind,
 /// feature or control set changes this digest.
-const CATALOG_DIGEST: &str = "4edec02e31c868cc9341d0eeb256c65063b6e751d35bd755ecf31e2229f2ea67";
+const CATALOG_DIGEST: &str = "25f0ea7009bfb8492031d5ee10fbc02d643b57848c6d23ef8782b855ee0edc14";
 
 /// Digest of the rendered all-`NotRun` inventory.
 const INVENTORY_RENDER_DIGEST: &str =
@@ -624,9 +624,9 @@ fn compare_evidence() {
     // Wrong cause fails even though every control of the scenario passes.
     let rows = failed(
         "wrong_cause",
-        &|o| report_mut(o, TS, "shadowed_check").causes = vec!["DynamicCall".into()],
+        &|o| report_mut(o, TS, "shadowed_check").causes = vec!["OpaqueCall".into()],
         "shadowed_check",
-        "causes [\"DynamicCall\"]",
+        "causes [\"OpaqueCall\"]",
     );
     // Its own controls still match; those that pair with it lose their pass.
     assert_eq!(row(&rows, TS, "wrong_principal").state, State::Passed);
