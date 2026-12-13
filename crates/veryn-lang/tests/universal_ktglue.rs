@@ -573,13 +573,19 @@ const VALID: &[Valid] = &[
         1,
         &["b"],
     ),
+    // Alphanumeric infix calls are explicit call syntax and are recorded.
     (
         "infix_legit",
         "fun f(xs: List<Int>, x: Any) {\n    if (1 in xs) { a() }\n    val y = x as Int\n    val z = x is Int\n    val w = 1 until 3\n    val p = a to this\n    val q = b and true\n    val q2 = true and b\n    val q3 = x to null\n    val r = 1 !in xs\n}\n",
         1,
-        &["a"],
+        &["a", "until", "to", "and", "and", "to"],
     ),
-    ("backtick", "fun f() {\n    val p = a `if` b\n}\n", 1, &[]),
+    (
+        "backtick",
+        "fun f() {\n    val p = a `if` b\n}\n",
+        1,
+        &["`if`"],
+    ),
 ];
 
 const HONEST: &[Pin] = &[
