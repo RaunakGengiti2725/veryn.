@@ -1,0 +1,1 @@
+{"hook_event_name":"PostToolUse","cwd":"/project","tool_name":"Write","tool_input":{"file_path":"/project/a.ts","content":"after"}}
