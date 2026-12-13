@@ -84,6 +84,16 @@ The simulator records CLI usage errors as 64 and runtime errors as 1. It
 never issues a blocking exit code or authorizes an edit. Neither silence nor
 unavailability counts as a clean review.
 
+## Simulating project reports
+
+`respond_project` takes an in-memory project report and checks the project
+digest, not the nested cold snapshot. It tracks deliveries separately from
+cold events. A syntax sink makes the brief partial: `Unknown(UnsupportedLanguage)`
+gives the count and earliest one-based line and byte column. The brief keeps
+deep results for the same call but counts the site only once. A syntax guard
+does not prove protection. Missing policy or syntax alone without a sink
+returns **Unavailable**. This test adds no editor protocol or service.
+
 ## Open adapter questions
 
 Before connecting an editor, verify its current event names and payloads,
