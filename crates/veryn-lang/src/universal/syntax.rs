@@ -384,6 +384,21 @@ pub(super) fn role<'a>(g: Grammar, n: Node<'a>, s: &str) -> Role<'a> {
         {
             return Other;
         }
+        // A dot without parentheses, arguments or a do block reads a map or
+        // struct field. Only a module receiver makes it a zero-arity call.
+        if let Some(dot) = field("target").filter(|t| t.kind() == "dot")
+            && let Some(receiver) = dot.child_by_field_name("left")
+            && !matches!(receiver.kind(), "alias" | "atom" | "quoted_atom")
+            && !(receiver.kind() == "identifier" && text(receiver, s) == "__MODULE__")
+        {
+            let mut cursor = n.walk();
+            if !n
+                .named_children(&mut cursor)
+                .any(|c| matches!(c.kind(), "arguments" | "do_block"))
+            {
+                return Other;
+            }
+        }
         let Some(target) = field("target") else {
             return Other;
         };
@@ -432,6 +447,7 @@ pub(super) fn role<'a>(g: Grammar, n: Node<'a>, s: &str) -> Role<'a> {
                 Ambiguous
             }
         }
+        "declaration" if matches!(g, Grammar::C | Grammar::Cpp) && hides_expression(n) => Ambiguous,
         "local_function_declaration" if g == Grammar::Dart => {
             Definition(first(n).and_then(|sig| sig.child_by_field_name("name")))
         }
@@ -492,6 +508,38 @@ pub(super) fn role<'a>(g: Grammar, n: Node<'a>, s: &str) -> Role<'a> {
         "object_creation_expression" => Call(field("type").or_else(|| first(n)).unwrap_or(n)),
         _ => Other,
     }
+}
+
+/// In a block, `a * b(c);` and `checks[kind](user, doc);` parse as
+/// declarations when the leading name could be a type, but they are
+/// expressions when it names a variable. Only a primitive type settles it.
+fn hides_expression(n: Node<'_>) -> bool {
+    let block =
+        std::iter::successors(n.parent(), |p| p.parent()).any(|p| p.kind() == "compound_statement");
+    let primitive = n
+        .child_by_field_name("type")
+        .is_some_and(|t| matches!(t.kind(), "primitive_type" | "sized_type_specifier"));
+    let mut cursor = n.walk();
+    block
+        && !primitive
+        && n.children_by_field_name("declarator", &mut cursor)
+            .any(|d| {
+                std::iter::successors(Some(d), |d| {
+                    matches!(
+                        d.kind(),
+                        "init_declarator"
+                            | "pointer_declarator"
+                            | "reference_declarator"
+                            | "array_declarator"
+                            | "parenthesized_declarator"
+                            | "function_declarator"
+                            | "attributed_declarator"
+                    )
+                    .then(|| d.child_by_field_name("declarator").or_else(|| first(*d)))
+                    .flatten()
+                })
+                .any(|d| matches!(d.kind(), "function_declarator" | "parenthesized_declarator"))
+            })
 }
 
 /// Unwrap only syntax that preserves the target. A subscript or the result
