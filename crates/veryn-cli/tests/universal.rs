@@ -45,11 +45,15 @@ fn reference(root: &Path) -> ProjectReport {
 }
 
 fn project(files: &[(&str, &str)]) -> PathBuf {
+    // Parallel tests can read the same clock tick.
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    let dir = std::env::temp_dir().join(format!("veryn-report-{}-{stamp}", std::process::id()));
+    let dir =
+        std::env::temp_dir().join(format!("veryn-report-{}-{id}-{stamp}", std::process::id()));
     fs::create_dir(&dir).unwrap();
     for (name, body) in files {
         let path = dir.join(name);
