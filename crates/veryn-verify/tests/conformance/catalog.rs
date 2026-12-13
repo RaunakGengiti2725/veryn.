@@ -93,9 +93,11 @@ impl Scenario {
         }
     }
 
-    /// Whether the checker-like call is a computed callee with no import origin.
+    /// Whether the checker-like call is a computed dispatch callee with no
+    /// import origin (the dispatch feature). A shadowing local keeps its import
+    /// anchor.
     pub(super) fn dynamic_guard(&self) -> bool {
-        self.causes.contains(&UnknownCause::DynamicCall)
+        self.feature == "dispatch"
     }
 }
 
