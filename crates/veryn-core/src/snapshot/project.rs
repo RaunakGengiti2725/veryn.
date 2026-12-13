@@ -198,7 +198,7 @@ pub const ORACLE_NAMES: [&str; 2] = ["expected.json", "expected.summary"];
 /// Exact file names (case-sensitive) of build, package and tool metadata. Only data
 /// formats: a manifest that is itself code (`Gemfile`, `setup.py`, `build.gradle`,
 /// `Package.swift`, `mix.exs`) is not listed. No suffix rule covers `.json` or `.toml`.
-pub const METADATA_NAMES: [&str; 37] = [
+pub const METADATA_NAMES: [&str; 38] = [
     ".dockerignore",
     ".editorconfig",
     ".gitattributes",
@@ -229,6 +229,7 @@ pub const METADATA_NAMES: [&str; 37] = [
     "pnpm-lock.yaml",
     "pnpm-workspace.yaml",
     "poetry.lock",
+    "policy.draft.toml",
     "pubspec.lock",
     "pubspec.yaml",
     "pyproject.toml",
@@ -874,6 +875,35 @@ mod tests {
         ];
         for (text, expected) in cases {
             assert_eq!(route_for(&path(text), None), expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn policy_draft_is_metadata_everywhere() {
+        assert_eq!(
+            non_source_kind("policy.draft.toml"),
+            Some(NonSourceKind::Metadata)
+        );
+        for text in ["policy.draft.toml", "sub/dir/policy.draft.toml"] {
+            assert_eq!(
+                route_for(&path(text), None),
+                Route::NonSource(NonSourceKind::Metadata),
+                "{text}"
+            );
+        }
+        for (text, suffix) in [
+            ("Policy.draft.toml", "toml"),
+            ("policy.draft.TOML", "TOML"),
+            ("my.policy.draft.toml", "toml"),
+            ("policy.drafts.toml", "toml"),
+            ("policy.draft.toml.bak", "bak"),
+            ("fx/policy.toml", "toml"),
+        ] {
+            assert_eq!(
+                route_for(&path(text), None),
+                unknown(Some(suffix)),
+                "{text}"
+            );
         }
     }
 
