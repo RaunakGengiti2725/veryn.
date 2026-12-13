@@ -139,7 +139,12 @@ fn adapter_missing_operand() {
         assert!(validate_adapter(&altered(a, &[("function", Role::Callee, true)])).is_err());
         let p = path();
         let broken = if g == Grammar::Python {
-            "if ok():\n"
+            let empty = b"if ok():\n".as_slice();
+            let pair = shared::map_batch(&[(g, &p, empty), (g, &p, b"next()")]);
+            assert_eq!(pair[0], Err(UnknownCause::ParseError));
+            assert_eq!(index(g, &p, empty), Err(UnknownCause::ParseError));
+            assert!(pair[1].as_ref().unwrap().complete);
+            "with ok():\n pass\n"
         } else {
             "if (ok())"
         };
