@@ -177,7 +177,19 @@ impl Tree<'_> {
         let mut candidates = BTreeMap::new();
         let mut blocked = BTreeSet::new();
         let mut modules = BTreeSet::new();
+        let mut iteration_bindings = BTreeSet::new();
         for (id, d) in l.declarations.iter().enumerate() {
+            if self.ops[d.operation].role == Role::Target
+                && let Some(p) = self.ops[d.operation].parent
+                && self.ops[p].kind == Kind::Loop
+            {
+                iteration_bindings.insert(id);
+                // Lexical loop bindings cannot replace the outer declaration.
+                // Association still requires the exact declaration id.
+                if matches!(self.loop_keyword(p), Some("const" | "let")) {
+                    continue;
+                }
+            }
             if signatures.contains(&d.operation) {
                 continue;
             }
@@ -210,6 +222,7 @@ impl Tree<'_> {
                 && (conditional.contains(name)
                     || (candidates.contains_key(name)
                         && counts[name] > 1
+                        && !r.binding.is_ok_and(|d| iteration_bindings.contains(&d))
                         && matches!(
                             r.binding,
                             Ok(_)
