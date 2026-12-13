@@ -41,9 +41,7 @@ const CP01: &str = "../../fixtures/ts/cp01_workspace_family";
 const MIXED: &str = "../../fixtures/universal/mixed";
 const BASIC_COUNTS: &str =
     "coverage=partial Unknown=1@15:3 StaticCandidate=1@5:3 EstablishedUnderModel=1@10:3";
-const CURSOR: &str =
-    "veryn: cursor postToolUse Write: no documented file path field (docs fetched 2026-12-12)\n";
-const CODEX: &str = "veryn: codex apply_patch: no documented file path or patch grammar for tool_input.command (docs fetched 2026-12-12)\n";
+const INVALID: &str = "veryn: invalid hook input\n";
 
 fn run(args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_veryn"))
@@ -164,18 +162,14 @@ fn hook_cursor_pre_post_and_after_edit() {
         "pre",
         "veryn: cursor preToolUse Write: no documented file path or context field (docs fetched 2026-12-12)\n",
     );
-    unavailable("cursor", "post", CURSOR);
-    unavailable(
-        "cursor",
-        "after",
-        "veryn: cursor afterFileEdit: no documented context output field (docs fetched 2026-12-12)\n",
-    );
+    unavailable("cursor", "post", INVALID);
+    unavailable("cursor", "after", INVALID);
 }
 
 #[test]
 fn hook_codex_pre_and_post() {
     for kind in ["pre", "post"] {
-        unavailable("codex", kind, CODEX);
+        unavailable("codex", kind, INVALID);
     }
 }
 
@@ -297,17 +291,13 @@ fn hooks_init_creates_and_refuses() {
     let dir = temp();
     let root = dir.to_str().unwrap();
     let golden = include_bytes!("data/hooks/claude/settings.json");
-    for (provider, reason) in [("cursor", CURSOR), ("codex", CODEX)] {
-        for print in [false, true] {
-            let mut args = vec!["hooks", "init", provider, "--dir", root];
-            if print {
-                args.push("--print");
-            }
-            let out = run(&args);
-            assert_eq!(out.status.code(), Some(1));
-            assert!(out.stdout.is_empty());
-            assert_eq!(out.stderr, reason.as_bytes());
-        }
+    for provider in ["cursor", "codex"] {
+        let out = run(&["hooks", "init", provider, "--dir", root, "--print"]);
+        assert!(out.status.success() && out.stderr.is_empty());
+        assert_eq!(
+            serde_json::from_slice::<Value>(&out.stdout).unwrap(),
+            settings(provider)
+        );
     }
     let preview = run(&["hooks", "init", "claude", "--print", "--dir", root]);
     assert!(preview.status.success() && preview.stderr.is_empty());
@@ -346,6 +336,332 @@ fn hooks_init_creates_and_refuses() {
         );
         assert!(fs::read_dir(outside).unwrap().next().is_none());
     }
+}
+
+fn settings(provider: &str) -> Value {
+    if provider == "cursor" {
+        return json!({"version":1,"hooks":{
+            "afterFileEdit":[{"command":"veryn hook cursor"}],
+            "postToolUse":[{"command":"veryn hook cursor","matcher":"Write"}]
+        }});
+    }
+    let group = json!([{"matcher":"apply_patch","hooks":[
+        {"type":"command","command":"veryn hook codex","timeout":5}
+    ]}]);
+    json!({"hooks":{"PreToolUse":group,"PostToolUse":group}})
+}
+
+fn installer(provider: &str) {
+    let dir = temp();
+    let dot = format!(".{provider}");
+    let path = dir.join(&dot).join("hooks.json");
+    let preview = run(&[
+        "hooks",
+        "init",
+        provider,
+        "--print",
+        "--dir",
+        dir.to_str().unwrap(),
+    ]);
+    assert!(preview.status.success() && preview.stderr.is_empty());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&preview.stdout).unwrap(),
+        settings(provider)
+    );
+    assert!(!dir.join(&dot).exists());
+    let args = ["hooks", "init", provider, "--dir", dir.to_str().unwrap()];
+    let out = run(&args);
+    assert!(out.status.success() && out.stdout.is_empty() && out.stderr.is_empty());
+    assert_eq!(fs::read(&path).unwrap(), preview.stdout);
+    fs::write(&path, b"existing").unwrap();
+    let out = run(&args);
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(out.stdout, preview.stdout);
+    assert_eq!(
+        out.stderr,
+        format!("veryn: {dot}/hooks.json already exists. Merge the printed hooks by hand.\n")
+            .as_bytes()
+    );
+    assert_eq!(fs::read(path).unwrap(), b"existing");
+    #[cfg(unix)]
+    {
+        let home = temp();
+        let out = Command::new(env!("CARGO_BIN_EXE_veryn"))
+            .current_dir(&home)
+            .env("HOME", &home)
+            .args(["hooks", "init", provider])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1));
+        assert!(!home.join(&dot).exists());
+        let linked = temp();
+        std::os::unix::fs::symlink(&home, linked.join(&dot)).unwrap();
+        assert_eq!(
+            run(&["hooks", "init", provider, "--dir", linked.to_str().unwrap()])
+                .status
+                .code(),
+            Some(1)
+        );
+        assert_eq!(fs::read_dir(home).unwrap().count(), 0);
+    }
+}
+
+#[test]
+fn cursor_init() {
+    installer("cursor");
+}
+
+#[test]
+fn codex_init() {
+    installer("codex");
+}
+
+#[test]
+fn claude_unchanged() {
+    let root = copy(BASIC);
+    for kind in ["pre", "post"] {
+        let data = claude(kind, &root, &root.join("a.ts"));
+        let out = send("claude", data.to_string().as_bytes());
+        assert_eq!(
+            out.stdout,
+            response(&data, &format!("{BASIC_COUNTS} \"a.ts\""))
+        );
+        assert!(out.stderr.is_empty());
+    }
+}
+
+#[test]
+fn codex_pre_post_context() {
+    let basic = copy(BASIC);
+    let mixed = copy(MIXED);
+    for kind in ["pre", "post"] {
+        let mut data = event("codex", kind);
+        data["cwd"] = json!(basic);
+        for op in ["Update", "Add", "Delete"] {
+            data["tool_input"]["command"] = json!(format!(
+                "*** Begin Patch\n*** {op} File: a.ts\n*** End Patch"
+            ));
+            let out = send("codex", data.to_string().as_bytes());
+            assert!(out.stderr.is_empty(), "{out:?}");
+            if op == "Update" || (op == "Add" && kind == "post") {
+                assert_eq!(
+                    out.stdout,
+                    response(&data, &format!("{BASIC_COUNTS} \"a.ts\""))
+                );
+            } else {
+                assert!(out.stdout.is_empty(), "{out:?}");
+            }
+        }
+        data["tool_input"]["command"] =
+            json!("*** Begin Patch\n*** Update File: old.ts\n*** Move to: a.ts\n*** End Patch");
+        let out = send("codex", data.to_string().as_bytes());
+        if kind == "post" {
+            assert_eq!(
+                out.stdout,
+                response(&data, &format!("{BASIC_COUNTS} \"a.ts\""))
+            );
+        } else {
+            assert!(out.stdout.is_empty());
+        }
+        data["cwd"] = json!(mixed);
+        data["tool_input"]["command"] = json!(
+            "*** Begin Patch\n*** Update File: workflow.rb\n*** Update File: workflow.py\n*** Update File: workflow.rb\n*** Update File: workflow.go\n*** Update File: workflow.php\n*** Update File: Workflow.cs\n*** End Patch"
+        );
+        let out = send("codex", data.to_string().as_bytes());
+        let value: Value = serde_json::from_slice(&out.stdout).unwrap();
+        let lines: Vec<_> = value["hookSpecificOutput"]["additionalContext"]
+            .as_str()
+            .unwrap()
+            .lines()
+            .collect();
+        assert_eq!(lines.len(), 4);
+        for (line, name) in lines
+            .iter()
+            .zip(["workflow.rb", "workflow.py", "workflow.go"])
+        {
+            assert!(line.contains(name), "{lines:?}");
+        }
+        assert_eq!(lines[3], "(+2 more files not briefed)");
+        for alias in ["Write", "Edit"] {
+            data["tool_name"] = json!(alias);
+            let out = send("codex", data.to_string().as_bytes());
+            assert_eq!(out.stderr, b"veryn: unsupported hook tool\n");
+            assert!(out.stdout.is_empty());
+        }
+    }
+}
+
+fn cursor(kind: &str, roots: &[&Path], id: &str, file: &Path) -> Output {
+    let mut data = event("cursor", kind);
+    data["conversation_id"] = json!(id);
+    data["workspace_roots"] = json!(roots);
+    if kind == "after" {
+        data["file_path"] = json!(file);
+    } else {
+        data["tool_input"] = json!({"file_path":"/not/a/source.ts"});
+    }
+    send("cursor", data.to_string().as_bytes())
+}
+
+fn queue(root: &Path) -> PathBuf {
+    root.join(".git/veryn/hooks/cursor")
+}
+
+fn record(root: &Path, name: &str) -> PathBuf {
+    let out = cursor("after", &[root], "one", &root.join(name));
+    assert!(out.stdout.is_empty() && out.stderr.is_empty(), "{out:?}");
+    let mut files = fs::read_dir(queue(root)).unwrap();
+    let path = files.next().unwrap().unwrap().path();
+    assert!(files.next().is_none());
+    path
+}
+
+#[test]
+fn cursor_after_edit_records() {
+    let root = copy(BASIC);
+    let file = root.join("a.ts");
+    let invalid = |roots: &[&Path], msg: &str| {
+        let out = cursor("after", roots, "one", &file);
+        assert!(out.stdout.is_empty());
+        assert_eq!(out.stderr, msg.as_bytes());
+        assert!(!queue(&root).exists());
+    };
+    let missing = "veryn: cursor hook state needs a .git directory\n";
+    invalid(&[&root], missing);
+    invalid(&[&temp()], INVALID);
+    invalid(&[root.parent().unwrap(), &root], INVALID);
+    fs::write(root.join(".git"), "gitdir: elsewhere").unwrap();
+    invalid(&[&root], missing);
+    #[cfg(unix)]
+    {
+        let outside = temp();
+        let linked = copy(BASIC);
+        std::os::unix::fs::symlink(&outside, linked.join(".git")).unwrap();
+        let out = cursor("after", &[&linked], "one", &linked.join("a.ts"));
+        assert_eq!(out.stderr, missing.as_bytes());
+        assert!(out.stdout.is_empty());
+        assert_eq!(fs::read_dir(&outside).unwrap().count(), 0);
+        let nested = copy(BASIC);
+        fs::create_dir(nested.join(".git")).unwrap();
+        std::os::unix::fs::symlink(&outside, nested.join(".git/veryn")).unwrap();
+        let out = cursor("after", &[&nested], "one", &nested.join("a.ts"));
+        assert_eq!(out.stderr, b"veryn: could not access cursor hook state\n");
+        assert_eq!(fs::read_dir(outside).unwrap().count(), 0);
+    }
+    let root = copy(BASIC);
+    fs::create_dir(root.join(".git")).unwrap();
+    let path = record(&root, "a.ts");
+    assert_eq!(fs::read(&path).unwrap(), b"a.ts\n");
+    let digest = veryn_core::id::ContentDigest::of_bytes(b"one");
+    let prefix: String = digest.as_bytes()[..8]
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let name = path.file_name().unwrap().to_str().unwrap();
+    assert!(name.starts_with(&format!("{prefix}-")) && name.ends_with(".path"));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+        for dir in path.ancestors().skip(1).take(3) {
+            assert_eq!(dir.metadata().unwrap().permissions().mode() & 0o777, 0o700);
+        }
+    }
+}
+
+fn cursor_bytes() -> Vec<u8> {
+    format!("{{\"additional_context\":\"veryn. (advisory, not a review): {BASIC_COUNTS} \\\"a.ts\\\"\"}}\n").into_bytes()
+}
+
+#[test]
+fn cursor_post_tool_delivers() {
+    let root = copy(BASIC);
+    fs::create_dir(root.join(".git")).unwrap();
+    let path = record(&root, "a.ts");
+    let post = |id| cursor("post", &[&root], id, &root);
+    assert!(post("two").stdout.is_empty());
+    assert!(path.exists());
+    let out = post("one");
+    assert_eq!(out.stdout, cursor_bytes(), "{out:?}");
+    assert!(out.stderr.is_empty());
+    assert!(post("one").stdout.is_empty());
+    assert_eq!(fs::read_dir(queue(&root)).unwrap().count(), 0);
+    fs::write(&path, b"a.ts\n").unwrap();
+    fs::File::open(&path)
+        .unwrap()
+        .set_modified(UNIX_EPOCH)
+        .unwrap();
+    assert!(post("one").stdout.is_empty());
+    assert!(path.exists());
+    let mut other = event("cursor", "post");
+    other["workspace_roots"] = json!([root]);
+    other["conversation_id"] = json!("one");
+    other["tool_name"] = json!("Read");
+    assert_eq!(
+        send("cursor", other.to_string().as_bytes()).stderr,
+        b"veryn: unsupported hook event or tool\n"
+    );
+    assert!(path.exists());
+}
+
+#[test]
+fn cursor_multiple_roots() {
+    let first = copy(BASIC);
+    let second = copy(MIXED);
+    for root in [&first, &second] {
+        fs::create_dir(root.join(".git")).unwrap();
+    }
+    let a = record(&first, "a.ts");
+    let b = record(&second, "workflow.py");
+    let bare = temp();
+    let post = |id| cursor("post", &[&second, &bare, &first], id, &first);
+    assert!(post("two").stdout.is_empty());
+    assert!(a.exists() && b.exists());
+    let out = post("one");
+    assert_eq!(out.stdout, cursor_bytes());
+    assert_eq!(
+        out.stderr,
+        b"veryn: cursor hook state needs a .git directory\n"
+    );
+    assert!(!a.exists() && b.exists());
+    let out = post("one");
+    assert!(
+        String::from_utf8(out.stdout)
+            .unwrap()
+            .contains("workflow.py")
+    );
+    assert!(!b.exists());
+}
+
+#[test]
+fn cursor_record_limit_and_workspace_tie() {
+    let roots = [copy(BASIC), copy(MIXED)];
+    for root in &roots {
+        fs::create_dir(root.join(".git")).unwrap();
+    }
+    let a = record(&roots[0], "a.ts");
+    let b = record(&roots[1], "workflow.py");
+    let prefix = a
+        .file_name()
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .split('-')
+        .next()
+        .unwrap();
+    for i in 0..65 {
+        fs::write(
+            queue(&roots[0]).join(format!("{prefix}-{i}-1.path")),
+            b"a.ts\n",
+        )
+        .unwrap();
+    }
+    let tie = queue(&roots[1]).join(format!("{prefix}-0-1.path"));
+    fs::write(&tie, b"workflow.py\n").unwrap();
+    let out = cursor("post", &[&roots[0], &roots[1]], "one", &roots[0]);
+    assert_eq!(out.stdout, cursor_bytes());
+    assert_eq!(fs::read_dir(queue(&roots[0])).unwrap().count(), 2);
+    assert!(a.exists() && b.exists() && tie.exists());
 }
 
 #[test]

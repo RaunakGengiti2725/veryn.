@@ -360,3 +360,116 @@ fn scope_owner_sites() {
         );
     }
 }
+
+#[test]
+fn scope_loop_target_bind() {
+    for g in ALL {
+        for kw in if g == Python {
+            &[""][..]
+        } else {
+            &["const", "let", "var"][..]
+        } {
+            let u = example(
+                g,
+                &format!("function f(xs){{for({kw} x of xs){{return x;}}}}"),
+                "def f(xs):\n for x in xs: return x",
+            );
+            let l = &u.lexical;
+            assert!(l.complete(), "{l:?}");
+            let d = &l.declarations[2];
+            assert_eq!(&*d.key.name, "x");
+            assert_eq!(
+                d.origin,
+                if *kw == "var" {
+                    Origin::Var
+                } else {
+                    Origin::Local
+                }
+            );
+            assert_eq!(
+                d.key.scope.block,
+                usize::from(matches!(*kw, "let" | "const"))
+            );
+            assert_eq!(d.key.scope.owner, l.declarations[1].key.scope.owner);
+            assert_eq!(
+                l.references
+                    .iter()
+                    .find(|r| &*r.key.name == "x")
+                    .unwrap()
+                    .binding,
+                Ok(2)
+            );
+        }
+    }
+}
+
+#[test]
+fn scope_loop_target_after() {
+    for g in ALL {
+        let u = example(
+            g,
+            "function f(xs){for(var x of xs){}return x;}",
+            "def f(xs):\n for x in xs: show(x)\n return x",
+        );
+        assert_eq!(u.lexical.references.last().unwrap().binding, Ok(2));
+        if g != Python {
+            let u = unit(g, "function f(xs){for(const x of xs){}return x;}");
+            assert_eq!(
+                u.lexical.references.last().unwrap().binding,
+                Err(Reason::Unbound)
+            );
+            let u = unit(g, "function f(xs,x){for(let x of xs){show(x);}return x;}");
+            assert_eq!(u.lexical.declarations[3].shadows, Some(2));
+            assert_eq!(u.lexical.references.last().unwrap().binding, Ok(2));
+            let u = unit(g, "function f(x){for(let x of x){show(x);}}");
+            assert_eq!(
+                u.lexical.references[0].binding,
+                Err(Reason::BeforeInitialization)
+            );
+        }
+    }
+}
+
+#[test]
+fn scope_loop_target_existing() {
+    for g in [Typescript, Tsx] {
+        for src in [
+            "function f(x,xs){for(x of xs)show(x);}",
+            "function f(xs){let x=1;for(x of xs)show(x);}",
+        ] {
+            let u = unit(g, src);
+            assert!(u.lexical.unsupported.is_empty());
+            let w = u.lexical.references.iter().find(|r| r.write).unwrap();
+            assert_eq!(&*w.key.name, "x");
+            assert_eq!(w.binding, Err(Reason::Written));
+        }
+    }
+}
+
+#[test]
+fn scope_loop_target_patterns() {
+    for g in ALL {
+        for target in if g == Python {
+            &["a,b", "x.attr", "xs[0]"][..]
+        } else {
+            &["const {a}", "const [a,b]", "x.attr", "xs[0]"][..]
+        } {
+            let u = example(
+                g,
+                &format!("function f(xs,x){{for({target} of xs){{show(x);}}}}"),
+                &format!("def f(xs,x):\n for {target} in xs: show(x)"),
+            );
+            assert!(
+                u.lexical
+                    .unsupported
+                    .iter()
+                    .any(|gap| gap.reason == Reason::Written
+                        && gap.operation.is_some_and(
+                            |i| u.mapped.operations[i].role == veryn_lang::shared::Role::Target
+                        )),
+                "{target} {:?}",
+                u.lexical
+            );
+        }
+    }
+}

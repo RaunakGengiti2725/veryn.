@@ -21,6 +21,27 @@ exists, setup prints the snippet and exits 1. Merge the two hook entries
 into your existing settings by hand. To stop using the hook, remove those
 entries. Setup does not update user settings or install an executable.
 
+## Set up Cursor or Codex
+
+Run the pair for your provider from the directory that contains `policy.toml`.
+The first command previews the JSON. The second creates the project file.
+
+```sh
+veryn hooks init cursor --print
+veryn hooks init cursor
+```
+
+```sh
+veryn hooks init codex --print
+veryn hooks init codex
+```
+
+Cursor reads `.cursor/hooks.json`. Codex reads `.codex/hooks.json` in a
+trusted project. Make sure the provider can find `veryn` on its `PATH`.
+Use `--dir <project>` to target another directory. If the file exists,
+setup prints the snippet and exits 1. Merge the entries by hand. Remove
+the entries to turn off the hook.
+
 ## What the agent receives
 
 Both `Edit` and `Write` run `veryn hook claude`. The command reads one JSON
@@ -56,8 +77,8 @@ Line numbers refer to those copies.
 | Provider | Support | Documentation |
 | --- | --- | --- |
 | [Claude Code](https://docs.claude.com/en/docs/claude-code/hooks) | Supported for `Edit` and `Write` before and after the tool runs. | Configuration and Hook locations (123-172), Command hook fields (347-396), Common input fields (615-666), Exit code output (667-712), JSON output and Add context for Claude (958-1071), PreToolUse (1647-1902), PostToolUse (2128-2242). |
-| [Cursor Agents Window](https://cursor.com/docs/hooks) | Not yet. `Write` has no documented path in `tool_input`. `preToolUse` has no context field. `postToolUse` has `additional_context` but no documented edit path. `afterFileEdit` has `file_path` but no documented context output. | Agents Window hooks and How hooks differ on the two surfaces (10-46), Configuration file (391-468), Matcher configuration (486-536), Common schema / Input (593-630), preToolUse and postToolUse (633-716), afterFileEdit (942-955). |
-| [Codex](https://developers.openai.com/codex/hooks) | Not yet. `apply_patch` provides `tool_input.command`, not a file path or a documented grammar for extracting one. | Matcher patterns and Tool coverage (351-401), Common input fields (402-416), PreToolUse (620-688), PostToolUse (739-790). |
+| [Cursor Agents Window](https://cursor.com/docs/hooks) | Records `afterFileEdit` paths and delivers context at `postToolUse` for `Write`. | Agents Window hooks and How hooks differ on the two surfaces (10-46), Configuration file (391-468), Matcher configuration (486-536), Common schema / Input (593-630), preToolUse and postToolUse (633-716), afterFileEdit (942-955). |
+| [Codex](https://developers.openai.com/codex/hooks) | Supports `apply_patch` before and after the tool runs. | Trusted project (39), Config shape (61-164), Matcher patterns and Tool coverage (351-401), Common input fields (402-416), PreToolUse (620-688), PostToolUse (739-790). |
 
 Claude Code's Configuration example (821-840) and Command hook fields
 define `hooks`, `matcher`, `type` and `command`. The PreToolUse and
@@ -66,13 +87,32 @@ PostToolUse sections define the event names, `tool_name`, `tool_input` and
 JSON output and Add context for Claude specify `hookSpecificOutput` with
 `hookEventName` and `additionalContext`.
 
-Cursor's page also uses the name “Grok Build”. The scope here is the
-Agents Window format (`.cursor/hooks.json`, version 1, camelCase events).
-Its common fields include `hook_event_name` and `workspace_roots`. The tool
-events use `tool_name`; `afterFileEdit` uses a top-level `file_path`.
-Codex uses `hook_event_name` and `cwd`. Its `tool_name` is `apply_patch`
-even when the matcher uses an alias.
+Cursor and Codex each analyze one project per delivery. They return briefs
+for up to three distinct files in order and count any remaining files.
+Each brief has the same 400-byte limit. Neither hook approves or blocks edits.
 
-For Cursor and Codex, `veryn hook` reports the limitation on stderr and
-exits 0 without emitting context. `veryn hooks init` exits 1 even with
-`--print`. It creates no files and prints no configuration.
+### Cursor
+
+In the Agents Window format (version 1), `afterFileEdit` provides an
+absolute `file_path` but accepts no context. The hook records the relative
+path under `.git/veryn/hooks/cursor/` in the one matching `workspace_roots`
+directory. This requires a real `.git` directory, not a file or symlink.
+The next `postToolUse` for `Write` in the same `conversation_id` delivers
+`additional_context`. Cursor does not document event order, so this may
+be the same tool call or a later one. The hook ignores `Write`'s `tool_input`.
+
+With multiple roots, the oldest eligible record selects the project.
+Ties go to the first root in workspace order. Other projects wait for later
+writes. The hook skips invalid roots with a diagnostic, ignores records
+older than 24 hours and consumes up to 64 records per delivery.
+
+### Codex
+
+`PreToolUse` and `PostToolUse` identify `apply_patch` by `tool_name`, even
+when a matcher uses an alias. The hook reads relative paths from headers
+in `tool_input.command` using the [Codex patch grammar](https://github.com/openai/codex/blob/main/codex-rs/apply-patch/src/parser.rs)
+(opening Lark grammar, read 2026-12-12). It uses `cwd` as the project root.
+Before the edit, it briefs existing update paths. Afterward, it also
+includes additions and move destinations. Delete headers never request
+a brief. The hook returns `hookSpecificOutput.additionalContext` for the
+given `hook_event_name`, without a permission decision.
