@@ -1,6 +1,7 @@
 //! Offline, single-directory analysis. Only a complete report goes to stdout.
 
 mod gcc;
+mod hook;
 mod project;
 mod summary;
 
@@ -144,6 +145,12 @@ fn write_report(options: Options<'_>) -> Result<(), Box<dyn std::error::Error>> 
 
 fn main() -> ExitCode {
     let args: Vec<_> = env::args_os().skip(1).collect();
+    if matches!(
+        args.first().and_then(|a| a.to_str()),
+        Some("hook" | "hooks")
+    ) {
+        return hook::run(&args);
+    }
     let Some(options) = parse(&args) else {
         eprintln!(
             "usage: veryn analyze <dir> [--coverage] [--format <json|summary|gcc> [--pretty] [--threads <n>]]"
