@@ -8,6 +8,8 @@
 pub mod frontend;
 pub mod prescan;
 pub mod resolve;
+pub mod shared;
 pub mod sql;
 pub mod symbols;
 pub mod ts;
+pub mod universal;

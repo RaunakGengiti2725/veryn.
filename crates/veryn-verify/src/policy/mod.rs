@@ -11,6 +11,10 @@
 //!    implication cycles.
 //! 3. `digest` writes the canonical document and derives the policy version from it.
 //!
+//! [`parse_project`] also accepts `{ lang, name, module? }` on guards and
+//! explicit sinks. These entries only produce [`SyntaxObservation`] values.
+//! Use [`ProjectPolicy::legacy`] for the independently checked executable policy.
+//!
 //! # The A4 subset
 //!
 //! Top-level keys: `schema_version` (must be `0`), then the arrays of tables
@@ -79,6 +83,10 @@
 mod digest;
 pub mod model;
 mod parse;
+mod project;
+pub use project::{
+    ProjectPolicy, SyntaxCallee, SyntaxGuard, SyntaxObservation, SyntaxSink, parse_project,
+};
 mod validate;
 
 #[cfg(test)]

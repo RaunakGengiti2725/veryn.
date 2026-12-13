@@ -431,9 +431,9 @@ veryn_core::canonical_struct!(GuardFact { pred, args });
 
 /// `[[guard]]`.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct Guard {
+pub struct Guard<C = CalleePattern> {
     /// The calls this rule models.
-    pub callee: CalleePattern,
+    pub callee: C,
     /// How the fact is established.
     pub kind: GuardKind,
     /// The fact.
@@ -549,8 +549,8 @@ veryn_core::canonical_struct!(SinkTable { key, action_for });
 
 /// An explicit sink names one required action and one argument role.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ExplicitSink {
-    pub callee: CalleePattern,
+pub struct ExplicitSink<C = CalleePattern> {
+    pub callee: C,
     pub action: String,
     pub resource: ArgRole,
     pub arity: Option<u32>,

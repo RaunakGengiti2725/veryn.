@@ -1,0 +1,468 @@
+use serde_json::{Value, json};
+use std::{
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+    process::{Command, Output},
+    sync::Arc,
+    time::{SystemTime, UNIX_EPOCH},
+};
+use veryn_core::{canon::to_compact_document, id::RepoPath, report::project::ProjectReport};
+use veryn_store::capture::{self, ProjectOptions};
+use veryn_verify::cold;
+
+const MIXED: &str = "../../fixtures/universal/mixed";
+const CP: &str = "../../fixtures/ts/cp01_workspace_family";
+const POLICY: &str = include_str!("../../../fixtures/universal/mixed/policy.toml");
+
+fn run(root: impl AsRef<Path>, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_veryn"))
+        .arg("analyze")
+        .arg(root.as_ref())
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+fn text(root: impl AsRef<Path>, args: &[&str]) -> String {
+    let o = run(root, args);
+    assert!(o.status.success() && o.stderr.is_empty(), "{o:?}");
+    String::from_utf8(o.stdout).unwrap()
+}
+
+fn json_report(root: impl AsRef<Path>) -> Value {
+    serde_json::from_str(&text(root, &["--format=json"])).unwrap()
+}
+
+fn reference(root: &Path) -> ProjectReport {
+    let s = capture::project(
+        root,
+        &RepoPath::new("policy.toml").unwrap(),
+        &ProjectOptions::new(Arc::new(cold::classify_project_path)),
+    )
+    .unwrap();
+    cold::analyze_project(&s).unwrap()
+}
+
+fn project(files: &[(&str, &str)]) -> PathBuf {
+    // Parallel tests can read the same clock tick.
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir =
+        std::env::temp_dir().join(format!("veryn-report-{}-{id}-{stamp}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    for (name, body) in files {
+        let path = dir.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::File::create_new(path)
+            .unwrap()
+            .write_all(body.as_bytes())
+            .unwrap();
+    }
+    dir
+}
+
+#[test]
+fn universal_default_summary() {
+    for root in [MIXED, CP] {
+        let s = text(root, &[]);
+        assert!(s.starts_with("veryn. project summary v1\n"));
+        assert_eq!(s, text(root, &["--coverage"]));
+        assert_eq!(s, text(root, &["--format", "summary", "--coverage"]));
+    }
+}
+
+#[test]
+fn universal_format_selection() {
+    assert_eq!(json_report(CP)["schema"], "veryn.analysis/0");
+    let forced = text(CP, &["--coverage", "--format=json"]);
+    assert_eq!(forced, to_compact_document(&reference(Path::new(CP))));
+    assert_eq!(
+        forced,
+        text(CP, &["--format", "json", "--threads", "2", "--coverage"])
+    );
+    let p = project(&[
+        ("policy.toml", "schema_version = 0\n"),
+        ("a.ts", "f()"),
+        ("a.py", "f()"),
+    ]);
+    let r = json_report(p);
+    assert_eq!(r["schema"], "veryn.analysis/1");
+    assert_eq!(r["analysis"]["schema"], "veryn.analysis/0");
+    assert_eq!(r["coverage"]["languages"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn universal_mixed_exact() {
+    let r = json_report(MIXED);
+    let pretty: Value =
+        serde_json::from_str(&text(MIXED, &["--format", "json", "--pretty"])).unwrap();
+    assert_eq!(r, pretty);
+    assert_eq!(r["schema"], "veryn.analysis/1");
+    assert_eq!(r["policy_status"], "loaded");
+    assert!(r["analysis"].is_null());
+    let c = &r["coverage"];
+    assert_eq!(c["files"].as_array().unwrap().len(), 8);
+    assert_eq!(c["functions"], 7);
+    assert_eq!(c["sink_sites"], 7);
+    assert_eq!(c["unanalyzed_sink_sites"], 7);
+    assert_eq!(c["enumeration_complete"], false);
+    assert_eq!(c["lower_bound"], true);
+    assert_eq!(c["files"][7]["causes"], json!(["unknown_language"]));
+    let s = text(MIXED, &[]);
+    assert!(s.contains("lower bounds") && s.contains("workflow.unknown"));
+    assert_eq!(r["syntax_sinks"].as_array().unwrap().len(), 7);
+    assert_eq!(r["syntax_guards"].as_array().unwrap().len(), 7);
+    for (i, (lang, sink, guard)) in [
+        ("csharp", "Workflow.cs:5:9", "Workflow.cs:4:9"),
+        ("go", "workflow.go:6:5", "workflow.go:5:5"),
+        ("java", "Workflow.java:5:9", "Workflow.java:4:9"),
+        ("php", "workflow.php:5:5", "workflow.php:4:5"),
+        ("python", "workflow.py:4:5", "workflow.py:3:5"),
+        ("ruby", "workflow.rb:4:3", "workflow.rb:3:3"),
+        ("typescript", "workflow.ts:3:10", "workflow.ts:2:22"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let a = &r["syntax_sinks"][i];
+        let g = &r["syntax_guards"][i];
+        assert_eq!(a["at"], sink);
+        assert_eq!(g["at"], guard);
+        assert_eq!(a["language"], lang);
+        assert_eq!(g["language"], lang);
+        assert_eq!(g["scope_unverified"], true);
+        assert_eq!(a["state"], json!({"Unknown":["UnsupportedLanguage"]}));
+        assert!(s.contains(&format!(
+            "{sink}: warning: veryn Unknown(UnsupportedLanguage)"
+        )));
+        assert!(s.contains(&format!("{guard}: note: veryn unverified syntax guard")));
+        assert!(s.contains(&format!("language=\"{lang}\" files=1 functions=1 sink_sites=1 unanalyzed_sink_sites=1 enumeration_complete=true")));
+    }
+}
+
+#[test]
+fn universal_without_policy() {
+    for p in [project(&[]), project(&[("a.ts", "publishDraft(x)")])] {
+        let r = json_report(&p);
+        assert_eq!(r["policy_status"], "no policy");
+        assert_eq!(r["coverage"]["matching_available"], false);
+        assert_eq!(r["coverage"]["sink_sites"], 0);
+        assert!(r["analysis"].is_null());
+        for flags in [&[][..], &["--format=gcc"]] {
+            let out = text(&p, flags);
+            assert!(out.contains("no policy") && out.contains("matching=unavailable"));
+            assert!(out.contains("enumeration_complete=false lower_bound=true"));
+        }
+    }
+}
+
+#[test]
+fn universal_invalid_policy() {
+    for policy in ["", "not toml"] {
+        let p = project(&[("policy.toml", policy)]);
+        for args in [&[][..], &["--format=gcc"], &["--coverage", "--format=json"]] {
+            let out = run(&p, args);
+            assert_eq!(out.status.code(), Some(1));
+            assert!(out.stdout.is_empty() && !out.stderr.is_empty());
+        }
+    }
+}
+
+#[test]
+fn universal_unknown_routes() {
+    let p = project(&[
+        ("policy.toml", "schema_version = 0"),
+        ("a.TS", ""),
+        (".ts", ""),
+        ("plain", ""),
+        ("other.zz", ""),
+        ("a.d.ts", ""),
+        ("b.D.ts", ""),
+        ("README.md", ""),
+        ("node_modules/a.ts", ""),
+    ]);
+    let r = json_report(&p);
+    let c = &r["coverage"];
+    let files = c["files"].as_array().unwrap();
+    assert_eq!(files.len(), 6);
+    for name in ["a.TS", ".ts", "plain", "other.zz", "a.d.ts", "b.D.ts"] {
+        assert_eq!(files.iter().filter(|f| f["path"] == name).count(), 1);
+    }
+    assert_eq!(c["excluded_dirs"], json!(["node_modules"]));
+    assert!(!c["non_source"]["README.md"].is_null());
+    for flags in [&[][..], &["--format=gcc"]] {
+        let s = text(&p, flags);
+        for key in [
+            "StrictSourceUnavailable",
+            "README.md",
+            "node_modules",
+            "other.zz",
+            "plain",
+            "a.d.ts",
+        ] {
+            assert!(s.contains(key), "{s}");
+        }
+    }
+}
+
+fn fixtures() -> Vec<PathBuf> {
+    let dirs: Vec<_> = fs::read_dir("../../fixtures/ts")
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    assert_eq!(dirs.len(), 41);
+    dirs
+}
+
+#[test]
+fn universal_legacy_bytes() {
+    assert_eq!(
+        text(CP, &["--format", "summary"]),
+        fs::read_to_string(Path::new(CP).join("expected.summary")).unwrap()
+    );
+    for dir in fixtures() {
+        assert_eq!(
+            text(&dir, &["--format=json", "--pretty"]),
+            fs::read_to_string(dir.join("expected.json")).unwrap()
+        );
+        let summary = text(&dir, &["--format", "summary"]);
+        assert!(summary.starts_with("veryn. summary v0\n"));
+        assert!(text(&dir, &[]).contains(&summary));
+    }
+}
+
+#[test]
+fn universal_gcc_legacy_bytes() {
+    for dir in fixtures() {
+        let legacy = text(&dir, &["--format=gcc"]);
+        assert_eq!(legacy, text(&dir, &["--format", "gcc"]));
+        let forced = text(&dir, &["--coverage", "--format=gcc"]);
+        assert!(
+            forced.starts_with(
+                &legacy.replace("veryn: note: coverage ", "veryn: note: deep coverage ")
+            )
+        );
+    }
+}
+
+fn check_positions(root: &Path) -> (Value, String) {
+    let r = json_report(root);
+    let gcc = text(root, &["--format=gcc"]);
+    let mut rows = gcc.lines().filter(|s| !s.starts_with("veryn: note: "));
+    if !r["analysis"].is_null() {
+        let deep = &r["analysis"];
+        for task in deep["obligations"].as_array().unwrap() {
+            let row = rows.next().unwrap();
+            assert!(row.starts_with(task["site"]["at"].as_str().unwrap()));
+            assert!(row.ends_with(&format!("id={}", task["id"].as_str().unwrap())));
+        }
+        for u in deep["unknowns"].as_array().unwrap() {
+            if let Some(at) = u["at"].as_str() {
+                assert_eq!(
+                    rows.next().unwrap(),
+                    format!(
+                        "{at}: warning: veryn UnknownObservation({})",
+                        u["cause"].as_str().unwrap()
+                    )
+                );
+            }
+        }
+        for u in deep["coverage"]["unmodeled_sinks"].as_array().unwrap() {
+            assert_eq!(
+                rows.next().unwrap(),
+                format!(
+                    "{}: warning: veryn UnmodeledSink",
+                    u["at"].as_str().unwrap()
+                )
+            );
+        }
+    }
+    for (key, label) in [
+        (
+            "syntax_sinks",
+            "warning: veryn Unknown(UnsupportedLanguage) syntax sink",
+        ),
+        ("syntax_guards", "note: veryn unverified syntax guard"),
+    ] {
+        for obs in r[key].as_array().unwrap() {
+            let at = obs["at"].as_str().unwrap();
+            let (path, pos) = at.rsplit_once(':').unwrap();
+            let (file, line) = path.rsplit_once(':').unwrap();
+            let escaped = file
+                .replace('%', "%25")
+                .replace(':', "%3A")
+                .replace('\n', "%0A")
+                .replace('\u{202e}', "%E2%80%AE");
+            assert_eq!(
+                rows.next().unwrap(),
+                format!(
+                    "{escaped}:{line}:{pos}: {label} language={} callee={}",
+                    obs["language"], obs["callee"]
+                )
+            );
+        }
+    }
+    for file in r["coverage"]["files"].as_array().unwrap() {
+        for d in file["diagnostics"].as_array().unwrap() {
+            assert_eq!(
+                rows.next().unwrap(),
+                format!(
+                    "{}: warning: veryn {} language={}",
+                    d["at"].as_str().unwrap(),
+                    d["cause"].as_str().unwrap(),
+                    file["language"]
+                )
+            );
+        }
+    }
+    assert_eq!(rows.next(), None);
+    let last = gcc.lines().last().unwrap();
+    assert!(last.starts_with("veryn: note: project coverage "));
+    for field in [
+        "functions",
+        "sink_sites",
+        "unanalyzed_sink_sites",
+        "lower_bound",
+        "dynamic_calls",
+        "unmatched_calls",
+    ] {
+        assert!(
+            last.split_whitespace()
+                .any(|part| part == format!("{field}={}", r["coverage"][field]))
+        );
+    }
+    (r, gcc)
+}
+
+#[test]
+fn universal_gcc_mixed() {
+    let (_, gcc) = check_positions(Path::new(MIXED));
+    assert_eq!(gcc.matches("Unknown(UnsupportedLanguage)").count(), 7);
+    assert_eq!(gcc.matches("unverified syntax guard").count(), 7);
+    assert!(gcc.contains("unknown_language") && !gcc.contains(" id="));
+}
+
+#[test]
+fn universal_gcc_gaps() {
+    let dir = project(&[
+        ("policy.toml", POLICY),
+        ("bad.py", "def broken(:\n"),
+        ("other.zz", ""),
+        (
+            "good.ts",
+            "'雪'; a.publishDraft(x); b.publishDraft(x); PublishDraft(x);",
+        ),
+    ]);
+    let (r, gcc) = check_positions(&dir);
+    assert_eq!(r["syntax_sinks"].as_array().unwrap().len(), 2);
+    assert!(
+        gcc.contains("good.ts:1:10:") && gcc.contains("unknown_language"),
+        "{gcc}"
+    );
+    assert!(
+        r["coverage"]["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["path"] == "bad.py"
+                && f["enumeration_complete"] == false
+                && !f["causes"].as_array().unwrap().is_empty())
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn universal_escaped_paths() {
+    let dir = project(&[
+        ("policy.toml", POLICY),
+        ("a%:\n\u{202e}.ts", "publishDraft(x)"),
+        ("z.x\n\u{202e}", ""),
+        ("raw\\xff.ts", ""),
+    ]);
+    let (_, gcc) = check_positions(&dir);
+    for out in [gcc, text(&dir, &[])] {
+        assert!(!out.contains('\u{202e}'));
+        assert!(out.contains("a%25%3A%0A%E2%80%AE.ts:1:1:"), "{out}");
+        assert!(out.contains(r"raw\\\\xff.ts"), "{out}");
+        assert!(out.contains(r"z.x\n\u{202e}"));
+    }
+}
+
+#[test]
+fn universal_gcc_overlap() {
+    let cp = Path::new(CP);
+    let policy = fs::read_to_string(cp.join("policy.toml")).unwrap()
+        + r#"
+[[sink]]
+callee = { lang = "typescript", module = "elsewhere", name = "saveWorkspace" }
+action = "saveWorkspace"
+resource = "arg:0"
+"#;
+    let dir = project(&[("policy.toml", &policy)]);
+    fs::create_dir(dir.join("src")).unwrap();
+    for file in ["src/auth.ts", "src/db.ts", "src/workspace.ts"] {
+        let mut output = fs::File::create_new(dir.join(file)).unwrap();
+        output.write_all(&fs::read(cp.join(file)).unwrap()).unwrap();
+    }
+    let (r, gcc) = check_positions(&dir);
+    assert_eq!(
+        text(&dir, &["--format=json"]),
+        to_compact_document(&reference(&dir))
+    );
+    assert_eq!(r["coverage"]["sink_sites"], 3);
+    assert_eq!(r["coverage"]["unanalyzed_sink_sites"], 3);
+    assert_eq!(gcc.matches(" id=").count(), 3);
+    assert_eq!(gcc.matches("Unknown(UnsupportedLanguage)").count(), 3);
+    assert!(
+        gcc.starts_with(
+            &text(cp, &["--format=gcc"])
+                .replace("veryn: note: coverage ", "veryn: note: deep coverage ")
+        )
+    );
+    assert!(text(&dir, &[]).contains("obligations=3"));
+}
+
+#[test]
+fn universal_option_errors() {
+    for flags in [
+        &["--coverage", "--coverage"][..],
+        &["--coverage", "--format=json", "--coverage"],
+        &["--coverage", "--format=gcc", "--pretty"],
+        &["--format", "gcc", "--coverage", "--pretty"],
+        &["--coverage", "bad"],
+        &["--coverage", "--format"],
+        &["--coverage", "--format=json", "--format=gcc"],
+        &["--coverage", "--format=json", "--threads", "0"],
+        &["--coverage", "--unknown"],
+    ] {
+        let out = run(CP, flags);
+        assert_eq!(out.status.code(), Some(64));
+        assert!(out.stdout.is_empty());
+        assert!(!String::from_utf8(out.stderr).unwrap().contains("shuffle"));
+    }
+}
+
+#[test]
+fn universal_parallel_bytes() {
+    for flags in [
+        &["--format=json"][..],
+        &["--format=json", "--pretty"],
+        &["--format", "summary"],
+        &["--format=gcc"],
+    ] {
+        let base = text(MIXED, flags);
+        for width in ["1", "2", "4", "10"] {
+            for seed in 0..8 {
+                let mut args = flags.to_vec();
+                let n = seed.to_string();
+                args.extend(["--threads", width, "--debug-shuffle-input", &n]);
+                assert_eq!(text(MIXED, &args), base);
+            }
+        }
+    }
+}

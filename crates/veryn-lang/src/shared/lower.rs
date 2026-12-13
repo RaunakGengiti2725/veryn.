@@ -1,0 +1,546 @@
+//! Straight-line syntax lowering. Each body is an independent transaction.
+//! Calls keep their syntax identities and have no policy classification.
+use super::{Grammar, Kind, Location, Operation, RepoPath, Role, UnknownCause, frontend, scope};
+use std::collections::{BTreeMap, BTreeSet};
+use veryn_core::ir::{
+    Callee, ConstValue, Field, FunctionBuilder, FunctionIr, Instr, InstrRef, LocalId, OpaqueReason,
+    Operand, Point, Terminator,
+};
+
+/// In addition to the shared file, mapping, name and key budgets.
+pub const MAX_INSTRUCTIONS: usize = 1024;
+
+#[derive(Debug)]
+pub struct Lowered {
+    pub inventory: scope::Inventory,
+    pub bodies: Vec<Body>,
+    pub gaps: Vec<Gap>,
+    /// Parallel to the original calls. None includes unreachable calls.
+    pub sites: Vec<Option<(usize, InstrRef)>>,
+    /// Invocation operations for which the syntax index has no site.
+    pub unindexed: Vec<usize>,
+}
+
+#[derive(Debug)]
+pub struct Body {
+    /// Definition index, or None for the module.
+    pub owner: Option<usize>,
+    pub ir: FunctionIr,
+    pub locations: BTreeMap<Point, Source>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Source {
+    pub operation: usize,
+    pub location: Location,
+}
+
+#[derive(Debug)]
+pub struct Gap {
+    pub owner: Option<usize>,
+    pub operation: Option<usize>,
+    pub location: Location,
+    pub cause: UnknownCause,
+}
+
+const UNSUPPORTED: UnknownCause = UnknownCause::UnsupportedConstruct;
+
+pub fn lower(grammar: Grammar, path: &RepoPath, bytes: &[u8]) -> Result<Lowered, UnknownCause> {
+    let inventory = scope::resolve(grammar, path, bytes)?;
+    let mapped = &inventory.mapped;
+    let index = &mapped.index;
+    let ops = &mapped.operations;
+    let source = std::str::from_utf8(bytes).map_err(|_| UnknownCause::ParseError)?;
+    let mut children = vec![vec![]; ops.len()];
+    let mut groups = vec![vec![]; index.definitions.len() + 1];
+    for (i, op) in ops.iter().enumerate() {
+        if let Some(p) = op.parent {
+            children[p].push(i);
+            // A declaration has its own body. A nested expression also
+            // needs a value in the enclosing body, which we cannot supply.
+            if op.owner != ops[p].owner && (op.kind != Kind::Function || op.role != Role::Statement)
+            {
+                groups[slot(ops[p].owner)].push(i);
+            }
+        }
+    }
+    for &i in &mapped.operand_order {
+        groups[slot(ops[i].owner)].push(i);
+    }
+    let fatal = inventory
+        .lexical
+        .unsupported
+        .iter()
+        .find_map(|g| match g.reason {
+            scope::Reason::Frontend(c) => Some(c),
+            _ => None,
+        });
+    // Python reassignments create multiple declaration records in the
+    // lexical inventory. Only parameters and simple storage writes may
+    // share a local. Callable declarations belong to the enclosing scope
+    // even though the name operation belongs to the nested definition.
+    let mut unsafe_names = BTreeSet::new();
+    for d in &inventory.lexical.declarations {
+        if d.invalid == Some(scope::Reason::Captured)
+            || (d.invalid == Some(scope::Reason::Conflict)
+                && (index.grammar != Grammar::Python
+                    || matches!(d.origin, scope::Origin::Callable(_))))
+        {
+            if matches!(d.origin, scope::Origin::Callable(_)) && ops[d.operation].role == Role::Name
+            {
+                if let Some(parent) = ops[d.operation].parent.and_then(|f| ops[f].parent) {
+                    unsafe_names.insert(parent);
+                }
+            } else {
+                unsafe_names.insert(d.operation);
+            }
+        }
+    }
+    for capture in &inventory.lexical.captures {
+        unsafe_names.insert(inventory.lexical.declarations[capture.declaration].operation);
+    }
+    for gap in &inventory.lexical.unsupported {
+        if let Some(i) = gap.operation
+            && ops[i].kind == Kind::Name
+        {
+            unsafe_names.insert(i);
+        }
+    }
+    // Index by operation, not site: unindexed calls also occur in the
+    // lexical inventory. Wildcard imports and dynamic code leave scope
+    // gaps, so absence of a declaration cannot establish an unbound name.
+    let mut unbound = vec![None; ops.len()];
+    if inventory.lexical.unsupported.is_empty() {
+        for call in &inventory.lexical.calls {
+            if call.target == Err(scope::Reason::Unbound)
+                && let Some(r) = call.reference
+                && let Some(reference) = inventory.lexical.references.get(r)
+                && reference.binding == Err(scope::Reason::Unbound)
+            {
+                unbound[call.operation] = Some(reference.operation);
+            }
+        }
+    }
+    let tree = Tree {
+        unbound,
+        ops,
+        source,
+        children,
+        inventory: &inventory,
+    };
+    let mut bodies = vec![];
+    let mut sites = vec![None; index.calls.len()];
+    let mut gaps = vec![];
+    for (n, group) in groups.iter().enumerate() {
+        let owner = n.checked_sub(1);
+        let mut current = group.last().copied();
+        let result = frontend::recover(|| {
+            if let Some(c) = fatal {
+                return Err(c);
+            }
+            let root = current.ok_or(UNSUPPORTED)?;
+            let key = owner.map_or(&index.module, |d| &index.definitions[d].key);
+            let mut state = State::new(FunctionBuilder::new(key.clone()));
+            for &i in group {
+                current = Some(i);
+                let op = &ops[i];
+                // Reject control flow before a postorder return can truncate
+                // its enclosing conditional, loop or unsupported construct.
+                if op.owner != owner
+                    || unsafe_names.contains(&i)
+                    || matches!(op.kind, Kind::Conditional | Kind::Loop | Kind::Unsupported)
+                    || (op.kind == Kind::Block && op.role != Role::Body)
+                    || (op.kind == Kind::Return && owner.is_none())
+                    || (op.kind == Kind::Assign
+                        && op.syntax == "assignment"
+                        && tree
+                            .parts(i, Role::Value)
+                            .any(|v| ops[v].kind == Kind::Assign))
+                {
+                    return Err(UNSUPPORTED);
+                }
+                if op.kind == Kind::Name && matches!(op.role, Role::Parameter | Role::Target) {
+                    state.declare(&tree, i)?;
+                }
+            }
+            current = Some(root);
+            if !matches!(ops[root].kind, Kind::Module | Kind::Function)
+                || matches!(
+                    ops[root].syntax.as_str(),
+                    "arrow_function" | "lambda" | "method_definition"
+                )
+            {
+                return Err(UNSUPPORTED);
+            }
+            for &i in group {
+                current = Some(i);
+                if let Some(result) = state.step(&tree, i)? {
+                    return state.finish(&tree, owner, i, result);
+                }
+            }
+            state.finish(&tree, owner, root, None)
+        });
+        match result {
+            Ok(body) => {
+                for (&point, src) in &body.locations {
+                    if let (Point::Instr(r), Some(site)) = (point, ops[src.operation].call) {
+                        sites[site] = Some((bodies.len(), r));
+                    }
+                }
+                bodies.push(body);
+            }
+            Err(cause) => gaps.push(Gap {
+                owner,
+                operation: current,
+                cause,
+                location: current
+                    .map(|i| ops[i].location.clone())
+                    .or_else(|| owner.map(|d| index.definitions[d].location.clone()))
+                    .unwrap_or(Location {
+                        offset: 0,
+                        line: 1,
+                        column: 1,
+                    }),
+            }),
+        }
+    }
+    let unindexed = ops
+        .iter()
+        .enumerate()
+        .filter(|(_, op)| {
+            op.call.is_none()
+                && matches!(
+                    op.syntax.as_str(),
+                    "call_expression" | "call" | "new_expression"
+                )
+        })
+        .map(|(i, _)| i)
+        .collect();
+    Ok(Lowered {
+        inventory,
+        bodies,
+        sites,
+        gaps,
+        unindexed,
+    })
+}
+
+fn slot(owner: Option<usize>) -> usize {
+    owner.map_or(0, |d| d + 1)
+}
+
+struct Tree<'a> {
+    unbound: Vec<Option<usize>>,
+    ops: &'a [Operation],
+    source: &'a str,
+    children: Vec<Vec<usize>>,
+    inventory: &'a scope::Inventory,
+}
+
+impl Tree<'_> {
+    fn text(&self, i: usize) -> &str {
+        &self.source[self.ops[i].span.clone()]
+    }
+    fn parts(&self, i: usize, role: Role) -> impl Iterator<Item = usize> + '_ {
+        self.children[i]
+            .iter()
+            .copied()
+            .filter(move |&j| self.ops[j].role == role)
+    }
+    fn one(&self, i: usize, role: Role) -> Result<usize, UnknownCause> {
+        let mut parts = self.parts(i, role);
+        let first = parts.next().ok_or(UNSUPPORTED)?;
+        if parts.next().is_some() {
+            return Err(UNSUPPORTED);
+        }
+        Ok(first)
+    }
+    fn at(&self, i: usize) -> Source {
+        Source {
+            operation: i,
+            location: self.ops[i].location.clone(),
+        }
+    }
+}
+
+struct State<'a> {
+    builder: FunctionBuilder,
+    locations: BTreeMap<Point, Source>,
+    locals: BTreeMap<&'a str, LocalId>,
+    initialized: BTreeSet<LocalId>,
+    immutable: BTreeSet<LocalId>,
+    values: BTreeMap<usize, Operand>,
+}
+
+impl<'a> State<'a> {
+    fn new(builder: FunctionBuilder) -> Self {
+        Self {
+            builder,
+            locations: BTreeMap::new(),
+            locals: BTreeMap::new(),
+            initialized: BTreeSet::new(),
+            immutable: BTreeSet::new(),
+            values: BTreeMap::new(),
+        }
+    }
+
+    // Restrict spelling lookup to a single flat local scope. No block,
+    // closure or import can supply a local value here.
+    fn declare(&mut self, t: &'a Tree<'_>, i: usize) -> Result<(), UnknownCause> {
+        let name = t.text(i);
+        let p = t.ops[i].parent.ok_or(UNSUPPORTED)?;
+        if name.contains('\\')
+            || (t.inventory.mapped.index.grammar == Grammar::Python && !name.is_ascii())
+        {
+            return Err(UNSUPPORTED);
+        }
+        if t.ops[i].role == Role::Parameter {
+            if self.locals.contains_key(name) {
+                return Err(UNSUPPORTED);
+            }
+            let id = self.builder.param(name);
+            self.locals.insert(name, id);
+            self.initialized.insert(id);
+        } else if matches!(
+            t.ops[p].syntax.as_str(),
+            "assignment" | "variable_declarator"
+        ) {
+            if self.locals.contains_key(name) {
+                return if t.ops[p].syntax == "assignment" {
+                    Ok(())
+                } else {
+                    Err(UNSUPPORTED)
+                };
+            }
+            let id = self.builder.local(name);
+            self.locals.insert(name, id);
+            if let Some(parent) = t.ops[p].parent
+                && t.children[parent]
+                    .iter()
+                    .any(|&j| t.ops[j].syntax == "const")
+            {
+                self.immutable.insert(id);
+            }
+        }
+        Ok(())
+    }
+
+    fn emit(&mut self, t: &Tree<'_>, i: usize, instr: Instr) -> Result<(), UnknownCause> {
+        if self.locations.len() >= MAX_INSTRUCTIONS {
+            return Err(UnknownCause::BudgetExceeded);
+        }
+        let block = self.builder.entry();
+        let index =
+            u32::try_from(self.locations.len()).map_err(|_| UnknownCause::BudgetExceeded)?;
+        self.locations
+            .insert(Point::Instr(InstrRef { block, index }), t.at(i));
+        self.builder.push(block, instr);
+        Ok(())
+    }
+
+    fn take(&mut self, i: usize) -> Result<Operand, UnknownCause> {
+        self.values.remove(&i).ok_or(UNSUPPORTED)
+    }
+
+    fn finish(
+        mut self,
+        t: &Tree<'_>,
+        owner: Option<usize>,
+        i: usize,
+        result: Option<Operand>,
+    ) -> Result<Body, UnknownCause> {
+        let block = self.builder.entry();
+        self.builder.terminate(block, Terminator::Return(result));
+        self.locations.insert(Point::Terminator(block), t.at(i));
+        let ir = self.builder.finish().map_err(|_| UNSUPPORTED)?;
+        Ok(Body {
+            owner,
+            ir,
+            locations: self.locations,
+        })
+    }
+
+    /// The mapper provides a bounded postorder. A read snapshots a mutable
+    /// slot before any later operand can write it.
+    fn step(&mut self, t: &Tree<'_>, i: usize) -> Result<Option<Option<Operand>>, UnknownCause> {
+        let op = &t.ops[i];
+        let value = match op.kind {
+            Kind::Trivia | Kind::Arguments | Kind::Parameters | Kind::Module | Kind::Function => {
+                return Ok(None);
+            }
+            Kind::Block if op.role == Role::Body => return Ok(None),
+            Kind::Transparent => match op.syntax.as_str() {
+                "parenthesized_expression" => self.take(t.one(i, Role::Value)?)?,
+                "required_parameter"
+                | "expression_statement"
+                | "lexical_declaration"
+                | "variable_declaration" => return Ok(None),
+                _ => return Err(UNSUPPORTED),
+            },
+            Kind::Literal => Operand::Const(literal(&op.syntax, t.text(i))?),
+            Kind::Name => {
+                if matches!(
+                    op.role,
+                    Role::Target | Role::Name | Role::Property | Role::Parameter
+                ) {
+                    return Ok(None);
+                }
+                let Some(&local) = self.locals.get(t.text(i)) else {
+                    if op.role == Role::Callee {
+                        return Ok(None);
+                    }
+                    return Err(UNSUPPORTED);
+                };
+                if !self.initialized.contains(&local) {
+                    return Err(UNSUPPORTED);
+                }
+                let dst = self.builder.temp();
+                self.emit(
+                    t,
+                    i,
+                    Instr::Assign {
+                        dst,
+                        src: Operand::Local(local),
+                    },
+                )?;
+                Operand::Local(dst)
+            }
+            Kind::Member if matches!(op.role, Role::Callee | Role::Target) => return Ok(None),
+            Kind::Member => {
+                let (obj, field) = self.member(t, i)?;
+                let dst = self.builder.temp();
+                self.emit(t, i, Instr::FieldRead { dst, obj, field })?;
+                Operand::Local(dst)
+            }
+            Kind::Assign => {
+                let target = t.one(i, Role::Target)?;
+                let mut src = self.take(t.one(i, Role::Value)?)?;
+                // Materialize large literals once even in chained assignments.
+                if matches!(src, Operand::Const(ConstValue::Str(_) | ConstValue::Num(_))) {
+                    let dst = self.builder.temp();
+                    self.emit(t, i, Instr::Assign { dst, src })?;
+                    src = Operand::Local(dst);
+                }
+                match t.ops[target].kind {
+                    Kind::Name => {
+                        let dst = *self.locals.get(t.text(target)).ok_or(UNSUPPORTED)?;
+                        if op.syntax == "assignment_expression" && !self.initialized.contains(&dst)
+                        {
+                            return Err(UNSUPPORTED);
+                        }
+                        if !self.initialized.insert(dst) && self.immutable.contains(&dst) {
+                            return Err(UNSUPPORTED);
+                        }
+                        self.emit(
+                            t,
+                            i,
+                            Instr::Assign {
+                                dst,
+                                src: src.clone(),
+                            },
+                        )?;
+                    }
+                    Kind::Member => {
+                        let (obj, field) = self.member(t, target)?;
+                        self.emit(
+                            t,
+                            i,
+                            Instr::FieldWrite {
+                                obj,
+                                field,
+                                val: src.clone(),
+                            },
+                        )?;
+                    }
+                    _ => return Err(UNSUPPORTED),
+                }
+                src
+            }
+            Kind::Call => self.call(t, i)?,
+            Kind::Return => {
+                let result = if t.parts(i, Role::Value).next().is_some() {
+                    Some(self.take(t.one(i, Role::Value)?)?)
+                } else {
+                    None
+                };
+                return Ok(Some(result));
+            }
+            _ => return Err(UNSUPPORTED),
+        };
+        self.values.insert(i, value);
+        Ok(None)
+    }
+
+    fn member(&mut self, t: &Tree<'_>, i: usize) -> Result<(Operand, Field), UnknownCause> {
+        let obj = self.take(t.one(i, Role::Receiver)?)?;
+        let property = t.one(i, Role::Property)?;
+        if t.ops[property].kind != Kind::Name {
+            return Err(UNSUPPORTED);
+        }
+        Ok((obj, Field::new(t.text(property))))
+    }
+
+    fn call(&mut self, t: &Tree<'_>, i: usize) -> Result<Operand, UnknownCause> {
+        let c = t.one(i, Role::Callee)?;
+        let callee = match t.ops[c].kind {
+            Kind::Member => {
+                let (obj, field) = self.member(t, c)?;
+                Callee::Opaque {
+                    reason: OpaqueReason::MethodOnValue,
+                    name: field.as_str().into(),
+                    receiver: Some(obj),
+                }
+            }
+            Kind::Name if !self.locals.contains_key(t.text(c)) => {
+                if t.unbound[i] != Some(c) {
+                    return Err(UNSUPPORTED);
+                }
+                Callee::Opaque {
+                    reason: OpaqueReason::UnresolvedGlobal,
+                    name: t.text(c).into(),
+                    receiver: None,
+                }
+            }
+            _ => Callee::Dynamic(self.take(c)?),
+        };
+        let arguments = t.one(i, Role::Arguments)?;
+        let args = t
+            .parts(arguments, Role::Argument)
+            .map(|j| self.take(j))
+            .collect::<Result<Vec<_>, _>>()?;
+        let site = t.inventory.mapped.index.calls[t.ops[i].call.ok_or(UNSUPPORTED)?]
+            .key
+            .clone();
+        let dst = self.builder.temp();
+        self.emit(
+            t,
+            i,
+            Instr::Call {
+                dst,
+                callee,
+                args,
+                site,
+            },
+        )?;
+        Ok(Operand::Local(dst))
+    }
+}
+
+fn literal(syntax: &str, text: &str) -> Result<ConstValue, UnknownCause> {
+    Ok(match syntax {
+        "number" | "float" | "integer" => ConstValue::Num(text.into()),
+        "true" => ConstValue::Bool(true),
+        "false" => ConstValue::Bool(false),
+        "none" | "null" => ConstValue::Null,
+        "string"
+            if text.len() >= 2
+                && text.starts_with(['\'', '"'])
+                && !text.contains('\\')
+                && !text.starts_with("'''")
+                && !text.starts_with("\"\"\"") =>
+        {
+            ConstValue::Str(text[1..text.len() - 1].into())
+        }
+        _ => return Err(UNSUPPORTED),
+    })
+}

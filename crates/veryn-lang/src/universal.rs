@@ -1,0 +1,180 @@
+//! Syntax inventory only. Names and qualifiers are observations, never resolved bindings.
+mod registry;
+mod syntax;
+mod walk;
+
+use crate::frontend;
+pub use crate::prescan::{MAX_BYTES, MAX_DEPTH};
+pub use registry::{Grammar, PARSER_VERSION, REGISTRY, SourceKind, classify};
+use std::ops::{ControlFlow, Range};
+use tree_sitter::{ParseOptions, Parser, Tree};
+use veryn_core::{
+    evidence::UnknownCause,
+    id::{RepoPath, SemanticKey, SiteKey},
+};
+
+pub const MAX_NODES: usize = 200_000;
+pub const MAX_PROGRESS_CHECKS: usize = 100_000;
+/// Bound the aggregate cost of duplicating paths and qualified names.
+pub const MAX_KEY_BYTES: usize = 8 * 1024 * 1024;
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Location {
+    pub offset: usize,
+    pub line: usize,
+    /// One-based UTF-8 byte column.
+    pub column: usize,
+}
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Definition {
+    pub key: SemanticKey,
+    pub location: Location,
+    pub span: Range<usize>,
+}
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Call {
+    pub key: SiteKey,
+    /// None denotes a dynamic target. No name is inferred from its arguments.
+    pub name: Option<String>,
+    /// Simple syntactic receiver, if available.
+    pub qualifier: Option<String>,
+    pub location: Location,
+    pub span: Range<usize>,
+}
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Diagnostic {
+    pub cause: UnknownCause,
+    pub location: Location,
+}
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SyntaxIndex {
+    pub grammar: Grammar,
+    pub module: SemanticKey,
+    pub definitions: Vec<Definition>,
+    pub calls: Vec<Call>,
+    pub diagnostics: Vec<Diagnostic>,
+    pub complete: bool,
+}
+
+pub type Outcome = Result<SyntaxIndex, UnknownCause>;
+
+pub fn index(grammar: Grammar, path: &RepoPath, bytes: &[u8]) -> Outcome {
+    index_batch(&[(grammar, path, bytes)])
+        .pop()
+        .unwrap_or(Err(UnknownCause::FrontendPanic))
+}
+
+pub fn index_batch(files: &[(Grammar, &RepoPath, &[u8])]) -> Vec<Outcome> {
+    with_index(files, |index, _| index)
+}
+
+pub(crate) fn with_index<T: Send>(
+    files: &[(Grammar, &RepoPath, &[u8])],
+    finish: impl FnMut(SyntaxIndex, tree_sitter::Node<'_>) -> T + Send,
+) -> Vec<Result<T, UnknownCause>> {
+    batch(files, parse, finish)
+}
+
+pub(crate) fn batch<T: Send>(
+    files: &[(Grammar, &RepoPath, &[u8])],
+    mut parser: impl FnMut(Grammar, &[u8]) -> Result<Tree, UnknownCause> + Send,
+    mut finish: impl FnMut(SyntaxIndex, tree_sitter::Node<'_>) -> T + Send,
+) -> Vec<Result<T, UnknownCause>> {
+    let inputs: Vec<_> = files
+        .iter()
+        .map(|&(_, path, bytes)| (path, bytes))
+        .collect();
+    let mut grammars = files.iter().map(|f| f.0);
+    frontend::worker(&inputs, move |path, bytes| {
+        let grammar = grammars.next().ok_or(UnknownCause::FrontendPanic)?;
+        let text = check(bytes)?;
+        let tree = parser(grammar, bytes)?;
+        let root = tree.root_node();
+        let index = walk::collect(grammar, path, text, root)?;
+        Ok(finish(index, root))
+    })
+}
+
+// Tree-sitter uses a heap stack. Bound delimiter nesting conservatively even
+// inside literals, then count actual CST depth and nodes independently.
+fn check(bytes: &[u8]) -> Result<&str, UnknownCause> {
+    if bytes.len() > MAX_BYTES {
+        return Err(UnknownCause::SkippedFile);
+    }
+    let text = std::str::from_utf8(bytes).map_err(|_| UnknownCause::SkippedFile)?;
+    let mut depth = 0usize;
+    for b in bytes {
+        match b {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        if depth > MAX_DEPTH {
+            return Err(UnknownCause::DepthCap);
+        }
+    }
+    Ok(text)
+}
+
+pub(crate) fn parse(grammar: Grammar, bytes: &[u8]) -> Result<Tree, UnknownCause> {
+    let mut parser = Parser::new();
+    parser
+        .set_language(&grammar.language())
+        .map_err(|_| UnknownCause::UnsupportedConstruct)?;
+    let mut checks = 0;
+    let mut limit = |_: &tree_sitter::ParseState| {
+        checks += 1;
+        if checks > MAX_PROGRESS_CHECKS {
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
+        }
+    };
+    let options = ParseOptions::new().progress_callback(&mut limit);
+    parser
+        .parse_with_options(
+            &mut |offset, _| bytes.get(offset..).unwrap_or_default(),
+            None,
+            Some(options),
+        )
+        .ok_or(UnknownCause::BudgetExceeded)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn caps_precede_dispatch_and_worker_survives_panic() {
+        let p = RepoPath::new("sample.py").unwrap();
+        let mut entered = Vec::new();
+        let results = batch(
+            &[
+                (Grammar::Java, &p, &vec![b' '; MAX_BYTES + 1]),
+                (Grammar::Go, &p, &vec![b'('; MAX_DEPTH + 1]),
+                (Grammar::Rust, &p, &[255]),
+                (Grammar::Lua, &p, b""),
+                (Grammar::Python, &p, b"ok()"),
+            ],
+            |g, b| {
+                entered.push(g);
+                assert_ne!(g, Grammar::Lua);
+                parse(g, b)
+            },
+            |index, _| index,
+        );
+        assert_eq!(entered, [Grammar::Lua, Grammar::Python]);
+        assert_eq!(
+            results[..4],
+            [
+                Err(UnknownCause::SkippedFile),
+                Err(UnknownCause::DepthCap),
+                Err(UnknownCause::SkippedFile),
+                Err(UnknownCause::FrontendPanic)
+            ]
+        );
+        assert_eq!(
+            results[4].as_ref().unwrap().calls[0].name.as_deref(),
+            Some("ok")
+        );
+    }
+}
