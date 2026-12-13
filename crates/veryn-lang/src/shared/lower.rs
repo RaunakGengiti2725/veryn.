@@ -1,6 +1,7 @@
 //! Structured syntax lowering. Each body is an independent transaction.
 //! Calls keep their syntax identities and have no policy classification.
 use super::{Grammar, Kind, Location, Operation, RepoPath, Role, UnknownCause, frontend, scope};
+use crate::ts::lower::{LiteralArg, LiteralKind};
 use std::collections::{BTreeMap, BTreeSet};
 use veryn_core::ir::{
     BlockId, Callee, ConstValue, Field, FunctionBuilder, FunctionIr, Instr, InstrRef, LocalId,
@@ -25,6 +26,10 @@ pub struct Lowered {
     pub gaps: Vec<Gap>,
     /// Parallel to the original calls. None includes unreachable calls.
     pub sites: Vec<Option<(usize, InstrRef)>>,
+    /// Direct literal arguments of committed calls, by original call index
+    /// and zero-based positional slot. Both instruction references are local
+    /// to the body named by the corresponding entry in `sites`.
+    pub literals: BTreeMap<usize, BTreeMap<usize, LiteralArg>>,
     /// Invocation operations for which the syntax index has no site.
     pub unindexed: Vec<usize>,
 }
@@ -151,6 +156,7 @@ pub fn lower(grammar: Grammar, path: &RepoPath, bytes: &[u8]) -> Result<Lowered,
         .map(|u| (u.span.start, u.span.end))
         .collect();
     let mut bodies = vec![];
+    let mut literals = BTreeMap::new();
     let mut sites = vec![None; index.calls.len()];
     let mut gaps = vec![];
     for (n, group) in groups.iter().enumerate() {
@@ -308,15 +314,32 @@ pub fn lower(grammar: Grammar, path: &RepoPath, bytes: &[u8]) -> Result<Lowered,
         }
         match result {
             Ok(body) => {
+                let arrays: BTreeMap<_, _> = body
+                    .locations
+                    .iter()
+                    .filter_map(|(&point, src)| {
+                        let Point::Instr(at) = point else { return None };
+                        let Instr::Alloc {
+                            dst,
+                            kind: veryn_core::ir::AllocKind::Array(_),
+                        } = &body.ir.blocks()[at.block.index()].instrs()[at.index as usize]
+                        else {
+                            return None;
+                        };
+                        Some((src.operation, (at, *dst)))
+                    })
+                    .collect();
                 for (&point, src) in &body.locations {
                     // A chain test and its join can share the call's location.
                     if let (Point::Instr(r), Some(site)) = (point, ops[src.operation].call)
-                        && matches!(
-                            body.ir.blocks()[r.block.index()].instrs()[r.index as usize],
-                            Instr::Call { .. }
-                        )
+                        && let Instr::Call { args, .. } =
+                            &body.ir.blocks()[r.block.index()].instrs()[r.index as usize]
                     {
                         sites[site] = Some((bodies.len(), r));
+                        let slots = tree.literal_args(src.operation, r, args, &arrays);
+                        if !slots.is_empty() {
+                            literals.insert(site, slots);
+                        }
                     }
                 }
                 bodies.push(body);
@@ -352,6 +375,7 @@ pub fn lower(grammar: Grammar, path: &RepoPath, bytes: &[u8]) -> Result<Lowered,
         inventory,
         bodies,
         sites,
+        literals,
         gaps,
         unindexed,
     })
@@ -373,6 +397,54 @@ struct Tree<'a> {
 }
 
 impl Tree<'_> {
+    // Follow syntax, not the value's history. Even a local holding a
+    // freshly allocated array is not itself a literal argument.
+    fn literal_args(
+        &self,
+        op: usize,
+        call: InstrRef,
+        args: &[Operand],
+        arrays: &BTreeMap<usize, (InstrRef, LocalId)>,
+    ) -> BTreeMap<usize, LiteralArg> {
+        let mut slots = BTreeMap::new();
+        let Ok(arguments) = self.one(op, Role::Arguments) else {
+            return slots;
+        };
+        for (slot, (mut i, arg)) in self.parts(arguments, Role::Argument).zip(args).enumerate() {
+            while self.ops[i].kind == Kind::Transparent
+                && matches!(
+                    self.ops[i].syntax.as_str(),
+                    "parenthesized_expression"
+                        | "as_expression"
+                        | "satisfies_expression"
+                        | "non_null_expression"
+                )
+            {
+                let Ok(inner) = self.one(i, Role::Value) else {
+                    break;
+                };
+                i = inner;
+            }
+            let kind = match arg {
+                Operand::Const(ConstValue::Str(_)) if self.ops[i].syntax == "string" => {
+                    LiteralKind::String
+                }
+                Operand::Local(local) => {
+                    let Some(&(at, dst)) = arrays.get(&i) else {
+                        continue;
+                    };
+                    if dst != *local {
+                        continue;
+                    }
+                    LiteralKind::DenseArray(at)
+                }
+                _ => continue,
+            };
+            slots.insert(slot, LiteralArg { call, kind });
+        }
+        slots
+    }
+
     fn text(&self, i: usize) -> &str {
         &self.source[self.ops[i].span.clone()]
     }
@@ -584,7 +656,7 @@ impl<'a> State<'a> {
             return Ok(None);
         }
         let value = match op.kind {
-            Kind::Arguments if matches!(op.syntax.as_str(), "array" | "list") => {
+            Kind::Arguments if matches!(op.syntax.as_str(), "array" | "list" | "tuple") => {
                 let elements = t
                     .parts(i, Role::Argument)
                     .map(|j| self.take(j))

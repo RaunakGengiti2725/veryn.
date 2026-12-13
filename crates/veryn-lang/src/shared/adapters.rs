@@ -142,7 +142,7 @@ fn production_allowed(grammar: Grammar, rule: &Rule) -> bool {
         (Parameters, "formal_parameters") => ts,
         (Parameters, "parameters" | "lambda_parameters") => py,
         (Arguments, "arguments" | "array") => ts,
-        (Arguments, "list") => py,
+        (Arguments, "list" | "tuple") => py,
         (Arguments, "argument_list") => py || grammar == Java,
         (Arguments, "value_arguments") => grammar == Kotlin,
         (Name, "identifier") => common || matches!(grammar, Java | Kotlin),
