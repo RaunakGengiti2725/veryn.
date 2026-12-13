@@ -5,6 +5,7 @@
 pub mod closure;
 pub mod compile;
 pub mod dm;
+mod finally;
 mod loader;
 pub mod must;
 pub mod transfer;

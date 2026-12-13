@@ -7,10 +7,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use veryn_core::evidence::{Location, UnknownCause};
 use veryn_core::fact::{InvalidationKind, PredicateKind};
 use veryn_core::id::SiteKey;
-use veryn_core::ir::{BlockId, Callee, Instr, InstrRef, Point, Terminator};
+use veryn_core::ir::{BlockId, Callee, Instr, InstrRef, PendingKind, Point, Terminator};
 
 use super::closure::Closure;
 use super::compile::{Context, Error, Goal, Resource};
+use super::finally::{Finally, Frames};
 use super::transfer::{
     CallClass, CallModel, Flow, Pending, Transfer, When, affected, killed, killed_with, mentions,
     value_at,
@@ -32,7 +33,16 @@ pub struct Taint {
 pub(super) enum Decision {
     Branch(bool),
     RegionFailure(u32),
-    Completion { at: InstrRef, normal: bool },
+    Completion {
+        at: InstrRef,
+        normal: bool,
+    },
+    /// Entering a shared finalizer, or resuming the pending completion
+    /// that entered it, at the block's terminator.
+    Finally {
+        enter: bool,
+        kind: PendingKind,
+    },
 }
 
 /// One segment of an entry-rooted path. The final segment stops at the sink.
@@ -396,7 +406,7 @@ impl Inputs {
 }
 
 type ResultKey = (ValueId, When);
-type StateKey = (Path, BTreeSet<ResultKey>, BTreeSet<Option<Scope>>);
+type StateKey = (Frames, Path, BTreeSet<ResultKey>, BTreeSet<Option<Scope>>);
 
 /// Pending results may be invalidated by an impure non-guard before any
 /// permission is live. Their sites matter only if the result is used.
@@ -1325,6 +1335,8 @@ struct Prev {
 
 struct Node {
     block: BlockId,
+    /// Finalizer context. States in different contexts never merge.
+    frames: Frames,
     path: Path,
     history: History,
     prev: Option<Prev>,
@@ -1376,6 +1388,7 @@ impl Work {
             .deferred
             .retain(|key, _| node.path.pending.contains_key(key));
         let key = (
+            node.frames.clone(),
             node.path.clone(),
             node.history.deferred.keys().copied().collect(),
             node.history
@@ -1553,8 +1566,10 @@ pub(super) fn solve(
     let projection = projection_root(vn, goal);
     path.inputs.retry = completion_retry(cx, vn, projection.unwrap_or(goal.resource));
     path.inputs.projection = projection;
+    let mut finally = Finally::new(cx.function, limits.max_finally_contexts);
     let entry = Node {
         block: cx.function.entry(),
+        frames: Frames::new(),
         path,
         history: History::default(),
         prev: None,
@@ -1569,6 +1584,7 @@ pub(super) fn solve(
     while let Some((pos, id)) = work.queue.pop_first() {
         let node = &work.nodes[id];
         let block = node.block;
+        let frames = node.frames.clone();
         let body = &cx.function.blocks()[block.index()];
         let mut path = node.path.clone();
         let mut history = node.history.clone();
@@ -1637,8 +1653,15 @@ pub(super) fn solve(
                     prefix
                         .interval
                         .record_kills(at, &live, failed.coverage(vn, goal));
+                    let context = match finally.edge(&frames, term, *unwind) {
+                        Ok(Some(context)) => context,
+                        // A failure edge is ordinary; never drop it silently.
+                        Ok(None) => return Ok(Err(UnknownCause::UnsupportedConstruct)),
+                        Err(cause) => return Ok(Err(cause)),
+                    };
                     let next = Node {
                         block: *unwind,
+                        frames: context,
                         path: failed,
                         history: causes,
                         prev: Some(Prev {
@@ -1677,6 +1700,12 @@ pub(super) fn solve(
             if !relevant.contains(&target) {
                 continue;
             }
+            // Only the current context's continuation is a real path.
+            let context = match finally.edge(&frames, term, target) {
+                Ok(Some(context)) => context,
+                Ok(None) => continue,
+                Err(cause) => return Ok(Err(cause)),
+            };
             let normal = edge == 0;
             let (mut successor, mut causes) = match &completion {
                 Some((_, _, _, Some(unstored))) if !normal => unstored.clone(),
@@ -1716,6 +1745,23 @@ pub(super) fn solve(
                     }
                 }
             }
+            match term {
+                Terminator::EnterFinally { kind, .. } => {
+                    segment.decision = Some(Decision::Finally {
+                        enter: true,
+                        kind: *kind,
+                    });
+                }
+                Terminator::ExitFinally { .. } => {
+                    // `edge` succeeded, so the top frame is this body's.
+                    let Some(kind) = frames.last().and_then(|(_, resume)| finally.kind(*resume))
+                    else {
+                        return Ok(Err(UnknownCause::UnsupportedConstruct));
+                    };
+                    segment.decision = Some(Decision::Finally { enter: false, kind });
+                }
+                _ => {}
+            }
             let prev = Prev {
                 parent: id,
                 segment,
@@ -1723,6 +1769,7 @@ pub(super) fn solve(
             };
             let next = Node {
                 block: target,
+                frames: context,
                 path: successor,
                 history: causes,
                 prev: Some(prev),
