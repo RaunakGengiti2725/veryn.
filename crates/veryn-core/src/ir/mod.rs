@@ -7,7 +7,7 @@
 //!
 //! - Instructions: [`Instr`] (`Assign`, `Call`, `Await`, `FieldRead`, `FieldWrite`, `Alloc`,
 //!   `Unsupported`).
-//! - Terminators: [`Terminator`] (`Goto`, `Branch`, `Completion`, `Region`, `Return`, `Throw`, `Unknown`).
+//! - Terminators: [`Terminator`] (`Goto`, `Branch`, `Completion`, `Region`, `EnterFinally`, `ExitFinally`, `Return`, `Throw`, `Unknown`).
 //! - Operands: [`Operand`] (`Local`, `Const`, `This`).
 //!
 //! Functions are built with [`FunctionBuilder`], which validates the graph and computes the
@@ -18,6 +18,8 @@
 
 mod builder;
 mod completion;
+mod finally;
+pub use finally::{Finalizer, FinalizerId, PendingKind};
 mod print;
 #[cfg(test)]
 mod tests;
@@ -328,6 +330,24 @@ impl Instr {
 /// How a block ends (§7.3).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Terminator {
+    /// Suspend a completion until this finalizer finishes normally.
+    EnterFinally {
+        /// Body to run.
+        finalizer: FinalizerId,
+        /// Suspended action.
+        kind: PendingKind,
+        /// Continuation private to this entering site.
+        resume: BlockId,
+        /// Checked copy of the table entry for structural traversal.
+        entry: BlockId,
+    },
+    /// Resume only the matching top frame.
+    ExitFinally {
+        /// Body being left.
+        finalizer: FinalizerId,
+        /// Structural successors in entering block order.
+        resumes: std::sync::Arc<[BlockId]>,
+    },
     /// Continue at a block.
     Goto(BlockId),
     /// Continue at `then_` if `cond` is truthy, else at `else_`.
@@ -372,8 +392,12 @@ pub enum Terminator {
 
 impl Terminator {
     /// The successors, in order (true before false, normal before unwind).
+    /// Enter lists only the body entry. Exit over-approximates with all
+    /// resumes for this body. Concrete paths must use the entering frame.
     pub fn successors(&self) -> Vec<BlockId> {
         match self {
+            Self::EnterFinally { entry, .. } => vec![*entry],
+            Self::ExitFinally { resumes, .. } => resumes.to_vec(),
             Self::Goto(target) => vec![*target],
             Self::Branch { then_, else_, .. } => vec![*then_, *else_],
             Self::Completion { normal, unwind } | Self::Region { normal, unwind, .. } => {
@@ -445,6 +469,7 @@ pub enum FunctionCoverage {
 /// One lowered function (§7.3).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct FunctionIr {
+    finalizers: Vec<Finalizer>,
     key: SemanticKey,
     locals: Vec<LocalName>,
     params: Vec<LocalId>,
@@ -453,6 +478,10 @@ pub struct FunctionIr {
 }
 
 impl FunctionIr {
+    /// Finalizers in declaration order.
+    pub fn finalizers(&self) -> &[Finalizer] {
+        &self.finalizers
+    }
     /// The function's persistent identity.
     pub fn key(&self) -> &SemanticKey {
         &self.key
@@ -615,6 +644,33 @@ impl ModuleIr {
 /// Why IR could not be built.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum IrError {
+    /// Invalid table entry or reference.
+    #[error("invalid finalizer f{0}")]
+    InvalidFinalizer(u32),
+    /// A derived successor cache disagrees with the table or entering sites.
+    #[error("incorrect finalizer cache in bb{0}")]
+    FinalizerCache(u32),
+    /// Body ownership must form a forest.
+    #[error("recursive finalizer f{0}")]
+    RecursiveFinalizer(u32),
+    /// No edges into a body except its own enter.
+    #[error("invalid finalizer edge bb{0} -> bb{1}")]
+    InvalidBodyEdge(u32, u32),
+    /// A finalizer exit belongs to its body.
+    #[error("invalid finalizer exit in bb{0}")]
+    InvalidExit(u32),
+    /// Two entering sites share a continuation.
+    #[error("shared resume bb{0}")]
+    SharedResume(u32),
+    /// A continuation has an ordinary predecessor.
+    #[error("extra predecessor of resume bb{0}")]
+    ResumePredecessor(u32),
+    /// Continuation does not implement the pending action.
+    #[error("wrong continuation at bb{0}")]
+    ResumeKind(u32),
+    /// Return or throw value was not saved on entry.
+    #[error("payload {0} unavailable at bb{1}")]
+    UnavailablePayload(u32, u32),
     /// A block was never given a terminator.
     #[error("block bb{0} has no terminator")]
     Unterminated(u32),

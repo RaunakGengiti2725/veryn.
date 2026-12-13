@@ -1354,6 +1354,7 @@ dependencies = [
  "serde",
  "serde_json",
  "veryn-core",
+ "veryn-lang",
  "veryn-store",
  "veryn-verify",
 ]

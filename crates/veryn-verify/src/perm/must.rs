@@ -114,6 +114,7 @@ pub fn analyze(
     policy: &Policy,
     budget: Budget,
 ) -> Result<Analysis, UnknownCause> {
+    super::compile::supported_control(function)?;
     with_principal(function, policy, budget, None, None, None, None)
 }
 
