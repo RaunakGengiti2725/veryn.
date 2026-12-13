@@ -43,7 +43,7 @@ const EXPECTS: &[Expect] = &[
 pub static LANG: Lang = Lang {
     grammar: "csharp",
     decl: "internal static void ",
-    container: "class ",
+    container: Some("class "),
     braced_container: true,
     qualifier: Qualifier::Identifier,
     nil_error: false,

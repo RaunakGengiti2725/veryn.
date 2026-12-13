@@ -50,7 +50,7 @@ const EXPECTS: &[Expect] = &[
 pub static LANG: Lang = Lang {
     grammar: "java",
     decl: "static void ",
-    container: "class ",
+    container: Some("class "),
     braced_container: true,
     qualifier: Qualifier::Identifier,
     nil_error: false,
