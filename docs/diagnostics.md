@@ -50,6 +50,62 @@ inventory. `unknown_observations` includes observations without locations.
 The final two counts cover all unmodeled sinks and all obligations.
 Zero obligations do not establish that the code passed a check.
 
+## Statistics file
+
+Use `--stats-out <path>` after `--format` to write counts without changing
+the report on stdout. For example, from the repository root:
+
+```sh
+veryn analyze fixtures/universal/mixed --format json --stats-out mixed.stats.json
+```
+
+The path is relative to the current working directory. Choose a path outside
+the analyzed folder. The command captures the folder before writing, but a
+later run can count the output file as an input. The command replaces an
+existing file. Specify the option once, with a separate, nonempty path that
+does not start with `-`.
+
+The file contains one line of canonical JSON ending in a newline. `schema`
+is `veryn-stats/1`. The counts come from the full project report regardless
+of stdout format or `--coverage`. `policy` copies `policy_status`.
+`enumeration_complete` and `lower_bound` copy the project coverage flags.
+**When `lower_bound` is true, treat every count as a lower bound.**
+
+`discovery` describes the syntax inventory across all languages:
+
+- `files` counts file rows. `files_by_status` groups them by `indexed`,
+  `partial`, `failed`, or `skipped`, including zero counts. `file_causes`
+  counts each file once per distinct cause. A file with two causes counts
+  under both. `diagnostics` counts individual file diagnostics by cause.
+- `languages` maps each language to its coverage row's `files`, `functions`,
+  `sink_sites`, `unanalyzed_sink_sites`, and `enumeration_complete`.
+- `functions`, `sink_sites`, `unanalyzed_sink_sites`, `unmatched_calls`, and
+  `dynamic_calls` copy project coverage totals. `excluded_dirs` and
+  `non_source` count entries in the corresponding coverage collections.
+- `syntax_sinks` groups syntax sink observations by state, currently
+  `Unknown(UnsupportedLanguage)`. `syntax_guards` counts guard observations.
+  These guards are hints, never evidence.
+
+`deep` is `null` when the report has no deep analysis. Otherwise it contains
+only the deep analysis subtotal. Do not add it to `discovery`.
+
+- `obligations` counts obligations. `obligations_by_state` groups them by
+  evidence class, with `Unresolved` for tasks without a class. It includes
+  zero counts for all classes and `Unresolved`.
+- `unknown_obligation_causes` counts Unknown obligations once per listed
+  cause. `unknowns_by_cause` instead groups entries in the analysis's
+  `unknowns` collection by cause.
+- `functions` counts deep function records. `functions_by_coverage` groups
+  them by `Complete`, `Partial`, or `Unknown`, including zero counts.
+- `skipped_files_by_reason` groups skipped files in the deep coverage
+  inventory by reason. `unmodeled_sinks` and `unknown_functions` count
+  entries in the inventory sets of those names.
+
+Invalid options return 64. Capture or analysis errors return 1 before the
+command writes statistics. If the statistics write fails, the command reports
+the error on stderr, leaves stdout empty, and returns 1. A partial file may
+remain.
+
 ## Paths and exit codes
 
 Paths are repository-relative UTF-8. Spaces stay literal. Percent signs,
