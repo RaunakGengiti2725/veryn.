@@ -140,7 +140,17 @@ pub(super) fn collect(g: Grammar, path: &RepoPath, s: &str, root: Node<'_>) -> O
                 }
                 _ => false,
             };
-        if region_start || opaque_macro {
+        let orphan = matches!(g, Grammar::C | Grammar::Cpp)
+            && n.kind() == "preproc_call"
+            && n.child_by_field_name("directive")
+                .and_then(|d| text(d, s).strip_prefix('#'))
+                .is_some_and(|name| {
+                    matches!(
+                        name.trim_start_matches([' ', '\t']),
+                        "else" | "elif" | "elifdef" | "elifndef" | "endif"
+                    )
+                });
+        if region_start || opaque_macro || orphan {
             result.complete = false;
             result.diagnostics.push(Diagnostic {
                 cause: UnknownCause::UnsupportedConstruct,
