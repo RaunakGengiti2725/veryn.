@@ -238,11 +238,83 @@ fn lower_shadow_must_not_import() {
         for s in [
             "requirePublisher(user,doc); var requirePublisher=hooks.lookup('p');",
             "const {requirePublisher}=hooks; requirePublisher(user,doc);",
-            "const requirePublisher=hooks.lookup('p'); const f=()=>requirePublisher(user,doc);",
         ] {
             writeln!(std::io::stdout().lock(), "{g:?} {s}").unwrap();
             gap(&sample(g, "hooks", s, ""), "requirePublisher");
         }
+        let u = sample(
+            g,
+            "hooks",
+            "const requirePublisher=hooks.lookup('p'); const f=()=>requirePublisher(user,doc);",
+            "",
+        );
+        let child = body(&u, 1);
+        let parent = body(&u, 0);
+        let key = |name: &str| {
+            veryn_core::id::SemanticKey::new(RepoPath::new("src/demo").unwrap(), name.to_owned(), 0)
+                .unwrap()
+        };
+        assert_eq!(child.ir.key(), &key("run::f"));
+        assert_eq!(parent.ir.key(), &key("run"));
+        assert_eq!(
+            u.sites,
+            [
+                Some((
+                    0,
+                    InstrRef {
+                        block: parent.ir.entry(),
+                        index: 1
+                    }
+                )),
+                None
+            ]
+        );
+        for b in &u.bodies {
+            for instr in b.ir.blocks().iter().flat_map(|block| block.instrs()) {
+                if let Instr::Call { callee, .. } = instr {
+                    assert!(
+                        !matches!(callee, Callee::Local(_) | Callee::Import { .. }),
+                        "{callee:?}"
+                    );
+                }
+            }
+        }
+        assert_eq!(child.ir.blocks().len(), 1);
+        let block = &child.ir.blocks()[0];
+        assert!(block.instrs().is_empty());
+        assert_eq!(
+            block.terminator(),
+            &Terminator::Unknown(UnsupportedReason::Expression)
+        );
+        let at = child.locations[&Point::Terminator(child.ir.entry())].operation;
+        let op = &u.inventory.mapped.operations[at];
+        assert_eq!(op.owner, Some(1));
+        assert_eq!(op.span, 164..180);
+        assert_eq!(parent.ir.blocks().len(), 1);
+        let block = &parent.ir.blocks()[0];
+        assert_eq!(block.terminator(), &Terminator::Return(None));
+        let [
+            Instr::Assign { .. },
+            Instr::Call {
+                callee: Callee::Opaque { name, .. },
+                ..
+            },
+            Instr::Assign { .. },
+            Instr::Alloc {
+                kind: AllocKind::Closure { func, captures },
+                ..
+            },
+            Instr::Assign { .. },
+        ] = block.instrs()
+        else {
+            panic!("{block:?}")
+        };
+        assert_eq!(name, "lookup");
+        assert_eq!(func, child.ir.key());
+        assert_eq!(
+            captures.iter().map(|id| id.index()).collect::<Vec<_>>(),
+            [0, 1, 3]
+        );
         gap(
             &unit(g, "if(flag){function x(){}} function run(x){x(1);}", ""),
             "x",

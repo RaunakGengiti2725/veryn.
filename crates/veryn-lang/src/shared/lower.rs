@@ -10,6 +10,7 @@ use veryn_core::ir::{
 mod branches;
 mod chain;
 mod cleanup;
+mod closures;
 mod failures;
 use veryn_core::ir::PendingKind;
 mod provenance;
@@ -65,8 +66,8 @@ pub fn lower(grammar: Grammar, path: &RepoPath, bytes: &[u8]) -> Result<Lowered,
         if let Some(p) = op.parent {
             in_loop[i] = op.owner == ops[p].owner && (in_loop[p] || ops[p].kind == Kind::Loop);
             children[p].push(i);
-            // A declaration has its own body. A nested expression also
-            // needs a value in the enclosing body, which we cannot supply.
+            // Check expression boundaries in their enclosing owner as well.
+            // Named declarations are bound separately after slot allocation.
             if op.owner != ops[p].owner && (op.kind != Kind::Function || op.role != Role::Statement)
             {
                 groups[slot(ops[p].owner)].push(i);
@@ -133,6 +134,7 @@ pub fn lower(grammar: Grammar, path: &RepoPath, bytes: &[u8]) -> Result<Lowered,
         }
     }
     let mut tree = Tree {
+        closures: closures::Plan::new(&inventory, source)?,
         chains: chain::Chains::new(ops, &children),
         proof: Default::default(),
         unbound,
@@ -142,6 +144,12 @@ pub fn lower(grammar: Grammar, path: &RepoPath, bytes: &[u8]) -> Result<Lowered,
         inventory: &inventory,
     };
     tree.prove(&mut unsafe_names);
+    let displaced: BTreeSet<_> = mapped
+        .unsupported
+        .iter()
+        .filter(|u| matches!(u.syntax.as_str(), "function_expression" | "arrow_function"))
+        .map(|u| (u.span.start, u.span.end))
+        .collect();
     let mut bodies = vec![];
     let mut sites = vec![None; index.calls.len()];
     let mut gaps = vec![];
@@ -153,17 +161,71 @@ pub fn lower(grammar: Grammar, path: &RepoPath, bytes: &[u8]) -> Result<Lowered,
                 return Err(c);
             }
             let root = current.ok_or(UNSUPPORTED)?;
+            if tree.closures.deferred.contains(&root) {
+                return Err(UNSUPPORTED);
+            }
+            if let Some(&i) = tree.closures.definition_gaps.get(&owner) {
+                current = Some(i);
+                return Err(UNSUPPORTED);
+            }
+            if let Some(i) = owner.and_then(|d| tree.closures.invalid_await.get(&d)) {
+                current = Some(*i);
+                return Err(UNSUPPORTED);
+            }
             let key = owner.map_or(&index.module, |d| &index.definitions[d].key);
             let mut state = State::new(FunctionBuilder::new(key.clone()));
             for &i in group {
+                let op = &ops[i];
+                if op.kind == Kind::Function && displaced.contains(&(op.span.start, op.span.end)) {
+                    current = Some(i);
+                    if op.owner == owner {
+                        return Err(UNSUPPORTED);
+                    }
+                    return state.stopped(
+                        &tree,
+                        owner,
+                        i,
+                        veryn_core::ir::UnsupportedReason::Expression,
+                    );
+                }
+            }
+            if let Some(&i) = owner.and_then(|d| tree.closures.dynamic.get(&d)) {
+                return state.stopped(
+                    &tree,
+                    owner,
+                    i,
+                    veryn_core::ir::UnsupportedReason::DynamicCode,
+                );
+            }
+            if let Some(d) = owner
+                && let Some(&i) = tree.closures.stops.get(&d)
+            {
+                return state.stopped(
+                    &tree,
+                    owner,
+                    i,
+                    veryn_core::ir::UnsupportedReason::Expression,
+                );
+            }
+            for &i in group {
                 current = Some(i);
+                if ops[i].owner != owner
+                    && ops[i].kind == Kind::Function
+                    && (owner.is_some()
+                        || matches!(
+                            ops[i].syntax.as_str(),
+                            "arrow_function" | "function_expression" | "lambda"
+                        ))
+                {
+                    continue;
+                }
                 let op = &ops[i];
                 if tree.proof.skip.contains(&i) || tree.proof.computed.contains_key(&i) {
                     continue;
                 }
                 // Validate the entire owner, including unreachable syntax.
                 if op.owner != owner
-                    || unsafe_names.contains(&i)
+                    || (unsafe_names.contains(&i) && !tree.closures.storage.contains(&i))
                     // Lexical declarations require a new binding on every trip.
                     || (in_loop[i] && op.syntax == "lexical_declaration")
                     || (!in_loop[i] && matches!(op.kind,Kind::Break|Kind::Continue))
@@ -192,14 +254,54 @@ pub fn lower(grammar: Grammar, path: &RepoPath, bytes: &[u8]) -> Result<Lowered,
             }
             current = Some(root);
             if !matches!(ops[root].kind, Kind::Module | Kind::Function)
-                || matches!(
-                    ops[root].syntax.as_str(),
-                    "arrow_function" | "lambda" | "method_definition"
-                )
+                || matches!(ops[root].syntax.as_str(), "method_definition")
             {
                 return Err(UNSUPPORTED);
             }
-            state.run(&tree, owner, root, &mut current)
+            if let Some(d) = owner
+                && let Some(&i) = tree.closures.reads.get(&d)
+            {
+                return state.stopped(
+                    &tree,
+                    owner,
+                    i,
+                    veryn_core::ir::UnsupportedReason::Expression,
+                );
+            }
+            if owner.is_some() {
+                state.bind_functions(&tree, root, &mut current)?;
+            }
+            let body = match state.run(&tree, owner, root, &mut current) {
+                Err(UNSUPPORTED) if current.is_some_and(|i| tree.closures.has_slots(i)) => {
+                    return State::new(FunctionBuilder::new(key.clone())).stopped(
+                        &tree,
+                        owner,
+                        current.ok_or(UNSUPPORTED)?,
+                        veryn_core::ir::UnsupportedReason::Expression,
+                    );
+                }
+                result => result?,
+            };
+            if let Some(i) = closures::later_write(&body) {
+                return State::new(FunctionBuilder::new(key.clone())).stopped(
+                    &tree,
+                    owner,
+                    i,
+                    veryn_core::ir::UnsupportedReason::Expression,
+                );
+            }
+            Ok(body)
+        });
+        // The index can give a method the same bare symbol as a module
+        // function. Preserve earlier diagnostics but never publish its IR.
+        let result = result.and_then(|body| {
+            if let Some(&root) = group.last()
+                && tree.closures.restricted_defs.contains(&root)
+            {
+                current = Some(root);
+                return Err(UNSUPPORTED);
+            }
+            Ok(body)
         });
         if result.is_err() {
             current = current.map(|i| tree.gap_root(i));
@@ -260,6 +362,7 @@ fn slot(owner: Option<usize>) -> usize {
 }
 
 struct Tree<'a> {
+    closures: closures::Plan,
     chains: chain::Chains,
     proof: provenance::Provenance,
     unbound: Vec<Option<usize>>,
@@ -340,12 +443,28 @@ impl<'a> State<'a> {
         }
     }
 
+    fn stopped(
+        mut self,
+        t: &Tree<'_>,
+        owner: Option<usize>,
+        i: usize,
+        reason: veryn_core::ir::UnsupportedReason,
+    ) -> Result<Body, UnknownCause> {
+        self.end(t, i, self.block, Terminator::Unknown(reason))?;
+        Ok(Body {
+            owner,
+            ir: self.builder.finish().map_err(|_| UNSUPPORTED)?,
+            locations: self.locations,
+        })
+    }
+
     // Preallocate flat storage. Lexical loop slots are installed only
     // while visiting their loop, so nested shadowing restores this map.
     fn declare(&mut self, t: &'a Tree<'_>, i: usize) -> Result<(), UnknownCause> {
         let name = t.text(i);
         let p = t.ops[i].parent.ok_or(UNSUPPORTED)?;
-        if name.contains('\\')
+        if (name == "undefined" && t.inventory.mapped.index.grammar != Grammar::Python)
+            || name.contains('\\')
             || (t.inventory.mapped.index.grammar == Grammar::Python && !name.is_ascii())
         {
             return Err(UNSUPPORTED);
@@ -465,6 +584,22 @@ impl<'a> State<'a> {
             return Ok(None);
         }
         let value = match op.kind {
+            Kind::Arguments if matches!(op.syntax.as_str(), "array" | "list") => {
+                let elements = t
+                    .parts(i, Role::Argument)
+                    .map(|j| self.take(j))
+                    .collect::<Result<Vec<_>, _>>()?;
+                let dst = self.builder.temp();
+                self.emit(
+                    t,
+                    i,
+                    Instr::Alloc {
+                        dst,
+                        kind: veryn_core::ir::AllocKind::Array(elements),
+                    },
+                )?;
+                Operand::Local(dst)
+            }
             Kind::Trivia | Kind::Arguments | Kind::Parameters | Kind::Module | Kind::Function => {
                 return Ok(None);
             }
@@ -475,6 +610,7 @@ impl<'a> State<'a> {
                 | "non_null_expression"
                 | "parenthesized_expression" => self.take(t.one(i, Role::Value)?)?,
                 "optional_parameter"
+                | "default_parameter"
                 | "typed_parameter"
                 | "required_parameter"
                 | "else_clause"

@@ -53,7 +53,13 @@ impl<'a> Tree<'a> {
                 tree.children[p].push(i);
             }
             if o.kind != Kind::Trivia
-                && matches!(tree.syntax(i), "identifier" | "property_identifier")
+                && matches!(
+                    tree.syntax(i),
+                    "identifier"
+                        | "property_identifier"
+                        | "shorthand_property_identifier"
+                        | "shorthand_property_identifier_pattern"
+                )
             {
                 count += 1;
                 if count > MAX_NAMES {
@@ -224,6 +230,19 @@ impl Table {
     }
 }
 
+fn pattern_node(syntax: &str) -> bool {
+    matches!(
+        syntax,
+        "object_pattern"
+            | "array_pattern"
+            | "pair_pattern"
+            | "rest_pattern"
+            | "assignment_pattern"
+            | "object_assignment_pattern"
+            | "shorthand_property_identifier_pattern"
+    )
+}
+
 pub(super) fn collect(m: &MappedUnit, bytes: &[u8]) -> Result<Lexical, UnknownCause> {
     if m.operations.is_empty() {
         return Err(m
@@ -252,6 +271,19 @@ pub(super) fn collect(m: &MappedUnit, bytes: &[u8]) -> Result<Lexical, UnknownCa
     let mut conditional = vec![false; t.ops.len()];
     let mut imported = vec![false; t.ops.len()];
     let mut erased = vec![false; t.ops.len()];
+    // Patterns are unsupported for emission, but a local pattern still
+    // shadows outer names. Defaults and computed keys are expressions.
+    let mut binding = vec![None; t.ops.len()];
+    // Preserve existing scopes for rejected heads without local shorthand.
+    let mut shorthand_head = vec![false; t.ops.len()];
+    for (i, op) in t.ops.iter().enumerate().rev() {
+        if let Some(p) = op.parent
+            && (t.syntax(i) == "shorthand_property_identifier_pattern" || shorthand_head[i])
+            && pattern_node(t.syntax(i))
+        {
+            shorthand_head[p] = true;
+        }
+    }
     let mut refs = vec![None; t.ops.len()];
     for (i, o) in t.ops.iter().enumerate() {
         let p = o.parent.unwrap_or(0);
@@ -362,8 +394,14 @@ pub(super) fn collect(m: &MappedUnit, bytes: &[u8]) -> Result<Lexical, UnknownCa
                     table.gap(i, Reason::Unsupported);
                 }
             }
-            Kind::Block | Kind::Loop | Kind::Handler
-                if !t.python && t.ops[p].kind != Kind::Function =>
+            // A rejected head with local bindings still needs its own
+            // scope so it cannot hide a later outer-slot write.
+            kind if !t.python
+                && ((matches!(kind, Kind::Block | Kind::Loop | Kind::Handler)
+                    && t.ops[p].kind != Kind::Function)
+                    || (kind == Kind::Unsupported
+                        && shorthand_head[i]
+                        && matches!(t.syntax(i), "catch_clause" | "for_in_statement"))) =>
             {
                 blocks[function[i]] += 1;
                 let owner = table.out.scopes[outer].key.owner.clone();
@@ -375,6 +413,9 @@ pub(super) fn collect(m: &MappedUnit, bytes: &[u8]) -> Result<Lexical, UnknownCa
                     i,
                     Some(outer),
                 );
+                if kind == Kind::Unsupported {
+                    table.gap(i, Reason::Unsupported);
+                }
             }
             Kind::Unsupported
                 if t.syntax(i) == "variable_declarator"
@@ -407,10 +448,50 @@ pub(super) fn collect(m: &MappedUnit, bytes: &[u8]) -> Result<Lexical, UnknownCa
         {
             table.gap(i, Reason::Dynamic);
         }
-        if t.syntax(i) != "identifier" || o.role == Role::Property {
+        if !t.python && pattern_node(t.syntax(i)) {
+            binding[i] = match t.syntax(p) {
+                "required_parameter" | "optional_parameter"
+                    if o.role == Role::Parameter || o.span.start == t.ops[p].span.start =>
+                {
+                    Some(Origin::Parameter)
+                }
+                "catch_clause" => Some(Origin::Local),
+                "variable_declarator"
+                    if o.role == Role::Target || o.span.start == t.ops[p].span.start =>
+                {
+                    Some(Origin::Local)
+                }
+                "for_in_statement"
+                    if o.role == Role::Target
+                        && t.children[p]
+                            .iter()
+                            .any(|&j| matches!(t.syntax(j), "let" | "const" | "var")) =>
+                {
+                    Some(Origin::Local)
+                }
+                "assignment_pattern" | "object_assignment_pattern"
+                    if o.span.start != t.ops[p].span.start =>
+                {
+                    None
+                }
+                _ => binding[p].clone(),
+            };
+        }
+        let shorthand = t.syntax(i) == "shorthand_property_identifier";
+        let pattern = t.syntax(i) == "shorthand_property_identifier_pattern";
+        if !shorthand && !pattern && (t.syntax(i) != "identifier" || o.role == Role::Property) {
             continue;
         }
         let name = t.name(i).ok_or(UnknownCause::UnsupportedConstruct)?;
+        if pattern {
+            if let Some(origin) = binding[i].clone() {
+                table.declare(outer, name, i, origin, o.span.end);
+            } else {
+                refs[i] = Some(table.out.references.len());
+                table.reference(outer, name, i, o.location.clone(), true);
+            }
+            continue;
+        }
         // Non-arrow functions introduce an implicit arguments binding.
         if !t.python && function[i] != 0 && &*name == "arguments" {
             table.gap(i, Reason::Unsupported);

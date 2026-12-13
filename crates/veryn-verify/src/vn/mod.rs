@@ -450,6 +450,7 @@ pub(crate) fn number_with_projection(
         function,
         model,
         cfg: &cfg,
+        resumes: Resumes::new(function),
         interner: Interner::default(),
         phi_inputs: BTreeMap::new(),
         rows: Rows::default(),
@@ -746,7 +747,79 @@ impl Escape<'_> {
     }
 }
 
+/// The structural CFG merges all pending completions inside a finalizer.
+/// A normal exit can only resume its own entering site. On that path a
+/// local never defined during cleanup still denotes the site's value.
+#[derive(Default)]
+struct Resumes {
+    sites: BTreeMap<BlockId, (BlockId, usize)>,
+    writes: Vec<BTreeSet<LocalId>>,
+}
+
+impl Resumes {
+    fn new(function: &FunctionIr) -> Self {
+        if function.finalizers().is_empty() {
+            return Self::default();
+        }
+        let mut sites = BTreeMap::new();
+        let mut ambiguous = BTreeSet::new();
+        let mut preds = BTreeMap::<_, Vec<_>>::new();
+        // Include unreachable predecessors too. A private resume must have
+        // exactly one owner and no other way in.
+        for block in function.block_ids() {
+            let term = function.blocks()[block.index()].terminator();
+            if let Terminator::EnterFinally {
+                finalizer, resume, ..
+            } = term
+                && sites.insert(*resume, (block, finalizer.index())).is_some()
+            {
+                ambiguous.insert(*resume);
+            }
+            for to in term.successors() {
+                preds.entry(to).or_default().push(term);
+            }
+        }
+        sites.retain(|resume, (_, id)| {
+            !ambiguous.contains(resume)
+                && preds.get(resume).is_some_and(|incoming| {
+                    incoming.iter().all(|term| match term {
+                        Terminator::ExitFinally { finalizer, .. } => finalizer.index() == *id,
+                        _ => false,
+                    })
+                })
+        });
+        let writes = function
+            .finalizers()
+            .iter()
+            .enumerate()
+            .map(|(id, body)| Self::writes(function, id, body.entry))
+            .collect();
+        Self { sites, writes }
+    }
+
+    // Immediate body membership misses nested cleanups. Include
+    // handlers, overrides and even possibly failed definitions.
+    fn writes(function: &FunctionIr, id: usize, entry: BlockId) -> BTreeSet<LocalId> {
+        let mut seen = BTreeSet::new();
+        let mut pending = vec![entry];
+        let mut writes = BTreeSet::new();
+        while let Some(block) = pending.pop() {
+            if !seen.insert(block) {
+                continue;
+            }
+            let b = &function.blocks()[block.index()];
+            writes.extend(b.instrs().iter().filter_map(Instr::dst));
+            if !matches!(b.terminator(), Terminator::ExitFinally { finalizer, .. } if finalizer.index() == id)
+            {
+                pending.extend(b.terminator().successors());
+            }
+        }
+        writes
+    }
+}
+
 struct Run<'a> {
+    resumes: Resumes,
     function: &'a FunctionIr,
     model: &'a dyn CallModel,
     cfg: &'a Cfg,
@@ -813,10 +886,37 @@ impl Run<'_> {
         let Some((_, failure, first)) = incoming.first() else {
             return entry_state.clone();
         };
-        if incoming.len() == 1 && failure.is_none() {
-            return (*first).clone();
+        // Join heap and escape roots on the actual exit edges first,
+        // including the escape closure of any replaced phi. Never rewind
+        // memory to the entering site. Live, unwritten locals are live all
+        // the way through cleanup, so live_values includes their phi inputs
+        // when expanding clobbers and field writes.
+        let mut state = if incoming.len() == 1 && failure.is_none() {
+            (*first).clone()
+        } else {
+            self.merge(block, &incoming, phis.as_deref_mut())
+        };
+        if let Some(&(site, id)) = self.resumes.sites.get(&block)
+            && let Some(source) = &exits[site.index()]
+        {
+            let preserved =
+                |local| self.cfg.live_in(block, local) && !self.resumes.writes[id].contains(&local);
+            for local in self.function.local_ids().filter(|&l| preserved(l)) {
+                state.env[local.index()] = source.normal.env[local.index()];
+            }
+            if let Some(phis) = phis {
+                phis.retain(|phi| !preserved(phi.local));
+            }
         }
+        state
+    }
 
+    fn merge(
+        &mut self,
+        block: BlockId,
+        incoming: &[(Option<BlockId>, Option<u32>, &State)],
+        mut phis: Option<&mut Vec<Phi>>,
+    ) -> State {
         let mut column = 0;
         let mut env = Vec::with_capacity(self.function.locals().len());
         for local in self.function.local_ids() {
@@ -845,7 +945,7 @@ impl Run<'_> {
             }
             let phi = self.interner.intern(phi_key);
             let inputs = self.phi_inputs.entry(phi).or_default();
-            for (_, failure, state) in &incoming {
+            for (_, failure, state) in incoming {
                 self.aliases_changed |= inputs.insert(value(*failure, state));
             }
             if let Some(phis) = phis.as_deref_mut() {
@@ -867,7 +967,7 @@ impl Run<'_> {
 
         let mut escaped = BTreeSet::new();
         let mut keys = BTreeSet::new();
-        for (_, _, state) in &incoming {
+        for (_, _, state) in incoming {
             escaped.extend(state.escaped.iter().copied());
             keys.extend(state.mem.keys().copied());
         }
