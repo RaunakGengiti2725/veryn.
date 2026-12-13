@@ -5,16 +5,22 @@ use super::*;
 use veryn_core::ir::UnsupportedReason::ExceptionHandling;
 
 pub(super) struct Handler {
-    landing: Option<BlockId>,
-    ready: BTreeSet<LocalId>,
-    payload: Option<LocalId>,
-    implicit: bool,
-    alias_depth: usize,
+    pub(super) owner: usize,
+    pub(super) iterator: Option<Operand>,
+    pub(super) pending: Option<Vec<cleanup::Site>>,
+    pub(super) landing: Option<BlockId>,
+    pub(super) ready: BTreeSet<LocalId>,
+    pub(super) payload: Option<LocalId>,
+    pub(super) implicit: bool,
+    pub(super) alias_depth: usize,
 }
 
 impl Handler {
-    pub(super) fn new(alias_depth: usize) -> Self {
+    pub(super) fn new(alias_depth: usize, owner: usize) -> Self {
         Self {
+            owner,
+            iterator: None,
+            pending: None,
             landing: None,
             ready: BTreeSet::new(),
             payload: None,
@@ -70,7 +76,7 @@ impl Tree<'_> {
             bare = ty.is_none();
             seen = true;
         }
-        if !seen
+        if (!seen && self.parts(i, Role::Finalizer).next().is_none())
             || self.children[i]
                 .iter()
                 .any(|&j| self.ops[j].role == Role::Other)
@@ -84,7 +90,7 @@ impl Tree<'_> {
 impl<'a> State<'a> {
     pub(super) fn record_failure(&mut self, implicit: bool) -> Result<BlockId, UnknownCause> {
         let h = self.handlers.last_mut().ok_or(UNSUPPORTED)?;
-        if h.landing.is_none() {
+        if h.landing.is_none() && h.pending.as_ref().is_none_or(Vec::is_empty) {
             h.ready = self.initialized.clone();
         } else {
             h.ready.retain(|id| self.initialized.contains(id));
@@ -94,7 +100,13 @@ impl<'a> State<'a> {
             h.ready.remove(id);
         }
         h.implicit |= implicit;
-        Ok(*h.landing.get_or_insert_with(|| self.builder.block()))
+        let depth = h.owner;
+        if let Some(at) = h.landing {
+            return Ok(at);
+        }
+        let at = self.new_at(depth);
+        self.handlers.last_mut().ok_or(UNSUPPORTED)?.landing = Some(at);
+        Ok(at)
     }
 
     pub(super) fn flush(&mut self, t: &Tree<'_>, i: usize) -> Result<(), UnknownCause> {
@@ -106,7 +118,7 @@ impl<'a> State<'a> {
             .last()
             .and_then(|h| h.landing)
             .ok_or(UNSUPPORTED)?;
-        let normal = self.builder.block();
+        let normal = self.new_block();
         let marks = std::mem::take(&mut self.marks);
         self.locations
             .insert(Point::Terminator(self.block), t.at(i));
@@ -146,20 +158,7 @@ impl<'a> State<'a> {
         i: usize,
         value: Operand,
     ) -> Result<(), UnknownCause> {
-        let term = if self.handlers.is_empty() {
-            Terminator::Throw(value)
-        } else {
-            let landing = self.record_failure(false)?;
-            let h = self.handlers.last_mut().ok_or(UNSUPPORTED)?;
-            let dst = *h
-                .payload
-                .get_or_insert_with(|| self.builder.local("#exception"));
-            self.emit(t, i, Instr::Assign { dst, src: value })?;
-            Terminator::Goto(landing)
-        };
-        self.end(t, i, self.block, term)?;
-        self.live = false;
-        Ok(())
+        self.abrupt(t, i, PendingKind::Throw, Some(value), 0, None)
     }
 
     pub(super) fn finish_try(
@@ -171,6 +170,9 @@ impl<'a> State<'a> {
         self.flush(t, i)?;
         let h = self.handlers.pop().ok_or(UNSUPPORTED)?;
         if let Some(other) = h.landing {
+            if self.live && t.parts(i, Role::Finalizer).next().is_some() {
+                self.normal(t, i)?;
+            }
             // The ordinary suite (including else) is the first arm. The
             // landing is the second, even when the first has no live exit.
             stack.push(Task::Join(i));
@@ -240,7 +242,7 @@ impl<'a> State<'a> {
         stack: &mut Vec<Task>,
     ) -> Result<(), UnknownCause> {
         let (ty, binding) = t.clause(c)?;
-        let then_ = self.builder.block();
+        let then_ = self.new_block();
         let term = if let Some(expr) = ty {
             let value = self.take(expr)?;
             let dst = self.builder.temp();
@@ -253,7 +255,7 @@ impl<'a> State<'a> {
                     operands: vec![value],
                 },
             )?;
-            let else_ = self.builder.block();
+            let else_ = self.new_block();
             stack.push(Task::Join(c));
             let parent = t.ops[c].parent.ok_or(UNSUPPORTED)?;
             stack.push(

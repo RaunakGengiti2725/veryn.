@@ -32,7 +32,8 @@ const COMMON: &[Rule] = table! {
 };
 
 const TS: &[Rule] = table! {
-    "try_statement" => Try ["body": Body true, "handler": Handler true],
+    "try_statement" => Try ["body": Body true, "handler": Handler false, "finalizer": Finalizer false],
+    "finally_clause" => Transparent ["body": Body true],
     "catch_clause" => Handler ["parameter": Binding false, "body": Body true],
     "throw_statement" => Throw,
     "await_expression" => Await,
@@ -70,6 +71,7 @@ const TS: &[Rule] = table! {
 
 const PY: &[Rule] = table! {
     "try_statement" => Try ["body": Body true],
+    "finally_clause" => Transparent,
     "as_pattern" => Transparent ["alias": Binding true],
     "as_pattern_target" => Transparent,
     "except_clause" => Handler ["value": ExceptionType false],

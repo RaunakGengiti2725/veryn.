@@ -214,7 +214,7 @@ fn inert_provenance_narrow() {
                 )
             }
         };
-        // Keep the original unsupported-span controls on a finally suite.
+        // Keep the original unsupported-span controls on an exception group suite.
         // A supported except suite no longer makes comments into scope gaps.
         let run = |extra: &str| {
             let u = original(extra);
@@ -232,7 +232,7 @@ fn inert_provenance_narrow() {
             unit(
                 g,
                 &format!(
-                    "from m import check, other\ntry:\n x=1 {extra}\nfinally:\n pass\ndef run(u): check(u)"
+                    "from m import check, other\ntry:\n x=1 {extra}\nexcept* T:\n pass\ndef run(u): check(u)"
                 ),
             )
         };
