@@ -1,6 +1,7 @@
 //! Shared syntax operations. Mapping describes containment and operands only.
 //! It neither resolves bindings nor implies execution or a verdict.
 mod adapters;
+pub mod lower;
 mod rules;
 pub mod scope;
 mod walk;
