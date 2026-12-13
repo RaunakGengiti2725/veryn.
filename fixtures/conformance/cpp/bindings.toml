@@ -1,0 +1,306 @@
+# Bindings of the shared scenarios to this grammar's idiomatic cases.
+# Expected outcomes live only in ../scenarios.toml.
+
+schema_version = 1
+grammar = "cpp"
+
+[[case]]
+id = "straight"
+source = "cases.cpp"
+entry = "straight"
+policy = "docflow.publish"
+sink = "publish"
+line = 21
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "docflow::store::publish"
+guard_symbol = "docflow::auth::require_publisher"
+guard_call = "require_publisher"
+guard_origin = "using docflow::auth::require_publisher;"
+
+[[case]]
+id = "both_arms"
+source = "cases.cpp"
+entry = "both_arms"
+policy = "docflow.publish"
+sink = "publish"
+line = 30
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "docflow::store::publish"
+guard_symbol = "docflow::auth::require_publisher"
+guard_call = "require_publisher"
+guard_origin = "using docflow::auth::require_publisher;"
+
+[[case]]
+id = "alias"
+source = "cases.cpp"
+entry = "alias"
+policy = "docflow.publish"
+sink = "publish"
+line = 36
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "docflow::store::publish"
+guard_symbol = "docflow::auth::require_publisher"
+guard_call = "require_publisher"
+guard_origin = "using docflow::auth::require_publisher;"
+
+[[case]]
+id = "stable_loop"
+source = "cases.cpp"
+entry = "stable_loop"
+policy = "docflow.publish"
+sink = "publish"
+line = 42
+column = 9
+call_column = 9
+site = "publish("
+sink_symbol = "docflow::store::publish"
+guard_symbol = "docflow::auth::require_publisher"
+guard_call = "require_publisher"
+guard_origin = "using docflow::auth::require_publisher;"
+
+[[case]]
+id = "failure_exits"
+source = "cases.cpp"
+entry = "failure_exits"
+policy = "docflow.publish"
+sink = "publish"
+line = 52
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "docflow::store::publish"
+guard_symbol = "docflow::auth::require_publisher"
+guard_call = "require_publisher"
+guard_origin = "using docflow::auth::require_publisher;"
+
+[[case]]
+id = "imported_check"
+source = "cases.cpp"
+entry = "imported_check"
+policy = "docflow.publish"
+sink = "publish"
+line = 57
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "docflow::store::publish"
+guard_symbol = "docflow::auth::require_publisher"
+guard_call = "access::require_publisher"
+guard_origin = "namespace access = docflow::auth;"
+
+[[case]]
+id = "sql_key"
+source = "cases.cpp"
+entry = "sql_key"
+policy = "docflow.sql"
+sink = "execute"
+line = 62
+column = 8
+call_column = 5
+site = "db.execute("
+sink_symbol = "docflow::store::db.execute"
+guard_symbol = "docflow::auth::require_publisher"
+guard_call = "require_publisher"
+guard_origin = "using docflow::auth::require_publisher;"
+
+[[case]]
+id = "loader_equal"
+source = "cases.cpp"
+entry = "loader_equal"
+policy = "docflow.loader"
+sink = "execute"
+line = 68
+column = 8
+call_column = 5
+site = "db.execute("
+sink_symbol = "docflow::store::db.execute"
+guard_symbol = "docflow::auth::require_publisher"
+guard_call = "require_publisher"
+guard_origin = "using docflow::auth::require_publisher;"
+loader_symbol = "docflow::store::db.load_document"
+
+[[case]]
+id = "wrong_resource"
+source = "cases.cpp"
+entry = "wrong_resource"
+policy = "docflow.publish"
+sink = "publish"
+line = 73
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "docflow::store::publish"
+guard_symbol = "docflow::auth::require_publisher"
+guard_call = "require_publisher"
+guard_origin = "using docflow::auth::require_publisher;"
+
+[[case]]
+id = "wrong_principal"
+source = "cases.cpp"
+entry = "wrong_principal"
+policy = "docflow.publish"
+sink = "publish"
+line = 78
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "docflow::store::publish"
+guard_symbol = "docflow::auth::require_publisher"
+guard_call = "require_publisher"
+guard_origin = "using docflow::auth::require_publisher;"
+
+[[case]]
+id = "one_arm"
+source = "cases.cpp"
+entry = "one_arm"
+policy = "docflow.publish"
+sink = "publish"
+line = 85
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "docflow::store::publish"
+guard_symbol = "docflow::auth::require_publisher"
+guard_call = "require_publisher"
+guard_origin = "using docflow::auth::require_publisher;"
+
+[[case]]
+id = "rebound"
+source = "cases.cpp"
+entry = "rebound"
+policy = "docflow.publish"
+sink = "publish"
+line = 92
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "docflow::store::publish"
+guard_symbol = "docflow::auth::require_publisher"
+guard_call = "require_publisher"
+guard_origin = "using docflow::auth::require_publisher;"
+
+[[case]]
+id = "loop_rebound"
+source = "cases.cpp"
+entry = "loop_rebound"
+policy = "docflow.publish"
+sink = "publish"
+line = 99
+column = 9
+call_column = 9
+site = "publish("
+sink_symbol = "docflow::store::publish"
+guard_symbol = "docflow::auth::require_publisher"
+guard_call = "require_publisher"
+guard_origin = "using docflow::auth::require_publisher;"
+
+[[case]]
+id = "failure_swallowed"
+source = "cases.cpp"
+entry = "failure_swallowed"
+policy = "docflow.publish"
+sink = "publish"
+line = 110
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "docflow::store::publish"
+guard_symbol = "docflow::auth::require_publisher"
+guard_call = "require_publisher"
+guard_origin = "using docflow::auth::require_publisher;"
+
+[[case]]
+id = "sql_wrong_key"
+source = "cases.cpp"
+entry = "sql_wrong_key"
+policy = "docflow.sql"
+sink = "execute"
+line = 115
+column = 8
+call_column = 5
+site = "db.execute("
+sink_symbol = "docflow::store::db.execute"
+guard_symbol = "docflow::auth::require_publisher"
+guard_call = "require_publisher"
+guard_origin = "using docflow::auth::require_publisher;"
+
+[[case]]
+id = "loader_other"
+source = "cases.cpp"
+entry = "loader_other"
+policy = "docflow.loader"
+sink = "execute"
+line = 122
+column = 8
+call_column = 5
+site = "db.execute("
+sink_symbol = "docflow::store::db.execute"
+guard_symbol = "docflow::auth::require_publisher"
+guard_call = "require_publisher"
+guard_origin = "using docflow::auth::require_publisher;"
+loader_symbol = "docflow::store::db.load_document"
+
+[[case]]
+id = "dynamic_call"
+source = "cases.cpp"
+entry = "dynamic_call"
+policy = "docflow.publish"
+sink = "publish"
+line = 127
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "docflow::store::publish"
+guard_symbol = "docflow::auth::require_publisher"
+guard_call = "checks.at(kind)"
+
+[[case]]
+id = "shadowed_check"
+source = "cases.cpp"
+entry = "shadowed_check"
+policy = "docflow.publish"
+sink = "publish"
+line = 133
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "docflow::store::publish"
+guard_symbol = "docflow::auth::require_publisher"
+guard_call = "require_publisher"
+guard_origin = "using docflow::auth::require_publisher;"
+
+[[case]]
+id = "distinct_join"
+source = "cases.cpp"
+entry = "distinct_join"
+policy = "docflow.publish"
+sink = "publish"
+line = 145
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "docflow::store::publish"
+guard_symbol = "docflow::auth::require_publisher"
+guard_call = "require_publisher"
+guard_origin = "using docflow::auth::require_publisher;"
+
+[[case]]
+id = "sql_nonliteral"
+source = "cases.cpp"
+entry = "sql_nonliteral"
+policy = "docflow.sql"
+sink = "execute"
+line = 150
+column = 8
+call_column = 5
+site = "db.execute("
+sink_symbol = "docflow::store::db.execute"
+guard_symbol = "docflow::auth::require_publisher"
+guard_call = "require_publisher"
+guard_origin = "using docflow::auth::require_publisher;"
