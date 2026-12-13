@@ -5,6 +5,7 @@ use scope::{Import, Origin, Reason};
 
 #[derive(Default)]
 pub(super) struct Provenance {
+    pub(super) import_values: BTreeSet<usize>,
     pub(super) targets: BTreeMap<usize, Callee>,
     pub(super) skip: BTreeSet<usize>,
     pub(super) shadowed: BTreeSet<usize>,
@@ -498,6 +499,18 @@ impl Tree<'_> {
         // Bound amplification from repeatedly copying one large key or specifier.
         let mut remaining = scope::MAX_NAME_BYTES;
         for (n, r) in l.references.iter().enumerate() {
+            // A coalesced import is a value, never a direct call target.
+            if !py
+                && !r.write
+                && self.ops[r.operation].role == Role::Left
+                && self.ops[r.operation]
+                    .parent
+                    .is_some_and(|p| self.ops[p].kind == Kind::Nullish)
+                && let Some(id) = r.binding.ok().or_else(|| captures.get(&n).copied())
+                && matches!(l.declarations[id].origin, Origin::Import { .. })
+            {
+                self.proof.import_values.insert(r.operation);
+            }
             let Some(&Direct {
                 call: i,
                 callee: c,
@@ -566,6 +579,11 @@ impl Tree<'_> {
                 }
                 _ => continue,
             };
+            // Parentheses around a chain end it. The enclosing invocation
+            // consumes a joined value and cannot inherit the inner target.
+            if self.chains.ends_inside(c, self) {
+                continue;
+            }
             self.proof.targets.insert(i, target);
             self.proof.skip.insert(c);
         }

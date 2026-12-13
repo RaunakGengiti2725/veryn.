@@ -435,6 +435,54 @@ mod tests {
         }],
     };
 
+    // Kotlin is only available through a private adapter here. Its safe
+    // navigation token must still reject the member, unlike TS and TSX.
+    #[test]
+    fn optional_gaps_kotlin() {
+        const NAV: Adapter = Adapter {
+            rules: &[
+                KOTLIN.rules[0],
+                KOTLIN.rules[1],
+                KOTLIN.rules[2],
+                KOTLIN.rules[3],
+                Rule {
+                    node: "navigation_expression",
+                    kind: Kind::Member,
+                    fields: &[],
+                },
+            ],
+            hooks: &[
+                KOTLIN.hooks[0],
+                Hook {
+                    node: "navigation_expression",
+                    positions: &[(0, Role::Receiver), (1, Role::Property)],
+                    order: Order::Source,
+                },
+            ],
+            ..KOTLIN
+        };
+        check(&NAV).unwrap();
+        let path = RepoPath::new("demo.kt").unwrap();
+        for (code, safe) in [("a.b()", false), ("a?.b()", true)] {
+            let files = [(NAV.grammar, &path, code.as_bytes())];
+            let result =
+                universal::with_index(&files, |index, root| walk::collect_with(&NAV, &index, root));
+            let (ops, _, _) = result[0].as_ref().unwrap().as_ref().unwrap();
+            let member = ops
+                .iter()
+                .find(|op| op.syntax == "navigation_expression")
+                .unwrap();
+            assert_eq!(
+                member.kind,
+                if safe {
+                    Kind::Unsupported
+                } else {
+                    Kind::Member
+                }
+            );
+        }
+    }
+
     #[test]
     fn private_call_shapes() {
         for (a, bytes, expected) in [
