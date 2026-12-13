@@ -1,11 +1,15 @@
 mod brief;
 mod config;
+mod patch;
+mod pending;
 
+use patch::PatchPath;
 use serde_json::{Value, json};
 use std::{
+    collections::BTreeSet,
     ffi::OsString,
     io::{self, Read, Write},
-    path::{Component, Path},
+    path::{Component, Path, PathBuf},
     process::ExitCode,
     sync::{Arc, mpsc},
     thread,
@@ -15,9 +19,6 @@ use veryn_core::id::RepoPath;
 use veryn_store::capture::{self, ProjectOptions};
 use veryn_verify::cold;
 
-const CURSOR: &str =
-    "cursor postToolUse Write: no documented file path field (docs fetched 2026-12-12)";
-const CODEX: &str = "codex apply_patch: no documented file path or patch grammar for tool_input.command (docs fetched 2026-12-12)";
 const INVALID: &str = "invalid hook input";
 const UNAVAILABLE: &str = "no advisory available for this file";
 type Response = Result<Option<String>, &'static str>;
@@ -54,14 +55,19 @@ pub fn run(args: &[OsString]) -> ExitCode {
     // Only the main thread writes output. A late analysis cannot deliver context.
     let (tx, rx) = mpsc::channel();
     let worker = thread::Builder::new().spawn(move || {
-        let _ = tx.send(read_event(provider));
+        let mut warnings = Vec::new();
+        let result = read_event(provider, &mut warnings);
+        let _ = tx.send((result, warnings));
     });
-    let result = match worker {
+    let (result, warnings) = match worker {
         Ok(_) => rx
             .recv_timeout(Duration::from_secs(5))
-            .unwrap_or(Err("hook timed out or stopped")),
-        Err(_) => Err("could not start hook"),
+            .unwrap_or((Err("hook timed out or stopped"), Vec::new())),
+        Err(_) => (Err("could not start hook"), Vec::new()),
     };
+    for reason in warnings {
+        let _ = writeln!(io::stderr().lock(), "veryn: {reason}");
+    }
     match result {
         Ok(Some(line)) => {
             let _ = writeln!(io::stdout().lock(), "{line}");
@@ -74,7 +80,7 @@ pub fn run(args: &[OsString]) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-fn read_event(provider: Provider) -> Response {
+fn read_event(provider: Provider, warnings: &mut Vec<&'static str>) -> Response {
     const LIMIT: u64 = 1024 * 1024;
     let mut bytes = Vec::new();
     io::stdin()
@@ -92,20 +98,17 @@ fn read_event(provider: Provider) -> Response {
     let event = data["hook_event_name"].as_str().ok_or(INVALID)?;
     let tool = data["tool_name"].as_str();
     if matches!(provider, Provider::Cursor) {
-        let roots = data["workspace_roots"].as_array().ok_or(INVALID)?;
-        if roots.is_empty() || !roots.iter().all(Value::is_string) {
-            return Err(INVALID);
-        }
-        return Err(match (event, tool) {
+        let text = match (event, tool) {
             ("preToolUse", Some("Write")) => {
-                "cursor preToolUse Write: no documented file path or context field (docs fetched 2026-12-12)"
+                return Err(
+                    "cursor preToolUse Write: no documented file path or context field (docs fetched 2026-12-12)",
+                );
             }
-            ("postToolUse", Some("Write")) => CURSOR,
-            ("afterFileEdit", _) if data["file_path"].is_string() => {
-                "cursor afterFileEdit: no documented context output field (docs fetched 2026-12-12)"
-            }
-            _ => "unsupported hook event or tool",
-        });
+            ("postToolUse", Some("Write")) => pending::deliver(&data, warnings)?,
+            ("afterFileEdit", _) => return pending::record(&data),
+            _ => return Err("unsupported hook event or tool"),
+        };
+        return Ok(text.map(|text| json!({"additional_context": advisory(&text)}).to_string()));
     }
     let cwd = data["cwd"].as_str().ok_or(INVALID)?;
     if !matches!(event, "PreToolUse" | "PostToolUse") {
@@ -113,48 +116,77 @@ fn read_event(provider: Provider) -> Response {
     }
     // Codex Tool coverage, PreToolUse and PostToolUse: aliases are matchers
     // only. The canonical tool_name is apply_patch; command is not a path.
-    if matches!(provider, Provider::Codex) {
-        return Err(if tool == Some("apply_patch") {
-            CODEX
-        } else {
-            "unsupported hook tool"
-        });
-    }
-    // Claude Code PreToolUse input (Write, Edit) and PostToolUse input.
-    if !matches!(tool, Some("Edit" | "Write")) {
-        return Err("unsupported hook tool");
-    }
-    let file = data["tool_input"]["file_path"].as_str().ok_or(INVALID)?;
-    let Some(text) = analyze(Path::new(cwd), Path::new(file)).ok_or(UNAVAILABLE)? else {
+    let root = Path::new(cwd);
+    let (canonical, paths) = match (provider, tool) {
+        (Provider::Codex, Some("apply_patch")) => {
+            let command = data["tool_input"]["command"].as_str().ok_or(INVALID)?;
+            let headers = patch::patch_paths(command).map_err(|_| INVALID)?;
+            let canonical = checked_root(root).ok_or(INVALID)?;
+            let mut paths = Vec::new();
+            for header in headers {
+                let path = match header {
+                    PatchPath::Updated(path) => path,
+                    PatchPath::Added(path) | PatchPath::MovedTo(path) if event == "PostToolUse" => {
+                        path
+                    }
+                    _ => continue,
+                };
+                // An update followed by a move can leave the old name absent.
+                let file = root.join(path.as_str());
+                if file
+                    .symlink_metadata()
+                    .is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+                {
+                    continue;
+                }
+                paths.push(relative_path(root, &canonical, &file).ok_or(UNAVAILABLE)?);
+            }
+            (canonical, paths)
+        }
+        (Provider::Claude, Some("Edit" | "Write")) => {
+            let file = data["tool_input"]["file_path"].as_str().ok_or(INVALID)?;
+            let canonical = checked_root(root).ok_or(UNAVAILABLE)?;
+            let path = relative_path(root, &canonical, Path::new(file)).ok_or(UNAVAILABLE)?;
+            (canonical, vec![path])
+        }
+        _ => return Err("unsupported hook tool"),
+    };
+    let Some(text) = analyze(&canonical, paths)? else {
         return Ok(None);
     };
     // JSON output / Add context for Claude, PreToolUse and PostToolUse decision control.
     Ok(Some(
         json!({"hookSpecificOutput": {
             "hookEventName": event,
-            "additionalContext": format!("veryn. (advisory, not a review): {text}")
+            "additionalContext": advisory(&text)
         }})
         .to_string(),
     ))
 }
 
-fn analyze(root: &Path, file: &Path) -> Option<Option<String>> {
+fn advisory(text: &str) -> String {
+    format!("veryn. (advisory, not a review): {text}")
+}
+
+fn checked_root(root: &Path) -> Option<PathBuf> {
     if !root.is_absolute()
-        || !file.is_absolute()
-        || root
-            .components()
-            .chain(file.components())
-            .any(|c| c == Component::ParentDir)
-        || root.symlink_metadata().ok()?.is_symlink()
+        || root.components().any(|c| c == Component::ParentDir)
+        || !root.symlink_metadata().ok()?.is_dir()
     {
         return None;
     }
-    let canonical = root.canonicalize().ok()?;
+    root.canonicalize().ok()
+}
+
+fn relative_path(root: &Path, canonical: &Path, file: &Path) -> Option<RepoPath> {
+    if !file.is_absolute() || file.components().any(|c| c == Component::ParentDir) {
+        return None;
+    }
     let relative = file
         .strip_prefix(root)
-        .or_else(|_| file.strip_prefix(&canonical))
+        .or_else(|_| file.strip_prefix(canonical))
         .ok()?;
-    let mut target = canonical.clone();
+    let mut target = canonical.to_owned();
     let mut parts = Vec::new();
     for part in relative.components() {
         let Component::Normal(name) = part else {
@@ -166,14 +198,34 @@ fn analyze(root: &Path, file: &Path) -> Option<Option<String>> {
         }
         parts.push(name.to_str()?);
     }
-    let path = RepoPath::new(&parts.join("/")).ok()?;
+    RepoPath::new(&parts.join("/")).ok()
+}
+
+fn analyze(canonical: &Path, mut paths: Vec<RepoPath>) -> Response {
+    let mut seen = BTreeSet::new();
+    paths.retain(|p| seen.insert(p.clone()));
+    if paths.is_empty() {
+        return Ok(None);
+    }
     let snapshot = capture::project(
-        &canonical,
-        &RepoPath::new("policy.toml").ok()?,
+        canonical,
+        &RepoPath::new("policy.toml").map_err(|_| UNAVAILABLE)?,
         &ProjectOptions::new(Arc::new(cold::classify_project_path)),
     )
-    .ok()?;
-    let driver = cold::Driver::new(thread::available_parallelism().ok()?.get()).ok()?;
-    let report = driver.analyze_project(&snapshot, None).ok()?;
-    brief::render(&report, &path).ok()
+    .map_err(|_| UNAVAILABLE)?;
+    let workers = thread::available_parallelism().map_err(|_| UNAVAILABLE)?;
+    let driver = cold::Driver::new(workers.get()).map_err(|_| UNAVAILABLE)?;
+    let report = driver
+        .analyze_project(&snapshot, None)
+        .map_err(|_| UNAVAILABLE)?;
+    let mut briefs = Vec::new();
+    for path in paths.iter().take(3) {
+        if let Some(text) = brief::render(&report, path).map_err(|_| UNAVAILABLE)? {
+            briefs.push(text);
+        }
+    }
+    if paths.len() > 3 {
+        briefs.push(format!("(+{} more files not briefed)", paths.len() - 3));
+    }
+    Ok((!briefs.is_empty()).then(|| briefs.join("\n")))
 }
