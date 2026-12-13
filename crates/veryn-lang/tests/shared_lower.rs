@@ -6,6 +6,8 @@ use veryn_lang::{
 
 #[path = "shared_lower/branches.rs"]
 mod branches;
+#[path = "shared_lower/loops.rs"]
+mod loops;
 #[path = "shared_lower/provenance.rs"]
 mod provenance;
 use provenance::{import, resolved};
@@ -419,6 +421,13 @@ fn lower_gaps() {
             g,
             "function f(x){draw();while(x){next();}} function g(){return 2;}",
             "def f(x):\n draw()\n while x: next()\ndef g():\n return 2",
+        );
+        branches::graph(&u, loops::SIMPLE, &[(0, 0), (2, 0)]);
+        body(&u, 1);
+        let u = unit(
+            g,
+            "function f(x){draw();do{next();}while(x);} function g(){return 2;}",
+            "def f(x):\n draw()\n while x: next()\n else: return 1\ndef g():\n return 2",
         );
         let gap = u.gaps.iter().find(|a| a.owner == Some(0)).unwrap();
         assert_eq!(

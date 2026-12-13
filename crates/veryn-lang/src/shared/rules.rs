@@ -27,11 +27,13 @@ const COMMON: &[Rule] = table! {
     "true" => Literal,
     "false" => Literal,
     "if_statement" => Conditional ["condition": Test true, "consequence": Then true, "alternative": Else false],
-    "while_statement" => Loop ["condition": Test true, "body": Body true],
+    "break_statement" => Break,
+    "continue_statement" => Continue,
 };
 
 const TS: &[Rule] = table! {
     "program" => Module,
+    "while_statement" => Loop ["condition": Test true, "body": Body true],
     "statement_block" => Block,
     "function_declaration" => Function ["name": Name true, "parameters": Parameters true, "body": Body true],
     "function_expression" => Function ["name": Name false, "parameters": Parameters true, "body": Body true],
@@ -59,6 +61,7 @@ const TS: &[Rule] = table! {
 
 const PY: &[Rule] = table! {
     "module" => Module,
+    "while_statement" => Loop ["condition": Test true, "body": Body true, "alternative": Else false],
     "block" => Block,
     "function_definition" => Function ["name": Name true, "parameters": Parameters true, "body": Body true],
     "lambda" => Function ["parameters": Parameters false, "body": Body true],

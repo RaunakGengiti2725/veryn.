@@ -294,6 +294,8 @@ pub(super) fn collect_with(
         } else if !node.is_named() {
             match (parent.map(|p| operations[p].kind), node.kind()) {
                 (Some(Kind::And | Kind::Or | Kind::Nullish), "&&" | "||" | "??" | "and" | "or")
+                | (Some(Kind::Break), "break")
+                | (Some(Kind::Continue), "continue")
                 | (Some(Kind::Conditional), "?") => Kind::Trivia,
                 _ => token(node),
             }
