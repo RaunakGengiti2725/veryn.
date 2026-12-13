@@ -293,6 +293,23 @@ pub enum Instr {
 }
 
 impl Instr {
+    /// Whether this instruction can fail at run time, and so may carry a
+    /// completion or region mark (§7.3). A call or await can throw or
+    /// reject; a field read or write can throw on a null or undefined base;
+    /// an unsupported construct may run code that throws. Only a copy and an
+    /// allocation of plain operands never fail.
+    pub fn fallible(&self) -> bool {
+        match self {
+            Self::Call { .. }
+            | Self::Await { .. }
+            | Self::FieldRead { .. }
+            | Self::FieldWrite { .. }
+            | Self::Unsupported { .. } => true,
+            // A nullish test only compares a value; it runs no user code.
+            Self::Assign { .. } | Self::Alloc { .. } | Self::IsNullish { .. } => false,
+        }
+    }
+
     /// The local this instruction defines, if any.
     pub fn dst(&self) -> Option<LocalId> {
         match self {
@@ -322,19 +339,23 @@ pub enum Terminator {
         /// The successor otherwise.
         else_: BlockId,
     },
-    /// The last instruction is a fallible call or await. Its input effects
-    /// reach both targets. Only normal completion defines its temporary.
+    /// The last instruction is fallible ([`Instr::fallible`]). Its input
+    /// effects reach both targets: the escapes and clobber of a call or an
+    /// unsupported construct, but not the store of a field write, which
+    /// happens only on success. Only normal completion defines its temporary.
     Completion {
         /// The operation succeeded.
         normal: BlockId,
-        /// The call threw or the await rejected.
+        /// The operation failed: a call threw, an await rejected, a field
+        /// access hit a null or undefined base, or unmodeled code threw.
         unwind: BlockId,
     },
     /// A straight-line protected sequence. Each marked operation may
     /// transfer to the same handler after its input effects. Success
     /// continues at the following instruction, including any suffix.
     Region {
-        /// Nonempty, strictly increasing zero-based call or await indices.
+        /// Nonempty, strictly increasing zero-based indices of fallible
+        /// instructions ([`Instr::fallible`]).
         marks: Vec<u32>,
         /// The entire block completed successfully.
         normal: BlockId,
@@ -612,7 +633,8 @@ pub enum IrError {
     /// A temporary is not defined exactly once.
     #[error("temporary local {0} is defined {1} times")]
     TempDefinitions(u32, usize),
-    /// Completion requires a final call or await into a temporary and distinct targets.
+    /// Completion requires a final fallible instruction, any result in a
+    /// temporary, and distinct targets; region marks require fallible ones.
     #[error("invalid completion in bb{0}")]
     InvalidCompletion(u32),
     /// A path to a read bypasses successful completion of the defining operation.

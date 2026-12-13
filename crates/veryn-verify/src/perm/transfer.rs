@@ -448,7 +448,14 @@ impl Transfer<'_> {
             }
         }
         kill(flow, self.vn, events);
-        if split && let Some(dst) = events.def {
+        // Only a fresh result can carry a stale fact from an earlier visit.
+        // A field read's value is a projection shared with every read of
+        // the same field at the same epoch, so a failure point must not
+        // forget the facts those reads established.
+        if split
+            && let Some(dst) = events.def
+            && matches!(self.vn.value_key(dst), Some(ValueKey::Def(origin)) if *origin == at)
+        {
             flow.redefine(self.vn, dst);
         }
     }
