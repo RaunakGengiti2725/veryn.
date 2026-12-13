@@ -1,4 +1,5 @@
 //! Syntax inventory only. Names and qualifiers are observations, never resolved bindings.
+mod ktglue;
 mod pylayout;
 mod registry;
 mod syntax;
@@ -140,6 +141,9 @@ pub(crate) fn parse(grammar: Grammar, bytes: &[u8]) -> Result<Tree, UnknownCause
         )
         .ok_or(UnknownCause::BudgetExceeded)?;
     if grammar == Grammar::Python && !pylayout::valid(&tree, bytes) {
+        return Err(UnknownCause::ParseError);
+    }
+    if grammar == Grammar::Kotlin && ktglue::glued(&tree, bytes) {
         return Err(UnknownCause::ParseError);
     }
     Ok(tree)
