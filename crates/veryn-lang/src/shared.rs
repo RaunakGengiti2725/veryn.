@@ -35,9 +35,20 @@ pub enum Kind {
     Conditional,
     /// Adapter dispatch only. The walker specializes it from the operator token.
     ShortCircuit,
+    /// Adapter dispatch only. The walker specializes it from the operator token.
+    LogicalAssign,
+    AndAssign,
+    OrAssign,
+    NullishAssign,
     And,
     Or,
     Nullish,
+    Try,
+    Handler,
+    Throw,
+    Await,
+    Subscript,
+    Not,
     Return,
     Loop,
     Break,
@@ -48,6 +59,10 @@ pub enum Kind {
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Role {
+    Handler,
+    ExceptionType,
+    Binding,
+    Cause,
     Root,
     Statement,
     Name,

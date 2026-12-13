@@ -1,8 +1,17 @@
 use super::*;
 use std::collections::VecDeque;
 
+fn logical_assignment(kind: Kind) -> bool {
+    matches!(kind, Kind::AndAssign | Kind::OrAssign | Kind::NullishAssign)
+}
+
 // Continuations keep deeply nested expressions off the native stack.
-enum Task {
+pub(super) enum Task {
+    FinishTry(usize),
+    Dispatch(usize, Option<Operand>),
+    Match(usize, Option<Operand>),
+    Propagate(usize, Operand),
+    Delete(LocalId),
     Visit(usize),
     Step(usize),
     Optional(usize, bool),
@@ -19,6 +28,7 @@ enum Task {
         bypass: Option<Operand>,
     },
     Switch {
+        node: usize,
         other: BlockId,
         before: BTreeSet<LocalId>,
     },
@@ -31,14 +41,75 @@ enum Task {
 }
 
 impl<'a> State<'a> {
-    fn end(&mut self, t: &Tree<'_>, node: usize, block: BlockId, term: Terminator) {
+    pub(super) fn end(
+        &mut self,
+        t: &Tree<'_>,
+        node: usize,
+        block: BlockId,
+        term: Terminator,
+    ) -> Result<(), UnknownCause> {
+        let block = if block == self.block {
+            self.flush(t, node)?;
+            self.block
+        } else {
+            block
+        };
         self.locations.insert(Point::Terminator(block), t.at(node));
         self.builder.terminate(block, term);
+        Ok(())
     }
-    fn start(&mut self, block: BlockId) {
+    pub(super) fn start(&mut self, block: BlockId) {
         self.block = block;
         self.index = 0;
         self.live = true;
+    }
+
+    // Visiting a Target checks the lexical region and evaluates its receiver.
+    // Retain the receiver operand across the split, even if the RHS rebinds it.
+    fn read_target(&mut self, t: &Tree<'_>, target: usize) -> Result<Operand, UnknownCause> {
+        match t.ops[target].kind {
+            Kind::Name => {
+                let id = *self.locals.get(t.text(target)).ok_or(UNSUPPORTED)?;
+                if !self.initialized.contains(&id) || self.immutable.contains(&id) {
+                    return Err(UNSUPPORTED);
+                }
+                Ok(Operand::Local(id))
+            }
+            Kind::Member => {
+                let (obj, field) = self.member(t, target)?;
+                self.values
+                    .insert(t.one(target, Role::Receiver)?, obj.clone());
+                let dst = self.builder.temp();
+                self.emit(t, target, Instr::FieldRead { dst, obj, field })?;
+                Ok(Operand::Local(dst))
+            }
+            _ => Err(UNSUPPORTED),
+        }
+    }
+
+    fn write_target(
+        &mut self,
+        t: &Tree<'_>,
+        node: usize,
+        src: Operand,
+    ) -> Result<(), UnknownCause> {
+        let target = t.one(node, Role::Target)?;
+        let write = match t.ops[target].kind {
+            Kind::Name => {
+                let dst = *self.locals.get(t.text(target)).ok_or(UNSUPPORTED)?;
+                Instr::Assign { dst, src }
+            }
+            Kind::Member => {
+                let (obj, field) = self.member(t, target)?;
+                Instr::FieldWrite {
+                    obj,
+                    field,
+                    val: src,
+                }
+            }
+            _ => return Err(UNSUPPORTED),
+        };
+        self.emit(t, node, write)
     }
 
     pub(super) fn run(
@@ -55,7 +126,17 @@ impl<'a> State<'a> {
         let mut stack = vec![Visit(root)];
         while let Some(task) = stack.pop() {
             match task {
-                Switch { other, before } => {
+                FinishTry(i) => self.finish_try(t, i, &mut stack)?,
+                Delete(id) => {
+                    self.aliases.pop();
+                    self.initialized.remove(&id);
+                }
+                Switch {
+                    node,
+                    other,
+                    before,
+                } => {
+                    self.flush(t, node)?;
                     let first = self
                         .live
                         .then(|| (self.block, std::mem::take(&mut self.initialized)));
@@ -70,10 +151,10 @@ impl<'a> State<'a> {
                     }
                     let join = self.builder.block();
                     if self.live {
-                        self.end(t, node, self.block, Terminator::Goto(join));
+                        self.end(t, node, self.block, Terminator::Goto(join))?;
                     }
                     if let Some((block, mut initialized)) = first {
-                        self.end(t, node, block, Terminator::Goto(join));
+                        self.end(t, node, block, Terminator::Goto(join))?;
                         if self.live {
                             initialized.retain(|id| self.initialized.contains(id));
                         }
@@ -85,7 +166,7 @@ impl<'a> State<'a> {
                     let frame = loops.last_mut().ok_or(UNSUPPORTED)?;
                     if self.live {
                         let next = frame.back(&mut self);
-                        self.end(t, node, self.block, Terminator::Goto(next));
+                        self.end(t, node, self.block, Terminator::Goto(next))?;
                     }
                     stack.push(Updated(node));
                     self.live = false;
@@ -100,9 +181,9 @@ impl<'a> State<'a> {
                 Updated(node) => {
                     let frame = loops.pop().ok_or(UNSUPPORTED)?;
                     if self.live {
-                        self.end(t, node, self.block, Terminator::Goto(frame.header));
+                        self.end(t, node, self.block, Terminator::Goto(frame.header))?;
                     }
-                    // Storage initialization only grows. The entry edge thus
+                    // After excluding possible alias deletions, the entry edge
                     // fixes the header intersection, and the zero-trip edge
                     // fixes the exit intersection even with multiple breaks.
                     self.initialized = frame.after_test;
@@ -117,9 +198,20 @@ impl<'a> State<'a> {
                     }
                 }
                 _ if !self.live => continue,
+                Dispatch(i, payload) => self.dispatch(t, i, payload, &mut stack)?,
+                Match(i, payload) => self.match_clause(t, i, payload, &mut stack)?,
+                Propagate(i, payload) => self.raise(t, i, payload)?,
                 Header(node) => {
+                    // A handler can delete a previously initialized name on a
+                    // back edge or a break. Exclude it before the first test,
+                    // but allow a fresh assignment in the body to restore it.
+                    for &(binding, id) in &self.deletions {
+                        if t.ops[node].span.contains(&t.ops[binding].span.start) {
+                            self.initialized.remove(&id);
+                        }
+                    }
                     let header = self.builder.block();
-                    self.end(t, node, self.block, Terminator::Goto(header));
+                    self.end(t, node, self.block, Terminator::Goto(header))?;
                     self.start(header);
                     stack.push(Test(node, header));
                     if let Some(test) = t.parts(node, Role::Test).next() {
@@ -146,7 +238,7 @@ impl<'a> State<'a> {
                         test,
                         self.block,
                         Terminator::Branch { cond, then_, else_ },
-                    );
+                    )?;
                     loops.push(LoopFrame {
                         header,
                         exit: else_,
@@ -214,7 +306,21 @@ impl<'a> State<'a> {
                     if t.chains.roots.contains(&i) {
                         stack.push(EndChain(i));
                     }
-                    if op.kind == Kind::Loop {
+                    if op.kind == Kind::Try {
+                        self.flush(t, i)?;
+                        self.handlers
+                            .push(failures::Handler::new(self.aliases.len()));
+                        stack.push(FinishTry(i));
+                        stack.push(Visit(t.one(i, Role::Body)?));
+                    } else if op.kind == Kind::Not {
+                        let test = t.one(i, Role::Value)?;
+                        stack.push(Split {
+                            node: i,
+                            test,
+                            alternatives: VecDeque::new(),
+                        });
+                        stack.push(Visit(test));
+                    } else if op.kind == Kind::Loop {
                         if matches!(t.loop_keyword(i), Some("let" | "const")) {
                             // Install the uninitialized binding before evaluating
                             // the iterable. Captures are rejected in the prepass,
@@ -239,16 +345,19 @@ impl<'a> State<'a> {
                         } else {
                             frame.back(&mut self)
                         };
-                        self.end(t, i, self.block, Terminator::Goto(dest));
+                        self.end(t, i, self.block, Terminator::Goto(dest))?;
                         self.live = false;
                     } else if matches!(
                         op.kind,
                         Kind::Conditional | Kind::And | Kind::Or | Kind::Nullish
-                    ) {
+                    ) || logical_assignment(op.kind)
+                    {
                         let test = t.one(
                             i,
                             if op.kind == Kind::Conditional {
                                 Role::Test
+                            } else if logical_assignment(op.kind) {
+                                Role::Target
                             } else {
                                 Role::Left
                             },
@@ -296,7 +405,7 @@ impl<'a> State<'a> {
                         })
                         .bypass;
                     let else_ = self.builder.block();
-                    self.end(t, i, self.block, Terminator::Branch { cond, then_, else_ });
+                    self.end(t, i, self.block, Terminator::Branch { cond, then_, else_ })?;
                     self.start(else_);
                 }
                 EndChain(i) => {
@@ -306,7 +415,7 @@ impl<'a> State<'a> {
                     let join = self.builder.block();
                     let src = self.take(i)?;
                     self.emit(t, i, Instr::Assign { dst, src })?;
-                    self.end(t, i, self.block, Terminator::Goto(join));
+                    self.end(t, i, self.block, Terminator::Goto(join))?;
                     self.start(exit.bypass);
                     self.emit(
                         t,
@@ -316,7 +425,7 @@ impl<'a> State<'a> {
                             src: Operand::Const(ConstValue::Undefined),
                         },
                     )?;
-                    self.end(t, i, self.block, Terminator::Goto(join));
+                    self.end(t, i, self.block, Terminator::Goto(join))?;
                     self.initialized = exit.ready;
                     self.start(join);
                     self.values.insert(i, Operand::Local(dst));
@@ -324,7 +433,7 @@ impl<'a> State<'a> {
                 Step(i) => {
                     *current = Some(i);
                     if let Some(result) = self.step(t, i)? {
-                        self.end(t, i, self.block, Terminator::Return(result));
+                        self.end(t, i, self.block, Terminator::Return(result))?;
                         self.live = false;
                     }
                 }
@@ -339,6 +448,9 @@ impl<'a> State<'a> {
                         Some(v) => self.take(v)?,
                         None => bypass.ok_or(UNSUPPORTED)?,
                     };
+                    if value.is_some() && logical_assignment(t.ops[node].kind) {
+                        self.write_target(t, node, src.clone())?;
+                    }
                     self.emit(t, node, Instr::Assign { dst, src })?;
                 }
                 Split {
@@ -348,7 +460,11 @@ impl<'a> State<'a> {
                 } => {
                     *current = Some(node);
                     let op = &t.ops[node];
-                    let cond = self.take(test)?;
+                    let cond = if logical_assignment(op.kind) {
+                        self.read_target(t, test)?
+                    } else {
+                        self.take(test)?
+                    };
                     // Allocate in opposite orders across the two grammar families.
                     // Successor meaning always comes from the role, never the id.
                     let a = self.builder.block();
@@ -359,11 +475,17 @@ impl<'a> State<'a> {
                         (a, b)
                     };
                     let (yes, no) = match op.kind {
+                        Kind::Not => (None, None),
+                        Kind::AndAssign | Kind::NullishAssign => {
+                            (Some(t.one(node, Role::Value)?), None)
+                        }
+                        Kind::OrAssign => (None, Some(t.one(node, Role::Value)?)),
                         Kind::And | Kind::Nullish => (Some(t.one(node, Role::Right)?), None),
                         Kind::Or => (None, Some(t.one(node, Role::Right)?)),
                         _ => (Some(t.one(node, Role::Then)?), alternatives.pop_front()),
                     };
-                    let expression = matches!(op.kind, Kind::And | Kind::Or | Kind::Nullish)
+                    let expression = logical_assignment(op.kind)
+                        || matches!(op.kind, Kind::Not | Kind::And | Kind::Or | Kind::Nullish)
                         || matches!(
                             op.syntax.as_str(),
                             "ternary_expression" | "conditional_expression"
@@ -381,13 +503,25 @@ impl<'a> State<'a> {
                             node,
                             dst,
                             value: no,
-                            bypass: no.is_none().then(|| cond.clone()),
+                            bypass: no.is_none().then(|| {
+                                if op.kind == Kind::Not {
+                                    Operand::Const(ConstValue::Bool(true))
+                                } else {
+                                    cond.clone()
+                                }
+                            }),
                         });
                         first_store = Some(Store {
                             node,
                             dst,
                             value: yes,
-                            bypass: yes.is_none().then(|| cond.clone()),
+                            bypass: yes.is_none().then(|| {
+                                if op.kind == Kind::Not {
+                                    Operand::Const(ConstValue::Bool(false))
+                                } else {
+                                    cond.clone()
+                                }
+                            }),
                         });
                     }
                     if let Some(i) = no {
@@ -407,6 +541,7 @@ impl<'a> State<'a> {
                         }
                     }
                     stack.push(Switch {
+                        node,
                         other: else_,
                         before: self.initialized.clone(),
                     });
@@ -414,7 +549,7 @@ impl<'a> State<'a> {
                     if let Some(i) = yes {
                         stack.push(Visit(i))
                     }
-                    let cond = if op.kind == Kind::Nullish {
+                    let cond = if matches!(op.kind, Kind::Nullish | Kind::NullishAssign) {
                         self.nullish(t, node, cond)?
                     } else {
                         cond
@@ -424,13 +559,13 @@ impl<'a> State<'a> {
                         test,
                         self.block,
                         Terminator::Branch { cond, then_, else_ },
-                    );
+                    )?;
                     self.start(then_);
                 }
             }
         }
         if self.live {
-            self.end(t, root, self.block, Terminator::Return(None));
+            self.end(t, root, self.block, Terminator::Return(None))?;
         }
         let ir = self.builder.finish().map_err(|_| UNSUPPORTED)?;
         Ok(Body {

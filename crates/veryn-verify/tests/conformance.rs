@@ -33,7 +33,7 @@ const CATALOG_DIGEST: &str = "25f0ea7009bfb8492031d5ee10fbc02d643b57848c6d23ef87
 
 /// Digest of the rendered all-`NotRun` inventory.
 const INVENTORY_RENDER_DIGEST: &str =
-    "716a47846db9a3f0943e745b4c9429aba85c99b54805beda11c446fc6a0b007f";
+    "9319f5015e3f4224b6fd933c4f6a813fefa9c5c72ce8c52efae1bdf576a4adf9";
 
 fn load_corpus() -> Corpus {
     let mut corpus = Corpus::new();
@@ -262,7 +262,7 @@ fn mutations_edit(corpus: &mut Corpus, path: &str, old: &str, new: &str) {
 #[test]
 fn complete_bindings() {
     let (corpus, catalog, bound) = corpus_ok();
-    assert_eq!(bound.len(), 9, "nine source and binding pairs");
+    assert_eq!(bound.len(), 12, "twelve source and binding pairs");
     let grammars: Vec<&str> = bound.iter().map(|b| b.grammar.as_str()).collect();
     let expected: Vec<&str> = bindings::SOURCES.iter().map(|(g, _)| *g).collect();
     assert_eq!(grammars, expected);
@@ -280,9 +280,9 @@ fn complete_bindings() {
             unique.insert((b.grammar.clone(), c.id.clone()));
         }
     }
-    assert_eq!(unique.len(), 180, "180 unique case bindings");
+    assert_eq!(unique.len(), 240, "240 unique case bindings");
     let paths: BTreeSet<&str> = corpus.keys().map(String::as_str).collect();
-    assert_eq!(paths.len(), 2 + 2 * 9, "no extra corpus files");
+    assert_eq!(paths.len(), 2 + 2 * 12, "no extra corpus files");
 
     // The Oxc lane reuses the TypeScript bindings; TSX is bound on its own.
     let ts = case(&bound, "typescript", "straight");
@@ -304,7 +304,7 @@ fn complete_bindings() {
     );
 
     // Unsupported: a grammar without bound cases is not silently accepted.
-    let err = bindings::parse("kotlin", "", b"", &catalog).expect_err("unbound grammar");
+    let err = bindings::parse("scala", "", b"", &catalog).expect_err("unbound grammar");
     assert!(err.contains("unbound grammar"), "{err}");
 }
 
@@ -345,7 +345,7 @@ fn terminal_positions() {
             checked += 1;
         }
     }
-    assert_eq!(checked, 180);
+    assert_eq!(checked, 240);
 
     // Case-sensitive terminal and qualified call starts are kept apart.
     let go = case(&bound, "go", "straight");
@@ -486,8 +486,8 @@ fn matrix_all_lanes() {
             l.name()
         );
     }
-    let kotlin = row(&rows, lane(Frontend::TreeSitter, "kotlin"), "straight");
-    assert_eq!(kotlin.detail, "no idiomatic cases bound for this grammar");
+    let scala = row(&rows, lane(Frontend::TreeSitter, "scala"), "straight");
+    assert_eq!(scala.detail, "no idiomatic cases bound for this grammar");
     assert_eq!(
         row(&rows, TS, "straight").detail,
         "adapter not connected to the conformance harness"
@@ -548,11 +548,11 @@ fn missing_is_not_passed() {
     assert!(row(&rows, TS, "straight").detail.contains("wrong_resource"));
     // An unbound lane cannot carry a report.
     let mut obs = perfect.clone();
-    let kotlin = lane(Frontend::TreeSitter, "kotlin");
+    let scala = lane(Frontend::TreeSitter, "scala");
     let ts_report = report_mut(&mut obs, TS, "straight").clone();
     let o = obs
         .iter_mut()
-        .find(|o| o.lane == kotlin && o.id == "straight")
+        .find(|o| o.lane == scala && o.id == "straight")
         .expect("row");
     o.outcome = Outcome::Reported(ts_report);
     assert!(
@@ -916,7 +916,7 @@ fn ordered_rendering() {
 /// Grammar, scenario id, first site, second site.
 type OriginRow = (&'static str, &'static str, (usize, usize), (usize, usize));
 
-const POSITIVE_ORIGINS: [OriginRow; 72] = [
+const POSITIVE_ORIGINS: [OriginRow; 96] = [
     ("csharp", "straight", (16, 9), (16, 9)),
     ("csharp", "both_arms", (24, 13), (28, 13)),
     ("csharp", "alias", (36, 9), (36, 9)),
@@ -949,6 +949,14 @@ const POSITIVE_ORIGINS: [OriginRow; 72] = [
     ("javascript", "imported_check", (43, 3), (43, 3)),
     ("javascript", "sql_key", (48, 3), (48, 3)),
     ("javascript", "loader_equal", (54, 3), (54, 3)),
+    ("kotlin", "straight", (15, 5), (15, 5)),
+    ("kotlin", "both_arms", (21, 9), (23, 9)),
+    ("kotlin", "alias", (30, 5), (30, 5)),
+    ("kotlin", "stable_loop", (35, 5), (35, 5)),
+    ("kotlin", "failure_exits", (43, 9), (43, 9)),
+    ("kotlin", "imported_check", (51, 5), (51, 5)),
+    ("kotlin", "sql_key", (56, 5), (56, 5)),
+    ("kotlin", "loader_equal", (62, 5), (62, 5)),
     ("php", "straight", (18, 5), (18, 5)),
     ("php", "both_arms", (25, 9), (27, 9)),
     ("php", "alias", (35, 5), (35, 5)),
@@ -973,6 +981,22 @@ const POSITIVE_ORIGINS: [OriginRow; 72] = [
     ("ruby", "imported_check", (49, 7), (49, 7)),
     ("ruby", "sql_key", (54, 7), (54, 7)),
     ("ruby", "loader_equal", (60, 7), (60, 7)),
+    ("rust", "straight", (7, 5), (7, 5)),
+    ("rust", "both_arms", (14, 9), (16, 9)),
+    ("rust", "alias", (24, 5), (24, 5)),
+    ("rust", "stable_loop", (30, 5), (30, 5)),
+    ("rust", "failure_exits", (38, 5), (38, 5)),
+    ("rust", "imported_check", (44, 5), (44, 5)),
+    ("rust", "sql_key", (50, 5), (50, 5)),
+    ("rust", "loader_equal", (57, 5), (57, 5)),
+    ("swift", "straight", (6, 9), (6, 9)),
+    ("swift", "both_arms", (12, 13), (14, 13)),
+    ("swift", "alias", (21, 9), (21, 9)),
+    ("swift", "stable_loop", (26, 9), (26, 9)),
+    ("swift", "failure_exits", (34, 13), (34, 13)),
+    ("swift", "imported_check", (42, 9), (42, 9)),
+    ("swift", "sql_key", (47, 9), (47, 9)),
+    ("swift", "loader_equal", (53, 9), (53, 9)),
     ("tsx", "straight", (10, 3), (10, 3)),
     ("tsx", "both_arms", (16, 5), (18, 5)),
     ("tsx", "alias", (25, 3), (25, 3)),
@@ -1027,7 +1051,7 @@ fn origin_sites() {
         assert_eq!(first != second, id == "both_arms", "{grammar}/{id}");
         positives += 1;
     }
-    assert_eq!(positives, 9 * 8);
+    assert_eq!(positives, 12 * 8);
     for b in &bound {
         let src = &corpus[&format!("{}/{}", b.grammar, b.source)];
         let lines: Vec<&[u8]> = src.split(|&x| x == b'\n').collect();
@@ -1065,14 +1089,14 @@ fn origin_sites() {
         "Access.requirePublisher"
     );
 
-    // Exact synthetic reports on all ten bound lanes pass; only real sites do.
+    // Exact synthetic reports on all thirteen bound lanes pass; only real sites do.
     let lanes = bound_lanes(&bound);
-    assert_eq!(lanes.len(), 10);
+    assert_eq!(lanes.len(), 13);
     let clean = synthetic(&catalog, &bound, &lanes);
     let rows = results::evaluate(&catalog, &bound, &clean).expect("clean");
     assert_eq!(
         counts(&rows),
-        BTreeMap::from([(State::Passed, 200), (State::NotRun, 200)])
+        BTreeMap::from([(State::Passed, 260), (State::NotRun, 140)])
     );
     let mut detected = 0;
     for &lane in &lanes {
@@ -1145,7 +1169,7 @@ fn origin_sites() {
         );
     }
     assert_eq!(
-        detected, 50,
+        detected, 65,
         "wrong origin coordinates rejected on every lane"
     );
 
@@ -1220,7 +1244,7 @@ fn witness_permissions() {
             }
         }
     }
-    assert_eq!(detected, 10 * 8 * 5);
+    assert_eq!(detected, 13 * 8 * 5);
 }
 
 /// Every final Passed row has only final Passed controls in its lane.
@@ -1295,7 +1319,7 @@ fn control_closure() {
                 rows.iter()
                     .filter(|r| r.lane != lane && r.state == State::Passed)
                     .count(),
-                180
+                240
             );
             // Order of observations never changes any row.
             for perm in [shuffled(&obs, 11), shuffled(&obs, 12)] {
@@ -1307,7 +1331,7 @@ fn control_closure() {
             detected += 1;
         }
     }
-    assert_eq!(detected, 30);
+    assert_eq!(detected, 39);
 
     // Reversing every control list keeps the pin and every row.
     let text = String::from_utf8(corpus["scenarios.toml"].clone()).expect("UTF-8");
@@ -1390,6 +1414,25 @@ fn inert_forms(grammar: &str) -> Vec<(&'static str, &'static str, &'static str)>
             ("block", "/*", "*/"),
         ]),
         "csharp" | "java" => forms.extend([("slash", "//", ""), ("block", "/*", "*/")]),
+        "kotlin" => forms.extend([
+            ("slash", "//", ""),
+            ("block", "/*", "*/"),
+            ("nested_block", "/*/*", "*/*/"),
+            ("triple", "\"\"\"", "\"\"\""),
+        ]),
+        "rust" => forms.extend([
+            ("slash", "//", ""),
+            ("block", "/*", "*/"),
+            ("nested_block", "/*/*", "*/*/"),
+            ("raw", "r\"", "\""),
+            ("raw_hash", "r#\"", "\"#"),
+        ]),
+        "swift" => forms.extend([
+            ("slash", "//", ""),
+            ("block", "/*", "*/"),
+            ("nested_block", "/*/*", "*/*/"),
+            ("raw_hash", "#\"", "\"#"),
+        ]),
         _ => forms.extend([
             ("slash", "//", ""),
             ("block", "/*", "*/"),
@@ -1575,7 +1618,7 @@ fn inert_every_grammar() {
     );
     let forms: usize = bound.iter().map(|b| inert_forms(&b.grammar).len()).sum();
     assert_eq!(terminals, forms * 20, "every terminal in every form");
-    assert_eq!((sole_guards, arms, arm_rejected), (738, 164, 164));
+    assert_eq!((sole_guards, arms, arm_rejected), (1080, 240, 240));
 }
 
 #[test]
@@ -1595,7 +1638,7 @@ fn inert_neighbors() {
         let copy = &text[start..end];
         // An inert string statement: after `; ` where statements do not end
         // in `;`, else after a space and closed with `;`.
-        let quoted = if matches!(grammar, "go" | "python" | "ruby") {
+        let quoted = if matches!(grammar, "go" | "kotlin" | "python" | "ruby" | "swift") {
             format!("{text}; \"{copy}\"")
         } else {
             format!("{text} \"{copy}\";")
@@ -1637,12 +1680,33 @@ fn inert_neighbors() {
             checked += 1;
         }
     }
-    assert_eq!(checked, 18);
+    assert_eq!(checked, 24);
+    // A Rust character literal is not a string quote. A plain character
+    // literal statement is an inert neighbor; a character literal holding a
+    // double quote never opens a string that would hide what follows, so the
+    // line loses its reviewed form instead.
+    let path = source_path("rust");
+    let (line, column) = case(&bound, "rust", "straight").guard_sites[0];
+    let text = line_of(&corpus, &path, line);
+    let mut test = corpus.clone();
+    set_line(&mut test, &path, line, &format!("{text} 'r';"));
+    let (_, b2) = check(&test).unwrap_or_else(|e| panic!("rust char neighbor rejected: {e}"));
+    assert_eq!(
+        case(&b2, "rust", "straight").guard_sites,
+        vec![(line, column)],
+        "rust char neighbor"
+    );
+    for neighbor in ["'\"'; publish(doc);", "'\\''; publish(doc);"] {
+        let mut test = corpus.clone();
+        set_line(&mut test, &path, line, &format!("{text} {neighbor}"));
+        let err = check(&test).expect_err("char literal quote neighbor accepted");
+        assert!(lexical(&err), "rust char literal quote {neighbor}: {err}");
+    }
 }
 
 /// Multi-line inert contexts that keep every checked line's own prefix: each
 /// opener sits on another line, or after the call. All must be rejected.
-const MULTILINE: [(&str, &str, &str, &str, &str, &str); 23] = [
+const MULTILINE: [(&str, &str, &str, &str, &str, &str); 31] = [
     (
         "ts def block",
         "typescript/cases.ts",
@@ -1826,6 +1890,70 @@ const MULTILINE: [(&str, &str, &str, &str, &str, &str); 23] = [
         "    include Auth\n__END__\n    def straight(",
         "def",
         "def",
+    ),
+    (
+        "kotlin def nested block",
+        "kotlin/cases.kt",
+        "fun straight(user: User, doc: Document) {\n",
+        "fun straight(user: User, doc: Document)  /* /* */\n",
+        "    publish(doc)\n}\n\nfun bothArms",
+        "    publish(doc)\n} */\n\nfun bothArms",
+    ),
+    (
+        "kotlin def raw string",
+        "kotlin/cases.kt",
+        "fun straight(user: User, doc: Document) {\n",
+        "fun straight(user: User, doc: Document)  val t = \"\"\"\n",
+        "    publish(doc)\n}\n\nfun bothArms",
+        "    publish(doc)\n\"\"\" }\n\nfun bothArms",
+    ),
+    (
+        "rust def nested block",
+        "rust/cases.rs",
+        "pub fn straight(user: &User, doc: &Document) -> Result<(), AccessDenied> {\n",
+        "pub fn straight(user: &User, doc: &Document) -> Result<(), AccessDenied>  /* /* */\n",
+        "    PUBLISHED\n}\n\npub fn both_arms",
+        "    PUBLISHED\n} */\n\npub fn both_arms",
+    ),
+    (
+        "rust def raw string",
+        "rust/cases.rs",
+        "pub fn straight(user: &User, doc: &Document) -> Result<(), AccessDenied> {\n",
+        "pub fn straight(user: &User, doc: &Document) -> Result<(), AccessDenied>  let t = r\"\n",
+        "    PUBLISHED\n}\n\npub fn both_arms",
+        "    PUBLISHED\n\"; }\n\npub fn both_arms",
+    ),
+    (
+        "rust def raw hash string",
+        "rust/cases.rs",
+        "pub fn straight(user: &User, doc: &Document) -> Result<(), AccessDenied> {\n",
+        "pub fn straight(user: &User, doc: &Document) -> Result<(), AccessDenied>  let t = r#\"\n",
+        "    PUBLISHED\n}\n\npub fn both_arms",
+        "    PUBLISHED\n\"#; }\n\npub fn both_arms",
+    ),
+    (
+        "swift def nested block",
+        "swift/cases.swift",
+        "func straight(user: User, doc: Document) throws {\n",
+        "func straight(user: User, doc: Document) throws  /* /* */\n",
+        "    publish(doc)\n}\n\nfunc bothArms",
+        "    publish(doc)\n} */\n\nfunc bothArms",
+    ),
+    (
+        "swift def multi-line string",
+        "swift/cases.swift",
+        "func straight(user: User, doc: Document) throws {\n",
+        "func straight(user: User, doc: Document) throws  let t = \"\"\"\n",
+        "    publish(doc)\n}\n\nfunc bothArms",
+        "    publish(doc)\n\"\"\" }\n\nfunc bothArms",
+    ),
+    (
+        "swift def raw multi-line string",
+        "swift/cases.swift",
+        "func straight(user: User, doc: Document) throws {\n",
+        "func straight(user: User, doc: Document) throws  let t = #\"\"\"\n",
+        "    publish(doc)\n}\n\nfunc bothArms",
+        "    publish(doc)\n\"\"\"# }\n\nfunc bothArms",
     ),
 ];
 
@@ -2033,7 +2161,7 @@ fn free_text_forms(grammar: &str, text: &str, free: &str) -> Vec<(&'static str, 
     } else {
         "//"
     };
-    let quoted = if matches!(grammar, "go" | "python" | "ruby") {
+    let quoted = if matches!(grammar, "go" | "kotlin" | "python" | "ruby" | "swift") {
         format!("{text}; \"{free}\"")
     } else {
         format!("{text} \"{free}\";")
@@ -2150,10 +2278,10 @@ fn inert_line_terminators() {
             accepted += 1;
         }
     }
-    // 9 grammars x 2 lines x 8 characters x 2 forms, plus 7 C-family block
-    // forms on 2 lines x 8 characters; 9 x 2 + 7 multibyte controls.
-    assert_eq!(rejected, 9 * 2 * 8 * 2 + 7 * 2 * 8);
-    assert_eq!(accepted, 9 * 2 + 7);
+    // 12 grammars x 2 lines x 8 characters x 2 forms, plus 10 block-comment
+    // forms on 2 lines x 8 characters; 12 x 2 + 10 multibyte controls.
+    assert_eq!(rejected, 12 * 2 * 8 * 2 + 10 * 2 * 8);
+    assert_eq!(accepted, 12 * 2 + 10);
 
     // (c) The C# NEL and JavaScript LS variants of the `straight` case.
     for (grammar, sep) in [("csharp", '\u{0085}'), ("javascript", '\u{2028}')] {

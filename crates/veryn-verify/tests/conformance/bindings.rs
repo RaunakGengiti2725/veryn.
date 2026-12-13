@@ -11,14 +11,17 @@ use toml::{Table, Value};
 use super::catalog::{Catalog, text};
 
 /// The bound grammars and their source basenames, in grammar id order.
-pub(super) const SOURCES: [(&str, &str); 9] = [
+pub(super) const SOURCES: [(&str, &str); 12] = [
     ("csharp", "cases.cs"),
     ("go", "cases.go"),
     ("java", "cases.java"),
+    ("kotlin", "cases.kt"),
     ("javascript", "cases.js"),
     ("php", "cases.php"),
     ("python", "cases.py"),
     ("ruby", "cases.rb"),
+    ("rust", "cases.rs"),
+    ("swift", "cases.swift"),
     ("tsx", "cases.tsx"),
     ("typescript", "cases.ts"),
 ];
@@ -560,7 +563,16 @@ fn check_file(
 fn block_comments(grammar: &str) -> bool {
     matches!(
         grammar,
-        "csharp" | "go" | "java" | "javascript" | "php" | "tsx" | "typescript"
+        "csharp"
+            | "go"
+            | "java"
+            | "javascript"
+            | "kotlin"
+            | "php"
+            | "rust"
+            | "swift"
+            | "tsx"
+            | "typescript"
     )
 }
 
@@ -575,13 +587,15 @@ fn line_comment(grammar: &str) -> &'static str {
 /// Grammars whose reviewed statements do not end in `;`, so anything after a
 /// call on the same line starts with an explicit `; `.
 fn needs_separator(grammar: &str) -> bool {
-    matches!(grammar, "go" | "python" | "ruby")
+    matches!(grammar, "go" | "kotlin" | "python" | "ruby" | "swift")
 }
 
 /// Reviewed text between the indentation and a checked call, per grammar.
 fn reviewed_prefixes(grammar: &str) -> &'static [&'static str] {
     match grammar {
         "go" => &["", "err := ", "if err := ", "return "],
+        "rust" => &["", "let _ = "],
+        "swift" => &["", "try ", "try? "],
         _ => &[""],
     }
 }
@@ -589,7 +603,7 @@ fn reviewed_prefixes(grammar: &str) -> &'static [&'static str] {
 /// Reviewed text after a checked call's `(`, per grammar: the arguments, the
 /// closing parenthesis and the statement end exactly as the reviewed sources
 /// spell them.
-const REVIEWED_SUFFIXES: [(&str, &[&str]); 9] = [
+const REVIEWED_SUFFIXES: [(&str, &[&str]); 12] = [
     (
         "csharp",
         &[
@@ -654,6 +668,22 @@ const REVIEWED_SUFFIXES: [(&str, &[&str]); 9] = [
         ],
     ),
     (
+        "kotlin",
+        &[
+            "\"UPDATE documents SET status = $1 WHERE id = $2\", listOf(status, doc.id))",
+            "\"UPDATE documents SET status = $1 WHERE id = $2\", listOf(status, docId))",
+            "\"UPDATE documents SET status = $1 WHERE id = $2\", listOf(status, other.id))",
+            "\"UPDATE documents SET status = $1 WHERE id = $2\", listOf(status, targetId))",
+            "doc)",
+            "reviewer, doc)",
+            "statement, listOf(status, doc.id))",
+            "target)",
+            "user, doc)",
+            "user, draft)",
+            "user, target)",
+        ],
+    ),
+    (
         "php",
         &[
             "$doc);",
@@ -698,6 +728,39 @@ const REVIEWED_SUFFIXES: [(&str, &[&str]); 9] = [
             "user, doc)",
             "user, doc) if urgent",
             "user, draft)",
+        ],
+    ),
+    (
+        "rust",
+        &[
+            "\"UPDATE documents SET status = $1 WHERE id = $2\", &[&status, &doc.id]);",
+            "\"UPDATE documents SET status = $1 WHERE id = $2\", &[&status, &doc_id]);",
+            "\"UPDATE documents SET status = $1 WHERE id = $2\", &[&status, &other.id]);",
+            "\"UPDATE documents SET status = $1 WHERE id = $2\", &[&status, &target_id]);",
+            "doc);",
+            "reviewer, doc)?;",
+            "statement, &[&status, &doc.id]);",
+            "target);",
+            "user, &doc)?;",
+            "user, doc);",
+            "user, doc)?;",
+            "user, draft)?;",
+        ],
+    ),
+    (
+        "swift",
+        &[
+            "\"UPDATE documents SET status = $1 WHERE id = $2\", [status, doc.id])",
+            "\"UPDATE documents SET status = $1 WHERE id = $2\", [status, docId])",
+            "\"UPDATE documents SET status = $1 WHERE id = $2\", [status, other.id])",
+            "\"UPDATE documents SET status = $1 WHERE id = $2\", [status, targetId])",
+            "doc)",
+            "reviewer, doc)",
+            "statement, [status, doc.id])",
+            "target)",
+            "user, doc)",
+            "user, draft)",
+            "user, target)",
         ],
     ),
     (
@@ -887,7 +950,7 @@ fn reviewed_call(
 /// Reviewed context pins: BLAKE3 over the line count, every line that holds
 /// no checked call (by one-based line number and exact bytes) and the reviewed
 /// form of every checked call (line, indentation, kind, prefix and suffix).
-pub(super) const CONTEXT_PINS: [(&str, &str); 9] = [
+pub(super) const CONTEXT_PINS: [(&str, &str); 12] = [
     (
         "csharp",
         "87f80bc0eb39b4c36123570a7b348e5ff627af84f4485c2dc68066bb2a17173a",
@@ -905,6 +968,10 @@ pub(super) const CONTEXT_PINS: [(&str, &str); 9] = [
         "54ee69fdda1831ba2b2bac0b48fb34b6a0c95678e74c1d94370ee87601c5fe5a",
     ),
     (
+        "kotlin",
+        "3487f4df382feaaa79f96c0d735204c8060cb5855edc8d24cf966855708469b8",
+    ),
+    (
         "php",
         "d9000ad8e31993997c56739e2cfe3abccc13e805adb49ebb3a0974f2ddbc2733",
     ),
@@ -915,6 +982,14 @@ pub(super) const CONTEXT_PINS: [(&str, &str); 9] = [
     (
         "ruby",
         "f7501ea31822912ced62dead21dde673423fad75c5de228bf47335e98285d03d",
+    ),
+    (
+        "rust",
+        "87becb3beba0994fb476ff3d75c3869abf83f97266a1a8b209b0a499306af5fb",
+    ),
+    (
+        "swift",
+        "ede33714d488b16d445ba69d8656c5e1e1bddd864388739421e524e564d8fc78",
     ),
     (
         "tsx",

@@ -127,6 +127,13 @@ fn production_allowed(grammar: Grammar, rule: &Rule) -> bool {
     let py = grammar == Python;
     let common = ts || py;
     match (rule.kind, rule.node) {
+        (Try, "try_statement") => common,
+        (Handler, "catch_clause") | (Throw, "throw_statement") | (Await, "await_expression") => ts,
+        (Transparent, "as_pattern" | "as_pattern_target")
+        | (Handler, "except_clause")
+        | (Throw, "raise_statement")
+        | (Subscript, "subscript")
+        | (Not, "not_operator") => py,
         (Module, "program") => ts || grammar == Java,
         (Module, "module") | (Block, "block") => py,
         (Module, "source_file") => grammar == Kotlin,
@@ -147,6 +154,7 @@ fn production_allowed(grammar: Grammar, rule: &Rule) -> bool {
         | (Literal, "string" | "true" | "false")
         | (Trivia, "comment") => common,
         (Conditional, "ternary_expression")
+        | (LogicalAssign, "augmented_assignment_expression")
         | (ShortCircuit, "binary_expression")
         | (Name, "property_identifier")
         | (
@@ -190,10 +198,21 @@ fn field_allowed(kind: Kind, name: &str, role: Role) -> bool {
     use Role::*;
     matches!(
         (kind, name, role),
-        (Kind::Call, "function" | "name" | "method", Callee)
+        (Kind::Try | Kind::Handler, "body", Body)
+            | (Kind::Try, "handler", Handler)
+            | (Kind::Handler, "parameter", Binding)
+            | (Kind::Transparent, "alias", Binding)
+            | (Kind::Handler, "value", ExceptionType)
+            | (Kind::Throw, "cause", Cause)
+            | (Kind::Subscript, "value", Receiver)
+            | (Kind::Subscript, "subscript", Value)
+            | (Kind::Not, "argument", Value)
+            | (Kind::Call, "function" | "name" | "method", Callee)
             | (Kind::Call, "arguments", Arguments)
             | (Kind::Call | Kind::Member, "object" | "receiver", Receiver)
             | (Kind::Member, "attribute" | "property" | "field", Property)
+            | (Kind::LogicalAssign, "left", Target)
+            | (Kind::LogicalAssign, "right", Value)
             | (Kind::ShortCircuit, "left", Left)
             | (Kind::ShortCircuit, "right", Right)
             | (Kind::Assign, "left" | "name", Target)
@@ -256,10 +275,15 @@ fn operands(grammar: Grammar, rule: &Rule, hook: Option<&Hook>) -> Result<(), &'
     let iteration =
         rule.kind == Kind::Loop && (roles.contains(&Iterable) || roles.contains(&Target));
     let required: &[Role] = match rule.kind {
+        Kind::Try if grammar != Grammar::Python => &[Body, Handler],
+        Kind::Try => &[Body],
+        Kind::Handler if grammar != Grammar::Python => &[Body],
+        Kind::Subscript => &[Receiver, Value],
+        Kind::Not => &[Value],
         Kind::Call => &[Callee, Arguments],
         Kind::Member => &[Receiver, Property],
         Kind::Assign if rule.node == "variable_declarator" && roles.contains(&Value) => &[Target],
-        Kind::Assign => &[Target, Value],
+        Kind::Assign | Kind::LogicalAssign => &[Target, Value],
         Kind::ShortCircuit => &[Left, Right],
         Kind::Conditional
             if matches!(rule.node, "conditional_expression" | "ternary_expression") =>

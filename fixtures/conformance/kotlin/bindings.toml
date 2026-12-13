@@ -1,0 +1,326 @@
+# Bindings of the shared scenarios to this grammar's idiomatic cases.
+# Expected outcomes live only in ../scenarios.toml.
+
+schema_version = 1
+grammar = "kotlin"
+
+[[case]]
+id = "straight"
+source = "cases.kt"
+entry = "straight"
+owner = "docflow.cases"
+policy = "docflow.publish"
+sink = "publish"
+line = 16
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import docflow.auth.requirePublisher"
+
+[[case]]
+id = "both_arms"
+source = "cases.kt"
+entry = "bothArms"
+owner = "docflow.cases"
+policy = "docflow.publish"
+sink = "publish"
+line = 25
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import docflow.auth.requirePublisher"
+
+[[case]]
+id = "alias"
+source = "cases.kt"
+entry = "alias"
+owner = "docflow.cases"
+policy = "docflow.publish"
+sink = "publish"
+line = 31
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import docflow.auth.requirePublisher"
+
+[[case]]
+id = "stable_loop"
+source = "cases.kt"
+entry = "stableLoop"
+owner = "docflow.cases"
+policy = "docflow.publish"
+sink = "publish"
+line = 37
+column = 9
+call_column = 9
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import docflow.auth.requirePublisher"
+
+[[case]]
+id = "failure_exits"
+source = "cases.kt"
+entry = "failureExits"
+owner = "docflow.cases"
+policy = "docflow.publish"
+sink = "publish"
+line = 47
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import docflow.auth.requirePublisher"
+
+[[case]]
+id = "imported_check"
+source = "cases.kt"
+entry = "importedCheck"
+owner = "docflow.cases"
+policy = "docflow.publish"
+sink = "publish"
+line = 52
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.requirePublisher"
+guard_call = "mayPublish"
+guard_origin = "import docflow.auth.requirePublisher as mayPublish"
+
+[[case]]
+id = "sql_key"
+source = "cases.kt"
+entry = "sqlKey"
+owner = "docflow.cases"
+policy = "docflow.sql"
+sink = "execute"
+line = 57
+column = 8
+call_column = 5
+site = "db.execute("
+sink_symbol = "docflow.store.db.execute"
+guard_symbol = "docflow.auth.requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import docflow.auth.requirePublisher"
+
+[[case]]
+id = "loader_equal"
+source = "cases.kt"
+entry = "loaderEqual"
+owner = "docflow.cases"
+policy = "docflow.loader"
+sink = "execute"
+line = 63
+column = 8
+call_column = 5
+site = "db.execute("
+sink_symbol = "docflow.store.db.execute"
+guard_symbol = "docflow.auth.requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import docflow.auth.requirePublisher"
+loader_symbol = "docflow.store.db.loadDocument"
+
+[[case]]
+id = "wrong_resource"
+source = "cases.kt"
+entry = "wrongResource"
+owner = "docflow.cases"
+policy = "docflow.publish"
+sink = "publish"
+line = 68
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import docflow.auth.requirePublisher"
+
+[[case]]
+id = "wrong_principal"
+source = "cases.kt"
+entry = "wrongPrincipal"
+owner = "docflow.cases"
+policy = "docflow.publish"
+sink = "publish"
+line = 73
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import docflow.auth.requirePublisher"
+
+[[case]]
+id = "one_arm"
+source = "cases.kt"
+entry = "oneArm"
+owner = "docflow.cases"
+policy = "docflow.publish"
+sink = "publish"
+line = 80
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import docflow.auth.requirePublisher"
+
+[[case]]
+id = "rebound"
+source = "cases.kt"
+entry = "rebound"
+owner = "docflow.cases"
+policy = "docflow.publish"
+sink = "publish"
+line = 87
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import docflow.auth.requirePublisher"
+
+[[case]]
+id = "loop_rebound"
+source = "cases.kt"
+entry = "loopRebound"
+owner = "docflow.cases"
+policy = "docflow.publish"
+sink = "publish"
+line = 94
+column = 9
+call_column = 9
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import docflow.auth.requirePublisher"
+
+[[case]]
+id = "failure_swallowed"
+source = "cases.kt"
+entry = "failureSwallowed"
+owner = "docflow.cases"
+policy = "docflow.publish"
+sink = "publish"
+line = 105
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import docflow.auth.requirePublisher"
+
+[[case]]
+id = "sql_wrong_key"
+source = "cases.kt"
+entry = "sqlWrongKey"
+owner = "docflow.cases"
+policy = "docflow.sql"
+sink = "execute"
+line = 110
+column = 8
+call_column = 5
+site = "db.execute("
+sink_symbol = "docflow.store.db.execute"
+guard_symbol = "docflow.auth.requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import docflow.auth.requirePublisher"
+
+[[case]]
+id = "loader_other"
+source = "cases.kt"
+entry = "loaderOther"
+owner = "docflow.cases"
+policy = "docflow.loader"
+sink = "execute"
+line = 117
+column = 8
+call_column = 5
+site = "db.execute("
+sink_symbol = "docflow.store.db.execute"
+guard_symbol = "docflow.auth.requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import docflow.auth.requirePublisher"
+loader_symbol = "docflow.store.db.loadDocument"
+
+[[case]]
+id = "dynamic_call"
+source = "cases.kt"
+entry = "dynamicCall"
+owner = "docflow.cases"
+policy = "docflow.publish"
+sink = "publish"
+line = 122
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.requirePublisher"
+guard_call = "checks.getValue(kind)"
+
+[[case]]
+id = "shadowed_check"
+source = "cases.kt"
+entry = "shadowedCheck"
+owner = "docflow.cases"
+policy = "docflow.publish"
+sink = "publish"
+line = 128
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import docflow.auth.requirePublisher"
+
+[[case]]
+id = "distinct_join"
+source = "cases.kt"
+entry = "distinctJoin"
+owner = "docflow.cases"
+policy = "docflow.publish"
+sink = "publish"
+line = 140
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import docflow.auth.requirePublisher"
+
+[[case]]
+id = "sql_nonliteral"
+source = "cases.kt"
+entry = "sqlNonliteral"
+owner = "docflow.cases"
+policy = "docflow.sql"
+sink = "execute"
+line = 145
+column = 8
+call_column = 5
+site = "db.execute("
+sink_symbol = "docflow.store.db.execute"
+guard_symbol = "docflow.auth.requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import docflow.auth.requirePublisher"

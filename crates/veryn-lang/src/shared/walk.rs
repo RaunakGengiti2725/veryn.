@@ -171,6 +171,9 @@ fn valid(a: &Adapter, rule: &Rule, hook: Option<&Hook>, children: &[Child<'_>]) 
         {
             return false;
         }
+        if rule.kind == Kind::Await && c.node.kind() == "await" {
+            continue;
+        }
         if matches!(
             c.node.kind(),
             "optional_chain"
@@ -220,7 +223,7 @@ fn valid(a: &Adapter, rule: &Rule, hook: Option<&Hook>, children: &[Child<'_>]) 
     }
 }
 
-fn logical(children: &[Child<'_>]) -> Option<Kind> {
+fn operator<'a>(children: &[Child<'a>]) -> Option<&'a str> {
     let mut operators = children
         .iter()
         .filter(|c| c.field == Some("operator") && !c.node.is_named());
@@ -228,7 +231,50 @@ fn logical(children: &[Child<'_>]) -> Option<Kind> {
     if operators.next().is_some() {
         return None;
     }
-    match op {
+    Some(op)
+}
+
+// Nested assignments can share most of a receiver subtree. Scan each
+// outermost member target once, then query nested targets by byte range.
+#[derive(Default)]
+struct OptionalChains {
+    through: usize,
+    offsets: BTreeSet<usize>,
+}
+
+impl OptionalChains {
+    fn contains(&mut self, target: Node<'_>) -> bool {
+        if target.end_byte() > self.through {
+            self.through = target.end_byte();
+            let mut todo = vec![target];
+            while let Some(n) = todo.pop() {
+                if matches!(n.kind(), "optional_chain" | "?.") {
+                    self.offsets.insert(n.start_byte());
+                }
+                todo.extend(n.children(&mut n.walk()));
+            }
+        }
+        self.offsets.range(target.byte_range()).next().is_some()
+    }
+}
+
+fn logical_assign(children: &[Child<'_>], chains: &mut OptionalChains) -> Option<Kind> {
+    let kind = match operator(children)? {
+        "&&=" => Kind::AndAssign,
+        "||=" => Kind::OrAssign,
+        "??=" => Kind::NullishAssign,
+        _ => return None,
+    };
+    let left = children.iter().find(|c| c.field == Some("left"))?.node;
+    match left.kind() {
+        "identifier" => Some(kind),
+        "member_expression" if !chains.contains(left) => Some(kind),
+        _ => None,
+    }
+}
+
+fn logical(children: &[Child<'_>]) -> Option<Kind> {
+    match operator(children)? {
         "&&" | "and" => Some(Kind::And),
         "||" | "or" => Some(Kind::Or),
         "??" => Some(Kind::Nullish),
@@ -268,11 +314,34 @@ fn role(rule: Option<&Rule>, hook: Option<&Hook>, child: &Child<'_>) -> Role {
         Kind::Module | Kind::Block => Role::Statement,
         Kind::Parameters => Role::Parameter,
         Kind::Arguments => Role::Argument,
-        Kind::Return => Role::Value,
+        Kind::Try if child.node.kind() == "except_clause" => Role::Handler,
+        Kind::Try if child.node.kind() == "else_clause" => Role::Else,
+        Kind::Handler if child.node.kind() == "block" => Role::Body,
+        Kind::Return | Kind::Throw | Kind::Await => Role::Value,
+        Kind::Transparent if rule.node == "as_pattern" => Role::ExceptionType,
+        Kind::Transparent if rule.node == "as_pattern_target" => Role::Binding,
         Kind::Transparent if rule.node == "typed_parameter" => Role::Parameter,
         Kind::Transparent => Role::Value,
         _ => Role::Other,
     }
+}
+
+// Keep the entire unsupported subtree on the original grammar. In
+// particular, lexical analysis must still see the complete try span.
+fn unsupported_try(children: &[Child<'_>]) -> bool {
+    children.iter().any(|c| match c.node.kind() {
+        "finally_clause" | "except_group_clause" => true,
+        "catch_clause" => c
+            .node
+            .child_by_field_name("parameter")
+            .is_some_and(|n| n.kind() != "identifier"),
+        "except_clause" => (0..c.node.child_count()).any(|i| {
+            c.node
+                .child(i)
+                .is_some_and(|n| matches!(n.kind(), "*" | "except*"))
+        }),
+        _ => false,
+    })
 }
 
 struct Frame<'a> {
@@ -282,6 +351,8 @@ struct Frame<'a> {
     outer: Option<usize>,
     recovery: bool,
     inert: bool,
+    protected: bool,
+    rejected: bool,
 }
 
 pub(super) fn collect(index: &SyntaxIndex, root: Node<'_>) -> Result<Output, UnknownCause> {
@@ -314,6 +385,7 @@ pub(super) fn collect_with(
         .map(|(i, c)| ((c.span.start, c.span.end), i))
         .collect();
     let mut seen = BTreeSet::new();
+    let mut chains = OptionalChains::default();
     let mut operations: Vec<Operation> = Vec::with_capacity(count);
 
     let mut unsupported = vec![];
@@ -322,6 +394,8 @@ pub(super) fn collect_with(
         parent: None,
         incoming: Role::Root,
         outer: None,
+        protected: false,
+        rejected: false,
         recovery: false,
         inert: false,
     }];
@@ -331,6 +405,8 @@ pub(super) fn collect_with(
         incoming,
         outer,
         recovery,
+        protected,
+        rejected,
         inert,
     }) = stack.pop()
     {
@@ -344,8 +420,25 @@ pub(super) fn collect_with(
         }
         // A module or expression statement can span exactly its only child.
         // Consume an identity only at the introducing production.
+        let rejected = rejected || (node.kind() == "try_statement" && unsupported_try(&children));
         let rule = a.rule(node.kind()).filter(|r| {
-            node.is_named() && (r.kind != Kind::ShortCircuit || logical(&children).is_some())
+            node.is_named()
+                && !(rejected
+                    && (matches!(
+                        r.kind,
+                        Kind::Try
+                            | Kind::Handler
+                            | Kind::Throw
+                            | Kind::Not
+                            | Kind::Subscript
+                            | Kind::Await
+                    ) || matches!(r.node, "as_pattern" | "as_pattern_target")))
+                && (r.node != "as_pattern" || incoming == Role::ExceptionType)
+                && (r.node != "as_pattern_target" || incoming == Role::Binding)
+                && (protected || !matches!(r.kind, Kind::Subscript | Kind::Await | Kind::Not))
+                && (r.kind != Kind::LogicalAssign
+                    || logical_assign(&children, &mut chains).is_some())
+                && (r.kind != Kind::ShortCircuit || logical(&children).is_some())
         });
         let hook = rule.and_then(|r| a.hook(r.node));
         let definition = match node.kind() {
@@ -374,14 +467,31 @@ pub(super) fn collect_with(
             Kind::Trivia
         } else if !node.is_named() {
             match (parent.map(|p| operations[p].kind), node.kind()) {
-                (Some(Kind::And | Kind::Or | Kind::Nullish), "&&" | "||" | "??" | "and" | "or")
+                (Some(Kind::Transparent), "as")
+                    if parent.is_some_and(|p| operations[p].syntax == "as_pattern") =>
+                {
+                    Kind::Trivia
+                }
+                (Some(Kind::Try), "try")
+                | (Some(Kind::Handler), "catch" | "except" | "as")
+                | (Some(Kind::Throw), "throw" | "raise" | "from")
+                | (Some(Kind::Subscript), "[" | "]")
+                | (Some(Kind::Await), "await")
+                | (Some(Kind::Not), "not") => Kind::Trivia,
+                (
+                    Some(Kind::AndAssign | Kind::OrAssign | Kind::NullishAssign),
+                    "&&=" | "||=" | "??=",
+                )
+                | (Some(Kind::And | Kind::Or | Kind::Nullish), "&&" | "||" | "??" | "and" | "or")
                 | (Some(Kind::Break), "break")
                 | (Some(Kind::Continue), "continue")
                 | (Some(Kind::Conditional), "?") => Kind::Trivia,
                 _ => token(node),
             }
         } else if let Some(rule) = rule.filter(|r| valid(a, r, hook, &children)) {
-            if rule.kind == Kind::ShortCircuit {
+            if rule.kind == Kind::LogicalAssign {
+                logical_assign(&children, &mut chains).unwrap_or(Kind::Unsupported)
+            } else if rule.kind == Kind::ShortCircuit {
                 logical(&children).unwrap_or(Kind::Unsupported)
             } else {
                 rule.kind
@@ -419,6 +529,8 @@ pub(super) fn collect_with(
         for child in children.iter().rev() {
             stack.push(Frame {
                 node: child.node,
+                rejected,
+                protected: kind == Kind::Try || (protected && kind != Kind::Function),
                 parent: Some(id),
                 incoming: if child.inert {
                     Role::Other

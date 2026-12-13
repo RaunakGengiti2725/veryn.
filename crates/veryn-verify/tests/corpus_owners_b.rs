@@ -49,7 +49,10 @@ mod corpus_owners_b {
 }
 
 use std::{collections::BTreeSet, fs, ops::Range, path::PathBuf};
-use veryn_core::id::{RepoPath, SemanticKey, SiteKey};
+use veryn_core::{
+    evidence::UnknownCause,
+    id::{RepoPath, SemanticKey, SiteKey},
+};
 use veryn_lang::universal::{Call, Grammar, SourceKind, SyntaxIndex, classify, index, index_batch};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -344,9 +347,96 @@ fn grammar_of(path: &str) -> Check<Grammar> {
 }
 
 fn index_at(path: &str, source: &str) -> Check<SyntaxIndex> {
-    let grammar = grammar_of(path)?;
-    let p = RepoPath::new(path).map_err(|e| format!("{e:?}"))?;
-    index(grammar, &p, source.as_bytes()).map_err(|e| format!("{path}: {e:?}"))
+    index_outcome(path, source).map_err(|e| format!("{path}: {e:?}"))
+}
+
+/// The raw index outcome, so a caller can tell a whole-file parse error from
+/// a harness failure. A path the harness cannot classify is a harness bug.
+fn index_outcome(path: &str, source: &str) -> Result<SyntaxIndex, UnknownCause> {
+    let grammar = grammar_of(path).unwrap();
+    let p = RepoPath::new(path).unwrap();
+    index(grammar, &p, source.as_bytes())
+}
+
+/// The rejection probes whose edited source CPython itself rejects. Only
+/// these may pass `parse_error_ok` to `rejecting`.
+const PARSE_ERROR_PROBES: &[&str] = &["arm dedented"];
+
+/// What a drift probe that expects a rejection may see when it indexes an
+/// edited source. A whole-file `ParseError` counts as a rejection by itself
+/// only on Python and only when `parse_error_ok` is set, which a probe does
+/// only when CPython itself rejects its edited source (such layouts may be
+/// refused by the index). A probe whose edit is valid Python passes `false`,
+/// so an index that refuses valid Python fails the probe instead of being
+/// counted as a rejection. Every other grammar and every other cause is a
+/// harness failure. Acceptance probes never come through here: they require
+/// `Ok`. The probes allowed to set `parse_error_ok` are pinned in
+/// `PARSE_ERROR_PROBES`, so setting it on any other probe is a failure.
+fn rejecting(
+    lang: &Lang,
+    what: &str,
+    parse_error_ok: bool,
+    outcome: Result<SyntaxIndex, UnknownCause>,
+) -> Check<Result<SyntaxIndex, &'static str>> {
+    if parse_error_ok && !PARSE_ERROR_PROBES.contains(&what) {
+        return Err(format!(
+            "{}: {what}: only a probe whose edit CPython rejects may accept a ParseError",
+            lang.grammar
+        ));
+    }
+    match outcome {
+        Ok(ix) => Ok(Ok(ix)),
+        Err(UnknownCause::ParseError) if parse_error_ok && lang.grammar == "python" => {
+            Ok(Err("ParseError"))
+        }
+        Err(e) => Err(format!(
+            "{}: {what}: edited source not indexed: {e:?}",
+            lang.grammar
+        )),
+    }
+}
+
+/// `rejecting` on synthetic outcomes: only Python with `parse_error_ok` set
+/// by an allowlisted probe turns a whole-file `ParseError` into a rejection;
+/// Python without the flag, every other grammar with or without it, and every
+/// other cause stay a failure, a probe outside the allowlist cannot set the
+/// flag, and an index otherwise passes through unchanged.
+fn rejecting_rules() {
+    use corpus_owners_b::{javascript, php, python, ruby, tsx};
+    let ok = index_outcome("scratch/ok.py", "x = 1\n").unwrap();
+    for lang in [
+        &javascript::LANG,
+        &tsx::LANG,
+        &php::LANG,
+        &ruby::LANG,
+        &python::LANG,
+    ] {
+        let g = lang.grammar;
+        // A probe outside the allowlist may not set the flag at all.
+        rejecting(lang, "control", true, Ok(ok.clone())).expect_err(g);
+        rejecting(lang, "control", true, Err(UnknownCause::ParseError)).expect_err(g);
+        for (flag, what) in [
+            (false, "control"),
+            (false, "arm dedented"),
+            (true, "arm dedented"),
+        ] {
+            assert_eq!(
+                rejecting(lang, what, flag, Ok(ok.clone())),
+                Ok(Ok(ok.clone())),
+                "{g} {flag}"
+            );
+            let parse = rejecting(lang, what, flag, Err(UnknownCause::ParseError));
+            if flag && g == "python" {
+                assert_eq!(parse, Ok(Err("ParseError")), "{g}");
+            } else {
+                let err = parse.expect_err(g);
+                assert!(err.contains("ParseError"), "{g} {flag}: {err}");
+            }
+            for cause in [UnknownCause::FrontendPanic, UnknownCause::DepthCap] {
+                rejecting(lang, what, flag, Err(cause)).expect_err(g);
+            }
+        }
+    }
 }
 
 // ------------------------------------------------------- source arithmetic
@@ -1497,8 +1587,13 @@ fn append_to_line(src: &str, line: usize, text: &str) -> String {
 
 /// Replace each `(from, to)` exactly once inside one entry (or the whole file
 /// for an empty entry name) without adding or removing a line, and reindex
-/// under the same path. Completeness is checked by the caller.
-fn edit(c: &Corpus, entry: &str, edits: &[(&str, &str)]) -> (String, SyntaxIndex) {
+/// under the same path. Completeness and the index outcome are checked by
+/// the caller (see `rejecting`).
+fn edit(
+    c: &Corpus,
+    entry: &str,
+    edits: &[(&str, &str)],
+) -> (String, Result<SyntaxIndex, UnknownCause>) {
     let g = c.lang.grammar;
     let mut src = c.source.clone();
     for &(from, to) in edits {
@@ -1519,8 +1614,8 @@ fn edit(c: &Corpus, entry: &str, edits: &[(&str, &str)]) -> (String, SyntaxIndex
         let at = r.start + hits[0].0;
         src.replace_range(at..at + from.len(), to);
     }
-    let ix = index_at(&c.path, &src).unwrap();
-    (src, ix)
+    let outcome = index_outcome(&c.path, &src);
+    (src, outcome)
 }
 
 /// The scanner and block rules on small inputs, per layout.
@@ -1571,6 +1666,7 @@ fn block_extent_rules() {
 #[test]
 fn corpus_rejects_drift() {
     block_extent_rules();
+    rejecting_rules();
     let mut total = 0;
     for c in load() {
         let lang = c.lang;
@@ -2036,12 +2132,18 @@ fn corpus_rejects_drift() {
             Layout::Indent { colon: false } => ("else", "elsif 1", "has no else"),
         };
         let (src, ix) = edit(&c, &both.entry, &[(from, to)]);
-        assert!(ix.complete, "{g}: rewritten else does not parse");
-        reject(
-            "else arm rewritten",
-            run(&both, pins(lang, &both), &src, &ix),
-            reason,
-        );
+        // The edit is valid in every grammar, so a ParseError never counts.
+        match rejecting(lang, "else arm rewritten", false, ix).unwrap() {
+            Ok(ix) => {
+                assert!(ix.complete, "{g}: rewritten else does not parse");
+                reject(
+                    "else arm rewritten",
+                    run(&both, pins(lang, &both), &src, &ix),
+                    reason,
+                );
+            }
+            Err(cause) => unreachable!("{g}: else arm rewritten: {cause}"),
+        }
 
         // A checker-like call inside the terminal's arguments does not precede it.
         let inner = pins(lang, &sql)
@@ -2100,12 +2202,18 @@ fn corpus_rejects_drift() {
                 assert!(c.source.starts_with("<?php\n"), "{g}: leading tag");
                 // Text before the leading tag, and no leading tag at all.
                 let (src, ix) = edit(&c, "", &[("<?php", "x<?php")]);
+                let ix = rejecting(lang, "text before the leading tag", false, ix)
+                    .unwrap()
+                    .unwrap();
                 reject(
                     "text before the leading tag",
                     run(&straight, pins(lang, &straight), &src, &ix),
                     "incomplete",
                 );
                 let (src, ix) = edit(&c, "", &[("<?php", "     ")]);
+                let ix = rejecting(lang, "no leading tag", false, ix)
+                    .unwrap()
+                    .unwrap();
                 reject(
                     "no leading tag",
                     run(&straight, pins(lang, &straight), &src, &ix),
@@ -2195,6 +2303,9 @@ fn corpus_rejects_drift() {
                 );
                 // The modifier changed on the same line.
                 let (src, ix) = edit(&c, &one.entry, &[(" if urgent", " unless urgent")]);
+                let ix = rejecting(lang, "modifier changed", false, ix)
+                    .unwrap()
+                    .unwrap();
                 assert!(ix.complete, "{g}");
                 reject(
                     "modifier changed",
@@ -2245,14 +2356,21 @@ fn corpus_rejects_drift() {
                     &straight.entry,
                     &[("    publish(doc)", "publish(doc)    ")],
                 );
-                assert!(ix.complete, "{g}");
-                let mut m = straight.clone();
-                (m.column, m.call_column) = (1, 1);
-                reject(
-                    "terminal dedented out of the function",
-                    run(&m, pins(lang, &straight), &src, &ix),
-                    "terminal owner",
-                );
+                // Valid Python, so the index must not refuse it.
+                let what = "terminal dedented out of the function";
+                match rejecting(lang, what, false, ix).unwrap() {
+                    Ok(ix) => {
+                        assert!(ix.complete, "{g}");
+                        let mut m = straight.clone();
+                        (m.column, m.call_column) = (1, 1);
+                        reject(
+                            what,
+                            run(&m, pins(lang, &straight), &src, &ix),
+                            "terminal owner",
+                        );
+                    }
+                    Err(cause) => unreachable!("{g}: {what}: {cause}"),
+                }
                 // The arm's suite moved onto its header line.
                 let (src, ix) = edit(
                     &c,
@@ -2262,31 +2380,48 @@ fn corpus_rejects_drift() {
                         ("        require_publisher", "    require_publisher"),
                     ],
                 );
-                assert!(ix.complete, "{g}");
-                reject(
-                    "arm suite on the header line",
-                    run(&one, pins(lang, &one), &src, &ix),
-                    "does not open an indented suite",
-                );
-                // A dedented arm body. tree-sitter-python recovers from this
-                // invalid indentation without an error node, so the index can
-                // report it complete; the suite rule still rejects it.
+                // Valid Python, so the index must not refuse it.
+                let what = "arm suite on the header line";
+                match rejecting(lang, what, false, ix).unwrap() {
+                    Ok(ix) => {
+                        assert!(ix.complete, "{g}");
+                        reject(
+                            what,
+                            run(&one, pins(lang, &one), &src, &ix),
+                            "does not open an indented suite",
+                        );
+                    }
+                    Err(cause) => unreachable!("{g}: {what}: {cause}"),
+                }
+                // A dedented arm body. CPython rejects this layout, but
+                // tree-sitter-python recovers from it without an error node,
+                // so the index may report it complete (the suite rule rejects
+                // it), incomplete, or refuse the file with a ParseError.
                 let (src, ix) = edit(
                     &c,
                     &one.entry,
                     &[("        require_publisher", "    require_publisher")],
                 );
-                let reason = if ix.complete {
-                    "has an empty suite"
-                } else {
-                    "incomplete"
-                };
-                eprintln!("{g}: dedented arm indexed complete {}", ix.complete);
-                reject(
-                    "arm dedented",
-                    run(&one, pins(lang, &one), &src, &ix),
-                    reason,
-                );
+                // CPython rejects this edit, so only here may a ParseError count.
+                match rejecting(lang, "arm dedented", true, ix).unwrap() {
+                    Ok(ix) => {
+                        let reason = if ix.complete {
+                            "has an empty suite"
+                        } else {
+                            "incomplete"
+                        };
+                        eprintln!("{g}: dedented arm indexed complete {}", ix.complete);
+                        reject(
+                            "arm dedented",
+                            run(&one, pins(lang, &one), &src, &ix),
+                            reason,
+                        );
+                    }
+                    Err(cause) => {
+                        eprintln!("{g}: dedented arm refused by the index: {cause}");
+                        reject("arm dedented", Err(cause.to_owned()), cause);
+                    }
+                }
                 3
             }
             _ => unreachable!(),

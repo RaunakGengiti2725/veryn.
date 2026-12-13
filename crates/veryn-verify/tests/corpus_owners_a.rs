@@ -33,6 +33,9 @@ mod corpus_owners_a {
     pub mod csharp;
     pub mod go;
     pub mod java;
+    pub mod kotlin;
+    pub mod rust;
+    pub mod swift;
 }
 
 use std::{collections::BTreeSet, fs, ops::Range, path::PathBuf};
@@ -132,8 +135,9 @@ pub struct Lang {
     pub grammar: &'static str,
     /// Text that starts every entry declaration, immediately before its name.
     pub decl: &'static str,
-    /// Text that starts the owner declaration, immediately before its name.
-    pub container: &'static str,
+    /// Text that starts the owner declaration, immediately before its name,
+    /// or `None` when entries are top-level functions with no declared owner.
+    pub container: Option<&'static str>,
     /// The owner's extent is its brace block; otherwise the rest of the file.
     pub braced_container: bool,
     pub qualifier: Qualifier,
@@ -145,13 +149,20 @@ pub struct Lang {
     pub expects: &'static [Expect],
 }
 
-fn langs() -> [&'static Lang; 3] {
+fn langs() -> [&'static Lang; 6] {
     [
         &corpus_owners_a::go::LANG,
         &corpus_owners_a::java::LANG,
         &corpus_owners_a::csharp::LANG,
+        &corpus_owners_a::kotlin::LANG,
+        &corpus_owners_a::rust::LANG,
+        &corpus_owners_a::swift::LANG,
     ]
 }
+
+/// The grammars bound before Kotlin, Rust and Swift. Their aggregate counts
+/// are pinned separately at their earlier values.
+const FIRST_WAVE: [&str; 3] = ["go", "java", "csharp"];
 
 type Check<T = ()> = Result<T, String>;
 
@@ -193,7 +204,8 @@ struct Binding {
     id: String,
     source: String,
     entry: String,
-    owner: String,
+    /// `None` when the file declares no owner.
+    owner: Option<String>,
     sink: String,
     line: usize,
     column: usize,
@@ -218,7 +230,7 @@ fn bindings(lang: &Lang) -> Vec<Binding> {
             id: text(c, "id"),
             source: text(c, "source"),
             entry: text(c, "entry"),
-            owner: text(c, "owner"),
+            owner: c.get("owner").map(|v| v.as_str().unwrap().to_owned()),
             sink: text(c, "sink"),
             line: number(c, "line"),
             column: number(c, "column"),
@@ -572,13 +584,21 @@ fn entry_extent(
     Ok((from, decl..end))
 }
 
-/// The owner declaration's extent in source text.
-fn owner_extent(lang: &Lang, src: &str, owner: &str) -> Check<Range<usize>> {
+/// The owner declaration's extent in source text. A grammar without a
+/// declared owner binds no owner, and its extent is the whole file; an owner
+/// bound where none is declared, or missing where one is, is a failure.
+fn owner_extent(lang: &Lang, src: &str, owner: Option<&str>) -> Check<Range<usize>> {
     let all = 0..src.len();
-    let hits: Vec<_> = tokens(src, all, &format!("{}{owner}", lang.container))
+    let (container, owner) = match (lang.container, owner) {
+        (None, None) => return Ok(all),
+        (Some(c), Some(o)) => (c, o),
+        (None, Some(o)) => return Err(format!("owner {o} bound where no owner is declared")),
+        (Some(c), None) => return Err(format!("no owner bound for a {c:?} declaration")),
+    };
+    let hits: Vec<_> = tokens(src, all, &format!("{container}{owner}"))
         .into_iter()
         .filter(|&i| {
-            let after = i + lang.container.len() + owner.len();
+            let after = i + container.len() + owner.len();
             !src.as_bytes().get(after).copied().is_some_and(is_ident)
         })
         .collect();
@@ -628,7 +648,7 @@ fn check_site<'a>(
         ix.diagnostics
     );
     let path = corpus_path(lang, b);
-    let owner = owner_extent(lang, src, &b.owner).map_err(|e| format!("{id}: {e}"))?;
+    let owner = owner_extent(lang, src, b.owner.as_deref()).map_err(|e| format!("{id}: {e}"))?;
     let (name_at, entry) =
         entry_extent(lang, src, &b.entry, owner).map_err(|e| format!("{id}: {e}"))?;
     let calls = derive(lang, src, entry.clone(), pins).map_err(|e| format!("{id}: {e}"))?;
@@ -968,18 +988,22 @@ fn pins<'l>(lang: &'l Lang, b: &Binding) -> &'l [Pin] {
 
 #[test]
 fn corpus_bound_sites() {
-    let mut keys = BTreeSet::new();
+    let (mut keys, mut first) = (BTreeSet::new(), BTreeSet::new());
     for c in load() {
         let mut mine = BTreeSet::new();
         for b in &c.bindings {
             let bound = check_site(c.lang, b, pins(c.lang, b), &c.source, &c.index).unwrap();
             mine.insert(bound.key.clone());
+            if FIRST_WAVE.contains(&c.lang.grammar) {
+                first.insert(bound.key.clone());
+            }
             keys.insert(bound.key);
         }
         eprintln!("{}: terminal site keys {}", c.lang.grammar, mine.len());
         assert_eq!(mine.len(), 20, "{}", c.lang.grammar);
     }
-    assert_eq!(keys.len(), 60);
+    assert_eq!(first.len(), 60);
+    assert_eq!(keys.len(), 120);
 }
 
 #[test]
@@ -1032,6 +1056,96 @@ fn corpus_guard_calls() {
             "{}",
             c.lang.grammar
         );
+        // Exact counts for the grammars bound after the first wave.
+        let exact = match c.lang.grammar {
+            "kotlin" => Some((21, 7, 1, 3, 7)),
+            "rust" => Some((21, 5, 1, 3, 1)),
+            "swift" => Some((21, 6, 1, 3, 2)),
+            _ => None,
+        };
+        if let Some(want) = exact {
+            assert_eq!(
+                (guards, arms, dynamic, loaders, other),
+                want,
+                "{}",
+                c.lang.grammar
+            );
+        }
+        let found = forbidden_syntax(c.lang.grammar, &c.source);
+        assert!(found.is_empty(), "{}: {found:?}", c.lang.grammar);
+    }
+    forbidden_syntax_rules();
+}
+
+/// Constructs the corpus must not contain, found in the raw source bytes
+/// outside comments and literals: Swift subscripts and `#if`, Rust macro
+/// invocations, attributes and closures, Kotlin annotations, and `forEach`
+/// anywhere.
+fn forbidden_syntax(grammar: &str, src: &str) -> Vec<String> {
+    let bytes = src.as_bytes();
+    let mut found = vec![];
+    let mut i = 0;
+    while i < bytes.len() {
+        if let Some(next) = skip_trivia(bytes, i) {
+            i = next;
+            continue;
+        }
+        let prev = i.checked_sub(1).map(|j| bytes[j]);
+        let rest = &src[i..];
+        let hit = match grammar {
+            "swift" => {
+                (bytes[i] == b'[' && prev.is_some_and(|b| is_ident(b) || b == b')' || b == b']'))
+                    || rest.starts_with("#if")
+            }
+            "rust" => {
+                (bytes[i] == b'!' && prev.is_some_and(is_ident) && bytes.get(i + 1) != Some(&b'='))
+                    || rest.starts_with("#[")
+                    || rest.starts_with("#![")
+                    || bytes[i] == b'|'
+            }
+            "kotlin" => bytes[i] == b'@',
+            _ => false,
+        } || (rest.starts_with("forEach") && !prev.is_some_and(is_ident));
+        if hit {
+            let (line, column) = coords(src, i);
+            found.push(format!("{line}:{column}"));
+        }
+        i += 1;
+    }
+    found
+}
+
+/// The forbidden-syntax scan finds each construct and ignores comments,
+/// literals, array literals and `!=`.
+fn forbidden_syntax_rules() {
+    for (grammar, text) in [
+        ("swift", "try checks[kind](user, doc)"),
+        ("swift", "f()[0]"),
+        ("swift", "#if DEBUG\n#endif"),
+        ("rust", "let v = vec![];"),
+        ("rust", "#[cfg(test)]"),
+        ("rust", "#![allow(x)]"),
+        ("rust", "let f = |x| x;"),
+        ("kotlin", "@Suppress(\"x\") fun f() {}"),
+        ("kotlin", "xs.forEach { publish(it) }"),
+    ] {
+        assert!(
+            !forbidden_syntax(grammar, text).is_empty(),
+            "{grammar}: {text:?}"
+        );
+    }
+    for (grammar, text) in [
+        ("swift", "f([status, doc.id]); let x: [String] = []"),
+        ("swift", "// checks[kind] #if"),
+        ("rust", "if a != b { f(&[&x]) } // vec![]"),
+        ("rust", "let s = \"#[x] y!\";"),
+        ("kotlin", "val s = \"a@b\" // @x"),
+    ] {
+        assert_eq!(
+            forbidden_syntax(grammar, text),
+            Vec::<String>::new(),
+            "{grammar}: {text:?}"
+        );
     }
 }
 
@@ -1072,8 +1186,8 @@ fn corpus_batch_equivalence() {
             }
         }
     }
-    let Ok(bad) = &single[3] else {
-        panic!("malformed neighbor {:?}", single[3]);
+    let Ok(bad) = &single[corpora.len()] else {
+        panic!("malformed neighbor {:?}", single[corpora.len()]);
     };
     assert!(!bad.complete && !bad.diagnostics.is_empty());
     for (c, s) in corpora.iter().zip(&single) {
@@ -1428,14 +1542,39 @@ fn corpus_rejects_drift() {
             run(&sql, &p, &c.source, &c.index),
             "occurrences",
         );
-        // An owner that is not the entry's container.
+        // An owner that is not the entry's container, or an owner bound in a
+        // file that declares none.
         let mut m = straight.clone();
-        m.owner = flip(&m.owner);
-        reject(
-            "other owner",
-            run(&m, pins(lang, &straight), &c.source, &c.index),
-            "declarations",
-        );
+        match &straight.owner {
+            Some(owner) => {
+                m.owner = Some(flip(owner));
+                reject(
+                    "other owner",
+                    run(&m, pins(lang, &straight), &c.source, &c.index),
+                    "declarations",
+                );
+            }
+            None => {
+                m.owner = Some("cases".to_owned());
+                reject(
+                    "injected owner",
+                    run(&m, pins(lang, &straight), &c.source, &c.index),
+                    "where no owner is declared",
+                );
+            }
+        }
+        // A declared owner dropped from the binding (grammars bound after the
+        // first wave; the first wave keeps its pinned count).
+        let removed = lang.container.is_some() && !FIRST_WAVE.contains(&g);
+        if removed {
+            let mut m = straight.clone();
+            m.owner = None;
+            reject(
+                "removed owner",
+                run(&m, pins(lang, &straight), &c.source, &c.index),
+                "no owner bound",
+            );
+        }
         // Indexed facts of the checker call, not the terminal.
         let checker = spelling(
             lang,
@@ -1640,7 +1779,10 @@ fn corpus_rejects_drift() {
         eprintln!("{g}: drift rejected {killed}");
         assert_eq!(
             killed,
-            37 + usize::from(lang.nil_error) + usize::from(inner.is_some()) + 4 * n,
+            37 + usize::from(lang.nil_error)
+                + usize::from(inner.is_some())
+                + usize::from(removed)
+                + 4 * n,
             "{g}"
         );
     }
@@ -1679,7 +1821,7 @@ fn edit_entry(c: &Corpus, entry: &str, edits: &[(&str, &str)]) -> (String, Synta
 #[test]
 fn corpus_branch_extents() {
     block_extent_rules();
-    let mut totals = [0usize; 2];
+    let (mut totals, mut first) = ([0usize; 2], [0usize; 2]);
     for c in load() {
         let lang = c.lang;
         let g = lang.grammar;
@@ -1717,6 +1859,9 @@ fn corpus_branch_extents() {
         let literal = match g {
             "go" => "_ = \"if urgent {\"; {",
             "java" => "String h = \"if (urgent) {\"; {",
+            "kotlin" => "val h = \"if (urgent) {\"; if (true) {",
+            "rust" => "let _h = \"if urgent {\"; {",
+            "swift" => "let h = \"if urgent {\"; do {",
             _ => "var h = \"if (urgent)\";",
         };
         let (head, inactive, detached, clean, lookalike) = match g {
@@ -1740,6 +1885,29 @@ fn corpus_branch_extents() {
                 "if (urgent) {}",
                 "if (urgent) /* ok */",
                 "if (urgent) // } else {",
+            ),
+            // Kotlin and Swift have no bare block: a brace alone opens a
+            // lambda or closure, so a plain `if (true)` or `do` block stands in.
+            "kotlin" => (
+                "if (urgent) {",
+                "/* if (urgent) { */ if (true) {",
+                "if (urgent) {}; if (true) {",
+                "if (urgent) { /* ok */",
+                "if (urgent) { val s = \"} else {\"; // } else {",
+            ),
+            "rust" => (
+                "if urgent {",
+                "/* if urgent { */ {",
+                "if urgent {} {",
+                "if urgent { /* ok */",
+                "if urgent { let _s = \"} else {\"; // } else {",
+            ),
+            "swift" => (
+                "if urgent {",
+                "/* if urgent { */ do {",
+                "if urgent {}; do {",
+                "if urgent { /* ok */",
+                "if urgent { let s = \"} else {\"; // } else {",
             ),
             _ => panic!("foreign grammar {g}"),
         };
@@ -1808,6 +1976,24 @@ fn corpus_branch_extents() {
                 "} else { /* ok */",
                 "} /* else */ {",
             ),
+            "kotlin" => (
+                "} else {",
+                "} else {}; if (true) {",
+                "} else { /* ok */",
+                "}; /* else */ if (true) {",
+            ),
+            "rust" => (
+                "} else {",
+                "} else {} {",
+                "} else { /* ok */",
+                "} /* else */ {",
+            ),
+            "swift" => (
+                "} else {",
+                "} else {}; do {",
+                "} else { /* ok */",
+                "}; /* else */ do {",
+            ),
             _ => ("else", "else {}", "else /* ok */", "/* else */"),
         };
         // Only an `else` token may follow the block: not another statement
@@ -1815,8 +2001,12 @@ fn corpus_branch_extents() {
         let not_else = match g {
             "go" => "}; {",
             "java" => "} ;;;; {",
+            "kotlin" => "}; if (true) {",
+            "rust" => "}; {",
+            "swift" => "}; do {",
             _ => ";;;;",
         };
+        let mut labels = 0;
         for id in ["both_arms", "distinct_join"] {
             let p = pins(lang, &by(id));
             let cases = [
@@ -1827,13 +2017,18 @@ fn corpus_branch_extents() {
             for (what, to, reason) in cases {
                 reject(&format!("{what}, {id}"), id, &[(else_from, to)], p, reason);
             }
-            if g != "go" {
-                // Go cannot place a label directly after the closing brace.
-                let label = if g == "java" {
-                    "} elsewhere: {"
-                } else {
-                    "elsewhere:"
-                };
+            // Go cannot place a label directly after the closing brace, and
+            // Kotlin and Swift need a separator there. Rust uses an identifier
+            // statement that starts with `else` in its place. The plain-text
+            // rules below cover the identifier prefix for every grammar.
+            let label = match g {
+                "go" | "kotlin" | "swift" => None,
+                "java" => Some("} elsewhere: {"),
+                "rust" => Some("} elsewhere; {"),
+                _ => Some("elsewhere:"),
+            };
+            if let Some(label) = label {
+                labels += 1;
                 reject(
                     &format!("label lookalike of else, {id}"),
                     id,
@@ -1886,7 +2081,8 @@ fn corpus_branch_extents() {
         // Ambiguous or braceless anchors fail explicitly.
         let ambiguous = match g {
             "go" => "auth.RequirePublisher(user, doc)",
-            "java" => "requirePublisher(user, doc)",
+            "java" | "kotlin" | "swift" => "requirePublisher(user, doc)",
+            "rust" => "require_publisher(user, doc)",
             _ => "RequirePublisher(user, doc)",
         };
         let twice: Vec<_> = p_both
@@ -1908,7 +2104,7 @@ fn corpus_branch_extents() {
         );
         // A header is a whole token sequence, not a prefix of a longer name.
         let prefix: &'static str = match g {
-            "go" => "if urg",
+            "go" | "rust" | "swift" => "if urg",
             _ => "if (urg",
         };
         let short: Vec<_> = p_one
@@ -1962,10 +2158,24 @@ fn corpus_branch_extents() {
                 )
             } else {
                 let semi = if g == "go" { ";" } else { "" };
+                let open = match g {
+                    "kotlin" => "; if (true) {",
+                    "swift" => "; do {",
+                    _ => " {",
+                };
+                let bare = open.trim_start_matches(';').trim_start();
+                // Kotlin and Swift: a block comment that opens the line after
+                // a call statement changes the parse, so the inactive header
+                // follows the stand-in brace instead.
+                let inactive = if matches!(g, "kotlin" | "swift") {
+                    format!("{bare} /* {h} {{ */")
+                } else {
+                    format!("/* {h} {{ */ {bare}")
+                };
                 (
                     format!("{h} {{"),
-                    format!("/* {h} {{ */ {{"),
-                    format!("{h} {{}}{semi} {{"),
+                    inactive,
+                    format!("{h} {{}}{semi}{open}"),
                     format!("{h} {{ /* ok */"),
                 )
             };
@@ -1990,18 +2200,21 @@ fn corpus_branch_extents() {
             );
         }
 
-        // Try blocks, where the grammar has them.
+        // Try blocks, where the grammar has them. Swift's is `do`.
+        let try_word = if g == "swift" { "do" } else { "try" };
+        let mut try_blocks = 0;
         for id in ["failure_exits", "failure_swallowed"] {
             let p = pins(lang, &by(id));
-            if !p.iter().any(|x| x.within == Some(Block::Head("try"))) {
+            if !p.iter().any(|x| x.within == Some(Block::Head(try_word))) {
                 continue;
             }
-            let catch = if g == "java" {
+            try_blocks += 1;
+            let catch = if matches!(g, "java" | "kotlin" | "swift") {
                 let src =
                     &c.source[entry_extent(lang, &c.source, &by(id).entry, 0..c.source.len())
                         .unwrap()
                         .1];
-                let at = src.find("} catch (").unwrap();
+                let at = src.find("} catch").unwrap();
                 src[at..at + src[at..].find('\n').unwrap()].to_owned()
             } else {
                 "catch (AccessDeniedException)".to_owned()
@@ -2011,9 +2224,15 @@ fn corpus_branch_extents() {
                     .map(|(x, y)| ((*x).to_owned(), y.clone()))
                     .collect()
             };
-            let (try_head, inactive, detached, clean) = if g == "java" {
-                let inner = &catch[2..catch.len() - 2];
-                (
+            let inner = catch
+                .strip_prefix("} ")
+                .and_then(|x| x.strip_suffix(" {"))
+                .unwrap_or_default()
+                .to_owned();
+            // Kotlin and Swift stand in `if (true)` or `if true` blocks for a
+            // bare block, as above.
+            let (try_head, inactive, detached, clean, fin) = match g {
+                "java" => (
                     "try {",
                     own(&[
                         ("try {", "/* try */ {".to_owned()),
@@ -2024,9 +2243,46 @@ fn corpus_branch_extents() {
                         (&catch, "} {".to_owned()),
                     ]),
                     "try { /* ok */",
-                )
-            } else {
-                (
+                    own(&[
+                        ("try {", "try {} finally {".to_owned()),
+                        (&catch, "} /* } catch */ {".to_owned()),
+                    ]),
+                ),
+                "kotlin" => (
+                    "try {",
+                    own(&[
+                        ("try {", "/* try */ if (true) {".to_owned()),
+                        (&catch, format!("}}; /* {inner} */ if (true) {{")),
+                    ]),
+                    own(&[
+                        ("try {", "try {} finally {}; if (true) {".to_owned()),
+                        (&catch, "}; if (true) {".to_owned()),
+                    ]),
+                    "try { /* ok */",
+                    own(&[
+                        ("try {", "try {} finally {".to_owned()),
+                        (&catch, "}; /* } catch */ if (true) {".to_owned()),
+                    ]),
+                ),
+                // No finally: the checker moves into the catch block instead.
+                "swift" => (
+                    "do {",
+                    own(&[
+                        ("do {", "/* do */ if true {".to_owned()),
+                        (&catch, format!("}}; /* {inner} */ if true {{")),
+                    ]),
+                    // The catch first: the new `do` text has a catch of its own.
+                    own(&[
+                        (&catch, "}; if true {".to_owned()),
+                        ("do {", "do {} catch {}; if true {".to_owned()),
+                    ]),
+                    "do { /* ok */",
+                    own(&[
+                        (&catch, "}; /* } catch */ if true {".to_owned()),
+                        ("do {", "do {} catch {".to_owned()),
+                    ]),
+                ),
+                _ => (
                     "try",
                     own(&[
                         ("try", "/* try */".to_owned()),
@@ -2037,21 +2293,22 @@ fn corpus_branch_extents() {
                         (&catch, String::new()),
                     ]),
                     "try /* ok */",
-                )
+                    own(&[
+                        ("try", "try {} finally".to_owned()),
+                        (&catch, "/* } catch */".to_owned()),
+                    ]),
+                ),
             };
-            let r = |v: &[(String, String)]| -> Vec<(String, String)> { v.to_vec() };
-            let (i, d) = (r(&inactive), r(&detached));
+            let borrow = |v: &[(String, String)]| -> Vec<(String, String)> { v.to_vec() };
+            let (i, d, f) = (borrow(&inactive), borrow(&detached), borrow(&fin));
             let i: Vec<(&str, &str)> = i.iter().map(|(x, y)| (x.as_str(), y.as_str())).collect();
             let d: Vec<(&str, &str)> = d.iter().map(|(x, y)| (x.as_str(), y.as_str())).collect();
+            let f: Vec<(&str, &str)> = f.iter().map(|(x, y)| (x.as_str(), y.as_str())).collect();
             reject(&format!("inactive {id} try"), id, &i, p, "0 active headers");
             reject(&format!("detached {id} try"), id, &d, p, "outside");
-            // The checker moved into a finally block, the old catch in a comment.
-            let fin: Vec<(&str, &str)> = if g == "java" {
-                vec![("try {", "try {} finally {"), (&catch, "} /* } catch */ {")]
-            } else {
-                vec![("try", "try {} finally"), (&catch, "/* } catch */")]
-            };
-            reject(&format!("{id} checker in finally"), id, &fin, p, "outside");
+            // The checker moved into a finally (Swift: catch) block, the old
+            // catch in a comment.
+            reject(&format!("{id} checker in finally"), id, &f, p, "outside");
             accept(
                 &format!("{id} try with a comment"),
                 id,
@@ -2059,16 +2316,33 @@ fn corpus_branch_extents() {
             );
         }
 
-        eprintln!("{g}: branch extents rejected {rejected} accepted {accepted}");
-        let tries = usize::from(g != "go") * 2;
+        eprintln!(
+            "{g}: branch extents rejected {rejected} accepted {accepted} labels {labels} tries {try_blocks}"
+        );
+        let want_tries = match g {
+            "go" | "rust" => 0,
+            "swift" => 1,
+            _ => 2,
+        };
+        assert_eq!(try_blocks, want_tries, "{g}");
+        assert_eq!(
+            labels,
+            usize::from(!matches!(g, "go" | "kotlin" | "swift")) * 2,
+            "{g}"
+        );
         // One arm 5, two else entries 8 or 10, foreign anchor 1, header
         // rules 3, loops 4, and three rejections per try block.
-        assert_eq!(rejected, 21 + tries + 3 * tries, "{g}");
-        assert_eq!(accepted, 6 + tries, "{g}");
+        assert_eq!(rejected, 21 + labels + 3 * try_blocks, "{g}");
+        assert_eq!(accepted, 6 + try_blocks, "{g}");
+        if FIRST_WAVE.contains(&g) {
+            first[0] += rejected;
+            first[1] += accepted;
+        }
         totals[0] += rejected;
         totals[1] += accepted;
     }
-    assert_eq!(totals, [21 + 29 + 29, 6 + 8 + 8]);
+    assert_eq!(first, [21 + 29 + 29, 6 + 8 + 8]);
+    assert_eq!(totals, [21 + 29 + 29 + 27 + 23 + 24, 6 + 8 + 8 + 8 + 6 + 7]);
 }
 
 /// Block extents on plain text, for limits the corpus cannot show: a block

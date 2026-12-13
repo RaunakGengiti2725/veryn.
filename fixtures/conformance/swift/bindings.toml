@@ -1,0 +1,306 @@
+# Bindings of the shared scenarios to this grammar's idiomatic cases.
+# Expected outcomes live only in ../scenarios.toml.
+
+schema_version = 1
+grammar = "swift"
+
+[[case]]
+id = "straight"
+source = "cases.swift"
+entry = "straight"
+policy = "docflow.publish"
+sink = "publish"
+line = 7
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "Store.publish"
+guard_symbol = "Auth.requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import Auth"
+
+[[case]]
+id = "both_arms"
+source = "cases.swift"
+entry = "bothArms"
+policy = "docflow.publish"
+sink = "publish"
+line = 16
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "Store.publish"
+guard_symbol = "Auth.requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import Auth"
+
+[[case]]
+id = "alias"
+source = "cases.swift"
+entry = "alias"
+policy = "docflow.publish"
+sink = "publish"
+line = 22
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "Store.publish"
+guard_symbol = "Auth.requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import Auth"
+
+[[case]]
+id = "stable_loop"
+source = "cases.swift"
+entry = "stableLoop"
+policy = "docflow.publish"
+sink = "publish"
+line = 28
+column = 9
+call_column = 9
+site = "publish("
+sink_symbol = "Store.publish"
+guard_symbol = "Auth.requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import Auth"
+
+[[case]]
+id = "failure_exits"
+source = "cases.swift"
+entry = "failureExits"
+policy = "docflow.publish"
+sink = "publish"
+line = 38
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "Store.publish"
+guard_symbol = "Auth.requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import Auth"
+
+[[case]]
+id = "imported_check"
+source = "cases.swift"
+entry = "importedCheck"
+policy = "docflow.publish"
+sink = "publish"
+line = 43
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "Store.publish"
+guard_symbol = "Auth.requirePublisher"
+guard_call = "Auth.requirePublisher"
+guard_origin = "import Auth"
+
+[[case]]
+id = "sql_key"
+source = "cases.swift"
+entry = "sqlKey"
+policy = "docflow.sql"
+sink = "execute"
+line = 48
+column = 8
+call_column = 5
+site = "db.execute("
+sink_symbol = "Store.db.execute"
+guard_symbol = "Auth.requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import Auth"
+
+[[case]]
+id = "loader_equal"
+source = "cases.swift"
+entry = "loaderEqual"
+policy = "docflow.loader"
+sink = "execute"
+line = 54
+column = 8
+call_column = 5
+site = "db.execute("
+sink_symbol = "Store.db.execute"
+guard_symbol = "Auth.requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import Auth"
+loader_symbol = "Store.db.loadDocument"
+
+[[case]]
+id = "wrong_resource"
+source = "cases.swift"
+entry = "wrongResource"
+policy = "docflow.publish"
+sink = "publish"
+line = 59
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "Store.publish"
+guard_symbol = "Auth.requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import Auth"
+
+[[case]]
+id = "wrong_principal"
+source = "cases.swift"
+entry = "wrongPrincipal"
+policy = "docflow.publish"
+sink = "publish"
+line = 64
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "Store.publish"
+guard_symbol = "Auth.requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import Auth"
+
+[[case]]
+id = "one_arm"
+source = "cases.swift"
+entry = "oneArm"
+policy = "docflow.publish"
+sink = "publish"
+line = 71
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "Store.publish"
+guard_symbol = "Auth.requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import Auth"
+
+[[case]]
+id = "rebound"
+source = "cases.swift"
+entry = "rebound"
+policy = "docflow.publish"
+sink = "publish"
+line = 78
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "Store.publish"
+guard_symbol = "Auth.requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import Auth"
+
+[[case]]
+id = "loop_rebound"
+source = "cases.swift"
+entry = "loopRebound"
+policy = "docflow.publish"
+sink = "publish"
+line = 85
+column = 9
+call_column = 9
+site = "publish("
+sink_symbol = "Store.publish"
+guard_symbol = "Auth.requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import Auth"
+
+[[case]]
+id = "failure_swallowed"
+source = "cases.swift"
+entry = "failureSwallowed"
+policy = "docflow.publish"
+sink = "publish"
+line = 92
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "Store.publish"
+guard_symbol = "Auth.requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import Auth"
+
+[[case]]
+id = "sql_wrong_key"
+source = "cases.swift"
+entry = "sqlWrongKey"
+policy = "docflow.sql"
+sink = "execute"
+line = 97
+column = 8
+call_column = 5
+site = "db.execute("
+sink_symbol = "Store.db.execute"
+guard_symbol = "Auth.requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import Auth"
+
+[[case]]
+id = "loader_other"
+source = "cases.swift"
+entry = "loaderOther"
+policy = "docflow.loader"
+sink = "execute"
+line = 104
+column = 8
+call_column = 5
+site = "db.execute("
+sink_symbol = "Store.db.execute"
+guard_symbol = "Auth.requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import Auth"
+loader_symbol = "Store.db.loadDocument"
+
+[[case]]
+id = "dynamic_call"
+source = "cases.swift"
+entry = "dynamicCall"
+policy = "docflow.publish"
+sink = "publish"
+line = 109
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "Store.publish"
+guard_symbol = "Auth.requirePublisher"
+guard_call = "(checks.lookup(kind))"
+
+[[case]]
+id = "shadowed_check"
+source = "cases.swift"
+entry = "shadowedCheck"
+policy = "docflow.publish"
+sink = "publish"
+line = 115
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "Store.publish"
+guard_symbol = "Auth.requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import Auth"
+
+[[case]]
+id = "distinct_join"
+source = "cases.swift"
+entry = "distinctJoin"
+policy = "docflow.publish"
+sink = "publish"
+line = 127
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "Store.publish"
+guard_symbol = "Auth.requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import Auth"
+
+[[case]]
+id = "sql_nonliteral"
+source = "cases.swift"
+entry = "sqlNonliteral"
+policy = "docflow.sql"
+sink = "execute"
+line = 132
+column = 8
+call_column = 5
+site = "db.execute("
+sink_symbol = "Store.db.execute"
+guard_symbol = "Auth.requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import Auth"

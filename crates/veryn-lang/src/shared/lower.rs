@@ -9,6 +9,7 @@ use veryn_core::ir::{
 
 mod branches;
 mod chain;
+mod failures;
 mod provenance;
 
 /// In addition to the shared file, mapping, name and key budgets.
@@ -175,10 +176,15 @@ pub fn lower(grammar: Grammar, path: &RepoPath, bytes: &[u8]) -> Result<Lowered,
                 {
                     return Err(UNSUPPORTED);
                 }
+                if op.kind == Kind::Try {
+                    tree.validate_try(i)?;
+                }
                 if op.kind == Kind::Loop {
                     tree.validate_loop(i)?;
                 }
-                if op.kind == Kind::Name && matches!(op.role, Role::Parameter | Role::Target) {
+                if op.kind == Kind::Name
+                    && matches!(op.role, Role::Parameter | Role::Target | Role::Binding)
+                {
                     state.declare(&tree, i)?;
                 }
             }
@@ -193,6 +199,9 @@ pub fn lower(grammar: Grammar, path: &RepoPath, bytes: &[u8]) -> Result<Lowered,
             }
             state.run(&tree, owner, root, &mut current)
         });
+        if result.is_err() {
+            current = current.map(|i| tree.gap_root(i));
+        }
         match result {
             Ok(body) => {
                 for (&point, src) in &body.locations {
@@ -285,6 +294,10 @@ impl Tree<'_> {
 }
 
 struct State<'a> {
+    handlers: Vec<failures::Handler>,
+    aliases: Vec<LocalId>,
+    deletions: Vec<(usize, LocalId)>,
+    marks: Vec<u32>,
     block: BlockId,
     live: bool,
     index: u32,
@@ -302,6 +315,10 @@ struct State<'a> {
 impl<'a> State<'a> {
     fn new(builder: FunctionBuilder) -> Self {
         Self {
+            handlers: vec![],
+            aliases: vec![],
+            deletions: vec![],
+            marks: vec![],
             block: builder.entry(),
             live: true,
             index: 0,
@@ -334,6 +351,14 @@ impl<'a> State<'a> {
             let id = self.builder.param(name);
             self.locals.insert(name, id);
             self.initialized.insert(id);
+        } else if t.ops[i].role == Role::Binding {
+            if t.inventory.mapped.index.grammar == Grammar::Python {
+                let id = *self
+                    .locals
+                    .entry(name)
+                    .or_insert_with(|| self.builder.local(name));
+                self.deletions.push((i, id));
+            }
         } else if matches!(
             t.ops[p].syntax.as_str(),
             "assignment" | "variable_declarator"
@@ -368,9 +393,12 @@ impl<'a> State<'a> {
                         .is_some_and(|q| t.ops[q].kind == Kind::Function)
                 {
                     if t.ops[declaration].syntax == "variable_declaration" {
-                        return Err(UNSUPPORTED);
+                        if t.gap_root(i) == i {
+                            return Err(UNSUPPORTED);
+                        }
+                    } else {
+                        self.regions.insert(id, t.ops[block].span.clone());
                     }
-                    self.regions.insert(id, t.ops[block].span.clone());
                 }
             }
             if t.ops[p].syntax == "variable_declarator"
@@ -395,6 +423,10 @@ impl<'a> State<'a> {
         self.instructions += 1;
         self.locations
             .insert(Point::Instr(InstrRef { block, index }), t.at(i));
+        if instr.fallible() && !self.handlers.is_empty() {
+            self.record_failure(true)?;
+            self.marks.push(index);
+        }
         self.builder.push(block, instr);
         Ok(())
     }
@@ -543,6 +575,36 @@ impl<'a> State<'a> {
                     _ => return Err(UNSUPPORTED),
                 }
                 src
+            }
+            Kind::Subscript => {
+                let obj = self.take(t.one(i, Role::Receiver)?)?;
+                let key = self.take(t.one(i, Role::Value)?)?;
+                let dst = self.builder.temp();
+                self.emit(
+                    t,
+                    i,
+                    Instr::Unsupported {
+                        dst: Some(dst),
+                        reason: veryn_core::ir::UnsupportedReason::Expression,
+                        operands: vec![obj, key],
+                    },
+                )?;
+                Operand::Local(dst)
+            }
+            Kind::Await => {
+                let src = self.take(t.one(i, Role::Value)?)?;
+                let dst = self.builder.temp();
+                self.emit(t, i, Instr::Await { dst, src })?;
+                Operand::Local(dst)
+            }
+            Kind::Throw => {
+                let value = if let Some(v) = t.parts(i, Role::Value).next() {
+                    self.take(v)?
+                } else {
+                    self.opaque_exception(t, i)?
+                };
+                self.raise(t, i, value)?;
+                return Ok(None);
             }
             Kind::Call => self.call(t, i)?,
             Kind::Return => {

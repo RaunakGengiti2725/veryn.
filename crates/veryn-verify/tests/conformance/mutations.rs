@@ -668,9 +668,9 @@ pub(super) fn all() -> Vec<Mutation> {
             name: "foreign_directory",
             apply: |c| {
                 let go = c.get("go/bindings.toml").cloned().unwrap_or_default();
-                c.insert("rust/bindings.toml".into(), go);
+                c.insert("scala/bindings.toml".into(), go);
             },
-            error: "foreign path \"rust/bindings.toml\"",
+            error: "foreign path \"scala/bindings.toml\"",
         },
         Mutation {
             name: "foreign_file",
