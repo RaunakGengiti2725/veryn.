@@ -32,6 +32,10 @@ const COMMON: &[Rule] = table! {
 };
 
 const TS: &[Rule] = table! {
+    "try_statement" => Try ["body": Body true, "handler": Handler true],
+    "catch_clause" => Handler ["parameter": Binding false, "body": Body true],
+    "throw_statement" => Throw,
+    "await_expression" => Await,
     "program" => Module,
     "while_statement" => Loop ["condition": Test true, "body": Body true],
     "statement_block" => Block,
@@ -64,6 +68,13 @@ const TS: &[Rule] = table! {
 };
 
 const PY: &[Rule] = table! {
+    "try_statement" => Try ["body": Body true],
+    "as_pattern" => Transparent ["alias": Binding true],
+    "as_pattern_target" => Transparent,
+    "except_clause" => Handler ["value": ExceptionType false],
+    "raise_statement" => Throw ["cause": Cause false],
+    "subscript" => Subscript ["value": Receiver true, "subscript": Value true],
+    "not_operator" => Not ["argument": Value true],
     "module" => Module,
     "while_statement" => Loop ["condition": Test true, "body": Body true, "alternative": Else false],
     "block" => Block,
