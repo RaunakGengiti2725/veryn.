@@ -338,9 +338,14 @@ fn lower_provenance_exclusions() {
         ] {
             excluded(g, &format!("{prefix} function run(u){{|x(u);}}"));
         }
+        shadow::marked(g, &format!("{good} function run(x){{|x(1);}}"), true);
+        shadow::marked(
+            g,
+            &format!("{good} function run(){{let x=1; |x(1);}}"),
+            false,
+        );
         for rest in [
-            "function run(x){|x(1);}",
-            "function run(){let x=1; |x(1);}",
+            "function run(){|x(1); let x=1;}",
             "function run(){|x(1);} x=other;",
             "function outer(){function run(){|x(1);}}",
             "function run(k){x|[k](1);}",
@@ -348,12 +353,16 @@ fn lower_provenance_exclusions() {
         ] {
             excluded(g, &format!("{good} {rest}"));
         }
-        excluded(g, "function x(){} function run(x){|x(1);}");
+        shadow::marked(g, "function x(){} function run(x){|x(1);}", true);
         excluded(
             g,
             "import {x} from 'm'; export function run(){|x(1);} x=other;",
         );
-        excluded(g, "import {x} from 'm'; export function run(x){|x(1);}");
+        shadow::marked(
+            g,
+            "import {x} from 'm'; export function run(x){|x(1);}",
+            true,
+        );
         excluded(
             g,
             "import {x} from 'm'; eval(''); export function run(){|x(1);}",
@@ -381,9 +390,10 @@ fn lower_provenance_exclusions() {
     ] {
         excluded(Python, &format!("{prefix}\ndef run(u): |x(u)"));
     }
+    shadow::marked(Python, "from m import x\ndef run(x): |x(1)", true);
+    shadow::marked(Python, "from m import x\ndef run():\n x=1\n |x(1)", false);
     for rest in [
-        "def run(x): |x(1)",
-        "def run():\n x=1\n |x(1)",
+        "def run(flag):\n if flag: x=1\n |x(1)",
         "def run(): |x(1)\nx=other",
         "def run():\n |global x\n x(1)",
         "def outer():\n def run():\n  |nonlocal x\n  x(1)",
@@ -394,7 +404,7 @@ fn lower_provenance_exclusions() {
     }
     excluded(Python, "def run(u): |x(u)\nfrom m import x");
     excluded(Python, "|from m import x\nclass C:\n x(1)");
-    excluded(Python, "def x(): return 1\ndef run(x): |x(1)");
+    shadow::marked(Python, "def x(): return 1\ndef run(x): |x(1)", true);
 }
 
 #[test]
