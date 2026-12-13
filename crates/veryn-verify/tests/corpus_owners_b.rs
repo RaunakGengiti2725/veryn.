@@ -1662,6 +1662,19 @@ fn corpus_owner_chains() {
 fn corpus_guard_calls() {
     for c in load() {
         let g = c.lang.grammar;
+        if g == "elixir" {
+            // The rewritten lines index no call named `id`, `lookup` or `get`.
+            for k in &c.index.calls {
+                let line = k.location.line;
+                if [52, 110, 119, 138].contains(&line) {
+                    let name = k.name.as_deref();
+                    assert!(
+                        !matches!(name, Some("id" | "lookup" | "get")),
+                        "{g}: line {line} indexes a call named {name:?}"
+                    );
+                }
+            }
+        }
         let (mut guards, mut arms, mut dynamic, mut loaders, mut other) = (0, 0, 0, 0, 0);
         for b in &c.bindings {
             let p = pins(c.lang, b);
@@ -1686,15 +1699,15 @@ fn corpus_guard_calls() {
         );
         // PHP calls its shadowing local as a variable function: dynamic.
         // Ruby adds two `each` calls and three `id` calls without parentheses.
-        // Elixir has the two `Enum` loops, three `Map.get` reads and the
-        // anonymous lookup call, and its shadowing local is called with
-        // `.( )`: dynamic. Lua adds two `ipairs` calls and has no try arm.
+        // Elixir has the two `Enum` loops and the anonymous lookup call, and
+        // its shadowing local is called with `.( )`: dynamic. Lua adds two
+        // `ipairs` calls and has no try arm.
         // Bash has 28 `return` commands, `:` and the lookup command, no try
         // arm, and its shadowing local holds a command name: dynamic.
         let expected = match g {
             "php" => (20, 7, 2, 3, 1),
             "ruby" => (21, 7, 1, 3, 6),
-            "elixir" => (20, 7, 2, 3, 7),
+            "elixir" => (20, 7, 2, 3, 3),
             "lua" => (21, 5, 1, 3, 3),
             "bash" => (20, 5, 2, 3, 30),
             "javascript" | "tsx" | "python" | "dart" => (21, 7, 1, 3, 1),
@@ -1736,8 +1749,8 @@ fn corpus_guard_calls() {
             // 22 checker-like calls, less the one whose result is kept.
             assert_eq!(tested, 21, "{g}");
         }
-        // Without A-6n, Elixir field reads are spelled as `Map.get` calls, so
-        // no call on `doc`, `other` or `hooks` is indexed.
+        // A-6n indexes Elixir dotted reads (`doc.id`, `other.id`,
+        // `hooks.lookup`) as field reads, not calls.
         if g == "elixir" {
             for k in &c.index.calls {
                 let pair = (k.name.as_deref(), k.qualifier.as_deref());
