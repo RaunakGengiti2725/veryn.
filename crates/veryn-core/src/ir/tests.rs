@@ -1385,3 +1385,267 @@ fn ir_is_nullish_dst_reads() {
     b.terminate(entry, Terminator::Return(None));
     assert_eq!(b.finish(), Err(IrError::NoSuchLocal(9)));
 }
+
+fn cleanup_case(mode: &str) -> Result<FunctionIr, IrError> {
+    let mut b = FunctionBuilder::new(key("m.ts", "f"));
+    let start = b.entry();
+    let body = b.block();
+    let resume = b.block();
+    let other = b.block();
+    let f = b.finalizer(body, [body]);
+    let mut value = None;
+    if matches!(mode, "payload" | "late") {
+        let dst = b.temp();
+        b.push(
+            if mode == "late" { body } else { start },
+            Instr::Assign {
+                dst,
+                src: Operand::This,
+            },
+        );
+        value = Some(local(dst));
+    }
+    b.enter_finally(start, f, PendingKind::Return, resume);
+    b.terminate(
+        resume,
+        if mode == "kind" {
+            Terminator::Throw(Operand::This)
+        } else {
+            Terminator::Return(value)
+        },
+    );
+    if mode == "recursive" {
+        b.enter_finally(body, f, PendingKind::Return, other);
+    } else {
+        b.exit_finally(body, f);
+    }
+    match mode {
+        "pred" => b.terminate(other, Terminator::Goto(resume)),
+        "shared" => b.enter_finally(other, f, PendingKind::Return, resume),
+        "outside" => b.exit_finally(other, f),
+        "into" => b.terminate(other, Terminator::Goto(body)),
+        _ => b.terminate(other, Terminator::Return(None)),
+    };
+    b.finish()
+}
+
+macro_rules! rejected {
+    ($test:ident,$mode:literal,$err:expr) => {
+        #[test]
+        fn $test() {
+            cleanup_case("ok").unwrap();
+            assert_eq!(cleanup_case($mode), Err($err));
+        }
+    };
+}
+rejected!(
+    finally_validator_second_predecessor,
+    "pred",
+    IrError::ResumePredecessor(2)
+);
+rejected!(finally_validator_shared, "shared", IrError::SharedResume(2));
+rejected!(finally_validator_exit, "outside", IrError::InvalidExit(3));
+rejected!(
+    finally_validator_recursive,
+    "recursive",
+    IrError::RecursiveFinalizer(0)
+);
+rejected!(
+    finally_validator_entry,
+    "into",
+    IrError::InvalidBodyEdge(3, 1)
+);
+rejected!(finally_validator_kind, "kind", IrError::ResumeKind(2));
+#[test]
+fn finally_validator_payload() {
+    cleanup_case("payload").unwrap();
+    assert_eq!(cleanup_case("late"), Err(IrError::UnavailablePayload(0, 0)));
+}
+#[test]
+fn finally_printer_table_and_terms() {
+    assert_eq!(
+        cleanup_case("ok").unwrap().to_string(),
+        concat!(
+            "fn m.ts::f [d=0] () complete\n",
+            "finally f0 entry bb1 body [bb1]\n",
+            "bb0:\n  enter finally f0 return resume bb2\n",
+            "bb1:\n  exit finally f0\n",
+            "bb2:\n  return\n",
+            "bb3:\n  return\n"
+        )
+    );
+}
+
+#[test]
+fn finally_validator_raw_caches() {
+    for bad in [0, 1, 2] {
+        let mut b = FunctionBuilder::new(key("m.ts", "f"));
+        let body = b.block();
+        let resume = b.block();
+        let f = b.finalizer(body, [body]);
+        b.terminate(
+            b.entry(),
+            Terminator::EnterFinally {
+                finalizer: f,
+                kind: PendingKind::Return,
+                resume,
+                entry: if bad == 1 { resume } else { body },
+            },
+        );
+        b.terminate(
+            body,
+            Terminator::ExitFinally {
+                finalizer: f,
+                resumes: vec![if bad == 2 { body } else { resume }].into(),
+            },
+        );
+        b.terminate(resume, Terminator::Return(None));
+        let result = b.finish();
+        match bad {
+            0 => assert_eq!(result.unwrap(), cleanup_without_dead_block()),
+            1 => assert_eq!(result, Err(IrError::FinalizerCache(0))),
+            _ => assert_eq!(result, Err(IrError::FinalizerCache(1))),
+        }
+    }
+}
+
+fn cleanup_without_dead_block() -> FunctionIr {
+    let mut b = FunctionBuilder::new(key("m.ts", "f"));
+    let body = b.block();
+    let resume = b.block();
+    let f = b.finalizer(body, [body]);
+    b.enter_finally(b.entry(), f, PendingKind::Return, resume)
+        .exit_finally(body, f)
+        .terminate(resume, Terminator::Return(None));
+    b.finish().unwrap()
+}
+
+#[test]
+fn finally_validator_correlated_completion() {
+    for bad in [false, true] {
+        let mut b = FunctionBuilder::new(key("m.ts", "f"));
+        let start = b.entry();
+        let normal = b.block();
+        let unwind = b.block();
+        let body = b.block();
+        let ok = b.block();
+        let fail = b.block();
+        let f = b.finalizer(body, [body]);
+        let dst = b.temp();
+        b.push(
+            start,
+            Instr::Await {
+                dst,
+                src: Operand::This,
+            },
+        )
+        .terminate(start, Terminator::Completion { normal, unwind });
+        b.enter_finally(normal, f, PendingKind::Return, ok)
+            .enter_finally(unwind, f, PendingKind::Throw, fail)
+            .exit_finally(body, f);
+        b.terminate(ok, Terminator::Return(Some(local(dst))));
+        b.terminate(
+            fail,
+            Terminator::Throw(if bad { local(dst) } else { Operand::This }),
+        );
+        if bad {
+            assert_eq!(
+                b.finish(),
+                Err(IrError::UnavailablePayload(dst.0, unwind.0))
+            )
+        } else {
+            let ir = b.finish().unwrap();
+            assert_eq!(
+                ir.block(body).unwrap().terminator().successors(),
+                [ok, fail]
+            );
+        }
+    }
+}
+
+#[test]
+fn finally_validator_body_completion_read() {
+    for bad in [false, true] {
+        let mut b = FunctionBuilder::new(key("m.ts", "f"));
+        let start = b.entry();
+        let normal = b.block();
+        let unwind = b.block();
+        let body = b.block();
+        let ok = b.block();
+        let fail = b.block();
+        let f = b.finalizer(body, [body]);
+        let dst = b.temp();
+        let read = b.temp();
+        b.push(
+            start,
+            Instr::Await {
+                dst,
+                src: Operand::This,
+            },
+        )
+        .terminate(start, Terminator::Completion { normal, unwind });
+        b.enter_finally(normal, f, PendingKind::Return, ok)
+            .enter_finally(unwind, f, PendingKind::Throw, fail);
+        b.push(
+            if bad { body } else { normal },
+            Instr::Assign {
+                dst: read,
+                src: local(dst),
+            },
+        );
+        b.exit_finally(body, f)
+            .terminate(ok, Terminator::Return(None))
+            .terminate(fail, Terminator::Throw(Operand::This));
+        if bad {
+            assert_eq!(b.finish(), Err(IrError::UnavailableResult(dst.0, body.0)))
+        } else {
+            b.finish().unwrap();
+        }
+    }
+}
+
+#[test]
+fn finally_validator_nesting_cycle() {
+    let mut b = FunctionBuilder::new(key("m.ts", "f"));
+    let a = b.block();
+    let ar = b.block();
+    let c = b.block();
+    let cr = b.block();
+    let f = b.finalizer(a, [a, ar]);
+    let g = b.finalizer(c, [c, cr]);
+    b.terminate(b.entry(), Terminator::Return(None));
+    b.enter_finally(a, g, PendingKind::Return, ar)
+        .enter_finally(c, f, PendingKind::Return, cr);
+    b.terminate(ar, Terminator::Return(None))
+        .terminate(cr, Terminator::Return(None));
+    assert_eq!(b.finish(), Err(IrError::RecursiveFinalizer(0)));
+    cleanup_without_dead_block();
+}
+
+#[test]
+fn finally_validator_forward_cycle() {
+    for repeat in [false, true] {
+        let mut b = FunctionBuilder::new(key("m.ts", "f"));
+        let first = b.block();
+        let second = b.block();
+        let forward = b.block();
+        let end = b.block();
+        let f = b.finalizer(first, [first]);
+        let g = if repeat {
+            f
+        } else {
+            b.finalizer(second, [second])
+        };
+        b.enter_finally(b.entry(), f, PendingKind::Return, forward)
+            .exit_finally(first, f);
+        b.enter_finally(forward, g, PendingKind::Return, end)
+            .terminate(end, Terminator::Return(None));
+        if repeat {
+            b.terminate(second, Terminator::Return(None));
+            assert_eq!(b.finish(), Err(IrError::RecursiveFinalizer(0)));
+        } else {
+            b.exit_finally(second, g);
+            b.finish().unwrap();
+        }
+    }
+}

@@ -581,6 +581,7 @@ impl Transfer<'_> {
                 // Preserve both edges even when they have the same destination.
                 vec![(*then_, truthy), (*else_, flow)]
             }
+            Terminator::EnterFinally { .. } | Terminator::ExitFinally { .. } => Vec::new(),
             Terminator::Return(_) | Terminator::Throw(_) | Terminator::Unknown(_) => Vec::new(),
         }
     }
