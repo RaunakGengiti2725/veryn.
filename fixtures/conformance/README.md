@@ -20,7 +20,8 @@ the expected outcomes.
   states expected outcomes.
 - `<grammar>/cases.<ext>` holds one idiomatic function or method per scenario,
   for `python`, `javascript`, `typescript`, `tsx`, `go`, `java`, `csharp`,
-  `php`, `ruby`, `kotlin`, `rust`, `swift`, `c`, `cpp` and `scala`.
+  `php`, `ruby`, `kotlin`, `rust`, `swift`, `c`, `cpp`, `scala`, `elixir`,
+  `dart`, `lua` and `bash`.
 - `<grammar>/bindings.toml` binds every scenario id to its case: the entry,
   the shared model, the terminal effect and its exact position.
 
@@ -87,6 +88,18 @@ the language's usual way:
   empty handler.
 - Scala throws `AccessDeniedException`. `failure_swallowed` catches it with a
   `case _: AccessDeniedException => ()` clause.
+- Elixir raises `Auth.AccessDenied`. `failure_swallowed` rescues it with
+  `Auth.AccessDenied -> nil`, and `failure_exits` publishes only in the `else`
+  clause of the same `try`.
+- Dart throws `AccessDeniedException`. `failure_swallowed` catches it with an
+  empty `on AccessDeniedException catch` handler.
+- Lua returns a falsy value on denial. The fact holds only on the path where
+  the result is truthy. Cases test it with `if not ... then`, and
+  `failure_exits` keeps it in `ok` first.
+- Bash returns a nonzero exit status on denial. The fact holds only on the
+  path where the status is zero. Cases test it with `if ! ...; then`,
+  `failure_exits` keeps `$?` in `err` first, and `failure_swallowed` runs `:`
+  in the branch.
 
 ### Models
 
@@ -158,7 +171,14 @@ These notes record where the languages differ in how they spell the same event.
   symbol rename, so it calls the module-qualified `Auth.requirePublisher`.
   Scala uses a renamed import (`{requirePublisher => mayPublish}`). C++ calls
   the checker through a namespace alias, `access::require_publisher`, and the
-  other C++ cases use a using-declaration.
+  other C++ cases use a using-declaration. Dart uses a prefixed import
+  (`as access`) and calls `access.requirePublisher`. Elixir both imports and
+  aliases `Docflow.Auth`, and `imported_check` calls the alias-qualified
+  `Auth.require_publisher`. Lua has no import rename, so `imported_check`
+  calls the checker through a second module-local alias of the same module,
+  `local access = require("docflow.auth")`. Bash has no import rename or
+  alias, so, as in C, `imported_check` is a plain call reached through
+  `source docflow/auth.sh`.
 - Dynamic dispatch. `dynamic_call` selects the callee with a runtime key:
   subscript or index calls in Python, JavaScript, TypeScript, TSX, Go, C# and
   PHP,
@@ -169,7 +189,10 @@ These notes record where the languages differ in how they spell the same event.
   its `try` on the whole call. C calls through a function-pointer table,
   `checks[kind]`. C++ and Scala call the result of a lookup call,
   `checks.at(kind)` and `checks(kind)`; in C++ a bare `checks[kind](user, doc);`
-  statement parses as a declaration.
+  statement parses as a declaration. Dart and Lua use an index call,
+  `checks[kind](user, doc)`. Elixir has no computed call syntax, so it uses
+  `apply(Auth, kind, [user, doc])`. Bash expands the callee from an array
+  element, `"${checks[$kind]}"`.
 - Shadowing. `shadowed_check` binds a runtime value to the checker's local
   spelling and calls it on `user` and `doc`. The value comes from an opaque
   `hooks` lookup. Python, JavaScript, TypeScript, TSX and C# call it with the
@@ -182,8 +205,28 @@ These notes record where the languages differ in how they spell the same event.
     value is called through its interface method.
   - Ruby resolves `name(args)` to the method even when a local has the same
     name, so the value is called with `.call`.
+  - Elixir binds the value to `require_publisher` and calls it as an
+    anonymous function, `require_publisher.(user, doc)`.
+  - Lua shadows the module local `auth` with the lookup result, so
+    `auth.require_publisher` has the same spelling.
+  - Bash variables use a separate namespace, so the value is called by
+    expansion, `"$require_publisher"`.
+  Dart binds a `final` local and calls it with the checker's syntax.
 - Attribute reads. `doc.id` is a field or property read, except in Ruby, where
-  it is an attribute reader call.
+  it is an attribute reader call, and in Elixir, where the cases spell the read
+  as the call `Map.get(doc, :id)`. Lua reads the table field `other.id`. Bash
+  passes a document by its id, so its SQL cases bind the id variable directly.
+- Elixir has no early return, so the early-exit cases use the `try` forms
+  above: `failure_exits` publishes from the `else` clause, and the guarded
+  cases rely on the raise. `alias` is a special form, so the `alias`
+  scenario's entry is `aliased`. Entries are functions of
+  `Docflow.PublishingCases`.
+- Lua entries are fields of the module table `M` (`function M.straight`).
+  Cases return the terminal's result, except the two loop cases, which test it
+  with `if not ... then`.
+- Bash entries use the `function name {` form and bind their arguments from
+  `$1`, `$2`, ... with `local`. Calls are commands, so a Bash `site` ends at
+  the space after the command word instead of `(`.
 - Ruby has `alias` as a keyword, so the `alias` scenario's entry is `aliased`.
 - C has no symbol rename, so `imported_check` is a plain call reached through
   `#include "docflow/auth.h"`.
@@ -211,9 +254,11 @@ checks it. It never executes or parses the sources as a language.
   eligible checker call and each terminal) must also sit in a reviewed line
   form. This is not a parser; it accepts only the shapes these sources use.
   Before the call there may be only indentation, at most one closed
-  `/* ... */` comment in the C-family grammars, and a reviewed prefix (none,
-  or Go's `if err := `, `err := ` and `return `). After the `(` comes one
-  reviewed suffix for the grammar: the arguments, `)` and statement end as
+  `/* ... */` comment in the C-family grammars and Dart, and a reviewed prefix
+  (none, or a grammar's listed forms such as Go's `if err := `, `err := ` and
+  `return `, Lua's `if not `, `local ok = ` and `return `, Bash's `if ! ` and
+  Elixir's `_ -> `). After the `(` (the space after the command word in Bash)
+  comes one reviewed suffix for the grammar: the arguments, `)` and statement end as
   these sources spell them. After that the line may hold only a line
   comment, an inert single-line string statement or another call of a bound
   callee in reviewed form. Some grammars end a line at more than `\n`
@@ -247,8 +292,9 @@ checks it. It never executes or parses the sources as a language.
   A missing row is an error, never a pass.
 
 No frontend is connected to the harness yet. Every row is `NotRun`, and no lane
-has a measured result. Grammars without bound cases (bash, c, cpp, dart,
-elixir, lua, scala) stay visible as `NotRun`. Syntax-level
+has a measured result. All 19 registry grammars now bind cases; their
+tree-sitter lanes stay visible as `NotRun` because no adapter is connected.
+Syntax-level
 ownership and call shape are still to be checked against the integrated parser. The
 line-form rules and the context pin only keep text that holds no call from
 standing in for one. They do not show that a call is reachable or what it
