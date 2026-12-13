@@ -585,7 +585,7 @@ const ROWS: &[Row] = &[
             "for (const i of k) { const f = () => doc; }\nrequirePublisher(user, doc);\npublish(doc);",
         ),
         Some("for i in k:\n    f = lambda: doc\nrequire_publisher(user, doc)\npublish(doc)"),
-        &[V::G],
+        &[V::E],
         &[V::E],
         &[V::E],
     ),
@@ -622,7 +622,7 @@ const ROWS: &[Row] = &[
             "try:\n    require_publisher(user, doc)\n    f = lambda: doc\nexcept Exception:\n    return\npublish(doc)",
         ),
         &[V::E],
-        &[V::G],
+        &[V::E],
         &[V::E],
     ),
     (
@@ -631,7 +631,7 @@ const ROWS: &[Row] = &[
         P::Plain,
         Some("requirePublisher(user, doc);\nconst f = function* () { yield doc; };\npublish(doc);"),
         Some("require_publisher(user, doc)\ndef f():\n    yield doc\npublish(doc)"),
-        &[V::G],
+        &[V::E],
         &[V::E],
         &[V::E],
     ),
@@ -653,7 +653,7 @@ const ROWS: &[Row] = &[
             "await requirePublisher(user, doc);\nconst f = async function* () { yield doc; };\npublish(doc);",
         ),
         Some("await require_publisher(user, doc)\nasync def f():\n    yield doc\npublish(doc)"),
-        &[V::G],
+        &[V::E],
         &[V::E],
         &[V::E],
     ),
@@ -769,7 +769,7 @@ const ROWS: &[Row] = &[
         Some(
             "require_publisher(user, doc)\nclass C:\n    def m(self):\n        return doc\npublish(doc)",
         ),
-        &[V::G],
+        &[V::E],
         &[V::G],
         &[V::E],
     ),
@@ -1077,14 +1077,21 @@ fn closure_stops() {
 #[test]
 fn closure_deferred_gaps() {
     let cells = row_cells("closure_deferred_gaps", 'G', 4, 7);
+    let mut promoted = 0;
     for cell in &cells {
-        assert!(
-            cell.want.iter().all(|v| *v == V::G),
-            "{} {:?}: every deferred cell is a gap",
-            cell.label,
-            cell.g
-        );
+        if cell.label == "G1" && matches!(cell.g, Typescript | Grammar::Tsx) {
+            assert_eq!(cell.want, &[V::E]);
+            promoted += 1;
+        } else {
+            assert!(
+                cell.want.iter().all(|v| *v == V::G),
+                "{} {:?}: every deferred cell is a gap",
+                cell.label,
+                cell.g
+            );
+        }
     }
+    assert_eq!(promoted, 2);
     verdicts("closure_deferred_gaps", &cells);
 }
 
@@ -1267,29 +1274,45 @@ fn closure_table_integrity() {
         want.into_iter().collect::<BTreeSet<_>>(),
         "labels"
     );
+    const PROMOTED: &[(&str, &[V], &[V])] = &[
+        ("L2", &[V::E], &[V::E]),
+        ("L5", &[V::E], &[V::E]),
+        ("L6", &[V::E], &[V::E]),
+        ("L8", &[V::E], &[V::E]),
+        ("G1", &[V::E], &[V::G]),
+    ];
+    for &(id, _, _) in PROMOTED {
+        assert_eq!(all.iter().filter(|&&tag| tag == id).count(), 1, "{id}");
+    }
     for row in ROWS {
         let (name, _, _, ts, py, want_ts, want_py, want_ox) = *row;
         let tag = label(name);
         let slices = [want_ts, want_py];
         // (b) What each family may expect.
-        match &tag[..1] {
-            "C" => assert!(
-                slices.iter().all(|s| s.iter().all(|v| *v == V::E)),
-                "{name}: a control proves"
-            ),
-            "N" => assert!(
-                slices.iter().all(|s| !s.contains(&V::E)),
-                "{name}: never proves"
-            ),
-            "L" => assert!(
-                slices.iter().any(|s| s.iter().any(|v| *v != V::E)),
-                "{name}: a limitation has a non-E item"
-            ),
-            "X" | "G" => assert!(
-                slices.iter().all(|s| s.iter().all(|v| *v == V::G)),
-                "{name}: every item is a gap"
-            ),
-            other => panic!("{name}: unknown family {other}"),
+        if let Some(&(_, ts_pin, py_pin)) = PROMOTED.iter().find(|r| r.0 == tag) {
+            assert_eq!(want_ts, ts_pin, "{name}: promoted TS/TSX");
+            assert_eq!(want_py, py_pin, "{name}: promoted Python");
+            assert_eq!(want_ox, &[V::E], "{name}: promoted Oxc");
+        } else {
+            match &tag[..1] {
+                "C" => assert!(
+                    slices.iter().all(|s| s.iter().all(|v| *v == V::E)),
+                    "{name}: a control proves"
+                ),
+                "N" => assert!(
+                    slices.iter().all(|s| !s.contains(&V::E)),
+                    "{name}: never proves"
+                ),
+                "L" => assert!(
+                    slices.iter().any(|s| s.iter().any(|v| *v != V::E)),
+                    "{name}: a limitation has a non-E item"
+                ),
+                "X" | "G" => assert!(
+                    slices.iter().all(|s| s.iter().all(|v| *v == V::G)),
+                    "{name}: every item is a gap"
+                ),
+                other => panic!("{name}: unknown family {other}"),
+            }
         }
         // (c) One sink in `run`.
         for s in slices {

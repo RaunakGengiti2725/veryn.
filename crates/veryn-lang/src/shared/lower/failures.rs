@@ -64,6 +64,12 @@ impl Tree<'_> {
         Ok((ty, binding))
     }
 
+    fn builtin_handler(&self, ty: Option<usize>, binding: Option<usize>) -> bool {
+        self.builtin_exception
+            && binding.is_none()
+            && ty.is_some_and(|i| self.ops[i].syntax == "identifier" && self.text(i) == "Exception")
+    }
+
     pub(super) fn validate_try(&self, i: usize) -> Result<(), UnknownCause> {
         let mut bare = false;
         let mut seen = false;
@@ -194,7 +200,11 @@ impl<'a> State<'a> {
             // Even a skipped clause must not silently accept an unresolved
             // type expression. Check its reads without emitting dead blocks.
             for c in t.parts(i, Role::Handler) {
-                let mut pending = Vec::from_iter(t.clause(c)?.0);
+                let (ty, binding) = t.clause(c)?;
+                if t.builtin_handler(ty, binding) {
+                    continue;
+                }
+                let mut pending = Vec::from_iter(ty);
                 while let Some(j) = pending.pop() {
                     let op = &t.ops[j];
                     if op.kind == Kind::Name
@@ -224,12 +234,29 @@ impl<'a> State<'a> {
         stack: &mut Vec<Task>,
     ) -> Result<(), UnknownCause> {
         let (ty, binding) = t.clause(c)?;
-        if payload.is_none() && (ty.is_some() || binding.is_some()) {
+        // The builtin handler binds nothing. Materialize an implicit
+        // payload only on the unmatched path, where it is needed.
+        let builtin = t.builtin_handler(ty, binding);
+        if !builtin && payload.is_none() && (ty.is_some() || binding.is_some()) {
             payload = Some(self.opaque_exception(t, c)?);
         }
         stack.push(Task::Match(c, payload));
         if let Some(expr) = ty {
-            stack.push(Task::Visit(expr));
+            if builtin {
+                // Infallible opaque type token, used only by the two-way match.
+                let dst = self.builder.temp();
+                self.emit(
+                    t,
+                    expr,
+                    Instr::Alloc {
+                        dst,
+                        kind: veryn_core::ir::AllocKind::Object,
+                    },
+                )?;
+                self.values.insert(expr, Operand::Local(dst));
+            } else {
+                stack.push(Task::Visit(expr));
+            }
         }
         Ok(())
     }
@@ -262,7 +289,7 @@ impl<'a> State<'a> {
                 if let Some(next) = t.parts(parent, Role::Handler).find(|&j| j > c) {
                     Task::Dispatch(next, payload.clone())
                 } else {
-                    Task::Propagate(c, payload.clone().ok_or(UNSUPPORTED)?)
+                    Task::Propagate(c, payload.clone())
                 },
             );
             stack.push(Task::Switch {
