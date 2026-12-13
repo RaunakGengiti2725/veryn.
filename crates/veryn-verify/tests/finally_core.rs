@@ -1173,39 +1173,40 @@ fn finally_payload_identity() {
 
 const T13_KILLED: TaskState = TaskState::Resolved(ResolvedClass::StaticCandidate);
 
-/// T13, precision half: `try { G; return doc } finally { doc = other }`.
-/// Every path that returns passed the guard on doc#0, and the return
-/// payload saved doc#0, so the oracle's answer for the returned value is
-/// EstablishedUnderModel. Limitation (ruling D372): value numbering
-/// numbers the single finalizer copy once, so a value read after a resume
-/// is a phi merged over every entering site (here the return entry and the
-/// guard's throw entry). The fact stays on doc#0 and does not reach the
-/// payload. A payload has no sink in its own function, so this pin is on
-/// the MUST facts at the resumed return. A future fix flips these pins.
-#[test]
-fn limitation_finally_payload_identity() {
-    let f = build(&[try_finally(vec![G, ReturnDoc], vec![Reassign])], "sink");
-    let p = policy::parse(ADMIN).unwrap();
-    let a = must::analyze(&f, &p, Budget::default()).unwrap();
-    let (block, ret) = f
-        .block_ids()
-        .find_map(|b| match f.block(b).unwrap().terminator() {
-            Terminator::Return(Some(Operand::Local(ret))) => Some((b, *ret)),
-            _ => None,
-        })
-        .expect("resumed return");
-    let at = Point::Terminator(block);
-    let (user, doc, other) = (
-        a.values.param(0).unwrap(),
-        a.values.param(1).unwrap(),
-        a.values.param(2).unwrap(),
-    );
-    let saved = a.values.read(at, ret).unwrap();
-    assert!(entry_phi(&f, &a, saved), "{}", f.to_text());
-    let facts = &a.before(at).expect("reachable").facts;
-    assert!(facts.contains_key(&allowed(user, doc)), "{facts:?}");
-    assert!(!facts.contains_key(&allowed(user, saved)), "{facts:?}");
-    assert!(!facts.contains_key(&allowed(user, other)), "{facts:?}");
+mod resumed {
+    use super::*;
+
+    /// T13, precision half: `try { G; return doc } finally { doc = other }`.
+    /// Every path that returns passed the guard on doc#0, and the return
+    /// payload saved doc#0, so the oracle's answer for the returned value is
+    /// EstablishedUnderModel. D389 resolves D372 by preserving the saved
+    /// local across cleanup. Check the MUST facts at the resumed return.
+    #[test]
+    fn finally_payload_identity() {
+        let f = build(&[try_finally(vec![G, ReturnDoc], vec![Reassign])], "sink");
+        let p = policy::parse(ADMIN).unwrap();
+        let a = must::analyze(&f, &p, Budget::default()).unwrap();
+        let (block, ret) = f
+            .block_ids()
+            .find_map(|b| match f.block(b).unwrap().terminator() {
+                Terminator::Return(Some(Operand::Local(ret))) => Some((b, *ret)),
+                _ => None,
+            })
+            .expect("resumed return");
+        let at = Point::Terminator(block);
+        let (user, doc, other) = (
+            a.values.param(0).unwrap(),
+            a.values.param(1).unwrap(),
+            a.values.param(2).unwrap(),
+        );
+        let saved = a.values.read(at, ret).unwrap();
+        assert_eq!(saved, doc);
+        assert!(!entry_phi(&f, &a, saved), "{}", f.to_text());
+        let facts = &a.before(at).expect("reachable").facts;
+        assert!(facts.contains_key(&allowed(user, doc)), "{facts:?}");
+        assert!(facts.contains_key(&allowed(user, saved)), "{facts:?}");
+        assert!(!facts.contains_key(&allowed(user, other)), "{facts:?}");
+    }
 }
 
 /// A for-of whose iterator close runs in a finalizer, with a break.
@@ -1455,20 +1456,40 @@ fn finally_retry_over_approx_cycle() {
         )]),
         Sink("sink"),
     ];
-    let (notes, _) = candidate(&open, "sink");
+    let (notes, f) = candidate(&open, "sink");
     assert_eq!(notes, R4_NOTES);
+
+    let analysis = must::analyze(&f, &policy::parse(ADMIN).unwrap(), Budget::default()).unwrap();
+    let v = &analysis.values;
+    let (site, entry, resume) = f
+        .block_ids()
+        .find_map(|block| match f.block(block).unwrap().terminator() {
+            Terminator::EnterFinally {
+                kind: PendingKind::Break,
+                entry,
+                resume,
+                ..
+            } => Some((block, *entry, *resume)),
+            _ => None,
+        })
+        .expect("break through cleanup");
+    let doc = f.params()[1];
+    // EnterFinally does not itself consume doc. Its terminator sees the
+    // block's exit binding, before the shared cleanup merges the sites.
+    let pending = v.block(site).unwrap().exit[doc.index()];
+    let merged = v.block(entry).unwrap().entry[doc.index()];
+    assert!(entry_phi(&f, &analysis, merged));
+    assert_ne!(pending, merged);
+    assert_eq!(pending, v.block(resume).unwrap().entry[doc.index()]);
+    let sink = sites(&f, "sink")[0];
+    assert_eq!(v.read(Point::Instr(sink), doc), Some(pending));
 }
 
 /// R4, precision half: the guarded variant of the cycle above, where the
 /// guard runs right before `break outer`. The oracle finds every path to
-/// S guarded, so its answer is EstablishedUnderModel. Limitation (ruling
-/// D372): value numbering numbers the single finalizer copy once, so doc
-/// read after the resume is a phi at the finalizer entry merged over every
-/// entering site, while the guard's facts are on the value doc had at the
-/// guard. MUST does not prove, DM finds no missing path, and the verdict
-/// stays Unknown. A future fix flips these pins.
+/// S guarded. The resumed break keeps the value seen by the guard.
 #[test]
-fn limitation_finally_retry_guarded_cycle() {
+fn finally_retry_guarded_cycle() {
     let guarded = [
         Loop(vec![try_finally(
             vec![While(vec![
@@ -1484,7 +1505,7 @@ fn limitation_finally_retry_guarded_cycle() {
     assert_eq!(
         out,
         Outcome {
-            state: TaskState::Unknown(vec![UnknownCause::UnsupportedConstruct]),
+            state: EUM,
             notes: None,
         },
         "{}",
@@ -1504,7 +1525,7 @@ fn limitation_finally_retry_guarded_cycle() {
     };
     let at = sites(&f, "sink")[0];
     let resource = doc_at(at, 0);
-    assert!(entry_phi(&f, &a, resource), "{}", f.to_text());
+    assert!(!entry_phi(&f, &a, resource), "{}", f.to_text());
     let guard = f
         .block_ids()
         .find_map(|block| {
@@ -1514,11 +1535,11 @@ fn limitation_finally_retry_guarded_cycle() {
         })
         .unwrap();
     let checked = doc_at(guard, 1);
-    assert_ne!(checked, resource);
+    assert_eq!(checked, resource);
     let user = a.values.param(0).unwrap();
     let facts = &a.before(Point::Instr(at)).unwrap().facts;
     assert!(facts.contains_key(&allowed(user, checked)), "{facts:?}");
-    assert!(!facts.contains_key(&allowed(user, resource)), "{facts:?}");
+    assert!(facts.contains_key(&allowed(user, resource)), "{facts:?}");
 }
 
 const R4_NOTES: &[&str] = &[
@@ -1529,7 +1550,7 @@ const R4_NOTES: &[&str] = &[
     "finally enter break",
     "completion normal",
     "finally resume break",
-    "no derivation for phi(doc)@b16",
+    "no derivation for phi(doc)@b8",
 ];
 
 /// `try { if (c) return; G } finally { try { work() } finally { c1() } } S`:
@@ -1853,4 +1874,335 @@ fn finally_oracle_family() {
     // R8: the family is repeatable in-process, witnesses included.
     let (_, second) = run_family();
     assert_eq!(first, second);
+}
+
+#[derive(Clone, Copy)]
+enum LocalWrite {
+    None,
+    Direct,
+    Nested,
+    Loop,
+    Handler,
+}
+
+fn local_write_case(write: LocalWrite) {
+    let mut t = Lower::new("sink");
+    t.call("admin", SiteKind::Guard, vec![t.user, t.doc]);
+    t.stmt(&Alias);
+    let site = t.at;
+    let entry = t.block();
+    let resume = t.block();
+    let sink = t.block();
+    let mut body = vec![entry];
+    let assign = Instr::Assign {
+        dst: t.alias,
+        src: Operand::Local(t.other),
+    };
+    let exit = match write {
+        LocalWrite::None => entry,
+        LocalWrite::Direct => {
+            t.b.push(entry, assign);
+            entry
+        }
+        LocalWrite::Nested => {
+            let nested = t.block();
+            let inner = t.b.finalizer(nested, [nested]);
+            let next = t.block();
+            let end = t.block();
+            body.extend([next, end]);
+            t.b.enter_finally(entry, inner, PendingKind::Normal, next);
+            t.b.push(nested, assign).exit_finally(nested, inner);
+            t.b.terminate(next, Terminator::Goto(end));
+            end
+        }
+        LocalWrite::Loop => {
+            let step = t.block();
+            let end = t.block();
+            body.extend([step, end]);
+            t.b.terminate(
+                entry,
+                Terminator::Branch {
+                    cond: Operand::This,
+                    then_: step,
+                    else_: end,
+                },
+            );
+            t.b.push(step, assign)
+                .terminate(step, Terminator::Goto(entry));
+            end
+        }
+        LocalWrite::Handler => {
+            let handler = t.block();
+            let end = t.block();
+            body.extend([handler, end]);
+            t.at = entry;
+            t.call("s1", SiteKind::Call, vec![]);
+            t.b.terminate(
+                entry,
+                Terminator::Completion {
+                    normal: end,
+                    unwind: handler,
+                },
+            );
+            t.b.push(handler, assign)
+                .terminate(handler, Terminator::Goto(end));
+            end
+        }
+    };
+    let id = t.b.finalizer(entry, body);
+    t.b.enter_finally(site, id, PendingKind::Normal, resume);
+    t.b.exit_finally(exit, id);
+    t.b.terminate(resume, Terminator::Goto(sink));
+    t.at = sink;
+    t.call("sink", SiteKind::Sink, vec![t.alias]);
+    t.b.terminate(sink, Terminator::Return(None));
+    let f = t.b.finish().unwrap();
+    let a = must::analyze(&f, &policy::parse(ADMIN).unwrap(), Budget::default()).unwrap();
+    let v = &a.values;
+    let x = v.block(resume).unwrap().entry[t.alias.index()];
+    let expected = match write {
+        LocalWrite::None => v.param(1).unwrap(),
+        LocalWrite::Direct | LocalWrite::Nested => v.param(2).unwrap(),
+        LocalWrite::Loop | LocalWrite::Handler => {
+            let join = if matches!(write, LocalWrite::Loop) {
+                entry
+            } else {
+                exit
+            };
+            v.lookup(&vn::ValueKey::Phi(join, t.alias)).unwrap()
+        }
+    };
+    assert_eq!(x, expected, "{}", f.to_text());
+    let state = if matches!(write, LocalWrite::None) {
+        EUM
+    } else {
+        CANDIDATE
+    };
+    assert_eq!(
+        evaluate(&f, ADMIN, "sink", Limits::default()).0.state,
+        state,
+        "{}",
+        f.to_text()
+    );
+}
+
+#[test]
+fn finally_written_local_not_bypassed() {
+    local_write_case(LocalWrite::None);
+    local_write_case(LocalWrite::Direct);
+}
+
+#[test]
+fn finally_nested_write_not_bypassed() {
+    local_write_case(LocalWrite::Nested);
+}
+
+#[test]
+fn finally_loop_write_not_bypassed() {
+    local_write_case(LocalWrite::Loop);
+}
+
+#[test]
+fn finally_handler_binding_not_bypassed() {
+    local_write_case(LocalWrite::Handler);
+}
+
+#[test]
+fn finally_foreign_predecessor_keeps_phi() {
+    let mut b = FunctionBuilder::new(key());
+    let site = b.block();
+    let entry = b.block();
+    let resume = b.block();
+    let end = b.block();
+    let id = b.finalizer(entry, [entry]);
+    b.terminate(
+        b.entry(),
+        Terminator::Branch {
+            cond: Operand::This,
+            then_: site,
+            else_: resume,
+        },
+    );
+    b.enter_finally(site, id, PendingKind::Normal, resume);
+    b.exit_finally(entry, id);
+    b.terminate(resume, Terminator::Goto(end));
+    b.terminate(end, Terminator::Return(None));
+    assert_eq!(
+        b.finish().unwrap_err(),
+        IrError::ResumePredecessor(resume.index() as u32)
+    );
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Mutation {
+    None,
+    Opaque,
+    Field,
+}
+
+fn owner(t: &mut Lower) -> LocalId {
+    let dst = t.b.temp();
+    t.b.push(
+        t.at,
+        Instr::FieldRead {
+            dst,
+            obj: Operand::Local(t.alias),
+            field: Field::new("owner"),
+        },
+    );
+    dst
+}
+
+/// Each branch owns a different result with no spare copy of its base.
+/// Only the first branch checks its resource. The cleanup sees a phi.
+fn correlated_sites(project: bool, mutation: Mutation) {
+    let text = format!(
+        "{}[[non_guard]]\ncallee = {{ import = \"./ops\", name = \"make\" }}\npure = true\n[[non_guard]]\ncallee = {{ import = \"./ops\", name = \"mutate\" }}\npure = false\n",
+        payload_policy()
+    );
+    let mut t = Lower::new("s1");
+    let entry = t.block();
+    let id = t.b.finalizer(entry, [entry]);
+    let sites = [t.block(), t.block()];
+    let resumes = [t.block(), t.block()];
+    let sinks = [t.block(), t.block()];
+    t.b.terminate(
+        t.at,
+        Terminator::Branch {
+            cond: Operand::This,
+            then_: sites[0],
+            else_: sites[1],
+        },
+    );
+    for (i, site) in sites.into_iter().enumerate() {
+        t.at = site;
+        t.b.push(
+            site,
+            Instr::Call {
+                dst: t.alias,
+                callee: import("make"),
+                args: vec![],
+                site: SiteKey::new(key(), SiteKind::Call, "make", i as u32),
+            },
+        );
+        if i == 0 {
+            let resource = if project { owner(&mut t) } else { t.alias };
+            t.call("admin", SiteKind::Guard, vec![t.user, resource]);
+        }
+        t.b.enter_finally(site, id, PendingKind::Normal, resumes[i]);
+        t.b.terminate(resumes[i], Terminator::Goto(sinks[i]));
+        t.at = sinks[i];
+        let resource = if project && i == 0 {
+            owner(&mut t)
+        } else {
+            t.alias
+        };
+        t.call(["s1", "s2"][i], SiteKind::Sink, vec![resource]);
+        t.b.terminate(sinks[i], Terminator::Return(None));
+    }
+    t.at = entry;
+    match mutation {
+        Mutation::None => {}
+        Mutation::Opaque => {
+            t.call("mutate", SiteKind::Call, vec![t.alias]);
+        }
+        Mutation::Field => {
+            t.b.push(
+                entry,
+                Instr::FieldWrite {
+                    obj: Operand::Local(t.alias),
+                    field: Field::new("owner"),
+                    val: Operand::Local(t.other),
+                },
+            );
+        }
+    }
+    t.b.exit_finally(entry, id);
+    let f = t.b.finish().unwrap();
+    let analysis = must::analyze(&f, &policy::parse(&text).unwrap(), Budget::default()).unwrap();
+    let v = &analysis.values;
+    let def = |block, index| v.instr(InstrRef { block, index }).unwrap().def.unwrap();
+    let [a, b] = sites.map(|site| def(site, 0));
+    assert_ne!(a, b);
+    assert!(!v.is_escaped_at_exit(sites[0], a));
+    for (resume, value) in resumes.into_iter().zip([a, b]) {
+        assert_eq!(v.block(resume).unwrap().entry[t.alias.index()], value);
+    }
+    let phi = v.block(entry).unwrap().entry[t.alias.index()];
+    assert_eq!(v.value_key(phi), Some(&vn::ValueKey::Phi(entry, t.alias)));
+    let at = InstrRef {
+        block: entry,
+        index: 0,
+    };
+    if project {
+        let before = def(sites[0], 1);
+        let after = def(sinks[0], 0);
+        let projection = |epoch| vn::ValueKey::Proj {
+            base: a,
+            field: Field::new("owner"),
+            epoch,
+        };
+        assert_eq!(v.value_key(before), Some(&projection(vn::Epoch::Entry)));
+        if mutation == Mutation::None {
+            assert_eq!(before, after);
+        } else {
+            assert_ne!(before, after);
+            assert_eq!(v.value_key(after), Some(&projection(vn::Epoch::Write(at))));
+        }
+    }
+    match mutation {
+        Mutation::None => {}
+        Mutation::Opaque => {
+            let effects = v.instr(at).unwrap();
+            assert!(effects.clobbered.contains(&a));
+            if !project {
+                assert_eq!(effects.clobbered, [a, b, phi].into());
+            }
+        }
+        Mutation::Field => {
+            let effects = v.instr(at).unwrap();
+            assert_eq!(
+                effects.field_writes,
+                [a, b, phi].map(|base| (base, Field::new("owner"))).into()
+            );
+        }
+    }
+    // A non-pure non-guard may invalidate the live fact on a itself.
+    // A fresh projection after a bump has no derivation at its new epoch.
+    let expected = match (mutation, project) {
+        (Mutation::None, _) => EUM,
+        (Mutation::Opaque, false) => TaskState::Unknown(vec![UnknownCause::MayMutation]),
+        _ => T13_KILLED,
+    };
+    for (name, state) in [("s1", expected), ("s2", CANDIDATE)] {
+        assert_eq!(
+            evaluate(&f, &text, name, Limits::default()).0.state,
+            state,
+            "{}",
+            f.to_text()
+        );
+    }
+}
+
+#[test]
+fn finally_correlated_sites_bypass() {
+    correlated_sites(false, Mutation::None);
+}
+
+#[test]
+fn finally_field_epoch_not_bypassed() {
+    correlated_sites(true, Mutation::None);
+    correlated_sites(true, Mutation::Opaque);
+}
+
+#[test]
+fn finally_kill_on_entry_phi_reaches_bypassed_value() {
+    correlated_sites(false, Mutation::None);
+    correlated_sites(false, Mutation::Opaque);
+}
+
+#[test]
+fn finally_field_write_on_entry_phi_reaches_bypassed_value() {
+    correlated_sites(true, Mutation::None);
+    correlated_sites(true, Mutation::Field);
 }

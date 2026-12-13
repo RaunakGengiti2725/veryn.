@@ -1893,3 +1893,110 @@ fn vn_is_nullish_pure() {
         }
     }
 }
+
+#[test]
+fn resume_preserves_saved_projection_but_reads_the_changed_heap() {
+    use veryn_core::ir::PendingKind;
+    let mut f = F::new("saved");
+    let a = f.b.param("a");
+    let b = f.b.param("b");
+    let x = f.b.local("x");
+    let saved = f.b.local("saved");
+    let changed = f.b.local("changed");
+    let read = f.b.temp();
+    let start = f.b.entry();
+    let left = f.b.block();
+    let right = f.b.block();
+    let entry = f.b.block();
+    let one = f.b.block();
+    let two = f.b.block();
+    let first = f.b.block();
+    let second = f.b.block();
+    let end = f.b.block();
+    let other = f.b.block();
+    let id = f.b.finalizer(entry, [entry, one, two]);
+    f.b.terminate(
+        start,
+        Terminator::Branch {
+            cond: Operand::This,
+            then_: left,
+            else_: right,
+        },
+    );
+    for (site, source, resume) in [(left, a, first), (right, b, second)] {
+        f.assign(site, x, l(source));
+        f.read(site, saved, x, "owner");
+        f.b.enter_finally(site, id, PendingKind::Normal, resume);
+    }
+    f.write(entry, x, "owner", l(b));
+    f.b.terminate(
+        entry,
+        Terminator::Branch {
+            cond: Operand::This,
+            then_: one,
+            else_: two,
+        },
+    );
+    for (exit, source) in [(one, a), (two, b)] {
+        f.assign(exit, changed, l(source));
+        f.b.exit_finally(exit, id);
+    }
+    f.b.terminate(first, Terminator::Goto(end));
+    f.b.terminate(second, Terminator::Goto(other));
+    f.read(end, read, x, "owner");
+    let dst = f.b.temp();
+    f.import_call(end, dst, "use", vec![l(saved), l(changed), l(read)]);
+    f.b.terminate(end, Terminator::Return(None));
+    f.b.terminate(other, Terminator::Return(Some(l(saved))));
+    let ir = f.finish();
+    let plan = Resumes::new(&ir);
+    assert_eq!(
+        plan.sites,
+        BTreeMap::from([(first, (left, id.index())), (second, (right, id.index()))])
+    );
+    assert_eq!(plan.writes[id.index()], BTreeSet::from([changed]));
+    let v = vn(&ir);
+    let repeat = vn(&ir);
+    assert_eq!(v.rounds(), repeat.rounds());
+    assert_eq!(v.render(&ir), repeat.render(&ir));
+    assert_eq!(
+        v.block(first).unwrap().entry[saved.index()],
+        def(&v, left, 1)
+    );
+    assert_eq!(
+        v.block(second).unwrap().entry[saved.index()],
+        def(&v, right, 1)
+    );
+    assert!(v.is_escaped_at_exit(first, v.param(1).unwrap()));
+    assert_eq!(
+        v.value_key(v.block(first).unwrap().entry[changed.index()]),
+        Some(&ValueKey::Phi(first, changed))
+    );
+    assert_eq!(
+        v.value_key(def(&v, end, 0)),
+        Some(&ValueKey::Proj {
+            base: v.param(0).unwrap(),
+            field: field("owner"),
+            epoch: Epoch::Write(InstrRef {
+                block: entry,
+                index: 0
+            })
+        })
+    );
+}
+
+#[test]
+fn overriding_cleanup_has_no_resume_predecessor() {
+    let mut f = F::new("override");
+    let entry = f.b.block();
+    let resume = f.b.block();
+    let end = f.b.block();
+    let id = f.b.finalizer(entry, [entry]);
+    f.b.enter_finally(f.b.entry(), id, veryn_core::ir::PendingKind::Normal, resume);
+    f.b.terminate(entry, Terminator::Return(None));
+    f.b.terminate(resume, Terminator::Goto(end));
+    f.b.terminate(end, Terminator::Return(None));
+    let ir = f.finish();
+    assert!(Resumes::new(&ir).sites.is_empty());
+    assert!(vn(&ir).block(resume).is_none());
+}
