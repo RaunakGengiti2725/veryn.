@@ -92,6 +92,72 @@ pub(super) fn conditional_attribute(n: Node<'_>, s: &str) -> bool {
         })
 }
 
+pub(super) fn go_file_constraint(path: &str) -> bool {
+    const GOOS: &[&str] = &[
+        "aix",
+        "android",
+        "darwin",
+        "dragonfly",
+        "freebsd",
+        "hurd",
+        "illumos",
+        "ios",
+        "js",
+        "linux",
+        "nacl",
+        "netbsd",
+        "openbsd",
+        "plan9",
+        "solaris",
+        "wasip1",
+        "windows",
+        "zos",
+    ];
+    const GOARCH: &[&str] = &[
+        "386",
+        "amd64",
+        "amd64p32",
+        "arm",
+        "armbe",
+        "arm64",
+        "arm64be",
+        "loong64",
+        "mips",
+        "mipsle",
+        "mips64",
+        "mips64le",
+        "mips64p32",
+        "mips64p32le",
+        "ppc",
+        "ppc64",
+        "ppc64le",
+        "riscv",
+        "riscv64",
+        "s390",
+        "s390x",
+        "sparc",
+        "sparc64",
+        "wasm",
+    ];
+
+    let mut parts = path.rsplit('/');
+    let file = parts.next().unwrap_or_default();
+    // The Go tool ignores dot and underscore prefixes at every path level.
+    if file.starts_with(['_', '.'])
+        || file.ends_with("_test.go")
+        || parts.any(|dir| dir == "testdata" || dir.starts_with(['_', '.']))
+    {
+        return true;
+    }
+
+    // go/build cuts at the first dot. Only underscore-prefixed tags count,
+    // even after removing a trailing _test from a generated file's stem.
+    let stem = file.split_once('.').map_or(file, |(stem, _)| stem);
+    let stem = stem.strip_suffix("_test").unwrap_or(stem);
+    stem.rsplit_once('_')
+        .is_some_and(|(_, tag)| GOOS.contains(&tag) || GOARCH.contains(&tag))
+}
+
 pub(super) fn build_constraint(n: Node<'_>, s: &str) -> bool {
     let Some(comment) = text(n, s).strip_prefix("//") else {
         return false;
