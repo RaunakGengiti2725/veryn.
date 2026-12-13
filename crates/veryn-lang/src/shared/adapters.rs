@@ -1,4 +1,4 @@
-use super::{Grammar, Kind, Role, Rule, VERSION, rules};
+use super::{Grammar, Kind, Role, Rule, VERSION, admission, rules};
 use std::{collections::BTreeSet, sync::OnceLock};
 use tree_sitter::Query;
 
@@ -78,26 +78,31 @@ const PY: &[Hook] = &[
 
 /// Only published, checked adapters are available to the walker.
 pub fn adapter(grammar: Grammar) -> Option<&'static Adapter> {
-    static TYPESCRIPT: OnceLock<Option<Adapter>> = OnceLock::new();
-    static TSX: OnceLock<Option<Adapter>> = OnceLock::new();
-    static PYTHON: OnceLock<Option<Adapter>> = OnceLock::new();
-    let (slot, hooks) = match grammar {
-        Grammar::Typescript => (&TYPESCRIPT, TS),
-        Grammar::Tsx => (&TSX, TS),
-        Grammar::Python => (&PYTHON, PY),
-        _ => return None,
-    };
-    slot.get_or_init(|| {
-        let candidate = Adapter {
-            grammar,
-            version: VERSION,
-            rules: rules::baseline(grammar)?,
-            hooks,
-        };
-        check(&candidate).ok()?;
-        Some(candidate)
-    })
-    .as_ref()
+    const COUNT: usize = crate::universal::REGISTRY.len();
+    static SLOTS: [OnceLock<Option<Adapter>>; COUNT] = [const { OnceLock::new() }; COUNT];
+    SLOTS[grammar as usize]
+        .get_or_init(|| {
+            let baseline = |hooks| {
+                Some(Adapter {
+                    grammar,
+                    version: VERSION,
+                    rules: rules::baseline(grammar)?,
+                    hooks,
+                })
+            };
+            let candidate = match grammar {
+                Grammar::Typescript | Grammar::Tsx => baseline(TS)?,
+                Grammar::Python => baseline(PY)?,
+                // A language module adds one arm here, e.g. Grammar::Go => go::ADAPTER.
+                _ => return None,
+            };
+            if candidate.grammar != grammar || private_shape(&candidate) {
+                return None;
+            }
+            check(&candidate).ok()?;
+            Some(candidate)
+        })
+        .as_ref()
 }
 
 /// Check engine invariants and the independently registered production set.
@@ -120,8 +125,11 @@ pub fn validate_adapter(candidate: &Adapter) -> Result<(), &'static str> {
 // the walker derives implicit child roles from the parent kind, even for
 // productions without fields. Admit only reviewed production families here.
 // This predicate cannot select fields, order children or register a grammar.
-fn production_allowed(grammar: Grammar, rule: &Rule) -> bool {
-    use Grammar::{Java, Kotlin, Python, Tsx, Typescript};
+pub(super) fn production_allowed(grammar: Grammar, rule: &Rule) -> bool {
+    if admission::wave(grammar) {
+        return admission::production(grammar, rule);
+    }
+    use Grammar::{Kotlin, Python, Tsx, Typescript};
     use Kind::*;
     let ts = matches!(grammar, Typescript | Tsx);
     let py = grammar == Python;
@@ -135,7 +143,7 @@ fn production_allowed(grammar: Grammar, rule: &Rule) -> bool {
         | (Subscript, "subscript")
         | (Await, "await")
         | (Not, "not_operator") => py,
-        (Module, "program") => ts || grammar == Java,
+        (Module, "program") => ts,
         (Module, "module") | (Block, "block") => py,
         (Module, "source_file") => grammar == Kotlin,
         (Block, "statement_block") => ts,
@@ -143,10 +151,10 @@ fn production_allowed(grammar: Grammar, rule: &Rule) -> bool {
         (Parameters, "parameters" | "lambda_parameters") => py,
         (Arguments, "arguments" | "array" | "object") => ts,
         (Arguments, "list" | "tuple") => py,
-        (Arguments, "argument_list") => py || grammar == Java,
+        (Arguments, "argument_list") => py,
         (Arguments, "value_arguments") => grammar == Kotlin,
-        (Name, "identifier") => common || matches!(grammar, Java | Kotlin),
-        (Transparent, "expression_statement") => common || grammar == Java,
+        (Name, "identifier") => common || grammar == Kotlin,
+        (Transparent, "expression_statement") => common,
         (Break, "break_statement")
         | (Continue, "continue_statement")
         | (Return, "return_statement")
@@ -191,7 +199,6 @@ fn production_allowed(grammar: Grammar, rule: &Rule) -> bool {
         | (Call, "call")
         | (Literal, "integer" | "float" | "none")
         | (Trivia, "string_start" | "string_end" | "string_content") => py,
-        (Call, "method_invocation") => grammar == Java,
         (Call, "call_expression") => ts || grammar == Kotlin,
         (Member, "navigation_expression") => grammar == Kotlin,
         _ => false,
@@ -351,7 +358,18 @@ fn operands(grammar: Grammar, rule: &Rule, hook: Option<&Hook>) -> Result<(), &'
     Ok(())
 }
 
-fn check(a: &Adapter) -> Result<(), &'static str> {
+// Only the pre-existing, private Java shape exercises receiver metadata.
+// No published adapter may use its relaxed fields.
+fn private_shape(a: &Adapter) -> bool {
+    #[cfg(test)]
+    if a == &tests::JAVA {
+        return true;
+    }
+    let _ = a;
+    false
+}
+
+pub(super) fn check(a: &Adapter) -> Result<(), &'static str> {
     if a.version != VERSION
         || a.rules.is_empty()
         || a.rules.len() > 256
@@ -379,7 +397,11 @@ fn check(a: &Adapter) -> Result<(), &'static str> {
         if !production_allowed(a.grammar, r) {
             return Err("invalid operation for production");
         }
-        operands(a.grammar, r, a.hook(r.node))?;
+        if admission::wave(a.grammar) && !private_shape(a) {
+            admission::operands(a.grammar, r, a.hook(r.node))?;
+        } else {
+            operands(a.grammar, r, a.hook(r.node))?;
+        }
         for &(name, _, _) in r.fields {
             if language.field_id_for_name(name).is_none() {
                 return Err("unknown field");
@@ -460,7 +482,7 @@ mod tests {
         }
     }
 
-    const JAVA: Adapter = Adapter {
+    pub(super) const JAVA: Adapter = Adapter {
         grammar: Grammar::Java,
         version: VERSION,
         rules: &[
