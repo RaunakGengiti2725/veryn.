@@ -6,6 +6,11 @@ use veryn_lang::{
 
 #[path = "shared_lower/branches.rs"]
 mod branches;
+#[path = "shared_lower/loops.rs"]
+mod loops;
+#[path = "shared_lower/provenance.rs"]
+mod provenance;
+use provenance::{import, resolved};
 const ALL: [Grammar; 3] = [Typescript, Tsx, Python];
 fn unit(g: Grammar, ts: &str, py: &str) -> Lowered {
     let bytes = if g == Python { py } else { ts }.as_bytes();
@@ -252,7 +257,13 @@ fn lower_imports() {
             u.inventory.lexical.calls[0].target,
             Err(scope::Reason::Captured)
         );
-        call_gap(&u, Some(0), if g == Python { (3, 2) } else { (1, 49) });
+        resolved(
+            &u,
+            0,
+            Some(0),
+            import("art", "paint", &[]),
+            if g == Python { (3, 2) } else { (1, 49) },
+        );
     }
 }
 
@@ -296,13 +307,29 @@ fn lower_callee_bindings() {
             "function check(x){ return x; }\ncheck(1);",
             "def check(x): return x\ncheck(1)",
         );
-        call_gap(&module, None, (2, 1));
+        resolved(
+            &module,
+            0,
+            None,
+            Callee::Local(module.inventory.mapped.index.definitions[0].key.clone()),
+            (2, 1),
+        );
         let sibling = unit(
             g,
             "function f(u){\n    check(u); }\nfunction check(x){ return x; }",
             "def f(u):\n    check(u)\ndef check(x): return x",
         );
-        call_gap(&sibling, Some(0), (2, 5));
+        if g == Python {
+            call_gap(&sibling, Some(0), (2, 5));
+        } else {
+            resolved(
+                &sibling,
+                0,
+                Some(0),
+                Callee::Local(sibling.inventory.mapped.index.definitions[1].key.clone()),
+                (2, 5),
+            );
+        }
         let outer = unit(
             g,
             "function outer(check){ function f(u){\n    check(u); } }",
@@ -342,7 +369,17 @@ fn lower_callee_bindings() {
                 &format!("{prefix}\nfunction f(u){{\n    check(u); }}"),
                 &format!("{prefix}\ndef f(u):\n    check(u)"),
             );
-            call_gap(&u, Some(0), (3, 5));
+            if prefix == &prefixes[0] {
+                resolved(
+                    &u,
+                    0,
+                    Some(0),
+                    import(if g == Python { "art" } else { "./art" }, "check", &[]),
+                    (3, 5),
+                );
+            } else {
+                call_gap(&u, Some(0), (3, 5));
+            }
         }
     }
 }
@@ -384,6 +421,13 @@ fn lower_gaps() {
             g,
             "function f(x){draw();while(x){next();}} function g(){return 2;}",
             "def f(x):\n draw()\n while x: next()\ndef g():\n return 2",
+        );
+        branches::graph(&u, loops::SIMPLE, &[(0, 0), (2, 0)]);
+        body(&u, 1);
+        let u = unit(
+            g,
+            "function f(x){draw();do{next();}while(x);} function g(){return 2;}",
+            "def f(x):\n draw()\n while x: next()\n else: return 1\ndef g():\n return 2",
         );
         let gap = u.gaps.iter().find(|a| a.owner == Some(0)).unwrap();
         assert_eq!(

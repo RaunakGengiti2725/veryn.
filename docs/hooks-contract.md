@@ -100,3 +100,10 @@ Before connecting an editor, verify its current event names and payloads,
 how it identifies a session and snapshot, how it resolves paths, and where
 it displays advisory text. Timeout, retry, and exit-code behavior also need
 provider-specific checks. These tests establish no provider compatibility.
+
+## Provider adapters
+
+The [provider hooks](hooks.md) use the same project brief. Unlike the
+in-memory simulator, each Claude Code invocation analyzes the current
+directory independently, including after an edit. It keeps no delivery
+history across processes.

@@ -8,6 +8,7 @@ use veryn_core::ir::{
 };
 
 mod branches;
+mod provenance;
 
 /// In addition to the shared file, mapping, name and key budgets.
 pub const MAX_INSTRUCTIONS: usize = 1024;
@@ -55,8 +56,10 @@ pub fn lower(grammar: Grammar, path: &RepoPath, bytes: &[u8]) -> Result<Lowered,
     let source = std::str::from_utf8(bytes).map_err(|_| UnknownCause::ParseError)?;
     let mut children = vec![vec![]; ops.len()];
     let mut groups = vec![vec![]; index.definitions.len() + 1];
+    let mut in_loop = vec![false; ops.len()];
     for (i, op) in ops.iter().enumerate() {
         if let Some(p) = op.parent {
+            in_loop[i] = op.owner == ops[p].owner && (in_loop[p] || ops[p].kind == Kind::Loop);
             children[p].push(i);
             // A declaration has its own body. A nested expression also
             // needs a value in the enclosing body, which we cannot supply.
@@ -125,13 +128,15 @@ pub fn lower(grammar: Grammar, path: &RepoPath, bytes: &[u8]) -> Result<Lowered,
             }
         }
     }
-    let tree = Tree {
+    let mut tree = Tree {
+        proof: Default::default(),
         unbound,
         ops,
         source,
         children,
         inventory: &inventory,
     };
+    tree.prove(&mut unsafe_names);
     let mut bodies = vec![];
     let mut sites = vec![None; index.calls.len()];
     let mut gaps = vec![];
@@ -148,11 +153,17 @@ pub fn lower(grammar: Grammar, path: &RepoPath, bytes: &[u8]) -> Result<Lowered,
             for &i in group {
                 current = Some(i);
                 let op = &ops[i];
+                if tree.proof.skip.contains(&i) || tree.proof.computed.contains_key(&i) {
+                    continue;
+                }
                 // Validate the entire owner, including unreachable syntax.
                 // A truthiness branch cannot represent a nullish test.
                 if op.owner != owner
                     || unsafe_names.contains(&i)
-                    || matches!(op.kind, Kind::Nullish | Kind::Loop | Kind::Unsupported)
+                    // Lexical declarations require a new binding on every trip.
+                    || (in_loop[i] && op.syntax == "lexical_declaration")
+                    || (!in_loop[i] && matches!(op.kind,Kind::Break|Kind::Continue))
+                    || matches!(op.kind, Kind::Nullish | Kind::Unsupported)
                     || (op.kind == Kind::Return && owner.is_none())
                     || (op.kind == Kind::Assign
                         && op.syntax == "assignment"
@@ -161,6 +172,9 @@ pub fn lower(grammar: Grammar, path: &RepoPath, bytes: &[u8]) -> Result<Lowered,
                             .any(|v| ops[v].kind == Kind::Assign))
                 {
                     return Err(UNSUPPORTED);
+                }
+                if op.kind == Kind::Loop {
+                    tree.validate_loop(i)?;
                 }
                 if op.kind == Kind::Name && matches!(op.role, Role::Parameter | Role::Target) {
                     state.declare(&tree, i)?;
@@ -227,6 +241,7 @@ fn slot(owner: Option<usize>) -> usize {
 }
 
 struct Tree<'a> {
+    proof: provenance::Provenance,
     unbound: Vec<Option<usize>>,
     ops: &'a [Operation],
     source: &'a str,
@@ -313,9 +328,11 @@ impl<'a> State<'a> {
         } else if matches!(
             t.ops[p].syntax.as_str(),
             "assignment" | "variable_declarator"
-        ) {
+        ) || (t.ops[p].kind == Kind::Loop
+            && t.inventory.mapped.index.grammar == Grammar::Python)
+        {
             if self.locals.contains_key(name) {
-                return if t.ops[p].syntax == "assignment" {
+                return if t.ops[p].syntax != "variable_declarator" {
                     Ok(())
                 } else {
                     Err(UNSUPPORTED)
@@ -326,7 +343,10 @@ impl<'a> State<'a> {
             if t.ops[p].syntax == "variable_declarator" {
                 let declaration = t.ops[p].parent.ok_or(UNSUPPORTED)?;
                 let block = t.ops[declaration].parent.ok_or(UNSUPPORTED)?;
-                if !matches!(t.ops[block].kind, Kind::Module | Kind::Block) {
+                let for_var = t.ops[block].kind == Kind::Loop
+                    && t.ops[declaration].role == Role::Initializer
+                    && t.ops[declaration].syntax == "variable_declaration";
+                if !for_var && !matches!(t.ops[block].kind, Kind::Module | Kind::Block) {
                     return Err(UNSUPPORTED);
                 }
                 if t.ops[block].kind == Kind::Block
@@ -340,7 +360,8 @@ impl<'a> State<'a> {
                     self.regions.insert(id, t.ops[block].span.clone());
                 }
             }
-            if let Some(parent) = t.ops[p].parent
+            if t.ops[p].syntax == "variable_declarator"
+                && let Some(parent) = t.ops[p].parent
                 && t.children[parent]
                     .iter()
                     .any(|&j| t.ops[j].syntax == "const")
@@ -372,6 +393,26 @@ impl<'a> State<'a> {
     /// A read snapshots a mutable slot before any later operand can write it.
     fn step(&mut self, t: &Tree<'_>, i: usize) -> Result<Option<Option<Operand>>, UnknownCause> {
         let op = &t.ops[i];
+        if let Some(&(obj, key)) = t.proof.computed.get(&i) {
+            let object = self.take(obj)?;
+            let key = if op.kind == Kind::Member {
+                Operand::Const(ConstValue::Str(t.text(key).into()))
+            } else {
+                self.take(key)?
+            };
+            let dst = self.builder.temp();
+            self.emit(
+                t,
+                i,
+                Instr::Unsupported {
+                    dst: Some(dst),
+                    reason: veryn_core::ir::UnsupportedReason::ComputedCallee,
+                    operands: vec![object, key],
+                },
+            )?;
+            self.values.insert(i, Operand::Local(dst));
+            return Ok(None);
+        }
         let value = match op.kind {
             Kind::Trivia | Kind::Arguments | Kind::Parameters | Kind::Module | Kind::Function => {
                 return Ok(None);
@@ -510,26 +551,35 @@ impl<'a> State<'a> {
 
     fn call(&mut self, t: &Tree<'_>, i: usize) -> Result<Operand, UnknownCause> {
         let c = t.one(i, Role::Callee)?;
-        let callee = match t.ops[c].kind {
-            Kind::Member => {
-                let (obj, field) = self.member(t, c)?;
-                Callee::Opaque {
-                    reason: OpaqueReason::MethodOnValue,
-                    name: field.as_str().into(),
-                    receiver: Some(obj),
+        if t.proof.shadowed.contains(&i) {
+            return Err(UNSUPPORTED);
+        }
+        let callee = if let Some(target) = t.proof.targets.get(&i) {
+            target.clone()
+        } else if t.proof.computed.contains_key(&c) {
+            Callee::Dynamic(self.take(c)?)
+        } else {
+            match t.ops[c].kind {
+                Kind::Member => {
+                    let (obj, field) = self.member(t, c)?;
+                    Callee::Opaque {
+                        reason: OpaqueReason::MethodOnValue,
+                        name: field.as_str().into(),
+                        receiver: Some(obj),
+                    }
                 }
+                Kind::Name if !self.locals.contains_key(t.text(c)) => {
+                    if t.unbound[i] != Some(c) {
+                        return Err(UNSUPPORTED);
+                    }
+                    Callee::Opaque {
+                        reason: OpaqueReason::UnresolvedGlobal,
+                        name: t.text(c).into(),
+                        receiver: None,
+                    }
+                }
+                _ => Callee::Dynamic(self.take(c)?),
             }
-            Kind::Name if !self.locals.contains_key(t.text(c)) => {
-                if t.unbound[i] != Some(c) {
-                    return Err(UNSUPPORTED);
-                }
-                Callee::Opaque {
-                    reason: OpaqueReason::UnresolvedGlobal,
-                    name: t.text(c).into(),
-                    receiver: None,
-                }
-            }
-            _ => Callee::Dynamic(self.take(c)?),
         };
         let arguments = t.one(i, Role::Arguments)?;
         let args = t
