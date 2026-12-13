@@ -94,6 +94,17 @@ pub(super) fn collect(g: Grammar, path: &RepoPath, s: &str, root: Node<'_>) -> O
         regions.get(i).is_some_and(|r| r.contains(&offset))
     };
     let mut before_package = g == Grammar::Go;
+    if g == Grammar::Go && syntax::go_file_constraint(path.as_str()) {
+        result.complete = false;
+        result.diagnostics.push(Diagnostic {
+            cause: UnknownCause::UnsupportedConstruct,
+            location: Location {
+                offset: 0,
+                line: 1,
+                column: 1,
+            },
+        });
+    }
     // Frames hold indices, so descent never clones a chain of owner keys.
     let mut stack = vec![(root, 0, None::<usize>, false)];
     while let Some((n, depth, mut owner, mut broken)) = stack.pop() {
