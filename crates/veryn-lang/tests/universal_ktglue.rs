@@ -650,7 +650,7 @@ const HONEST: &[Pin] = &[
         complete: false,
         defs: &[("h", loc(4, 1, 5), 0..15), ("g", loc(29, 2, 14), 25..40)],
         calls: &[("h", "a", loc(10, 1, 11)), ("g", "b", loc(35, 2, 20))],
-        error: None,
+        error: Some(loc(0, 1, 1)),
     },
     Pin {
         name: "after_class",
@@ -659,7 +659,7 @@ const HONEST: &[Pin] = &[
         complete: false,
         defs: &[("h", loc(18, 2, 9), 14..24), ("g", loc(40, 4, 14), 36..51)],
         calls: &[("g", "b", loc(46, 4, 20))],
-        error: None,
+        error: Some(loc(0, 1, 1)),
     },
 ];
 
