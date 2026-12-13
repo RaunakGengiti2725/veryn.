@@ -483,3 +483,26 @@ fn scope_loop_target_patterns() {
         }
     }
 }
+
+#[test]
+fn py_except_as_scope_local() {
+    let u = unit(
+        Python,
+        "from m import check\ndef f(T,u):\n check(u)\n try: work()\n except T as check: check(u)",
+    );
+    let local = u
+        .lexical
+        .declarations
+        .iter()
+        .position(|d| &*d.key.name == "check" && d.origin == Origin::Local)
+        .unwrap();
+    let refs: Vec<_> = u
+        .lexical
+        .references
+        .iter()
+        .filter(|r| &*r.key.name == "check")
+        .map(|r| r.binding)
+        .collect();
+    assert_eq!(refs, [Err(Reason::BeforeInitialization), Ok(local)]);
+    assert_ne!(targets(&u)[0], Ok(0));
+}

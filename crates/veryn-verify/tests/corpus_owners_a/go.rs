@@ -43,7 +43,7 @@ const EXPECTS: &[Expect] = &[
 pub static LANG: Lang = Lang {
     grammar: "go",
     decl: "func ",
-    container: "package ",
+    container: Some("package "),
     braced_container: false,
     qualifier: Qualifier::DottedChain,
     nil_error: true,
