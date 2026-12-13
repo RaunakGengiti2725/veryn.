@@ -24,6 +24,9 @@ the expected outcomes.
   `dart`, `lua` and `bash`.
 - `<grammar>/bindings.toml` binds every scenario id to its case: the entry,
   the shared model, the terminal effect and its exact position.
+- `matrix.tsv` is generated: the measured result of every lane on every
+  scenario. Regenerate it with `VERYN_BLESS_MATRIX=1 cargo test -p veryn-verify
+  --test conformance matrix_file_is_current`, then rerun without the variable.
 
 Each language binds exactly the same 20 ids. A binding never restates or
 overrides an expected outcome.

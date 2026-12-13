@@ -33,8 +33,9 @@ pub(super) const SOURCES: [(&str, &str); 19] = [
     ("typescript", "cases.ts"),
 ];
 
-/// Files at the corpus root besides the grammar directories.
-pub(super) const ROOT_FILES: [&str; 2] = ["README.md", "scenarios.toml"];
+/// Files at the corpus root besides the grammar directories. `matrix.tsv` is
+/// the generated result matrix, checked against a fresh run by the harness.
+pub(super) const ROOT_FILES: [&str; 3] = ["README.md", "matrix.tsv", "scenarios.toml"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Case {
