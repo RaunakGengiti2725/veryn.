@@ -44,3 +44,53 @@ With the minimum Rust toolchain already available, check all workspace targets:
 ```sh
 cargo +1.98.0 check --workspace --all-targets --locked --offline
 ```
+
+## Install with cargo
+
+From the checkout root, run:
+
+```sh
+cargo +1.100.1 install --locked --path crates/veryn-cli
+```
+
+Cargo installs `veryn` in its bin directory (normally `$HOME/.cargo/bin`).
+If that directory is on your `PATH`, you can run `veryn` from any directory.
+Without network access, use the offline build instructions above.
+
+## Prebuilt binaries
+
+The first release has not yet been published. Once it is available, open the
+[releases page](https://github.com/RaunakGengiti2725/veryn./releases) and
+choose the target for your system:
+
+| System | Target |
+| --- | --- |
+| Linux with glibc, Intel or AMD 64-bit | `x86_64-unknown-linux-gnu` |
+| Linux with glibc, ARM64 | `aarch64-unknown-linux-gnu` |
+| macOS, Apple silicon | `aarch64-apple-darwin` |
+| macOS, Intel | `x86_64-apple-darwin` |
+
+Download `veryn-<tag>-<target>.tar.gz` and its matching `.sha256` file
+into an empty directory. In that directory, set `archive` to the actual
+filename and run the checksum command for your system:
+
+```sh
+archive='veryn-<tag>-<target>.tar.gz'
+shasum -a 256 -c "$archive.sha256"  # macOS
+sha256sum -c "$archive.sha256"      # Linux
+```
+
+Continue only if the command reports `OK`. The checksum checks the download
+for corruption. It does not authenticate the publisher.
+
+Extract the archive, then replace `/path/to/project` with your project directory:
+
+```sh
+tar -xzf "$archive"
+./veryn analyze /path/to/project --format summary
+```
+
+The binary has no code signature. If macOS quarantines it, confirm that you
+trust the source and that the checksum matched. After the blocked launch,
+open System Settings > Privacy & Security, choose Open Anyway for `veryn`,
+and run the analysis command again.
