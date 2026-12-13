@@ -7,7 +7,7 @@ use veryn_core::{
     task::{ResolvedClass, TaskState},
 };
 
-fn location(out: &mut String, at: &Location) {
+pub(super) fn location(out: &mut String, at: &Location) {
     for ch in at.path().as_str().chars() {
         // Quote delimiters, line breaks and controls that reorder displayed text.
         if ch.is_control()
@@ -47,6 +47,10 @@ fn verdict(state: &TaskState) -> (&'static str, String) {
 }
 
 pub fn render(report: &Report) -> String {
+    render_deep(report, "coverage")
+}
+
+pub(super) fn render_deep(report: &Report, label: &str) -> String {
     let mut out = String::new();
     for finding in &report.obligations {
         location(&mut out, &finding.at);
@@ -75,7 +79,7 @@ pub fn render(report: &Report) -> String {
         .filter(|f| f.coverage == Coverage::Partial)
         .count();
     writeln!(out,
-        "veryn: note: coverage files={} skipped={} excluded_dirs={} partial={} unknown_functions={} unknown_observations={} unmodeled_sinks={} obligations={}",
+        "veryn: note: {label} files={} skipped={} excluded_dirs={} partial={} unknown_functions={} unknown_observations={} unmodeled_sinks={} obligations={}",
         inventory.files.len(), inventory.skipped_files.len(), inventory.excluded_dirs.len(), partial,
         inventory.unknown_functions.len(), report.unknowns.len(), inventory.unmodeled_sinks.len(), report.obligations.len()
     ).unwrap();
