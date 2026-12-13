@@ -56,8 +56,10 @@ pub fn lower(grammar: Grammar, path: &RepoPath, bytes: &[u8]) -> Result<Lowered,
     let source = std::str::from_utf8(bytes).map_err(|_| UnknownCause::ParseError)?;
     let mut children = vec![vec![]; ops.len()];
     let mut groups = vec![vec![]; index.definitions.len() + 1];
+    let mut in_loop = vec![false; ops.len()];
     for (i, op) in ops.iter().enumerate() {
         if let Some(p) = op.parent {
+            in_loop[i] = op.owner == ops[p].owner && (in_loop[p] || ops[p].kind == Kind::Loop);
             children[p].push(i);
             // A declaration has its own body. A nested expression also
             // needs a value in the enclosing body, which we cannot supply.
@@ -158,7 +160,10 @@ pub fn lower(grammar: Grammar, path: &RepoPath, bytes: &[u8]) -> Result<Lowered,
                 // A truthiness branch cannot represent a nullish test.
                 if op.owner != owner
                     || unsafe_names.contains(&i)
-                    || matches!(op.kind, Kind::Nullish | Kind::Loop | Kind::Unsupported)
+                    // Lexical declarations require a new binding on every trip.
+                    || (in_loop[i] && op.syntax == "lexical_declaration")
+                    || (!in_loop[i] && matches!(op.kind,Kind::Break|Kind::Continue))
+                    || matches!(op.kind, Kind::Nullish | Kind::Unsupported)
                     || (op.kind == Kind::Return && owner.is_none())
                     || (op.kind == Kind::Assign
                         && op.syntax == "assignment"
@@ -167,6 +172,9 @@ pub fn lower(grammar: Grammar, path: &RepoPath, bytes: &[u8]) -> Result<Lowered,
                             .any(|v| ops[v].kind == Kind::Assign))
                 {
                     return Err(UNSUPPORTED);
+                }
+                if op.kind == Kind::Loop {
+                    tree.validate_loop(i)?;
                 }
                 if op.kind == Kind::Name && matches!(op.role, Role::Parameter | Role::Target) {
                     state.declare(&tree, i)?;
@@ -300,8 +308,8 @@ impl<'a> State<'a> {
         }
     }
 
-    // Restrict spelling lookup to a single flat local scope. No block,
-    // closure or import can supply a local value here.
+    // Preallocate flat storage. Lexical loop slots are installed only
+    // while visiting their loop, so nested shadowing restores this map.
     fn declare(&mut self, t: &'a Tree<'_>, i: usize) -> Result<(), UnknownCause> {
         let name = t.text(i);
         let p = t.ops[i].parent.ok_or(UNSUPPORTED)?;
@@ -320,9 +328,12 @@ impl<'a> State<'a> {
         } else if matches!(
             t.ops[p].syntax.as_str(),
             "assignment" | "variable_declarator"
-        ) {
+        ) || (t.ops[p].kind == Kind::Loop
+            && (t.inventory.mapped.index.grammar == Grammar::Python
+                || t.loop_keyword(p) == Some("var")))
+        {
             if self.locals.contains_key(name) {
-                return if t.ops[p].syntax == "assignment" {
+                return if t.ops[p].syntax != "variable_declarator" {
                     Ok(())
                 } else {
                     Err(UNSUPPORTED)
@@ -330,10 +341,16 @@ impl<'a> State<'a> {
             }
             let id = self.builder.local(name);
             self.locals.insert(name, id);
+            if t.ops[p].kind == Kind::Loop {
+                self.writable.insert(id);
+            }
             if t.ops[p].syntax == "variable_declarator" {
                 let declaration = t.ops[p].parent.ok_or(UNSUPPORTED)?;
                 let block = t.ops[declaration].parent.ok_or(UNSUPPORTED)?;
-                if !matches!(t.ops[block].kind, Kind::Module | Kind::Block) {
+                let for_var = t.ops[block].kind == Kind::Loop
+                    && t.ops[declaration].role == Role::Initializer
+                    && t.ops[declaration].syntax == "variable_declaration";
+                if !for_var && !matches!(t.ops[block].kind, Kind::Module | Kind::Block) {
                     return Err(UNSUPPORTED);
                 }
                 if t.ops[block].kind == Kind::Block
@@ -347,7 +364,8 @@ impl<'a> State<'a> {
                     self.regions.insert(id, t.ops[block].span.clone());
                 }
             }
-            if let Some(parent) = t.ops[p].parent
+            if t.ops[p].syntax == "variable_declarator"
+                && let Some(parent) = t.ops[p].parent
                 && t.children[parent]
                     .iter()
                     .any(|&j| t.ops[j].syntax == "const")

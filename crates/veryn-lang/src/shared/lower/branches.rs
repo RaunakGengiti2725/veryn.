@@ -21,9 +21,14 @@ enum Task {
         before: BTreeSet<LocalId>,
     },
     Join(usize),
+    Header(usize),
+    Test(usize, BlockId),
+    Tail(usize),
+    Updated(usize),
+    Restore(usize, Option<LocalId>),
 }
 
-impl State<'_> {
+impl<'a> State<'a> {
     fn end(&mut self, t: &Tree<'_>, node: usize, block: BlockId, term: Terminator) {
         self.locations.insert(Point::Terminator(block), t.at(node));
         self.builder.terminate(block, term);
@@ -36,12 +41,13 @@ impl State<'_> {
 
     pub(super) fn run(
         mut self,
-        t: &Tree<'_>,
+        t: &'a Tree<'_>,
         owner: Option<usize>,
         root: usize,
         current: &mut Option<usize>,
     ) -> Result<Body, UnknownCause> {
         use Task::*;
+        let mut loops: Vec<LoopFrame> = Vec::new();
         let mut exits = Vec::new();
         let mut stack = vec![Visit(root)];
         while let Some(task) = stack.pop() {
@@ -72,14 +78,141 @@ impl State<'_> {
                     }
                     self.start(join);
                 }
+                Tail(node) => {
+                    let frame = loops.last_mut().ok_or(UNSUPPORTED)?;
+                    if self.live {
+                        let next = frame.back(&mut self);
+                        self.end(t, node, self.block, Terminator::Goto(next));
+                    }
+                    stack.push(Updated(node));
+                    self.live = false;
+                    if let (Some(increment), Some((block, ready))) =
+                        (frame.increment, frame.update.take())
+                    {
+                        self.initialized = ready;
+                        self.start(block);
+                        stack.push(Visit(increment));
+                    }
+                }
+                Updated(node) => {
+                    let frame = loops.pop().ok_or(UNSUPPORTED)?;
+                    if self.live {
+                        self.end(t, node, self.block, Terminator::Goto(frame.header));
+                    }
+                    // Storage initialization only grows. The entry edge thus
+                    // fixes the header intersection, and the zero-trip edge
+                    // fixes the exit intersection even with multiple breaks.
+                    self.initialized = frame.after_test;
+                    self.start(frame.exit);
+                }
+                Restore(target, previous) => {
+                    let name = t.text(target);
+                    if let Some(id) = previous {
+                        self.locals.insert(name, id);
+                    } else {
+                        self.locals.remove(name);
+                    }
+                }
                 _ if !self.live => continue,
+                Header(node) => {
+                    let header = self.builder.block();
+                    self.end(t, node, self.block, Terminator::Goto(header));
+                    self.start(header);
+                    stack.push(Test(node, header));
+                    if let Some(test) = t.parts(node, Role::Test).next() {
+                        stack.push(Visit(test));
+                    }
+                }
+                Test(node, header) => {
+                    use veryn_core::ir::UnsupportedReason;
+                    *current = Some(node);
+                    let iterable = t.parts(node, Role::Iterable).next();
+                    let test = iterable
+                        .or_else(|| t.parts(node, Role::Test).next())
+                        .ok_or(UNSUPPORTED)?;
+                    let value = self.take(test)?;
+                    let cond = if iterable.is_some() {
+                        self.iterator_read(t, node, value.clone(), UnsupportedReason::ControlFlow)?
+                    } else {
+                        value.clone()
+                    };
+                    let then_ = self.builder.block();
+                    let else_ = self.builder.block();
+                    self.end(
+                        t,
+                        test,
+                        self.block,
+                        Terminator::Branch { cond, then_, else_ },
+                    );
+                    loops.push(LoopFrame {
+                        header,
+                        exit: else_,
+                        after_test: self.initialized.clone(),
+                        increment: t.parts(node, Role::Increment).next(),
+                        update: None,
+                    });
+                    self.start(then_);
+                    if iterable.is_some() {
+                        let target = t.one(node, Role::Target)?;
+                        *current = Some(target);
+                        let dst = *self.locals.get(t.text(target)).ok_or(UNSUPPORTED)?;
+                        if self.immutable.contains(&dst)
+                            || self
+                                .regions
+                                .get(&dst)
+                                .is_some_and(|r| !r.contains(&t.ops[target].span.start))
+                            || (t.inventory.mapped.index.grammar != Grammar::Python
+                                && t.loop_keyword(node).is_none()
+                                && !self.initialized.contains(&dst)
+                                && !self.writable.contains(&dst))
+                        {
+                            return Err(UNSUPPORTED);
+                        }
+                        let src =
+                            self.iterator_read(t, target, value, UnsupportedReason::Expression)?;
+                        self.emit(t, target, Instr::Assign { dst, src })?;
+                        self.initialized.insert(dst);
+                        if t.loop_keyword(node) == Some("const") {
+                            self.immutable.insert(dst);
+                        }
+                    }
+                    stack.push(Tail(node));
+                    stack.push(Visit(t.one(node, Role::Body)?));
+                }
                 Visit(i) => {
                     *current = Some(i);
                     let op = &t.ops[i];
                     if op.owner != owner || t.proof.skip.contains(&i) {
                         continue;
                     }
-                    if matches!(op.kind, Kind::Conditional | Kind::And | Kind::Or) {
+                    if op.kind == Kind::Loop {
+                        if matches!(t.loop_keyword(i), Some("let" | "const")) {
+                            // Install the uninitialized binding before evaluating
+                            // the iterable. Captures are rejected in the prepass,
+                            // so a fresh write on each body edge suffices.
+                            let target = t.one(i, Role::Target)?;
+                            let name = t.text(target);
+                            let id = self.builder.local(name);
+                            stack.push(Restore(target, self.locals.insert(name, id)));
+                        }
+                        stack.push(Header(i));
+                        if let Some(init) = t
+                            .parts(i, Role::Initializer)
+                            .chain(t.parts(i, Role::Iterable))
+                            .next()
+                        {
+                            stack.push(Visit(init));
+                        }
+                    } else if matches!(op.kind, Kind::Break | Kind::Continue) {
+                        let frame = loops.last_mut().ok_or(UNSUPPORTED)?;
+                        let dest = if op.kind == Kind::Break {
+                            frame.exit
+                        } else {
+                            frame.back(&mut self)
+                        };
+                        self.end(t, i, self.block, Terminator::Goto(dest));
+                        self.live = false;
+                    } else if matches!(op.kind, Kind::Conditional | Kind::And | Kind::Or) {
                         let test = t.one(
                             i,
                             if op.kind == Kind::Conditional {
@@ -217,5 +350,82 @@ impl State<'_> {
             ir,
             locations: self.locations,
         })
+    }
+}
+
+// Each active loop owns its break destination and (if present) one
+// increment block shared by fallthrough and all continues.
+struct LoopFrame {
+    header: BlockId,
+    exit: BlockId,
+    after_test: BTreeSet<LocalId>,
+    increment: Option<usize>,
+    update: Option<(BlockId, BTreeSet<LocalId>)>,
+}
+
+impl LoopFrame {
+    fn back(&mut self, state: &mut State<'_>) -> BlockId {
+        if self.increment.is_none() {
+            return self.header;
+        }
+        let (block, ready) = self
+            .update
+            .get_or_insert_with(|| (state.builder.block(), state.initialized.clone()));
+        ready.retain(|id| state.initialized.contains(id));
+        *block
+    }
+}
+
+impl Tree<'_> {
+    pub(super) fn loop_keyword(&self, i: usize) -> Option<&str> {
+        if self.ops[i].syntax != "for_in_statement" {
+            return None;
+        }
+        self.parts(i, Role::Token)
+            .map(|j| self.ops[j].syntax.as_str())
+            .find(|k| matches!(*k, "let" | "const" | "var"))
+    }
+
+    pub(super) fn validate_loop(&self, i: usize) -> Result<(), UnknownCause> {
+        if self.parts(i, Role::Else).next().is_some() {
+            return Err(UNSUPPORTED);
+        }
+        if self.parts(i, Role::Iterable).next().is_some() {
+            let target = self.one(i, Role::Target)?;
+            if self.ops[target].kind != Kind::Name {
+                return Err(UNSUPPORTED);
+            }
+            if self.ops[i].syntax == "for_in_statement"
+                && ((self.ops[i].owner.is_none() && self.loop_keyword(i).is_none())
+                    || !self
+                        .parts(i, Role::Token)
+                        .any(|j| self.ops[j].syntax == "of"))
+            {
+                return Err(UNSUPPORTED);
+            }
+        }
+        Ok(())
+    }
+}
+
+impl State<'_> {
+    fn iterator_read(
+        &mut self,
+        t: &Tree<'_>,
+        node: usize,
+        iterable: Operand,
+        reason: veryn_core::ir::UnsupportedReason,
+    ) -> Result<Operand, UnknownCause> {
+        let dst = self.builder.temp();
+        self.emit(
+            t,
+            node,
+            Instr::Unsupported {
+                dst: Some(dst),
+                reason,
+                operands: vec![iterable],
+            },
+        )?;
+        Ok(Operand::Local(dst))
     }
 }

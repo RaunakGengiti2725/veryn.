@@ -246,6 +246,7 @@ pub(super) fn collect(m: &MappedUnit, bytes: &[u8]) -> Result<Lexical, UnknownCa
     let mut scopes = vec![0; t.ops.len()];
     let mut function = vec![0; t.ops.len()];
     let mut blocks = vec![0; t.ops.len() + 1];
+    let mut in_iterator = vec![false; t.ops.len()];
     let mut conditional = vec![false; t.ops.len()];
     let mut imported = vec![false; t.ops.len()];
     let mut refs = vec![None; t.ops.len()];
@@ -256,7 +257,22 @@ pub(super) fn collect(m: &MappedUnit, bytes: &[u8]) -> Result<Lexical, UnknownCa
         function[i] = function[p];
         conditional[i] = t.ops[p].kind != Kind::Function
             && (conditional[p] || matches!(t.ops[p].kind, Kind::Conditional | Kind::Loop));
+        in_iterator[i] =
+            t.ops[p].kind != Kind::Function && (in_iterator[p] || t.syntax(p) == "for_statement");
+        // Reassigning an existing parameter introduces no conditional name.
+        // Keep collecting the assignment as a declaration for conflict checks.
+        let parameter_write = t.python
+            && in_iterator[i]
+            && t.syntax(i) == "assignment"
+            && t.child(i, Role::Target).is_some_and(|j| {
+                t.syntax(j) == "identifier"
+                    && table.groups[function[i]]
+                        .get(t.text(j))
+                        .and_then(|g| g.first)
+                        .is_some_and(|d| table.out.declarations[d].origin == Origin::Parameter)
+            });
         if conditional[i]
+            && !parameter_write
             && ((t.python
                 && matches!(
                     t.syntax(i),
@@ -344,8 +360,10 @@ pub(super) fn collect(m: &MappedUnit, bytes: &[u8]) -> Result<Lexical, UnknownCa
             Kind::Unsupported => table.gap(i, Reason::Unsupported),
             _ => {}
         }
-        if matches!(t.syntax(i), "for_in_statement" | "for_statement")
+        if o.kind == Kind::Loop
             && t.child(i, Role::Target).is_some()
+            && (t.child(i, Role::Else).is_some()
+                || (!t.python && !t.children[i].iter().any(|&j| t.syntax(j) == "of")))
         {
             table.gap(i, Reason::Unsupported);
         }
@@ -388,6 +406,34 @@ pub(super) fn collect(m: &MappedUnit, bytes: &[u8]) -> Result<Lexical, UnknownCa
                     Origin::Callable(parent.owner.ok_or(UnknownCause::UnsupportedConstruct)?),
                     ready,
                 );
+            }
+            Role::Target if parent.kind == Kind::Loop => {
+                let keyword = t.children[p]
+                    .iter()
+                    .map(|&j| t.syntax(j))
+                    .find(|k| matches!(*k, "let" | "const" | "var"));
+                if t.python || keyword.is_some() {
+                    let var = keyword == Some("var");
+                    let scope = if var { function[i] } else { outer };
+                    // A lexical target shadows its outer names even while
+                    // the iterable is evaluated, before its first binding.
+                    let ready = if var {
+                        0
+                    } else {
+                        t.child(p, Role::Body)
+                            .map_or(parent.span.end, |j| t.ops[j].span.start)
+                    };
+                    table.declare(
+                        scope,
+                        name,
+                        i,
+                        if var { Origin::Var } else { Origin::Local },
+                        ready,
+                    );
+                } else {
+                    refs[i] = Some(table.out.references.len());
+                    table.reference(outer, name, i, o.location.clone(), true);
+                }
             }
             Role::Target if matches!(t.syntax(p), "variable_declarator" | "assignment") => {
                 let var = parent
