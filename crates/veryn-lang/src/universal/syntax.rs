@@ -292,6 +292,25 @@ pub(super) fn role<'a>(g: Grammar, n: Node<'a>, s: &str) -> Role<'a> {
     let field = |key: &str| n.child_by_field_name(key);
     let name = field("name");
     match (g, kind) {
+        (Grammar::Scala, "infix_expression") => {
+            return match field("operator") {
+                Some(op) if op.kind() == "identifier" => Call(op),
+                Some(op) if op.kind() == "operator_identifier" => Other,
+                _ => Ambiguous,
+            };
+        }
+        (Grammar::Scala, "postfix_expression") | (Grammar::Kotlin, "infix_expression") => {
+            // Comments are named extras. Ambiguous keeps nested calls visible.
+            let mut cursor = n.walk();
+            let mut parts = n.named_children(&mut cursor).filter(|c| !c.is_extra());
+            let operands_after = usize::from(g == Grammar::Kotlin);
+            return match parts.nth(1) {
+                Some(op) if op.kind() == "identifier" && parts.count() == operands_after => {
+                    Call(op)
+                }
+                _ => Ambiguous,
+            };
+        }
         (Grammar::Swift, "call_expression") => {
             let mut cursor = n.walk();
             if n.named_children(&mut cursor).any(|suffix| {
@@ -555,6 +574,10 @@ pub(super) fn target<'a, 's>(
         return (name, cpp_scope(callee, s));
     }
     let receiver = receiver.or_else(|| {
+        if matches!(call.kind(), "infix_expression" | "postfix_expression") {
+            let mut cursor = call.walk();
+            return call.named_children(&mut cursor).find(|c| !c.is_extra());
+        }
         ["object", "receiver", "scope"]
             .iter()
             .find_map(|k| call.child_by_field_name(k))
