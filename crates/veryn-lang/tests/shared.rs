@@ -457,7 +457,11 @@ fn shared_optional_and_delayed_forms_are_incomplete() {
     ] {
         let u = mapped(g, s);
         assert!(u.index.complete, "{s}");
-        assert_eq!(u.complete, s.contains("?."), "{s}");
+        assert_eq!(
+            u.complete,
+            s.contains("?.") || s.starts_with("async def"),
+            "{s}"
+        );
         assert_eq!(observed(&u).iter().filter(|&&n| n == "go").count(), 1);
     }
 }

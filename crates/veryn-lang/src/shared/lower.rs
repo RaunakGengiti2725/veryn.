@@ -9,7 +9,9 @@ use veryn_core::ir::{
 
 mod branches;
 mod chain;
+mod cleanup;
 mod failures;
+use veryn_core::ir::PendingKind;
 mod provenance;
 
 /// In addition to the shared file, mapping, name and key budgets.
@@ -294,6 +296,8 @@ impl Tree<'_> {
 }
 
 struct State<'a> {
+    cleanup: cleanup::Cleanup,
+    loops: Vec<branches::LoopFrame>,
     handlers: Vec<failures::Handler>,
     aliases: Vec<LocalId>,
     deletions: Vec<(usize, LocalId)>,
@@ -315,6 +319,8 @@ struct State<'a> {
 impl<'a> State<'a> {
     fn new(builder: FunctionBuilder) -> Self {
         Self {
+            cleanup: cleanup::Cleanup::default(),
+            loops: vec![],
             handlers: vec![],
             aliases: vec![],
             deletions: vec![],
@@ -423,7 +429,7 @@ impl<'a> State<'a> {
         self.instructions += 1;
         self.locations
             .insert(Point::Instr(InstrRef { block, index }), t.at(i));
-        if instr.fallible() && !self.handlers.is_empty() {
+        if instr.fallible() && self.protected() {
             self.record_failure(true)?;
             self.marks.push(index);
         }

@@ -531,6 +531,6 @@ fn python_unchanged() {
     }
     assert_eq!(
         ContentDigest::of_bytes(fingerprints.as_bytes()).to_string(),
-        "b3:ec8151704f7f213b97040e46c7e1264c923c4e501acef7efffc33fb1a5f3208e"
+        "b3:70ebdb1b07c1713a4bde77b79477f26d30db2b31a48b64de76f12911e5dd2311"
     );
 }

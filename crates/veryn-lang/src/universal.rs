@@ -3,6 +3,7 @@ mod ktglue;
 mod pylayout;
 mod registry;
 mod syntax;
+mod terminators;
 mod walk;
 
 use crate::frontend;
@@ -119,6 +120,9 @@ fn check(bytes: &[u8]) -> Result<&str, UnknownCause> {
 }
 
 pub(crate) fn parse(grammar: Grammar, bytes: &[u8]) -> Result<Tree, UnknownCause> {
+    if terminators::unsupported(grammar, bytes) {
+        return Err(UnknownCause::ParseError);
+    }
     let mut parser = Parser::new();
     parser
         .set_language(&grammar.language())
