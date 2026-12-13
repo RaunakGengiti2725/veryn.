@@ -141,7 +141,7 @@ fn production_allowed(grammar: Grammar, rule: &Rule) -> bool {
         (Block, "statement_block") => ts,
         (Parameters, "formal_parameters") => ts,
         (Parameters, "parameters" | "lambda_parameters") => py,
-        (Arguments, "arguments" | "array") => ts,
+        (Arguments, "arguments" | "array" | "object") => ts,
         (Arguments, "list" | "tuple") => py,
         (Arguments, "argument_list") => py || grammar == Java,
         (Arguments, "value_arguments") => grammar == Kotlin,
@@ -161,7 +161,11 @@ fn production_allowed(grammar: Grammar, rule: &Rule) -> bool {
         | (Name, "property_identifier")
         | (
             Function,
-            "function_declaration" | "function_expression" | "method_definition" | "arrow_function",
+            "function_declaration"
+            | "function_expression"
+            | "generator_function"
+            | "method_definition"
+            | "arrow_function",
         )
         | (
             Transparent,
