@@ -8,6 +8,8 @@ use veryn_lang::{
 mod branches;
 #[path = "shared_lower/exports.rs"]
 mod exports;
+#[path = "shared_lower/failures.rs"]
+mod failures;
 #[path = "shared_lower/loops.rs"]
 mod loops;
 #[path = "shared_lower/nullish.rs"]

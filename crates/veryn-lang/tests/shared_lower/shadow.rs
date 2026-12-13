@@ -223,9 +223,20 @@ fn lower_shadow_must_not_import() {
             "import {x} from 'm'; export default function run(x){|x(1);}",
             true,
         );
+        let skipped = sample(
+            g,
+            "hooks",
+            "try {} catch(requirePublisher){requirePublisher(user,doc);}",
+            "",
+        );
+        assert_eq!(skipped.sites, [None]);
+        assert!(!skipped.gaps.iter().any(|gap| gap.owner == Some(0)));
+        let ir = &body(&skipped, 0).ir;
+        assert_eq!(ir.blocks().len(), 1);
+        assert!(ir.blocks()[0].instrs().is_empty());
+        assert_eq!(ir.blocks()[0].terminator(), &Terminator::Return(None));
         for s in [
             "requirePublisher(user,doc); var requirePublisher=hooks.lookup('p');",
-            "try {} catch(requirePublisher){requirePublisher(user,doc);}",
             "const {requirePublisher}=hooks; requirePublisher(user,doc);",
             "const requirePublisher=hooks.lookup('p'); const f=()=>requirePublisher(user,doc);",
         ] {
