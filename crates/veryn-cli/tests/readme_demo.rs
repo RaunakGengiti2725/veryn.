@@ -23,7 +23,9 @@ const FETCH: &str = "cargo +1.100.1 fetch --locked";
 const SUBCOMMANDS: [&str; 3] = ["analyze", "diff", "init"];
 const MATRIX_BEGIN: &str = "<!-- veryn:matrix:begin -->\n";
 const MATRIX_END: &str = "<!-- veryn:matrix:end -->";
-const MATRIX_TEXT: &str = "Generated from conformance runs; no language is promoted yet.\n";
+
+#[path = "readme_matrix/render.rs"]
+mod render;
 
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -274,7 +276,7 @@ fn check_claims(text: &str) -> Result<(), String> {
         .ok_or("missing matrix begin marker")?;
     let inner = &text[begin + MATRIX_BEGIN.len()..];
     let end = inner.find(MATRIX_END).ok_or("missing matrix end marker")?;
-    if &inner[..end] != MATRIX_TEXT {
+    if inner[..end] != render::from_root(&root())?.readme {
         return Err(format!("matrix region holds {:?}", &inner[..end]));
     }
     if text.matches("<!-- veryn:matrix:").count() != 2 {
@@ -438,11 +440,8 @@ fn readme_checks_reject_drift() {
         check_claims(&bent).is_err(),
         "fetch after the offline build"
     );
-    let bent = text.replacen(
-        MATRIX_TEXT,
-        &format!("{MATRIX_TEXT}| typescript | yes |\n"),
-        1,
-    );
+    let matrix = render::from_root(&root()).unwrap().readme;
+    let bent = text.replacen(&matrix, &format!("{matrix}| typescript | yes |\n"), 1);
     assert!(check_claims(&bent).is_err());
 }
 
