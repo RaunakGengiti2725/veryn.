@@ -161,6 +161,7 @@ pub(super) fn with_principal(
         };
         let mut flow = incoming.fold(first.clone(), intersect);
         let mut failures = Vec::new();
+        let mut completion_failure = None;
         for (index, instr) in body.instrs().iter().enumerate() {
             // The IR builder bounds the instruction count by u32::MAX.
             let at = InstrRef {
@@ -172,10 +173,18 @@ pub(super) fn with_principal(
                 projections.insert(at, flow.projections.clone());
             }
             let split = body.completes(index);
+            // A failed field write stores nothing: its handler sees the
+            // flow before the write's kills and loader invalidation.
+            let unstored = (split && matches!(instr, veryn_core::ir::Instr::FieldWrite { .. }))
+                .then(|| flow.clone());
             transfer.effects(&mut flow, at, instr, split);
             loaders.invalidate(&mut flow, &values, at);
             if split && let Terminator::Region { unwind, .. } = body.terminator() {
-                failures.push((*unwind, transfer.failure(flow.clone(), at, instr)));
+                let failed = unstored.clone().unwrap_or_else(|| flow.clone());
+                failures.push((*unwind, transfer.failure(failed, at, instr)));
+            }
+            if let (Some(failed), Terminator::Completion { .. }) = (unstored, body.terminator()) {
+                completion_failure = Some(transfer.failure(failed, at, instr));
             }
             if !split || matches!(body.terminator(), Terminator::Region { .. }) {
                 transfer.success(&mut flow, &loaders, at, instr);
@@ -183,6 +192,12 @@ pub(super) fn with_principal(
         }
         before.insert(Point::Terminator(block), flow.state.clone());
         let mut edges = transfer.edges(block, body, &loaders, flow);
+        if let (Some(failed), Terminator::Completion { .. }) =
+            (completion_failure, body.terminator())
+        {
+            // `edges` orders the normal edge before the unwind edge.
+            edges[1].1 = failed;
+        }
         edges.extend(failures);
         if exits[block.index()] != edges {
             for (target, _) in &edges {
