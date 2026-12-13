@@ -1,7 +1,7 @@
 //! Structural validation and correlated traversal for shared cleanup bodies.
 use super::{
-    Block, BlockId, IrError, LocalId, LocalName, Operand, Terminator, completion::Results,
-    index_u32,
+    Block, BlockId, Instr, IrError, LocalId, LocalName, Operand, Terminator, UnsupportedReason,
+    completion::Results, index_u32,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -72,59 +72,134 @@ fn owners(table: &[Finalizer], n: usize) -> Result<Vec<Owner>, IrError> {
     Ok(owners)
 }
 
-// Follow forwarding continuations to the ultimate saved payload. A cleanup
-// cannot change a single-definition temporary by assigning the source local.
-fn payload(
-    blocks: &[Block],
-    kind: PendingKind,
-    mut resume: BlockId,
-) -> Result<Option<LocalId>, IrError> {
-    let mut seen = BTreeSet::new();
-    loop {
-        let b = &blocks[resume.index()];
-        if !b.instrs.is_empty() || !seen.insert(resume) {
-            return Err(IrError::ResumeKind(resume.0));
-        }
-        match (&b.term, kind) {
-            (
-                Terminator::EnterFinally {
-                    kind: k, resume: r, ..
+/// Shared structural facts for every pending action in this function.
+struct Chains<'a> {
+    blocks: &'a [Block],
+    locals: &'a [LocalName],
+    owner: &'a [Owner],
+    private: &'a BTreeSet<BlockId>,
+    entries: BTreeSet<BlockId>,
+    incoming: Vec<usize>,
+}
+
+struct Route {
+    saved: Option<LocalId>,
+    forward: Option<FinalizerId>,
+}
+
+impl Chains<'_> {
+    /// Only a final copy to the reserved exception slot may hand off a throw.
+    /// No shared grammar permits a source identifier starting with '#'.
+    /// The landing itself need not be private and has no catch metadata.
+    fn instructions(&self, at: BlockId, kind: PendingKind) -> Result<Option<LocalId>, IrError> {
+        let block = &self.blocks[at.index()];
+        let mut instrs = block.instrs.as_slice();
+        let mut copy = None;
+        if kind == PendingKind::Throw
+            && matches!(block.term, Terminator::Goto(_))
+            && let Some((
+                Instr::Assign {
+                    dst,
+                    src: Operand::Local(t),
                 },
-                _,
-            ) if *k == kind => resume = *r,
-            (Terminator::Return(v), PendingKind::Return) => {
-                return Ok(match v {
-                    Some(Operand::Local(id)) => Some(*id),
-                    _ => None,
-                });
-            }
-            (Terminator::Throw(v), PendingKind::Throw) => {
-                return Ok(match v {
-                    Operand::Local(id) => Some(*id),
-                    _ => None,
-                });
-            }
-            (
-                Terminator::Goto(_),
-                PendingKind::Normal | PendingKind::Break | PendingKind::Continue,
-            ) => return Ok(None),
-            _ => return Err(IrError::ResumeKind(resume.0)),
+                rest,
+            )) = instrs.split_last()
+            && matches!(&self.locals[dst.index()], LocalName::Source(name) if name == "#exception")
+        {
+            copy = Some(*t);
+            instrs = rest;
         }
+        for instr in instrs {
+            if !matches!(kind, PendingKind::Return | PendingKind::Throw)
+                || !matches!(instr, Instr::Unsupported {
+                    dst: None, reason: UnsupportedReason::ControlFlow, operands
+                } if operands.len() == 1)
+            {
+                return Err(IrError::ResumeKind(at.0));
+            }
+        }
+        Ok(copy)
+    }
+
+    /// Follow normal departures only. A failing close overrides the saved
+    /// action. Record the first forwarding edge even across close blocks.
+    fn payload(&self, kind: PendingKind, mut at: BlockId) -> Result<Route, IrError> {
+        let mut seen = BTreeSet::new();
+        let mut forward = None;
+        let mut shared = None;
+        let saved = loop {
+            if !seen.insert(at) {
+                return Err(IrError::ResumeKind(at.0));
+            }
+            let copy = self.instructions(at, kind)?;
+            let next = match (&self.blocks[at.index()].term, kind) {
+                (
+                    Terminator::EnterFinally {
+                        kind: k,
+                        resume,
+                        finalizer,
+                        ..
+                    },
+                    _,
+                ) if *k == kind => {
+                    forward.get_or_insert(*finalizer);
+                    at = *resume;
+                    continue;
+                }
+                (
+                    Terminator::Goto(_),
+                    PendingKind::Normal | PendingKind::Break | PendingKind::Continue,
+                ) => break None,
+                (Terminator::Return(Some(Operand::Local(t))), PendingKind::Return)
+                | (Terminator::Throw(Operand::Local(t)), PendingKind::Throw) => break Some(*t),
+                (Terminator::Return(_), PendingKind::Return)
+                | (Terminator::Throw(_), PendingKind::Throw) => break None,
+                (Terminator::Goto(n), PendingKind::Throw) if copy.is_some() => {
+                    if n.0 == 0 || self.private.contains(n) || self.entries.contains(n) {
+                        return Err(IrError::ResumeKind(at.0));
+                    }
+                    break copy;
+                }
+                (Terminator::Goto(n), _) => *n,
+                (
+                    Terminator::Region { normal, unwind, .. },
+                    PendingKind::Return | PendingKind::Throw,
+                ) => {
+                    if normal == unwind {
+                        return Err(IrError::ResumePredecessor(normal.0));
+                    }
+                    *normal
+                }
+                _ => return Err(IrError::ResumeKind(at.0)),
+            };
+            if seen.contains(&next) {
+                return Err(IrError::ResumeKind(next.0));
+            }
+            if next.0 == 0 || self.private.contains(&next) {
+                return Err(IrError::ResumePredecessor(next.0));
+            }
+            if self.owner[at.index()] != self.owner[next.index()] || self.entries.contains(&next) {
+                return Err(IrError::InvalidBodyEdge(at.0, next.0));
+            }
+            // A back edge also adds an incoming edge. Diagnose the cycle
+            // at the revisited block before reporting a shared continuation.
+            if self.incoming[next.index()] != 1 {
+                shared.get_or_insert(next);
+            }
+            at = next;
+        };
+        if let Some(b) = shared {
+            return Err(IrError::ResumePredecessor(b.0));
+        }
+        Ok(Route { saved, forward })
     }
 }
 
 // A chain handing a pending action outwards cannot revisit a body,
 // even if each individual continuation has a different block id.
-fn check_forwarding(targets: &[Vec<BlockId>], blocks: &[Block]) -> Result<(), IrError> {
+fn check_forwarding(targets: &[Vec<FinalizerId>]) -> Result<(), IrError> {
     let mut degree = vec![0usize; targets.len()];
-    let next = |i: usize| {
-        targets[i]
-            .iter()
-            .filter_map(|r| match blocks[r.index()].term {
-                Terminator::EnterFinally { finalizer, .. } => Some(finalizer.index()),
-                _ => None,
-            })
-    };
+    let next = |i: usize| targets[i].iter().map(|f| f.index());
     for i in 0..targets.len() {
         for j in next(i) {
             degree[j] += 1;
@@ -163,7 +238,7 @@ pub(super) fn validate(
             finalizer,
             entry,
             resume,
-            kind,
+            ..
         } = b.term
         {
             let j = finalizer.index();
@@ -185,7 +260,42 @@ pub(super) fn validate(
                 return Err(IrError::InvalidBodyEdge(at.0, resume.0));
             }
             targets[j].push(resume);
-            if let Some(id) = payload(blocks, kind, resume)? {
+        }
+    }
+    let mut incoming = vec![0; blocks.len()];
+    for block in blocks.iter() {
+        // Exit caches are untrusted until checked below. Every real
+        // exit target is private, so none can be a chain block.
+        if matches!(block.term, Terminator::ExitFinally { .. }) {
+            continue;
+        }
+        for to in block.term.successors() {
+            incoming[to.index()] += 1;
+        }
+    }
+    let chains = Chains {
+        blocks,
+        locals,
+        owner: &owner,
+        private: &private,
+        entries: table.iter().map(|f| f.entry).collect(),
+        incoming,
+    };
+    let mut forwarding = vec![vec![]; table.len()];
+    for (i, block) in blocks.iter().enumerate() {
+        if let Terminator::EnterFinally {
+            finalizer,
+            kind,
+            resume,
+            ..
+        } = block.term
+        {
+            let at = BlockId(index_u32(i));
+            let route = chains.payload(kind, resume)?;
+            if let Some(next) = route.forward {
+                forwarding[finalizer.index()].push(next);
+            }
+            if let Some(id) = route.saved {
                 saved.insert(at, id);
             }
         }
@@ -205,7 +315,7 @@ pub(super) fn validate(
             next = parents[f.index()];
         }
     }
-    check_forwarding(&targets, blocks)?;
+    check_forwarding(&forwarding)?;
     let targets: Vec<Arc<[BlockId]>> = targets.into_iter().map(Arc::from).collect();
     let deferred: BTreeSet<_> = deferred.iter().copied().collect();
     for (i, b) in blocks.iter_mut().enumerate() {
