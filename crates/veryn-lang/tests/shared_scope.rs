@@ -55,8 +55,18 @@ fn scope_import_aliases() {
             "import type {run} from 'lib'; run();",
             "from lib import *\nrun()",
         );
-        assert!(!bad.lexical.unsupported.is_empty());
-        assert!(targets(&bad)[0].is_err());
+        if g == Python {
+            assert!(!bad.lexical.unsupported.is_empty());
+            assert!(targets(&bad)[0].is_err());
+        } else {
+            let l = &bad.lexical;
+            assert!(l.unsupported.is_empty());
+            assert!(l.declarations.is_empty());
+            assert_eq!(l.references.len(), 1);
+            assert_eq!(l.references[0].binding, Err(Reason::Unbound));
+            assert_eq!(targets(&bad), [Err(Reason::Unbound)]);
+            assert!(!l.complete());
+        }
     }
 }
 

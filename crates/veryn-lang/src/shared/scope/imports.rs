@@ -1,6 +1,6 @@
 //! Static import forms have no baseline mapping rule. Inspect only the
-//! retained production edges. Reject unfamiliar children, including type-only
-//! imports, wildcards and escaped specifiers, without guessing local names.
+//! retained production edges. Reject unfamiliar children, including
+//! wildcards and escaped specifiers, without guessing local names.
 use super::{Import, Origin, resolve::Tree};
 use std::sync::Arc;
 
@@ -25,8 +25,10 @@ impl Tree<'_> {
             return self.python_imports(i);
         }
         let parts = self.parts(i);
-        let &[keyword, clause, from, source] = parts.as_slice() else {
-            return None;
+        let (keyword, clause, from, source, erased) = match *parts.as_slice() {
+            [k, c, f, s] => (k, c, f, s, false),
+            [k, t, c, f, s] if self.syntax(t) == "type" => (k, c, f, s, true),
+            _ => return None,
         };
         if (
             self.syntax(keyword),
@@ -40,6 +42,9 @@ impl Tree<'_> {
         let raw = self.text(source);
         if raw.len() < 2 || raw.contains('\\') {
             return None;
+        }
+        if erased {
+            return Some(vec![]);
         }
         let module = self.copy(&raw[1..raw.len() - 1])?;
         let mut result = vec![];
@@ -68,6 +73,19 @@ impl Tree<'_> {
                         }
                         let p = self.parts(spec);
                         let (original, local) = match *p.as_slice() {
+                            [t, id]
+                                if self.syntax(t) == "type" && self.syntax(id) == "identifier" =>
+                            {
+                                continue;
+                            }
+                            [t, id, a, l]
+                                if self.syntax(t) == "type"
+                                    && self.syntax(id) == "identifier"
+                                    && self.syntax(a) == "as"
+                                    && self.syntax(l) == "identifier" =>
+                            {
+                                continue;
+                            }
                             [id] => (id, id),
                             [id, a, l] if self.syntax(a) == "as" => (id, l),
                             _ => return None,

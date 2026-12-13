@@ -57,25 +57,7 @@ impl Tree<'_> {
         matches!(
             self.ops[i].syntax.as_str(),
             "function_declaration" | "function_definition"
-        ) && (p == 0 || self.export(p) == Some(i))
-    }
-
-    fn export(&self, p: usize) -> Option<usize> {
-        if self.ops[p].syntax != "export_statement" || self.ops[p].parent != Some(0) {
-            return None;
-        }
-        let mut children = self.children[p]
-            .iter()
-            .copied()
-            .filter(|&j| self.ops[j].syntax != "comment");
-        if self.ops[children.next()?].syntax != "export" {
-            return None;
-        }
-        let mut f = children.next()?;
-        if self.ops[f].syntax == "default" {
-            f = children.next()?;
-        }
-        (self.ops[f].syntax == "function_declaration" && children.next().is_none()).then_some(f)
+        ) && (p == 0 || scope::exports::function(self.ops, &self.children, p) == Some(i))
     }
 
     // Admit only a single index expression, and only as a call target
@@ -198,8 +180,6 @@ impl Tree<'_> {
         let mut imports = BTreeSet::new();
         let mut enclosing: Vec<Option<usize>> = vec![None; self.ops.len()];
         let mut signatures = BTreeSet::new();
-        let mut wrappers = BTreeSet::new();
-        let mut exported = BTreeSet::new();
         for (i, o) in self.ops.iter().enumerate() {
             let p = o.parent.unwrap_or(0);
             if p == 0
@@ -211,11 +191,6 @@ impl Tree<'_> {
                 enclosing[i] = Some(i);
             } else if let Some(root) = enclosing[p] {
                 enclosing[i] = Some(root);
-            }
-            if let Some(f) = self.export(i) {
-                exported.extend(self.ops[f].owner);
-                wrappers.insert(i);
-                wrappers.extend(self.children[i].iter().copied().filter(|&j| j != f));
             }
             if p == 0 && o.syntax == "function_signature" {
                 signatures.insert(i);
@@ -267,52 +242,6 @@ impl Tree<'_> {
             }
             candidates.entry(name).or_insert(id);
         }
-        // An export wrapper invalidates all lexical bindings. Recover only
-        // direct reads of unique, unwritten function bindings. Count nested
-        // block declarations too so no other local can hide that binding.
-        let wrappers_only = !l.unsupported.is_empty()
-            && l.unsupported.iter().all(|g| {
-                g.reason == Reason::Unsupported
-                    && g.operation.is_some_and(|i| wrappers.contains(&i))
-            });
-        let mut unique = BTreeMap::new();
-        if wrappers_only {
-            for d in &l.declarations {
-                if let Some(owner) = self.ops[d.operation].owner
-                    && exported.contains(&owner)
-                {
-                    unique
-                        .entry((owner, d.key.name.as_ref()))
-                        .and_modify(|v| *v = None)
-                        .or_insert(Some(d));
-                }
-            }
-        }
-        let exported_local = |r: &scope::Reference| {
-            let Some(owner) = self.ops[r.operation].owner else {
-                return false;
-            };
-            let Some(&Some(d)) = unique.get(&(owner, r.key.name.as_ref())) else {
-                return false;
-            };
-            if d.invalid != Some(Reason::Unsupported)
-                || d.key.scope.block != 0
-                || d.key.scope.owner != r.key.scope.owner
-            {
-                return false;
-            }
-            match d.origin {
-                Origin::Parameter => true,
-                Origin::Local => self.ops[d.operation].parent.is_some_and(|p| {
-                    self.ops[p].syntax == "variable_declarator"
-                        && self.children[p]
-                            .iter()
-                            .any(|&v| self.ops[v].role == Role::Value)
-                        && self.ops[p].span.end <= r.location.offset
-                }),
-                _ => false,
-            }
-        };
         // A local read supplies an operand, never evidence for the outer
         // target. The uniqueness check below still excludes both declarations.
         for r in &l.references {
@@ -341,7 +270,6 @@ impl Tree<'_> {
                         && decl.key.scope.owner == r.key.scope.owner;
                     !local
                 }
-                Err(Reason::Unsupported) if direct.path.is_empty() && exported_local(r) => false,
                 Err(reason) => matches!(
                     reason,
                     Reason::Unsupported | Reason::BeforeInitialization | Reason::Written
@@ -352,9 +280,7 @@ impl Tree<'_> {
             }
         }
         let syntax_only = l.unsupported.iter().all(|g| {
-            g.reason == Reason::Unsupported
-                && g.operation
-                    .is_some_and(|i| wrappers.contains(&i) || benign.contains(&i))
+            g.reason == Reason::Unsupported && g.operation.is_some_and(|i| benign.contains(&i))
         });
         if syntax_only && !l.unsupported.is_empty() {
             for call in &l.calls {
@@ -369,7 +295,6 @@ impl Tree<'_> {
         // A gap can conceal a binding or a write. Inspect its original bytes,
         // including comments and literals. Unknown spans, dynamic operations,
         // wildcard imports and ambiguous identifier spellings fail closed.
-        benign.extend(wrappers);
         benign.extend(&signatures);
         let markers = if py { PY_DYNAMIC } else { TS_DYNAMIC };
         let mut remaining = 64 * scope::MAX_NAME_BYTES;

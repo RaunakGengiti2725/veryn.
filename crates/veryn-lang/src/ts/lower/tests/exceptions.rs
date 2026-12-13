@@ -83,12 +83,25 @@ fn protected_locations_order_and_metadata() {
                 assert!(text.starts_with("await "));
                 names.push("await");
             }
+            // Spreading a non-iterable throws before the call (D261).
+            Instr::Unsupported {
+                reason: Reason::SpreadArgument,
+                ..
+            } => {
+                assert_eq!(text, "...z");
+                names.push("spread");
+            }
             _ => panic!(),
         }
         assert_ne!(instr.dst(), Some(f.params()[0]));
     }
-    assert_eq!(names, ["new Box", "inner", "use", "await", "load", "await"]);
-    for &index in &[marks[3], marks[4]] {
+    assert_eq!(
+        names,
+        [
+            "new Box", "inner", "spread", "use", "await", "load", "await"
+        ]
+    );
+    for &index in &[marks[4], marks[5]] {
         assert!(
             matches!(&b.instrs()[index as usize+1],Instr::Assign{dst,src:Operand::Local(src)} if *dst==f.params()[0] && Some(*src)==b.instrs()[index as usize].dst())
         );
@@ -226,23 +239,153 @@ fn protected_cleanup_crosses_only_exited_iterators() {
             } else {
                 vec![saved(0)]
             };
-            let cleanup = f
-                .block_ids()
-                .filter(|&id| !closes(f.block(id).unwrap()).is_empty())
-                .collect::<Vec<_>>();
-            let [id] = cleanup.as_slice() else {
+            // Every loop test and step inside the try is also a failure
+            // point (D261). Key each region by its first marked instruction:
+            // the loop (outer or inner, by the saved source it reads) and the
+            // failure point (test or step). Each one unwinds to its own
+            // cleanup, which closes exactly the iterators entered so far,
+            // innermost first, and nothing else.
+            let point = |b: &Block, mark: u32| match &b.instrs()[mark as usize] {
+                Instr::Unsupported {
+                    dst: Some(_),
+                    reason,
+                    operands,
+                } => {
+                    let [Operand::Local(src)] = operands.as_slice() else {
+                        panic!("{}", out.module.to_text())
+                    };
+                    let level = if *src == saved(0) {
+                        "outer"
+                    } else if *src == saved(1) {
+                        "inner"
+                    } else {
+                        panic!("{}", out.module.to_text())
+                    };
+                    let kind = match reason {
+                        Reason::ControlFlow => "test",
+                        Reason::Expression => "step",
+                        _ => panic!("{}", out.module.to_text()),
+                    };
+                    (level, kind)
+                }
+                _ => panic!("{}", out.module.to_text()),
+            };
+            let mut unwinds = std::collections::BTreeMap::new();
+            for b in f.blocks() {
+                if let Terminator::Region { marks, unwind, .. } = b.terminator() {
+                    let key = point(b, marks[0]);
+                    assert!(
+                        unwinds.insert(key, *unwind).is_none(),
+                        "{}",
+                        out.module.to_text()
+                    );
+                }
+            }
+            let closed = unwinds
+                .iter()
+                .map(|(&key, &id)| {
+                    let block = f.block(id).unwrap();
+                    // A cleanup block holds only its closes.
+                    assert_eq!(
+                        block.instrs().len(),
+                        closes(block).len(),
+                        "{}",
+                        out.module.to_text()
+                    );
+                    (key, closes(block))
+                })
+                .collect::<std::collections::BTreeMap<_, _>>();
+            let outer = vec![saved(0)];
+            assert_eq!(
+                closed,
+                std::collections::BTreeMap::from([
+                    (("inner", "step"), expected.clone()),
+                    (("inner", "test"), expected.clone()),
+                    (("outer", "step"), outer.clone()),
+                    (("outer", "test"), outer),
+                ]),
+                "{}",
+                out.module.to_text()
+            );
+            // The explicit throw closes inline in its own block, after the
+            // payload copy, so the cleanup blocks are exactly the four
+            // unwind targets plus that block, and no other block closes.
+            let thrown = f.block_ids().filter(|&id| {
+                f.block(id).unwrap().instrs().iter().any(|i| {
+                    matches!(i, Instr::Assign { src: Operand::Local(src), .. } if *src == f.params()[2])
+                })
+            });
+            let cleanup = unwinds
+                .values()
+                .copied()
+                .chain(thrown)
+                .collect::<BTreeSet<_>>();
+            assert_eq!(
+                cleanup.len(),
+                4 + usize::from(explicit),
+                "{}",
+                out.module.to_text()
+            );
+            assert!(
+                f.block_ids()
+                    .filter(|&id| !closes(f.block(id).unwrap()).is_empty())
+                    .all(|id| cleanup.contains(&id)),
+                "{}",
+                out.module.to_text()
+            );
+            let cleanup = cleanup.into_iter().collect::<Vec<_>>();
+            // Every cleanup reaches the same handler. An explicit throw
+            // after a marked step leaves through the region's normal edge,
+            // which goes straight to the handler.
+            let target = |id: BlockId| match f.block(id).unwrap().terminator() {
+                Terminator::Goto(target) => *target,
+                Terminator::Region { normal, .. } => match f.block(*normal).unwrap().terminator() {
+                    Terminator::Goto(target) => *target,
+                    _ => panic!("{}", out.module.to_text()),
+                },
+                _ => panic!("{}", out.module.to_text()),
+            };
+            let targets = cleanup
+                .iter()
+                .map(|&id| target(id))
+                .collect::<BTreeSet<_>>();
+            assert_eq!(targets.len(), 1, "{}", out.module.to_text());
+            let id = if explicit {
+                cleanup.iter().find(|&&id| {
+                    f.block(id).unwrap().instrs().iter().any(|i| {
+                        matches!(i, Instr::Assign { src: Operand::Local(src), .. } if *src == f.params()[2])
+                    })
+                })
+            } else {
+                // The cleanup reached from the body's two calls.
+                f.blocks().iter().find_map(|b| match b.terminator() {
+                    Terminator::Region { marks, unwind, .. }
+                        if marks
+                            .iter()
+                            .filter(|&&m| matches!(b.instrs()[m as usize], Instr::Call { .. }))
+                            .count()
+                            == 2 =>
+                    {
+                        cleanup.iter().find(|&&id| id == *unwind)
+                    }
+                    _ => None,
+                })
+            };
+            let Some(id) = id else {
                 panic!("{}", out.module.to_text())
             };
             let block = f.block(*id).unwrap();
             assert_eq!(closes(block), expected);
-            let Terminator::Goto(catch) = block.terminator() else {
-                panic!()
-            };
-            let handler = f.block(*catch).unwrap();
-            assert!(
-                matches!(handler.instrs().last(),Some(Instr::Call{site,..}) if site.callee_hint()=="recover")
-            );
+            let handler = f.block(target(*id)).unwrap();
             if explicit {
+                // The loop test and step are implicit failure points, so
+                // the catch binding stays opaque (D127) and reading it
+                // fails closed instead of reading the explicit payload.
+                assert!(matches!(
+                    handler.terminator(),
+                    Terminator::Unknown(Reason::ControlFlow)
+                ));
+                assert!(handler.instrs().is_empty());
                 let Instr::Assign {
                     dst: payload,
                     src: Operand::Local(value),
@@ -251,11 +394,12 @@ fn protected_cleanup_crosses_only_exited_iterators() {
                     panic!()
                 };
                 assert_eq!(*value, f.params()[2]);
-                assert!(
-                    matches!(handler.instrs()[0],Instr::Assign{src:Operand::Local(src),..} if src==*payload)
-                );
+                assert!(!instructions(f).any(|i| matches!(i, Instr::Assign { src: Operand::Local(src), .. } if src == payload)));
             } else {
-                assert!(f.blocks().iter().any(|b|matches!(b.terminator(),Terminator::Region{marks,unwind,..} if marks.len()==2 && unwind==id)));
+                assert!(
+                    matches!(handler.instrs().last(),Some(Instr::Call{site,..}) if site.callee_hint()=="recover")
+                );
+                assert!(f.blocks().iter().any(|b|matches!(b.terminator(),Terminator::Region{marks,unwind,..} if marks.len()==3 && unwind==id)));
             }
         }
     }
@@ -565,4 +709,132 @@ fn protected_catch_closure_assignment_sets_only_the_direct_target() {
             }
         )));
     }
+}
+
+/// The protected block and its region marks, for a try body lowered into the
+/// entry block. Panics with the IR text when the shape differs.
+fn entry_region(out: &Lowered) -> (&FunctionIr, &Block, Vec<u32>, BlockId) {
+    let f = &out.module.functions()[0];
+    let b = f.block(f.entry()).unwrap();
+    let Terminator::Region { marks, unwind, .. } = b.terminator() else {
+        panic!("{}", out.module.to_text())
+    };
+    (f, b, marks.clone(), *unwind)
+}
+
+#[test]
+fn ts_try_marks_field_access() {
+    // The probe body: a guard call, a field write that kills the fact, then
+    // a read chain that throws when `s` is undefined.
+    let out = sample("try{check(x);x.name=y;const t=z.flag.on}catch{sink(x)}");
+    let (f, b, marks, unwind) = entry_region(&out);
+    let kind = |i: &Instr| match i {
+        Instr::Call { site, .. } => format!("call {}", site.callee_hint()),
+        Instr::FieldWrite { field, .. } => format!("write {}", field.as_str()),
+        Instr::FieldRead { field, .. } => format!("read {}", field.as_str()),
+        other => panic!("unexpected mark {other:?}"),
+    };
+    let marked: Vec<_> = marks
+        .iter()
+        .map(|&m| kind(&b.instrs()[m as usize]))
+        .collect();
+    assert_eq!(marked, ["call check", "write name", "read flag", "read on"]);
+    // Every fallible instruction in the block is marked; copies are not.
+    for (index, instr) in b.instrs().iter().enumerate() {
+        assert_eq!(
+            marks.contains(&(index as u32)),
+            instr.fallible(),
+            "{}",
+            out.module.to_text()
+        );
+    }
+    // One region, so every mark has an edge to the one handler entry.
+    assert_eq!(
+        f.blocks()
+            .iter()
+            .filter(|b| matches!(b.terminator(), Terminator::Region { .. }))
+            .count(),
+        1
+    );
+    assert!(b.terminator().successors().contains(&unwind));
+    assert!(
+        matches!(f.block(unwind).unwrap().instrs(), [Instr::Call { site, .. }] if site.callee_hint() == "sink")
+    );
+}
+
+#[test]
+fn ts_try_marks_computed_read() {
+    let out = sample("try{x.name=y;const t=z[y]}catch{sink(x)}");
+    let (_, b, marks, _) = entry_region(&out);
+    let computed = b
+        .instrs()
+        .iter()
+        .position(|i| {
+            matches!(
+                i,
+                Instr::Unsupported {
+                    reason: Reason::ComputedRead,
+                    ..
+                }
+            )
+        })
+        .unwrap_or_else(|| panic!("{}", out.module.to_text()));
+    assert!(
+        marks.contains(&(computed as u32)),
+        "{}",
+        out.module.to_text()
+    );
+    assert!(
+        matches!(b.instrs()[marks[0] as usize], Instr::FieldWrite { .. }),
+        "{}",
+        out.module.to_text()
+    );
+}
+
+#[test]
+fn ts_try_marks_unresolved_global() {
+    // Reading an undeclared global throws a ReferenceError.
+    let out = sample("try{x.name=y;const t=notDeclaredAnywhere}catch{sink(x)}");
+    let (_, b, marks, _) = entry_region(&out);
+    let unresolved: Vec<_> = b
+        .instrs()
+        .iter()
+        .enumerate()
+        .filter(|(_, i)| matches!(i, Instr::Unsupported { .. }))
+        .map(|(index, _)| index as u32)
+        .collect();
+    assert!(!unresolved.is_empty(), "{}", out.module.to_text());
+    for index in unresolved {
+        assert!(marks.contains(&index), "{}", out.module.to_text());
+    }
+}
+
+#[test]
+fn ts_field_access_outside_try_is_unmarked() {
+    // Negative control: without a handler nothing is a failure point.
+    let out = sample("check(x);x.name=y;const t=z.flag.on;sink(x)");
+    let f = &out.module.functions()[0];
+    assert!(f.blocks().iter().all(|b| !matches!(
+        b.terminator(),
+        Terminator::Region { .. } | Terminator::Completion { .. }
+    )));
+}
+
+#[test]
+fn ts_try_keeps_copies_and_allocations_unmarked() {
+    // Only copies and allocations of plain operands: no failure point, no
+    // handler entry (the catch is unreachable).
+    let out = sample("try{const a=x;const o={};const l=[a]}catch{sink(x)}");
+    let f = &out.module.functions()[0];
+    assert!(
+        f.blocks()
+            .iter()
+            .all(|b| !matches!(b.terminator(), Terminator::Region { .. })),
+        "{}",
+        out.module.to_text()
+    );
+    assert!(
+        !instructions(f)
+            .any(|i| matches!(i, Instr::Call { site, .. } if site.callee_hint() == "sink"))
+    );
 }

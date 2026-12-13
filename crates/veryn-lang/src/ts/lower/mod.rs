@@ -531,6 +531,14 @@ impl<'b, 's, 'a> Context<'b, 's, 'a> {
         id
     }
     fn emit(&mut self, instr: Instr, span: Span) -> Build<InstrRef> {
+        let fallible = instr.fallible();
+        self.emit_marked(instr, fallible, span)
+    }
+    // Inside a protected region every instruction that can fail at run time
+    // is a failure point (a null or undefined base, or unmodeled code that
+    // throws), not only calls and awaits. Iterator cleanup is the exception:
+    // it is emitted on the way to a handler and keeps today's shape.
+    fn emit_marked(&mut self, instr: Instr, fallible: bool, span: Span) -> Build<InstrRef> {
         let block = self.block.ok_or((Reason::ControlFlow, span))?;
         // Closure allocations escape a value but JS captures a live slot.
         // Stop on its next definition, including declaration initializers
@@ -538,8 +546,7 @@ impl<'b, 's, 'a> Context<'b, 's, 'a> {
         if instr.dst().is_some_and(|dst| self.captured.contains(&dst)) {
             return Err((Reason::Expression, span));
         }
-        let fallible =
-            !self.handlers.is_empty() && matches!(instr, Instr::Call { .. } | Instr::Await { .. });
+        let fallible = fallible && !self.handlers.is_empty();
         let n = self.lengths.entry(block).or_default();
         let at = InstrRef { block, index: *n };
         *n += 1;

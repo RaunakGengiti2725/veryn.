@@ -85,12 +85,14 @@ impl Context<'_, '_, '_> {
     }
 
     fn close_iterator(&mut self, source: LocalId, span: Span) -> Build<()> {
-        self.emit(
+        // Cleanup runs on the way out, including to a handler; never mark it.
+        self.emit_marked(
             Instr::Unsupported {
                 dst: None,
                 reason: Reason::ControlFlow,
                 operands: vec![Operand::Local(source)],
             },
+            false,
             span,
         )?;
         Ok(())

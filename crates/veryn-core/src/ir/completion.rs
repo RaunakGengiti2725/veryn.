@@ -1,7 +1,7 @@
 //! A completion result is defined on an edge. Dominance by the block
 //! alone would allow a failed retry to read the last successful result.
 
-use super::{Block, BlockId, Instr, IrError, LocalId, LocalName, Terminator, index_u32};
+use super::{Block, BlockId, IrError, LocalId, LocalName, Terminator, index_u32};
 use std::collections::BTreeMap;
 
 struct ResultSite {
@@ -47,13 +47,17 @@ impl Results {
             }
             for &mark in marks {
                 let index = mark as usize;
-                let Some(Instr::Call { dst, .. } | Instr::Await { dst, .. }) =
-                    block.instrs.get(index)
-                else {
+                let instr = block.instrs.get(index).ok_or_else(invalid)?;
+                if !instr.fallible() {
                     return Err(invalid());
+                }
+                // A failed field write or result-less construct defines
+                // nothing, so only a destination needs an edge definition.
+                let Some(dst) = instr.dst() else {
+                    continue;
                 };
                 results.insert(
-                    *dst,
+                    dst,
                     ResultSite {
                         owner: id,
                         index,

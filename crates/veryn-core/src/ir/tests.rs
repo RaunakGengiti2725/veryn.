@@ -1172,6 +1172,150 @@ fn region_shares_the_normal_departure_check_for_deferred_reads() {
     }
 }
 
+/// One instruction of each kind, for the fallible-mark tests. Results go
+/// into fresh temporaries; the final `Return` reads none of them.
+fn fallible_kind(b: &mut FunctionBuilder, kind: &str) -> (Instr, Option<LocalId>) {
+    let dst = b.temp();
+    let instr = match kind {
+        "call" => Instr::Call {
+            dst,
+            callee: import("./f", "f", &[]),
+            args: vec![],
+            site: site(&key("m.ts", "marks"), SiteKind::Call, "f", 0),
+        },
+        "await" => Instr::Await {
+            dst,
+            src: Operand::This,
+        },
+        "read" => Instr::FieldRead {
+            dst,
+            obj: Operand::This,
+            field: Field::new("flag"),
+        },
+        "write" => Instr::FieldWrite {
+            obj: Operand::This,
+            field: Field::new("name"),
+            val: Operand::Const(ConstValue::Undefined),
+        },
+        "unsupported" => Instr::Unsupported {
+            dst: Some(dst),
+            reason: UnsupportedReason::ComputedRead,
+            operands: vec![Operand::This],
+        },
+        "unsupported-void" => Instr::Unsupported {
+            dst: None,
+            reason: UnsupportedReason::Expression,
+            operands: vec![Operand::This],
+        },
+        "assign" => Instr::Assign {
+            dst,
+            src: Operand::This,
+        },
+        "alloc" => Instr::Alloc {
+            dst,
+            kind: AllocKind::Object,
+        },
+        "is_nullish" => Instr::IsNullish {
+            dst,
+            src: Operand::This,
+        },
+        _ => unreachable!("{kind}"),
+    };
+    let defined = instr.dst();
+    if defined.is_none() {
+        // Keep the temporary defined exactly once.
+        b.push(
+            b.entry(),
+            Instr::Assign {
+                dst,
+                src: Operand::This,
+            },
+        );
+    }
+    (instr, defined)
+}
+
+#[test]
+fn ir_region_marks_fallible() {
+    let kinds = [
+        ("call", true),
+        ("await", true),
+        ("read", true),
+        ("write", true),
+        ("unsupported", true),
+        ("unsupported-void", true),
+        ("assign", false),
+        ("alloc", false),
+        // A nullish test runs no user code, so it is never a failure point.
+        ("is_nullish", false),
+    ];
+    for (kind, fallible) in kinds {
+        for terminator in ["region", "completion"] {
+            let mut b = FunctionBuilder::new(key("m.ts", "marks"));
+            let entry = b.entry();
+            let owner = b.block();
+            let normal = b.block();
+            let unwind = b.block();
+            b.terminate(entry, Terminator::Goto(owner));
+            let (instr, dst) = fallible_kind(&mut b, kind);
+            assert_eq!(instr.fallible(), fallible, "{kind}");
+            b.push(owner, instr);
+            let term = if terminator == "region" {
+                Terminator::Region {
+                    marks: vec![0],
+                    normal,
+                    unwind,
+                }
+            } else {
+                Terminator::Completion { normal, unwind }
+            };
+            b.terminate(owner, term);
+            // Normal completion may read the result; the handler may not.
+            b.terminate(normal, Terminator::Return(dst.map(Operand::Local)));
+            b.terminate(unwind, Terminator::Return(None));
+            let result = b.finish();
+            if fallible {
+                let f = result.unwrap_or_else(|e| panic!("{kind} {terminator}: {e}"));
+                assert!(f.block(owner).unwrap().completes(0), "{kind} {terminator}");
+            } else {
+                assert_eq!(
+                    result,
+                    Err(IrError::InvalidCompletion(owner.0)),
+                    "{kind} {terminator}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn ir_fallible_result_is_unavailable_on_unwind() {
+    for kind in ["read", "unsupported"] {
+        let mut b = FunctionBuilder::new(key("m.ts", "unwind"));
+        let entry = b.entry();
+        let normal = b.block();
+        let unwind = b.block();
+        let (instr, dst) = fallible_kind(&mut b, kind);
+        let dst = dst.unwrap();
+        b.push(entry, instr);
+        b.terminate(
+            entry,
+            Terminator::Region {
+                marks: vec![0],
+                normal,
+                unwind,
+            },
+        );
+        b.terminate(normal, Terminator::Return(None));
+        // The handler reads a result its failed instruction never produced.
+        b.terminate(unwind, Terminator::Return(Some(Operand::Local(dst))));
+        assert!(
+            matches!(b.finish(), Err(IrError::UnavailableResult(d, _)) if d == dst.0),
+            "{kind}"
+        );
+    }
+}
+
 #[test]
 fn ir_is_nullish_print() {
     let mut b = FunctionBuilder::new(key("m.ts", "test"));
