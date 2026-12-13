@@ -76,7 +76,7 @@ impl State<'_> {
                 Visit(i) => {
                     *current = Some(i);
                     let op = &t.ops[i];
-                    if op.owner != owner {
+                    if op.owner != owner || t.proof.skip.contains(&i) {
                         continue;
                     }
                     if matches!(op.kind, Kind::Conditional | Kind::And | Kind::Or) {
