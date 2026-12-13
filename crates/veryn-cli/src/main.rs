@@ -1,6 +1,7 @@
 //! Offline, single-directory analysis. Only a complete report goes to stdout.
 
 mod gcc;
+mod project;
 mod summary;
 
 use std::{
@@ -10,14 +11,14 @@ use std::{
     path::Path,
     process::ExitCode,
     str::FromStr,
+    sync::Arc,
     thread,
 };
 use veryn_core::{
     canon::{to_compact_document, to_pretty_document},
     id::RepoPath,
-    snapshot::Language,
 };
-use veryn_store::capture::{self, CaptureOptions};
+use veryn_store::capture::{self, ProjectOptions};
 use veryn_verify::cold;
 
 enum Format {
@@ -29,6 +30,7 @@ enum Format {
 struct Options<'a> {
     root: &'a Path,
     format: Format,
+    coverage: bool,
     threads: Option<usize>,
     seed: Option<u64>,
 }
@@ -42,25 +44,35 @@ fn decimal<T: FromStr>(value: &OsStr) -> Option<T> {
 }
 
 fn parse(args: &[OsString]) -> Option<Options<'_>> {
-    let [command, root, flag, rest @ ..] = args else {
+    let [command, root, flags @ ..] = args else {
         return None;
     };
     if command != "analyze" || root.is_empty() || root.as_encoded_bytes().starts_with(b"-") {
         return None;
     }
-    let (format, options) = match flag.to_str()? {
-        "--format" => {
+    let mut rest = flags;
+    let mut coverage = rest.first().is_some_and(|arg| arg == "--coverage");
+    if coverage {
+        rest = &rest[1..];
+    }
+    let (format, options) = match rest {
+        [] => {
+            coverage = true;
+            ("summary", rest)
+        }
+        [flag, rest @ ..] if flag == "--format" => {
             let (name, options) = rest.split_first()?;
             (name.to_str()?, options)
         }
-        "--format=gcc" => ("gcc", rest),
-        "--format=json" => ("json", rest),
+        [flag, rest @ ..] if flag == "--format=gcc" => ("gcc", rest),
+        [flag, rest @ ..] if flag == "--format=json" => ("json", rest),
         _ => return None,
     };
     let (mut pretty, mut threads, mut seed) = (false, None, None);
     let mut rest = options.iter();
     while let Some(option) = rest.next() {
         match option.to_str()? {
+            "--coverage" if !coverage => coverage = true,
             "--pretty" if !pretty => pretty = true,
             "--threads" if threads.is_none() => {
                 let n = decimal(rest.next()?)?;
@@ -82,6 +94,7 @@ fn parse(args: &[OsString]) -> Option<Options<'_>> {
     Some(Options {
         root: Path::new(root),
         format,
+        coverage,
         threads,
         seed,
     })
@@ -91,24 +104,33 @@ fn analyze(
     options: Options<'_>,
     observe: impl Fn(cold::Phase, &RepoPath) + Sync,
 ) -> Result<String, Box<dyn std::error::Error>> {
-    let capture_options =
-        CaptureOptions::with_analyzed(cold::EXTENSIONS.map(|ext| (ext, Language::TypeScript)));
-    let snapshot = capture::from_dir(
+    let snapshot = capture::project(
         options.root,
         &RepoPath::new("policy.toml")?,
-        &capture_options,
+        &ProjectOptions::new(Arc::new(cold::classify_project_path)),
     )?;
     let threads = match options.threads {
         Some(n) => n,
         None => thread::available_parallelism()?.get(),
     };
     let driver = cold::Driver::new(threads)?;
-    let report = driver.analyze_observed(&snapshot, options.seed, observe)?;
+    let report = driver.analyze_project_observed(&snapshot, options.seed, observe)?;
+    if !options.coverage
+        && report.legacy_output_eligible()
+        && let Some(inner) = report.analysis()
+    {
+        return Ok(match options.format {
+            Format::Json { pretty: true } => to_pretty_document(inner),
+            Format::Json { pretty: false } => to_compact_document(inner),
+            Format::Summary => summary::render(inner),
+            Format::Gcc => gcc::render(inner),
+        });
+    }
     Ok(match options.format {
         Format::Json { pretty: true } => to_pretty_document(&report),
         Format::Json { pretty: false } => to_compact_document(&report),
-        Format::Summary => summary::render(&report),
-        Format::Gcc => gcc::render(&report),
+        Format::Summary => project::render(&report, false),
+        Format::Gcc => project::render(&report, true),
     })
 }
 
@@ -124,7 +146,7 @@ fn main() -> ExitCode {
     let args: Vec<_> = env::args_os().skip(1).collect();
     let Some(options) = parse(&args) else {
         eprintln!(
-            "usage: veryn analyze <dir> --format <json|summary|gcc> [--pretty] [--threads <n>]"
+            "usage: veryn analyze <dir> [--coverage] [--format <json|summary|gcc> [--pretty] [--threads <n>]]"
         );
         return ExitCode::from(64);
     };

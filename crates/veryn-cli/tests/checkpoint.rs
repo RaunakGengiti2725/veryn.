@@ -208,7 +208,39 @@ class A {{ @dec run() {{}} }}
         ),
     )
     .unwrap();
-    let doc: serde_json::Value = serde_json::from_str(&run(&root, "json", false)).unwrap();
+    let project: serde_json::Value = serde_json::from_str(&run(&root, "json", false)).unwrap();
+    assert_eq!(project["schema"], "veryn.analysis/1");
+    assert_eq!(project["policy_status"], "loaded");
+    assert_eq!(project["inputs"]["policy_present"], true);
+    assert_eq!(project["syntax_sinks"], json!([]));
+    assert_eq!(project["syntax_guards"], json!([]));
+    // JavaScript is indexed by the project but skipped by the deep analysis.
+    assert_eq!(
+        project["coverage"],
+        json!({
+            "matching_available": true, "enumeration_complete": false, "lower_bound": true,
+            "languages": [
+                {"language":"javascript","files":1,"functions":0,"sink_sites":0,
+                 "unanalyzed_sink_sites":0,"enumeration_complete":true},
+                {"language":"typescript","files":1,"functions":2,"sink_sites":1,
+                 "unanalyzed_sink_sites":1,"enumeration_complete":false}
+            ],
+            "files": [
+                {"language":"javascript","path":"other.js","status":"indexed",
+                 "causes":[],"diagnostics":[],"functions":0,"sink_sites":0,
+                 "unanalyzed_sink_sites":0,"unmatched_calls":0,"dynamic_calls":0,
+                 "enumeration_complete":true},
+                {"language":"typescript","path":SOURCE,"status":"partial",
+                 "causes":["DefinitionSpanGap"],"diagnostics":[],"functions":2,"sink_sites":1,
+                 "unanalyzed_sink_sites":1,"unmatched_calls":0,"dynamic_calls":0,
+                 "enumeration_complete":false}
+            ],
+            "functions":2,"sink_sites":1,"unanalyzed_sink_sites":1,
+            "unmatched_calls":0,"dynamic_calls":0,"excluded_dirs":["node_modules"],"non_source":{}
+        })
+    );
+    let doc = &project["analysis"];
+    assert_eq!(doc["schema"], "veryn.analysis/0");
     let site = format!("{SOURCE}:2:{}", if matched { 25 } else { 24 });
     let tasks = doc["obligations"].as_array().unwrap();
     let inventory = &doc["coverage"];
@@ -241,9 +273,9 @@ class A {{ @dec run() {{}} }}
         assert_eq!(task["evidence"][0]["fact_origins"], json!([]));
         assert!(task["evidence"][0]["path_witness"].is_null());
         let causes = causes.join(",");
-        assert_eq!(
-            run(&root, "summary", false),
-            format!(
+        assert_inventory_summary(
+            &root,
+            &format!(
                 concat!(
                     "veryn. summary v0\n",
                     "obligations=1 established=0 static_candidate=0 unknown=1 conflict=0 unresolved=0\n",
@@ -251,7 +283,7 @@ class A {{ @dec run() {{}} }}
                     "coverage files=1 skipped=1 excluded_dirs=1 functions=2 complete=1 partial=0 unknown=1 unmodeled_sinks=0\n",
                 ),
                 causes, site
-            )
+            ),
         );
         return;
     }
@@ -260,13 +292,29 @@ class A {{ @dec run() {{}} }}
         inventory["unmodeled_sinks"],
         json!([{"site":{"function":{"repo_path":SOURCE,"qualified_symbol":"go","disambiguator":0},"kind":"sink","callee_hint":"query","ordinal":0},"at":site}])
     );
-    assert_eq!(
-        run(&root, "summary", false),
+    assert_inventory_summary(
+        &root,
         concat!(
             "veryn. summary v0\n",
             "obligations=0 established=0 static_candidate=0 unknown=0 conflict=0 unresolved=0\n",
             "coverage files=1 skipped=1 excluded_dirs=1 functions=2 complete=1 partial=0 unknown=1 unmodeled_sinks=1\n",
-        )
+        ),
+    );
+}
+
+fn assert_inventory_summary(root: &Path, subtotal: &str) {
+    assert_eq!(
+        run(root, "summary", false),
+        [
+            "veryn. project summary v1\nDeep analysis (subtotal)\n",
+            subtotal,
+            "file path=\"src/workspace.ts\" language=\"typescript\" status=partial causes={\"DefinitionSpanGap\"} enumeration_complete=false\n",
+            "excluded directory path=\"node_modules\"\n",
+            "language=\"javascript\" files=1 functions=0 sink_sites=0 unanalyzed_sink_sites=0 enumeration_complete=true\n",
+            "language=\"typescript\" files=1 functions=2 sink_sites=1 unanalyzed_sink_sites=1 enumeration_complete=false\n",
+            "Enumeration is incomplete. Observed counts are lower bounds.\n",
+            "project coverage policy=\"loaded\" matching=available enumeration_complete=false lower_bound=true files=2 functions=2 sink_sites=1 unanalyzed_sink_sites=1 dynamic_calls=0 unmatched_calls=0 excluded_dirs=1 non_source=0\n",
+        ].concat()
     );
 }
 
