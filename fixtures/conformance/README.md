@@ -20,7 +20,7 @@ the expected outcomes.
   states expected outcomes.
 - `<grammar>/cases.<ext>` holds one idiomatic function or method per scenario,
   for `python`, `javascript`, `typescript`, `tsx`, `go`, `java`, `csharp`,
-  `php` and `ruby`.
+  `php`, `ruby`, `kotlin`, `rust` and `swift`.
 - `<grammar>/bindings.toml` binds every scenario id to its case: the entry,
   the shared model, the terminal effect and its exact position.
 
@@ -74,6 +74,12 @@ the language's usual way:
   TypeScript cases catch any value).
 - Go returns a non-nil `error`. The fact holds only on the path where that
   error is `nil`. Go cases always test the error explicitly.
+- Kotlin throws `AccessDeniedException`. `failure_swallowed` catches it with
+  an empty handler.
+- Rust returns `Result<(), AccessDenied>`. The fact holds only on the `Ok`
+  path. Cases propagate the error with `?`, and `failure_swallowed` discards
+  it with `let _ =`.
+- Swift `throws`. Calls use `try`, and `failure_swallowed` uses `try?`.
 
 ### Models
 
@@ -140,16 +146,22 @@ These notes record where the languages differ in how they spell the same event.
   JavaScript, TypeScript, TSX, PHP), a package alias (Go), a type alias (C#), a class-qualified
   reference to the imported class (Java), or the fully qualified module function
   (Ruby). The other cases use the plain import. Ruby includes the `Docflow::Auth`
-  module, which exposes `require_publisher` as a module function.
+  module, which exposes `require_publisher` as a module function. Kotlin and
+  Rust use a renamed import (`as mayPublish`, `as may_publish`). Swift has no
+  symbol rename, so it calls the module-qualified `Auth.requirePublisher`.
 - Dynamic dispatch. `dynamic_call` selects the callee with a runtime key:
   subscript or index calls in Python, JavaScript, TypeScript, TSX, Go, C# and
   PHP,
   `public_send` in Ruby, and reflection in Java, which has no computed call
-  syntax.
+  syntax. Rust uses an index expression, `checks[kind]`. Kotlin and Swift call
+  the result of a lookup call, `checks.getValue(kind)` and
+  `(checks.lookup(kind))`; Swift avoids a subscript, and the parentheses keep
+  its `try` on the whole call.
 - Shadowing. `shadowed_check` binds a runtime value to the checker's local
   spelling and calls it on `user` and `doc`. The value comes from an opaque
   `hooks` lookup. Python, JavaScript, TypeScript, TSX and C# call it with the
-  same syntax as the checker. Go shadows the `auth` package name, so `auth.RequirePublisher` has
+  same syntax as the checker, as do Kotlin, Rust and Swift (with `?` in Rust
+  and `try` in Swift). Go shadows the `auth` package name, so `auth.RequirePublisher` has
   the same spelling. Three languages differ:
   - PHP variables use a separate namespace, so the value is `$require_publisher`.
   - A Java local cannot shadow a static-imported method in call syntax, so the
@@ -218,7 +230,7 @@ checks it. It never executes or parses the sources as a language.
 
 No frontend is connected to the harness yet. Every row is `NotRun`, and no lane
 has a measured result. Grammars without bound cases (bash, c, cpp, dart,
-elixir, kotlin, lua, rust, scala, swift) stay visible as `NotRun`. Syntax-level
+elixir, lua, scala) stay visible as `NotRun`. Syntax-level
 ownership and call shape are still to be checked against the integrated parser. The
 line-form rules and the context pin only keep text that holds no call from
 standing in for one. They do not show that a call is reachable or what it
