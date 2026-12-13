@@ -1,10 +1,10 @@
 use veryn_core::{
     evidence::UnknownCause,
     id::RepoPath,
-    ir::{Callee, Instr},
+    ir::{Callee, Instr, LocalName, Operand},
 };
 use veryn_lang::{
-    shared::{Kind, lower::*},
+    shared::{Kind, lower::*, scope::Reason},
     universal::Grammar::{self, *},
 };
 
@@ -43,6 +43,32 @@ fn imports(b: &Body) -> Vec<(&str, &str)> {
             _ => None,
         })
         .collect()
+}
+fn shadow_call(u: &Lowered, name: &str, parameter: bool) {
+    assert!(!u.gaps.iter().any(|g| g.owner == Some(0)), "{:?}", u.gaps);
+    let b = body(u, 0);
+    let n = u
+        .inventory
+        .mapped
+        .index
+        .calls
+        .iter()
+        .position(|c| c.name.as_deref() == Some(name))
+        .unwrap();
+    let (owner, r) = u.sites[n].unwrap();
+    assert_eq!(u.bodies[owner].owner, Some(0));
+    let ins = b.ir.blocks()[r.block.index()].instrs();
+    let Instr::Call {
+        callee: Callee::Dynamic(Operand::Local(tmp)),
+        site,
+        ..
+    } = &ins[r.index as usize]
+    else {
+        panic!("{}", b.ir)
+    };
+    assert_eq!(site, &u.inventory.mapped.index.calls[n].key);
+    assert!(ins[..r.index as usize].iter().any(|i| matches!(i,Instr::Assign{dst,src:Operand::Local(local)}
+        if dst==tmp && b.ir.local_name(*local)==Some(&LocalName::Source(name.into())) && b.ir.params().contains(local)==parameter)));
 }
 fn gap(u: &Lowered, id: usize) {
     let g = u.gaps.iter().find(|g| g.owner == Some(id)).unwrap();
@@ -193,7 +219,7 @@ fn inert_provenance_narrow() {
         } else {
             "import {check} from 'm'; function run(check?:T){check(1);}"
         };
-        gap(&unit(g, shadow), 0);
+        shadow_call(&unit(g, shadow), "check", true);
         let markers: &[&str] = if g == Python {
             &[
                 "eval",
@@ -332,9 +358,30 @@ fn inert_conformance_files() {
         for i in [0, 2, 5, 17] {
             let text = &src[defs[i].span.clone()];
             assert!(text.contains(if i == 5 { alias } else { name }));
-            let isolated = unit(g, &format!("{prefix}\n{text}"));
-            if i == 17 {
+            let source = format!("{prefix}\n{text}");
+            let isolated = unit(g, &source);
+            if i == 17 && g != Python {
                 gap(&isolated, 0);
+                let [unsupported] = isolated.inventory.lexical.unsupported.as_slice() else {
+                    panic!("{:?}", isolated.inventory.lexical.unsupported);
+                };
+                assert_eq!(unsupported.reason, Reason::Unsupported);
+                let op = &isolated.inventory.mapped.operations[unsupported.operation.unwrap()];
+                assert_eq!(op.syntax, "import_statement");
+                assert_eq!(
+                    &source[op.span.clone()],
+                    r#"import type { Document, Hooks, User } from "./model";"#
+                );
+            } else if i == 17 {
+                let lexical = &isolated.inventory.lexical;
+                assert!(
+                    lexical
+                        .references
+                        .iter()
+                        .any(|r| r.key.name.as_ref() == name && r.binding.is_ok())
+                );
+                shadow_call(&isolated, name, false);
+                assert_eq!(imports(body(&isolated, 0)), [(store, "publish")]);
             } else {
                 assert_eq!(
                     imports(body(&isolated, 0)),

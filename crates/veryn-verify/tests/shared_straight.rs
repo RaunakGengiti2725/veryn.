@@ -256,20 +256,10 @@ fn straight_rebound() {
 
 #[test]
 fn straight_shadow() {
-    // The conformance scenario expects Unknown([DynamicCall]). The shared route
-    // currently fails closed on a call through a binding that shadows an
-    // import: the owner is not lowered, so its sink is an unsupported gap and
-    // never reaches the checker.
     for g in ALL {
         let r = case(g, &SHADOWED_CHECK);
         never_proves(&r);
-        assert_eq!(
-            r.outcomes,
-            [Outcome::Gap {
-                site: site(&r, only(&r, sink_name())).clone(),
-                causes: [Cause::UnsupportedConstruct].into(),
-            }]
-        );
+        unknown(&r, Cause::DynamicCall);
     }
 }
 
@@ -405,19 +395,6 @@ fn straight_oxc() {
             c.name
         );
         let checked = shared.checked();
-        if c.name == SHADOWED_CHECK.name {
-            // Excluded from the equality comparison: the shared route gives
-            // an unsupported gap here (see straight_shadow). The Oxc route
-            // treats a call through a binding that shadows an import as a
-            // dynamic call, so its exact observed outcome is pinned.
-            assert!(checked.is_empty());
-            let task = &report.obligations[0].task;
-            assert_eq!(task.state, TaskState::Unknown(vec![Cause::DynamicCall]));
-            assert_ne!(task.state, PROOF);
-            assert!(evidence(task).fact_origins.is_empty());
-            assert_eq!(evidence(task).path_witness, None);
-            continue;
-        }
         assert_eq!(checked.len(), 1);
         let (key, _, task) = checked[0];
         let finding = &report.obligations[0];
