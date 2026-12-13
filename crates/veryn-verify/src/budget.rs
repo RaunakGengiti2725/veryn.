@@ -26,12 +26,18 @@ impl Budget {
     }
 }
 
+/// Default for [`Limits::max_finally_contexts`].
+pub const DEFAULT_MAX_FINALLY_CONTEXTS: usize = 16;
+
 /// Limits for an obligation. MUST and the optional DM pass each receive
 /// the transfer limit. Neither limit is an evidence bound.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Limits {
     pub transfers: Budget,
     pub max_dm_states: usize,
+    /// Distinct pending-completion stacks that may reach one finalizer's
+    /// entry. One more fails the whole obligation as BudgetExceeded.
+    pub max_finally_contexts: usize,
 }
 
 impl Default for Limits {
@@ -39,6 +45,7 @@ impl Default for Limits {
         Self {
             transfers: Budget::default(),
             max_dm_states: 64,
+            max_finally_contexts: DEFAULT_MAX_FINALLY_CONTEXTS,
         }
     }
 }
