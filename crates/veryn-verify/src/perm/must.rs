@@ -12,10 +12,11 @@ use veryn_core::ir::{BlockId, Field, FunctionIr, InstrRef, Point, Terminator};
 
 use super::closure::Closure;
 use super::compile::{LoaderSpreads, Resource};
+use super::finally::{Finally, Frames};
 use super::loader::Loaders;
 use super::transfer::{CallModel, Flow, Projections, Transfer};
 use super::{Facts, OriginKey, State, Triggers};
-use crate::budget::Budget;
+use crate::budget::{Budget, DEFAULT_MAX_FINALLY_CONTEXTS};
 use crate::policy::{EntryTarget, ParamRole, Policy};
 use crate::vn::{self, ValueNumbering};
 
@@ -107,21 +108,46 @@ fn entry_flow(values: &mut ValueNumbering, policy: &Policy, extra: Option<&Param
     entry
 }
 
+/// Meet of the states of every context that reaches one point.
+fn meet_states(states: BTreeMap<Frames, Arc<State>>) -> Option<Arc<State>> {
+    let mut states = states.into_values();
+    let first = states.next()?;
+    Some(states.fold(first, |mut left, right| {
+        let state = Arc::make_mut(&mut left);
+        state.unsupported.extend(right.unsupported.iter().cloned());
+        meet(&mut state.facts, &right.facts);
+        left
+    }))
+}
+
 /// Run value numbering with policy-classified calls and solve the reachable
 /// CFG in reverse postorder. Both limits fail closed, with no partial facts.
+/// Each block is solved once per finalizer context (perm::finally): flows
+/// join only within one context, and a point's state is the meet over every
+/// context that reaches it.
 pub fn analyze(
     function: &FunctionIr,
     policy: &Policy,
     budget: Budget,
 ) -> Result<Analysis, UnknownCause> {
-    super::compile::supported_control(function)?;
-    with_principal(function, policy, budget, None, None, None, None)
+    with_principal(
+        function,
+        policy,
+        budget,
+        DEFAULT_MAX_FINALLY_CONTEXTS,
+        None,
+        None,
+        None,
+        None,
+    )
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn with_principal(
     function: &FunctionIr,
     policy: &Policy,
     mut budget: Budget,
+    max_contexts: usize,
     principal: Option<&ParamRole>,
     projection: Option<vn::Projection>,
     resource: Option<&Resource>,
@@ -141,21 +167,31 @@ pub(super) fn with_principal(
         calls,
         closure: Closure::new(policy),
     };
-    let mut exits: Vec<Vec<(BlockId, Flow)>> = vec![Vec::new(); function.blocks().len()];
-    let mut before = BTreeMap::new();
-    let mut work = BTreeSet::from([0]);
-    while let Some(position) = work.pop_first() {
+    let mut finally = Finally::new(function, max_contexts);
+    type Edges = Vec<(BlockId, Frames, Flow)>;
+    let mut exits: BTreeMap<(BlockId, Frames), Edges> = BTreeMap::new();
+    let mut before: BTreeMap<Point, BTreeMap<Frames, Arc<State>>> = BTreeMap::new();
+    let mut seen: BTreeMap<InstrRef, BTreeMap<Frames, Projections>> = BTreeMap::new();
+    let mut work = BTreeSet::from([(0, Frames::new())]);
+    while let Some((position, frames)) = work.pop_first() {
         let block = cfg.rpo()[position];
         let body = &function.blocks()[block.index()];
         budget.charge(body.instrs().len() + 1)?;
-        let mut incoming = (block == function.entry())
+        let mut incoming = (block == function.entry() && frames.is_empty())
             .then_some(&entry)
             .into_iter()
             .chain(
                 cfg.preds(block)
                     .iter()
-                    .flat_map(|pred| &exits[pred.index()])
-                    .filter_map(|(target, flow)| (*target == block).then_some(flow)),
+                    .flat_map(|pred| {
+                        exits
+                            .range((*pred, Frames::new())..)
+                            .take_while(move |((from, _), _)| from == pred)
+                            .flat_map(|(_, edges)| edges)
+                    })
+                    .filter_map(|(target, context, flow)| {
+                        (*target == block && *context == frames).then_some(flow)
+                    }),
             );
         let Some(first) = incoming.next() else {
             continue;
@@ -169,9 +205,14 @@ pub(super) fn with_principal(
                 block,
                 index: index as u32,
             };
-            before.insert(Point::Instr(at), flow.state.clone());
+            before
+                .entry(Point::Instr(at))
+                .or_default()
+                .insert(frames.clone(), flow.state.clone());
             if matches!(instr, veryn_core::ir::Instr::Call { .. }) {
-                projections.insert(at, flow.projections.clone());
+                seen.entry(at)
+                    .or_default()
+                    .insert(frames.clone(), flow.projections.clone());
             }
             let split = body.completes(index);
             // A failed field write stores nothing: its handler sees the
@@ -191,7 +232,10 @@ pub(super) fn with_principal(
                 transfer.success(&mut flow, &loaders, at, instr);
             }
         }
-        before.insert(Point::Terminator(block), flow.state.clone());
+        before
+            .entry(Point::Terminator(block))
+            .or_default()
+            .insert(frames.clone(), flow.state.clone());
         let mut edges = transfer.edges(block, body, &loaders, flow);
         if let (Some(failed), Terminator::Completion { .. }) =
             (completion_failure, body.terminator())
@@ -200,13 +244,43 @@ pub(super) fn with_principal(
             edges[1].1 = failed;
         }
         edges.extend(failures);
-        if exits[block.index()] != edges {
-            for (target, _) in &edges {
+        let term = body.terminator();
+        let mut correlated = Vec::with_capacity(edges.len());
+        for (target, flow) in edges {
+            if let Some(context) = finally.edge(&frames, term, target)? {
+                correlated.push((target, context, flow));
+            }
+        }
+        // A reachable finalizer terminator always continues somewhere.
+        if correlated.is_empty()
+            && matches!(
+                term,
+                Terminator::EnterFinally { .. } | Terminator::ExitFinally { .. }
+            )
+        {
+            return Err(UnknownCause::UnsupportedConstruct);
+        }
+        let key = (block, frames);
+        if exits.get(&key) != Some(&correlated) {
+            for (target, context, _) in &correlated {
                 if let Some(next) = cfg.position(*target) {
-                    work.insert(next as usize);
+                    work.insert((next as usize, context.clone()));
                 }
             }
-            exits[block.index()] = edges;
+            exits.insert(key, correlated);
+        }
+    }
+    let before: BTreeMap<_, _> = before
+        .into_iter()
+        .filter_map(|(point, states)| Some((point, meet_states(states)?)))
+        .collect();
+    for (at, contexts) in seen {
+        let mut contexts = contexts.into_values();
+        if let Some(mut first) = contexts.next() {
+            for other in contexts {
+                first.retain(|key, value| other.get(key) == Some(value));
+            }
+            projections.insert(at, first);
         }
     }
     // This observation belongs to the sink only. Never lend an implicit

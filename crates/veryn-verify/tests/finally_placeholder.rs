@@ -1,4 +1,7 @@
-//! No obligations are evaluated for a function with unsupported cleanup.
+//! A function with a shared finalizer is analyzed like any other. These
+//! rows once pinned the fail-closed placeholder; with identical input they
+//! now pin the verdicts of the correlated analysis, which match the same
+//! function without cleanup because both sinks run before the finalizer.
 use veryn_core::{
     evidence::{Location, UnknownCause},
     id::{ContentDigest, RepoPath, SemanticKey, SiteKey, SiteKind},
@@ -103,30 +106,29 @@ fn finally_placeholder_unknown() {
                 )
                 .unwrap();
                 let task = result.task;
-                if cleanup {
+                let witness = task
+                    .ledger
+                    .evidence_log()
+                    .next()
+                    .unwrap()
+                    .body()
+                    .path_witness
+                    .clone()
+                    .map(|w| w.steps.into_iter().map(|s| s.note).collect::<Vec<_>>());
+                if site.at.index == 0 {
                     assert_eq!(
                         task.state,
-                        TaskState::Unknown(vec![UnknownCause::UnsupportedConstruct])
+                        TaskState::Resolved(ResolvedClass::StaticCandidate),
+                        "cleanup {cleanup}"
                     );
-                    assert!(
-                        task.ledger
-                            .evidence_log()
-                            .next()
-                            .unwrap()
-                            .body()
-                            .path_witness
-                            .is_none()
-                    );
-                } else if site.at.index == 0 {
-                    assert_eq!(
-                        task.state,
-                        TaskState::Resolved(ResolvedClass::StaticCandidate)
-                    );
+                    assert_eq!(witness, Some(vec!["no derivation for x#0".to_owned()]));
                 } else {
                     assert_eq!(
                         task.state,
-                        TaskState::Unknown(vec![UnknownCause::OpaqueCall])
+                        TaskState::Unknown(vec![UnknownCause::OpaqueCall]),
+                        "cleanup {cleanup}"
                     );
+                    assert_eq!(witness, None);
                 }
             }
         }
@@ -137,8 +139,5 @@ fn finally_placeholder_unknown() {
 fn finally_placeholder_analysis() {
     let p = policy::parse("schema_version = 0").unwrap();
     assert!(must::analyze(&example(false).0, &p, Budget::default()).is_ok());
-    assert!(matches!(
-        must::analyze(&example(true).0, &p, Budget::default()),
-        Err(UnknownCause::UnsupportedConstruct)
-    ));
+    assert!(must::analyze(&example(true).0, &p, Budget::default()).is_ok());
 }

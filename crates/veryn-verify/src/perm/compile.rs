@@ -411,9 +411,6 @@ impl Context<'_> {
             } if sink.site.function() == self.function.key() => {}
             _ => return Err(Error::InvalidSink),
         }
-        if let Err(cause) = supported_control(self.function) {
-            return verdict::unknown(self, [cause]);
-        }
         let mut causes = BTreeSet::new();
         // Unknown control flow applies even to supplied sites outside VN's RPO.
         for block in self.function.blocks() {
@@ -460,6 +457,7 @@ impl Context<'_> {
             self.function,
             self.policy,
             limits.transfers,
+            limits.max_finally_contexts,
             Some(&sink.principal),
             projection,
             Some(&sink.resource),
@@ -543,15 +541,8 @@ pub fn check_with_dm(
     .run(limits, true, None)
 }
 
-/// Shared cleanup needs correlated continuations before analysis can run.
-pub(super) fn supported_control(function: &FunctionIr) -> Result<(), UnknownCause> {
-    if function.finalizers().is_empty() {
-        Ok(())
-    } else {
-        Err(UnknownCause::UnsupportedConstruct)
-    }
-}
-
+/// Checks that sinks reached before a finalizer is entered get identical
+/// verdicts and witnesses whether or not the function has shared cleanup.
 #[cfg(test)]
 mod finally_placeholder_tests {
     use super::*;
@@ -638,26 +629,25 @@ mod finally_placeholder_tests {
                 )
                 .unwrap()
                 .task;
-                if cleanup {
-                    assert_eq!(
-                        task.state,
-                        TaskState::Unknown(vec![UnknownCause::UnsupportedConstruct])
-                    );
-                    assert!(
-                        task.ledger
-                            .evidence_log()
-                            .next()
-                            .unwrap()
-                            .body()
-                            .path_witness
-                            .is_none()
-                    );
-                } else if descriptor.at.index == 0 {
+                // Identical with and without cleanup: both sinks run
+                // before the finalizer is entered.
+                let witness = task
+                    .ledger
+                    .evidence_log()
+                    .next()
+                    .unwrap()
+                    .body()
+                    .path_witness
+                    .clone()
+                    .map(|w| w.steps.into_iter().map(|s| s.note).collect::<Vec<_>>());
+                if descriptor.at.index == 0 {
+                    assert_eq!(witness, Some(vec!["no derivation for x#0".to_owned()]));
                     assert_eq!(
                         task.state,
                         TaskState::Resolved(ResolvedClass::StaticCandidate)
                     );
                 } else {
+                    assert_eq!(witness, None);
                     assert_eq!(
                         task.state,
                         TaskState::Unknown(vec![UnknownCause::OpaqueCall])

@@ -334,6 +334,7 @@ fn region_charges_only_prefixes_that_can_reach_the_observation() {
                             max_transfers_per_fn: cost,
                         },
                         max_dm_states: cap,
+                        max_finally_contexts: crate::budget::DEFAULT_MAX_FINALLY_CONTEXTS,
                     },
                     &Omissions::default(),
                 )
@@ -620,6 +621,7 @@ fn a_failed_field_write_is_never_a_definite_kill() {
             Limits {
                 transfers: Budget::default(),
                 max_dm_states: 64,
+                max_finally_contexts: crate::budget::DEFAULT_MAX_FINALLY_CONTEXTS,
             },
             &Omissions::default(),
         )

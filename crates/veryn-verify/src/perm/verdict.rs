@@ -424,6 +424,10 @@ fn witness(
         if let Some(decision) = segment.decision {
             let (point, note) = match decision {
                 dm::Decision::RegionFailure(_) => continue,
+                dm::Decision::Finally { enter, kind } => (
+                    Point::Terminator(block),
+                    format!("finally {} {kind}", if enter { "enter" } else { "resume" }),
+                ),
                 dm::Decision::Branch(branch) => {
                     (Point::Terminator(block), format!("branch {branch}"))
                 }

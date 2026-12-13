@@ -4,6 +4,9 @@
 pub(super) mod exports;
 mod imports;
 mod resolve;
+mod table;
+
+pub use table::{ExportGap, ExportTable, Exported};
 
 use super::{Grammar, Location, MappedUnit, RepoPath, UnknownCause, frontend, map};
 use std::sync::Arc;
@@ -19,6 +22,7 @@ pub const MAX_NAME_BYTES: usize = 256 * 1024;
 pub struct Inventory {
     pub mapped: MappedUnit,
     pub lexical: Lexical,
+    pub exports: ExportTable,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -143,13 +147,26 @@ pub enum Reason {
 
 pub fn resolve(grammar: Grammar, path: &RepoPath, bytes: &[u8]) -> Result<Inventory, UnknownCause> {
     let mapped = map(grammar, path, bytes)?;
-    let lexical =
-        frontend::recover(|| resolve::collect(&mapped, bytes)).unwrap_or_else(|cause| Lexical {
-            unsupported: vec![Gap {
-                operation: None,
-                reason: Reason::Frontend(cause),
-            }],
-            ..Lexical::default()
-        });
-    Ok(Inventory { mapped, lexical })
+    let (lexical, exports) = match frontend::recover(|| resolve::collect(&mapped, bytes)) {
+        Ok(lexical) => {
+            let exports = frontend::recover(|| table::build(grammar, &mapped, &lexical, bytes))
+                .unwrap_or_default();
+            (lexical, exports)
+        }
+        Err(cause) => (
+            Lexical {
+                unsupported: vec![Gap {
+                    operation: None,
+                    reason: Reason::Frontend(cause),
+                }],
+                ..Lexical::default()
+            },
+            ExportTable::default(),
+        ),
+    };
+    Ok(Inventory {
+        mapped,
+        lexical,
+        exports,
+    })
 }

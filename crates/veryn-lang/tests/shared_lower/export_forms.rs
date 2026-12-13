@@ -519,7 +519,13 @@ fn python_unchanged() {
         "try:\n from m import x\nexcept:\n pass\ndef run(u): x(u)",
     ] {
         let inventory = scope::resolve(Python, &path, src.as_bytes()).unwrap();
-        let hash = ContentDigest::of_bytes(format!("{inventory:?}").as_bytes());
+        let hash = ContentDigest::of_bytes(
+            format!(
+                "Inventory {{ mapped: {:?}, lexical: {:?} }}",
+                inventory.mapped, inventory.lexical
+            )
+            .as_bytes(),
+        );
         writeln!(std::io::stdout().lock(), "{src:?} {hash}").unwrap();
         fingerprints.push_str(&hash.to_string());
     }
