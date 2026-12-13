@@ -362,6 +362,18 @@ pub(super) fn collect(m: &MappedUnit, bytes: &[u8]) -> Result<Lexical, UnknownCa
                         == 1
                     && t.child(i, Role::Target)
                         .is_some_and(|j| t.syntax(j) == "identifier") => {}
+            Kind::Unsupported
+                if matches!(t.syntax(i), "export_statement" | "export" | "default")
+                    && exports::function(
+                        t.ops,
+                        &t.children,
+                        if t.syntax(i) == "export_statement" {
+                            i
+                        } else {
+                            p
+                        },
+                    )
+                    .is_some() => {}
             Kind::Unsupported => table.gap(i, Reason::Unsupported),
             _ => {}
         }

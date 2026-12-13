@@ -318,9 +318,35 @@ fn lower_provenance_exclusions() {
     for g in [Typescript, Tsx] {
         let good = "import {x} from 'm';";
         positive(g, good, "x", import("m", "x", &[]));
+        for prefix in ["import type {x} from 'm';", "import {type x} from 'm';"] {
+            let before = format!("{prefix} function run(u){{");
+            let u = run(g, &format!("{before}x(u);}}"));
+            assert!(
+                !u.inventory
+                    .lexical
+                    .declarations
+                    .iter()
+                    .any(|d| d.key.name.as_ref() == "x")
+            );
+            assert!(!u.gaps.iter().any(|gap| gap.owner == Some(0)));
+            assert_eq!(
+                u.inventory.mapped.index.calls[0].location.offset,
+                before.len()
+            );
+            let (b, r) = u.sites[0].unwrap();
+            assert_eq!(u.bodies[b].owner, Some(0));
+            assert!(matches!(
+                &u.bodies[b].ir.blocks()[r.block.index()].instrs()[r.index as usize],
+                Instr::Call {
+                    callee: Callee::Opaque {
+                        reason: OpaqueReason::UnresolvedGlobal,
+                        ..
+                    },
+                    ..
+                }
+            ));
+        }
         for prefix in [
-            "import type {x} from 'm';",
-            "import {type x} from 'm';",
             "import x = require('m');",
             "import {x} from 'm'; x=other;",
             "import {x} from 'm'; import {x} from 'n';",
