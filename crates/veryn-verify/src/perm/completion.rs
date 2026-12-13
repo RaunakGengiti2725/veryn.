@@ -355,3 +355,293 @@ fn region_charges_only_prefixes_that_can_reach_the_observation() {
         }
     }
 }
+
+/// MUST facts at the first instruction of each successor of a protected
+/// block, for a guard on `(user, ws)` or on `(user, ws.org)` followed by
+/// one marked instruction (§7.3, D261).
+fn marked_facts(region: bool, marked: &str) -> (usize, usize) {
+    use crate::budget::Budget;
+    use veryn_core::ir::{Callee, Field, Point};
+    let key = SemanticKey::new(RepoPath::new("marks.ts").unwrap(), "f", 0).unwrap();
+    let mut b = FunctionBuilder::new(key.clone());
+    let entry = b.entry();
+    let user = b.param("user");
+    let ws = b.param("ws");
+    let name = b.param("name");
+    let call = |b: &mut FunctionBuilder, at, name: &str, args, i| {
+        let dst = b.temp();
+        b.push(
+            at,
+            Instr::Call {
+                dst,
+                callee: Callee::Import {
+                    specifier: "./auth".into(),
+                    imported_name: name.into(),
+                    member_path: vec![],
+                },
+                args,
+                site: SiteKey::new(key.clone(), SiteKind::Call, name, i),
+            },
+        );
+    };
+    // The guard's subject: the workspace itself, or its `org` projection.
+    let subject = if marked == "read" {
+        let org = b.temp();
+        b.push(
+            entry,
+            Instr::FieldRead {
+                dst: org,
+                obj: Local(ws),
+                field: Field::new("org"),
+            },
+        );
+        org
+    } else {
+        ws
+    };
+    call(
+        &mut b,
+        entry,
+        "requireAdmin",
+        vec![Local(user), Local(subject)],
+        0,
+    );
+    let owner = b.block();
+    b.terminate(entry, Terminator::Goto(owner));
+    let instr = match marked {
+        "write" => Instr::FieldWrite {
+            obj: Local(ws),
+            field: Field::new("name"),
+            val: Local(name),
+        },
+        "read" => Instr::FieldRead {
+            dst: b.temp(),
+            obj: Local(ws),
+            field: Field::new("org"),
+        },
+        _ => unreachable!(),
+    };
+    b.push(owner, instr);
+    let (normal, unwind) = (b.block(), b.block());
+    b.terminate(
+        owner,
+        if region {
+            Terminator::Region {
+                marks: vec![0],
+                normal,
+                unwind,
+            }
+        } else {
+            Terminator::Completion { normal, unwind }
+        },
+    );
+    for (i, target) in [normal, unwind].into_iter().enumerate() {
+        call(&mut b, target, "observe", vec![Local(ws)], i as u32 + 1);
+        b.terminate(target, Terminator::Return(None));
+    }
+    let f = b.finish().unwrap();
+    let policy = crate::policy::parse(
+        "schema_version = 0\n\
+         [[guard]]\ncallee = { import = \"./auth\", name = \"requireAdmin\" }\n\
+         kind = \"throws\"\nestablishes = { pred = \"Admin\", args = [\"arg:0\", \"arg:1\"] }\n\
+         [[predicate]]\nname = \"Admin\"\ninvalidated_by = [\"field_write\"]\n",
+    )
+    .unwrap();
+    let a = must::analyze(&f, &policy, Budget::default()).unwrap();
+    let facts = |block| {
+        a.before(Point::Instr(InstrRef { block, index: 0 }))
+            .unwrap()
+            .facts
+            .len()
+    };
+    (facts(normal), facts(unwind))
+}
+
+#[test]
+fn a_failed_field_write_keeps_the_facts_it_would_kill() {
+    for region in [false, true] {
+        let (normal, unwind) = marked_facts(region, "write");
+        // The store happens only on success, so only success loses Admin.
+        assert_eq!(normal, 0, "region={region}");
+        assert_eq!(unwind, 1, "region={region}");
+    }
+}
+
+#[test]
+fn a_marked_field_read_keeps_facts_about_its_shared_projection() {
+    for region in [false, true] {
+        // The read of `ws.org` yields the same projection the guard used.
+        // Marking it must not forget that projection's facts on either edge.
+        assert_eq!(marked_facts(region, "read"), (1, 1), "region={region}");
+    }
+}
+
+#[test]
+fn a_failed_field_write_is_never_a_definite_kill() {
+    use crate::budget::Budget;
+    use crate::perm::compile::Sink;
+    use crate::policy::ParamRole;
+    use veryn_core::id::ContentDigest;
+    use veryn_core::ir::{Callee, Field};
+    // "pair": `ws.name = name; requireLogin(user)` with both marked. The
+    // only path that reaches the handler after a kill fails at the call.
+    // "region" and "completion": the write alone is marked, so the handler
+    // is entered only when the store did not happen.
+    for shape in ["pair", "region", "completion"] {
+        let key = SemanticKey::new(RepoPath::new("marks.ts").unwrap(), "f", 0).unwrap();
+        let mut b = FunctionBuilder::new(key.clone());
+        let entry = b.entry();
+        let user = b.param("user");
+        let ws = b.param("ws");
+        let name = b.param("name");
+        let call = |b: &mut FunctionBuilder, at, module: &str, callee: &str, kind, args, i| {
+            let site = SiteKey::new(key.clone(), kind, callee, i);
+            let dst = b.temp();
+            b.push(
+                at,
+                Instr::Call {
+                    dst,
+                    callee: Callee::Import {
+                        specifier: module.into(),
+                        imported_name: callee.into(),
+                        member_path: vec![],
+                    },
+                    args,
+                    site: site.clone(),
+                },
+            );
+            site
+        };
+        call(
+            &mut b,
+            entry,
+            "./auth",
+            "requireAdmin",
+            SiteKind::Call,
+            vec![Local(user), Local(ws)],
+            0,
+        );
+        let owner = b.block();
+        b.terminate(entry, Terminator::Goto(owner));
+        b.push(
+            owner,
+            Instr::FieldWrite {
+                obj: Local(ws),
+                field: Field::new("name"),
+                val: Local(name),
+            },
+        );
+        if shape == "pair" {
+            call(
+                &mut b,
+                owner,
+                "./auth",
+                "requireLogin",
+                SiteKind::Call,
+                vec![Local(user)],
+                1,
+            );
+        }
+        let (normal, unwind) = (b.block(), b.block());
+        b.terminate(
+            owner,
+            match shape {
+                "pair" => Terminator::Region {
+                    marks: vec![0, 1],
+                    normal,
+                    unwind,
+                },
+                "region" => Terminator::Region {
+                    marks: vec![0],
+                    normal,
+                    unwind,
+                },
+                _ => Terminator::Completion { normal, unwind },
+            },
+        );
+        b.terminate(normal, Terminator::Return(None));
+        let site = call(
+            &mut b,
+            unwind,
+            "./ops",
+            "read",
+            SiteKind::Sink,
+            vec![Local(ws)],
+            2,
+        );
+        b.terminate(unwind, Terminator::Return(None));
+        let f = b.finish().unwrap();
+        let sink = Sink {
+            at: InstrRef {
+                block: unwind,
+                index: 0,
+            },
+            site,
+            principal: ParamRole {
+                index: 0,
+                field: None,
+            },
+            resource: Resource::Argument {
+                index: 0,
+                field: None,
+            },
+            action: "update".into(),
+        };
+        let policy = crate::policy::parse(
+            "schema_version = 0\n\
+             [[guard]]\ncallee = { import = \"./auth\", name = \"requireAdmin\" }\n\
+             kind = \"throws\"\nestablishes = { pred = \"Admin\", args = [\"arg:0\", \"arg:1\"] }\n\
+             [[implies]]\nfrom = \"Admin(p, r)\"\nto = \"Allowed(p, 'update', r)\"\n\
+             [[predicate]]\nname = \"Admin\"\ninvalidated_by = [\"field_write\"]\n\
+             [[non_guard]]\ncallee = { import = \"./auth\", name = \"requireLogin\" }\npure = true\n\
+             [[non_guard]]\ncallee = { import = \"./ops\", name = \"read\" }\npure = true\n",
+        )
+        .unwrap();
+        let a = must::analyze(&f, &policy, Budget::default()).unwrap();
+        let cx = Context {
+            function: &f,
+            policy: &policy,
+            sink: &sink,
+            locations: &BTreeMap::new(),
+            inputs: ContentDigest::snapshot("marks"),
+        };
+        let resource = a.values.param(1).unwrap();
+        let goal = Goal {
+            principal: a.values.param(0).unwrap(),
+            resource,
+            candidates: BTreeSet::from([resource]),
+            action: &sink.action,
+            read: (sink.at, Some(ws)),
+        };
+        let outcome = solve(
+            &cx,
+            &a,
+            &goal,
+            Limits {
+                transfers: Budget::default(),
+                max_dm_states: 64,
+            },
+            &Omissions::default(),
+        )
+        .unwrap()
+        .unwrap();
+        let decisions: Vec<_> = outcome
+            .missing
+            .iter()
+            .flatten()
+            .filter_map(|segment| segment.decision)
+            .collect();
+        if shape == "pair" {
+            assert!(outcome.definitely_missing(), "{shape}");
+            let failed = |mark| {
+                decisions
+                    .iter()
+                    .any(|d| matches!(d, Decision::RegionFailure(i) if *i == mark))
+            };
+            assert!(failed(1), "{decisions:?}");
+            assert!(!failed(0), "{decisions:?}");
+        } else {
+            assert!(!outcome.definitely_missing(), "{shape} {decisions:?}");
+        }
+    }
+}

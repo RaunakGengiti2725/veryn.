@@ -113,7 +113,9 @@ pub(crate) fn instr_reads(instr: &Instr) -> Vec<LocalId> {
         }
     };
     match instr {
-        Instr::Assign { src, .. } | Instr::Await { src, .. } => operand(src),
+        Instr::Assign { src, .. } | Instr::IsNullish { src, .. } | Instr::Await { src, .. } => {
+            operand(src)
+        }
         Instr::Call { callee, args, .. } => {
             match callee {
                 Callee::Opaque {

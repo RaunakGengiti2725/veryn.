@@ -4,7 +4,7 @@ use veryn_core::{
     ir::{Callee, Instr, LocalName, Operand},
 };
 use veryn_lang::{
-    shared::{Kind, lower::*, scope::Reason},
+    shared::{Kind, lower::*},
     universal::Grammar::{self, *},
 };
 
@@ -360,19 +360,7 @@ fn inert_conformance_files() {
             assert!(text.contains(if i == 5 { alias } else { name }));
             let source = format!("{prefix}\n{text}");
             let isolated = unit(g, &source);
-            if i == 17 && g != Python {
-                gap(&isolated, 0);
-                let [unsupported] = isolated.inventory.lexical.unsupported.as_slice() else {
-                    panic!("{:?}", isolated.inventory.lexical.unsupported);
-                };
-                assert_eq!(unsupported.reason, Reason::Unsupported);
-                let op = &isolated.inventory.mapped.operations[unsupported.operation.unwrap()];
-                assert_eq!(op.syntax, "import_statement");
-                assert_eq!(
-                    &source[op.span.clone()],
-                    r#"import type { Document, Hooks, User } from "./model";"#
-                );
-            } else if i == 17 {
+            if i == 17 {
                 let lexical = &isolated.inventory.lexical;
                 assert!(
                     lexical

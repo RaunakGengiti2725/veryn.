@@ -1700,3 +1700,196 @@ fn region_arrivals_read_the_live_column_at_each_failure() {
         );
     }
 }
+
+// ---------------------------------------------------------------------------------------
+// Failure points other than calls and awaits (§7.3, D261)
+// ---------------------------------------------------------------------------------------
+
+/// Ends `owner` with a completion or a one-mark region at `mark`.
+fn fail_at(f: &mut F, owner: BlockId, region: bool, mark: u32) -> (BlockId, BlockId) {
+    let (normal, unwind) = (f.b.block(), f.b.block());
+    let term = if region {
+        Terminator::Region {
+            marks: vec![mark],
+            normal,
+            unwind,
+        }
+    } else {
+        Terminator::Completion { normal, unwind }
+    };
+    f.b.terminate(owner, term);
+    (normal, unwind)
+}
+
+#[test]
+fn a_field_read_mark_leaves_its_result_undefined_on_unwind() {
+    let mut f = F::new("read_mark");
+    let entry = f.b.entry();
+    let p = f.b.param("p");
+    let t = f.b.temp();
+    f.read(entry, t, p, "flag");
+    let (normal, unwind) = fail_at(&mut f, entry, false, 0);
+    f.b.terminate(normal, Terminator::Return(Some(l(t))));
+    f.b.terminate(unwind, Terminator::Return(None));
+    let values = vn(&f.finish());
+    let read = def(&values, entry, 0);
+    assert!(matches!(
+        values.value_key(read),
+        Some(ValueKey::Proj { .. })
+    ));
+    assert_eq!(values.block(normal).unwrap().entry[t.index()], read);
+    let failed = values.block(unwind).unwrap().entry[t.index()];
+    assert_eq!(values.value_key(failed), Some(&ValueKey::Undef(t)));
+}
+
+#[test]
+fn a_field_write_mark_hands_the_unwritten_state_to_its_handler() {
+    for region in [false, true] {
+        let mut f = F::new("write_mark");
+        let entry = f.b.entry();
+        let p = f.b.param("p");
+        let q = f.b.param("q");
+        let before = f.b.temp();
+        f.read(entry, before, p, "name");
+        f.write(entry, p, "name", l(q));
+        let (normal, unwind) = fail_at(&mut f, entry, region, 1);
+        let (after_ok, after_fail) = (f.b.temp(), f.b.temp());
+        f.read(normal, after_ok, p, "name");
+        f.b.terminate(normal, Terminator::Return(Some(l(after_ok))));
+        f.read(unwind, after_fail, p, "name");
+        f.b.terminate(unwind, Terminator::Return(Some(l(after_fail))));
+        let values = vn(&f.finish());
+        let old = def(&values, entry, 0);
+        // Success sees the store; failure sees the field as it was.
+        assert_ne!(def(&values, normal, 0), old, "region={region}");
+        assert_eq!(def(&values, unwind, 0), old, "region={region}");
+        // The stored value escapes only when the store happens.
+        let stored = values.param(1).unwrap();
+        assert!(values.is_escaped_at_exit(normal, stored), "region={region}");
+        assert!(
+            !values.is_escaped_at_exit(unwind, stored),
+            "region={region}"
+        );
+        // The protected block's own exit is the terminator point, after the
+        // store: a write defines no edge result to hold back.
+        assert!(values.is_escaped_at_exit(entry, stored), "region={region}");
+        // The write is still an event of the instruction itself.
+        let at = InstrRef {
+            block: entry,
+            index: 1,
+        };
+        assert!(!values.instr(at).unwrap().field_writes.is_empty());
+    }
+}
+
+#[test]
+fn an_unsupported_mark_clobbers_before_its_handler() {
+    for (region, result) in [(false, true), (false, false), (true, true), (true, false)] {
+        let mut f = F::new("unsupported_mark");
+        let entry = f.b.entry();
+        let p = f.b.param("p");
+        let before = f.b.temp();
+        let out = result.then(|| f.b.temp());
+        f.read(entry, before, p, "id");
+        f.b.push(
+            entry,
+            Instr::Unsupported {
+                dst: out,
+                reason: UnsupportedReason::ComputedRead,
+                operands: vec![l(p)],
+            },
+        );
+        let (normal, unwind) = fail_at(&mut f, entry, region, 1);
+        let (after_ok, after_fail) = (f.b.temp(), f.b.temp());
+        f.read(normal, after_ok, p, "id");
+        f.b.terminate(normal, Terminator::Return(Some(l(after_ok))));
+        f.read(unwind, after_fail, p, "id");
+        f.b.terminate(unwind, Terminator::Return(Some(l(after_fail))));
+        let values = vn(&f.finish());
+        let old = def(&values, entry, 0);
+        let label = format!("region={region} result={result}");
+        // Unmodeled code may write the escaped input before it throws.
+        assert_ne!(def(&values, unwind, 0), old, "{label}");
+        assert_ne!(def(&values, normal, 0), old, "{label}");
+        let p0 = values.param(0).unwrap();
+        assert!(values.is_escaped_at_exit(unwind, p0), "{label}");
+        if let Some(out) = out
+            && !region
+        {
+            let failed = values.block(unwind).unwrap().entry[out.index()];
+            assert_eq!(
+                values.value_key(failed),
+                Some(&ValueKey::Undef(out)),
+                "{label}"
+            );
+        }
+    }
+}
+
+#[test]
+fn vn_is_nullish_fresh() {
+    let mut f = F::new("fresh");
+    let p = f.b.param("p");
+    let bb = f.b.entry();
+    for _ in 0..2 {
+        let dst = f.b.temp();
+        f.b.push(bb, Instr::IsNullish { dst, src: l(p) });
+    }
+    f.b.terminate(bb, Terminator::Return(None));
+    let v = vn(&f.finish());
+    assert_ne!(def(&v, bb, 0), def(&v, bb, 1));
+    for index in 0..2 {
+        let id = def(&v, bb, index);
+        assert_ne!(Some(id), v.param(0));
+        assert_eq!(
+            v.value_key(id),
+            Some(&ValueKey::Def(InstrRef { block: bb, index }))
+        );
+    }
+}
+
+#[test]
+fn vn_is_nullish_pure() {
+    for pure in [true, false] {
+        let mut f = F::new("projection");
+        let p = f.b.param("p");
+        let bb = f.b.entry();
+        let before = f.b.temp();
+        let dst = f.b.temp();
+        let after = f.b.temp();
+        f.read(bb, before, p, "f");
+        f.b.push(
+            bb,
+            if pure {
+                Instr::IsNullish { dst, src: l(p) }
+            } else {
+                Instr::Unsupported {
+                    dst: Some(dst),
+                    reason: UnsupportedReason::Expression,
+                    operands: vec![l(p)],
+                }
+            },
+        );
+        f.read(bb, after, p, "f");
+        f.b.terminate(bb, Terminator::Return(Some(l(after))));
+        let v = vn(&f.finish());
+        assert_eq!(def(&v, bb, 0) == def(&v, bb, 2), pure);
+        let e = v
+            .instr(InstrRef {
+                block: bb,
+                index: 1,
+            })
+            .unwrap();
+        if pure {
+            assert!(
+                !e.opaque_call
+                    && !e.suspends
+                    && e.clobbered.is_empty()
+                    && e.field_writes.is_empty()
+                    && e.escaped.is_empty()
+            );
+        } else {
+            assert!(e.clobbered.contains(&v.param(0).unwrap()));
+        }
+    }
+}

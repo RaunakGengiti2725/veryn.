@@ -513,7 +513,17 @@ pub(crate) fn number_with_projection(
         }
         let entry_env = entry.env.clone();
         let exits = run.transfer(*block, entry, Some(&mut record));
-        let exit = exits.unwind.unwrap_or(exits.normal);
+        // The terminator point precedes an edge-defined result. A failed
+        // field write instead keeps the pre-write state on its unwind edge,
+        // which is not the state at the terminator.
+        let edge_defined = function.blocks()[block.index()]
+            .instrs()
+            .last()
+            .is_some_and(|instr| instr.dst().is_some());
+        let exit = match exits.unwind {
+            Some(unwind) if edge_defined => unwind,
+            _ => exits.normal,
+        };
         blocks[block.index()] = Some(BlockValues {
             entry: entry_env,
             exit: exit.env,
@@ -1151,6 +1161,11 @@ impl Run<'_> {
         let mut escape_result = false;
         let mut effects = InstrValues::default();
         let fresh = ValueKey::Def(at);
+        // A failed field write stores nothing and escapes nothing: its
+        // handler sees the state before the write.
+        if split && matches!(instr, Instr::FieldWrite { .. }) {
+            unwind = Some(Self::failure_state(state, columns));
+        }
         let def = match instr {
             Instr::Assign { src, .. } => Some(self.operand(state, src)),
             Instr::Call {
@@ -1187,6 +1202,7 @@ impl Run<'_> {
                 }
                 Some(result)
             }
+            Instr::IsNullish { .. } => Some(self.interner.intern(fresh)),
             Instr::Await { src, .. } => {
                 effects.suspends = true;
                 let source = self.operand(state, src);
@@ -1252,22 +1268,32 @@ impl Run<'_> {
                 // Input escapes and clobbers precede either outcome. Never
                 // let a preceding loop iteration supply the temporary.
                 state.env[dst.index()] = self.interner.intern(ValueKey::Undef(dst));
-                unwind = Some(match columns {
-                    None => state.clone(),
-                    Some(live) => State {
-                        env: live.iter().map(|id| state.env[id.index()]).collect(),
-                        mem: state.mem.clone(),
-                        escaped: state.escaped.clone(),
-                    },
-                });
+                unwind = Some(Self::failure_state(state, columns));
             }
             if escape_result {
                 self.escape(state, value, &mut effects.escaped);
             }
             state.env[dst.index()] = value;
             effects.def = Some(value);
+        } else if split && unwind.is_none() {
+            // A result-less unsupported construct fails after its input
+            // escapes and clobber, like a call.
+            unwind = Some(Self::failure_state(state, columns));
         }
         (effects, unwind)
+    }
+
+    /// The state a failed instruction hands to its handler: the whole state
+    /// for a completion, or only the handler's live locals for a region.
+    fn failure_state(state: &State, columns: Option<&[LocalId]>) -> State {
+        match columns {
+            None => state.clone(),
+            Some(live) => State {
+                env: live.iter().map(|id| state.env[id.index()]).collect(),
+                mem: state.mem.clone(),
+                escaped: state.escaped.clone(),
+            },
+        }
     }
 }
 

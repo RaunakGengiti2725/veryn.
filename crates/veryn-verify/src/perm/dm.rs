@@ -1614,15 +1614,19 @@ pub(super) fn solve(
                 }
             }
             let live = path.coverage(vn, goal);
+            // A failed field write stores nothing: its unwind edge leaves
+            // from the path before the write's effects.
+            let unstored = (body.completes(index) && matches!(instr, Instr::FieldWrite { .. }))
+                .then(|| (path.clone(), history.clone()));
             solver.effects(&mut path, at, instr, &mut history)?;
             if body.completes(index) {
                 let Terminator::Region { unwind, .. } = term else {
-                    completion = Some((at, instr, live));
+                    completion = Some((at, instr, live, unstored));
                     break;
                 };
                 if relevant.contains(unwind) {
-                    let mut failed = path.clone();
-                    let mut causes = history.clone();
+                    let (mut failed, mut causes) =
+                        unstored.unwrap_or_else(|| (path.clone(), history.clone()));
                     if let Instr::Await { src, .. } = instr
                         && let Some(promise) = value_at(vn, Point::Instr(at), src)
                     {
@@ -1673,11 +1677,13 @@ pub(super) fn solve(
             if !relevant.contains(&target) {
                 continue;
             }
-            let mut successor = path.clone();
-            let mut causes = history.clone();
+            let normal = edge == 0;
+            let (mut successor, mut causes) = match &completion {
+                Some((_, _, _, Some(unstored))) if !normal => unstored.clone(),
+                _ => (path.clone(), history.clone()),
+            };
             let mut segment = segment.clone();
-            if let Some((at, instr, ref live)) = completion {
-                let normal = edge == 0;
+            if let Some((at, instr, ref live, _)) = completion {
                 segment.decision = Some(Decision::Completion { at, normal });
                 if normal {
                     solver.success(&mut successor, at, instr, &mut causes)?;
