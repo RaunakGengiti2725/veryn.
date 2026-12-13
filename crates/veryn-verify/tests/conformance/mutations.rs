@@ -236,11 +236,11 @@ pub(super) fn all() -> Vec<Mutation> {
                 edit(
                     c,
                     SCENARIOS,
-                    "controls = [\"loop_rebound\"]",
-                    "controls = [\"loop_rebound_missing\"]",
+                    "controls = [\"rebound\"]",
+                    "controls = [\"rebound_missing\"]",
                 )
             },
-            error: "invalid control \"loop_rebound_missing\"",
+            error: "invalid control \"rebound_missing\"",
         },
         Mutation {
             name: "control_self",
@@ -248,8 +248,8 @@ pub(super) fn all() -> Vec<Mutation> {
                 edit(
                     c,
                     SCENARIOS,
-                    "controls = [\"loop_rebound\"]",
-                    "controls = [\"stable_loop\", \"loop_rebound\"]",
+                    "controls = [\"rebound\"]",
+                    "controls = [\"alias\", \"rebound\"]",
                 )
             },
             error: "cannot control itself",
@@ -260,8 +260,8 @@ pub(super) fn all() -> Vec<Mutation> {
                 edit(
                     c,
                     SCENARIOS,
-                    "controls = [\"loop_rebound\"]",
-                    "controls = [\"loop_rebound\", \"loop_rebound\"]",
+                    "controls = [\"rebound\"]",
+                    "controls = [\"rebound\", \"rebound\"]",
                 )
             },
             error: "duplicate control",
@@ -280,14 +280,7 @@ pub(super) fn all() -> Vec<Mutation> {
         },
         Mutation {
             name: "control_empty",
-            apply: |c| {
-                edit(
-                    c,
-                    SCENARIOS,
-                    "controls = [\"loop_rebound\"]",
-                    "controls = []",
-                )
-            },
+            apply: |c| edit(c, SCENARIOS, "controls = [\"rebound\"]", "controls = []"),
             error: "controls must not be empty",
         },
         Mutation {
