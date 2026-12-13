@@ -9,11 +9,16 @@
 //! grammar contracts: they do not establish mapping coverage.
 
 mod profile_b {
+    pub mod bash;
+    pub mod dart;
+    pub mod elixir;
     pub mod javascript;
+    pub mod lua;
     pub mod php;
     pub mod python;
     pub mod ruby;
     pub mod tsx;
+    pub mod wave2;
 }
 
 use std::collections::BTreeMap;
