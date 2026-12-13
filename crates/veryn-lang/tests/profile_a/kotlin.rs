@@ -270,3 +270,106 @@ pub(super) static PROFILE: Profile = Profile {
     // locally in the wave 1 tests.
     receivers: &[],
 };
+
+/// The portable SQL text of the conformance corpus is a plain Kotlin string:
+/// `$1` and `$2` are not templates, because a template needs an identifier
+/// start or `{` after the `$`. Under the pinned grammar a template is an
+/// `interpolation` node, opened by the anonymous `$` or `${` token.
+///
+/// Limitation of the pinned grammar, recorded and not relied on: in an
+/// ordinary double-quoted string the short form `$name` is plain
+/// `string_content`, exactly like `$1`. The tree therefore proves only that
+/// no `${` template is present, and the short form is excluded by the lexical
+/// rule instead.
+#[test]
+fn conformance_sql_has_no_template() {
+    const SQL: &str = "\"UPDATE documents SET status = $1 WHERE id = $2\"";
+    const NAMED: [&str; 1] = ["interpolation"];
+    const TOKENS: [&str; 2] = ["$", "${"];
+    let language: tree_sitter::Language = tree_sitter_kotlin_ng::LANGUAGE.into();
+    for kind in NAMED {
+        assert_ne!(language.id_for_node_kind(kind, true), 0, "{kind}");
+    }
+    for kind in TOKENS {
+        assert_ne!(language.id_for_node_kind(kind, false), 0, "{kind}");
+    }
+    let templates = |n: tree_sitter::Node<'_>| -> Vec<String> {
+        let mut out: Vec<String> = crate::all_nodes(n)
+            .into_iter()
+            .filter(|d| d.id() != n.id())
+            .filter(|d| {
+                (d.is_named() && NAMED.contains(&d.kind()))
+                    || (!d.is_named() && TOKENS.contains(&d.kind()))
+            })
+            .map(|d| d.kind().to_owned())
+            .collect();
+        out.sort();
+        out
+    };
+    // Kotlin's lexical rule: a `$` starts a template when an identifier start
+    // or `{` follows it.
+    let lexical = |text: &str| -> usize {
+        let b = text.as_bytes();
+        (0..b.len())
+            .filter(|&i| b[i] == b'$')
+            .filter(|&i| {
+                b.get(i + 1)
+                    .is_some_and(|c| *c == b'{' || *c == b'_' || c.is_ascii_alphabetic())
+            })
+            .count()
+    };
+    let only_string = |source: &str| {
+        let tree = crate::parse(&language, source).unwrap();
+        assert!(!tree.root_node().has_error(), "{source:?}");
+        let strings: Vec<_> = crate::all_nodes(tree.root_node())
+            .into_iter()
+            .filter(|n| matches!(n.kind(), "string_literal" | "multiline_string_literal"))
+            .map(|n| (n.kind().to_owned(), templates(n)))
+            .collect();
+        assert_eq!(strings.len(), 1, "{source:?}");
+        strings.into_iter().next().unwrap()
+    };
+
+    // Positive controls: the braced template in an ordinary string and the
+    // short template in a multi-line string appear under the named kinds.
+    assert_eq!(
+        only_string("fun f() { val s = \"a ${y} b\" }\n"),
+        (
+            "string_literal".to_owned(),
+            vec!["${".to_owned(), "interpolation".to_owned()]
+        )
+    );
+    let (kind, found) = only_string("fun f() { val s = \"\"\"a $x b\"\"\" }\n");
+    assert_eq!(kind, "multiline_string_literal");
+    assert!(found.contains(&"interpolation".to_owned()), "{found:?}");
+    // The recorded limitation: the short form in an ordinary string has no
+    // template node. If the grammar starts to report one, this fails and the
+    // tree check above becomes sufficient on its own.
+    assert_eq!(
+        only_string("fun f() { val s = \"a $x b\" }\n"),
+        ("string_literal".to_owned(), vec![])
+    );
+    // The lexical rule finds both template forms and ignores `$1`.
+    assert_eq!(lexical("a $x ${y} $_z $1 $ $"), 3);
+    assert_eq!(lexical(SQL), 0);
+
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/conformance/kotlin/cases.kt");
+    let source = std::fs::read_to_string(path).unwrap();
+    let tree = crate::parse(&language, &source).unwrap();
+    assert!(!tree.root_node().has_error());
+    let sql: Vec<_> = crate::all_nodes(tree.root_node())
+        .into_iter()
+        .filter(|n| n.kind().ends_with("string_literal"))
+        .filter(|n| source[n.byte_range()].contains("UPDATE documents"))
+        .collect();
+    assert_eq!(sql.len(), 4);
+    assert_eq!(source.matches("UPDATE documents").count(), 4);
+    for n in sql {
+        let text = &source[n.byte_range()];
+        assert_eq!(n.kind(), "string_literal");
+        assert_eq!(text, SQL);
+        assert_eq!(templates(n), Vec::<String>::new(), "{}", n.to_sexp());
+        assert_eq!(lexical(text), 0, "{text}");
+    }
+}
