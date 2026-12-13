@@ -423,8 +423,13 @@ impl<'a> State<'a> {
             }
             Kind::Block => return Ok(None),
             Kind::Transparent => match op.syntax.as_str() {
-                "parenthesized_expression" => self.take(t.one(i, Role::Value)?)?,
-                "required_parameter"
+                "as_expression"
+                | "satisfies_expression"
+                | "non_null_expression"
+                | "parenthesized_expression" => self.take(t.one(i, Role::Value)?)?,
+                "optional_parameter"
+                | "typed_parameter"
+                | "required_parameter"
                 | "else_clause"
                 | "expression_statement"
                 | "lexical_declaration"

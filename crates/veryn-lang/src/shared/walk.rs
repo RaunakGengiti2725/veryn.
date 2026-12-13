@@ -30,6 +30,7 @@ fn span(n: Node<'_>) -> Span {
 }
 
 struct Child<'a> {
+    inert: bool,
     node: Node<'a>,
     field: Option<&'a str>,
     position: Option<usize>,
@@ -42,6 +43,7 @@ fn children(n: Node<'_>) -> Vec<Child<'_>> {
     if cursor.goto_first_child() {
         loop {
             out.push(Child {
+                inert: false,
                 node: cursor.node(),
                 field: cursor.field_name(),
                 position: if cursor.field_name().is_none()
@@ -60,6 +62,64 @@ fn children(n: Node<'_>) -> Vec<Child<'_>> {
         }
     }
     out
+}
+
+// Erased children retain their source records and cannot supply operands.
+// Python annotations can execute. Reject the entire annotation if any
+// descendant requires evaluation beyond a simple type expression.
+fn simple_annotation(node: Node<'_>) -> bool {
+    let mut todo = vec![node];
+    while let Some(n) = todo.pop() {
+        if matches!(
+            n.kind(),
+            "call"
+                | "lambda"
+                | "named_expression"
+                | "list_comprehension"
+                | "dictionary_comprehension"
+                | "set_comprehension"
+                | "generator_expression"
+                | "await"
+                | "yield"
+        ) {
+            return false;
+        }
+        let mut cursor = n.walk();
+        todo.extend(n.named_children(&mut cursor));
+    }
+    true
+}
+
+fn erased(g: super::Grammar, parent: &str, c: &Child<'_>) -> bool {
+    let k = c.node.kind();
+    match g {
+        super::Grammar::Python => match (parent, c.field, k) {
+            (_, _, "pass_statement")
+            | ("expression_statement", _, "ellipsis")
+            | ("function_definition", _, "->") => true,
+            ("typed_parameter" | "typed_default_parameter" | "assignment", Some("type"), _)
+            | ("function_definition", Some("return_type"), _) => simple_annotation(c.node),
+            _ => false,
+        },
+        super::Grammar::Typescript | super::Grammar::Tsx => match k {
+            "type_annotation"
+            | "type_arguments"
+            | "type_parameters"
+            | "interface_declaration"
+            | "type_alias_declaration" => true,
+            "readonly" | "abstract" | "accessibility_modifier" | "?"
+                if matches!(parent, "optional_parameter" | "required_parameter") =>
+            {
+                true
+            }
+            "!" if parent == "non_null_expression" => true,
+            _ => {
+                matches!(parent, "as_expression" | "satisfies_expression")
+                    && (matches!(k, "as" | "satisfies") || c.position == Some(1))
+            }
+        },
+        _ => false,
+    }
 }
 
 fn valid(a: &Adapter, rule: &Rule, hook: Option<&Hook>, children: &[Child<'_>]) -> bool {
@@ -96,7 +156,7 @@ fn valid(a: &Adapter, rule: &Rule, hook: Option<&Hook>, children: &[Child<'_>]) 
             return false;
         }
     }
-    for c in children {
+    for c in children.iter().filter(|c| !c.inert) {
         if let Some(name) = c.field
             && c.node.is_named()
             && !rule.fields.iter().any(|f| f.0 == name)
@@ -142,7 +202,10 @@ fn valid(a: &Adapter, rule: &Rule, hook: Option<&Hook>, children: &[Child<'_>]) 
                     )
             })
         }
-        "required_parameter" => children
+        "typed_parameter" => children
+            .iter()
+            .any(|c| c.node.kind() == "identifier" && c.field.is_none()),
+        "optional_parameter" | "required_parameter" => children
             .iter()
             .any(|c| c.field == Some("pattern") && c.node.kind() == "identifier"),
         _ => true,
@@ -198,6 +261,7 @@ fn role(rule: Option<&Rule>, hook: Option<&Hook>, child: &Child<'_>) -> Role {
         Kind::Parameters => Role::Parameter,
         Kind::Arguments => Role::Argument,
         Kind::Return => Role::Value,
+        Kind::Transparent if rule.node == "typed_parameter" => Role::Parameter,
         Kind::Transparent => Role::Value,
         _ => Role::Other,
     }
@@ -209,6 +273,7 @@ struct Frame<'a> {
     incoming: Role,
     outer: Option<usize>,
     recovery: bool,
+    inert: bool,
 }
 
 pub(super) fn collect(index: &SyntaxIndex, root: Node<'_>) -> Result<Output, UnknownCause> {
@@ -250,6 +315,7 @@ pub(super) fn collect_with(
         incoming: Role::Root,
         outer: None,
         recovery: false,
+        inert: false,
     }];
     while let Some(Frame {
         node,
@@ -257,12 +323,17 @@ pub(super) fn collect_with(
         incoming,
         outer,
         recovery,
+        inert,
     }) = stack.pop()
     {
         if operations.len() >= count || !seen.insert(node.id()) {
             return Err(UnknownCause::UnsupportedConstruct);
         }
-        let children = children(node);
+        let mut children = children(node);
+
+        for c in &mut children {
+            c.inert = inert || erased(a.grammar, node.kind(), c);
+        }
         // A module or expression statement can span exactly its only child.
         // Consume an identity only at the introducing production.
         let rule = a.rule(node.kind()).filter(|r| {
@@ -291,6 +362,8 @@ pub(super) fn collect_with(
         let recovery = recovery || node.is_error() || node.is_missing();
         let mut kind = if recovery || node.has_error() {
             Kind::Unsupported
+        } else if inert {
+            Kind::Trivia
         } else if !node.is_named() {
             match (parent.map(|p| operations[p].kind), node.kind()) {
                 (Some(Kind::And | Kind::Or | Kind::Nullish), "&&" | "||" | "??" | "and" | "or")
@@ -339,7 +412,12 @@ pub(super) fn collect_with(
             stack.push(Frame {
                 node: child.node,
                 parent: Some(id),
-                incoming: role(rule, hook, child),
+                incoming: if child.inert {
+                    Role::Other
+                } else {
+                    role(rule, hook, child)
+                },
+                inert: child.inert,
                 outer: owner,
                 recovery,
             });

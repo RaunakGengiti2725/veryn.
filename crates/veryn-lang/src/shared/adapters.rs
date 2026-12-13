@@ -153,13 +153,23 @@ fn production_allowed(grammar: Grammar, rule: &Rule) -> bool {
             Function,
             "function_declaration" | "function_expression" | "method_definition" | "arrow_function",
         )
-        | (Transparent, "required_parameter" | "lexical_declaration" | "variable_declaration")
+        | (
+            Transparent,
+            "as_expression"
+            | "satisfies_expression"
+            | "non_null_expression"
+            | "optional_parameter"
+            | "required_parameter"
+            | "lexical_declaration"
+            | "variable_declaration",
+        )
         | (Assign, "variable_declarator" | "assignment_expression")
         | (Member, "member_expression")
         | (Loop, "for_in_statement")
         | (Literal, "number" | "null")
         | (Trivia, "string_fragment") => ts,
-        (Function, "function_definition" | "lambda")
+        (Transparent, "typed_parameter")
+        | (Function, "function_definition" | "lambda")
         | (Conditional, "elif_clause" | "conditional_expression")
         | (ShortCircuit, "boolean_operator")
         | (Assign, "assignment")
@@ -267,7 +277,9 @@ fn operands(grammar: Grammar, rule: &Rule, hook: Option<&Hook>) -> Result<(), &'
         }
         Kind::Function if rule.node == "lambda" => &[Body],
         Kind::Transparent if rule.node == "else_clause" => &[Body],
-        Kind::Transparent if rule.node == "required_parameter" => &[Parameter],
+        Kind::Transparent if matches!(rule.node, "required_parameter" | "optional_parameter") => {
+            &[Parameter]
+        }
         Kind::Function => &[Parameters, Body],
         _ => &[],
     };

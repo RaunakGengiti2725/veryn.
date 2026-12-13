@@ -52,7 +52,9 @@ impl<'a> Tree<'a> {
             if let Some(p) = o.parent {
                 tree.children[p].push(i);
             }
-            if matches!(tree.syntax(i), "identifier" | "property_identifier") {
+            if o.kind != Kind::Trivia
+                && matches!(tree.syntax(i), "identifier" | "property_identifier")
+            {
                 count += 1;
                 if count > MAX_NAMES {
                     return Err(UnknownCause::BudgetExceeded);
@@ -252,6 +254,9 @@ pub(super) fn collect(m: &MappedUnit, bytes: &[u8]) -> Result<Lexical, UnknownCa
     let mut refs = vec![None; t.ops.len()];
     for (i, o) in t.ops.iter().enumerate() {
         let p = o.parent.unwrap_or(0);
+        if o.kind == Kind::Trivia {
+            continue;
+        }
         let outer = scopes[p];
         scopes[i] = outer;
         function[i] = function[p];
