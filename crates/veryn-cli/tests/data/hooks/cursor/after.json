@@ -1,0 +1,1 @@
+{"hook_event_name":"afterFileEdit","workspace_roots":["/project"],"file_path":"/project/a.ts","edits":[{"old_string":"before","new_string":"after"}]}
