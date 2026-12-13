@@ -20,7 +20,7 @@ const FORBIDDEN: [&str; 4] = ["safe", "secure", "verified", "proven"];
 const CANDIDATE_CAVEAT: &str = "A `StaticCandidate` is a candidate for review, not a confirmed defect: the model may be missing a fact that the real program has, and veryn. did not run the code.";
 const OVERCLAIM: &str = "concrete path";
 const FETCH: &str = "cargo +1.100.1 fetch --locked";
-const SUBCOMMANDS: [&str; 2] = ["analyze", "diff"];
+const SUBCOMMANDS: [&str; 3] = ["analyze", "diff", "init"];
 const MATRIX_BEGIN: &str = "<!-- veryn:matrix:begin -->\n";
 const MATRIX_END: &str = "<!-- veryn:matrix:end -->";
 const MATRIX_TEXT: &str = "Generated from conformance runs; no language is promoted yet.\n";
@@ -394,7 +394,7 @@ fn readme_checks_reject_drift() {
     assert!(check_claims(&bent).is_err());
     for command in [
         "veryn hooks init claude",
-        "veryn init",
+        "veryn record",
         "\"$binary\" analyze fixtures/universal/mixed",
         "veryn",
         "rm -rf target",
@@ -407,6 +407,11 @@ fn readme_checks_reject_drift() {
         assert_ne!(bent, text);
         assert!(check_claims(&bent).is_err(), "{command}");
     }
+    // A misspelled subcommand in the starter-policy block.
+    let init_line = "```sh\nveryn init <dir>\n```";
+    assert!(text.contains(init_line));
+    let bent = text.replacen(init_line, "```sh\nveryn initialize <dir>\n```", 1);
+    assert!(check_claims(&bent).is_err(), "veryn initialize");
     // The StaticCandidate caveat, the overclaiming wording and the fetch
     // before the first offline build.
     let bent = text.replacen(CANDIDATE_CAVEAT, "", 1);
@@ -439,6 +444,45 @@ fn readme_checks_reject_drift() {
         1,
     );
     assert!(check_claims(&bent).is_err());
+}
+
+fn run_bare(arg: &str) -> (Option<i32>, String) {
+    let out = Command::new(env!("CARGO_BIN_EXE_veryn"))
+        .arg(arg)
+        .current_dir(root())
+        .output()
+        .unwrap();
+    (out.status.code(), String::from_utf8(out.stderr).unwrap())
+}
+
+/// Every subcommand the README may name exists in the real binary: run with
+/// no directory, it exits 64 with its own usage line. A subcommand that does
+/// not exist gets the general usage, which has no line for it.
+#[test]
+fn readme_subcommands_exist() {
+    let (unknown_code, unknown_err) = run_bare("record");
+    assert_eq!(unknown_code, Some(64), "{unknown_err}");
+    assert!(
+        !unknown_err.contains("usage: veryn record"),
+        "{unknown_err}"
+    );
+    for s in SUBCOMMANDS {
+        let (code, err) = run_bare(s);
+        assert_eq!(code, Some(64), "{s}: {err}");
+        assert!(err.contains(&format!("usage: veryn {s}")), "{s}: {err}");
+        // `analyze` with no directory prints the general usage, which lists
+        // every subcommand, so only the others can be told apart from an
+        // unknown subcommand by their output.
+        if s != "analyze" {
+            assert_ne!(err, unknown_err, "{s} fell through to the general usage");
+        }
+    }
+    let text = readme();
+    assert!(
+        sh_commands(&text).iter().any(|c| c == "veryn init <dir>"),
+        "README has no `veryn init <dir>` line in an sh block"
+    );
+    assert!(!text.contains("a `veryn init` command that helps write a first policy"));
 }
 
 #[test]
