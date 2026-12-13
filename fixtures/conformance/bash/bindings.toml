@@ -1,0 +1,306 @@
+# Bindings of the shared scenarios to this grammar's idiomatic cases.
+# Expected outcomes live only in ../scenarios.toml.
+
+schema_version = 1
+grammar = "bash"
+
+[[case]]
+id = "straight"
+source = "cases.sh"
+entry = "straight"
+policy = "docflow.publish"
+sink = "publish"
+line = 10
+column = 5
+call_column = 5
+site = "publish "
+sink_symbol = "docflow/store.sh#publish"
+guard_symbol = "docflow/auth.sh#require_publisher"
+guard_call = "require_publisher"
+guard_origin = "source docflow/auth.sh"
+
+[[case]]
+id = "both_arms"
+source = "cases.sh"
+entry = "both_arms"
+policy = "docflow.publish"
+sink = "publish"
+line = 24
+column = 5
+call_column = 5
+site = "publish "
+sink_symbol = "docflow/store.sh#publish"
+guard_symbol = "docflow/auth.sh#require_publisher"
+guard_call = "require_publisher"
+guard_origin = "source docflow/auth.sh"
+
+[[case]]
+id = "alias"
+source = "cases.sh"
+entry = "alias"
+policy = "docflow.publish"
+sink = "publish"
+line = 33
+column = 5
+call_column = 5
+site = "publish "
+sink_symbol = "docflow/store.sh#publish"
+guard_symbol = "docflow/auth.sh#require_publisher"
+guard_call = "require_publisher"
+guard_origin = "source docflow/auth.sh"
+
+[[case]]
+id = "stable_loop"
+source = "cases.sh"
+entry = "stable_loop"
+policy = "docflow.publish"
+sink = "publish"
+line = 42
+column = 14
+call_column = 14
+site = "publish "
+sink_symbol = "docflow/store.sh#publish"
+guard_symbol = "docflow/auth.sh#require_publisher"
+guard_call = "require_publisher"
+guard_origin = "source docflow/auth.sh"
+
+[[case]]
+id = "failure_exits"
+source = "cases.sh"
+entry = "failure_exits"
+policy = "docflow.publish"
+sink = "publish"
+line = 56
+column = 5
+call_column = 5
+site = "publish "
+sink_symbol = "docflow/store.sh#publish"
+guard_symbol = "docflow/auth.sh#require_publisher"
+guard_call = "require_publisher"
+guard_origin = "source docflow/auth.sh"
+
+[[case]]
+id = "imported_check"
+source = "cases.sh"
+entry = "imported_check"
+policy = "docflow.publish"
+sink = "publish"
+line = 64
+column = 5
+call_column = 5
+site = "publish "
+sink_symbol = "docflow/store.sh#publish"
+guard_symbol = "docflow/auth.sh#require_publisher"
+guard_call = "require_publisher"
+guard_origin = "source docflow/auth.sh"
+
+[[case]]
+id = "sql_key"
+source = "cases.sh"
+entry = "sql_key"
+policy = "docflow.sql"
+sink = "execute"
+line = 72
+column = 5
+call_column = 5
+site = "execute "
+sink_symbol = "docflow/store.sh#execute"
+guard_symbol = "docflow/auth.sh#require_publisher"
+guard_call = "require_publisher"
+guard_origin = "source docflow/auth.sh"
+
+[[case]]
+id = "loader_equal"
+source = "cases.sh"
+entry = "loader_equal"
+policy = "docflow.loader"
+sink = "execute"
+line = 84
+column = 5
+call_column = 5
+site = "execute "
+sink_symbol = "docflow/store.sh#execute"
+guard_symbol = "docflow/auth.sh#require_publisher"
+guard_call = "require_publisher"
+guard_origin = "source docflow/auth.sh"
+loader_symbol = "docflow/store.sh#load_document"
+
+[[case]]
+id = "wrong_resource"
+source = "cases.sh"
+entry = "wrong_resource"
+policy = "docflow.publish"
+sink = "publish"
+line = 92
+column = 5
+call_column = 5
+site = "publish "
+sink_symbol = "docflow/store.sh#publish"
+guard_symbol = "docflow/auth.sh#require_publisher"
+guard_call = "require_publisher"
+guard_origin = "source docflow/auth.sh"
+
+[[case]]
+id = "wrong_principal"
+source = "cases.sh"
+entry = "wrong_principal"
+policy = "docflow.publish"
+sink = "publish"
+line = 100
+column = 5
+call_column = 5
+site = "publish "
+sink_symbol = "docflow/store.sh#publish"
+guard_symbol = "docflow/auth.sh#require_publisher"
+guard_call = "require_publisher"
+guard_origin = "source docflow/auth.sh"
+
+[[case]]
+id = "one_arm"
+source = "cases.sh"
+entry = "one_arm"
+policy = "docflow.publish"
+sink = "publish"
+line = 110
+column = 5
+call_column = 5
+site = "publish "
+sink_symbol = "docflow/store.sh#publish"
+guard_symbol = "docflow/auth.sh#require_publisher"
+guard_call = "require_publisher"
+guard_origin = "source docflow/auth.sh"
+
+[[case]]
+id = "rebound"
+source = "cases.sh"
+entry = "rebound"
+policy = "docflow.publish"
+sink = "publish"
+line = 119
+column = 5
+call_column = 5
+site = "publish "
+sink_symbol = "docflow/store.sh#publish"
+guard_symbol = "docflow/auth.sh#require_publisher"
+guard_call = "require_publisher"
+guard_origin = "source docflow/auth.sh"
+
+[[case]]
+id = "loop_rebound"
+source = "cases.sh"
+entry = "loop_rebound"
+policy = "docflow.publish"
+sink = "publish"
+line = 128
+column = 14
+call_column = 14
+site = "publish "
+sink_symbol = "docflow/store.sh#publish"
+guard_symbol = "docflow/auth.sh#require_publisher"
+guard_call = "require_publisher"
+guard_origin = "source docflow/auth.sh"
+
+[[case]]
+id = "failure_swallowed"
+source = "cases.sh"
+entry = "failure_swallowed"
+policy = "docflow.publish"
+sink = "publish"
+line = 142
+column = 5
+call_column = 5
+site = "publish "
+sink_symbol = "docflow/store.sh#publish"
+guard_symbol = "docflow/auth.sh#require_publisher"
+guard_call = "require_publisher"
+guard_origin = "source docflow/auth.sh"
+
+[[case]]
+id = "sql_wrong_key"
+source = "cases.sh"
+entry = "sql_wrong_key"
+policy = "docflow.sql"
+sink = "execute"
+line = 150
+column = 5
+call_column = 5
+site = "execute "
+sink_symbol = "docflow/store.sh#execute"
+guard_symbol = "docflow/auth.sh#require_publisher"
+guard_call = "require_publisher"
+guard_origin = "source docflow/auth.sh"
+
+[[case]]
+id = "loader_other"
+source = "cases.sh"
+entry = "loader_other"
+policy = "docflow.loader"
+sink = "execute"
+line = 166
+column = 5
+call_column = 5
+site = "execute "
+sink_symbol = "docflow/store.sh#execute"
+guard_symbol = "docflow/auth.sh#require_publisher"
+guard_call = "require_publisher"
+guard_origin = "source docflow/auth.sh"
+loader_symbol = "docflow/store.sh#load_document"
+
+[[case]]
+id = "dynamic_call"
+source = "cases.sh"
+entry = "dynamic_call"
+policy = "docflow.publish"
+sink = "publish"
+line = 174
+column = 5
+call_column = 5
+site = "publish "
+sink_symbol = "docflow/store.sh#publish"
+guard_symbol = "docflow/auth.sh#require_publisher"
+guard_call = "\"${checks[$kind]}\""
+
+[[case]]
+id = "shadowed_check"
+source = "cases.sh"
+entry = "shadowed_check"
+policy = "docflow.publish"
+sink = "publish"
+line = 183
+column = 5
+call_column = 5
+site = "publish "
+sink_symbol = "docflow/store.sh#publish"
+guard_symbol = "docflow/auth.sh#require_publisher"
+guard_call = "\"$require_publisher\""
+guard_origin = "source docflow/auth.sh"
+
+[[case]]
+id = "distinct_join"
+source = "cases.sh"
+entry = "distinct_join"
+policy = "docflow.publish"
+sink = "publish"
+line = 200
+column = 5
+call_column = 5
+site = "publish "
+sink_symbol = "docflow/store.sh#publish"
+guard_symbol = "docflow/auth.sh#require_publisher"
+guard_call = "require_publisher"
+guard_origin = "source docflow/auth.sh"
+
+[[case]]
+id = "sql_nonliteral"
+source = "cases.sh"
+entry = "sql_nonliteral"
+policy = "docflow.sql"
+sink = "execute"
+line = 208
+column = 5
+call_column = 5
+site = "execute "
+sink_symbol = "docflow/store.sh#execute"
+guard_symbol = "docflow/auth.sh#require_publisher"
+guard_call = "require_publisher"
+guard_origin = "source docflow/auth.sh"

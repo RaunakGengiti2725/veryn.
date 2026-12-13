@@ -1,0 +1,306 @@
+# Bindings of the shared scenarios to this grammar's idiomatic cases.
+# Expected outcomes live only in ../scenarios.toml.
+
+schema_version = 1
+grammar = "dart"
+
+[[case]]
+id = "straight"
+source = "cases.dart"
+entry = "straight"
+policy = "docflow.publish"
+sink = "publish"
+line = 8
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "package:docflow/store.dart#publish"
+guard_symbol = "package:docflow/auth.dart#requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import 'package:docflow/auth.dart';"
+
+[[case]]
+id = "both_arms"
+source = "cases.dart"
+entry = "bothArms"
+policy = "docflow.publish"
+sink = "publish"
+line = 17
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "package:docflow/store.dart#publish"
+guard_symbol = "package:docflow/auth.dart#requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import 'package:docflow/auth.dart';"
+
+[[case]]
+id = "alias"
+source = "cases.dart"
+entry = "alias"
+policy = "docflow.publish"
+sink = "publish"
+line = 23
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "package:docflow/store.dart#publish"
+guard_symbol = "package:docflow/auth.dart#requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import 'package:docflow/auth.dart';"
+
+[[case]]
+id = "stable_loop"
+source = "cases.dart"
+entry = "stableLoop"
+policy = "docflow.publish"
+sink = "publish"
+line = 29
+column = 9
+call_column = 9
+site = "publish("
+sink_symbol = "package:docflow/store.dart#publish"
+guard_symbol = "package:docflow/auth.dart#requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import 'package:docflow/auth.dart';"
+
+[[case]]
+id = "failure_exits"
+source = "cases.dart"
+entry = "failureExits"
+policy = "docflow.publish"
+sink = "publish"
+line = 39
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "package:docflow/store.dart#publish"
+guard_symbol = "package:docflow/auth.dart#requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import 'package:docflow/auth.dart';"
+
+[[case]]
+id = "imported_check"
+source = "cases.dart"
+entry = "importedCheck"
+policy = "docflow.publish"
+sink = "publish"
+line = 44
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "package:docflow/store.dart#publish"
+guard_symbol = "package:docflow/auth.dart#requirePublisher"
+guard_call = "access.requirePublisher"
+guard_origin = "import 'package:docflow/auth.dart' as access;"
+
+[[case]]
+id = "sql_key"
+source = "cases.dart"
+entry = "sqlKey"
+policy = "docflow.sql"
+sink = "execute"
+line = 49
+column = 8
+call_column = 5
+site = "db.execute("
+sink_symbol = "package:docflow/store.dart#db.execute"
+guard_symbol = "package:docflow/auth.dart#requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import 'package:docflow/auth.dart';"
+
+[[case]]
+id = "loader_equal"
+source = "cases.dart"
+entry = "loaderEqual"
+policy = "docflow.loader"
+sink = "execute"
+line = 55
+column = 8
+call_column = 5
+site = "db.execute("
+sink_symbol = "package:docflow/store.dart#db.execute"
+guard_symbol = "package:docflow/auth.dart#requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import 'package:docflow/auth.dart';"
+loader_symbol = "package:docflow/store.dart#db.loadDocument"
+
+[[case]]
+id = "wrong_resource"
+source = "cases.dart"
+entry = "wrongResource"
+policy = "docflow.publish"
+sink = "publish"
+line = 60
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "package:docflow/store.dart#publish"
+guard_symbol = "package:docflow/auth.dart#requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import 'package:docflow/auth.dart';"
+
+[[case]]
+id = "wrong_principal"
+source = "cases.dart"
+entry = "wrongPrincipal"
+policy = "docflow.publish"
+sink = "publish"
+line = 65
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "package:docflow/store.dart#publish"
+guard_symbol = "package:docflow/auth.dart#requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import 'package:docflow/auth.dart';"
+
+[[case]]
+id = "one_arm"
+source = "cases.dart"
+entry = "oneArm"
+policy = "docflow.publish"
+sink = "publish"
+line = 72
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "package:docflow/store.dart#publish"
+guard_symbol = "package:docflow/auth.dart#requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import 'package:docflow/auth.dart';"
+
+[[case]]
+id = "rebound"
+source = "cases.dart"
+entry = "rebound"
+policy = "docflow.publish"
+sink = "publish"
+line = 79
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "package:docflow/store.dart#publish"
+guard_symbol = "package:docflow/auth.dart#requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import 'package:docflow/auth.dart';"
+
+[[case]]
+id = "loop_rebound"
+source = "cases.dart"
+entry = "loopRebound"
+policy = "docflow.publish"
+sink = "publish"
+line = 86
+column = 9
+call_column = 9
+site = "publish("
+sink_symbol = "package:docflow/store.dart#publish"
+guard_symbol = "package:docflow/auth.dart#requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import 'package:docflow/auth.dart';"
+
+[[case]]
+id = "failure_swallowed"
+source = "cases.dart"
+entry = "failureSwallowed"
+policy = "docflow.publish"
+sink = "publish"
+line = 97
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "package:docflow/store.dart#publish"
+guard_symbol = "package:docflow/auth.dart#requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import 'package:docflow/auth.dart';"
+
+[[case]]
+id = "sql_wrong_key"
+source = "cases.dart"
+entry = "sqlWrongKey"
+policy = "docflow.sql"
+sink = "execute"
+line = 102
+column = 8
+call_column = 5
+site = "db.execute("
+sink_symbol = "package:docflow/store.dart#db.execute"
+guard_symbol = "package:docflow/auth.dart#requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import 'package:docflow/auth.dart';"
+
+[[case]]
+id = "loader_other"
+source = "cases.dart"
+entry = "loaderOther"
+policy = "docflow.loader"
+sink = "execute"
+line = 109
+column = 8
+call_column = 5
+site = "db.execute("
+sink_symbol = "package:docflow/store.dart#db.execute"
+guard_symbol = "package:docflow/auth.dart#requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import 'package:docflow/auth.dart';"
+loader_symbol = "package:docflow/store.dart#db.loadDocument"
+
+[[case]]
+id = "dynamic_call"
+source = "cases.dart"
+entry = "dynamicCall"
+policy = "docflow.publish"
+sink = "publish"
+line = 114
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "package:docflow/store.dart#publish"
+guard_symbol = "package:docflow/auth.dart#requirePublisher"
+guard_call = "checks[kind]"
+
+[[case]]
+id = "shadowed_check"
+source = "cases.dart"
+entry = "shadowedCheck"
+policy = "docflow.publish"
+sink = "publish"
+line = 120
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "package:docflow/store.dart#publish"
+guard_symbol = "package:docflow/auth.dart#requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import 'package:docflow/auth.dart';"
+
+[[case]]
+id = "distinct_join"
+source = "cases.dart"
+entry = "distinctJoin"
+policy = "docflow.publish"
+sink = "publish"
+line = 132
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "package:docflow/store.dart#publish"
+guard_symbol = "package:docflow/auth.dart#requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import 'package:docflow/auth.dart';"
+
+[[case]]
+id = "sql_nonliteral"
+source = "cases.dart"
+entry = "sqlNonliteral"
+policy = "docflow.sql"
+sink = "execute"
+line = 137
+column = 8
+call_column = 5
+site = "db.execute("
+sink_symbol = "package:docflow/store.dart#db.execute"
+guard_symbol = "package:docflow/auth.dart#requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import 'package:docflow/auth.dart';"
