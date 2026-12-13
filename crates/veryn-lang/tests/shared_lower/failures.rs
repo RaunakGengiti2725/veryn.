@@ -26,7 +26,7 @@ fn gap(g: Grammar, s: &str) {
     assert!(u.sites.iter().all(Option::is_none));
     assert!(!u.bodies.iter().any(|b| b.owner == Some(0)));
 }
-fn try_gap(g: Grammar, s: &str) {
+pub(super) fn try_gap(g: Grammar, s: &str) {
     try_gap_at(g, s, "try_statement");
 }
 fn try_gap_at(g: Grammar, s: &str, syntax: &str) {
@@ -248,7 +248,11 @@ fn ts_swallow_vs_exit() {
 #[test]
 fn ts_finally_gap() {
     for g in [Typescript, Tsx] {
-        try_gap_at(g, "function run(){try{a();}catch{}finally{b();}}", "try");
+        try_gap_at(
+            g,
+            "function run(){try{a();}catch({e}){}finally{b();}}",
+            "try",
+        );
     }
 }
 #[test]
@@ -262,12 +266,12 @@ fn ts_try_loop_break() {
     each(
         "function run(xs){try{for(const x of xs){a(x);break;}}catch{return;}}",
         |f| {
-            assert_eq!(marks(f).len(), 3, "{f}");
+            assert_eq!(marks(f).len(), 5, "{f}");
             assert_eq!(
                 instructions(f)
                     .filter(|i| matches!(i, Instr::Unsupported { .. }))
                     .count(),
-                2
+                4
             );
             assert_eq!(
                 instructions(f)
@@ -445,7 +449,11 @@ fn py_raise_forms() {
 }
 #[test]
 fn py_finally_gap() {
-    try_gap_at(Python, "def run():\n try: a()\n finally: b()", "try");
+    try_gap_at(
+        Python,
+        "def run(E):\n try: a()\n except* E: pass\n finally: b()",
+        "try",
+    );
 }
 #[test]
 fn py_except_star_gap() {
@@ -519,18 +527,19 @@ fn ts_try_optional_member_marks() {
 }
 #[test]
 fn ts_try_optional_call_marks() {
-    each(
-        "function run(g,u,ws){try { await g?.(u); } catch { sink(ws); }}",
-        |f| {
-            assert_eq!(marks(f), [(2, 1, 3), (4, 0, 3)], "{f}");
-            assert!(matches!(f.blocks()[2].instrs()[1], Instr::Call { .. }));
-            assert!(matches!(f.blocks()[4].instrs()[0], Instr::Await { .. }));
-            graph(
-                f,
-                &[&[1, 2], &[4], &[5, 3], &[7], &[6, 3], &[4], &[8], &[8], &[]],
-            );
-        },
-    );
+    let sync = "function run(g,u,ws){try { await g?.(u); } catch { sink(ws); }}";
+    for g in [Typescript, Tsx] {
+        try_gap(g, sync);
+    }
+    each(&format!("async {sync}"), |f| {
+        assert_eq!(marks(f), [(2, 1, 3), (4, 0, 3)], "{f}");
+        assert!(matches!(f.blocks()[2].instrs()[1], Instr::Call { .. }));
+        assert!(matches!(f.blocks()[4].instrs()[0], Instr::Await { .. }));
+        graph(
+            f,
+            &[&[1, 2], &[4], &[5, 3], &[7], &[6, 3], &[4], &[8], &[8], &[]],
+        );
+    });
 }
 #[test]
 fn ts_try_nullish_coalesce_marks() {
@@ -599,11 +608,11 @@ fn py_unresolved_type_marker_is_inert() {
 fn rejected_cases() -> Vec<(Grammar, String)> {
     let mut cases = vec![];
     for g in [Typescript, Tsx] {
-        for clause in ["finally{}", "catch({e}){}"] {
+        for clause in ["catch([e]){}", "catch({e}){}"] {
             cases.push((g, format!("import {{check}} from 'm'; function f(x){{try{{ /* Reflect */ throw x; }}{clause}}} function h(){{check();}}")));
         }
     }
-    for clause in ["finally: return", "except* T as e: return"] {
+    for clause in ["except* T: return", "except* T as e: return"] {
         cases.push((Python, format!("from m import check\ndef f(x,T):\n try: # eval\n  raise x\n {clause}\ndef h(): check()")));
     }
     cases
@@ -620,11 +629,11 @@ fn projection(u: &Lowered) -> String {
 fn rejected_try_preserves_lexical_and_lowering_bytes() {
     // Original unsupported syntax projections in TS, TSX and Python order.
     let expected = [
-        "b3:d8797dcd652726dcc36312e4e0d81c775330483d1bdfa3e5f48bacae656bca51",
+        "b3:619da16cc81b0bc3d2cc08111b229045e697b39e21eae914ea6b3a253a57ecc6",
         "b3:d71db4a01de1c4020d2c414ff669a3863b4eb908a7a1f54261957dd3a023d5de",
-        "b3:d8797dcd652726dcc36312e4e0d81c775330483d1bdfa3e5f48bacae656bca51",
+        "b3:619da16cc81b0bc3d2cc08111b229045e697b39e21eae914ea6b3a253a57ecc6",
         "b3:d71db4a01de1c4020d2c414ff669a3863b4eb908a7a1f54261957dd3a023d5de",
-        "b3:273ff1f458e6d008e7321a4294dcf6e8bef18442325cae27b1529664dab0ad5b",
+        "b3:e65fe809ab87b7a8689ca2d019271ba15a06e3939e122bc369f2595e21871669",
         "b3:9b7a3c9dd16e670cc980aecb0219f1d4a109b18eecc5a4bdc7b1829eb47c70cd",
     ];
     let cases = rejected_cases();

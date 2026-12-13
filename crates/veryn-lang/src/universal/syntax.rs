@@ -414,7 +414,9 @@ pub(super) fn role<'a>(g: Grammar, n: Node<'a>, s: &str) -> Role<'a> {
     match kind {
         "function_definition" if matches!(g, Grammar::C | Grammar::Cpp) => {
             let mut declarator = field("declarator");
+            let mut callable = false;
             while let Some(d) = declarator {
+                callable |= matches!(d.kind(), "function_declarator" | "operator_cast");
                 if identifier(d) {
                     break;
                 }
@@ -423,7 +425,12 @@ pub(super) fn role<'a>(g: Grammar, n: Node<'a>, s: &str) -> Role<'a> {
                     .or_else(|| d.child_by_field_name("name"))
                     .or_else(|| first(d));
             }
-            Definition(declarator)
+            // A C parse of a C++ namespace can give its bare name a function body.
+            if callable {
+                Definition(declarator)
+            } else {
+                Ambiguous
+            }
         }
         "local_function_declaration" if g == Grammar::Dart => {
             Definition(first(n).and_then(|sig| sig.child_by_field_name("name")))

@@ -59,6 +59,7 @@ pub enum Kind {
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Role {
+    Finalizer,
     Handler,
     ExceptionType,
     Binding,

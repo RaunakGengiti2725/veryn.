@@ -331,7 +331,9 @@ fn logical_in_try() {
         assert!(matches!(b[0].instrs(), [Instr::IsNullish { .. }]));
         assert!(matches!(&b[1].instrs()[2],Instr::Call{site,..} if site.callee_hint()=="requireX"));
         assert!(matches!(b[2].instrs(), [Instr::Assign { .. }]));
-        let f = ir(g, "function f(x,d){try{x ||= await check(d);}catch{}}");
+        let sync = "function f(x,d){try{x ||= await check(d);}catch{}}";
+        super::failures::try_gap(g, sync);
+        let f = ir(g, &format!("async {sync}"));
         regions(
             &f,
             &[&[1, 2], &[4], &[5, 3], &[6], &[7], &[4], &[7], &[]],
