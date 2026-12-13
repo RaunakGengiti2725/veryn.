@@ -230,7 +230,13 @@ fn valid(
         }
     }
     for c in children.iter().filter(|c| !c.inert) {
-        if let Some(name) = c.field
+        if super::admission::wave(a.grammar) && matches!(rule.kind, Kind::Call | Kind::Member) {
+            if !matches!(c.node.kind(), "line_comment" | "block_comment")
+                && role(Some(rule), hook, c) == Role::Other
+            {
+                return false;
+            }
+        } else if let Some(name) = c.field
             && c.node.is_named()
             && !rule.fields.iter().any(|f| f.0 == name)
         {
@@ -291,7 +297,7 @@ fn valid(
                 == 1
         }
         // Python may recover a missing suite as an error-free empty block.
-        "block" => children
+        "block" if a.grammar == super::Grammar::Python => children
             .iter()
             .any(|c| c.node.is_named() && !c.node.is_extra() && !c.node.is_missing()),
         "object" => {

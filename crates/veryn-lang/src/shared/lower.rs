@@ -63,7 +63,14 @@ pub struct Gap {
 const UNSUPPORTED: UnknownCause = UnknownCause::UnsupportedConstruct;
 
 pub fn lower(grammar: Grammar, path: &RepoPath, bytes: &[u8]) -> Result<Lowered, UnknownCause> {
-    let inventory = scope::resolve(grammar, path, bytes)?;
+    lower_with(scope::resolve(grammar, path, bytes)?, bytes)
+}
+
+pub(super) fn lower_with(
+    inventory: scope::Inventory,
+    bytes: &[u8],
+) -> Result<Lowered, UnknownCause> {
+    let grammar = inventory.mapped.index.grammar;
     let mapped = &inventory.mapped;
     let index = &mapped.index;
     let ops = &mapped.operations;

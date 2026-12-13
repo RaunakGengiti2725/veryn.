@@ -147,7 +147,14 @@ pub enum Reason {
 }
 
 pub fn resolve(grammar: Grammar, path: &RepoPath, bytes: &[u8]) -> Result<Inventory, UnknownCause> {
-    let mut mapped = map(grammar, path, bytes)?;
+    resolve_mapped(map(grammar, path, bytes)?, bytes)
+}
+
+pub(super) fn resolve_mapped(
+    mut mapped: MappedUnit,
+    bytes: &[u8],
+) -> Result<Inventory, UnknownCause> {
+    let grammar = mapped.index.grammar;
     identity::normalize(&mut mapped, bytes)?;
     let (lexical, exports) = match frontend::recover(|| resolve::collect(&mapped, bytes)) {
         Ok(lexical) => {
