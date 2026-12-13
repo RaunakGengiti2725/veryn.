@@ -33,7 +33,7 @@ const CATALOG_DIGEST: &str = "daa29a44f1a33a6b95010a11e1a19314ea36fb293ecfac218d
 
 /// Digest of the rendered all-`NotRun` inventory.
 const INVENTORY_RENDER_DIGEST: &str =
-    "9a08e82e6c288e891c0c769e8bc539e74371982341b1609aba52962ab98a3459";
+    "d6150ed7852c869744ea1d851a969de8d1edca8452b2ecd121c5d2a9f8f0fe8b";
 
 fn load_corpus() -> Corpus {
     let mut corpus = Corpus::new();
@@ -262,7 +262,7 @@ fn mutations_edit(corpus: &mut Corpus, path: &str, old: &str, new: &str) {
 #[test]
 fn complete_bindings() {
     let (corpus, catalog, bound) = corpus_ok();
-    assert_eq!(bound.len(), 15, "fifteen source and binding pairs");
+    assert_eq!(bound.len(), 19, "nineteen source and binding pairs");
     let grammars: Vec<&str> = bound.iter().map(|b| b.grammar.as_str()).collect();
     let expected: Vec<&str> = bindings::SOURCES.iter().map(|(g, _)| *g).collect();
     assert_eq!(grammars, expected);
@@ -280,9 +280,9 @@ fn complete_bindings() {
             unique.insert((b.grammar.clone(), c.id.clone()));
         }
     }
-    assert_eq!(unique.len(), 300, "300 unique case bindings");
+    assert_eq!(unique.len(), 380, "380 unique case bindings");
     let paths: BTreeSet<&str> = corpus.keys().map(String::as_str).collect();
-    assert_eq!(paths.len(), 2 + 2 * 15, "no extra corpus files");
+    assert_eq!(paths.len(), 2 + 2 * 19, "no extra corpus files");
 
     // The Oxc lane reuses the TypeScript bindings; TSX is bound on its own.
     let ts = case(&bound, "typescript", "straight");
@@ -304,8 +304,20 @@ fn complete_bindings() {
     );
 
     // Unsupported: a grammar without bound cases is not silently accepted.
-    let err = bindings::parse("lua", "", b"", &catalog).expect_err("unbound grammar");
+    let err = bindings::parse("unregistered", "", b"", &catalog).expect_err("unbound grammar");
     assert!(err.contains("unbound grammar"), "{err}");
+    // Every registry grammar is bound, so the unbound paths below run on a
+    // test-local slice without one grammar.
+    let sources: BTreeSet<&str> = bindings::SOURCES.iter().map(|(g, _)| *g).collect();
+    let registered = results::REGISTRY
+        .iter()
+        .filter(|g| sources.contains(**g))
+        .count();
+    assert_eq!(
+        (registered, results::REGISTRY.len()),
+        (19, 19),
+        "every registry grammar is in SOURCES"
+    );
 }
 
 #[test]
@@ -326,7 +338,9 @@ fn terminal_positions() {
                 b.grammar,
                 c.id
             );
-            assert_eq!(line[c.column - 1 + c.sink.len()], b'(');
+            let open = bindings::call_open(&b.grammar).as_bytes();
+            let after = c.column - 1 + c.sink.len();
+            assert_eq!(&line[after..after + open.len()], open);
             let site = &line[c.call_column - 1..c.call_column - 1 + c.site.len()];
             assert_eq!(
                 site,
@@ -345,7 +359,7 @@ fn terminal_positions() {
             checked += 1;
         }
     }
-    assert_eq!(checked, 300);
+    assert_eq!(checked, 380);
 
     // Case-sensitive terminal and qualified call starts are kept apart.
     let go = case(&bound, "go", "straight");
@@ -486,7 +500,21 @@ fn matrix_all_lanes() {
             l.name()
         );
     }
-    let lua = row(&rows, lane(Frontend::TreeSitter, "lua"), "straight");
+    assert!(
+        rows.iter()
+            .all(|r| r.detail != "no idiomatic cases bound for this grammar"),
+        "every lane is bound on the full slice"
+    );
+    // A slice without lua's bindings marks its lane as unbound.
+    let unbound: Vec<_> = bound
+        .iter()
+        .filter(|b| b.grammar != "lua")
+        .cloned()
+        .collect();
+    let unbound_rows =
+        results::evaluate(&catalog, &unbound, &results::inventory(&catalog, &unbound))
+            .expect("inventory without lua evaluates");
+    let lua = row(&unbound_rows, lane(Frontend::TreeSitter, "lua"), "straight");
     assert_eq!(lua.detail, "no idiomatic cases bound for this grammar");
     assert_eq!(
         row(&rows, TS, "straight").detail,
@@ -546,7 +574,14 @@ fn missing_is_not_passed() {
     assert_eq!(row(&rows, TS, "wrong_resource").state, State::Unsupported);
     assert_eq!(row(&rows, TS, "straight").state, State::Failed);
     assert!(row(&rows, TS, "straight").detail.contains("wrong_resource"));
-    // An unbound lane cannot carry a report.
+    // An unbound lane cannot carry a report (lua is unbound in this slice).
+    let unbound: Vec<_> = bound
+        .iter()
+        .filter(|b| b.grammar != "lua")
+        .cloned()
+        .collect();
+    results::evaluate(&catalog, &unbound, &perfect)
+        .expect("control: no report on the unbound lane");
     let mut obs = perfect.clone();
     let lua = lane(Frontend::TreeSitter, "lua");
     let ts_report = report_mut(&mut obs, TS, "straight").clone();
@@ -556,7 +591,7 @@ fn missing_is_not_passed() {
         .expect("row");
     o.outcome = Outcome::Reported(ts_report);
     assert!(
-        results::evaluate(&catalog, &bound, &obs)
+        results::evaluate(&catalog, &unbound, &obs)
             .expect_err("unbound")
             .contains("unbound case")
     );
@@ -916,7 +951,15 @@ fn ordered_rendering() {
 /// Grammar, scenario id, first site, second site.
 type OriginRow = (&'static str, &'static str, (usize, usize), (usize, usize));
 
-const POSITIVE_ORIGINS: [OriginRow; 120] = [
+const POSITIVE_ORIGINS: [OriginRow; 152] = [
+    ("bash", "straight", (7, 10), (7, 10)),
+    ("bash", "both_arms", (16, 14), (20, 14)),
+    ("bash", "alias", (30, 10), (30, 10)),
+    ("bash", "stable_loop", (38, 10), (38, 10)),
+    ("bash", "failure_exits", (51, 5), (51, 5)),
+    ("bash", "imported_check", (61, 10), (61, 10)),
+    ("bash", "sql_key", (69, 10), (69, 10)),
+    ("bash", "loader_equal", (81, 10), (81, 10)),
     ("c", "straight", (8, 9), (8, 9)),
     ("c", "both_arms", (16, 13), (20, 13)),
     ("c", "alias", (29, 9), (29, 9)),
@@ -941,6 +984,22 @@ const POSITIVE_ORIGINS: [OriginRow; 120] = [
     ("csharp", "imported_check", (64, 9), (64, 9)),
     ("csharp", "sql_key", (70, 9), (70, 9)),
     ("csharp", "loader_equal", (77, 9), (77, 9)),
+    ("dart", "straight", (7, 5), (7, 5)),
+    ("dart", "both_arms", (13, 9), (15, 9)),
+    ("dart", "alias", (22, 5), (22, 5)),
+    ("dart", "stable_loop", (27, 5), (27, 5)),
+    ("dart", "failure_exits", (35, 9), (35, 9)),
+    ("dart", "imported_check", (43, 5), (43, 5)),
+    ("dart", "sql_key", (48, 5), (48, 5)),
+    ("dart", "loader_equal", (54, 5), (54, 5)),
+    ("elixir", "straight", (9, 5), (9, 5)),
+    ("elixir", "both_arms", (15, 7), (17, 7)),
+    ("elixir", "alias", (24, 5), (24, 5)),
+    ("elixir", "stable_loop", (29, 5), (29, 5)),
+    ("elixir", "failure_exits", (37, 7), (37, 7)),
+    ("elixir", "imported_check", (46, 5), (46, 5)),
+    ("elixir", "sql_key", (51, 5), (51, 5)),
+    ("elixir", "loader_equal", (57, 5), (57, 5)),
     ("go", "straight", (11, 12), (11, 12)),
     ("go", "both_arms", (19, 13), (23, 13)),
     ("go", "alias", (32, 12), (32, 12)),
@@ -973,6 +1032,14 @@ const POSITIVE_ORIGINS: [OriginRow; 120] = [
     ("kotlin", "imported_check", (51, 5), (51, 5)),
     ("kotlin", "sql_key", (56, 5), (56, 5)),
     ("kotlin", "loader_equal", (62, 5), (62, 5)),
+    ("lua", "straight", (9, 12), (9, 12)),
+    ("lua", "both_arms", (17, 16), (21, 16)),
+    ("lua", "alias", (30, 12), (30, 12)),
+    ("lua", "stable_loop", (37, 12), (37, 12)),
+    ("lua", "failure_exits", (49, 16), (49, 16)),
+    ("lua", "imported_check", (57, 12), (57, 12)),
+    ("lua", "sql_key", (64, 12), (64, 12)),
+    ("lua", "loader_equal", (75, 12), (75, 12)),
     ("php", "straight", (18, 5), (18, 5)),
     ("php", "both_arms", (25, 9), (27, 9)),
     ("php", "alias", (35, 5), (35, 5)),
@@ -1075,7 +1142,7 @@ fn origin_sites() {
         assert_eq!(first != second, id == "both_arms", "{grammar}/{id}");
         positives += 1;
     }
-    assert_eq!(positives, 15 * 8);
+    assert_eq!(positives, 19 * 8);
     for b in &bound {
         let src = &corpus[&format!("{}/{}", b.grammar, b.source)];
         let lines: Vec<&[u8]> = src.split(|&x| x == b'\n').collect();
@@ -1083,7 +1150,7 @@ fn origin_sites() {
             assert!(!c.guard_sites.is_empty(), "{}/{}", b.grammar, c.id);
             for &(line, column) in &c.guard_sites {
                 let text = &lines[line - 1][column - 1..];
-                let call = format!("{}(", c.guard_call);
+                let call = format!("{}{}", c.guard_call, bindings::call_open(&b.grammar));
                 assert!(
                     text.starts_with(call.as_bytes()),
                     "{}/{} at {line}:{column}",
@@ -1113,15 +1180,12 @@ fn origin_sites() {
         "Access.requirePublisher"
     );
 
-    // Exact synthetic reports on all sixteen bound lanes pass; only real sites do.
+    // Exact synthetic reports on all twenty bound lanes pass; only real sites do.
     let lanes = bound_lanes(&bound);
-    assert_eq!(lanes.len(), 16);
+    assert_eq!(lanes.len(), 20);
     let clean = synthetic(&catalog, &bound, &lanes);
     let rows = results::evaluate(&catalog, &bound, &clean).expect("clean");
-    assert_eq!(
-        counts(&rows),
-        BTreeMap::from([(State::Passed, 320), (State::NotRun, 80)])
-    );
+    assert_eq!(counts(&rows), BTreeMap::from([(State::Passed, 400)]));
     let mut detected = 0;
     for &lane in &lanes {
         let g = lane.grammar;
@@ -1193,7 +1257,7 @@ fn origin_sites() {
         );
     }
     assert_eq!(
-        detected, 80,
+        detected, 100,
         "wrong origin coordinates rejected on every lane"
     );
 
@@ -1268,7 +1332,7 @@ fn witness_permissions() {
             }
         }
     }
-    assert_eq!(detected, 16 * 7 * 5);
+    assert_eq!(detected, 20 * 7 * 5);
 }
 
 /// Every final Passed row has only final Passed controls in its lane.
@@ -1343,7 +1407,7 @@ fn control_closure() {
                 rows.iter()
                     .filter(|r| r.lane != lane && r.state == State::Passed)
                     .count(),
-                300
+                380
             );
             // Order of observations never changes any row.
             for perm in [shuffled(&obs, 11), shuffled(&obs, 12)] {
@@ -1355,7 +1419,7 @@ fn control_closure() {
             detected += 1;
         }
     }
-    assert_eq!(detected, 48);
+    assert_eq!(detected, 60);
 
     // Reversing every control list keeps the pin and every row.
     let text = String::from_utf8(corpus["scenarios.toml"].clone()).expect("UTF-8");
@@ -1431,6 +1495,14 @@ fn inert_forms(grammar: &str) -> Vec<(&'static str, &'static str, &'static str)>
     let mut forms = vec![("double_quote", "\"", "\""), ("single_quote", "'", "'")];
     match grammar {
         "python" => forms.extend([("hash", "#", ""), ("triple", "\"\"\"", "\"\"\"")]),
+        "elixir" | "bash" => forms.extend([("hash", "#", "")]),
+        "lua" => forms.extend([("dash", "--", "")]),
+        "dart" => forms.extend([
+            ("slash", "//", ""),
+            ("block", "/*", "*/"),
+            ("nested_block", "/*/*", "*/*/"),
+            ("raw", "r\"", "\""),
+        ]),
         "ruby" => forms.extend([("hash", "#", ""), ("percent", "%q(", ")")]),
         "php" => forms.extend([
             ("slash", "//", ""),
@@ -1653,7 +1725,10 @@ fn inert_every_grammar() {
     );
     let forms: usize = bound.iter().map(|b| inert_forms(&b.grammar).len()).sum();
     assert_eq!(terminals, forms * 20, "every terminal in every form");
-    assert_eq!((sole_guards, arms, arm_rejected), (1350, 300, 300));
+    // 90 forms over 19 grammars; 18 cases with one checker site and two
+    // cases with two sites (four arms) per form.
+    assert_eq!(forms, 90);
+    assert_eq!((sole_guards, arms, arm_rejected), (1620, 360, 360));
 }
 
 #[test]
@@ -1669,27 +1744,49 @@ fn inert_neighbors() {
         let (line, column) = straight.guard_sites[0];
         let text = line_of(&corpus, &path, line);
         let start = column - 1;
-        let end = start + text[start..].find(')').expect("call close") + 1;
+        let end = if grammar == "bash" {
+            // Bash calls have no `)`: the copy ends where the longest reviewed
+            // suffix that completes the command (no `;`) ends.
+            let open = start + straight.guard_call.len() + bindings::call_open(grammar).len();
+            let args = bindings::reviewed_suffixes(grammar)
+                .iter()
+                .filter(|s| text[open..].starts_with(**s) && !s.contains(';'))
+                .map(|s| s.len())
+                .max()
+                .expect("reviewed argument suffix");
+            open + args
+        } else {
+            start + text[start..].find(')').expect("call close") + 1
+        };
         let copy = &text[start..end];
+        if grammar == "bash" {
+            assert_eq!(
+                copy, "require_publisher \"$user\" \"$doc\"",
+                "bash copied span"
+            );
+        }
         // An inert string statement: after `; ` where statements do not end
         // in `;`, else after a space and closed with `;`.
-        let quoted = if matches!(
-            grammar,
-            "go" | "kotlin" | "python" | "ruby" | "scala" | "swift"
-        ) {
+        let quoted = if bindings::needs_separator(grammar) {
             format!("{text}; \"{copy}\"")
         } else {
             format!("{text} \"{copy}\";")
         };
-        let marker = if matches!(grammar, "python" | "ruby") {
-            "#"
-        } else {
-            "//"
-        };
+        let marker = bindings::line_comment(grammar);
         for (name, new) in [
             ("commented", format!("{text} {marker} {copy}")),
             ("quoted", quoted),
         ] {
+            if name == "quoted" && matches!(grammar, "bash" | "lua") {
+                // Bash and Lua have no inert string statement: a Bash string
+                // in command position runs a command, and a Lua string is no
+                // statement. The quoted neighbor is rejected outright.
+                let mut test = corpus.clone();
+                set_line(&mut test, &path, line, &new);
+                assert!(check(&test).is_err(), "{grammar} quoted neighbor accepted");
+                checked += 1;
+                continue;
+            }
             let at = new.rfind(copy).expect("copy") + 1;
             assert!(at > column);
             let mut test = corpus.clone();
@@ -1718,7 +1815,44 @@ fn inert_neighbors() {
             checked += 1;
         }
     }
-    assert_eq!(checked, 30);
+    assert_eq!(checked, 38);
+    // A string after a checked Bash or Lua call is never an inert neighbor
+    // (a Bash command substitution or command word runs code), and a Dart `$`
+    // interpolates. Each rejection is paired with an accepted control.
+    let probes: [(&str, &str, &str, &str); 4] = [
+        (
+            "bash/cases.sh",
+            "    publish \"$doc\"\n}\n",
+            "    publish \"$doc\"; \"$(hooks_lookup x)\"\n}\n",
+            "    publish \"$doc\" # \"$(hooks_lookup x)\"\n}\n",
+        ),
+        (
+            "bash/cases.sh",
+            "    publish \"$doc\"\n}\n",
+            "    publish \"$doc\"; \"rm\"\n}\n",
+            "    publish \"$doc\" # \"rm\"\n}\n",
+        ),
+        (
+            "lua/cases.lua",
+            "    return store.publish(doc)\nend\n",
+            "    return store.publish(doc); \"x\"\nend\n",
+            "    return store.publish(doc) -- \"x\"\nend\n",
+        ),
+        (
+            "dart/cases.dart",
+            "    publish(doc);\n}\n",
+            "    publish(doc); \"$x\";\n}\n",
+            "    publish(doc); \"x\";\n}\n",
+        ),
+    ];
+    for (path, old, rejected, control) in probes {
+        let mut test = corpus.clone();
+        mutations_edit(&mut test, path, old, rejected);
+        assert!(check(&test).is_err(), "{path}: {rejected:?} accepted");
+        let mut test = corpus.clone();
+        mutations_edit(&mut test, path, old, control);
+        check(&test).unwrap_or_else(|e| panic!("{path}: control {control:?} rejected: {e}"));
+    }
     // A Rust character literal is not a string quote. A plain character
     // literal statement is an inert neighbor; a character literal holding a
     // double quote never opens a string that would hide what follows, so the
@@ -1821,7 +1955,7 @@ fn inert_neighbors() {
         Some(("    ", "if (")),
         "c closes at the first */ before a reviewed prefix"
     );
-    for grammar in ["kotlin", "rust", "scala", "swift"] {
+    for grammar in ["dart", "kotlin", "rust", "scala", "swift"] {
         assert!(bindings::nested_comments(grammar), "{grammar} nests");
         assert_eq!(
             bindings::reviewed_prefix(grammar, "    /* /* */ "),
@@ -1835,11 +1969,33 @@ fn inert_neighbors() {
             "{grammar} does not nest"
         );
     }
+    // The generators above and the checker read the same helper sets, so a
+    // wrong set would move both sides together. Pin each set here, apart
+    // from both, over every bound grammar in source order.
+    let bound = |pick: fn(&str) -> bool| -> Vec<&str> {
+        bindings::SOURCES
+            .iter()
+            .map(|&(grammar, _)| grammar)
+            .filter(|grammar| pick(grammar))
+            .collect()
+    };
+    assert_eq!(
+        bound(bindings::needs_separator),
+        [
+            "bash", "elixir", "go", "kotlin", "lua", "python", "ruby", "scala", "swift"
+        ],
+        "grammars whose statements do not end in `;`"
+    );
+    assert_eq!(
+        bound(bindings::nested_comments),
+        ["dart", "kotlin", "rust", "scala", "swift"],
+        "grammars whose block comments nest"
+    );
 }
 
 /// Multi-line inert contexts that keep every checked line's own prefix: each
 /// opener sits on another line, or after the call. All must be rejected.
-const MULTILINE: [(&str, &str, &str, &str, &str, &str); 38] = [
+const MULTILINE: [(&str, &str, &str, &str, &str, &str); 42] = [
     (
         "ts def block",
         "typescript/cases.ts",
@@ -2144,6 +2300,38 @@ const MULTILINE: [(&str, &str, &str, &str, &str, &str); 38] = [
         "void",
         "void",
     ),
+    (
+        "dart def nested block",
+        "dart/cases.dart",
+        "void straight(User user, Document doc) {\n",
+        "void straight(User user, Document doc) { /* /* */\n",
+        "    publish(doc);\n}\n",
+        "    publish(doc);\n} */\n",
+    ),
+    (
+        "lua def long comment",
+        "lua/cases.lua",
+        "function M.straight(user, doc)\n",
+        "function M.straight(user, doc) --[[\n",
+        "    return store.publish(doc)\nend\n",
+        "    return store.publish(doc)\nend ]]\n",
+    ),
+    (
+        "elixir def heredoc",
+        "elixir/cases.ex",
+        "  def straight(user, doc) do\n",
+        "  def straight(user, doc) do \"\"\"\n",
+        "    Store.publish(doc)\n  end\n\n",
+        "    Store.publish(doc)\n  end\n\"\"\"\n",
+    ),
+    (
+        "bash def heredoc",
+        "bash/cases.sh",
+        "function straight {\n",
+        "function straight { : <<'EOF'\n",
+        "    publish \"$doc\"\n}\n\n",
+        "    publish \"$doc\"\n}\nEOF\n",
+    ),
 ];
 
 #[test]
@@ -2345,15 +2533,13 @@ fn after_indent(text: &str, insert: &str) -> String {
 
 /// The free text forms of one line: (name, new line). `free` is the free text.
 fn free_text_forms(grammar: &str, text: &str, free: &str) -> Vec<(&'static str, String)> {
-    let marker = if matches!(grammar, "python" | "ruby") {
-        "#"
-    } else {
-        "//"
-    };
-    let quoted = if matches!(
-        grammar,
-        "go" | "kotlin" | "python" | "ruby" | "scala" | "swift"
-    ) {
+    // The free text stays inert inside a Bash double-quoted string.
+    assert!(
+        grammar != "bash" || !free.contains(['$', '`', '\\']),
+        "bash free text {free:?} would expand"
+    );
+    let marker = bindings::line_comment(grammar);
+    let quoted = if bindings::needs_separator(grammar) {
         format!("{text}; \"{free}\"")
     } else {
         format!("{text} \"{free}\";")
@@ -2362,7 +2548,7 @@ fn free_text_forms(grammar: &str, text: &str, free: &str) -> Vec<(&'static str, 
         ("line comment", format!("{text} {marker} {free}")),
         ("inert string", quoted),
     ];
-    if !matches!(grammar, "python" | "ruby") {
+    if bindings::block_comments(grammar) {
         forms.push((
             "prefix block",
             after_indent(text, &format!("/* {free} */ ")),
@@ -2431,6 +2617,27 @@ fn inert_line_terminators() {
         accepted_lead.len(),
         accepted_lead.join("\n")
     );
+    // A Lua `--[` opens a long-bracket comment that can end the guard's `if`
+    // early or hide the terminal; `-- [` is a plain line comment (control).
+    for (old, rejected, control) in [
+        (
+            "    if not auth.require_publisher(user, doc) then\n",
+            "    if not auth.require_publisher(user, doc) then --[[ ]] end if false then\n",
+            "    if not auth.require_publisher(user, doc) then -- [[ ]] end if false then\n",
+        ),
+        (
+            "    if not auth.require_publisher(user, doc) then\n        return false\n    end\n    return store.publish(doc)\nend\n",
+            "    if not auth.require_publisher(user, doc) then --[[\n        return false\n    end\n    return store.publish(doc) --]] end\nend\n",
+            "    if not auth.require_publisher(user, doc) then -- [[\n        return false\n    end\n    return store.publish(doc) -- ]] end\nend\n",
+        ),
+    ] {
+        let mut test = corpus.clone();
+        mutations_edit(&mut test, "lua/cases.lua", old, rejected);
+        assert!(check(&test).is_err(), "lua {rejected:?} accepted");
+        let mut test = corpus.clone();
+        mutations_edit(&mut test, "lua/cases.lua", old, control);
+        check(&test).unwrap_or_else(|e| panic!("lua control {control:?} rejected: {e}"));
+    }
 
     // (b) Every grammar, every separator or control: in a trailing line
     // comment, an inert string neighbor and (C-family) a prefix block comment,
@@ -2439,6 +2646,7 @@ fn inert_line_terminators() {
     // is no terminator stay accepted on the checker line.
     let mut rejected = 0;
     let mut accepted = 0;
+    let mut string_rejected = 0;
     for &(grammar, _) in &bindings::SOURCES {
         let path = source_path(grammar);
         let straight = case(&bound, grammar, "straight");
@@ -2464,16 +2672,25 @@ fn inert_line_terminators() {
         for (name, new) in free_text_forms(grammar, &text, "a é b") {
             let mut test = corpus.clone();
             set_line(&mut test, &path, guard_line, &new);
+            if name == "inert string" && matches!(grammar, "bash" | "lua") {
+                // Bash and Lua have no inert string neighbor (see
+                // inert_neighbors): the same form is rejected outright.
+                assert!(check(&test).is_err(), "{grammar} {name} accepted");
+                string_rejected += 1;
+                continue;
+            }
             let (_, b2) = check(&test)
                 .unwrap_or_else(|e| panic!("{grammar} {name} multibyte control rejected: {e}"));
             assert_eq!(case(&b2, grammar, "straight").guard_sites.len(), 1);
             accepted += 1;
         }
     }
-    // 12 grammars x 2 lines x 8 characters x 2 forms, plus 10 block-comment
-    // forms on 2 lines x 8 characters; 12 x 2 + 10 multibyte controls.
-    assert_eq!(rejected, 15 * 2 * 8 * 2 + 13 * 2 * 8);
-    assert_eq!(accepted, 15 * 2 + 13);
+    // 19 grammars x 2 lines x 8 characters x 2 forms, plus 14 block-comment
+    // forms on 2 lines x 8 characters; 19 x 2 + 14 multibyte controls, of
+    // which the Bash and Lua inert strings are rejected instead.
+    assert_eq!(rejected, 19 * 2 * 8 * 2 + 14 * 2 * 8);
+    assert_eq!(accepted, 19 * 2 + 14 - 2);
+    assert_eq!(string_rejected, 2);
 
     // (c) The C# NEL and JavaScript LS variants of the `straight` case.
     for (grammar, sep) in [("csharp", '\u{0085}'), ("javascript", '\u{2028}')] {

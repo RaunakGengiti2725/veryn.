@@ -1,0 +1,306 @@
+# Bindings of the shared scenarios to this grammar's idiomatic cases.
+# Expected outcomes live only in ../scenarios.toml.
+
+schema_version = 1
+grammar = "lua"
+
+[[case]]
+id = "straight"
+source = "cases.lua"
+entry = "straight"
+policy = "docflow.publish"
+sink = "publish"
+line = 12
+column = 18
+call_column = 12
+site = "store.publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "auth.require_publisher"
+guard_origin = "local auth = require(\"docflow.auth\")"
+
+[[case]]
+id = "both_arms"
+source = "cases.lua"
+entry = "both_arms"
+policy = "docflow.publish"
+sink = "publish"
+line = 25
+column = 18
+call_column = 12
+site = "store.publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "auth.require_publisher"
+guard_origin = "local auth = require(\"docflow.auth\")"
+
+[[case]]
+id = "alias"
+source = "cases.lua"
+entry = "alias"
+policy = "docflow.publish"
+sink = "publish"
+line = 33
+column = 18
+call_column = 12
+site = "store.publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "auth.require_publisher"
+guard_origin = "local auth = require(\"docflow.auth\")"
+
+[[case]]
+id = "stable_loop"
+source = "cases.lua"
+entry = "stable_loop"
+policy = "docflow.publish"
+sink = "publish"
+line = 41
+column = 22
+call_column = 16
+site = "store.publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "auth.require_publisher"
+guard_origin = "local auth = require(\"docflow.auth\")"
+
+[[case]]
+id = "failure_exits"
+source = "cases.lua"
+entry = "failure_exits"
+policy = "docflow.publish"
+sink = "publish"
+line = 53
+column = 18
+call_column = 12
+site = "store.publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "auth.require_publisher"
+guard_origin = "local auth = require(\"docflow.auth\")"
+
+[[case]]
+id = "imported_check"
+source = "cases.lua"
+entry = "imported_check"
+policy = "docflow.publish"
+sink = "publish"
+line = 60
+column = 18
+call_column = 12
+site = "store.publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "access.require_publisher"
+guard_origin = "local access = require(\"docflow.auth\")"
+
+[[case]]
+id = "sql_key"
+source = "cases.lua"
+entry = "sql_key"
+policy = "docflow.sql"
+sink = "execute"
+line = 67
+column = 21
+call_column = 12
+site = "store.db.execute("
+sink_symbol = "docflow.store.db.execute"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "auth.require_publisher"
+guard_origin = "local auth = require(\"docflow.auth\")"
+
+[[case]]
+id = "loader_equal"
+source = "cases.lua"
+entry = "loader_equal"
+policy = "docflow.loader"
+sink = "execute"
+line = 78
+column = 21
+call_column = 12
+site = "store.db.execute("
+sink_symbol = "docflow.store.db.execute"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "auth.require_publisher"
+guard_origin = "local auth = require(\"docflow.auth\")"
+loader_symbol = "docflow.store.db.load_document"
+
+[[case]]
+id = "wrong_resource"
+source = "cases.lua"
+entry = "wrong_resource"
+policy = "docflow.publish"
+sink = "publish"
+line = 85
+column = 18
+call_column = 12
+site = "store.publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "auth.require_publisher"
+guard_origin = "local auth = require(\"docflow.auth\")"
+
+[[case]]
+id = "wrong_principal"
+source = "cases.lua"
+entry = "wrong_principal"
+policy = "docflow.publish"
+sink = "publish"
+line = 92
+column = 18
+call_column = 12
+site = "store.publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "auth.require_publisher"
+guard_origin = "local auth = require(\"docflow.auth\")"
+
+[[case]]
+id = "one_arm"
+source = "cases.lua"
+entry = "one_arm"
+policy = "docflow.publish"
+sink = "publish"
+line = 101
+column = 18
+call_column = 12
+site = "store.publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "auth.require_publisher"
+guard_origin = "local auth = require(\"docflow.auth\")"
+
+[[case]]
+id = "rebound"
+source = "cases.lua"
+entry = "rebound"
+policy = "docflow.publish"
+sink = "publish"
+line = 109
+column = 18
+call_column = 12
+site = "store.publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "auth.require_publisher"
+guard_origin = "local auth = require(\"docflow.auth\")"
+
+[[case]]
+id = "loop_rebound"
+source = "cases.lua"
+entry = "loop_rebound"
+policy = "docflow.publish"
+sink = "publish"
+line = 117
+column = 22
+call_column = 16
+site = "store.publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "auth.require_publisher"
+guard_origin = "local auth = require(\"docflow.auth\")"
+
+[[case]]
+id = "failure_swallowed"
+source = "cases.lua"
+entry = "failure_swallowed"
+policy = "docflow.publish"
+sink = "publish"
+line = 129
+column = 18
+call_column = 12
+site = "store.publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "auth.require_publisher"
+guard_origin = "local auth = require(\"docflow.auth\")"
+
+[[case]]
+id = "sql_wrong_key"
+source = "cases.lua"
+entry = "sql_wrong_key"
+policy = "docflow.sql"
+sink = "execute"
+line = 136
+column = 21
+call_column = 12
+site = "store.db.execute("
+sink_symbol = "docflow.store.db.execute"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "auth.require_publisher"
+guard_origin = "local auth = require(\"docflow.auth\")"
+
+[[case]]
+id = "loader_other"
+source = "cases.lua"
+entry = "loader_other"
+policy = "docflow.loader"
+sink = "execute"
+line = 151
+column = 21
+call_column = 12
+site = "store.db.execute("
+sink_symbol = "docflow.store.db.execute"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "auth.require_publisher"
+guard_origin = "local auth = require(\"docflow.auth\")"
+loader_symbol = "docflow.store.db.load_document"
+
+[[case]]
+id = "dynamic_call"
+source = "cases.lua"
+entry = "dynamic_call"
+policy = "docflow.publish"
+sink = "publish"
+line = 158
+column = 18
+call_column = 12
+site = "store.publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "checks[kind]"
+
+[[case]]
+id = "shadowed_check"
+source = "cases.lua"
+entry = "shadowed_check"
+policy = "docflow.publish"
+sink = "publish"
+line = 166
+column = 18
+call_column = 12
+site = "store.publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "auth.require_publisher"
+guard_origin = "local auth = require(\"docflow.auth\")"
+
+[[case]]
+id = "distinct_join"
+source = "cases.lua"
+entry = "distinct_join"
+policy = "docflow.publish"
+sink = "publish"
+line = 182
+column = 18
+call_column = 12
+site = "store.publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "auth.require_publisher"
+guard_origin = "local auth = require(\"docflow.auth\")"
+
+[[case]]
+id = "sql_nonliteral"
+source = "cases.lua"
+entry = "sql_nonliteral"
+policy = "docflow.sql"
+sink = "execute"
+line = 189
+column = 21
+call_column = 12
+site = "store.db.execute("
+sink_symbol = "docflow.store.db.execute"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "auth.require_publisher"
+guard_origin = "local auth = require(\"docflow.auth\")"

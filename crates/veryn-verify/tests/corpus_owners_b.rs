@@ -1,5 +1,6 @@
 //! Binding coverage of the cross-language conformance corpus for JavaScript,
-//! TSX, PHP, Ruby and Python. Every scenario binding is tied to exactly one
+//! TSX, PHP, Ruby, Python, Elixir, Dart, Lua and Bash. Every scenario
+//! binding is tied to exactly one
 //! indexed terminal call at the bound byte location, inside the bound entry,
 //! on the exact corpus path. The calls of each entry are pinned by source
 //! line and callee spelling in `corpus_owners_b/<grammar>.rs`; names,
@@ -14,8 +15,9 @@
 //! - The index qualifies callables by the chain of enclosing callables only.
 //!   A bound owner (PHP namespace, Ruby module chain) is checked against the
 //!   source text: the innermost container whose extent contains every entry.
-//!   JavaScript, TSX and Python bindings name no owner. The module key is
-//!   never used as owner evidence.
+//!   An Elixir owner is the file's one `defmodule <Name> do`, named in full.
+//!   JavaScript, TSX, Python, Dart, Lua and Bash bindings name no owner. The
+//!   module key is never used as owner evidence.
 //! - Qualifiers: JavaScript, TSX and Python report a dotted identifier chain;
 //!   Ruby reports a single identifier or constant receiver (`Store`, not
 //!   `Store::DB`); PHP reports a single name or variable (`Db`, `$hooks`).
@@ -26,12 +28,27 @@
 //!   names the reflective dispatcher, never the checker, and stays dynamic.
 //! - A shadowed checker spelled like the checker cannot be told apart from it
 //!   by syntax, so it is pinned by spelling only.
-//! - A Ruby `do ... end` block passed to a call is its own anonymous callable:
-//!   calls inside it are owned by `<entry>::<anon>`, with their own ordinals.
+//! - JavaScript, TSX, Python, Dart, Lua and Elixir report a dotted identifier
+//!   chain (`store.db`, `Store.DB`). An Elixir anonymous call `x.(...)` has no
+//!   name; its qualifier is `x` only when `x` is a single identifier. Bash
+//!   calls are simple commands: the command word is the name unless it starts
+//!   with `"` or `$` (then the call is dynamic), and nothing is a qualifier.
+//! - A Ruby `do ... end` block or an Elixir `fn ... end` closure passed to a
+//!   call is its own anonymous callable: calls inside it are owned by
+//!   `<entry>::<anon>`, with their own ordinals.
+//! - Bash `return <status>` is an indexed call named `return`; it is the only
+//!   call allowed after a Bash terminal.
 //! - Ruby calls without parentheses (`doc.id`) are calls; their span is the
 //!   callee text. A call with a `do` block spans through the block's `end`.
 //! - Call and brace extents come from a scanner that skips string literals
-//!   and comments, not from a parser. Python and Ruby blocks are indentation
+//!   and comments, not from a parser. Lua comments start with `--` (long
+//!   brackets are not modeled and the corpus has none). Inside a Bash double
+//!   quoted string, a command substitution written `"$(...)"` is code: the
+//!   quote before `$(` and the quote right after a `)` are not delimiters (a
+//!   string that opens right after a `)` is not modeled). A Bash call
+//!   extends from its command word to the first unquoted `;`, `|`, `&`, `)`,
+//!   comment or line end, without trailing spaces. Python, Ruby, Elixir, Lua
+//!   and Bash blocks are indentation
 //!   suites: the lines after the header line that are indented deeper than
 //!   it, up to the first non-blank line indented no deeper. A Python suite
 //!   written on its header line (`if x: pass`) is not modeled and is empty.
@@ -41,7 +58,11 @@
 //!   the call on its line. A header in a comment or literal anchors nothing.
 
 mod corpus_owners_b {
+    pub mod bash;
+    pub mod dart;
+    pub mod elixir;
     pub mod javascript;
+    pub mod lua;
     pub mod php;
     pub mod python;
     pub mod ruby;
@@ -90,6 +111,11 @@ pub enum Shape {
     Bare,
     /// A Ruby call with a `do ... end` block, through the block's `end`.
     DoBlock,
+    /// An Elixir `callee(` call whose arguments hold exactly one `fn ... end`
+    /// closure: the call spans to its balanced `)`, the block is the closure.
+    FnBlock,
+    /// A Bash simple command: its words up to the end of the command.
+    Command,
 }
 
 /// One call in an entry: the line of its start and its callee text as
@@ -133,6 +159,18 @@ impl Pin {
     pub const fn do_block(self) -> Self {
         Self {
             shape: Shape::DoBlock,
+            ..self
+        }
+    }
+    pub const fn fn_block(self) -> Self {
+        Self {
+            shape: Shape::FnBlock,
+            ..self
+        }
+    }
+    pub const fn command(self) -> Self {
+        Self {
+            shape: Shape::Command,
             ..self
         }
     }
@@ -208,6 +246,8 @@ pub enum Owner {
     Namespace,
     /// A chain of nested `module A` ... `module B` blocks, written `A::B`.
     Modules,
+    /// The file's one `defmodule A.B do` block, named in full.
+    DefModule,
 }
 
 pub struct Lang {
@@ -234,14 +274,54 @@ pub struct Lang {
     pub expects: &'static [Expect],
 }
 
-fn langs() -> [&'static Lang; 5] {
+fn langs() -> [&'static Lang; 9] {
     [
         &corpus_owners_b::javascript::LANG,
         &corpus_owners_b::tsx::LANG,
         &corpus_owners_b::php::LANG,
         &corpus_owners_b::ruby::LANG,
         &corpus_owners_b::python::LANG,
+        &corpus_owners_b::elixir::LANG,
+        &corpus_owners_b::dart::LANG,
+        &corpus_owners_b::lua::LANG,
+        &corpus_owners_b::bash::LANG,
     ]
+}
+
+/// The text between a callee and its arguments: Bash commands take their
+/// arguments after a space, every other grammar in parentheses.
+fn open(lang: &Lang) -> &'static str {
+    match lang.grammar {
+        "bash" => " ",
+        _ => "(",
+    }
+}
+
+/// The text after an entry's name in its declaration.
+fn decl_open(lang: &Lang) -> &'static str {
+    match lang.grammar {
+        "bash" => " {",
+        _ => "(",
+    }
+}
+
+/// Lua line comments start with `--`; no other grammar here has them.
+fn dash_comments(lang: &Lang) -> bool {
+    lang.grammar == "lua"
+}
+
+/// True when a trimmed line is a whole-line comment.
+fn comment_line(lang: &Lang, t: &str) -> bool {
+    (lang.hash_comments && t.starts_with('#')) || (dash_comments(lang) && t.starts_with("--"))
+}
+
+/// A Bash `return <status>` command, the only call allowed after a Bash
+/// terminal.
+fn bash_return(lang: &Lang, text: &str) -> bool {
+    lang.grammar == "bash"
+        && text
+            .strip_prefix("return ")
+            .is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
 }
 
 type Check<T = ()> = Result<T, String>;
@@ -402,15 +482,8 @@ fn rejecting(
 /// other cause stay a failure, a probe outside the allowlist cannot set the
 /// flag, and an index otherwise passes through unchanged.
 fn rejecting_rules() {
-    use corpus_owners_b::{javascript, php, python, ruby, tsx};
     let ok = index_outcome("scratch/ok.py", "x = 1\n").unwrap();
-    for lang in [
-        &javascript::LANG,
-        &tsx::LANG,
-        &php::LANG,
-        &ruby::LANG,
-        &python::LANG,
-    ] {
+    for lang in langs() {
         let g = lang.grammar;
         // A probe outside the allowlist may not set the flag at all.
         rejecting(lang, "control", true, Ok(ok.clone())).expect_err(g);
@@ -516,6 +589,16 @@ fn skip_trivia(lang: &Lang, bytes: &[u8], i: usize) -> Option<usize> {
             .position(|b| *b == b'\n')
             .map_or(bytes.len(), |p| i + p)
     };
+    if lang.grammar == "bash" && b == b'"' {
+        // The quotes of a command substitution `"$(...)"` are not string
+        // delimiters: its interior is code.
+        if bytes[i + 1..].starts_with(b"$(") {
+            return None;
+        }
+        if i > 0 && bytes[i - 1] == b')' {
+            return Some(i + 1);
+        }
+    }
     match b {
         b'"' | b'\'' | b'`' => {
             let mut j = i + 1;
@@ -532,6 +615,7 @@ fn skip_trivia(lang: &Lang, bytes: &[u8], i: usize) -> Option<usize> {
             Some(bytes.len())
         }
         b'#' if lang.hash_comments => Some(line_end()),
+        b'-' if dash_comments(lang) && next == Some(b'-') => Some(line_end()),
         b'/' if lang.slash_comments && next == Some(b'/') => Some(line_end()),
         b'/' if lang.slash_comments && next == Some(b'*') => Some(
             bytes[i + 2..]
@@ -568,6 +652,30 @@ fn close(lang: &Lang, src: &str, open: usize) -> Check<usize> {
         i += 1;
     }
     Err(format!("unclosed bracket at {open}"))
+}
+
+/// The end of the Bash simple command starting at `start`: the first
+/// unquoted `;`, `|`, `&`, `)`, comment or line end, without trailing spaces.
+fn command_end(lang: &Lang, src: &str, start: usize) -> usize {
+    let bytes = src.as_bytes();
+    let mut i = start;
+    while i < bytes.len() && !matches!(bytes[i], b';' | b'|' | b'&' | b')' | b'\n' | b'#') {
+        i = skip_trivia(lang, bytes, i).unwrap_or(i + 1);
+    }
+    let mut end = i.min(bytes.len());
+    while end > start && matches!(bytes[end - 1], b' ' | b'\t') {
+        end -= 1;
+    }
+    end
+}
+
+/// The end of the call whose name token ends at `name_end` and starts at
+/// `start`.
+fn call_end(lang: &Lang, src: &str, start: usize, name_end: usize) -> Check<usize> {
+    match lang.grammar {
+        "bash" => Ok(command_end(lang, src, start)),
+        _ => close(lang, src, name_end),
+    }
 }
 
 /// True when `at` is inside a comment or literal, scanning from `from`.
@@ -665,7 +773,7 @@ fn suite(lang: &Lang, src: &str, at: usize, what: &str) -> Check<(Range<usize>, 
     for l in line + 1.. {
         let r = line_text(src, l).map_err(|_| format!("{what:?} has no closing line"))?;
         let t = src[r.clone()].trim();
-        if t.is_empty() || (lang.hash_comments && t.starts_with('#')) {
+        if t.is_empty() || comment_line(lang, t) {
             continue;
         }
         let d = indent(src, r.start);
@@ -751,6 +859,15 @@ fn simple_ident(s: &str) -> bool {
 
 /// Name and qualifier of a callee spelling under the grammar's receiver rule.
 fn spelling(lang: &Lang, callee: &str) -> (Option<String>, Option<String>) {
+    if lang.grammar == "bash" {
+        let dynamic = callee.starts_with(['"', '$']);
+        return ((!dynamic).then(|| callee.to_owned()), None);
+    }
+    if lang.grammar == "elixir"
+        && let Some(x) = callee.strip_suffix('.')
+    {
+        return (None, simple_ident(x).then(|| x.to_owned()));
+    }
     let split = lang
         .separators
         .iter()
@@ -781,19 +898,23 @@ fn derive(lang: &Lang, src: &str, entry: Range<usize>, pins: &[Pin]) -> Check<Ve
             p.line
         );
         let needle = match p.shape {
-            Shape::Paren => format!("{}(", p.callee),
-            Shape::Bare => p.callee.to_owned(),
+            Shape::Paren | Shape::FnBlock => format!("{}(", p.callee),
+            Shape::Bare | Shape::Command => p.callee.to_owned(),
             Shape::DoBlock => format!("{} do", p.callee),
         };
         let starts: Vec<_> = tokens(lang, src, line.clone(), &needle)
             .into_iter()
             .filter(|&i| match p.shape {
-                Shape::Paren => true,
+                Shape::Paren | Shape::FnBlock => true,
                 Shape::Bare => !src
                     .as_bytes()
                     .get(i + needle.len())
                     .is_some_and(|&b| continues(b) || b == b'('),
                 Shape::DoBlock => word_at(src, i + p.callee.len() + 1, "do"),
+                Shape::Command => src
+                    .as_bytes()
+                    .get(i + needle.len())
+                    .is_none_or(|b| matches!(b, b' ' | b';' | b')' | b'\n')),
             })
             .collect();
         let [start] = starts[..] else {
@@ -807,6 +928,26 @@ fn derive(lang: &Lang, src: &str, entry: Range<usize>, pins: &[Pin]) -> Check<Ve
         let (end, do_range) = match p.shape {
             Shape::Paren => (close(lang, src, start + p.callee.len())?, None),
             Shape::Bare => (start + p.callee.len(), None),
+            Shape::Command => (command_end(lang, src, start), None),
+            Shape::FnBlock => {
+                let end = close(lang, src, start + p.callee.len())?;
+                let closures = tokens(lang, src, start..end, "fn ");
+                let [f] = closures[..] else {
+                    return Err(format!(
+                        "{} fn closures in {:?} on line {}",
+                        closures.len(),
+                        p.callee,
+                        p.line
+                    ));
+                };
+                let (_, closing) = suite(lang, src, f, p.callee)?;
+                ensure!(
+                    word_at(src, closing, "end") && closing + 3 <= end,
+                    "the fn closure of {:?} does not close with end inside the call",
+                    p.callee
+                );
+                (end, Some(f..closing + 3))
+            }
             Shape::DoBlock => {
                 let open = start + p.callee.len() + 1;
                 let (_, closing) = suite(lang, src, open, p.callee)?;
@@ -890,7 +1031,12 @@ fn entry_extent(
     entry: &str,
     owner: Range<usize>,
 ) -> Check<(usize, Range<usize>)> {
-    let decls = tokens(lang, src, owner.clone(), &format!("{}{entry}(", lang.decl));
+    let decls = tokens(
+        lang,
+        src,
+        owner.clone(),
+        &format!("{}{entry}{}", lang.decl, decl_open(lang)),
+    );
     let [decl] = decls[..] else {
         return Err(format!("{} declarations of {entry}", decls.len()));
     };
@@ -948,6 +1094,19 @@ fn owner_extent(lang: &Lang, src: &str, owner: Option<&str>) -> Check<Range<usiz
             ensure!(inner.is_empty(), "owner {o} contains another module");
             Ok(r)
         }
+        (Owner::DefModule, Some(o)) => {
+            let heads = tokens(lang, src, all, "defmodule ");
+            let [at] = heads[..] else {
+                return Err(format!("{} defmodule declarations, not one", heads.len()));
+            };
+            ensure!(
+                src[at + 10..].starts_with(&format!("{o} do\n")),
+                "0 declarations of owner defmodule {o}"
+            );
+            let (_, closing) = suite(lang, src, at, o)?;
+            ensure!(word_at(src, closing, "end"), "defmodule {o} does not close");
+            Ok(line_start(src, coords(src, at).0)?..closing + 3)
+        }
     }
 }
 
@@ -1002,23 +1161,24 @@ fn check_site<'a>(
         !in_trivia(lang, src, entry.start, at),
         "{id}: bound terminal is inside a comment or literal"
     );
+    let open = open(lang);
     ensure!(
-        src[at..].starts_with(&format!("{}(", b.sink)) && !is_ident(src.as_bytes()[at - 1]),
+        src[at..].starts_with(&format!("{}{open}", b.sink)) && !is_ident(src.as_bytes()[at - 1]),
         "{id}: no {:?} call token at {}:{}",
         b.sink,
         b.line,
         b.column
     );
     ensure!(
-        b.site.ends_with(&format!("{}(", b.sink))
+        b.site.ends_with(&format!("{}{open}", b.sink))
             && src[start..].starts_with(&b.site)
-            && start + b.site.len() == at + b.sink.len() + 1,
+            && start + b.site.len() == at + b.sink.len() + open.len(),
         "{id}: site {:?} does not span {}:{} to the terminal",
         b.site,
         b.line,
         b.call_column
     );
-    let end = close(lang, src, at + b.sink.len()).map_err(|e| format!("{id}: {e}"))?;
+    let end = call_end(lang, src, start, at + b.sink.len()).map_err(|e| format!("{id}: {e}"))?;
 
     let terminals: Vec<_> = calls.iter().filter(|c| c.role == Role::Terminal).collect();
     let [t] = terminals[..] else {
@@ -1297,12 +1457,13 @@ fn check_calls(lang: &Lang, b: &Binding, src: &str, ix: &SyntaxIndex, bound: &Bo
             }
         }
     }
-    // Other calls precede the terminal, are its arguments, or carry the do
-    // block that contains it.
+    // Other calls precede the terminal, are its arguments, carry the do
+    // block that contains it, or are a Bash `return <status>`.
     for c in &bound.calls {
         let t = &terminal.span;
         ensure!(
             c.role == Role::Terminal
+                || (c.role == Role::Other && bash_return(lang, &src[c.span.clone()]))
                 || c.span.end <= t.start
                 || (t.start < c.span.start && c.span.end < t.end)
                 || (terminal.nested
@@ -1387,18 +1548,25 @@ fn load() -> Vec<Corpus> {
         .collect()
 }
 
+fn by_id(bindings: &[Binding], id: &str) -> Binding {
+    bindings.iter().find(|b| b.id == id).unwrap().clone()
+}
+
 fn pins<'l>(lang: &'l Lang, b: &Binding) -> &'l [Pin] {
     expect_for(lang, &b.id).unwrap().pins
 }
 
 // ------------------------------------------------------------------- tests
 
-/// Exact calls outside every entry, by name: Ruby's `include Auth` is owned
-/// by the module key. Imports, the TSX type alias and the JSX element add
-/// none.
+/// Exact calls outside every entry, by name: Ruby's `include Auth`, Lua's
+/// three `require` calls and Bash's two `source` commands are owned by the
+/// module key. Imports, Elixir `import` and `alias`, the TSX type alias and
+/// the JSX element add none.
 fn outside_calls(lang: &Lang) -> &'static [&'static str] {
     match lang.grammar {
         "ruby" => &["include"],
+        "lua" => &["require", "require", "require"],
+        "bash" => &["source", "source"],
         _ => &[],
     }
 }
@@ -1416,7 +1584,7 @@ fn corpus_bound_sites() {
         eprintln!("{}: terminal site keys {}", c.lang.grammar, mine.len());
         assert_eq!(mine.len(), 20, "{}", c.lang.grammar);
     }
-    assert_eq!(keys.len(), 100);
+    assert_eq!(keys.len(), 180);
 }
 
 #[test]
@@ -1429,7 +1597,8 @@ fn corpus_owner_chains() {
             check_owner(c.lang, b, &c.index, &bound).unwrap();
             let symbol = bound.key.function().qualified_symbol();
             if symbol.contains("::") {
-                // Only a Ruby `do` block owns a terminal, one level deep.
+                // Only a Ruby `do` block or an Elixir `fn` closure owns a
+                // terminal, one level deep.
                 assert_eq!(symbol, format!("{}::<anon>", b.entry), "{g} {}", b.id);
                 nested += 1;
             }
@@ -1440,7 +1609,7 @@ fn corpus_owner_chains() {
                 b.id
             );
         }
-        let expected_nested = if g == "ruby" { 2 } else { 0 };
+        let expected_nested = if matches!(g, "ruby" | "elixir") { 2 } else { 0 };
         eprintln!("{g}: terminals owned by a nested block {nested}");
         assert_eq!(nested, expected_nested, "{g}");
         let entries: BTreeSet<_> = c.bindings.iter().map(|b| &b.entry).collect();
@@ -1517,12 +1686,74 @@ fn corpus_guard_calls() {
         );
         // PHP calls its shadowing local as a variable function: dynamic.
         // Ruby adds two `each` calls and three `id` calls without parentheses.
+        // Elixir has the two `Enum` loops, three `Map.get` reads and the
+        // anonymous lookup call, and its shadowing local is called with
+        // `.( )`: dynamic. Lua adds two `ipairs` calls and has no try arm.
+        // Bash has 28 `return` commands, `:` and the lookup command, no try
+        // arm, and its shadowing local holds a command name: dynamic.
         let expected = match g {
             "php" => (20, 7, 2, 3, 1),
             "ruby" => (21, 7, 1, 3, 6),
-            _ => (21, 7, 1, 3, 1),
+            "elixir" => (20, 7, 2, 3, 7),
+            "lua" => (21, 5, 1, 3, 3),
+            "bash" => (20, 5, 2, 3, 30),
+            "javascript" | "tsx" | "python" | "dart" => (21, 7, 1, 3, 1),
+            _ => unreachable!("{g}"),
         };
         assert_eq!((guards, arms, dynamic, loaders, other), expected, "{g}");
+        // Lua and Bash guards test the checker's result: every checker-like
+        // call except the one whose result is kept is written
+        // `if not <call> then` or `if ! <call>; then`.
+        let polarity = match g {
+            "lua" => Some(("if not ", " then")),
+            "bash" => Some(("if ! ", "; then")),
+            _ => None,
+        };
+        if let Some((before, after)) = polarity {
+            let mut tested = 0;
+            for b in c.bindings.iter().filter(|b| b.id != "failure_exits") {
+                let bound = check_site(c.lang, b, pins(c.lang, b), &c.source, &c.index).unwrap();
+                for d in bound
+                    .calls
+                    .iter()
+                    .filter(|d| matches!(d.role, Role::Guard | Role::Dynamic))
+                {
+                    let line = line_text(&c.source, coords(&c.source, d.span.start).0).unwrap();
+                    assert_eq!(
+                        c.source[line.start..d.span.start].trim_start(),
+                        before,
+                        "{g} {}",
+                        b.id
+                    );
+                    assert_eq!(&c.source[d.span.end..line.end], after, "{g} {}", b.id);
+                    tested += 1;
+                }
+            }
+            let kept = pins(c.lang, &by_id(&c.bindings, "failure_exits"));
+            let kept_line = kept.iter().find(|x| x.role == Role::Guard).unwrap().line;
+            let text = &c.source[line_text(&c.source, kept_line).unwrap()];
+            assert!(!text.contains(before.trim_end()), "{g}: {text}");
+            // 22 checker-like calls, less the one whose result is kept.
+            assert_eq!(tested, 21, "{g}");
+        }
+        // Without A-6n, Elixir field reads are spelled as `Map.get` calls, so
+        // no call on `doc`, `other` or `hooks` is indexed.
+        if g == "elixir" {
+            for k in &c.index.calls {
+                let pair = (k.name.as_deref(), k.qualifier.as_deref());
+                assert!(
+                    !matches!(
+                        pair,
+                        (Some("id"), Some("doc" | "other")) | (Some("lookup"), Some("hooks"))
+                    ),
+                    "{g}: {pair:?}"
+                );
+            }
+        }
+        // Bash has no receivers: nothing is a qualifier.
+        if g == "bash" {
+            assert!(c.index.calls.iter().all(|k| k.qualifier.is_none()), "{g}");
+        }
     }
 }
 
@@ -1547,7 +1778,7 @@ fn corpus_batch_equivalence() {
     ));
     let single: Vec<_> = files.iter().map(|&(g, p, s)| index(g, p, s)).collect();
     let n = files.len();
-    assert_eq!(n, 6);
+    assert_eq!(n, 10);
     for shift in 0..n {
         for reverse in [false, true] {
             let mut order: Vec<usize> = (0..n).map(|i| (i + shift) % n).collect();
@@ -1661,6 +1892,115 @@ fn block_extent_rules() {
     assert_eq!(&src[r], "{ g('}'); /* } */ }");
     let r = block(js, src, 0..src.len(), Block::Else("if (a)")).unwrap();
     assert_eq!(&src[r], "{ h(); }");
+    let lua = &corpus_owners_b::lua::LANG;
+    let bash = &corpus_owners_b::bash::LANG;
+    let elixir = &corpus_owners_b::elixir::LANG;
+    let dart = &corpus_owners_b::dart::LANG;
+    // `--` starts a comment in Lua only, and `#` does not in Lua or Dart.
+    let src = "x -- f(\n";
+    assert!(in_trivia(lua, src, 0, 5));
+    for lang in [js, python, ruby, php, elixir, dart, bash] {
+        assert!(!in_trivia(lang, src, 0, 5), "{}", lang.grammar);
+    }
+    let src = "x # f(\n";
+    for lang in [elixir, bash] {
+        assert!(in_trivia(lang, src, 0, 4), "{}", lang.grammar);
+    }
+    for lang in [lua, dart] {
+        assert!(!in_trivia(lang, src, 0, 4), "{}", lang.grammar);
+    }
+    // A Lua comment line inside a suite neither ends nor opens it.
+    let src = "function M.f()\n    if a then\n        -- c\n        g()\n    end\nend\n";
+    let r = block(lua, src, 0..src.len(), Block::Head("if a then")).unwrap();
+    assert_eq!(src[r].trim(), "-- c\n        g()");
+    // A Bash command substitution in double quotes is code; a plain double
+    // quoted string hides its words, and under any other grammar the
+    // substitution is part of a string.
+    let src = "a=\"$(f \"$x\")\" \"g y\" h\n";
+    assert_eq!(tokens(bash, src, 0..src.len(), "f "), vec![5]);
+    assert_eq!(tokens(bash, src, 0..src.len(), "g "), Vec::<usize>::new());
+    assert_eq!(tokens(bash, src, 0..src.len(), "h"), vec![20]);
+    assert_eq!(tokens(ruby, src, 0..src.len(), "f "), Vec::<usize>::new());
+    // A Bash command ends before `)`, `;`, a pipe, a comment or the line end,
+    // without trailing spaces.
+    assert_eq!(&src[5..command_end(bash, src, 5)], "f \"$x\"");
+    for (src, words) in [
+        ("p \"$d\"; then\n", "p \"$d\""),
+        ("p \"a;b\" | q\n", "p \"a;b\""),
+        ("p \"$d\" # c\n", "p \"$d\""),
+        ("p  \n", "p"),
+    ] {
+        assert_eq!(&src[..command_end(bash, src, 0)], words, "{src:?}");
+    }
+}
+
+/// Rejection probes of a terminal owned by a nested block (a Ruby `do`
+/// block or an Elixir `fn` closure): the terminal pinned unnested, the index
+/// giving it to the entry, the block missing from the index, and an unnested
+/// terminal pinned nested. Each item is the probe, its outcome and the
+/// reason it must report.
+fn nested_probes(
+    c: &Corpus,
+    stable: &Binding,
+    straight: &Binding,
+) -> Vec<(&'static str, Check<SiteKey>, &'static str)> {
+    let lang = c.lang;
+    let run = |b: &Binding, p: &[Pin], ix: &SyntaxIndex| check_case(lang, b, p, &c.source, ix);
+    let p = pins(lang, stable);
+    let unnested: Vec<_> = p
+        .iter()
+        .map(|x| Pin {
+            nested: false,
+            ..*x
+        })
+        .collect();
+    let at = offset_of(&c.source, stable.line, stable.column).unwrap();
+    let k = c
+        .index
+        .calls
+        .iter()
+        .position(|x| x.location.offset == at)
+        .unwrap();
+    let mut owned = c.index.clone();
+    let entry_key = owned
+        .definitions
+        .iter()
+        .find(|d| d.key.qualified_symbol() == stable.entry)
+        .unwrap()
+        .key
+        .clone();
+    let old = owned.calls[k].key.clone();
+    owned.calls[k].key = SiteKey::new(entry_key, old.kind(), old.callee_hint(), old.ordinal());
+    let mut missing = c.index.clone();
+    missing
+        .definitions
+        .retain(|d| d.key.qualified_symbol() != format!("{}::<anon>", stable.entry));
+    let nested: Vec<_> = pins(lang, straight)
+        .iter()
+        .map(|x| Pin { nested: true, ..*x })
+        .collect();
+    vec![
+        (
+            "nested terminal pinned unnested",
+            run(stable, &unnested, &c.index),
+            "inside the do block",
+        ),
+        (
+            "block terminal owned by the entry",
+            run(stable, p, &owned),
+            "terminal owner",
+        ),
+        (
+            "do block not indexed",
+            run(stable, p, &missing),
+            "nested definitions",
+        ),
+        (
+            "unnested terminal pinned nested",
+            run(straight, &nested, &c.index),
+            "outside the do block",
+        ),
+    ]
 }
 
 #[test]
@@ -1709,10 +2049,18 @@ fn corpus_rejects_drift() {
             run(&m, pins(lang, &straight), &c.source, &c.index),
             "outside entry",
         );
-        // Call start on the name of a qualified call, or past an unqualified one.
+        // Call start on the name of a qualified call, or on the space before
+        // an unqualified one (Bash has no receivers).
         let mut m = sql.clone();
-        m.call_column = m.column;
-        m.site = format!("{}(", m.sink);
+        if m.call_column == m.column {
+            let at = offset_of(&c.source, m.line, m.column).unwrap();
+            assert_eq!(c.source.as_bytes()[at - 1], b' ', "{g}");
+            m.call_column -= 1;
+            m.site = format!(" {}", m.site);
+        } else {
+            m.call_column = m.column;
+            m.site = format!("{}{}", m.sink, open(lang));
+        }
         reject(
             "call start on the name",
             run(&m, pins(lang, &sql), &c.source, &c.index),
@@ -1820,8 +2168,10 @@ fn corpus_rejects_drift() {
         let text = line_text(&comment, guard_line).unwrap();
         let start = text.start + comment[text.clone()].rfind(call).unwrap();
         m.call_column = start - text.start + 1;
-        m.column = m.call_column + call.find(&format!("{}(", m.sink)).unwrap();
-        m.site = call[..=call.find('(').unwrap()].to_owned();
+        let opener = format!("{}{}", m.sink, open(lang));
+        let name = call.find(&opener).unwrap();
+        m.column = m.call_column + name;
+        m.site = call[..name + opener.len()].to_owned();
         reject(
             "terminal in a comment",
             run(&m, pins(lang, &straight), &comment, &ix),
@@ -1940,7 +2290,12 @@ fn corpus_rejects_drift() {
         );
         let mut ix = c.index.clone();
         let k = slot(&ix, &sql);
-        ix.calls[k].location.offset = ix.calls[k].span.start;
+        // The name token moved to the call start, or off an unqualified name.
+        if ix.calls[k].location.offset == ix.calls[k].span.start {
+            ix.calls[k].location.offset += 1;
+        } else {
+            ix.calls[k].location.offset = ix.calls[k].span.start;
+        }
         reject(
             "indexed name location",
             run(&sql, pins(lang, &sql), &c.source, &ix),
@@ -1979,13 +2334,15 @@ fn corpus_rejects_drift() {
             run(&m, pins(lang, &sql), &c.source, &c.index),
             "site",
         );
-        // A callee pinned without its receiver is not a call token.
+        // A callee pinned without its receiver (or, unqualified, without its
+        // first byte) is not a call token.
         let p: Vec<_> = pins(lang, &sql)
             .iter()
             .map(|x| {
                 if x.role == Role::Terminal {
+                    let bare = x.callee.rsplit(['.', ':', '>']).next().unwrap();
                     Pin {
-                        callee: x.callee.rsplit(['.', ':', '>']).next().unwrap(),
+                        callee: if bare == x.callee { &bare[1..] } else { bare },
                         ..*x
                     }
                 } else {
@@ -2126,9 +2483,14 @@ fn corpus_rejects_drift() {
             "incomplete",
         );
         // The else arm rewritten as another conditional on the same line.
+        // `elsif 1` is a command in Bash and a call in Elixir; Lua needs its
+        // own keyword.
         let (from, to, reason) = match lang.layout {
             Layout::Braces => ("} else {", "} else if (1) {", "opening brace"),
             Layout::Indent { colon: true } => ("else:", "elif 1:", "has no else"),
+            Layout::Indent { colon: false } if g == "lua" => {
+                ("else", "elseif true then", "has no else")
+            }
             Layout::Indent { colon: false } => ("else", "elsif 1", "has no else"),
         };
         let (src, ix) = edit(&c, &both.entry, &[(from, to)]);
@@ -2249,58 +2611,9 @@ fn corpus_rejects_drift() {
                 5
             }
             "ruby" => {
-                let stable = by("stable_loop");
-                let p = pins(lang, &stable);
-                // The nested terminal pinned as owned by the entry.
-                let unnested: Vec<_> = p
-                    .iter()
-                    .map(|x| Pin {
-                        nested: false,
-                        ..*x
-                    })
-                    .collect();
-                reject(
-                    "nested terminal pinned unnested",
-                    run(&stable, &unnested, &c.source, &c.index),
-                    "inside the do block",
-                );
-                // The index giving the block's terminal to the entry.
-                let k = slot(&c.index, &stable);
-                let mut ix = c.index.clone();
-                let entry_key = ix
-                    .definitions
-                    .iter()
-                    .find(|d| d.key.qualified_symbol() == stable.entry)
-                    .unwrap()
-                    .key
-                    .clone();
-                let old = ix.calls[k].key.clone();
-                ix.calls[k].key =
-                    SiteKey::new(entry_key, old.kind(), old.callee_hint(), old.ordinal());
-                reject(
-                    "block terminal owned by the entry",
-                    run(&stable, p, &c.source, &ix),
-                    "terminal owner",
-                );
-                // The do block missing from the index.
-                let mut ix = c.index.clone();
-                ix.definitions
-                    .retain(|d| d.key.qualified_symbol() != format!("{}::<anon>", stable.entry));
-                reject(
-                    "do block not indexed",
-                    run(&stable, p, &c.source, &ix),
-                    "nested definitions",
-                );
-                // An unnested terminal pinned as nested.
-                let nested: Vec<_> = pins(lang, &straight)
-                    .iter()
-                    .map(|x| Pin { nested: true, ..*x })
-                    .collect();
-                reject(
-                    "unnested terminal pinned nested",
-                    run(&straight, &nested, &c.source, &c.index),
-                    "outside the do block",
-                );
+                for (what, result, reason) in nested_probes(&c, &by("stable_loop"), &straight) {
+                    reject(what, result, reason);
+                }
                 // The modifier changed on the same line.
                 let (src, ix) = edit(&c, &one.entry, &[(" if urgent", " unless urgent")]);
                 let ix = rejecting(lang, "modifier changed", false, ix)
@@ -2347,6 +2660,198 @@ fn corpus_rejects_drift() {
                     );
                 }
                 10
+            }
+            "elixir" => {
+                // The scanner does not model interpolation, sigils, heredocs,
+                // pipes or captures; the corpus writes none.
+                for form in ["#{", "~", "\"\"\"", "|>", "&"] {
+                    assert!(!c.source.contains(form), "{g}: {form:?}");
+                }
+                for (what, result, reason) in nested_probes(&c, &by("stable_loop"), &straight) {
+                    reject(what, result, reason);
+                }
+                // The closure call pinned as a plain call has no block.
+                let stable = by("stable_loop");
+                let plain: Vec<_> = pins(lang, &stable)
+                    .iter()
+                    .map(|x| match x.shape {
+                        Shape::FnBlock => Pin {
+                            shape: Shape::Paren,
+                            ..*x
+                        },
+                        _ => *x,
+                    })
+                    .collect();
+                reject(
+                    "fn closure pinned as a plain call",
+                    run(&stable, &plain, &c.source, &c.index),
+                    "outside the do block",
+                );
+                // The anonymous call through a local is dynamic, and `apply`
+                // names the reflective dispatcher.
+                for (id, what, reason) in [
+                    (
+                        "shadowed_check",
+                        "anonymous call pinned as a checker",
+                        "without a name",
+                    ),
+                    (
+                        "dynamic_call",
+                        "apply pinned as a checker",
+                        "reflective dispatcher",
+                    ),
+                ] {
+                    let b = by(id);
+                    reject(
+                        what,
+                        run(
+                            &b,
+                            &as_role(pins(lang, &b), Role::Dynamic, Role::Guard),
+                            &c.source,
+                            &c.index,
+                        ),
+                        reason,
+                    );
+                }
+                // A prefix or the last segment of the module name, a missing
+                // owner, and a second module in the file.
+                for (owner, reason) in [
+                    (Some("Docflow"), "declarations of owner"),
+                    (Some("PublishingCases"), "declarations of owner"),
+                    (None, "no owner"),
+                ] {
+                    let mut m = straight.clone();
+                    m.owner = owner.map(str::to_owned);
+                    reject(
+                        &format!("owner {owner:?}"),
+                        run(&m, pins(lang, &straight), &c.source, &c.index),
+                        reason,
+                    );
+                }
+                let first = c.source.lines().next().unwrap();
+                assert!(first.starts_with("# "), "{g}: {first}");
+                let (src, ix) = edit(&c, "", &[(first, "defmodule Extra do end")]);
+                let ix = rejecting(lang, "second module", false, ix)
+                    .unwrap()
+                    .unwrap();
+                assert!(ix.complete, "{g}");
+                reject(
+                    "second module",
+                    run(&straight, pins(lang, &straight), &src, &ix),
+                    "defmodule declarations",
+                );
+                11
+            }
+            "dart" => {
+                // No triple-quoted strings or cascades, and `$` only in raw
+                // strings.
+                for form in ["'''", "\"\"\"", ".."] {
+                    assert!(!c.source.contains(form), "{g}: {form:?}");
+                }
+                for (i, _) in c.source.match_indices('$') {
+                    let line = line_text(&c.source, coords(&c.source, i).0).unwrap();
+                    let quote = c.source[line.start..i].rfind('"').unwrap() + line.start;
+                    assert_eq!(c.source.as_bytes()[quote - 1], b'r', "{g}: $ at {i}");
+                }
+                let dynamic = by("dynamic_call");
+                reject(
+                    "indexed callee pinned as a checker",
+                    run(
+                        &dynamic,
+                        &as_role(pins(lang, &dynamic), Role::Dynamic, Role::Guard),
+                        &c.source,
+                        &c.index,
+                    ),
+                    "without a name",
+                );
+                1
+            }
+            "lua" => {
+                // Long brackets are not modeled; the corpus writes none.
+                for form in ["[[", "[=", "--["] {
+                    assert!(!c.source.contains(form), "{g}: {form:?}");
+                }
+                let dynamic = by("dynamic_call");
+                reject(
+                    "indexed callee pinned as a checker",
+                    run(
+                        &dynamic,
+                        &as_role(pins(lang, &dynamic), Role::Dynamic, Role::Guard),
+                        &c.source,
+                        &c.index,
+                    ),
+                    "without a name",
+                );
+                1
+            }
+            "bash" => {
+                // No backslash, heredoc, backtick, `$'...'` string or eval.
+                for form in ["\\", "<<", "`", "$'", "eval"] {
+                    assert!(!c.source.contains(form), "{g}: {form:?}");
+                }
+                let dynamic = by("dynamic_call");
+                reject(
+                    "expansion pinned as a checker",
+                    run(
+                        &dynamic,
+                        &as_role(pins(lang, &dynamic), Role::Dynamic, Role::Guard),
+                        &c.source,
+                        &c.index,
+                    ),
+                    "without a name",
+                );
+                // Only `return <status>` may follow the terminal: the control
+                // appends one and is accepted, the probe appends `true`.
+                let line = pins(lang, &straight).last().unwrap().line;
+                for (text, callee, rejected) in
+                    [("; return 0", "return", false), ("; true", "true", true)]
+                {
+                    let src = append_to_line(&c.source, line, text);
+                    let ix = index_at(&c.path, &src).unwrap();
+                    let mut p = pins(lang, &straight).to_vec();
+                    p.push(other(line, callee).command());
+                    let result = run(&straight, &p, &src, &ix);
+                    if rejected {
+                        reject("command after the terminal", result, "follows the terminal");
+                    } else {
+                        result.unwrap();
+                    }
+                }
+                // A declaration written `name() {` is not the bound form.
+                let (src, ix) = edit(&c, "", &[("function straight {", "function straight() {")]);
+                let ix = rejecting(lang, "declaration with parentheses", false, ix)
+                    .unwrap()
+                    .unwrap();
+                assert!(ix.complete, "{g}");
+                reject(
+                    "declaration with parentheses",
+                    run(&straight, pins(lang, &straight), &src, &ix),
+                    "declarations",
+                );
+                // A call inside a command substitution is indexed and must be
+                // pinned.
+                let shadowed = by("shadowed_check");
+                let p = pins(lang, &shadowed);
+                let k = p.iter().position(|x| x.callee == "hooks_lookup").unwrap();
+                reject(
+                    "substitution call unpinned",
+                    run(&shadowed, &drop(p, k), &c.source, &c.index),
+                    "indexed calls in the entry",
+                );
+                // The checker pinned as a parenthesized call is not a call token.
+                let paren: Vec<_> = pins(lang, &straight)
+                    .iter()
+                    .map(|x| Pin {
+                        shape: Shape::Paren,
+                        ..*x
+                    })
+                    .collect();
+                reject(
+                    "command pinned as a parenthesized call",
+                    run(&straight, &paren, &c.source, &c.index),
+                    "occurrences",
+                );
+                5
             }
             "python" => {
                 // The terminal dedented out of its function: owned by the
