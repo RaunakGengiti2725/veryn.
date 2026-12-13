@@ -230,13 +230,21 @@ fn valid(
         }
     }
     for c in children.iter().filter(|c| !c.inert) {
-        if let Some(name) = c.field
+        if super::admission::wave(a.grammar) && matches!(rule.kind, Kind::Call | Kind::Member) {
+            if !matches!(c.node.kind(), "line_comment" | "block_comment")
+                && role(Some(rule), hook, c) == Role::Other
+            {
+                return false;
+            }
+        } else if let Some(name) = c.field
             && c.node.is_named()
             && !rule.fields.iter().any(|f| f.0 == name)
         {
             return false;
         }
-        if (c.node.kind() == "async" && asynchronous)
+        // Keep the suspension tokens unsupported in the child owner.
+        if (rule.node == "generator_function" && matches!(c.node.kind(), "*" | "async"))
+            || (c.node.kind() == "async" && asynchronous)
             || (c.node.kind() == "await"
                 && (rule.kind == Kind::Await
                     || (a.grammar == super::Grammar::Python && c.node.is_named())))
@@ -289,9 +297,34 @@ fn valid(
                 == 1
         }
         // Python may recover a missing suite as an error-free empty block.
-        "block" => children
+        "block" if a.grammar == super::Grammar::Python => children
             .iter()
             .any(|c| c.node.is_named() && !c.node.is_extra() && !c.node.is_missing()),
+        "object" => {
+            let mut methods = 0;
+            for c in children
+                .iter()
+                .filter(|c| !c.node.is_extra() && c.node.is_named())
+            {
+                if c.node.kind() != "method_definition" {
+                    return false;
+                }
+                let parts = self::children(c.node);
+                if !parts
+                    .iter()
+                    .filter(|p| !p.node.is_extra())
+                    .all(|p| match p.field {
+                        Some("name") => matches!(p.node.kind(), "property_identifier" | "string"),
+                        Some("parameters" | "body") => true,
+                        _ => false,
+                    })
+                {
+                    return false;
+                }
+                methods += 1;
+            }
+            methods > 0
+        }
         "array" | "list" | "tuple" => {
             let mut element = true;
             for c in children.iter().filter(|c| !c.node.is_extra()) {
@@ -645,7 +678,11 @@ pub(super) fn collect_with(
                 {
                     Kind::Trivia
                 }
-                (Some(Kind::Function), "async") => Kind::Trivia,
+                (Some(Kind::Function), "async")
+                    if parent.is_some_and(|p| operations[p].syntax != "generator_function") =>
+                {
+                    Kind::Trivia
+                }
                 (Some(Kind::Transparent), "finally")
                 | (Some(Kind::Try), "try")
                 | (Some(Kind::Handler), "catch" | "except" | "as")

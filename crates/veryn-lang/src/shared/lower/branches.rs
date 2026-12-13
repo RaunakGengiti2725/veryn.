@@ -12,7 +12,7 @@ pub(super) enum Task {
     Resume(usize, Vec<cleanup::Site>),
     Dispatch(usize, Option<Operand>),
     Match(usize, Option<Operand>),
-    Propagate(usize, Operand),
+    Propagate(usize, Option<Operand>),
     Delete(LocalId),
     Visit(usize),
     Step(usize),
@@ -221,7 +221,13 @@ impl<'a> State<'a> {
                 _ if !self.live => continue,
                 Dispatch(i, payload) => self.dispatch(t, i, payload, &mut stack)?,
                 Match(i, payload) => self.match_clause(t, i, payload, &mut stack)?,
-                Propagate(i, payload) => self.raise(t, i, payload)?,
+                Propagate(i, payload) => {
+                    let value = match payload {
+                        Some(value) => value,
+                        None => self.opaque_exception(t, i)?,
+                    };
+                    self.raise(t, i, value)?;
+                }
                 Header(node) => {
                     // A handler can delete a previously initialized name on a
                     // back edge or a break. Exclude it before the first test,

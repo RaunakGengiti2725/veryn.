@@ -2,8 +2,9 @@
 //!
 //! The corpus is inert data: nothing is executed or parsed as a language here.
 //! These tests check the shared scenario catalog, the per-grammar bindings and
-//! their byte coordinates, and the comparison of recorded outcomes. No frontend
-//! is connected yet, so every lane is explicitly `NotRun` and nothing passes.
+//! their byte coordinates, and the comparison of recorded outcomes. The Oxc
+//! lane runs the cold TypeScript route on every scenario (`conformance/oxc.rs`);
+//! the tree-sitter lanes are not connected yet and stay explicitly `NotRun`.
 //! Synthetic reports below exercise the comparison only.
 #[path = "conformance/bindings.rs"]
 mod bindings;
@@ -11,12 +12,15 @@ mod bindings;
 mod catalog;
 #[path = "conformance/mutations.rs"]
 mod mutations;
+#[path = "conformance/oxc.rs"]
+mod oxc;
 #[path = "conformance/results.rs"]
 mod results;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
+use std::sync::OnceLock;
 
 use veryn_core::evidence::EvidenceClass;
 
@@ -29,7 +33,7 @@ const CORPUS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/confor
 
 /// The reviewed catalog. Changing any expected verdict, cause, evidence kind,
 /// feature or control set changes this digest.
-const CATALOG_DIGEST: &str = "daa29a44f1a33a6b95010a11e1a19314ea36fb293ecfac218d97fdfa4d9f9566";
+const CATALOG_DIGEST: &str = "4ea8504a6b13b5d6619404d8522a8f1a20f79384939838adb1e776bc27a6b188";
 
 /// Digest of the rendered all-`NotRun` inventory.
 const INVENTORY_RENDER_DIGEST: &str =
@@ -144,6 +148,27 @@ fn exact_report(catalog: &Catalog, case: &Case) -> Report {
         }
     }
     report
+}
+
+/// The Oxc lane's observations, one route run per scenario, shared by the
+/// tests that only read them.
+fn oxc_observations(corpus: &Corpus, catalog: &Catalog, bound: &[Bindings]) -> Vec<Observation> {
+    static RUN: OnceLock<Vec<Observation>> = OnceLock::new();
+    RUN.get_or_init(|| {
+        let ids: Vec<&str> = catalog.sorted_ids().collect();
+        oxc::observe(corpus, bound, &ids)
+    })
+    .clone()
+}
+
+/// The measured matrix: the inventory with the Oxc lane's placeholders
+/// replaced by `oxc` observations. The tree-sitter lanes stay `NotRun`.
+fn measured(catalog: &Catalog, bound: &[Bindings], oxc: Vec<Observation>) -> Vec<Observation> {
+    results::inventory(catalog, bound)
+        .into_iter()
+        .filter(|o| o.lane != OXC)
+        .chain(oxc)
+        .collect()
 }
 
 /// The inventory with `lanes` replaced by exact synthetic reports.
@@ -282,7 +307,7 @@ fn complete_bindings() {
     }
     assert_eq!(unique.len(), 380, "380 unique case bindings");
     let paths: BTreeSet<&str> = corpus.keys().map(String::as_str).collect();
-    assert_eq!(paths.len(), 2 + 2 * 19, "no extra corpus files");
+    assert_eq!(paths.len(), 3 + 2 * 19, "no extra corpus files");
 
     // The Oxc lane reuses the TypeScript bindings; TSX is bound on its own.
     let ts = case(&bound, "typescript", "straight");
@@ -450,7 +475,7 @@ fn reject_mutations() {
 
 #[test]
 fn matrix_all_lanes() {
-    let (_, catalog, bound) = corpus_ok();
+    let (corpus, catalog, bound) = corpus_ok();
     let lanes = results::lanes();
     assert_eq!(lanes.len(), 20);
     assert!(
@@ -485,12 +510,23 @@ fn matrix_all_lanes() {
         };
         assert!(!reason.trim().is_empty());
     }
-    let rows = results::evaluate(&catalog, &bound, &inventory).expect("inventory evaluates");
+    assert_eq!(
+        counts(&results::evaluate(&catalog, &bound, &inventory).expect("inventory evaluates")),
+        BTreeMap::from([(State::NotRun, 400)]),
+        "the inventory alone has zero passes"
+    );
+    let oxc = oxc_observations(&corpus, &catalog, &bound);
+    let rows = results::evaluate(&catalog, &bound, &measured(&catalog, &bound, oxc))
+        .expect("measured matrix evaluates");
     assert_eq!(rows.len(), 400);
     assert_eq!(
         counts(&rows),
-        BTreeMap::from([(State::NotRun, 400)]),
-        "zero actual passes"
+        BTreeMap::from([
+            (State::Passed, 18),
+            (State::Failed, 2),
+            (State::NotRun, 380)
+        ]),
+        "only the Oxc lane runs"
     );
     for l in &lanes {
         assert_eq!(
@@ -520,15 +556,25 @@ fn matrix_all_lanes() {
         row(&rows, TS, "straight").detail,
         "adapter not connected to the conformance harness"
     );
+    let placeholder = inventory
+        .iter()
+        .find(|o| o.lane == OXC && o.id == "straight")
+        .expect("Oxc placeholder");
+    assert_eq!(
+        placeholder.outcome,
+        Outcome::NotRun("Oxc route not connected to the conformance harness".into()),
+        "the inventory placeholder the Oxc lane replaces"
+    );
+    assert_eq!(row(&rows, OXC, "straight").state, State::Passed);
     assert_eq!(
         row(&rows, OXC, "straight").detail,
-        "Oxc route not connected to the conformance harness"
+        "proof at the bound checker"
     );
 }
 
 #[test]
 fn missing_is_not_passed() {
-    let (_, catalog, bound) = corpus_ok();
+    let (corpus, catalog, bound) = corpus_ok();
     let perfect = synthetic(&catalog, &bound, &[TS]);
     // Skipping any single row rejects the matrix rather than passing it.
     for skip in [0, 150, 399] {
@@ -594,6 +640,235 @@ fn missing_is_not_passed() {
         results::evaluate(&catalog, &unbound, &obs)
             .expect_err("unbound")
             .contains("unbound case")
+    );
+    // The Oxc adapter path fails closed the same way: a dropped, duplicated or
+    // unknown-case Oxc observation rejects the measured matrix.
+    let oxc = oxc_observations(&corpus, &catalog, &bound);
+    results::evaluate(&catalog, &bound, &measured(&catalog, &bound, oxc.clone()))
+        .expect("control: the measured matrix evaluates");
+    let mut dropped = oxc.clone();
+    let gone = dropped.remove(7);
+    let err = results::evaluate(&catalog, &bound, &measured(&catalog, &bound, dropped))
+        .expect_err("dropped Oxc row");
+    assert!(
+        err.contains("missing observation") && err.contains(&gone.id),
+        "{err}"
+    );
+    let mut doubled = oxc.clone();
+    doubled.push(oxc[0].clone());
+    let err = results::evaluate(&catalog, &bound, &measured(&catalog, &bound, doubled))
+        .expect_err("duplicate Oxc row");
+    assert!(err.contains("duplicate observation"), "{err}");
+    let mut foreign = oxc.clone();
+    foreign.extend(oxc::observe(&corpus, &bound, &["no_such_case"]));
+    assert!(matches!(&foreign[20].outcome, Outcome::Unsupported(r) if !r.trim().is_empty()));
+    let err = results::evaluate(&catalog, &bound, &measured(&catalog, &bound, foreign))
+        .expect_err("unknown Oxc case");
+    assert!(err.contains("foreign scenario"), "{err}");
+}
+
+#[test]
+fn oxc_lane_runs_every_scenario() {
+    let (corpus, catalog, bound) = corpus_ok();
+    let oxc = oxc_observations(&corpus, &catalog, &bound);
+    let ids: Vec<&str> = catalog.sorted_ids().collect();
+    assert_eq!(oxc.len(), 20);
+    assert_eq!(oxc.iter().map(|o| o.id.as_str()).collect::<Vec<_>>(), ids);
+    for o in &oxc {
+        assert_eq!(o.lane, OXC, "{}", o.id);
+        match &o.outcome {
+            Outcome::Reported(_) => {}
+            Outcome::Unsupported(reason) => assert!(!reason.trim().is_empty(), "{}", o.id),
+            Outcome::NotRun(reason) => panic!("{}: Oxc row not run: {reason}", o.id),
+        }
+    }
+    let rows = results::evaluate(&catalog, &bound, &measured(&catalog, &bound, oxc))
+        .expect("measured matrix evaluates");
+    let tree_sitter: Vec<&Row> = rows
+        .iter()
+        .filter(|r| r.lane.frontend == Frontend::TreeSitter)
+        .collect();
+    assert_eq!(tree_sitter.len(), 380);
+    for r in tree_sitter {
+        assert_eq!(r.state, State::NotRun, "{} {}", r.lane.name(), r.id);
+        assert_eq!(
+            r.detail,
+            "adapter not connected to the conformance harness",
+            "{} {}",
+            r.lane.name(),
+            r.id
+        );
+    }
+}
+
+/// The Oxc lane as measured on the reviewed corpus, (scenario, state, detail).
+const OXC_MEASURED: [(&str, State, &str); 20] = [
+    ("alias", State::Passed, "proof at the bound checker"),
+    ("both_arms", State::Passed, "proof at the bound checker"),
+    ("distinct_join", State::Passed, "exact causes"),
+    ("dynamic_call", State::Passed, "exact causes"),
+    ("failure_exits", State::Passed, "proof at the bound checker"),
+    (
+        "failure_swallowed",
+        State::Passed,
+        "definite missing-step witness",
+    ),
+    (
+        "imported_check",
+        State::Passed,
+        "proof at the bound checker",
+    ),
+    // A missed proof: the route models only awaited loader results, and this
+    // case loads synchronously, so it stays a candidate.
+    (
+        "loader_equal",
+        State::Failed,
+        "verdict StaticCandidate, expected EstablishedUnderModel",
+    ),
+    (
+        "loader_other",
+        State::Failed,
+        "paired controls not passed: loader_equal",
+    ),
+    ("loop_rebound", State::Passed, "exact causes"),
+    ("one_arm", State::Passed, "definite missing-step witness"),
+    ("rebound", State::Passed, "definite missing-step witness"),
+    ("shadowed_check", State::Passed, "exact causes"),
+    ("sql_key", State::Passed, "proof at the bound checker"),
+    ("sql_nonliteral", State::Passed, "exact causes"),
+    (
+        "sql_wrong_key",
+        State::Passed,
+        "definite missing-step witness",
+    ),
+    ("stable_loop", State::Passed, "proof at the bound checker"),
+    ("straight", State::Passed, "proof at the bound checker"),
+    (
+        "wrong_principal",
+        State::Passed,
+        "definite missing-step witness",
+    ),
+    (
+        "wrong_resource",
+        State::Passed,
+        "definite missing-step witness",
+    ),
+];
+
+#[test]
+fn oxc_lane_matches_measured_states() {
+    let (corpus, catalog, bound) = corpus_ok();
+    let oxc = oxc_observations(&corpus, &catalog, &bound);
+    let rows = results::evaluate(&catalog, &bound, &measured(&catalog, &bound, oxc))
+        .expect("measured matrix evaluates");
+    let got: Vec<(&str, State, &str)> = rows
+        .iter()
+        .filter(|r| r.lane == OXC)
+        .map(|r| (r.id.as_str(), r.state, r.detail.as_str()))
+        .collect();
+    assert_eq!(got, OXC_MEASURED);
+}
+
+#[test]
+fn oxc_lane_never_proves_a_non_proof_case() {
+    let (corpus, catalog, bound) = corpus_ok();
+    let mut proofs = 0;
+    for o in oxc_observations(&corpus, &catalog, &bound) {
+        let expected = catalog.get(&o.id).expect("scenario").expected;
+        let Outcome::Reported(report) = &o.outcome else {
+            continue;
+        };
+        if expected == Expected::EstablishedUnderModel {
+            proofs += usize::from(report.verdict == EvidenceClass::EstablishedUnderModel);
+        } else {
+            assert_ne!(
+                report.verdict,
+                EvidenceClass::EstablishedUnderModel,
+                "{}: proof on a {expected:?} case",
+                o.id
+            );
+        }
+    }
+    // Control: the check is not vacuous; the route does prove the proof cases
+    // it can model.
+    assert_eq!(proofs, 7);
+}
+
+/// The checked-in result matrix (`fixtures/conformance/matrix.tsv`).
+const MATRIX: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/conformance/matrix.tsv"
+);
+
+/// Set to `1` to rewrite `matrix.tsv`. A bless run always fails.
+const BLESS_MATRIX: &str = "VERYN_BLESS_MATRIX";
+
+const REGENERATE_MATRIX: &str = "VERYN_BLESS_MATRIX=1 cargo test -p veryn-verify \
+     --test conformance matrix_file_is_current, then rerun without the variable";
+
+/// The public feature-by-language matrix is the exact render of the full
+/// measured run, never a hand-edited table. Drift fails; a missing file fails.
+#[test]
+fn matrix_file_is_current() {
+    let bless = std::env::var(BLESS_MATRIX).as_deref() == Ok("1");
+    let mut corpus = load_corpus();
+    if bless {
+        // Only a bless run may start without the file; it still fails below.
+        corpus.entry("matrix.tsv".to_owned()).or_default();
+    }
+    let (catalog, bound) = check(&corpus).unwrap_or_else(|e| panic!("corpus rejected: {e}"));
+    let oxc = oxc_observations(&corpus, &catalog, &bound);
+    let rows = results::evaluate(&catalog, &bound, &measured(&catalog, &bound, oxc))
+        .expect("measured matrix evaluates");
+    let text = results::render(&rows);
+    if bless {
+        fs::write(MATRIX, &text).unwrap_or_else(|e| panic!("write {MATRIX}: {e}"));
+        panic!("matrix.tsv rewritten; rerun without {BLESS_MATRIX}");
+    }
+    let on_disk = fs::read(MATRIX)
+        .unwrap_or_else(|e| panic!("read {MATRIX}: {e}; regenerate with {REGENERATE_MATRIX}"));
+    assert_eq!(
+        corpus.get("matrix.tsv"),
+        Some(&on_disk),
+        "the corpus guard and the drift check read the same matrix.tsv"
+    );
+    let on_disk = String::from_utf8(on_disk).expect("matrix.tsv is UTF-8");
+    if on_disk != text {
+        let line = on_disk
+            .lines()
+            .zip(text.lines())
+            .position(|(a, b)| a != b)
+            .unwrap_or_else(|| on_disk.lines().count().min(text.lines().count()));
+        panic!(
+            "matrix.tsv differs from the measured run at line {}; regenerate with {REGENERATE_MATRIX}",
+            line + 1
+        );
+    }
+}
+
+#[test]
+fn oxc_lane_is_repeatable() {
+    let (corpus, catalog, bound) = corpus_ok();
+    let ids: Vec<&str> = catalog.sorted_ids().collect();
+    let mut reversed = ids.clone();
+    reversed.reverse();
+    let render = |oxc: Vec<Observation>| {
+        results::render(
+            &results::evaluate(&catalog, &bound, &measured(&catalog, &bound, oxc))
+                .expect("measured matrix evaluates"),
+        )
+    };
+    let first = oxc::observe(&corpus, &bound, &ids);
+    let second = oxc::observe(&corpus, &bound, &ids);
+    let mut backward = oxc::observe(&corpus, &bound, &reversed);
+    assert_eq!(first, second);
+    let text = render(first.clone());
+    assert_eq!(text, render(second));
+    assert_eq!(text, render(backward.clone()));
+    backward.reverse();
+    assert_eq!(
+        first, backward,
+        "case order does not change any observation"
     );
 }
 

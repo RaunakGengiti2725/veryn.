@@ -26,6 +26,10 @@ pub struct Lowered {
     pub gaps: Vec<Gap>,
     /// Parallel to the original calls. None includes unreachable calls.
     pub sites: Vec<Option<(usize, InstrRef)>>,
+    /// Original call indices with a kept site and an optional link on the call
+    /// itself or along its callee through transparent wrappers (including
+    /// parentheses), member receivers and call callees. Arguments never count.
+    pub optional_calls: BTreeSet<usize>,
     /// Direct literal arguments of committed calls, by original call index
     /// and zero-based positional slot. Both instruction references are local
     /// to the body named by the corresponding entry in `sites`.
@@ -59,7 +63,14 @@ pub struct Gap {
 const UNSUPPORTED: UnknownCause = UnknownCause::UnsupportedConstruct;
 
 pub fn lower(grammar: Grammar, path: &RepoPath, bytes: &[u8]) -> Result<Lowered, UnknownCause> {
-    let inventory = scope::resolve(grammar, path, bytes)?;
+    lower_with(scope::resolve(grammar, path, bytes)?, bytes)
+}
+
+pub(super) fn lower_with(
+    inventory: scope::Inventory,
+    bytes: &[u8],
+) -> Result<Lowered, UnknownCause> {
+    let grammar = inventory.mapped.index.grammar;
     let mapped = &inventory.mapped;
     let index = &mapped.index;
     let ops = &mapped.operations;
@@ -77,6 +88,15 @@ pub fn lower(grammar: Grammar, path: &RepoPath, bytes: &[u8]) -> Result<Lowered,
             {
                 groups[slot(ops[p].owner)].push(i);
             }
+        }
+    }
+    // A method using super needs a home object. Include nested arrows,
+    // which inherit the method's super binding.
+    let mut uses_super = vec![false; ops.len()];
+    for (i, op) in ops.iter().enumerate().rev() {
+        uses_super[i] |= op.syntax == "super";
+        if let Some(p) = op.parent {
+            uses_super[p] |= uses_super[i];
         }
     }
     for &i in &mapped.operand_order {
@@ -138,7 +158,18 @@ pub fn lower(grammar: Grammar, path: &RepoPath, bytes: &[u8]) -> Result<Lowered,
             }
         }
     }
+    // Reject possible bindings even in unsupported and nested scopes.
+    // Non-ASCII identifiers may normalize to the same Python name.
+    let builtin_exception = grammar == Grammar::Python
+        && !ops.iter().any(|op| {
+            op.syntax == "wildcard_import"
+                || (op.syntax == "identifier" && {
+                    let name = &source[op.span.clone()];
+                    !name.is_ascii() || (name == "Exception" && op.role != Role::ExceptionType)
+                })
+        });
     let mut tree = Tree {
+        builtin_exception,
         closures: closures::Plan::new(&inventory, source)?,
         chains: chain::Chains::new(ops, &children),
         proof: Default::default(),
@@ -233,8 +264,9 @@ pub fn lower(grammar: Grammar, path: &RepoPath, bytes: &[u8]) -> Result<Lowered,
                 if op.owner != owner
                     || (unsafe_names.contains(&i) && !tree.closures.storage.contains(&i))
                     // Lexical declarations require a new binding on every trip.
-                    || (in_loop[i] && op.syntax == "lexical_declaration")
+                    || (in_loop[i] && op.syntax == "lexical_declaration" && !tree.loop_closure(i))
                     || (!in_loop[i] && matches!(op.kind,Kind::Break|Kind::Continue))
+                    || (op.syntax == "object" && uses_super[i])
                     || op.kind == Kind::Unsupported
                     || (op.kind == Kind::Nullish && !matches!(grammar, Grammar::Typescript|Grammar::Tsx))
                     || (op.kind == Kind::Return && owner.is_none())
@@ -326,7 +358,8 @@ pub fn lower(grammar: Grammar, path: &RepoPath, bytes: &[u8]) -> Result<Lowered,
                         else {
                             return None;
                         };
-                        Some((src.operation, (at, *dst)))
+                        (ops[src.operation].syntax != "object")
+                            .then_some((src.operation, (at, *dst)))
                     })
                     .collect();
                 for (&point, src) in &body.locations {
@@ -371,10 +404,12 @@ pub fn lower(grammar: Grammar, path: &RepoPath, bytes: &[u8]) -> Result<Lowered,
         })
         .map(|(i, _)| i)
         .collect();
+    let optional_calls = tree.chains.optional_calls(ops, &sites);
     Ok(Lowered {
         inventory,
         bodies,
         sites,
+        optional_calls,
         literals,
         gaps,
         unindexed,
@@ -386,6 +421,7 @@ fn slot(owner: Option<usize>) -> usize {
 }
 
 struct Tree<'a> {
+    builtin_exception: bool,
     closures: closures::Plan,
     chains: chain::Chains,
     proof: provenance::Provenance,
@@ -397,6 +433,33 @@ struct Tree<'a> {
 }
 
 impl Tree<'_> {
+    // The initializer emits a fresh allocation on every trip. Block
+    // regions and the later-write check still constrain captured slots.
+    fn loop_closure(&self, i: usize) -> bool {
+        let mut declarations = self.children[i]
+            .iter()
+            .copied()
+            .filter(|&j| self.ops[j].kind != Kind::Trivia);
+        let Some(d) = declarations.next() else {
+            return false;
+        };
+        declarations.next().is_none()
+            && self.children[i]
+                .iter()
+                .any(|&j| self.ops[j].syntax == "const")
+            && self.ops[d].syntax == "variable_declarator"
+            && self
+                .one(d, Role::Target)
+                .is_ok_and(|j| self.ops[j].syntax == "identifier")
+            && self.one(d, Role::Value).is_ok_and(|j| {
+                self.ops[j].kind == Kind::Function
+                    && matches!(
+                        self.ops[j].syntax.as_str(),
+                        "arrow_function" | "function_expression" | "generator_function"
+                    )
+            })
+    }
+
     // Follow syntax, not the value's history. Even a local holding a
     // freshly allocated array is not itself a literal argument.
     fn literal_args(
@@ -656,7 +719,9 @@ impl<'a> State<'a> {
             return Ok(None);
         }
         let value = match op.kind {
-            Kind::Arguments if matches!(op.syntax.as_str(), "array" | "list" | "tuple") => {
+            Kind::Arguments
+                if matches!(op.syntax.as_str(), "array" | "list" | "tuple" | "object") =>
+            {
                 let elements = t
                     .parts(i, Role::Argument)
                     .map(|j| self.take(j))

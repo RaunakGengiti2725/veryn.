@@ -390,7 +390,9 @@ pub(super) fn collect(m: &MappedUnit, bytes: &[u8]) -> Result<Lexical, UnknownCa
                 };
                 scopes[i] = table.scope(key, i, Some(outer));
                 function[i] = scopes[i];
-                if t.syntax(i) == "method_definition" {
+                if t.syntax(i) == "method_definition"
+                    && !(t.syntax(p) == "object" && t.ops[p].kind == Kind::Arguments)
+                {
                     table.gap(i, Reason::Unsupported);
                 }
             }
@@ -507,7 +509,11 @@ pub(super) fn collect(m: &MappedUnit, bytes: &[u8]) -> Result<Lexical, UnknownCa
             ),
             Role::Parameter => table.declare(outer, name, i, Origin::Parameter, 0),
             Role::Name if parent.kind == Kind::Function => {
-                let scope = if t.syntax(p) == "function_expression" {
+                // A method key never declares a lexical binding.
+                if t.syntax(p) == "method_definition" {
+                    continue;
+                }
+                let scope = if matches!(t.syntax(p), "function_expression" | "generator_function") {
                     outer
                 } else {
                     table.out.scopes[outer]

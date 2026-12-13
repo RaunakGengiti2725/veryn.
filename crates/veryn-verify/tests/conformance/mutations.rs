@@ -163,7 +163,7 @@ pub(super) fn all() -> Vec<Mutation> {
             apply: |c| {
                 edit_row(c, SCENARIOS, "distinct_join", |r| {
                     r.replace("expected = \"Unknown\"", "expected = \"StaticCandidate\"")
-                        .replace("causes = [\"JoinApproximation\"]", "causes = []")
+                        .replace("causes = [\"UnsupportedConstruct\"]", "causes = []")
                         .replace("evidence = \"none\"", "evidence = \"witness\"")
                         .replace(
                             "controls = [\"both_arms\", \"one_arm\"]",
@@ -177,7 +177,7 @@ pub(super) fn all() -> Vec<Mutation> {
             name: "cause_changed_consistent",
             apply: |c| {
                 edit_row(c, SCENARIOS, "distinct_join", |r| {
-                    r.replace("[\"JoinApproximation\"]", "[\"BudgetExceeded\"]")
+                    r.replace("[\"UnsupportedConstruct\"]", "[\"BudgetExceeded\"]")
                 });
             },
             error: "catalog digest",
