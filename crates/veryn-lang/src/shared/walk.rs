@@ -149,6 +149,22 @@ fn valid(a: &Adapter, rule: &Rule, hook: Option<&Hook>, children: &[Child<'_>]) 
     }
 }
 
+fn logical(children: &[Child<'_>]) -> Option<Kind> {
+    let mut operators = children
+        .iter()
+        .filter(|c| c.field == Some("operator") && !c.node.is_named());
+    let op = operators.next()?.node.kind();
+    if operators.next().is_some() {
+        return None;
+    }
+    match op {
+        "&&" | "and" => Some(Kind::And),
+        "||" | "or" => Some(Kind::Or),
+        "??" => Some(Kind::Nullish),
+        _ => None,
+    }
+}
+
 fn token(n: Node<'_>) -> Kind {
     match n.kind() {
         "(" | ")" | "{" | "}" | "," | ";" | ":" | "." | "=" | "=>" | "function" | "def"
@@ -225,7 +241,7 @@ pub(super) fn collect_with(
         .map(|(i, c)| ((c.span.start, c.span.end), i))
         .collect();
     let mut seen = BTreeSet::new();
-    let mut operations = Vec::with_capacity(count);
+    let mut operations: Vec<Operation> = Vec::with_capacity(count);
 
     let mut unsupported = vec![];
     let mut stack = vec![Frame {
@@ -249,7 +265,9 @@ pub(super) fn collect_with(
         let children = children(node);
         // A module or expression statement can span exactly its only child.
         // Consume an identity only at the introducing production.
-        let rule = a.rule(node.kind()).filter(|_| node.is_named());
+        let rule = a.rule(node.kind()).filter(|r| {
+            node.is_named() && (r.kind != Kind::ShortCircuit || logical(&children).is_some())
+        });
         let hook = rule.and_then(|r| a.hook(r.node));
         let definition = match node.kind() {
             _ if rule.is_some_and(|r| r.kind == Kind::Function) => definitions.remove(&span(node)),
@@ -274,9 +292,17 @@ pub(super) fn collect_with(
         let mut kind = if recovery || node.has_error() {
             Kind::Unsupported
         } else if !node.is_named() {
-            token(node)
+            match (parent.map(|p| operations[p].kind), node.kind()) {
+                (Some(Kind::And | Kind::Or | Kind::Nullish), "&&" | "||" | "??" | "and" | "or")
+                | (Some(Kind::Conditional), "?") => Kind::Trivia,
+                _ => token(node),
+            }
         } else if let Some(rule) = rule.filter(|r| valid(a, r, hook, &children)) {
-            rule.kind
+            if rule.kind == Kind::ShortCircuit {
+                logical(&children).unwrap_or(Kind::Unsupported)
+            } else {
+                rule.kind
+            }
         } else {
             Kind::Unsupported
         };
@@ -371,6 +397,15 @@ fn operand_order(ops: &[Operation], a: &Adapter) -> Vec<usize> {
             continue;
         }
         let operands = &mut children[id];
+        if ops[id].syntax == "conditional_expression"
+            && ops[id].kind == Kind::Conditional
+            && let (Some(test), Some(then)) = (
+                operands.iter().position(|&i| ops[i].role == Role::Test),
+                operands.iter().position(|&i| ops[i].role == Role::Then),
+            )
+        {
+            operands.swap(test, then);
+        }
         if schedule == Order::IterableFirst && ops[id].kind == Kind::Loop {
             // Compute the iterable before the per-iteration target. C-style
             // loops have neither role and retain structural source order.
