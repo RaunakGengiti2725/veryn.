@@ -1,0 +1,406 @@
+//! Recover direct calls without changing the lexical inventory. A capture
+//! edge identifies a declaration, but does not establish a stable value.
+use super::*;
+use scope::{Import, Origin, Reason};
+
+#[derive(Default)]
+pub(super) struct Provenance {
+    pub(super) targets: BTreeMap<usize, Callee>,
+    pub(super) skip: BTreeSet<usize>,
+    pub(super) shadowed: BTreeSet<usize>,
+    pub(super) computed: BTreeMap<usize, (usize, usize)>,
+}
+
+struct Direct {
+    call: usize,
+    callee: usize,
+    path: Vec<usize>,
+}
+
+impl Tree<'_> {
+    fn top_function(&self, i: usize) -> bool {
+        let Some(p) = self.ops[i].parent else {
+            return false;
+        };
+        matches!(
+            self.ops[i].syntax.as_str(),
+            "function_declaration" | "function_definition"
+        ) && (p == 0 || self.export(p) == Some(i))
+    }
+
+    fn export(&self, p: usize) -> Option<usize> {
+        if self.ops[p].syntax != "export_statement" || self.ops[p].parent != Some(0) {
+            return None;
+        }
+        let mut children = self.children[p]
+            .iter()
+            .copied()
+            .filter(|&j| self.ops[j].syntax != "comment");
+        if self.ops[children.next()?].syntax != "export" {
+            return None;
+        }
+        let mut f = children.next()?;
+        if self.ops[f].syntax == "default" {
+            f = children.next()?;
+        }
+        (self.ops[f].syntax == "function_declaration" && children.next().is_none()).then_some(f)
+    }
+
+    // Admit only a single index expression, and only as a call target
+    // or the base of a static path ending in one.
+    fn computed_base(
+        &mut self,
+        c: usize,
+        base: usize,
+        benign: &mut BTreeSet<usize>,
+        imported: &BTreeSet<&str>,
+    ) {
+        if !matches!(
+            self.ops[base].syntax.as_str(),
+            "subscript_expression" | "subscript"
+        ) {
+            return;
+        }
+        let parts: Vec<_> = self.children[base]
+            .iter()
+            .copied()
+            .filter(|&j| self.ops[j].syntax != "comment")
+            .collect();
+        let &[object, left, key, right] = parts.as_slice() else {
+            return;
+        };
+        if self.ops[left].syntax != "[" || self.ops[right].syntax != "]" {
+            return;
+        }
+        // A static import supplies a callee identity, not a local value
+        // for the object operand. Preserve the original subscript gap.
+        let mut receiver = object;
+        while self.ops[receiver].kind == Kind::Member {
+            let Ok(next) = self.one(receiver, Role::Receiver) else {
+                return;
+            };
+            receiver = next;
+        }
+        if self.ops[receiver].kind == Kind::Name && imported.contains(self.text(receiver)) {
+            return;
+        }
+        self.proof.skip.extend([left, right]);
+        benign.extend([base, left, right]);
+        self.proof.computed.insert(base, (object, key));
+        if c != base
+            && let (Ok(obj), Ok(prop)) = (self.one(c, Role::Receiver), self.one(c, Role::Property))
+        {
+            self.proof.computed.insert(c, (obj, prop));
+        }
+    }
+
+    fn direct_calls(&mut self, benign: &mut BTreeSet<usize>) -> BTreeMap<usize, Direct> {
+        let imported = self
+            .inventory
+            .lexical
+            .declarations
+            .iter()
+            .filter(|d| matches!(d.origin, Origin::Import { .. }))
+            .map(|d| &*d.key.name)
+            .collect();
+        let mut uses = BTreeMap::new();
+        for call in &self.inventory.lexical.calls {
+            let i = call.operation;
+            let Ok(c) = self.one(i, Role::Callee) else {
+                continue;
+            };
+            let mut base = c;
+            let mut path = vec![];
+            while self.ops[base].kind == Kind::Member {
+                let (Ok(obj), Ok(prop)) = (
+                    self.one(base, Role::Receiver),
+                    self.one(base, Role::Property),
+                ) else {
+                    break;
+                };
+                if self.ops[prop].kind != Kind::Name {
+                    break;
+                }
+                path.push(prop);
+                base = obj;
+            }
+            self.computed_base(c, base, benign, &imported);
+            if self.ops[base].kind == Kind::Name {
+                path.reverse();
+                uses.insert(
+                    base,
+                    Direct {
+                        call: i,
+                        callee: c,
+                        path,
+                    },
+                );
+            }
+        }
+        uses
+    }
+
+    pub(super) fn prove(&mut self, unsafe_names: &mut BTreeSet<usize>) {
+        let l = &self.inventory.lexical;
+        let py = self.inventory.mapped.index.grammar == Grammar::Python;
+        let mut benign = BTreeSet::new();
+        let mut imports = BTreeSet::new();
+        let mut enclosing: Vec<Option<usize>> = vec![None; self.ops.len()];
+        let mut signatures = BTreeSet::new();
+        let mut wrappers = BTreeSet::new();
+        for (i, o) in self.ops.iter().enumerate() {
+            let p = o.parent.unwrap_or(0);
+            if p == 0
+                && matches!(
+                    o.syntax.as_str(),
+                    "import_statement" | "import_from_statement"
+                )
+            {
+                enclosing[i] = Some(i);
+            } else if let Some(root) = enclosing[p] {
+                enclosing[i] = Some(root);
+            }
+            if let Some(f) = self.export(i) {
+                wrappers.insert(i);
+                wrappers.extend(self.children[i].iter().copied().filter(|&j| j != f));
+            }
+            if p == 0 && o.syntax == "function_signature" {
+                signatures.insert(i);
+            }
+            if signatures.contains(&p) {
+                signatures.insert(i);
+            }
+        }
+        let uses = self.direct_calls(&mut benign);
+        let mut counts = BTreeMap::new();
+        let mut conditional = BTreeSet::new();
+        let mut candidates = BTreeMap::new();
+        let mut blocked = BTreeSet::new();
+        let mut modules = BTreeSet::new();
+        for (id, d) in l.declarations.iter().enumerate() {
+            if signatures.contains(&d.operation) {
+                continue;
+            }
+            let name = &*d.key.name;
+            *counts.entry(name).or_insert(0usize) += 1;
+            if d.key.scope != l.scopes[0].key {
+                if d.key.scope.owner == l.scopes[0].key.owner
+                    && matches!(d.origin, Origin::Callable(_))
+                {
+                    conditional.insert(name);
+                }
+                continue;
+            }
+            match d.origin {
+                Origin::Import { .. } if enclosing[d.operation].is_some() => {}
+                Origin::Callable(_)
+                    if self.ops[d.operation].role == Role::Name
+                        && self.ops[d.operation]
+                            .parent
+                            .is_some_and(|f| self.top_function(f)) => {}
+                _ => continue,
+            }
+            candidates.entry(name).or_insert(id);
+        }
+        // A shadow is never evidence about the outer declaration, even
+        // when the ordinary lowering would emit a dynamic parameter call.
+        for r in &l.references {
+            let name = &*r.key.name;
+            if let Some(&Direct { call: i, .. }) = uses.get(&r.operation)
+                && (conditional.contains(name)
+                    || (candidates.contains_key(name)
+                        && counts[name] > 1
+                        && matches!(
+                            r.binding,
+                            Ok(_)
+                                | Err(Reason::Unsupported
+                                    | Reason::BeforeInitialization
+                                    | Reason::Written)
+                        )))
+            {
+                self.proof.shadowed.insert(i);
+            }
+        }
+        let syntax_only = l.unsupported.iter().all(|g| {
+            g.reason == Reason::Unsupported
+                && g.operation
+                    .is_some_and(|i| wrappers.contains(&i) || benign.contains(&i))
+        });
+        if syntax_only && !l.unsupported.is_empty() {
+            for call in &l.calls {
+                if let Some(r) = call.reference.map(|n| &l.references[n])
+                    && r.binding == Err(Reason::Unsupported)
+                    && !counts.contains_key(&*r.key.name)
+                {
+                    self.unbound[call.operation] = Some(r.operation);
+                }
+            }
+        }
+        // The only ignored gaps are syntax whose binding effects we can
+        // rule out here. In particular, dynamic code and malformed imports
+        // invalidate the whole proof.
+        benign.extend(wrappers);
+        benign.extend(&signatures);
+        if l.unsupported.iter().any(|g| {
+            g.reason != Reason::Unsupported || !g.operation.is_some_and(|i| benign.contains(&i))
+        }) {
+            return;
+        }
+        for &i in &signatures {
+            if self.ops[i].syntax == "function_signature" {
+                let Some(name) = self.children[i]
+                    .iter()
+                    .find(|&&j| self.ops[j].syntax == "identifier")
+                else {
+                    return;
+                };
+                let Some(&d) = candidates.get(self.text(*name)) else {
+                    return;
+                };
+                let decl = &l.declarations[d];
+                if !matches!(decl.origin, Origin::Callable(_)) || decl.operation <= i {
+                    return;
+                }
+            }
+        }
+        // Reject escaping references as well as direct writes. This covers
+        // member mutation through a helper or alias, including mutation
+        // through another import of the same module in this file.
+        for r in &l.references {
+            let name = &*r.key.name;
+            if signatures.contains(&r.operation) {
+                if r.write {
+                    return;
+                }
+                continue;
+            }
+            if py
+                && matches!(
+                    name,
+                    "globals" | "builtins" | "__builtins__" | "locals" | "vars"
+                )
+            {
+                return;
+            }
+            if let Some(&d) = candidates.get(name)
+                && (r.write || !uses.contains_key(&r.operation))
+            {
+                blocked.insert(name);
+                if let Origin::Import { module, .. } = &l.declarations[d].origin {
+                    modules.insert(module);
+                }
+            }
+        }
+        let mut accepted = BTreeSet::new();
+        for (&name, &id) in &candidates {
+            let d = &l.declarations[id];
+            if counts[name] != 1 || blocked.contains(name) {
+                continue;
+            }
+            if let Origin::Import { module, .. } = &d.origin {
+                if modules.contains(module) {
+                    continue;
+                }
+                if let Some(root) = enclosing[d.operation] {
+                    imports.insert(root);
+                }
+            } else {
+                unsafe_names.remove(&d.operation);
+            }
+            accepted.insert(id);
+        }
+        for (i, root) in enclosing.into_iter().enumerate() {
+            if root.is_some_and(|j| imports.contains(&j)) {
+                self.proof.skip.insert(i);
+            }
+        }
+        self.associate(&accepted, &uses);
+    }
+
+    // Only a successful binding or an explicit capture supplies a target.
+    // Recheck initialization separately because capture edges predate the
+    // lexical inventory's before-initialization check.
+    fn associate(&mut self, accepted: &BTreeSet<usize>, uses: &BTreeMap<usize, Direct>) {
+        let l = &self.inventory.lexical;
+        let py = self.inventory.mapped.index.grammar == Grammar::Python;
+        let captures: BTreeMap<_, _> = l
+            .captures
+            .iter()
+            .map(|c| (c.reference, c.declaration))
+            .collect();
+        // Bound amplification from repeatedly copying one large key or specifier.
+        let mut remaining = scope::MAX_NAME_BYTES;
+        for (n, r) in l.references.iter().enumerate() {
+            let Some(&Direct {
+                call: i,
+                callee: c,
+                ref path,
+            }) = uses.get(&r.operation)
+            else {
+                continue;
+            };
+            let Some(id) = r.binding.ok().or_else(|| captures.get(&n).copied()) else {
+                continue;
+            };
+            if !accepted.contains(&id) {
+                continue;
+            }
+            let d = &l.declarations[id];
+            let mut root = i;
+            while let Some(p) = self.ops[root].parent {
+                if p == 0 || self.ops[root].kind == Kind::Function {
+                    break;
+                }
+                root = p;
+            }
+            if self.ops[i].owner.is_some() && !self.top_function(root) {
+                continue;
+            }
+            let target = match &d.origin {
+                Origin::Callable(def) if path.is_empty() => {
+                    if py
+                        && self.ops[d.operation].span.start > self.ops[root].span.start
+                        && self.ops[i].owner != Some(*def)
+                    {
+                        continue;
+                    }
+                    let key = &self.inventory.mapped.index.definitions[*def].key;
+                    let Some(left) = remaining
+                        .checked_sub(key.qualified_symbol().len() + key.repo_path().as_str().len())
+                    else {
+                        break;
+                    };
+                    remaining = left;
+                    Callee::Local(key.clone())
+                }
+                Origin::Import { module, item } => {
+                    if py && self.ops[d.operation].span.start > self.ops[root].span.start {
+                        continue;
+                    }
+                    let (name, fields) = match item {
+                        Import::Named(s) => (&**s, &path[..]),
+                        Import::Default => ("default", &path[..]),
+                        Import::Namespace => {
+                            let Some((&first, rest)) = path.split_first() else {
+                                continue;
+                            };
+                            (self.text(first), rest)
+                        }
+                    };
+                    let Some(left) = remaining.checked_sub(module.len() + name.len()) else {
+                        break;
+                    };
+                    remaining = left;
+                    Callee::Import {
+                        specifier: module.to_string(),
+                        imported_name: name.into(),
+                        member_path: fields.iter().map(|&j| Field::new(self.text(j))).collect(),
+                    }
+                }
+                _ => continue,
+            };
+            self.proof.targets.insert(i, target);
+            self.proof.skip.insert(c);
+        }
+    }
+}

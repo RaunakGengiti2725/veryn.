@@ -8,6 +8,7 @@ use veryn_core::ir::{
 };
 
 mod branches;
+mod provenance;
 
 /// In addition to the shared file, mapping, name and key budgets.
 pub const MAX_INSTRUCTIONS: usize = 1024;
@@ -125,13 +126,15 @@ pub fn lower(grammar: Grammar, path: &RepoPath, bytes: &[u8]) -> Result<Lowered,
             }
         }
     }
-    let tree = Tree {
+    let mut tree = Tree {
+        proof: Default::default(),
         unbound,
         ops,
         source,
         children,
         inventory: &inventory,
     };
+    tree.prove(&mut unsafe_names);
     let mut bodies = vec![];
     let mut sites = vec![None; index.calls.len()];
     let mut gaps = vec![];
@@ -148,6 +151,9 @@ pub fn lower(grammar: Grammar, path: &RepoPath, bytes: &[u8]) -> Result<Lowered,
             for &i in group {
                 current = Some(i);
                 let op = &ops[i];
+                if tree.proof.skip.contains(&i) || tree.proof.computed.contains_key(&i) {
+                    continue;
+                }
                 // Validate the entire owner, including unreachable syntax.
                 // A truthiness branch cannot represent a nullish test.
                 if op.owner != owner
@@ -227,6 +233,7 @@ fn slot(owner: Option<usize>) -> usize {
 }
 
 struct Tree<'a> {
+    proof: provenance::Provenance,
     unbound: Vec<Option<usize>>,
     ops: &'a [Operation],
     source: &'a str,
@@ -372,6 +379,26 @@ impl<'a> State<'a> {
     /// A read snapshots a mutable slot before any later operand can write it.
     fn step(&mut self, t: &Tree<'_>, i: usize) -> Result<Option<Option<Operand>>, UnknownCause> {
         let op = &t.ops[i];
+        if let Some(&(obj, key)) = t.proof.computed.get(&i) {
+            let object = self.take(obj)?;
+            let key = if op.kind == Kind::Member {
+                Operand::Const(ConstValue::Str(t.text(key).into()))
+            } else {
+                self.take(key)?
+            };
+            let dst = self.builder.temp();
+            self.emit(
+                t,
+                i,
+                Instr::Unsupported {
+                    dst: Some(dst),
+                    reason: veryn_core::ir::UnsupportedReason::ComputedCallee,
+                    operands: vec![object, key],
+                },
+            )?;
+            self.values.insert(i, Operand::Local(dst));
+            return Ok(None);
+        }
         let value = match op.kind {
             Kind::Trivia | Kind::Arguments | Kind::Parameters | Kind::Module | Kind::Function => {
                 return Ok(None);
@@ -510,26 +537,35 @@ impl<'a> State<'a> {
 
     fn call(&mut self, t: &Tree<'_>, i: usize) -> Result<Operand, UnknownCause> {
         let c = t.one(i, Role::Callee)?;
-        let callee = match t.ops[c].kind {
-            Kind::Member => {
-                let (obj, field) = self.member(t, c)?;
-                Callee::Opaque {
-                    reason: OpaqueReason::MethodOnValue,
-                    name: field.as_str().into(),
-                    receiver: Some(obj),
+        if t.proof.shadowed.contains(&i) {
+            return Err(UNSUPPORTED);
+        }
+        let callee = if let Some(target) = t.proof.targets.get(&i) {
+            target.clone()
+        } else if t.proof.computed.contains_key(&c) {
+            Callee::Dynamic(self.take(c)?)
+        } else {
+            match t.ops[c].kind {
+                Kind::Member => {
+                    let (obj, field) = self.member(t, c)?;
+                    Callee::Opaque {
+                        reason: OpaqueReason::MethodOnValue,
+                        name: field.as_str().into(),
+                        receiver: Some(obj),
+                    }
                 }
+                Kind::Name if !self.locals.contains_key(t.text(c)) => {
+                    if t.unbound[i] != Some(c) {
+                        return Err(UNSUPPORTED);
+                    }
+                    Callee::Opaque {
+                        reason: OpaqueReason::UnresolvedGlobal,
+                        name: t.text(c).into(),
+                        receiver: None,
+                    }
+                }
+                _ => Callee::Dynamic(self.take(c)?),
             }
-            Kind::Name if !self.locals.contains_key(t.text(c)) => {
-                if t.unbound[i] != Some(c) {
-                    return Err(UNSUPPORTED);
-                }
-                Callee::Opaque {
-                    reason: OpaqueReason::UnresolvedGlobal,
-                    name: t.text(c).into(),
-                    receiver: None,
-                }
-            }
-            _ => Callee::Dynamic(self.take(c)?),
         };
         let arguments = t.one(i, Role::Arguments)?;
         let args = t
