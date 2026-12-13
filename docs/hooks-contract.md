@@ -29,6 +29,20 @@ Before filtering by file, the simulator checks coverage and resolved classes
 as strings and requires nonblank cause labels for unknowns. It cannot detect
 a missing observation if the remaining records are internally consistent.
 
+## Simulating opt-in
+
+The test caller decides whether to enable delivery. When disabled, the
+adapter returns **Disabled** without parsing the event or requesting a
+report. It preserves earlier deliveries and prints nothing.
+
+When enabled, the adapter expects one JSON object with exactly five string
+fields: `version`, `session`, `kind`, `path`, and `snapshot`. The version
+`local/1` identifies this in-memory fixture only. Duplicate or extra fields
+(including `enabled`) and unsupported versions return **Unavailable** before
+the adapter requests a report. Each valid event requests one report, even
+on a repeat, so a stale snapshot still produces a diagnostic. Only a
+**Brief** carries display bytes.
+
 ## Reading the response
 
 The first `before_edit` for a session, snapshot, and file with obligations

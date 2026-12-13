@@ -2,6 +2,7 @@
 //! It neither resolves bindings nor implies execution or a verdict.
 mod adapters;
 mod rules;
+pub mod scope;
 mod walk;
 
 use crate::{

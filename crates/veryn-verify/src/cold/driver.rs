@@ -76,7 +76,7 @@ impl Driver {
         })
     }
 
-    fn schedule<'a, T: Send>(
+    pub(super) fn schedule<'a, T: Send>(
         &self,
         mut files: Vec<(&'a RepoPath, &[u8])>,
         seed: Option<u64>,
