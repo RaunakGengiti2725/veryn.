@@ -458,8 +458,23 @@ impl Tree<'_> {
                 }
                 root = p;
             }
-            if self.ops[i].owner.is_some() && !self.top_function(root) {
-                continue;
+            if let Some(owner) = self.ops[i].owner
+                && !self.top_function(root)
+            {
+                // Only a direct module binding survives the file-wide
+                // uniqueness, write and escape checks above. In particular
+                // an enclosing local cannot be bypassed by a name lookup.
+                if !matches!(
+                    self.ops[root].syntax.as_str(),
+                    "arrow_function" | "function_expression" | "lambda"
+                ) || !matches!(d.origin, Origin::Import { .. })
+                    || c != r.operation
+                    || !path.is_empty()
+                    || d.key.scope != l.scopes[0].key
+                    || self.closures.reads.contains_key(&owner)
+                {
+                    continue;
+                }
             }
             let target = match &d.origin {
                 Origin::Callable(def) if path.is_empty() => {
