@@ -25,9 +25,10 @@ enum Task {
     Test(usize, BlockId),
     Tail(usize),
     Updated(usize),
+    Restore(usize, Option<LocalId>),
 }
 
-impl State<'_> {
+impl<'a> State<'a> {
     fn end(&mut self, t: &Tree<'_>, node: usize, block: BlockId, term: Terminator) {
         self.locations.insert(Point::Terminator(block), t.at(node));
         self.builder.terminate(block, term);
@@ -40,7 +41,7 @@ impl State<'_> {
 
     pub(super) fn run(
         mut self,
-        t: &Tree<'_>,
+        t: &'a Tree<'_>,
         owner: Option<usize>,
         root: usize,
         current: &mut Option<usize>,
@@ -104,6 +105,14 @@ impl State<'_> {
                     self.initialized = frame.after_test;
                     self.start(frame.exit);
                 }
+                Restore(target, previous) => {
+                    let name = t.text(target);
+                    if let Some(id) = previous {
+                        self.locals.insert(name, id);
+                    } else {
+                        self.locals.remove(name);
+                    }
+                }
                 _ if !self.live => continue,
                 Header(node) => {
                     let header = self.builder.block();
@@ -153,6 +162,7 @@ impl State<'_> {
                                 .get(&dst)
                                 .is_some_and(|r| !r.contains(&t.ops[target].span.start))
                             || (t.inventory.mapped.index.grammar != Grammar::Python
+                                && t.loop_keyword(node).is_none()
                                 && !self.initialized.contains(&dst)
                                 && !self.writable.contains(&dst))
                         {
@@ -162,6 +172,9 @@ impl State<'_> {
                             self.iterator_read(t, target, value, UnsupportedReason::Expression)?;
                         self.emit(t, target, Instr::Assign { dst, src })?;
                         self.initialized.insert(dst);
+                        if t.loop_keyword(node) == Some("const") {
+                            self.immutable.insert(dst);
+                        }
                     }
                     stack.push(Tail(node));
                     stack.push(Visit(t.one(node, Role::Body)?));
@@ -173,6 +186,15 @@ impl State<'_> {
                         continue;
                     }
                     if op.kind == Kind::Loop {
+                        if matches!(t.loop_keyword(i), Some("let" | "const")) {
+                            // Install the uninitialized binding before evaluating
+                            // the iterable. Captures are rejected in the prepass,
+                            // so a fresh write on each body edge suffices.
+                            let target = t.one(i, Role::Target)?;
+                            let name = t.text(target);
+                            let id = self.builder.local(name);
+                            stack.push(Restore(target, self.locals.insert(name, id)));
+                        }
                         stack.push(Header(i));
                         if let Some(init) = t
                             .parts(i, Role::Initializer)
@@ -355,6 +377,15 @@ impl LoopFrame {
 }
 
 impl Tree<'_> {
+    pub(super) fn loop_keyword(&self, i: usize) -> Option<&str> {
+        if self.ops[i].syntax != "for_in_statement" {
+            return None;
+        }
+        self.parts(i, Role::Token)
+            .map(|j| self.ops[j].syntax.as_str())
+            .find(|k| matches!(*k, "let" | "const" | "var"))
+    }
+
     pub(super) fn validate_loop(&self, i: usize) -> Result<(), UnknownCause> {
         if self.parts(i, Role::Else).next().is_some() {
             return Err(UNSUPPORTED);
@@ -364,15 +395,11 @@ impl Tree<'_> {
             if self.ops[target].kind != Kind::Name {
                 return Err(UNSUPPORTED);
             }
-            // A lexical for-of declaration needs fresh storage each trip.
-            // Only assignment to an existing TS slot is representable here.
             if self.ops[i].syntax == "for_in_statement"
-                && (!self
-                    .parts(i, Role::Token)
-                    .any(|j| self.ops[j].syntax == "of")
-                    || self
+                && ((self.ops[i].owner.is_none() && self.loop_keyword(i).is_none())
+                    || !self
                         .parts(i, Role::Token)
-                        .any(|j| matches!(self.ops[j].syntax.as_str(), "let" | "const" | "var")))
+                        .any(|j| self.ops[j].syntax == "of"))
             {
                 return Err(UNSUPPORTED);
             }

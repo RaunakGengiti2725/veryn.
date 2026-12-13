@@ -308,8 +308,8 @@ impl<'a> State<'a> {
         }
     }
 
-    // Restrict spelling lookup to a single flat local scope. No block,
-    // closure or import can supply a local value here.
+    // Preallocate flat storage. Lexical loop slots are installed only
+    // while visiting their loop, so nested shadowing restores this map.
     fn declare(&mut self, t: &'a Tree<'_>, i: usize) -> Result<(), UnknownCause> {
         let name = t.text(i);
         let p = t.ops[i].parent.ok_or(UNSUPPORTED)?;
@@ -329,7 +329,8 @@ impl<'a> State<'a> {
             t.ops[p].syntax.as_str(),
             "assignment" | "variable_declarator"
         ) || (t.ops[p].kind == Kind::Loop
-            && t.inventory.mapped.index.grammar == Grammar::Python)
+            && (t.inventory.mapped.index.grammar == Grammar::Python
+                || t.loop_keyword(p) == Some("var")))
         {
             if self.locals.contains_key(name) {
                 return if t.ops[p].syntax != "variable_declarator" {
@@ -340,6 +341,9 @@ impl<'a> State<'a> {
             }
             let id = self.builder.local(name);
             self.locals.insert(name, id);
+            if t.ops[p].kind == Kind::Loop {
+                self.writable.insert(id);
+            }
             if t.ops[p].syntax == "variable_declarator" {
                 let declaration = t.ops[p].parent.ok_or(UNSUPPORTED)?;
                 let block = t.ops[declaration].parent.ok_or(UNSUPPORTED)?;
