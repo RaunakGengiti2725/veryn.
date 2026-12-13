@@ -10,15 +10,17 @@ draft document, then the document is published or its row is updated. Each
 scenario changes one semantic detail of that workflow. Every frontend must reach
 the same outcome for it.
 
-This directory holds data only. No harness reads it yet, and nothing here claims
-that any frontend currently reaches the expected outcomes.
+This directory holds data only. A test-side harness checks its structure (see
+[Harness](#harness)). Nothing here claims that any frontend currently reaches
+the expected outcomes.
 
 ## Files
 
 - `scenarios.toml` is the single list of scenarios and the only place that
   states expected outcomes.
 - `<grammar>/cases.<ext>` holds one idiomatic function or method per scenario,
-  for `python`, `javascript`, `go`, `java`, `csharp`, `php` and `ruby`.
+  for `python`, `javascript`, `typescript`, `tsx`, `go`, `java`, `csharp`,
+  `php` and `ruby`.
 - `<grammar>/bindings.toml` binds every scenario id to its case: the entry,
   the shared model, the terminal effect and its exact position.
 
@@ -67,8 +69,9 @@ All cases use the same roles. The entry principal is always parameter 0,
 The checker establishes the fact only when it completes normally. It fails in
 the language's usual way:
 
-- Python, JavaScript, Java, C#, PHP and Ruby raise or throw `AccessDenied`
-  (`AccessDeniedException` in Java and C#; JavaScript cases catch any value).
+- Python, JavaScript, TypeScript, Java, C#, PHP and Ruby raise or throw
+  `AccessDenied` (`AccessDeniedException` in Java and C#; JavaScript and
+  TypeScript cases catch any value).
 - Go returns a non-nil `error`. The fact holds only on the path where that
   error is `nil`. Go cases always test the error explicitly.
 
@@ -124,8 +127,8 @@ scenario:
 receiver or qualifier, which is the `at` position of a site in analysis reports.
 For `store.Publish(doc)` the name is at `Publish` and the call starts at `store`.
 For an unqualified call such as `publish(doc)` both columns are the same.
-Columns count UTF-8 bytes from 1, and a tab counts as one byte. All sources are
-ASCII with LF line endings.
+Columns count UTF-8 bytes from 1, and a tab counts as one byte. Sources must be
+UTF-8; the current sources are all ASCII with LF line endings.
 
 Each case contains exactly one terminal effect.
 
@@ -134,18 +137,19 @@ Each case contains exactly one terminal effect.
 These notes record where the languages differ in how they spell the same event.
 
 - Imports. `imported_check` reaches the checker through a renamed import (Python,
-  JavaScript, PHP), a package alias (Go), a type alias (C#), a class-qualified
+  JavaScript, TypeScript, TSX, PHP), a package alias (Go), a type alias (C#), a class-qualified
   reference to the imported class (Java), or the fully qualified module function
   (Ruby). The other cases use the plain import. Ruby includes the `Docflow::Auth`
   module, which exposes `require_publisher` as a module function.
 - Dynamic dispatch. `dynamic_call` selects the callee with a runtime key:
-  subscript or index calls in Python, JavaScript, Go, C# and PHP,
+  subscript or index calls in Python, JavaScript, TypeScript, TSX, Go, C# and
+  PHP,
   `public_send` in Ruby, and reflection in Java, which has no computed call
   syntax.
 - Shadowing. `shadowed_check` binds a runtime value to the checker's local
   spelling and calls it on `user` and `doc`. The value comes from an opaque
-  `hooks` lookup. Python, JavaScript and C# call it with the same syntax as the
-  checker. Go shadows the `auth` package name, so `auth.RequirePublisher` has
+  `hooks` lookup. Python, JavaScript, TypeScript, TSX and C# call it with the
+  same syntax as the checker. Go shadows the `auth` package name, so `auth.RequirePublisher` has
   the same spelling. Three languages differ:
   - PHP variables use a separate namespace, so the value is `$require_publisher`.
   - A Java local cannot shadow a static-imported method in call syntax, so the
@@ -155,3 +159,67 @@ These notes record where the languages differ in how they spell the same event.
 - Attribute reads. `doc.id` is a field or property read, except in Ruby, where
   it is an attribute reader call.
 - Ruby has `alias` as a keyword, so the `alias` scenario's entry is `aliased`.
+- TypeScript and TSX use the JavaScript cases with type annotations and
+  extensionless module specifiers. Types come from a type-only import, which
+  binds no runtime value. The TSX source adds one inert JSX view declaration
+  after the cases. It is not a case and makes no calls.
+
+## Harness
+
+`crates/veryn-verify/tests/conformance.rs` reads this directory into memory and
+checks it. It never executes or parses the sources as a language.
+
+- The catalog must have exactly the reviewed semantic records. A BLAKE3 digest
+  over id, feature, expected, causes, evidence and controls, sorted by id, pins
+  it. Descriptions are not part of the digest. Row order does not matter.
+- Every grammar directory must bind every scenario exactly once, with no extra
+  files. Terminal and call positions are checked as UTF-8 byte facts: line
+  range, character and token boundaries, exact spelling, the site prefix, and
+  that each terminal lies between its own entry and the next one.
+- Spelling alone cannot tell a call from the same bytes in a comment, string,
+  template, markup or a type or overload signature, so every checked call (each
+  eligible checker call and each terminal) must also sit in a reviewed line
+  form. This is not a parser; it accepts only the shapes these sources use.
+  Before the call there may be only indentation, at most one closed
+  `/* ... */` comment in the C-family grammars, and a reviewed prefix (none,
+  or Go's `if err := `, `err := ` and `return `). After the `(` comes one
+  reviewed suffix for the grammar: the arguments, `)` and statement end as
+  these sources spell them. After that the line may hold only a line
+  comment, an inert single-line string statement or another call of a bound
+  callee in reviewed form. Some grammars end a line at more than `\n`
+  (ECMAScript also at U+2028 and U+2029, C# also at U+0085), so no source line
+  may hold a Unicode control character (Cc, except tab) or a line or paragraph
+  separator (Zl, Zp), and the free text of a checked line (a comment or an
+  inert string) may not hold a tab either. A BLAKE3 digest per grammar then pins every line
+  without a checked call, by line number and exact bytes, together with each
+  checked call's indentation, prefix and suffix. Entries, conditions, loops,
+  handlers, closers, imports and declarations therefore stay exactly as
+  reviewed. A checker occurrence that fails these rules cannot be a proof
+  origin; a terminal that fails them is an invalid binding. Any change to
+  pinned text, including adding or removing a line, needs a new review of the
+  pin.
+- Results are compared on 20 lanes: the 19 grammars of the universal syntax
+  registry, in grammar id order, and the incumbent Oxc TypeScript route, which
+  reuses the `typescript` bindings. Each lane has one row per scenario, so the
+  matrix has 400 rows. A row is `Passed`, `Failed`, `Unsupported` or `NotRun`.
+  A row passes only when the verdict and evidence match exactly:
+  - A proof must name the bound checker symbol at a call of `guard_call` that
+    starts inside the case's entry and before its terminal. The harness derives
+    those call sites from the source; a report never supplies its own reference.
+  - A witness must be definite, end at the terminal's call start and name the
+    model's required permission exactly: `Allowed(user, "publish", arg 0)` for
+    `docflow.publish` and `Allowed(user, "publish", row)` for `docflow.sql` and
+    `docflow.loader`.
+  - An unknown must carry exactly the listed causes.
+
+  Paired controls are then closed to a fixed point in each lane: a row stays
+  `Passed` only while every one of its controls in that lane is still `Passed`.
+  A missing row is an error, never a pass.
+
+No frontend is connected to the harness yet. Every row is `NotRun`, and no lane
+has a measured result. Grammars without bound cases (bash, c, cpp, dart,
+elixir, kotlin, lua, rust, scala, swift) stay visible as `NotRun`. Syntax-level
+ownership and call shape are still to be checked against the integrated parser. The
+line-form rules and the context pin only keep text that holds no call from
+standing in for one. They do not show that a call is reachable or what it
+means; that stays with the frontends.
