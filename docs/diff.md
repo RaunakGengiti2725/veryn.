@@ -1,0 +1,114 @@
+# Compare two cold analyses
+
+```text
+veryn diff <base-dir> <head-dir> [--format <summary|json>] [--pretty] [--threads <n>]
+```
+
+`veryn diff` runs the same cold analysis as `veryn analyze <dir>` on each
+directory, independently, and compares the deep obligations of the two
+reports. It reads no Git history. Point it at two checkouts, for example a
+copy of the tree before an edit and the tree after it.
+
+This is a comparison of two cold analyses. It is not a relational proof that
+the head behaves like the base. Missing data never makes a change look fine.
+
+## Classes
+
+Obligations are matched by their `id`, which is derived from the obligation's
+content. Line numbers and callee hints are not used for matching, so an
+obligation whose site moved keeps its identity, and two different obligations
+on the same callee stay apart. Every id from either side gets exactly one
+class. The first matching rule wins:
+
+| Class | Rule | Needs attention |
+|---|---|---|
+| `removed` | in base, not in head | always |
+| `added` | in head only | unless head is `EstablishedUnderModel` |
+| `lost` | base `EstablishedUnderModel`, head anything else | always |
+| `gained` | head `EstablishedUnderModel`, base anything else | no |
+| `new_unknown` | head `Unknown`, base neither `Unknown` nor `EstablishedUnderModel` | always |
+| `changed` | any other state change, including different Unknown causes | no |
+| `unchanged` | same state | no |
+
+A lost obligation whose head is `Unknown` stays `lost` and keeps its head
+causes.
+
+## Completeness
+
+A side is incomplete when any of these hold. JSON lists the reasons under
+`incomplete`, and the summary prints them:
+
+- `no_policy`, `no_deep_analysis`
+- `enumeration_incomplete`, `lower_bound`
+- `files_not_indexed`, `file_causes`, `file_enumeration_incomplete`, `parse_error`
+- `unanalyzed_sink_sites`, `syntax_sinks`, `dynamic_calls`, `unmatched_calls`
+- `skipped_files`, `unmodeled_sinks`, `unknown_functions`, `analysis_unknowns`,
+  `functions_not_complete`
+- `duplicate_obligation_id`
+
+The two sides are `comparable` only when both have a deep analysis. Without a
+policy, or for a language that has no frontend yet, the summary prints each
+side's syntax sink count labeled `Unknown(UnsupportedLanguage)` and no class
+counts.
+
+## Exit status
+
+| Code | Meaning |
+|---|---|
+| 0 | both sides comparable and complete, analyzed under the same policy, and nothing needs attention |
+| 3 | an attention item, an incomplete side, a changed policy, or a side that is not comparable |
+| 1 | an I/O or analysis error; nothing is written to stdout |
+| 64 | usage error; nothing is written to stdout |
+
+## Summary
+
+The first line is always
+`veryn. diff v0: comparison of two cold analyses, not a relational proof`.
+Then come the flags, the policy line and gained entries when the policy changed
+(see below), any incompleteness reasons, the count of each class and one line
+per attention item:
+
+```text
+lost src/workspace.ts:9:9 query EstablishedUnderModel -> StaticCandidate missing: no derivation for ws#0.id@0
+```
+
+The location is the head site, or the base site for a removed obligation.
+Unknown head causes follow in brackets. For a `StaticCandidate` head, the text
+after `missing:` is the report's own explanation of what was not established.
+Only exit 0 ends with
+`no lost protections and no new unknowns between these two cold analyses`.
+
+## JSON
+
+`--format json` writes schema `veryn.diff/0` with the canonical writer.
+`--pretty` adds indentation. The header holds `comparison`, `comparable`,
+`complete`, `policy_changed`, `policy_attention` and the attention count.
+`policy_attention` always equals `policy_changed`; it is a separate field so a
+consumer that checks only attention fields still sees the policy condition, and
+the `attention` count stays a count of entries. An `attention` count of zero
+alone does not mean clean: the clean condition is exit 0, which is the same as
+`comparable` and `complete` true, `policy_attention` false and `attention` 0. Each side records its
+input digests (`project_digest`, `policy_digest`, `policy_version`,
+`snapshot`), its completeness reasons and its sink counts. Entries are ordered
+by class in the table order, then by id. Each entry carries the id, class,
+callee hint, requirement (pred, principal, action and resource) and, per side,
+the state, Unknown causes, site and missing explanation. The bytes are the same
+for every `--threads` value and every run.
+
+`policy_changed` is true when the policy presence, file digest or policy
+version differs between the sides.
+
+A changed policy always needs attention, so it always exits 3. Each side is
+judged under its own policy, so a weakened head policy (for example, one that
+declares a logging call as a guard) could otherwise make a lost protection read
+as a gain. When the policy changed, the summary prints
+`policy changed: base and head were analyzed under different policies` right
+after the flags line, followed by one line per gained entry in the attention
+line format, and never prints the success sentence.
+
+## Limits
+
+- Each tree is captured and analyzed cold on its own. No result is cached or reused between them.
+- There is no Git integration. Check out each revision into its own directory.
+- Only deep obligations are compared. Syntax-only languages are reported as
+  counts, not matched sink by sink.
