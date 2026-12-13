@@ -483,3 +483,6 @@ fn lower_limits() {
         }
     }
 }
+
+#[path = "shared_lower/shadow.rs"]
+mod shadow;
