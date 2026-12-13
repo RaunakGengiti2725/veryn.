@@ -136,3 +136,109 @@ impl Results {
         Ok(())
     }
 }
+
+impl Results {
+    /// Intersect defined temporaries only at equal stacks. At a region's
+    /// unwind edge none of its marked results is guaranteed, even on retry.
+    pub(super) fn validate_frames(
+        self,
+        blocks: &[Block],
+        locals: &[LocalName],
+        owners: &[Option<super::FinalizerId>],
+        saved: &BTreeMap<BlockId, LocalId>,
+    ) -> Result<(), IrError> {
+        use super::finally::FramePoint;
+        use std::collections::{BTreeSet, btree_map::Entry};
+        if saved.is_empty() && self.0.is_empty() {
+            return Ok(());
+        }
+        let mut reads = vec![vec![]; blocks.len()];
+        for (&id, site) in &self.0 {
+            if locals[id.index()] != LocalName::Temp {
+                return Err(IrError::InvalidCompletion(site.owner.0));
+            }
+            for &(at, index) in &site.reads {
+                if at == site.owner && index <= site.index {
+                    return Err(IrError::UnavailableResult(id.0, at.0));
+                }
+                reads[at.index()].push((index, id));
+            }
+        }
+        for uses in &mut reads {
+            uses.sort();
+        }
+        let tracked: BTreeSet<_> = saved.values().chain(self.0.keys()).copied().collect();
+        let mut incoming = BTreeMap::from([(FramePoint::entry(), BTreeSet::new())]);
+        let mut work = vec![FramePoint::entry()];
+        let mut reached = BTreeSet::new();
+        while let Some(point) = work.pop() {
+            let at = point.0;
+            reached.insert(at);
+            let block = &blocks[at.index()];
+            let mut defined = incoming[&point].clone();
+            // A previous trip through this block cannot supply a failed retry.
+            for dst in block.instrs.iter().filter_map(super::Instr::dst) {
+                defined.remove(&dst);
+            }
+            let mut unwind = None;
+            let mut uses = reads[at.index()].iter().peekable();
+            for i in 0..=block.instrs.len() {
+                while let Some(&&(_, id)) = uses.peek().filter(|item| item.0 == i) {
+                    if !defined.contains(&id) {
+                        return Err(IrError::UnavailableResult(id.0, at.0));
+                    }
+                    uses.next();
+                }
+                if block.completes(i) && unwind.is_none() {
+                    unwind = Some(defined.clone());
+                }
+                if let Some(id) = block
+                    .instrs
+                    .get(i)
+                    .and_then(super::Instr::dst)
+                    .filter(|id| tracked.contains(id))
+                {
+                    defined.insert(id);
+                }
+            }
+            if let Some(&id) = saved.get(&at)
+                && (locals[id.index()] != LocalName::Temp || !defined.contains(&id))
+            {
+                return Err(IrError::UnavailablePayload(id.0, at.0));
+            }
+            for (edge, next) in point.next(&block.term, owners).into_iter().enumerate() {
+                let out = if edge == 1 {
+                    unwind.as_ref().unwrap_or(&defined)
+                } else {
+                    &defined
+                };
+                match incoming.entry(next.clone()) {
+                    Entry::Vacant(slot) => {
+                        slot.insert(out.clone());
+                        work.push(next);
+                    }
+                    Entry::Occupied(mut slot) => {
+                        let old = slot.get().len();
+                        slot.get_mut().retain(|d| out.contains(d));
+                        if slot.get().len() != old {
+                            work.push(next);
+                        }
+                    }
+                }
+            }
+        }
+        for (at, id) in saved {
+            if !reached.contains(at) {
+                return Err(IrError::UnavailablePayload(id.0, at.0));
+            }
+        }
+        for (i, uses) in reads.iter().enumerate() {
+            if let Some(&(_, id)) = uses.first()
+                && !reached.contains(&BlockId(index_u32(i)))
+            {
+                return Err(IrError::UnavailableResult(id.0, index_u32(i)));
+            }
+        }
+        Ok(())
+    }
+}

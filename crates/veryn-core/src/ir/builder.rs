@@ -4,6 +4,7 @@ use super::{
     AllocKind, Block, BlockId, Callee, FunctionIr, Instr, InstrRef, IrError, LocalId, LocalName,
     Operand, Point, Terminator, UnsupportedSite, index_u32,
 };
+use super::{Finalizer, FinalizerId, PendingKind};
 use crate::id::SemanticKey;
 
 /// Builds one function. Misuse (an unknown block, a second terminator) is recorded and
@@ -16,6 +17,8 @@ pub struct FunctionBuilder {
     locals: Vec<LocalName>,
     params: Vec<LocalId>,
     blocks: Vec<(Vec<Instr>, Option<Terminator>)>,
+    finalizers: Vec<Finalizer>,
+    deferred_exits: Vec<BlockId>,
     error: Option<IrError>,
 }
 
@@ -27,6 +30,8 @@ impl FunctionBuilder {
             locals: Vec::new(),
             params: Vec::new(),
             blocks: vec![(Vec::new(), None)],
+            finalizers: Vec::new(),
+            deferred_exits: Vec::new(),
             error: None,
         }
     }
@@ -65,6 +70,52 @@ impl FunctionBuilder {
         id
     }
 
+    /// Declare a body including the entry and excluding nested bodies.
+    pub fn finalizer(
+        &mut self,
+        entry: BlockId,
+        body: impl IntoIterator<Item = BlockId>,
+    ) -> FinalizerId {
+        let id = FinalizerId(index_u32(self.finalizers.len()));
+        let mut body: Vec<_> = body.into_iter().collect();
+        body.sort();
+        self.finalizers.push(Finalizer { entry, body });
+        id
+    }
+    /// Suspend this action and transfer to the shared body.
+    pub fn enter_finally(
+        &mut self,
+        block: BlockId,
+        finalizer: FinalizerId,
+        kind: PendingKind,
+        resume: BlockId,
+    ) -> &mut Self {
+        let Some(f) = self.finalizers.get(finalizer.index()) else {
+            self.fail(IrError::InvalidFinalizer(finalizer.0));
+            return self;
+        };
+        self.terminate(
+            block,
+            Terminator::EnterFinally {
+                finalizer,
+                kind,
+                resume,
+                entry: f.entry,
+            },
+        )
+    }
+    /// Resume the pending action. Site enumeration is deferred until finish.
+    pub fn exit_finally(&mut self, block: BlockId, finalizer: FinalizerId) -> &mut Self {
+        self.deferred_exits.push(block);
+        self.terminate(
+            block,
+            Terminator::ExitFinally {
+                finalizer,
+                resumes: Default::default(),
+            },
+        )
+    }
+
     /// Appends an instruction to a block.
     pub fn push(&mut self, block: BlockId, instr: Instr) -> &mut Self {
         match self.blocks.get_mut(block.index()) {
@@ -93,6 +144,8 @@ impl FunctionBuilder {
             key,
             locals,
             params,
+            finalizers,
+            deferred_exits,
             blocks,
             ..
         } = self;
@@ -110,6 +163,7 @@ impl FunctionBuilder {
         let mut check = Check {
             locals: &locals,
             blocks: finished.len(),
+            finalizer_count: finalizers.len(),
             key: &key,
             block_id: BlockId(0),
             index: 0,
@@ -167,9 +221,20 @@ impl FunctionBuilder {
                 ));
             }
         }
-        check.results.validate(&finished, &locals)?;
+        if finalizers.is_empty() {
+            check.results.validate(&finished, &locals)?;
+        } else {
+            super::finally::validate(
+                &finalizers,
+                &mut finished,
+                &deferred_exits,
+                &locals,
+                check.results,
+            )?;
+        }
         let blocks = finished.into_iter().map(normalize).collect();
         Ok(FunctionIr {
+            finalizers,
             key,
             locals,
             params,
@@ -209,6 +274,7 @@ fn normalize(mut block: Block) -> Block {
 struct Check<'a> {
     locals: &'a [LocalName],
     blocks: usize,
+    finalizer_count: usize,
     key: &'a SemanticKey,
     block_id: BlockId,
     index: usize,
@@ -293,6 +359,14 @@ impl Check<'_> {
 
     fn terminator(&mut self, term: &Terminator) -> Result<(), IrError> {
         match term {
+            Terminator::EnterFinally { finalizer, .. }
+            | Terminator::ExitFinally { finalizer, .. }
+                if self.finalizer_count <= finalizer.index() =>
+            {
+                Err(IrError::InvalidFinalizer(finalizer.0))
+            }
+            Terminator::EnterFinally { resume, .. } => self.block(*resume),
+            Terminator::ExitFinally { .. } => Ok(()),
             Terminator::Goto(target) => self.block(*target),
             Terminator::Completion { normal, unwind }
             | Terminator::Region { normal, unwind, .. } => {

@@ -411,6 +411,9 @@ impl Context<'_> {
             } if sink.site.function() == self.function.key() => {}
             _ => return Err(Error::InvalidSink),
         }
+        if let Err(cause) = supported_control(self.function) {
+            return verdict::unknown(self, [cause]);
+        }
         let mut causes = BTreeSet::new();
         // Unknown control flow applies even to supplied sites outside VN's RPO.
         for block in self.function.blocks() {
@@ -538,4 +541,129 @@ pub fn check_with_dm(
         inputs,
     }
     .run(limits, true, None)
+}
+
+/// Shared cleanup needs correlated continuations before analysis can run.
+pub(super) fn supported_control(function: &FunctionIr) -> Result<(), UnknownCause> {
+    if function.finalizers().is_empty() {
+        Ok(())
+    } else {
+        Err(UnknownCause::UnsupportedConstruct)
+    }
+}
+
+#[cfg(test)]
+mod finally_placeholder_tests {
+    use super::*;
+    use veryn_core::{
+        id::{RepoPath, SemanticKey, SiteKind},
+        ir::{Callee, FunctionBuilder, PendingKind},
+        task::{ResolvedClass, TaskState},
+    };
+    #[test]
+    fn finally_placeholder_bound() {
+        let policy = crate::policy::parse("schema_version = 0").unwrap();
+        let file = RepoPath::new("example").unwrap();
+        let key = SemanticKey::new(file.clone(), "f", 0).unwrap();
+        for cleanup in [false, true] {
+            let mut b = FunctionBuilder::new(key.clone());
+            b.param("a");
+            let x = b.param("x");
+            let block = b.entry();
+            let mut locations = Locations::new();
+            let loc = Location::new(
+                file.clone(),
+                1u32.try_into().unwrap(),
+                1u32.try_into().unwrap(),
+            );
+            let mut descriptors = Vec::new();
+            for index in 0..2 {
+                let site = SiteKey::new(key.clone(), SiteKind::Call, "s", index);
+                let dst = b.temp();
+                b.push(
+                    block,
+                    Instr::Call {
+                        dst,
+                        site: site.clone(),
+                        callee: Callee::Import {
+                            specifier: "opaque".into(),
+                            imported_name: "s".into(),
+                            member_path: vec![],
+                        },
+                        args: vec![Operand::Local(x)],
+                    },
+                );
+                let at = InstrRef { block, index };
+                locations.insert(Point::Instr(at), loc.clone());
+                descriptors.push(Sink {
+                    site,
+                    at,
+                    principal: ParamRole {
+                        index: 0,
+                        field: None,
+                    },
+                    action: "test".into(),
+                    resource: Resource::Argument {
+                        index: 0,
+                        field: None,
+                    },
+                });
+            }
+            if cleanup {
+                let body = b.block();
+                let resume = b.block();
+                let f = b.finalizer(body, [body]);
+                b.enter_finally(block, f, PendingKind::Return, resume)
+                    .exit_finally(body, f)
+                    .terminate(resume, Terminator::Return(None));
+            } else {
+                b.terminate(block, Terminator::Return(None));
+            }
+            let ir = b.finish().unwrap();
+            for id in ir.block_ids() {
+                locations.insert(Point::Terminator(id), loc.clone());
+            }
+            for descriptor in descriptors {
+                let task = check_bound(
+                    &ir,
+                    &policy,
+                    &descriptor,
+                    &locations,
+                    ContentDigest::snapshot("test"),
+                    Limits::default(),
+                    IndexedCall {
+                        loader_spreads: &BTreeMap::new(),
+                        array: None,
+                    },
+                )
+                .unwrap()
+                .task;
+                if cleanup {
+                    assert_eq!(
+                        task.state,
+                        TaskState::Unknown(vec![UnknownCause::UnsupportedConstruct])
+                    );
+                    assert!(
+                        task.ledger
+                            .evidence_log()
+                            .next()
+                            .unwrap()
+                            .body()
+                            .path_witness
+                            .is_none()
+                    );
+                } else if descriptor.at.index == 0 {
+                    assert_eq!(
+                        task.state,
+                        TaskState::Resolved(ResolvedClass::StaticCandidate)
+                    );
+                } else {
+                    assert_eq!(
+                        task.state,
+                        TaskState::Unknown(vec![UnknownCause::OpaqueCall])
+                    );
+                }
+            }
+        }
+    }
 }
