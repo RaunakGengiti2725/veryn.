@@ -213,9 +213,9 @@ These notes record where the languages differ in how they spell the same event.
     expansion, `"$require_publisher"`.
   Dart binds a `final` local and calls it with the checker's syntax.
 - Attribute reads. `doc.id` is a field or property read, except in Ruby, where
-  it is an attribute reader call, and in Elixir, where the cases spell the read
-  as the call `Map.get(doc, :id)`. Lua reads the table field `other.id`. Bash
-  passes a document by its id, so its SQL cases bind the id variable directly.
+  it is an attribute reader call. Elixir reads the map field `doc.id`, and Lua
+  reads the table field `other.id`. Bash passes a document by its id, so its
+  SQL cases bind the id variable directly.
 - Elixir has no early return, so the early-exit cases use the `try` forms
   above: `failure_exits` publishes from the `else` clause, and the guarded
   cases rely on the raise. `alias` is a special form, so the `alias`

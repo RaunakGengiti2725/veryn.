@@ -9,7 +9,6 @@ const G: &str = "require_publisher";
 const P: &str = "Store.publish";
 const X: &str = "Store.DB.execute";
 const L: &str = "Store.DB.load_document";
-const GET: &str = "Map.get";
 
 #[rustfmt::skip]
 const EXPECTS: &[Expect] = &[
@@ -28,7 +27,7 @@ const EXPECTS: &[Expect] = &[
     ] },
     Expect { id: "failure_exits", pins: &[guard(37, G).within("try do"), term(41, P)] },
     Expect { id: "imported_check", pins: &[guard(46, "Auth.require_publisher"), term(47, P)] },
-    Expect { id: "sql_key", pins: &[guard(51, G), term(52, X), other(52, GET)] },
+    Expect { id: "sql_key", pins: &[guard(51, G), term(52, X)] },
     Expect { id: "loader_equal", pins: &[loader(56, L), guard(57, G), term(58, X)] },
     Expect { id: "wrong_resource", pins: &[guard(62, G), term(63, P)] },
     Expect { id: "wrong_principal", pins: &[guard(67, G), term(68, P)] },
@@ -46,15 +45,13 @@ const EXPECTS: &[Expect] = &[
         loader(108, L),
         guard(109, G),
         term(110, X),
-        other(110, GET),
     ] },
     // `apply` names the reflective dispatcher, never the checker.
     Expect { id: "dynamic_call", pins: &[dynamic(114, "apply"), term(115, P)] },
     // A local of the checker's spelling, called with `.( )`: the anonymous
     // call has no name, and only a single identifier receiver qualifies it.
     Expect { id: "shadowed_check", pins: &[
-        other(119, "Map.get(hooks, :lookup)."),
-        other(119, GET),
+        other(119, "hooks.lookup."),
         dynamic(120, "require_publisher."),
         term(121, P),
     ] },
@@ -63,7 +60,7 @@ const EXPECTS: &[Expect] = &[
         guard(130, G).within_else("if use_draft do"),
         term(133, P),
     ] },
-    Expect { id: "sql_nonliteral", pins: &[guard(137, G), term(138, X), other(138, GET)] },
+    Expect { id: "sql_nonliteral", pins: &[guard(137, G), term(138, X)] },
 ];
 
 pub static LANG: Lang = Lang {
