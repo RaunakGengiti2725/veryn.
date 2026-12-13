@@ -340,3 +340,54 @@ fn branch_operands() {
         }
     }
 }
+
+#[test]
+fn iteration_roles() {
+    for g in ACTIVE {
+        let a = adapter(g).unwrap();
+        let src = if g == Grammar::Python {
+            "while c:\n break\n continue\nelse: done()"
+        } else {
+            "while(c){break;continue;}"
+        };
+        let m = map(g, &path(), src.as_bytes()).unwrap();
+        let ops = &m.operations;
+        for (name, kind) in [
+            ("break_statement", Kind::Break),
+            ("continue_statement", Kind::Continue),
+        ] {
+            assert!(
+                ops.iter()
+                    .any(|o| o.syntax == name && o.kind == kind && o.role == Role::Statement)
+            );
+            let mut rules = a.rules.to_vec();
+            rules.iter_mut().find(|r| r.node == name).unwrap().kind = Kind::Loop;
+            assert!(
+                validate_adapter(&Adapter {
+                    rules: rules.leak(),
+                    ..*a
+                })
+                .is_err()
+            );
+        }
+        if g == Grammar::Python {
+            assert!(
+                ops.iter()
+                    .any(|o| o.syntax == "else_clause" && o.role == Role::Else)
+            );
+        }
+        let mut rules = a.rules.to_vec();
+        rules
+            .iter_mut()
+            .find(|r| r.node == "while_statement")
+            .unwrap()
+            .fields = &[("condition", Role::Body, true), ("body", Role::Test, true)];
+        assert!(
+            validate_adapter(&Adapter {
+                rules: rules.leak(),
+                ..*a
+            })
+            .is_err()
+        );
+    }
+}

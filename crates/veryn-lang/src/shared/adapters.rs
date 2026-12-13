@@ -138,7 +138,9 @@ fn production_allowed(grammar: Grammar, rule: &Rule) -> bool {
         (Arguments, "value_arguments") => grammar == Kotlin,
         (Name, "identifier") => common || matches!(grammar, Java | Kotlin),
         (Transparent, "expression_statement") => common || grammar == Java,
-        (Return, "return_statement")
+        (Break, "break_statement")
+        | (Continue, "continue_statement")
+        | (Return, "return_statement")
         | (Transparent, "parenthesized_expression" | "else_clause")
         | (Conditional, "if_statement")
         | (Loop, "for_statement" | "while_statement")

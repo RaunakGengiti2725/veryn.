@@ -126,7 +126,7 @@ fn paths(b: &Body) -> Vec<(Vec<usize>, String)> {
     }
     paths
 }
-fn gap(u: &Lowered) {
+pub(super) fn gap(u: &Lowered) {
     assert!(u.gaps.iter().any(|g| g.owner == Some(0)));
     let g = u.gaps.iter().find(|g| g.owner == Some(0)).unwrap();
     assert_eq!(g.cause, UnknownCause::UnsupportedConstruct);
@@ -346,10 +346,25 @@ fn lower_branch_definite_init() {
 #[test]
 fn lower_branch_gaps() {
     for g in ALL {
-        gap(&unit(
+        let u = unit(
             g,
             "function f(c){if(c){while(c){compute();}}}",
             "def f(c):\n if c:\n  while c: compute()",
+        );
+        let (a, b) = arms(g);
+        let entry = [a, b];
+        let mut e: Vec<&[usize]> = vec![&[]; 7];
+        e[0] = &entry;
+        e[a] = &[3];
+        e[b] = &[6];
+        e[3] = &[4, 5];
+        e[4] = &[3];
+        e[5] = &[6];
+        graph(&u, &e, &[(4, 0)]);
+        gap(&unit(
+            g,
+            "function f(c){if(c){do{compute();}while(c);}}",
+            "def f(c):\n if c:\n  while c: compute()\n  else: return 1",
         ));
         gap(&unit(
             g,
