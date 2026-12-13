@@ -1,5 +1,6 @@
 //! Offline, single-directory analysis. Only a complete report goes to stdout.
 
+mod diff;
 mod gcc;
 mod project;
 mod summary;
@@ -144,10 +145,14 @@ fn write_report(options: Options<'_>) -> Result<(), Box<dyn std::error::Error>> 
 
 fn main() -> ExitCode {
     let args: Vec<_> = env::args_os().skip(1).collect();
+    if args.first().is_some_and(|command| command == "diff") {
+        return diff::main(&args[1..]);
+    }
     let Some(options) = parse(&args) else {
         eprintln!(
             "usage: veryn analyze <dir> [--coverage] [--format <json|summary|gcc> [--pretty] [--threads <n>]]"
         );
+        eprintln!("{}", diff::USAGE);
         return ExitCode::from(64);
     };
     match write_report(options) {
