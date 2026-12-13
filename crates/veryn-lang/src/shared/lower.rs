@@ -26,6 +26,10 @@ pub struct Lowered {
     pub gaps: Vec<Gap>,
     /// Parallel to the original calls. None includes unreachable calls.
     pub sites: Vec<Option<(usize, InstrRef)>>,
+    /// Original call indices with a kept site and an optional link on the call
+    /// itself or along its callee through transparent wrappers (including
+    /// parentheses), member receivers and call callees. Arguments never count.
+    pub optional_calls: BTreeSet<usize>,
     /// Direct literal arguments of committed calls, by original call index
     /// and zero-based positional slot. Both instruction references are local
     /// to the body named by the corresponding entry in `sites`.
@@ -371,10 +375,12 @@ pub fn lower(grammar: Grammar, path: &RepoPath, bytes: &[u8]) -> Result<Lowered,
         })
         .map(|(i, _)| i)
         .collect();
+    let optional_calls = tree.chains.optional_calls(ops, &sites);
     Ok(Lowered {
         inventory,
         bodies,
         sites,
+        optional_calls,
         literals,
         gaps,
         unindexed,
