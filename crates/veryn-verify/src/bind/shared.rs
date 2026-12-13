@@ -1,0 +1,295 @@
+//! Binding entry for the shared lowering route. It lowers the file itself, so
+//! trusted call and literal metadata always describes the IR being checked.
+//! The binder, scopes and checker are the same ones the TypeScript route uses.
+
+use std::collections::BTreeMap;
+
+use veryn_core::{
+    evidence::UnknownCause,
+    id::{RepoPath, SemanticKey, SiteKey},
+    ir::{Callee, FunctionCoverage},
+    report::{Coverage, Function, Inputs, Inventory, Report, Unknown},
+};
+use veryn_lang::{shared::lower, universal::Grammar};
+
+use super::{BindingInput, CallRecord, Coord, Scopes, collect_input, coord, push, scope};
+use crate::{
+    perm::{
+        compile,
+        transfer::{CallClass, CallModel},
+    },
+    policy::Policy,
+};
+
+/// Analyzes one file on the shared route. `inputs` declares the analysis
+/// configuration; its digest identifies every task, as on the TypeScript route.
+pub fn report(
+    grammar: Grammar,
+    path: &RepoPath,
+    bytes: &[u8],
+    policy: &Policy,
+    inputs: Inputs,
+) -> Result<Report, compile::Error> {
+    let digest = inputs.digest();
+    let mut report = Report {
+        inputs,
+        obligations: Vec::new(),
+        functions: Vec::new(),
+        coverage: Inventory {
+            files: vec![path.clone()],
+            ..Inventory::default()
+        },
+        unknowns: Default::default(),
+    };
+    let lowered = match lower::lower(grammar, path, bytes) {
+        Ok(lowered) => lowered,
+        Err(cause) => {
+            report.unknowns.insert(Unknown {
+                path: path.clone(),
+                cause,
+                function: None,
+                at: None,
+            });
+            return Ok(report);
+        }
+    };
+    let model = CallModel::new(policy);
+    let input = BindingInput::from_shared(&lowered, bytes);
+    functions(&lowered, &input, path, &mut report)?;
+    let mut scopes = Scopes::new();
+    collect_input(&input, policy, &model, digest, &mut report, &mut scopes)?;
+    potential(
+        grammar,
+        &lowered,
+        &input,
+        policy,
+        &model,
+        digest,
+        &mut report,
+        &mut scopes,
+    )?;
+    let operations = &lowered.inventory.mapped.operations;
+    for &op in &lowered.unindexed {
+        let at = operations.get(op).map(|op| Coord {
+            line: op.location.line,
+            column: op.location.column,
+        });
+        report.unknowns.insert(Unknown {
+            path: path.clone(),
+            cause: UnknownCause::UnsupportedConstruct,
+            function: None,
+            at: at.map(|at| coord(path, at)).transpose()?,
+        });
+    }
+    report.sort();
+    Ok(report)
+}
+
+/// Function coverage and unsupported points, as the TypeScript route reports
+/// them. An owner without IR is listed once, with one unknown per cause.
+fn functions(
+    lowered: &lower::Lowered,
+    input: &BindingInput<'_>,
+    path: &RepoPath,
+    report: &mut Report,
+) -> Result<(), compile::Error> {
+    let index = &lowered.inventory.mapped.index;
+    let owner_key = |owner: Option<usize>| -> &SemanticKey {
+        owner
+            .and_then(|d| index.definitions.get(d))
+            .map_or(&index.module, |d| &d.key)
+    };
+    for (&key, func) in &input.functions {
+        if let Some(ir) = func.ir {
+            let coverage = match ir.coverage() {
+                FunctionCoverage::Complete => Coverage::Complete,
+                FunctionCoverage::Partial => Coverage::Partial,
+            };
+            report.functions.push(Function {
+                key: key.clone(),
+                coverage,
+            });
+            for unsupported in ir.unsupported() {
+                let at = func
+                    .points
+                    .iter()
+                    .find(|(point, _)| *point == unsupported.at)
+                    .map(|&(_, at)| coord(path, at))
+                    .transpose()?;
+                report.unknowns.insert(Unknown {
+                    path: path.clone(),
+                    cause: unsupported.reason.unknown_cause(),
+                    function: Some(key.clone()),
+                    at,
+                });
+            }
+            continue;
+        }
+        if func.not_lowered.is_empty() {
+            continue;
+        }
+        report.functions.push(Function {
+            key: key.clone(),
+            coverage: Coverage::Unknown,
+        });
+        report.coverage.unknown_functions.insert(key.clone());
+        for &cause in &func.not_lowered {
+            let at = lowered
+                .gaps
+                .iter()
+                .find(|gap| owner_key(gap.owner) == key && gap.cause == cause)
+                .map(|gap| {
+                    coord(
+                        path,
+                        Coord {
+                            line: gap.location.line,
+                            column: gap.location.column,
+                        },
+                    )
+                })
+                .transpose()?;
+            report.unknowns.insert(Unknown {
+                path: path.clone(),
+                cause,
+                function: Some(key.clone()),
+                at,
+            });
+        }
+    }
+    Ok(())
+}
+
+/// The action and resource text of the first rule whose last name segment is
+/// `name`, or None if no sink rule uses that name.
+fn sink_named(policy: &Policy, name: &str) -> Option<(String, String)> {
+    let last = |c: &crate::policy::CalleePattern| c.method.as_deref().unwrap_or(&c.name) == name;
+    if let Some(rule) = policy.explicit_sinks().iter().find(|r| last(&r.callee)) {
+        return Some((rule.action.clone(), format!("arg-role:{}", rule.resource)));
+    }
+    policy
+        .sinks()
+        .iter()
+        .any(|r| last(&r.callee))
+        .then(|| ("?".to_owned(), "sql-unbound".to_owned()))
+}
+
+/// The sink rule whose full dotted path (`import.name`, or
+/// `import.name.method` for a method rule) is `target`, as the action and
+/// resource text of an Unknown finding.
+fn sink_at_path(policy: &Policy, target: &str) -> Option<(String, String)> {
+    let path = |c: &crate::policy::CalleePattern| match &c.method {
+        Some(method) => format!("{}.{}.{method}", c.import, c.name),
+        None => format!("{}.{}", c.import, c.name),
+    };
+    if let Some(rule) = policy
+        .explicit_sinks()
+        .iter()
+        .find(|r| path(&r.callee) == target)
+    {
+        return Some((rule.action.clone(), format!("arg-role:{}", rule.resource)));
+    }
+    policy
+        .sinks()
+        .iter()
+        .any(|r| path(&r.callee) == target)
+        .then(|| ("?".to_owned(), "sql-unbound".to_owned()))
+}
+
+/// I3-alias, Python only. `from a.b import c` binds the submodule `a.b.c`
+/// unless a package attribute named `c` shadows it, and the shared route
+/// cannot rule that reading out. So an imported callee whose dotted path
+/// (specifier, imported name, then each member field) names a sink rule may
+/// be that sink even though it is not the rule's exact import. It is reported
+/// as Unknown, never proven. An ES named import binds an export, never a
+/// submodule, so TypeScript and TSX are exempt. A computed or indexed member
+/// never reaches this rule: the lowering gaps it, and the gapped call is
+/// reported by I2.
+fn submodule_alias(grammar: Grammar, policy: &Policy, callee: &Callee) -> Option<(String, String)> {
+    if grammar != Grammar::Python {
+        return None;
+    }
+    let Callee::Import {
+        specifier,
+        imported_name,
+        member_path,
+    } = callee
+    else {
+        return None;
+    };
+    let mut target = format!("{specifier}.{imported_name}");
+    for field in member_path {
+        target.push('.');
+        target.push_str(field.as_str());
+    }
+    sink_at_path(policy, &target)
+}
+
+/// Calls named like a sink that the binder cannot evaluate. A call without a
+/// kept instruction, and a kept call whose target is opaque or dynamic, each
+/// yield one Unknown finding at the call, with the owner's causes. A name only
+/// ever makes a call reported, never proven. Calls with a trusted sink target
+/// were already handled by `collect_input`. A trusted target that is not a
+/// sink is skipped, unless it is a Python submodule alias of a sink (see
+/// `submodule_alias`), which is reported here as Unknown.
+#[allow(clippy::too_many_arguments)]
+fn potential<'a>(
+    grammar: Grammar,
+    lowered: &'a lower::Lowered,
+    input: &'a BindingInput<'a>,
+    policy: &'a Policy,
+    model: &CallModel<'a>,
+    digest: veryn_core::id::ContentDigest,
+    report: &mut Report,
+    scopes: &mut Scopes<'a>,
+) -> Result<(), compile::Error> {
+    let records: BTreeMap<&SiteKey, &CallRecord<'_>> =
+        input.calls.iter().map(|r| (r.site, r)).collect();
+    for call in &lowered.inventory.mapped.index.calls {
+        let Some((mut action, mut binding)) =
+            call.name.as_deref().and_then(|n| sink_named(policy, n))
+        else {
+            continue;
+        };
+        let record = records.get(&call.key);
+        let alias = match record.and_then(|r| r.resolved) {
+            Some(resolved) => match model.classify(resolved) {
+                CallClass::Sink(_) | CallClass::Explicit(_) => continue,
+                _ => match submodule_alias(grammar, policy, resolved) {
+                    Some(rule) => Some(rule),
+                    None => continue,
+                },
+            },
+            None => None,
+        };
+        let key = call.key.function();
+        let scope = scope(scopes, input, key, policy, model, digest)?;
+        let cause = match (record, alias) {
+            (None, _) => UnknownCause::UnsupportedConstruct,
+            (Some(_), Some(rule)) => {
+                (action, binding) = rule;
+                UnknownCause::OpaqueCall
+            }
+            (Some(record), None) if record.optional_import.is_some() => continue,
+            (Some(_), None) => match scope.calls.get(&call.key) {
+                Some((_, Callee::Dynamic(_), _)) => UnknownCause::DynamicCall,
+                _ => UnknownCause::OpaqueCall,
+            },
+        };
+        let mut causes = scope.entry.causes.clone();
+        causes.insert(cause);
+        let start = input
+            .functions
+            .get(key)
+            .and_then(|f| f.sites.get(&call.key));
+        let at = coord(
+            key.repo_path(),
+            start.copied().unwrap_or(Coord {
+                line: call.location.line,
+                column: call.location.column,
+            }),
+        )?;
+        let result = scope.unknown(&call.key, action, binding, causes)?;
+        push(report, result, at);
+    }
+    Ok(())
+}

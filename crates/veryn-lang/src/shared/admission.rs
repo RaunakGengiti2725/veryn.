@@ -1,0 +1,153 @@
+//! Independent constraints on grammar-specific table entries.
+use super::{Field, Grammar, Hook, Kind, Order, Role, Rule};
+use Grammar::{Csharp, Go, Java, Javascript, Php, Ruby};
+
+pub(super) fn wave(g: Grammar) -> bool {
+    matches!(g, Go | Java | Csharp | Javascript | Php | Ruby)
+}
+
+pub(super) fn production(g: Grammar, r: &Rule) -> bool {
+    use Kind::*;
+    matches!(
+        (g, r.kind, r.node),
+        (Go, Module, "source_file")
+            | (Csharp, Module, "compilation_unit")
+            | (Java | Javascript | Php | Ruby, Module, "program")
+            | (Go | Java | Csharp, Block, "block")
+            | (Go, Block, "statement_list")
+            | (Javascript, Block, "statement_block")
+            | (Php, Block, "compound_statement")
+            | (Ruby, Block, "body_statement" | "then" | "else")
+            | (Go | Java | Csharp | Javascript | Ruby, Name, "identifier")
+            | (Go, Name, "field_identifier")
+            | (Javascript, Name, "property_identifier")
+            | (Php, Name, "name" | "variable_name")
+            | (Go | Java | Javascript | Ruby, Literal, "true" | "false")
+            | (Csharp, Literal, "boolean_literal")
+            | (Javascript, Literal, "number" | "string")
+            | (Javascript | Php, Literal, "null")
+            | (Php | Ruby, Literal, "integer")
+            | (Go | Csharp | Javascript | Php | Ruby, Trivia, "comment")
+            | (Java, Trivia, "line_comment" | "block_comment")
+            | (Javascript, Trivia, "string_fragment")
+            | (Php, Trivia, "php_tag")
+            | (
+                Go | Java | Csharp | Javascript | Php,
+                Transparent,
+                "expression_statement" | "parenthesized_expression"
+            )
+            | (Go, Transparent, "expression_list")
+            | (Csharp | Php, Transparent, "argument")
+            | (Csharp, Transparent, "global_statement")
+            | (Javascript | Php, Transparent, "else_clause")
+            | (
+                Javascript,
+                Transparent,
+                "lexical_declaration" | "variable_declaration"
+            )
+            | (Go | Javascript, Call, "call_expression")
+            | (Java, Call, "method_invocation")
+            | (Csharp, Call, "invocation_expression")
+            | (Php, Call, "function_call_expression")
+            | (Ruby, Call, "call")
+            | (Go | Java | Csharp | Ruby, Arguments, "argument_list")
+            | (Javascript | Php, Arguments, "arguments")
+            | (Go, Member, "selector_expression")
+            | (Java, Member, "field_access")
+            | (Csharp | Php, Member, "member_access_expression")
+            | (Javascript, Member, "member_expression")
+            | (Go, Assign, "assignment_statement")
+            | (
+                Java | Csharp | Javascript | Php,
+                Assign,
+                "assignment_expression"
+            )
+            | (Javascript, Assign, "variable_declarator")
+            | (Ruby, Assign, "assignment")
+            | (
+                Go | Java | Csharp | Javascript | Php,
+                Conditional,
+                "if_statement"
+            )
+            | (Ruby, Conditional, "if")
+            | (
+                Go | Java | Csharp | Javascript | Php,
+                Return,
+                "return_statement"
+            )
+            | (Ruby, Return, "return")
+            | (Go | Javascript, Function, "function_declaration")
+            | (Java | Csharp, Function, "method_declaration")
+            | (Php, Function, "function_definition")
+            | (Ruby, Function, "method")
+            | (Go | Csharp, Parameters, "parameter_list")
+            | (Java | Javascript | Php, Parameters, "formal_parameters")
+            | (Ruby, Parameters, "method_parameters")
+    )
+}
+
+// A table may reorder fields but cannot omit even an optional field:
+// the role is required in the table when the syntax is present.
+pub(super) fn operands(g: Grammar, r: &Rule, hook: Option<&Hook>) -> Result<(), &'static str> {
+    use Role::*;
+    let fields: &[Field] = match (g, r.kind, r.node) {
+        (Go | Csharp | Javascript | Php, Kind::Call, _) => {
+            &[("function", Callee, true), ("arguments", Arguments, true)]
+        }
+        (Java, Kind::Call, _) => &[("name", Callee, true), ("arguments", Arguments, true)],
+        (Ruby, Kind::Call, _) => &[("method", Callee, true), ("arguments", Arguments, true)],
+        (Go, Kind::Member, _) => &[("operand", Receiver, true), ("field", Property, true)],
+        (Java, Kind::Member, _) => &[("object", Receiver, true), ("field", Property, true)],
+        (Csharp, Kind::Member, _) => &[("expression", Receiver, true), ("name", Property, true)],
+        (Php, Kind::Member, _) => &[("object", Receiver, true), ("name", Property, true)],
+        (Javascript, Kind::Member, _) => {
+            &[("object", Receiver, true), ("property", Property, true)]
+        }
+        (Javascript, Kind::Assign, "variable_declarator") => {
+            &[("name", Target, true), ("value", Value, false)]
+        }
+        (_, Kind::Assign, _) => &[("left", Target, true), ("right", Value, true)],
+        (Php, Kind::Conditional, _) => &[
+            ("condition", Test, true),
+            ("body", Then, true),
+            ("alternative", Else, false),
+        ],
+        (_, Kind::Conditional, _) => &[
+            ("condition", Test, true),
+            ("consequence", Then, true),
+            ("alternative", Else, false),
+        ],
+        (Php, Kind::Transparent, "else_clause") => &[("body", Body, true)],
+        (_, Kind::Function, _) => &[
+            ("name", Name, true),
+            ("parameters", Parameters, true),
+            ("body", Body, true),
+        ],
+        _ => &[],
+    };
+    for (i, f) in r.fields.iter().enumerate() {
+        if !fields.contains(f) || r.fields[..i].contains(f) {
+            return Err("invalid or ambiguous field");
+        }
+    }
+    if fields.len() != r.fields.len() {
+        return Err("missing required operand");
+    }
+    let positions: &[(u8, Role)] = match (g, r.node) {
+        (Go, "expression_list") | (Csharp | Php, "argument") | (Csharp, "global_statement") => {
+            &[(0, Value)]
+        }
+        (Javascript, "else_clause") => &[(0, Body)],
+        _ => &[],
+    };
+    if hook.map_or(&[][..], |h| h.positions) != positions {
+        return Err("missing or unexpected position");
+    }
+    if hook.is_some_and(|h| h.order != Order::Source || positions.is_empty()) {
+        return Err("invalid operand order");
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;
