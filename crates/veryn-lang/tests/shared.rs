@@ -475,25 +475,24 @@ fn checked_mapping(g: Grammar, s: &str) -> shared::MappedUnit {
 
 #[test]
 fn shared_python_empty_suites() {
-    for (s, calls) in [
-        ("def empty():", &[][..]),
-        ("def empty():\n   \n  # comment\n", &[]),
-        ("if name:\n# comment\nnext()", &["next"]),
-        ("if a:\n b()\nelse:", &["b"]),
-        ("while test():\n  # comment\nnext()", &["test", "next"]),
-        ("for x in items():\n\n", &["items"]),
+    for s in [
+        "def empty():",
+        "def empty():\n   \n  # comment\n",
+        "if name:\n# comment\nnext()",
+        "if a:\n b()\nelse:",
+        "while test():\n  # comment\nnext()",
+        "for x in items():\n\n",
     ] {
-        let u = checked_mapping(Grammar::Python, s);
-        assert!(u.index.complete && !u.complete, "{s:?}");
-        assert!(u.unsupported.iter().any(|d| {
-            d.syntax == "block"
-                && d.location.offset == d.span.start
-                && d.cause == UnknownCause::UnsupportedConstruct
-                && u.operations.iter().any(|o| {
-                    o.kind == Kind::Unsupported && o.span == d.span && o.syntax == d.syntax
-                })
-        }));
-        assert_eq!(observed(&u), calls);
+        assert_eq!(
+            index(Grammar::Python, &path(), s.as_bytes()),
+            Err(UnknownCause::ParseError),
+            "{s:?}"
+        );
+        assert_eq!(
+            map(Grammar::Python, &path(), s.as_bytes()),
+            Err(UnknownCause::ParseError),
+            "{s:?}"
+        );
     }
     for s in [
         "",
