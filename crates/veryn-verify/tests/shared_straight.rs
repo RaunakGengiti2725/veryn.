@@ -175,17 +175,17 @@ fn straight_imported() {
         let swapped = case(g, &SWAPPED);
         never_proves(&swapped);
         assert!(misses(&swapped).near_misses.is_empty());
-        // (e) an optional call leaves the owner unlowered.
+        // (e) The nullish edge bypasses the guard and reaches publish.
         if g != Python {
             let r = source(g, OPTIONAL_CALL);
             never_proves(&r);
-            assert_eq!(
-                r.outcomes,
-                [Outcome::Gap {
-                    site: site(&r, only(&r, sink_name())).clone(),
-                    causes: [Cause::UnsupportedConstruct].into(),
-                }]
-            );
+            let body = misses(&r);
+            assert!(body.unknown_causes.is_empty());
+            let steps = &body.path_witness.as_ref().unwrap().steps;
+            assert_eq!(steps.len(), 2);
+            assert_eq!(steps[0].note, "branch true");
+            assert_eq!(steps[0].at, r.call_location(only(&r, guard_name(g))));
+            assert_eq!(steps[1].note, "no derivation for doc#0");
         }
         // (f) the sink's name from another module is unbound, never checked.
         let r = case(g, &OTHER_SINK);

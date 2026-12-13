@@ -1,6 +1,6 @@
 use super::*;
 use std::collections::BTreeMap;
-use veryn_lang::shared::{Kind, Role};
+use veryn_lang::shared::Role;
 
 pub(super) fn graph<'a>(u: &'a Lowered, edges: &[&[usize]], sites: &[(usize, u32)]) -> &'a Body {
     let b = u
@@ -206,12 +206,9 @@ fn lower_branch_short_circuit() {
             for expr in ["0 ?? compute()", "a ?? check(d)"] {
                 let code = format!("function f(a,d){{return {expr};}}");
                 let u = unit(g, &code, "");
-                gap(&u);
-                let failed = u.gaps.iter().find(|g| g.owner == Some(0)).unwrap();
-                assert_eq!(
-                    u.inventory.mapped.operations[failed.operation.unwrap()].kind,
-                    Kind::Nullish
-                );
+                let lowered = diamond(g, &u, &[(a, u32::from(expr.starts_with('a')))]);
+                super::nullish::check_diamond(lowered);
+                gap(&unit(g, "function f(a,d){return a ??= check(d);}", ""));
                 diamond(
                     g,
                     &unit(g, &code.replace("??", "||"), ""),

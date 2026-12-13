@@ -285,6 +285,10 @@ impl Display for InstrText<'_> {
                     site.ordinal()
                 )
             }
+            Instr::IsNullish { src, .. } => {
+                f.write_str("is_nullish ")?;
+                operand(naming, f, point, src)
+            }
             Instr::Await { src, .. } => {
                 f.write_str("await ")?;
                 operand(naming, f, point, src)
