@@ -9,13 +9,17 @@
 //! grammar contracts: they do not establish mapping coverage.
 
 mod profile_a {
+    pub mod c;
+    pub mod cpp;
     pub mod csharp;
     pub mod go;
     pub mod java;
     pub mod kotlin;
     pub mod rust;
+    pub mod scala;
     pub mod swift;
     pub mod wave1;
+    pub mod wave2;
 }
 
 use std::collections::BTreeMap;
