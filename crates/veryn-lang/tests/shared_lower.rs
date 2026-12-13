@@ -4,6 +4,8 @@ use veryn_lang::{
     universal::Grammar::{self, *},
 };
 
+#[path = "shared_lower/branches.rs"]
+mod branches;
 const ALL: [Grammar; 3] = [Typescript, Tsx, Python];
 fn unit(g: Grammar, ts: &str, py: &str) -> Lowered {
     let bytes = if g == Python { py } else { ts }.as_bytes();
@@ -351,6 +353,42 @@ fn lower_gaps() {
             g,
             "function f(x){draw();if(x){return 1;} next();} function g(){return 2;}",
             "def f(x):\n draw()\n if x: return 1\n next()\ndef g():\n return 2",
+        );
+        let b = branches::graph(
+            &u,
+            if g == Python {
+                &[&[2, 1], &[3], &[], &[]]
+            } else {
+                &[&[1, 2], &[], &[3], &[]]
+            },
+            &[(0, 0), (3, 0)],
+        );
+        let entry = b.ir.entry();
+        assert!(matches!(
+            b.ir.blocks()[0].terminator(),
+            Terminator::Branch {
+                cond: Operand::Local(_),
+                ..
+            }
+        ));
+        assert_eq!(
+            u.inventory.mapped.operations[b.locations[&Point::Terminator(entry)].operation].role,
+            veryn_lang::shared::Role::Test
+        );
+        assert!(matches!(
+            b.ir.blocks()[if g == Python { 2 } else { 1 }].terminator(),
+            Terminator::Return(Some(_))
+        ));
+        body(&u, 1);
+        let u = unit(
+            g,
+            "function f(x){draw();while(x){next();}} function g(){return 2;}",
+            "def f(x):\n draw()\n while x: next()\ndef g():\n return 2",
+        );
+        let gap = u.gaps.iter().find(|a| a.owner == Some(0)).unwrap();
+        assert_eq!(
+            (gap.location.line, gap.location.column),
+            if g == Python { (3, 2) } else { (1, 22) }
         );
         assert!(u.gaps.iter().any(|a| a.owner == Some(0)
             && a.operation.is_some()
