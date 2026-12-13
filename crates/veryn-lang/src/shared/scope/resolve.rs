@@ -251,6 +251,7 @@ pub(super) fn collect(m: &MappedUnit, bytes: &[u8]) -> Result<Lexical, UnknownCa
     let mut in_iterator = vec![false; t.ops.len()];
     let mut conditional = vec![false; t.ops.len()];
     let mut imported = vec![false; t.ops.len()];
+    let mut erased = vec![false; t.ops.len()];
     let mut refs = vec![None; t.ops.len()];
     for (i, o) in t.ops.iter().enumerate() {
         let p = o.parent.unwrap_or(0);
@@ -264,6 +265,21 @@ pub(super) fn collect(m: &MappedUnit, bytes: &[u8]) -> Result<Lexical, UnknownCa
             && (conditional[p] || matches!(t.ops[p].kind, Kind::Conditional | Kind::Loop));
         in_iterator[i] =
             t.ops[p].kind != Kind::Function && (in_iterator[p] || t.syntax(p) == "for_statement");
+        // Only the declaration or default identifier participates in scope.
+        // Export lists and re-exports have no local binding effects.
+        if erased[i] || erased[p] {
+            erased[i] = true;
+            continue;
+        }
+        if !t.python
+            && t.syntax(i) == "export_statement"
+            && let Some(form) = exports::classify(t.ops, &t.children, i, t.source)
+        {
+            for &j in &t.children[i] {
+                erased[j] = form != exports::Form::Keep(j);
+            }
+            continue;
+        }
         // Reassigning an existing parameter introduces no conditional name.
         // Keep collecting the assignment as a declaration for conflict checks.
         let parameter_write = t.python
@@ -369,18 +385,6 @@ pub(super) fn collect(m: &MappedUnit, bytes: &[u8]) -> Result<Lexical, UnknownCa
                         == 1
                     && t.child(i, Role::Target)
                         .is_some_and(|j| t.syntax(j) == "identifier") => {}
-            Kind::Unsupported
-                if matches!(t.syntax(i), "export_statement" | "export" | "default")
-                    && exports::function(
-                        t.ops,
-                        &t.children,
-                        if t.syntax(i) == "export_statement" {
-                            i
-                        } else {
-                            p
-                        },
-                    )
-                    .is_some() => {}
             Kind::Unsupported => table.gap(i, Reason::Unsupported),
             _ => {}
         }
