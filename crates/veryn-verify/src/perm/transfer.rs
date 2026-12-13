@@ -581,7 +581,14 @@ impl Transfer<'_> {
                 // Preserve both edges even when they have the same destination.
                 vec![(*then_, truthy), (*else_, flow)]
             }
-            Terminator::EnterFinally { .. } | Terminator::ExitFinally { .. } => Vec::new(),
+            // Structural edges. Callers keep only the edge that the
+            // current context selects (perm::finally); an ExitFinally offers
+            // every resume, never none.
+            Terminator::EnterFinally { entry, .. } => vec![(*entry, flow)],
+            Terminator::ExitFinally { resumes, .. } => resumes
+                .iter()
+                .map(|resume| (*resume, flow.clone()))
+                .collect(),
             Terminator::Return(_) | Terminator::Throw(_) | Terminator::Unknown(_) => Vec::new(),
         }
     }

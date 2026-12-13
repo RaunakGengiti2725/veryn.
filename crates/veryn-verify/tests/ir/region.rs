@@ -637,6 +637,8 @@ fn retrying_failures_stop_at_the_last_relevant_instruction() {
                         Limits {
                             transfers: budget(cost),
                             max_dm_states: cap,
+                            max_finally_contexts:
+                                veryn_verify::budget::DEFAULT_MAX_FINALLY_CONTEXTS,
                         },
                     )
                 };

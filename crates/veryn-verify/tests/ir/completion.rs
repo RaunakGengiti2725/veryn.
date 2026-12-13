@@ -147,6 +147,7 @@ fn one_charge_per_operation_and_separate_join_states() {
             Limits {
                 transfers: budget(cost),
                 max_dm_states: cap,
+                max_finally_contexts: veryn_verify::budget::DEFAULT_MAX_FINALLY_CONTEXTS,
             },
         );
         if cost == 10 && cap == 2 {
@@ -1161,6 +1162,7 @@ fn limits_for(f: &FunctionIr, text: &str, name: &str) -> (usize, usize) {
             Limits {
                 transfers: budget(cost),
                 max_dm_states: cap,
+                max_finally_contexts: veryn_verify::budget::DEFAULT_MAX_FINALLY_CONTEXTS,
             },
         )
     };
