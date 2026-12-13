@@ -81,6 +81,7 @@ const PY: &[Rule] = table! {
     "module" => Module,
     "while_statement" => Loop ["condition": Test true, "body": Body true, "alternative": Else false],
     "block" => Block,
+    "await" => Await,
     "function_definition" => Function ["name": Name true, "parameters": Parameters true, "body": Body true],
     "lambda" => Function ["parameters": Parameters false, "body": Body true],
     "parameters" => Parameters,

@@ -169,17 +169,9 @@ const TS_NEVER: &[(&str, Want)] = &[
         "try { requirePublisher(user, doc); } catch (e) { k = e; }",
         Candidate,
     ),
-    // `await` in a non-async function is invalid TypeScript, so no Proof here
-    // may depend on it (D343). The await rows are never-prove rows only, and
-    // there are no await controls until a milestone lowers async functions.
-    (
-        "try { await requirePublisher(user, doc); } catch {}",
-        Candidate,
-    ),
-    (
-        "try { await requirePublisher?.(user, doc); } catch {}",
-        Candidate,
-    ),
+    // Await requires an async declaration, even inside a protected region.
+    ("try { await requirePublisher(user, doc); } catch {}", Gap),
+    ("try { await requirePublisher?.(user, doc); } catch {}", Gap),
     (
         "try { x ?? requirePublisher(user, doc); } catch {}",
         Candidate,
@@ -510,18 +502,24 @@ fn try_controls() {
     }
 }
 
-// Async functions are whole-owner Gaps on the shared route today, controls
-// included. A later milestone that lowers async functions migrates these rows
-// under D231.
+// Synchronous guards establish the fact before a reachable sink.
 const TS_ASYNC: &[(&str, Want)] = &[
-    ("requirePublisher(user, doc);", Gap),
+    (
+        "try { await requirePublisher(user, doc); } catch {}",
+        Candidate,
+    ),
+    (
+        "try { await requirePublisher?.(user, doc); } catch {}",
+        Candidate,
+    ),
+    ("requirePublisher(user, doc);", Proof),
     (
         "try { requirePublisher(user, doc); } catch { return; }",
-        Gap,
+        Proof,
     ),
     (
         "try { await requirePublisher(user, doc); } catch { return; }",
-        Gap,
+        Proof,
     ),
 ];
 

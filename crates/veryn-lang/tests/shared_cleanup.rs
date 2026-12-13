@@ -555,7 +555,7 @@ fn cleanup_unsupported_kept() {
                 ("for(const x in xs){break}", 38, "for_in_statement"),
                 ("lab: while(c){break lab}", 38, "statement_identifier"),
                 ("using x=g();", 38, "using"),
-                ("await using x=g();", 0, "async"),
+                ("await using x=g();", 50, "using"),
                 ("try{yield v}finally{k()}", 8, "*"),
                 ("try{await g()}finally{k()}", 0, "async"),
                 ("try{g()}catch({e}){h()}finally{k()}", 38, "try"),
@@ -576,6 +576,47 @@ fn cleanup_unsupported_kept() {
                 )
             };
             let u = unit(g, &s);
+            if body.starts_with("try") && body.contains("await") {
+                assert!(u.gaps.is_empty(), "{s} {:?}", u.gaps);
+                assert_eq!(
+                    u.bodies.iter().map(|b| b.owner).collect::<Vec<_>>(),
+                    [None, Some(0)]
+                );
+                let f = &u.bodies[1].ir;
+                let entry = f.block(f.entry()).unwrap();
+                assert!(matches!(
+                    entry.instrs(),
+                    [Instr::Call { .. }, Instr::Await { .. }]
+                ));
+                assert!(entry.completes(0) && entry.completes(1));
+                let paths = enumerate(f);
+                assert_eq!(paths.len(), 3);
+                for (failures, kind) in [
+                    (vec![], PendingKind::Normal),
+                    (vec![(0, 0)], PendingKind::Throw),
+                    (vec![(0, 1)], PendingKind::Throw),
+                ] {
+                    let path = paths.iter().find(|p| p.failures == failures).unwrap();
+                    assert_eq!(
+                        path.events
+                            .iter()
+                            .map(|e| (e.action, e.kind))
+                            .collect::<Vec<_>>(),
+                        [(Action::Enter, kind), (Action::Resume, kind)]
+                    );
+                    assert_eq!(
+                        path.blocks
+                            .iter()
+                            .flat_map(|&b| f.block(b).unwrap().instrs())
+                            .filter(
+                                |op| matches!(op,Instr::Call{site,..} if site.callee_hint()=="k")
+                            )
+                            .count(),
+                        1
+                    );
+                }
+                continue;
+            }
             let mut want = vec![];
             if offset <= 8 {
                 want.push((

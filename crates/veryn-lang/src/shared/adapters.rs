@@ -133,6 +133,7 @@ fn production_allowed(grammar: Grammar, rule: &Rule) -> bool {
         | (Handler, "except_clause")
         | (Throw, "raise_statement")
         | (Subscript, "subscript")
+        | (Await, "await")
         | (Not, "not_operator") => py,
         (Module, "program") => ts || grammar == Java,
         (Module, "module") | (Block, "block") => py,

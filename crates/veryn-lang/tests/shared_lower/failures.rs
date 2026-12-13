@@ -26,7 +26,7 @@ fn gap(g: Grammar, s: &str) {
     assert!(u.sites.iter().all(Option::is_none));
     assert!(!u.bodies.iter().any(|b| b.owner == Some(0)));
 }
-fn try_gap(g: Grammar, s: &str) {
+pub(super) fn try_gap(g: Grammar, s: &str) {
     try_gap_at(g, s, "try_statement");
 }
 fn try_gap_at(g: Grammar, s: &str, syntax: &str) {
@@ -527,18 +527,19 @@ fn ts_try_optional_member_marks() {
 }
 #[test]
 fn ts_try_optional_call_marks() {
-    each(
-        "function run(g,u,ws){try { await g?.(u); } catch { sink(ws); }}",
-        |f| {
-            assert_eq!(marks(f), [(2, 1, 3), (4, 0, 3)], "{f}");
-            assert!(matches!(f.blocks()[2].instrs()[1], Instr::Call { .. }));
-            assert!(matches!(f.blocks()[4].instrs()[0], Instr::Await { .. }));
-            graph(
-                f,
-                &[&[1, 2], &[4], &[5, 3], &[7], &[6, 3], &[4], &[8], &[8], &[]],
-            );
-        },
-    );
+    let sync = "function run(g,u,ws){try { await g?.(u); } catch { sink(ws); }}";
+    for g in [Typescript, Tsx] {
+        try_gap(g, sync);
+    }
+    each(&format!("async {sync}"), |f| {
+        assert_eq!(marks(f), [(2, 1, 3), (4, 0, 3)], "{f}");
+        assert!(matches!(f.blocks()[2].instrs()[1], Instr::Call { .. }));
+        assert!(matches!(f.blocks()[4].instrs()[0], Instr::Await { .. }));
+        graph(
+            f,
+            &[&[1, 2], &[4], &[5, 3], &[7], &[6, 3], &[4], &[8], &[8], &[]],
+        );
+    });
 }
 #[test]
 fn ts_try_nullish_coalesce_marks() {
