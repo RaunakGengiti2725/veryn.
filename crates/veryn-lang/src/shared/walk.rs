@@ -193,6 +193,24 @@ fn valid(a: &Adapter, rule: &Rule, hook: Option<&Hook>, children: &[Child<'_>]) 
         }
     }
     match rule.node {
+        "try_statement" => children.iter().any(|child| {
+            !child.node.is_missing()
+                && matches!(
+                    role(Some(rule), hook, child),
+                    Role::Handler | Role::Finalizer
+                )
+        }),
+        "finally_clause" => {
+            children
+                .iter()
+                .filter(|child| {
+                    !child.node.is_missing()
+                        && matches!(child.node.kind(), "block" | "statement_block")
+                        && role(Some(rule), hook, child) == Role::Body
+                })
+                .count()
+                == 1
+        }
         // Python may recover a missing suite as an error-free empty block.
         "block" => children
             .iter()
@@ -315,6 +333,10 @@ fn role(rule: Option<&Rule>, hook: Option<&Hook>, child: &Child<'_>) -> Role {
         Kind::Parameters => Role::Parameter,
         Kind::Arguments => Role::Argument,
         Kind::Try if child.node.kind() == "except_clause" => Role::Handler,
+        Kind::Try if child.node.kind() == "finally_clause" => Role::Finalizer,
+        Kind::Transparent if rule.node == "finally_clause" && child.node.kind() == "block" => {
+            Role::Body
+        }
         Kind::Try if child.node.kind() == "else_clause" => Role::Else,
         Kind::Handler if child.node.kind() == "block" => Role::Body,
         Kind::Return | Kind::Throw | Kind::Await => Role::Value,
@@ -326,11 +348,31 @@ fn role(rule: Option<&Rule>, hook: Option<&Hook>, child: &Child<'_>) -> Role {
     }
 }
 
+// Mark each ancestor at most once. A nested function owns its own yields.
+fn yielding_tries(root: Node<'_>) -> BTreeSet<usize> {
+    let mut marked = BTreeSet::new();
+    let mut todo = vec![root];
+    while let Some(node) = todo.pop() {
+        if node.kind() == "yield" {
+            let mut parent = node.parent();
+            while let Some(p) = parent {
+                if matches!(p.kind(), "function_definition" | "lambda") || !marked.insert(p.id()) {
+                    break;
+                }
+                parent = p.parent();
+            }
+        }
+        todo.extend(node.named_children(&mut node.walk()));
+    }
+    marked
+}
+
 // Keep the entire unsupported subtree on the original grammar. In
 // particular, lexical analysis must still see the complete try span.
 fn unsupported_try(children: &[Child<'_>]) -> bool {
     children.iter().any(|c| match c.node.kind() {
-        "finally_clause" | "except_group_clause" => true,
+        "finally_clause" => children.iter().any(|n| n.node.kind() == "else_clause"),
+        "except_group_clause" => true,
         "catch_clause" => c
             .node
             .child_by_field_name("parameter")
@@ -372,6 +414,7 @@ pub(super) fn collect_with(
     if count > MAX_MAPPING_NODES {
         return Err(UnknownCause::BudgetExceeded);
     }
+    let yielding = (a.grammar == super::Grammar::Python).then(|| yielding_tries(root));
     let mut definitions: BTreeMap<_, _> = index
         .definitions
         .iter()
@@ -420,7 +463,13 @@ pub(super) fn collect_with(
         }
         // A module or expression statement can span exactly its only child.
         // Consume an identity only at the introducing production.
-        let rejected = rejected || (node.kind() == "try_statement" && unsupported_try(&children));
+        let rejected = rejected
+            || (node.kind() == "try_statement"
+                && (unsupported_try(&children)
+                    || (yielding
+                        .as_ref()
+                        .is_some_and(|set| set.contains(&node.id()))
+                        && children.iter().any(|c| c.node.kind() == "finally_clause"))));
         let rule = a.rule(node.kind()).filter(|r| {
             node.is_named()
                 && !(rejected
@@ -432,7 +481,10 @@ pub(super) fn collect_with(
                             | Kind::Not
                             | Kind::Subscript
                             | Kind::Await
-                    ) || matches!(r.node, "as_pattern" | "as_pattern_target")))
+                    ) || matches!(
+                        r.node,
+                        "as_pattern" | "as_pattern_target" | "finally_clause"
+                    )))
                 && (r.node != "as_pattern" || incoming == Role::ExceptionType)
                 && (r.node != "as_pattern_target" || incoming == Role::Binding)
                 && (protected || !matches!(r.kind, Kind::Subscript | Kind::Await | Kind::Not))
@@ -472,7 +524,8 @@ pub(super) fn collect_with(
                 {
                     Kind::Trivia
                 }
-                (Some(Kind::Try), "try")
+                (Some(Kind::Transparent), "finally")
+                | (Some(Kind::Try), "try")
                 | (Some(Kind::Handler), "catch" | "except" | "as")
                 | (Some(Kind::Throw), "throw" | "raise" | "from")
                 | (Some(Kind::Subscript), "[" | "]")
