@@ -113,12 +113,14 @@ pub(super) fn collect(g: Grammar, path: &RepoPath, s: &str, root: Node<'_>) -> O
         });
     }
     // Frames hold indices, so descent never clones a chain of owner keys.
+    let mut reported_parse_error = false;
     let mut stack = vec![(root, 0, None::<usize>, false)];
     while let Some((n, depth, mut owner, mut broken)) = stack.pop() {
         if depth > MAX_DEPTH {
             return Err(UnknownCause::DepthCap);
         }
         if n.is_error() || n.is_missing() {
+            reported_parse_error = true;
             result.diagnostics.push(Diagnostic {
                 cause: UnknownCause::ParseError,
                 location: location(n),
@@ -246,6 +248,17 @@ pub(super) fn collect(g: Grammar, path: &RepoPath, s: &str, root: Node<'_>) -> O
             stack.push((child, depth + 1, owner, suppressed));
         }
         stack[start..].reverse();
+    }
+    // Recovery can flag a subtree without exposing an ERROR or MISSING node.
+    if root.has_error() && !reported_parse_error {
+        let mut n = root;
+        while let Some(child) = n.children(&mut n.walk()).find(|c| c.has_error()) {
+            n = child;
+        }
+        result.diagnostics.push(Diagnostic {
+            cause: UnknownCause::ParseError,
+            location: location(n),
+        });
     }
     // Chained invocations are encountered outside-in, but occurrence ordinals
     // follow the physical callee tokens.
