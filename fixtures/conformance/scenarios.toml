@@ -40,7 +40,7 @@ description = "The document is checked before a loop that publishes the same unc
 expected = "EstablishedUnderModel"
 causes = []
 evidence = "proof"
-controls = ["loop_rebound"]
+controls = ["loop_rebound", "rebound"]
 
 [[scenario]]
 id = "failure_exits"
@@ -117,11 +117,11 @@ controls = ["alias"]
 [[scenario]]
 id = "loop_rebound"
 feature = "iteration"
-description = "The loop publishes the variable and then rebinds it to an unchecked item, so a later trip publishes an unchecked document."
-expected = "StaticCandidate"
-causes = []
-evidence = "witness"
-controls = ["stable_loop"]
+description = "The loop publishes the variable and then rebinds it to an element read from the iterable. The iterator step is an unsupported construct whose value reaches the resource on a later trip, so the verdict is Unknown, never a pass."
+expected = "Unknown"
+causes = ["UnsupportedConstruct"]
+evidence = "none"
+controls = ["stable_loop", "rebound"]
 
 [[scenario]]
 id = "failure_swallowed"

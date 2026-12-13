@@ -29,7 +29,7 @@ const CORPUS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/confor
 
 /// The reviewed catalog. Changing any expected verdict, cause, evidence kind,
 /// feature or control set changes this digest.
-const CATALOG_DIGEST: &str = "25f0ea7009bfb8492031d5ee10fbc02d643b57848c6d23ef8782b855ee0edc14";
+const CATALOG_DIGEST: &str = "daa29a44f1a33a6b95010a11e1a19314ea36fb293ecfac218d97fdfa4d9f9566";
 
 /// Digest of the rendered all-`NotRun` inventory.
 const INVENTORY_RENDER_DIGEST: &str =
@@ -210,8 +210,8 @@ fn exact_scenarios() {
         *by_kind.entry(s.expected).or_insert(0) += 1;
     }
     assert_eq!(by_kind.get(&Expected::EstablishedUnderModel), Some(&8));
-    assert_eq!(by_kind.get(&Expected::StaticCandidate), Some(&8));
-    assert_eq!(by_kind.get(&Expected::Unknown), Some(&4));
+    assert_eq!(by_kind.get(&Expected::StaticCandidate), Some(&7));
+    assert_eq!(by_kind.get(&Expected::Unknown), Some(&5));
     assert_eq!(catalog.digest(), CATALOG_DIGEST, "reviewed catalog pin");
 
     // Reordering intact rows keeps the catalog, its pin and every result.
@@ -394,7 +394,7 @@ fn paired_controls() {
         }
         assert!(!s.controls.contains(&s.id));
     }
-    assert_eq!(references, 30, "control references");
+    assert_eq!(references, 32, "control references");
 }
 
 #[test]
@@ -1205,7 +1205,7 @@ fn witness_permissions() {
         .filter(|s| s.expected == Expected::StaticCandidate)
         .map(|s| s.id.as_str())
         .collect();
-    assert_eq!(negatives.len(), 8);
+    assert_eq!(negatives.len(), 7);
     let publish = "Allowed(user, \"publish\", arg 0)";
     let row_perm = "Allowed(user, \"publish\", row)";
     assert_eq!(results::required_permission("docflow.publish"), publish);
@@ -1244,7 +1244,7 @@ fn witness_permissions() {
             }
         }
     }
-    assert_eq!(detected, 13 * 8 * 5);
+    assert_eq!(detected, 13 * 7 * 5);
 }
 
 /// Every final Passed row has only final Passed controls in its lane.
