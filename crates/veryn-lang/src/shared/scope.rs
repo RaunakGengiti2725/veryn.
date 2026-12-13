@@ -1,6 +1,7 @@
 //! Lexical associations within one mapped file. Origins describe declarations,
 //! never runtime values, successful imports, execution or policy evidence.
 //! Operation indices address the retained mapping (including byte locations).
+pub(super) mod exports;
 mod imports;
 mod resolve;
 
