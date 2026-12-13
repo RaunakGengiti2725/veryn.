@@ -3,7 +3,10 @@ use super::{
     SyntaxIndex,
     syntax::{self, Role, text},
 };
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    ops::Range,
+};
 use tree_sitter::Node;
 use veryn_core::{
     evidence::UnknownCause,
@@ -26,6 +29,46 @@ fn charge(remaining: &mut usize, n: usize) -> Result<(), UnknownCause> {
     Ok(())
 }
 
+// Swift directives can be part of a callee. C# can put directive tokens
+// under ERROR instead of preproc_if. Pair the tokens before resolving sites.
+fn conditional_regions(g: Grammar, root: Node<'_>, eof: usize) -> Vec<Range<usize>> {
+    let mut regions = Vec::new();
+    if !matches!(g, Grammar::Swift | Grammar::Csharp) {
+        return regions;
+    }
+    let mut depth = 0;
+    let mut cursor = root.walk();
+    loop {
+        let n = cursor.node();
+        if !n.is_missing() {
+            match n.kind() {
+                "#if" => {
+                    if depth == 0 {
+                        regions.push(n.start_byte()..eof);
+                    }
+                    depth += 1;
+                }
+                "#endif" if depth > 0 => {
+                    depth -= 1;
+                    if depth == 0
+                        && let Some(region) = regions.last_mut()
+                    {
+                        region.end = n.end_byte();
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !cursor.goto_first_child() {
+            while !cursor.goto_next_sibling() {
+                if !cursor.goto_parent() {
+                    return regions;
+                }
+            }
+        }
+    }
+}
+
 pub(super) fn collect(g: Grammar, path: &RepoPath, s: &str, root: Node<'_>) -> Outcome {
     if root.descendant_count() > MAX_NODES {
         return Err(UnknownCause::BudgetExceeded);
@@ -44,6 +87,13 @@ pub(super) fn collect(g: Grammar, path: &RepoPath, s: &str, root: Node<'_>) -> O
     let mut heads = BTreeSet::new();
     let mut pending = vec![];
     let mut remaining = MAX_KEY_BYTES;
+    let regions = conditional_regions(g, root, s.len());
+    let hidden = |at: Node<'_>| {
+        let offset = at.start_byte();
+        let i = regions.partition_point(|r| r.end <= offset);
+        regions.get(i).is_some_and(|r| r.contains(&offset))
+    };
+    let mut before_package = g == Grammar::Go;
     // Frames hold indices, so descent never clones a chain of owner keys.
     let mut stack = vec![(root, 0, None::<usize>, false)];
     while let Some((n, depth, mut owner, mut broken)) = stack.pop() {
@@ -58,9 +108,32 @@ pub(super) fn collect(g: Grammar, path: &RepoPath, s: &str, root: Node<'_>) -> O
             result.complete = false;
             broken = true;
         }
+        if n.kind() == "#if"
+            && regions
+                .binary_search_by_key(&n.start_byte(), |r| r.start)
+                .is_ok()
+        {
+            result.complete = false;
+            result.diagnostics.push(Diagnostic {
+                cause: UnknownCause::UnsupportedConstruct,
+                location: location(n),
+            });
+        }
+        let mut conditional = false;
+        if before_package {
+            before_package = n.kind() != "package_clause";
+            conditional = n.kind() == "comment" && syntax::build_constraint(n, s);
+        } else if g == Grammar::Rust {
+            conditional = syntax::conditional_attribute(n, s);
+        }
         if !broken && n.is_named() && !heads.contains(&n.id()) {
-            match syntax::role(g, n, s) {
-                role @ (Role::Unsupported | Role::Ambiguous) => {
+            let role = if conditional {
+                Role::Unsupported
+            } else {
+                syntax::role(g, n, s)
+            };
+            match role {
+                role @ (Role::Unsupported | Role::Ambiguous) if !hidden(n) => {
                     result.complete = false;
                     result.diagnostics.push(Diagnostic {
                         cause: UnknownCause::UnsupportedConstruct,
@@ -68,7 +141,7 @@ pub(super) fn collect(g: Grammar, path: &RepoPath, s: &str, root: Node<'_>) -> O
                     });
                     broken = matches!(role, Role::Unsupported);
                 }
-                Role::Definition(token) => {
+                Role::Definition(token) if !hidden(token.unwrap_or(n)) => {
                     if g == Grammar::Elixir
                         && n.kind() == "call"
                         && let Some(h) = syntax::elixir_head(n)
@@ -99,23 +172,40 @@ pub(super) fn collect(g: Grammar, path: &RepoPath, s: &str, root: Node<'_>) -> O
                 Role::Call(callee) if !n.has_error() => {
                     let (token, qualifier) = syntax::target(n, callee, s);
                     let at = token.unwrap_or(callee);
-                    pending.push((
-                        at.start_byte(),
-                        n.start_byte(),
-                        owner,
-                        n,
-                        at,
-                        token,
-                        qualifier,
-                    ));
+                    if !hidden(at) {
+                        pending.push((
+                            at.start_byte(),
+                            n.start_byte(),
+                            owner,
+                            n,
+                            at,
+                            token,
+                            qualifier,
+                        ));
+                    }
                 }
                 _ => {}
             }
         }
         let mut cursor = n.walk();
         let start = stack.len();
+        let mut skip_next = false;
+        let mut skip_rest = false;
         for child in n.children(&mut cursor) {
-            stack.push((child, depth + 1, owner, broken));
+            let mut suppressed = broken || skip_rest;
+            if g == Grammar::Rust && !suppressed && child.is_named() && !child.is_extra() {
+                // Outer attributes precede their subject, possibly separated
+                // by other attributes. Inner attributes cover the container.
+                if syntax::conditional_attribute(child, s) {
+                    skip_rest = child.kind() == "inner_attribute_item"
+                        || matches!(n.kind(), "match_arm" | "field_initializer");
+                    skip_next = true;
+                } else if child.kind() != "attribute_item" {
+                    suppressed = skip_next;
+                    skip_next = false;
+                }
+            }
+            stack.push((child, depth + 1, owner, suppressed));
         }
         stack[start..].reverse();
     }

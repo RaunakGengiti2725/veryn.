@@ -77,11 +77,84 @@ pub(super) enum Role<'a> {
     Other,
 }
 
+pub(super) fn conditional_attribute(n: Node<'_>, s: &str) -> bool {
+    matches!(n.kind(), "attribute_item" | "inner_attribute_item")
+        && first(n).and_then(first).is_some_and(|path| {
+            let name = match path.kind() {
+                "identifier" => Some(path),
+                "scoped_identifier" => path.child_by_field_name("name"),
+                _ => None,
+            };
+            name.is_some_and(|name| {
+                let raw = text(name, s);
+                matches!(raw.strip_prefix("r#").unwrap_or(raw), "cfg" | "cfg_attr")
+            })
+        })
+}
+
+pub(super) fn build_constraint(n: Node<'_>, s: &str) -> bool {
+    let Some(comment) = text(n, s).strip_prefix("//") else {
+        return false;
+    };
+    comment
+        .strip_prefix("go:build")
+        .or_else(|| comment.trim_start().strip_prefix("+build"))
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace))
+}
+
+// Macro arguments are opaque token trees, not expression nodes. Scan each
+// sibling list separately so delimiters cannot join unrelated tokens.
+fn macro_has_call(n: Node<'_>) -> bool {
+    let mut pending = vec![n];
+    while let Some(tree) = pending.pop() {
+        let mut possible_callee = false;
+        for token in tree.children(&mut tree.walk()) {
+            if token.is_extra() {
+                continue;
+            }
+            if token.kind() == "token_tree" {
+                if possible_callee && token.child(0).is_some_and(|open| open.kind() == "(") {
+                    return true;
+                }
+                pending.push(token);
+            }
+            possible_callee = matches!(
+                token.kind(),
+                "identifier"
+                    | "self"
+                    | "super"
+                    | "crate"
+                    | ">"
+                    | "token_tree"
+                    | "integer_literal"
+                    | "?"
+            );
+        }
+    }
+    false
+}
+
 pub(super) fn role<'a>(g: Grammar, n: Node<'a>, s: &str) -> Role<'a> {
     use Role::*;
     let kind = n.kind();
     let field = |key: &str| n.child_by_field_name(key);
     let name = field("name");
+    match (g, kind) {
+        (Grammar::Swift, "call_expression") => {
+            let mut cursor = n.walk();
+            if n.named_children(&mut cursor).any(|suffix| {
+                suffix.kind() == "call_suffix"
+                    && first(suffix).is_some_and(|args| {
+                        args.kind() == "value_arguments"
+                            && args.child(0).is_some_and(|open| open.kind() == "[")
+                    })
+            }) {
+                return Other;
+            }
+        }
+        (Grammar::Rust, "macro_invocation") if macro_has_call(n) => return Unsupported,
+        _ => {}
+    }
     if bodyless(g, n) {
         return Other;
     }
