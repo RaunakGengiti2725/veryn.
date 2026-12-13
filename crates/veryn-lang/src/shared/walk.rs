@@ -126,7 +126,52 @@ fn erased(g: super::Grammar, parent: &str, c: &Child<'_>) -> bool {
     }
 }
 
-fn valid(a: &Adapter, rule: &Rule, hook: Option<&Hook>, children: &[Child<'_>]) -> bool {
+// Only a module declaration (possibly exported) introduces an async body.
+// Never infer permission from a surrounding try or from an async expression.
+fn async_declaration(node: Node<'_>, children: &[Child<'_>]) -> bool {
+    let keyword = match node.kind() {
+        "function_definition" => "def",
+        "function_declaration" => "function",
+        _ => return false,
+    };
+    let mut parts = children.iter().filter(|c| !c.node.is_extra());
+    if !parts
+        .next()
+        .is_some_and(|c| c.node.kind() == "async" && !c.node.is_named() && c.field.is_none())
+        || !parts
+            .next()
+            .is_some_and(|c| c.node.kind() == keyword && !c.node.is_named())
+    {
+        return false;
+    }
+    let Some(parent) = node.parent() else {
+        return false;
+    };
+    match parent.kind() {
+        "module" | "program" => true,
+        "export_statement" if parent.parent().is_some_and(|p| p.kind() == "program") => {
+            let mut cursor = parent.walk();
+            let mut items = parent
+                .children(&mut cursor)
+                .filter(|n| n.kind() != "comment")
+                .map(|n| n.kind())
+                .peekable();
+            items.next() == Some("export") && {
+                items.next_if_eq(&"default");
+                items.eq(["function_declaration"])
+            }
+        }
+        _ => false,
+    }
+}
+
+fn valid(
+    a: &Adapter,
+    rule: &Rule,
+    hook: Option<&Hook>,
+    children: &[Child<'_>],
+    asynchronous: bool,
+) -> bool {
     let slots = hook.map_or(&[][..], |h| h.positions);
     if (!slots.is_empty() || rule.kind == Kind::Call)
         && children
@@ -171,7 +216,11 @@ fn valid(a: &Adapter, rule: &Rule, hook: Option<&Hook>, children: &[Child<'_>]) 
         {
             return false;
         }
-        if rule.kind == Kind::Await && c.node.kind() == "await" {
+        if (c.node.kind() == "async" && asynchronous)
+            || (c.node.kind() == "await"
+                && (rule.kind == Kind::Await
+                    || (a.grammar == super::Grammar::Python && c.node.is_named())))
+        {
             continue;
         }
         if matches!(
@@ -193,6 +242,14 @@ fn valid(a: &Adapter, rule: &Rule, hook: Option<&Hook>, children: &[Child<'_>]) 
         }
     }
     match rule.node {
+        "await" | "await_expression" => {
+            let mut parts = children.iter().filter(|c| !c.node.is_extra());
+            parts
+                .next()
+                .is_some_and(|c| c.node.kind() == "await" && !c.node.is_named())
+                && parts.next().is_some_and(|c| c.position == Some(0))
+                && parts.next().is_none()
+        }
         "try_statement" => children.iter().any(|child| {
             !child.node.is_missing()
                 && matches!(
@@ -393,6 +450,7 @@ struct Frame<'a> {
     outer: Option<usize>,
     recovery: bool,
     inert: bool,
+    async_body: bool,
     protected: bool,
     rejected: bool,
 }
@@ -437,6 +495,7 @@ pub(super) fn collect_with(
         parent: None,
         incoming: Role::Root,
         outer: None,
+        async_body: false,
         protected: false,
         rejected: false,
         recovery: false,
@@ -448,6 +507,7 @@ pub(super) fn collect_with(
         incoming,
         outer,
         recovery,
+        async_body,
         protected,
         rejected,
         inert,
@@ -487,7 +547,9 @@ pub(super) fn collect_with(
                     )))
                 && (r.node != "as_pattern" || incoming == Role::ExceptionType)
                 && (r.node != "as_pattern_target" || incoming == Role::Binding)
-                && (protected || !matches!(r.kind, Kind::Subscript | Kind::Await | Kind::Not))
+                && (protected || !matches!(r.kind, Kind::Subscript | Kind::Not))
+                && (async_body || r.kind != Kind::Await)
+                && !(async_body && r.kind == Kind::Function)
                 && (r.kind != Kind::LogicalAssign
                     || logical_assign(&children, &mut chains).is_some())
                 && (r.kind != Kind::ShortCircuit || logical(&children).is_some())
@@ -506,6 +568,7 @@ pub(super) fn collect_with(
             | "lambda" => definitions.remove(&span(node)),
             _ => None,
         };
+        let asynchronous = definition.is_some() && async_declaration(node, &children);
         let owner = definition.or(outer);
         let call = match node.kind() {
             _ if rule.is_some_and(|r| r.kind == Kind::Call) => calls.remove(&span(node)),
@@ -524,6 +587,7 @@ pub(super) fn collect_with(
                 {
                     Kind::Trivia
                 }
+                (Some(Kind::Function), "async") => Kind::Trivia,
                 (Some(Kind::Transparent), "finally")
                 | (Some(Kind::Try), "try")
                 | (Some(Kind::Handler), "catch" | "except" | "as")
@@ -541,7 +605,7 @@ pub(super) fn collect_with(
                 | (Some(Kind::Conditional), "?") => Kind::Trivia,
                 _ => token(node),
             }
-        } else if let Some(rule) = rule.filter(|r| valid(a, r, hook, &children)) {
+        } else if let Some(rule) = rule.filter(|r| valid(a, r, hook, &children, asynchronous)) {
             if rule.kind == Kind::LogicalAssign {
                 logical_assign(&children, &mut chains).unwrap_or(Kind::Unsupported)
             } else if rule.kind == Kind::ShortCircuit {
@@ -583,6 +647,11 @@ pub(super) fn collect_with(
             stack.push(Frame {
                 node: child.node,
                 rejected,
+                async_body: if definition.is_some() {
+                    kind == Kind::Function && asynchronous && child.field == Some("body")
+                } else {
+                    async_body
+                },
                 protected: kind == Kind::Try || (protected && kind != Kind::Function),
                 parent: Some(id),
                 incoming: if child.inert {
