@@ -15,6 +15,7 @@ that file. `init` prints TOML. The other commands print JSON to standard output.
 | `veryn.analysis/0` | output | `veryn analyze $F --format json` | [Deep report](#deep-report) |
 | `veryn.analysis/1` | output | `veryn analyze $F --coverage --format json` | [Project report](#project-report) |
 | `veryn.diff/0` | output | `veryn diff $F $F --format json` | [Comparison](diff.md) |
+| `veryn.links/0` | output | `veryn links fixtures/links/typescript` | [HTTP links](links.md) |
 | `veryn-stats/1` | output | `veryn analyze $F --format json --stats-out $OUT` | [Statistics](stats.md) |
 | `2.1.0` | output | `veryn analyze $F --format sarif` | [SARIF](sarif.md), `version` in `veryn-cli/src/sarif.rs` |
 | `veryn.project_snapshot/1` | internal | `project_digest` hashes the project manifest | [Manifest fields](../crates/veryn-core/src/snapshot/project.rs) |

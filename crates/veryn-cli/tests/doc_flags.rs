@@ -378,6 +378,7 @@ fn doc_flags_parse_usage() {
         ),
         ("view".to_string(), entry(&["--before", "--out"], &[])),
         ("init".to_string(), entry(&["--print", "--force"], &[])),
+        ("links".to_string(), entry(&[], &[])),
         ("receipts".to_string(), entry(&["--max-groups"], &[])),
         ("explain".to_string(), entry(&[], &[])),
         (
