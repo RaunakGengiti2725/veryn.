@@ -1,0 +1,144 @@
+schema = "veryn.links-rpc-fixture/0"
+
+[[rpc_server]]
+service = "DocService"
+method = "GetDoc"
+at = "ambiguous.go:13:1"
+status = "static"
+cause = ""
+
+[[rpc_server]]
+service = "DocService"
+method = "GetDoc"
+at = "rpc.go:14:1"
+status = "static"
+cause = ""
+
+[[rpc_server]]
+service = "DocService"
+method = "ListDocs"
+at = "rpc.go:18:1"
+status = "static"
+cause = ""
+
+[[rpc_server]]
+service = "DocService"
+method = "DeleteDoc"
+at = "rpc.go:24:1"
+status = "unknown"
+cause = "UnresolvedRegistration"
+
+[[rpc_client]]
+service = "DocService"
+method = "GetDoc"
+at = "rpc.go:39:2"
+status = "static"
+cause = ""
+
+[[rpc_client]]
+service = "DocService"
+method = "ListDocs"
+at = "rpc.go:40:2"
+status = "static"
+cause = ""
+
+[[rpc_client]]
+service = "DocService"
+method = "DeleteDoc"
+at = "rpc.go:41:2"
+status = "static"
+cause = ""
+
+[[rpc_client]]
+service = "UserService"
+method = "GetDoc"
+at = "rpc.go:42:2"
+status = "static"
+cause = ""
+
+[[producer]]
+topic = "doc.created"
+at = "events.go:12:2"
+status = "static"
+cause = ""
+
+[[producer]]
+topic = "doc.archived"
+at = "events.go:13:2"
+status = "static"
+cause = ""
+
+[[producer]]
+topic = "doc.create"
+at = "events.go:14:2"
+status = "static"
+cause = ""
+
+[[producer]]
+topic = ""
+at = "events.go:15:2"
+status = "unknown"
+cause = "DynamicTopic"
+
+[[consumer]]
+topic = "doc.created"
+at = "events.go:16:2"
+status = "static"
+cause = ""
+
+[[consumer]]
+topic = "doc.created"
+at = "events.go:17:2"
+status = "static"
+cause = ""
+
+[[link]]
+kind = "topic"
+from = "events.go:12:2"
+to = "events.go:16:2"
+key = "doc.created"
+status = "linked"
+
+[[link]]
+kind = "topic"
+from = "events.go:12:2"
+to = "events.go:17:2"
+key = "doc.created"
+status = "linked"
+
+[[link]]
+kind = "rpc"
+from = "rpc.go:39:2"
+to = "ambiguous.go:13:1"
+key = "DocService/GetDoc"
+status = "ambiguous"
+
+[[link]]
+kind = "rpc"
+from = "rpc.go:39:2"
+to = "rpc.go:14:1"
+key = "DocService/GetDoc"
+status = "ambiguous"
+
+[[link]]
+kind = "rpc"
+from = "rpc.go:40:2"
+to = "rpc.go:18:1"
+key = "DocService/ListDocs"
+status = "linked"
+
+[[unmatched]]
+kind = "topic"
+from = "events.go:13:2"
+
+[[unmatched]]
+kind = "topic"
+from = "events.go:14:2"
+
+[[unmatched]]
+kind = "rpc"
+from = "rpc.go:41:2"
+
+[[unmatched]]
+kind = "rpc"
+from = "rpc.go:42:2"
