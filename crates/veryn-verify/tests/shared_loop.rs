@@ -252,6 +252,18 @@ fn loop_stable() {
     for g in ALL {
         for c in STABLE {
             let r = case(g, c);
+            if g == Python && c.name != STABLE_LOOP.name {
+                // SH-TAINT B rule 5: an assignment in a Python loop body
+                // (`i = user`, `last = channel`) is a lexical gap owned by
+                // `run`, so the function stops there. No gap-free form.
+                let at = if c.name == WHILE_STABLE.name {
+                    (59, 8, 9)
+                } else {
+                    (54, 7, 9)
+                };
+                owner_gap(&r, g, c.name, at);
+                continue;
+            }
             let pre_loop = guards(&r, g)[0];
             proves(&r, c.name, pre_loop);
         }

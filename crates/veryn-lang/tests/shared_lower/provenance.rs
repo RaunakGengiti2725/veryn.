@@ -210,9 +210,15 @@ fn lower_computed_callee() {
                 &format!("function f(checks,kind,user,doc){{checks[kind]{tail}(user,doc);}}"),
                 &format!("def f(checks,kind,user,doc): checks[kind]{tail}(user,doc)"),
             );
+            if tail == ".m" {
+                // Rule 5: a subscript receiver of a member call is a lexical
+                // gap confined to f, so f stops there; no gap-free form
+                // exists. The direct subscript callee makes no lexical gap.
+                stopped(&u, 0, if g == Python { (1, 30) } else { (1, 34) });
+                continue;
+            }
             let ir = &body(&u, 0).ir;
             let inst = ir.blocks()[0].instrs();
-            let mut index = 0;
             let read = |i: usize, param: usize| {
                 let Instr::Assign { src, dst } = &inst[i] else {
                     panic!()
@@ -233,25 +239,21 @@ fn lower_computed_callee() {
                 assert_eq!(operands, &[object, key]);
                 Operand::Local(*dst)
             };
-            let mut v = opaque(2, read(0, 0), read(1, 1));
-            if !tail.is_empty() {
-                v = opaque(3, v, Operand::Const(ConstValue::Str("m".into())));
-                index += 1;
-            }
+            let v = opaque(2, read(0, 0), read(1, 1));
             let Instr::Call {
                 site, callee, args, ..
-            } = &inst[5 + index]
+            } = &inst[5]
             else {
                 panic!()
             };
             assert_eq!(*callee, Callee::Dynamic(v));
-            assert_eq!(args, &[read(3 + index, 2), read(4 + index, 3)]);
+            assert_eq!(args, &[read(3, 2), read(4, 3)]);
             assert_eq!(*site, u.inventory.mapped.index.calls[0].key);
             assert_eq!(
                 u.sites[0].unwrap().1,
                 InstrRef {
                     block: ir.entry(),
-                    index: (5 + index) as u32
+                    index: 5
                 }
             );
             assert_eq!(

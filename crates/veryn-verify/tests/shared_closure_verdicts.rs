@@ -581,6 +581,9 @@ const ROWS: &[Row] = &[
         &[DYN],
         &[OPQ],
     ),
+    // SH-TAINT B rule 5: the Python `f = lambda: doc` in the loop body is a
+    // lexical gap owned by `run`, so the Python sink is a gap (no gap-free
+    // form keeps the closure).
     (
         "L2 closure_in_for_of",
         K::Throws,
@@ -590,7 +593,7 @@ const ROWS: &[Row] = &[
         ),
         Some("for i in k:\n    f = lambda: doc\nrequire_publisher(user, doc)\npublish(doc)"),
         &[V::E],
-        &[V::E],
+        &[V::G],
         &[V::E],
     ),
     (
@@ -1279,7 +1282,7 @@ fn closure_table_integrity() {
         "labels"
     );
     const PROMOTED: &[(&str, &[V], &[V])] = &[
-        ("L2", &[V::E], &[V::E]),
+        ("L2", &[V::E], &[V::G]),
         ("L5", &[V::E], &[V::E]),
         ("L6", &[V::E], &[V::E]),
         ("L8", &[V::E], &[V::E]),

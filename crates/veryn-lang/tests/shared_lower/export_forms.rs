@@ -529,11 +529,14 @@ fn python_unchanged() {
         writeln!(std::io::stdout().lock(), "{src:?} {hash}").unwrap();
         fingerprints.push_str(&hash.to_string());
     }
+    // SH-TAINT B re-pinned eec153af (old prefixes): a gap now records its reach (Owner or
+    // File), shown in the Gap Debug output, and a module-scope declaration
+    // of a function is no longer invalidated by a gap owned by that function.
     // Only the two inputs with a subscript callee inside a function body
     // move: that callee is owned by its function and no longer listed as a
     // lexical unsupported record (SH-TAINT ownership rule).
     assert_eq!(
         ContentDigest::of_bytes(fingerprints.as_bytes()).to_string(),
-        "b3:eec153afabcbc1526ae7082549c2fe199bbfdc0d263c8061c0d1cce0925bd979"
+        "b3:b2a7e9cd5287ef6302e9836b9d4310b22f1e17eea12147188e0b4b6c83822ec8"
     );
 }
