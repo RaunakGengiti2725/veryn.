@@ -199,13 +199,13 @@ fn py_sql_psycopg_styles() {
         PG.py(&py(
             "execute(\"UPDATE workspaces SET name = %(name)s WHERE id = %(id)s\", {\"name\": name, \"id\": ws.id})"
         )),
-        "7:5 Unknown{InterproceduralNotSupported, UnsupportedConstruct}"
+        "7:5 Unknown{UnsupportedConstruct}"
     );
     assert_eq!(
         PG.py(&py(
             "execute(\"UPDATE workspaces SET name = %(name)s WHERE id = %(id)s\", {\"name\": name, \"id\": otherId})"
         )),
-        "7:5 Unknown{InterproceduralNotSupported, UnsupportedConstruct}"
+        "7:5 Unknown{UnsupportedConstruct}"
     );
     // `:name` (sqlite named style) has the same value-side limit.
     let sqlite = Row {
@@ -216,7 +216,7 @@ fn py_sql_psycopg_styles() {
         sqlite.py(&py(
             "execute(\"UPDATE workspaces SET name = :name WHERE id = :id\", {\"name\": name, \"id\": ws.id})"
         )),
-        "7:5 Unknown{InterproceduralNotSupported, UnsupportedConstruct}"
+        "7:5 Unknown{UnsupportedConstruct}"
     );
 }
 
