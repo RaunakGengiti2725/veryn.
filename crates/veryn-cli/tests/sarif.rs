@@ -812,3 +812,214 @@ fn sarif_project_gaps_match_diff_incompleteness() {
 fn temporary_project_count() -> usize {
     if cfg!(unix) { 7 } else { 6 }
 }
+
+fn find_by_fingerprint<'a>(case: &'a Case, prefix: &str) -> &'a Value {
+    let matches: Vec<&Value> = results(&case.sarif)
+        .iter()
+        .filter(|r| {
+            r.get("partialFingerprints")
+                .and_then(|fp| fp.get("veryn/taskId/v1"))
+                .and_then(Value::as_str)
+                .is_some_and(|id| id.starts_with(prefix))
+        })
+        .collect();
+    assert_eq!(
+        matches.len(),
+        1,
+        "expected one result with fingerprint prefix {prefix} in {}",
+        case.name
+    );
+    matches[0]
+}
+
+#[test]
+fn sarif_code_flow_follows_path_witness() {
+    let expected: Value = serde_json::json!([{
+        "threadFlows": [{
+            "locations": [
+                {
+                    "executionOrder": 1,
+                    "location": {
+                        "message": { "text": "\"branch false\"" },
+                        "physicalLocation": {
+                            "artifactLocation": { "uri": "src/workspace.ts", "uriBaseId": "SRCROOT" },
+                            "region": { "startLine": 7 }
+                        },
+                        "properties": { "utf8Column": 7 }
+                    }
+                },
+                {
+                    "executionOrder": 2,
+                    "location": {
+                        "message": { "text": "\"no derivation for ws#0.id@0\"" },
+                        "physicalLocation": {
+                            "artifactLocation": { "uri": "src/workspace.ts", "uriBaseId": "SRCROOT" },
+                            "region": { "startLine": 9 }
+                        },
+                        "properties": { "utf8Column": 9 }
+                    }
+                }
+            ]
+        }]
+    }]);
+    for name in ["f03_twin legacy", "f03_twin project"] {
+        let case = find(name);
+        let entry = find_by_fingerprint(case, "b3:272884bc");
+        assert_eq!(entry["ruleId"], "veryn.StaticCandidate", "{name}");
+        assert_eq!(entry["codeFlows"], expected, "{name}");
+        assert!(entry.get("relatedLocations").is_none(), "{name}");
+    }
+}
+
+#[test]
+fn sarif_related_locations_name_near_misses() {
+    let cp01_related: Value = serde_json::json!([{
+        "id": 1,
+        "message": {
+            "text": "near miss: check \"requireWorkspaceAdmin\" covers \"ws#0\", not \"other#0\""
+        },
+        "physicalLocation": {
+            "artifactLocation": { "uri": "src/workspace.ts", "uriBaseId": "SRCROOT" },
+            "region": { "startLine": 19 }
+        },
+        "properties": { "utf8Column": 9 }
+    }]);
+    for name in [
+        "cp01_workspace_family legacy",
+        "cp01_workspace_family project",
+    ] {
+        let case = find(name);
+        let cand = find_by_fingerprint(case, "b3:83c2327d");
+        assert_eq!(cand["ruleId"], "veryn.StaticCandidate", "{name}");
+        let locs = cand["codeFlows"][0]["threadFlows"][0]["locations"]
+            .as_array()
+            .unwrap();
+        assert_eq!(locs.len(), 1, "{name}");
+        assert_eq!(locs[0]["executionOrder"], 1, "{name}");
+        assert_eq!(
+            locs[0]["location"]["physicalLocation"]["region"]["startLine"], 20,
+            "{name}"
+        );
+        assert_eq!(locs[0]["location"]["properties"]["utf8Column"], 9, "{name}");
+        assert_eq!(
+            locs[0]["location"]["message"]["text"], "\"no derivation for other#0\"",
+            "{name}"
+        );
+        assert_eq!(cand["relatedLocations"], cp01_related, "{name}");
+
+        for prefix in ["b3:a745081c", "b3:0eff03c9"] {
+            let other = find_by_fingerprint(case, prefix);
+            assert!(other.get("codeFlows").is_none(), "{name} {prefix}");
+            assert!(other.get("relatedLocations").is_none(), "{name} {prefix}");
+        }
+    }
+
+    for name in ["fwr_wrong_row legacy", "fwr_wrong_row project"] {
+        let case = find(name);
+        let cand = find_by_fingerprint(case, "b3:272884bc");
+        assert_eq!(cand["ruleId"], "veryn.StaticCandidate", "{name}");
+        let locs = cand["codeFlows"][0]["threadFlows"][0]["locations"]
+            .as_array()
+            .unwrap();
+        assert_eq!(locs.len(), 1, "{name}");
+        assert_eq!(
+            locs[0]["location"]["physicalLocation"]["region"]["startLine"], 6,
+            "{name}"
+        );
+        assert_eq!(locs[0]["location"]["properties"]["utf8Column"], 9, "{name}");
+        assert_eq!(
+            locs[0]["location"]["message"]["text"], "\"no derivation for body#0.targetId@0\"",
+            "{name}"
+        );
+        let related = cand["relatedLocations"].as_array().unwrap();
+        assert_eq!(related.len(), 1, "{name}");
+        assert_eq!(related[0]["id"], 1, "{name}");
+        assert_eq!(
+            related[0]["physicalLocation"]["region"]["startLine"], 5,
+            "{name}"
+        );
+        assert_eq!(related[0]["properties"]["utf8Column"], 9, "{name}");
+        assert_eq!(
+            related[0]["message"]["text"],
+            "near miss: check \"requireWorkspaceAdmin\" covers \"ws#0\", not \"body#0.targetId@0\"",
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn sarif_flows_only_on_failing_results() {
+    let failing = [
+        "veryn.StaticCandidate",
+        "veryn.ReproducedViolation",
+        "veryn.ReproducedRegression",
+    ];
+    let mut ts_cases = 0usize;
+    let mut ts_static_candidates = 0usize;
+    let mut ts_code_flows = 0usize;
+    let mut ts_related = 0usize;
+    let mut related_cases = BTreeSet::new();
+    for case in cases() {
+        let is_ts = case.root.starts_with(TS);
+        if is_ts {
+            ts_cases += 1;
+        }
+        for entry in results(&case.sarif) {
+            let rule_id = entry["ruleId"].as_str().unwrap();
+            let has_flows = entry.get("codeFlows").is_some();
+            let has_related = entry.get("relatedLocations").is_some();
+            if has_flows || has_related {
+                assert!(
+                    failing.contains(&rule_id),
+                    "non-failing rule {rule_id} carries flows in {}",
+                    case.name
+                );
+            }
+            if let Some(flows) = entry.get("codeFlows") {
+                let locs = flows[0]["threadFlows"][0]["locations"].as_array().unwrap();
+                let orders: Vec<u64> = locs
+                    .iter()
+                    .map(|l| l["executionOrder"].as_u64().unwrap())
+                    .collect();
+                let expected: Vec<u64> = (1..=locs.len() as u64).collect();
+                assert_eq!(orders, expected, "{}", case.name);
+            }
+            if let Some(related) = entry.get("relatedLocations") {
+                let list = related.as_array().unwrap();
+                let ids: Vec<u64> = list.iter().map(|r| r["id"].as_u64().unwrap()).collect();
+                let expected: Vec<u64> = (1..=list.len() as u64).collect();
+                assert_eq!(ids, expected, "{}", case.name);
+            }
+            if is_ts {
+                if rule_id == "veryn.StaticCandidate" {
+                    ts_static_candidates += 1;
+                }
+                if has_flows {
+                    ts_code_flows += 1;
+                }
+                if has_related {
+                    ts_related += 1;
+                    related_cases.insert(case.name.clone());
+                }
+            }
+        }
+    }
+    assert_eq!(ts_cases, 82);
+    assert_eq!(ts_static_candidates, 22);
+    assert_eq!(ts_code_flows, 22);
+    assert_eq!(ts_related, 8);
+    let expected_related: BTreeSet<String> = [
+        "cp01_workspace_family legacy",
+        "cp01_workspace_family project",
+        "fwr_wrong_row legacy",
+        "fwr_wrong_row project",
+        "fwr_via_loader legacy",
+        "fwr_via_loader project",
+        "loop_guard_twin legacy",
+        "loop_guard_twin project",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect();
+    assert_eq!(related_cases, expected_related);
+}

@@ -1,0 +1,126 @@
+{
+  "schema": "veryn.analysis/0",
+  "analyzer": {
+    "name": "veryn-cold",
+    "version": "0.0.0",
+    "ir_version": 2,
+    "deps": {
+      "oxc": "0.162.0"
+    }
+  },
+  "inputs": {
+    "snapshot": "b3:209a453a4b0c019457cf757ac3571db2f8c21d3f6344e2b00649b1fe38b55ca9",
+    "parser_ir_version": 2,
+    "resolver_config_hash": "none",
+    "package_resolution_hash": "none",
+    "framework_pack_versions": [],
+    "policy_version": "b3:90fa41573e89d62e16f6b91cb32807ca331b3ae99dbb2c811e36d548084b7db9",
+    "rule_versions": [
+      "perm-dataflow/0"
+    ],
+    "bounds": {
+      "max_transfers_per_fn": 100000,
+      "max_dm_states": 64,
+      "max_scc_iters": 64,
+      "depth_cap": 64,
+      "vn_max_rounds": 64,
+      "prescan_max_bytes": 2097152,
+      "prescan_max_depth": 1024,
+      "prescan_max_tokens": 2049
+    }
+  },
+  "obligations": [
+    {
+      "id": "b3:22a744e26887d32844f407bd3ffea90e4044b0bc4e1ff319b6c61baace795ac2",
+      "stable_requirement": {
+        "pred": "Allowed",
+        "action": "read",
+        "principal_role": "param:0",
+        "resource_binding": "sql-key:plans.slug<-$1"
+      },
+      "requirement": {
+        "pred": "Allowed",
+        "principal": "u#0",
+        "action": "read",
+        "resource": "slug#0",
+        "candidates": [
+          "slug#0"
+        ]
+      },
+      "slice_root": {
+        "repo_path": "src/main.ts",
+        "qualified_symbol": "lookup",
+        "disambiguator": 0
+      },
+      "site": {
+        "kind": "sink",
+        "callee_hint": "query",
+        "ordinal": 0,
+        "at": "src/main.ts:6:9"
+      },
+      "state": {
+        "Resolved": "EstablishedUnderModel"
+      },
+      "evidence": [
+        {
+          "id": "b3:70df3e47f0ef3127c33ab761c83e9c1b2ec04b89d2998a4beaf29b8ffc047ed5",
+          "obligation": "b3:22a744e26887d32844f407bd3ffea90e4044b0bc4e1ff319b6c61baace795ac2",
+          "class": "EstablishedUnderModel",
+          "checker": "perm-dataflow/0",
+          "inputs_digest": "b3:4c00ff28738f34a55dc86201e806877dca3253809fb4defbaa5f0520539c90cd",
+          "assumptions": [
+            "A1-guard-semantics-per-policy",
+            "A2-property-reads-pure",
+            "A3-policy-complete-for-entry",
+            "A4-no-guard-monkeypatching"
+          ],
+          "assumption_checks": {},
+          "bounds": null,
+          "witness_extent": null,
+          "witness_trace": null,
+          "coverage": "Complete",
+          "fact_origins": [
+            {
+              "at": "src/main.ts:5:3",
+              "site": {
+                "function": {
+                  "repo_path": "src/main.ts",
+                  "qualified_symbol": "lookup",
+                  "disambiguator": 0
+                },
+                "kind": "guard",
+                "callee_hint": "admin",
+                "ordinal": 0
+              },
+              "fact": "Admin(u#0,slug#0)"
+            }
+          ],
+          "path_witness": null,
+          "near_misses": [],
+          "unknown_causes": []
+        }
+      ],
+      "taints": []
+    }
+  ],
+  "functions": [
+    {
+      "key": {
+        "repo_path": "src/main.ts",
+        "qualified_symbol": "lookup",
+        "disambiguator": 0
+      },
+      "coverage": "Complete"
+    }
+  ],
+  "coverage": {
+    "files": [
+      "src/main.ts"
+    ],
+    "skipped_files": [],
+    "excluded_dirs": [],
+    "unmodeled_sinks": [],
+    "unknown_functions": []
+  },
+  "unknowns": []
+}

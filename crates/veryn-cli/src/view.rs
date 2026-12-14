@@ -1,20 +1,35 @@
 use std::{ffi::OsString, fs, io::Write, path::Path, process::ExitCode};
-use veryn_render::whyflow::{Svg, html, svg};
+use veryn_render::{
+    view3d,
+    whyflow::{html, svg},
+};
 
-pub const USAGE: &str = "usage: veryn view <after-report.json> [--before <before-report.json>] --out <path.svg|path.html>";
+pub const USAGE: &str = "usage: veryn view <after-report.json> [--before <before-report.json>] [--3d [--diff <diff.json>]] --out <path.svg|path.html> (--3d requires .html)";
 
-fn read(path: &Path) -> Result<Svg, String> {
+fn read<T>(path: &Path, parse: impl FnOnce(&[u8]) -> Result<T, String>) -> Result<T, String> {
     let bytes = fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    svg(&bytes).map_err(|e| format!("{}: {e}", path.display()))
+    parse(&bytes).map_err(|e| format!("{}: {e}", path.display()))
 }
 
-fn write(after: &Path, before: Option<&Path>, out: &Path, page: bool) -> Result<(), String> {
-    let after = read(after)?;
-    let before = before.map(read).transpose()?;
-    let document = if page {
-        html(&after, before.as_ref())
+fn write(
+    after: &Path,
+    before: Option<&Path>,
+    out: &Path,
+    three_d: bool,
+    diff: Option<&view3d::Diff>,
+) -> Result<(), String> {
+    let document = if three_d {
+        let after = read(after, view3d::report)?;
+        let before = before.map(|p| read(p, view3d::report)).transpose()?;
+        view3d::html_with_diff(&after, before.as_ref(), diff)
     } else {
-        after.into_string()
+        let after = read(after, svg)?;
+        let before = before.map(|p| read(p, svg)).transpose()?;
+        if out.extension().is_some_and(|ext| ext == "html") {
+            html(&after, before.as_ref())
+        } else {
+            after.into_string()
+        }
     };
     fs::File::create_new(out)
         .and_then(|mut file| file.write_all(document.as_bytes()))
@@ -29,23 +44,46 @@ pub fn main(args: &[OsString]) -> ExitCode {
     let [after, rest @ ..] = args else {
         return usage();
     };
-    let (mut before, mut out) = (None, None);
-    for pair in rest.chunks(2) {
-        match pair {
-            [flag, path] if flag == "--out" && out.is_none() => out = Some(Path::new(path)),
-            [flag, path] if flag == "--before" && before.is_none() => {
-                before = Some(Path::new(path))
+    let (mut before, mut out, mut diff) = (None, None, None);
+    let mut three_d = false;
+    let mut args = rest.iter();
+    while let Some(flag) = args.next() {
+        match flag.to_str() {
+            Some("--3d") if !three_d => three_d = true,
+            Some("--out") if out.is_none() => out = args.next().map(Path::new),
+            Some("--diff") if diff.is_none() => {
+                let Some(path) = args.next() else {
+                    return usage();
+                };
+                diff = Some(Path::new(path));
+            }
+            Some("--before") if before.is_none() => {
+                let Some(path) = args.next() else {
+                    return usage();
+                };
+                before = Some(Path::new(path));
             }
             _ => return usage(),
         }
     }
     let Some(out) = out else { return usage() };
-    let page = match out.extension().and_then(|s| s.to_str()) {
-        Some("svg") => false,
-        Some("html") => true,
+    match out.extension().and_then(|s| s.to_str()) {
+        Some("svg") if !three_d => (),
+        Some("html") => (),
         _ => return usage(),
     };
-    match write(Path::new(after), before, out, page) {
+    let diff = match diff {
+        Some(_) if !three_d => return usage(),
+        Some(path) => match read(path, view3d::diff) {
+            Ok(value) => Some(value),
+            Err(e) => {
+                eprintln!("veryn: {e}");
+                return ExitCode::from(65);
+            }
+        },
+        None => None,
+    };
+    match write(Path::new(after), before, out, three_d, diff.as_ref()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("veryn: {e}");

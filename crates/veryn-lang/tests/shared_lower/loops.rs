@@ -327,12 +327,16 @@ fn lower_loop_gaps() {
                 &unit(g, "function f(xs,x,show){for(let [x] of xs)show(x);}", ""),
                 (1, 31),
             );
+            let initialized = unit(g, "function f(xs,x,show){while(x){let y=x;show(y);}}", "");
+            assert!(initialized.inventory.lexical.unsupported.is_empty());
+            assert!(initialized.gaps.is_empty(), "{:?}", initialized.gaps);
+            assert!(initialized.bodies.iter().any(|b| b.owner == Some(0)));
             for src in [
                 "for(x in xs)show(x);",
                 "for(const x of xs){x=1;}",
                 "for await(x of xs)show(x);",
                 "for(let i=0;x;i=1)show(i);",
-                "while(x){let y=x;show(y);}",
+                "while(x){let y;y=x;show(y);}",
                 "outer: while(x){break outer;}",
                 "outer: while(x){continue outer;}",
                 "do{show(x);}while(x);",
