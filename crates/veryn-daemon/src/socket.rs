@@ -3,12 +3,23 @@
 use std::{
     fs::{self, DirBuilder, File, OpenOptions, Permissions, TryLockError},
     io,
-    os::unix::{
-        fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt},
-        net::{SocketAddr, UnixListener, UnixStream},
+    os::{
+        fd::OwnedFd,
+        unix::{
+            fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt},
+            net::{SocketAddr, UnixListener, UnixStream},
+        },
     },
     path::{Path, PathBuf},
+    thread,
+    time::Duration,
 };
+
+/// A socket file is called stale only after this many refused connections, this far
+/// apart. One refusal is not proof: macOS also refuses while a live listener's backlog
+/// is full.
+const STALE_PROBES: u32 = 5;
+const STALE_PROBE_PAUSE: Duration = Duration::from_millis(20);
 
 #[derive(Debug, thiserror::Error)]
 pub enum ServeError {
@@ -20,6 +31,8 @@ pub enum ServeError {
     InsecureDirectory,
     #[error("socket path exists and is not a socket")]
     NotASocket,
+    #[error("lock path exists and is not a regular file")]
+    NotALockFile,
     #[error("a daemon is already serving this socket")]
     AlreadyRunning,
     #[error("worker count, pending limit, and i/o timeout must all be non-zero")]
@@ -30,6 +43,12 @@ pub enum ServeError {
 
 /// A listening socket, the lock that makes this process its only daemon, and the
 /// identity of the socket file so that only our own file is ever unlinked.
+///
+/// The identity is the file's device and inode, read just after `bind`. It is a guard
+/// against unlinking a successor's socket, not a proof: an inode number can be reused
+/// once our file is gone, and a file swapped in between `bind` and the read would be
+/// recorded as ours. Both need write access to the private directory, which only this
+/// user has.
 pub(crate) struct Bound {
     pub listener: UnixListener,
     path: PathBuf,
@@ -47,7 +66,8 @@ impl Bound {
             Some(dir) if !dir.as_os_str().is_empty() => dir,
             _ => Path::new("."),
         };
-        let dir_owner = private_dir(dir)?;
+        // Every check on the directory comes before the first side effect inside it.
+        private_dir(dir)?;
 
         // The lock, not the socket, decides who the daemon is. Two daemons starting at
         // once would otherwise both see a stale socket and one would unlink the other's
@@ -55,13 +75,7 @@ impl Bound {
         // race, and an unlocked file claims nothing.
         let mut lock_name = name.to_owned();
         lock_name.push(".lock");
-        let lock = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .mode(0o600)
-            .open(dir.join(lock_name))?;
+        let lock = open_lock(&dir.join(lock_name))?;
         match lock.try_lock() {
             Ok(()) => {}
             Err(TryLockError::WouldBlock) => return Err(ServeError::AlreadyRunning),
@@ -76,17 +90,35 @@ impl Bound {
             Ok(meta) if !meta.file_type().is_socket() => return Err(ServeError::NotASocket),
             // A socket file with the lock free is left over from a daemon that died.
             // Probe it anyway, in case a live daemon lost its lock file.
-            Ok(_) => match UnixStream::connect(path) {
-                Ok(_) => return Err(ServeError::AlreadyRunning),
-                Err(error) if error.kind() == io::ErrorKind::ConnectionRefused => {
-                    fs::remove_file(path)?;
+            //
+            // The limit of that courtesy: a listener that does not hold the lock and
+            // refuses every probe (its backlog stays full, say) is taken for dead and
+            // its socket file is replaced. A daemon that holds its lock never gets
+            // here; the caller was told `AlreadyRunning` above.
+            Ok(_) => {
+                for probe in 0..STALE_PROBES {
+                    if probe > 0 {
+                        thread::sleep(STALE_PROBE_PAUSE);
+                    }
+                    match UnixStream::connect(path) {
+                        Ok(_) => return Err(ServeError::AlreadyRunning),
+                        Err(error) if error.kind() == io::ErrorKind::ConnectionRefused => {}
+                        Err(error) => return Err(error.into()),
+                    }
                 }
-                Err(error) => return Err(error.into()),
-            },
+                fs::remove_file(path)?;
+            }
         }
 
         let listener = UnixListener::bind(path)?;
-        let meta = fs::symlink_metadata(path)?;
+        let meta = match fs::symlink_metadata(path) {
+            Ok(meta) => meta,
+            Err(error) => {
+                // Without an identity `Drop` would leave the file we just made.
+                let _ = fs::remove_file(path);
+                return Err(error.into());
+            }
+        };
         let bound = Self {
             listener,
             path: path.to_owned(),
@@ -96,10 +128,6 @@ impl Bound {
         // Between `bind` and this `chmod` the file has the umask's mode; the private
         // directory is what keeps other users out during that window.
         fs::set_permissions(path, Permissions::from_mode(0o600))?;
-        // std exposes no `getuid`, but a file we just created carries our uid.
-        if meta.uid() != dir_owner {
-            return Err(ServeError::InsecureDirectory);
-        }
         Ok(bound)
     }
 
@@ -120,10 +148,18 @@ impl Drop for Bound {
     }
 }
 
+/// This process's effective user id. std has no `getuid`, but a pipe is owned by
+/// whoever creates it, and making one touches nothing on disk.
+fn own_uid() -> io::Result<u32> {
+    let (reader, _writer) = io::pipe()?;
+    Ok(File::from(OwnedFd::from(reader)).metadata()?.uid())
+}
+
 /// Creates `dir` with mode 0700 if it is missing, and otherwise refuses it unless it is
-/// already private. An existing directory is never re-moded: the caller may have named
-/// a shared one by mistake. Returns the owner's uid.
-fn private_dir(dir: &Path) -> Result<u32, ServeError> {
+/// already private and ours. An existing directory is never re-moded: the caller may
+/// have named a shared one by mistake.
+fn private_dir(dir: &Path) -> Result<(), ServeError> {
+    let owner = own_uid()?;
     let meta = match fs::symlink_metadata(dir) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             DirBuilder::new().mode(0o700).create(dir)?;
@@ -131,8 +167,45 @@ fn private_dir(dir: &Path) -> Result<u32, ServeError> {
         }
         other => other?,
     };
-    if !meta.is_dir() || meta.mode() & 0o077 != 0 {
+    if !meta.is_dir() || meta.mode() & 0o077 != 0 || meta.uid() != owner {
         return Err(ServeError::InsecureDirectory);
     }
-    Ok(meta.uid())
+    Ok(())
+}
+
+/// Opens the lock file without ever following a symlink: `open` with `create` would
+/// create whatever a planted link names. A missing file is made with `create_new`,
+/// which refuses a link. An existing one must be a regular file, and the handle must
+/// be that same file, in case the entry was swapped between the check and the open.
+fn open_lock(path: &Path) -> Result<File, ServeError> {
+    // Twice: another daemon starting at the same moment may create the file between
+    // our look and our `create_new`.
+    for _ in 0..2 {
+        let found = match fs::symlink_metadata(path) {
+            Ok(found) => found,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                let created = OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .create_new(true)
+                    .mode(0o600)
+                    .open(path);
+                match created {
+                    Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+                    other => return Ok(other?),
+                }
+            }
+            Err(error) => return Err(error.into()),
+        };
+        if !found.is_file() {
+            return Err(ServeError::NotALockFile);
+        }
+        let lock = OpenOptions::new().read(true).write(true).open(path)?;
+        let opened = lock.metadata()?;
+        if (opened.dev(), opened.ino()) != (found.dev(), found.ino()) {
+            return Err(ServeError::NotALockFile);
+        }
+        return Ok(lock);
+    }
+    Err(ServeError::NotALockFile)
 }

@@ -309,7 +309,8 @@ fn a_second_daemon_is_refused_and_the_first_is_unharmed() {
     daemon.shutdown();
 
     // A live listener that holds no lock (its lock file was deleted, say) is detected
-    // by connecting, and its socket is left alone.
+    // by connecting, as long as it accepts. One that refuses every probe, with a full
+    // backlog for instance, cannot be told from a dead one and would be replaced.
     let listener = UnixListener::bind(&socket).unwrap();
     assert!(matches!(
         serve(&socket, Config::default()),
@@ -363,6 +364,42 @@ fn a_path_that_is_not_a_socket_is_refused_and_left_untouched() {
             .file_type()
             .is_socket()
     );
+}
+
+#[test]
+fn a_lock_path_that_is_not_a_regular_file_is_refused_and_never_followed() {
+    let temp = Temp::new();
+    let socket = temp.socket();
+    let lock = temp.0.join("d.sock.lock");
+    let target = temp.0.join("target");
+    let refused = || {
+        assert!(matches!(
+            serve(&socket, Config::default()),
+            Err(ServeError::NotALockFile)
+        ));
+        assert!(fs::symlink_metadata(&socket).is_err());
+    };
+
+    // A dangling link: opening it with `create` would make the target.
+    symlink(&target, &lock).unwrap();
+    refused();
+    assert!(fs::symlink_metadata(&target).is_err());
+    // A link to a file that is somebody else's lock.
+    fs::write(&target, "precious").unwrap();
+    refused();
+    assert_eq!(fs::read(&target).unwrap(), b"precious");
+    assert!(fs::symlink_metadata(&lock).unwrap().is_symlink());
+    fs::remove_file(&lock).unwrap();
+
+    fs::create_dir(&lock).unwrap();
+    refused();
+    fs::remove_dir(&lock).unwrap();
+
+    // A lock file left by an earlier daemon is a regular file and is reused.
+    fs::write(&lock, "").unwrap();
+    let daemon = serve(&socket, Config::default()).unwrap();
+    assert!(serves(&socket));
+    daemon.shutdown();
 }
 
 #[test]

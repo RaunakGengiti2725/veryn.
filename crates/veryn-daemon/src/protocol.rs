@@ -112,15 +112,15 @@ fn write_frame(
     if len > max {
         return Err(too_large());
     }
-    // One buffer and one write, so a frame is never interleaved with a timeout halfway
-    // through its header.
-    let mut frame = Vec::with_capacity(HEADER_BYTES + payload.len());
-    frame.extend_from_slice(&MAGIC);
-    frame.extend_from_slice(&VERSION.to_le_bytes());
-    frame.push(kind);
-    frame.extend_from_slice(&len.to_le_bytes());
-    frame.extend_from_slice(payload);
-    writer.write_all(&frame)?;
+    // The header and the payload go out separately: joining them would copy the
+    // payload, which doubles the peak memory of a large document.
+    let mut header = [0; HEADER_BYTES];
+    header[..4].copy_from_slice(&MAGIC);
+    header[4..6].copy_from_slice(&VERSION.to_le_bytes());
+    header[6] = kind;
+    header[7..].copy_from_slice(&len.to_le_bytes());
+    writer.write_all(&header)?;
+    writer.write_all(payload)?;
     writer.flush()?;
     Ok(())
 }

@@ -28,11 +28,66 @@ pub fn request(
     if let Request::Analyze(analyze) = &mut request {
         analyze.root = std::path::absolute(&analyze.root).map_err(ClientError::Root)?;
     }
-    let mut stream = UnixStream::connect(socket_path).map_err(ClientError::Connect)?;
-    stream
+    let stream = UnixStream::connect(socket_path).map_err(ClientError::Connect)?;
+    exchange(stream, &request, timeout)
+}
+
+fn exchange(
+    mut stream: UnixStream,
+    request: &Request,
+    timeout: Duration,
+) -> Result<Response, ClientError> {
+    if timeout.is_zero() {
+        let error = io::Error::new(io::ErrorKind::InvalidInput, "timeout must be non-zero");
+        return Err(FrameError::Io(error).into());
+    }
+    let sent = stream
         .set_read_timeout(Some(timeout))
         .and_then(|()| stream.set_write_timeout(Some(timeout)))
-        .map_err(ClientError::Connect)?;
-    protocol::write_request(&mut stream, &request)?;
-    Ok(protocol::read_response(&mut stream)?)
+        .map_err(FrameError::Io)
+        .and_then(|()| protocol::write_request(&mut stream, request));
+    match sent {
+        Ok(()) => Ok(protocol::read_response(&mut stream)?),
+        // A daemon that turns the connection away ("daemon is busy") answers and hangs
+        // up without reading. If that lands first, sending fails (a broken pipe, or on
+        // macOS a refused socket option) while the answer is already waiting to be
+        // read. Prefer it to the bare i/o error. The read cannot hang: the timeout was
+        // set, or setting it failed because the peer is gone.
+        Err(FrameError::Io(error)) => {
+            protocol::read_response(&mut stream).map_err(|_| FrameError::Io(error).into())
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::protocol::ErrorKind;
+
+    #[test]
+    fn an_answer_sent_before_the_request_is_still_returned() {
+        let busy = Response::Err {
+            kind: ErrorKind::Runtime,
+            message: "daemon is busy".to_owned(),
+        };
+        let (client, mut daemon) = UnixStream::pair().unwrap();
+        protocol::write_response(&mut daemon, &busy).unwrap();
+        drop(daemon);
+        let timeout = Duration::from_secs(30);
+        assert_eq!(exchange(client, &Request::Shutdown, timeout).unwrap(), busy);
+
+        // With nothing waiting, the failure to send is what the caller sees.
+        let (client, daemon) = UnixStream::pair().unwrap();
+        drop(daemon);
+        assert!(matches!(
+            exchange(client, &Request::Shutdown, timeout),
+            Err(ClientError::Frame(FrameError::Io(_)))
+        ));
+        let (client, _daemon) = UnixStream::pair().unwrap();
+        assert!(matches!(
+            exchange(client, &Request::Shutdown, Duration::ZERO),
+            Err(ClientError::Frame(FrameError::Io(_)))
+        ));
+    }
 }
