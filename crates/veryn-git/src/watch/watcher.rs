@@ -12,7 +12,7 @@ use veryn_store::capture::{CaptureError, ProjectOptions};
 use super::changes::ChangeSet;
 use super::refresh::{self, Clock, Pending, Target, Tracked};
 use super::reliability::{DegradedReason, Reliability, UnknownReason};
-use super::source::{ChangeSource, Sequenced, SourceEvent};
+use super::source::{ChangeSource, RootIdentity, Sequenced, SourceEvent};
 use crate::overlay::LinkTargets;
 
 /// Longest path, in bytes, an event may name. A longer one is unusable.
@@ -24,6 +24,10 @@ pub const MAX_PATH_BYTES: usize = 4096;
 pub struct WatchLimits {
     /// Most paths that may be pending at once.
     pub max_pending_paths: usize,
+    /// Most paths below excluded directories that may be waiting to be examined. They
+    /// cost one `stat` each and nothing is read, so the limit is larger than the one
+    /// for pending paths: a build may write thousands of files between two reconciles.
+    pub max_probe_paths: usize,
     /// Most events one [`Watcher::poll`] takes from its source.
     pub max_events_per_poll: usize,
     /// Most reconciles in a row that may be answered without a full capture. The
@@ -36,9 +40,9 @@ pub struct WatchLimits {
 }
 
 impl Default for WatchLimits {
-    /// 4,096 pending paths, 65,536 events per poll, a full capture after 32 reconciles
-    /// without one, and a two-second window (the timestamp step of FAT, the coarsest in
-    /// common use).
+    /// 4,096 pending paths, 65,536 probes, 65,536 events per poll, a full capture
+    /// after 32 reconciles without one, and a two-second window (the timestamp step
+    /// of FAT, the coarsest in common use).
     ///
     /// 32 is a guess on the careful side: with one reconcile per agent edit, a silent
     /// loss is found within a few dozen edits, and at most one reconcile in 33 pays
@@ -47,6 +51,7 @@ impl Default for WatchLimits {
         Self {
             max_pending_paths: 4096,
             max_events_per_poll: 65_536,
+            max_probe_paths: 65_536,
             max_trusted_reconciles: 32,
             racy_window: Duration::from_secs(2),
         }
@@ -131,8 +136,10 @@ pub struct Watcher {
     /// Paths to look at in the next reconcile. Used only while `Trusted`.
     pending: BTreeSet<RepoPath>,
     /// Paths reported below a directory with an excluded name. Used only while
-    /// `Trusted`, and counted against the same limit as `pending`.
+    /// `Trusted`, with a limit of their own.
     probes: BTreeSet<RepoPath>,
+    /// The directory the source last polled says it watches.
+    source_root: Option<RootIdentity>,
     /// The root directory and the policy file as they were just before the last
     /// full capture.
     anchors: refresh::Anchors,
@@ -174,6 +181,7 @@ impl Watcher {
             next_sequence: None,
             pending: BTreeSet::new(),
             probes: BTreeSet::new(),
+            source_root: None,
             anchors: refresh::Anchors::default(),
             started_since_capture: false,
             rescan_failed: false,
@@ -276,6 +284,13 @@ impl Watcher {
     /// with the number the watcher expects: a difference means the last events were
     /// lost, which no later event has shown yet.
     pub fn poll(&mut self, source: &mut dyn ChangeSource) {
+        // A source that watches another directory than the last one polled is
+        // another source: what the old one said about being live does not carry over.
+        let watched = source.watched_root();
+        if watched != self.source_root {
+            self.source_root = watched;
+            self.fail_source();
+        }
         for _ in 0..self.limits.max_events_per_poll {
             match source.next_event() {
                 Some(event) => self.observe(event),
@@ -320,10 +335,14 @@ impl Watcher {
         if before != Reliability::Trusted {
             return self.full(clock, before);
         }
-        // The policy file was replaced, removed or created since the last capture.
-        // Capture reads it by its own rules, and an event for it may never come (a
-        // save by rename is reported under the temporary name).
-        if anchors.policy != self.anchors.policy {
+        // The policy file was replaced, removed, created or rewritten since the last
+        // capture. Capture reads it by its own rules, and an event for it may never
+        // come (a save by rename is reported under the temporary name). Its bytes are
+        // compared as well as its identity: a rewrite in place keeps the identity,
+        // and the identity is read just before a capture, not during it.
+        if anchors.policy != self.anchors.policy
+            || !refresh::policy_matches(&self.target(), &self.tracked)
+        {
             return self.full(clock, before);
         }
         self.partial_reconciles = self.partial_reconciles.saturating_add(1);
@@ -371,10 +390,20 @@ impl Watcher {
     fn check_root(&mut self) -> refresh::Anchors {
         let anchors = refresh::anchors(&self.target());
         let moved = self.reconciled && anchors.root != self.anchors.root;
-        if moved && !self.started_since_capture {
-            if self.source == Source::Live {
-                self.source = Source::Failed;
-            }
+        // A source that says what it watches is believed only while that is the root.
+        let elsewhere = self
+            .source_root
+            .is_some_and(|watched| Some(watched.0) != anchors.root);
+        if elsewhere || (moved && self.source_root.is_none() && !self.started_since_capture) {
+            self.fail_source();
+        }
+        anchors
+    }
+
+    /// A live source turns out not to be one for this root.
+    fn fail_source(&mut self) {
+        if self.source == Source::Live {
+            self.source = Source::Failed;
             if matches!(
                 self.reliability,
                 Reliability::Trusted | Reliability::Degraded(_)
@@ -382,7 +411,6 @@ impl Watcher {
                 self.distrust(Reliability::Unknown(UnknownReason::SourceFailed));
             }
         }
-        anchors
     }
 
     /// Records the time of a reconciliation. A time before the previous one means the
@@ -479,11 +507,15 @@ impl Watcher {
     /// Adds a path to look at, or a probe of an excluded directory. Below `Trusted`
     /// everything is looked at anyway.
     fn mark(&mut self, path: RepoPath, probe: bool) {
-        let set = if probe { &self.probes } else { &self.pending };
+        let (set, limit) = if probe {
+            (&self.probes, self.limits.max_probe_paths)
+        } else {
+            (&self.pending, self.limits.max_pending_paths)
+        };
         if self.reliability != Reliability::Trusted || set.contains(&path) {
             return;
         }
-        if self.pending.len() + self.probes.len() >= self.limits.max_pending_paths {
+        if set.len() >= limit {
             self.degrade(DegradedReason::TooManyPaths);
         } else if probe {
             self.probes.insert(path);

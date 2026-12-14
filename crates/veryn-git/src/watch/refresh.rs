@@ -151,6 +151,48 @@ pub(super) fn anchors(target: &Target<'_>) -> Anchors {
     }
 }
 
+/// Whether `path` is a symlink that leads to a regular file inside the root: a write
+/// through it changes a file that capture lists under another name. A symlink that
+/// leads nowhere, to a directory, or out of the root changes nothing capture reads.
+fn leads_to_file_in_root(root: &Path, path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink())
+        && fs::metadata(path).is_ok_and(|target| target.is_file())
+        && fs::canonicalize(path).is_ok_and(|target| target.starts_with(root))
+}
+
+/// Whether the policy file on disk is, byte for byte, the one in the tracked
+/// snapshot, read under capture's rules: no symlink anywhere on its path, a regular
+/// file, at most the size cap. When none is tracked, none may exist. Anything else,
+/// and anything that cannot be read, is a difference; the full capture that follows
+/// either records the new policy or reports why it cannot.
+pub(super) fn policy_matches(target: &Target<'_>, tracked: &Tracked) -> bool {
+    let Some(policy) = tracked.snapshot.policy() else {
+        let at = target.root.join(target.policy.as_str());
+        return fs::symlink_metadata(at).is_err_and(|e| e.kind() == io::ErrorKind::NotFound);
+    };
+    let mut path = target.root.to_path_buf();
+    let mut segments = target.policy.as_str().split('/').peekable();
+    while let Some(segment) = segments.next() {
+        path.push(segment);
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            return false;
+        };
+        let file_type = meta.file_type();
+        let expected = if segments.peek().is_some() {
+            file_type.is_dir()
+        } else {
+            file_type.is_file()
+        };
+        if !expected {
+            return false;
+        }
+    }
+    match read_bounded(&path, target.options.max_file_bytes) {
+        Ok(Bounded::Bytes(bytes, _)) => bytes == policy.text().as_bytes(),
+        _ => false,
+    }
+}
+
 /// A cold capture of the root.
 pub(super) fn full(target: &Target<'_>) -> Result<Tracked, CaptureError> {
     root_is_current(target)?;
@@ -297,8 +339,12 @@ pub(super) fn paths(
         }
         // Capture lists nothing below an excluded directory, but a file there may be
         // a second name of a file it does list.
-        let below = fs::symlink_metadata(target.root.join(probe.as_str()));
-        if below.is_ok_and(|meta| meta.file_type().is_file() && has_other_names(&meta)) {
+        // Capture lists nothing below an excluded directory, but a file there may be
+        // a second name of a file it does list, or a symlink to one.
+        let below = target.root.join(probe.as_str());
+        let linked = fs::symlink_metadata(&below)
+            .is_ok_and(|meta| meta.file_type().is_file() && has_other_names(&meta));
+        if linked || leads_to_file_in_root(target.root, &below) {
             return None;
         }
     }
@@ -436,6 +482,11 @@ impl Look<'_> {
         // From here on: the rules of directory capture for one non-directory entry.
         let route = route_for(path, (self.target.options.classifier)(path));
         if file_type.is_symlink() {
+            // The symlink is listed by its text, but whoever reported this path may
+            // have written through it, to a file listed under its own name.
+            if leads_to_file_in_root(self.target.root, &full) {
+                return None;
+            }
             return Some(Seen::Entry {
                 entry: ProjectEntry::Symlink(route),
                 link: read_link(&full),
@@ -586,15 +637,16 @@ impl Look<'_> {
                 rel => format!("{rel}/{child}"),
             };
             RepoPath::new(&path).is_ok_and(|path| {
-                // Pending itself, or an excluded directory with a probe below it.
+                // Pending itself, or an excluded directory with a probe below it. Names
+                // that merely begin like this one sort among its contents.
                 let below = format!("{}/", path.as_str());
                 self.pending.paths.contains(&path)
                     || self
                         .pending
                         .probes
                         .range(&path..)
-                        .next()
-                        .is_some_and(|probe| probe.as_str().starts_with(&below))
+                        .take_while(|probe| probe.as_str().starts_with(path.as_str()))
+                        .any(|probe| probe.as_str().starts_with(&below))
             })
         };
         children
@@ -691,4 +743,103 @@ fn read_bounded(path: &Path, max: u64) -> io::Result<Bounded> {
         return Ok(Bounded::TooLarge(modified));
     }
     Ok(Bounded::Bytes(bytes, modified))
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::os::unix::fs::symlink;
+    use std::sync::Arc;
+
+    use super::*;
+
+    /// A fresh directory under the system temporary directory, removed on drop.
+    struct Scratch(PathBuf);
+
+    impl Scratch {
+        fn new(label: &str) -> Self {
+            let base = fs::canonicalize(std::env::temp_dir()).unwrap();
+            let dir = base.join(format!("veryn-refresh-{label}-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// The comparison that runs on every reconcile: the policy on disk against the
+    /// one captured, under capture's rules. It is what catches a policy file that
+    /// was swapped and swapped back around a capture, since it does not go by which
+    /// file is there but by what it holds.
+    #[test]
+    fn the_policy_on_disk_matches_only_the_bytes_that_were_captured() {
+        let scratch = Scratch::new("policy");
+        let root = scratch.0.join("root");
+        fs::create_dir_all(root.join("conf")).unwrap();
+        let options = ProjectOptions {
+            max_file_bytes: 64,
+            ..ProjectOptions::new(Arc::new(|_: &RepoPath| None))
+        };
+        let nested = RepoPath::new("conf/policy.toml").unwrap();
+        let at = root.join("conf/policy.toml");
+        fs::write(&at, "version = 1\n").unwrap();
+        let target = Target {
+            root: &root,
+            given: &root,
+            policy: &nested,
+            options: &options,
+        };
+        let tracked = full(&target).unwrap();
+        assert!(tracked.snapshot.policy().is_some());
+        assert!(policy_matches(&target, &tracked));
+
+        // Other bytes of the same length, in place: the same file, another policy.
+        fs::write(&at, "version = 2\n").unwrap();
+        assert!(!policy_matches(&target, &tracked));
+        // Another file with the captured bytes: another identity, the same policy.
+        fs::remove_file(&at).unwrap();
+        fs::write(&at, "version = 1\n").unwrap();
+        assert!(policy_matches(&target, &tracked));
+
+        // Everything capture refuses is a difference, never a match and never a panic.
+        fs::write(&at, "x".repeat(65)).unwrap();
+        assert!(!policy_matches(&target, &tracked));
+        fs::write(&at, [0xff, 0xfe]).unwrap();
+        assert!(!policy_matches(&target, &tracked));
+        fs::remove_file(&at).unwrap();
+        assert!(!policy_matches(&target, &tracked));
+        fs::create_dir(&at).unwrap();
+        assert!(!policy_matches(&target, &tracked));
+        fs::remove_dir(&at).unwrap();
+        // A symlink to a file with the captured bytes is still a symlink.
+        fs::write(root.join("real.toml"), "version = 1\n").unwrap();
+        symlink(root.join("real.toml"), &at).unwrap();
+        assert!(!policy_matches(&target, &tracked));
+        fs::remove_file(&at).unwrap();
+        // So is a symlink anywhere above it.
+        fs::remove_dir(root.join("conf")).unwrap();
+        fs::create_dir(root.join("elsewhere")).unwrap();
+        fs::write(root.join("elsewhere/policy.toml"), "version = 1\n").unwrap();
+        symlink(root.join("elsewhere"), root.join("conf")).unwrap();
+        assert!(!policy_matches(&target, &tracked));
+
+        // No policy tracked: none may exist, under the default path.
+        let default = RepoPath::new("policy.toml").unwrap();
+        let target = Target {
+            policy: &default,
+            ..target
+        };
+        let tracked = full(&target).unwrap();
+        assert!(tracked.snapshot.policy().is_none());
+        assert!(policy_matches(&target, &tracked));
+        fs::write(root.join("policy.toml"), "").unwrap();
+        assert!(!policy_matches(&target, &tracked));
+        fs::remove_file(root.join("policy.toml")).unwrap();
+        symlink("missing", root.join("policy.toml")).unwrap();
+        assert!(!policy_matches(&target, &tracked));
+    }
 }

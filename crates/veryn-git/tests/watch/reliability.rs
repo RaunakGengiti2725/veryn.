@@ -312,6 +312,7 @@ fn relative_and_absolute_event_paths_name_the_same_file() {
 fn passing_a_cap_degrades_instead_of_growing() {
     let limits = WatchLimits {
         max_pending_paths: 3,
+        max_probe_paths: 2,
         max_events_per_poll: 5,
         ..WatchLimits::default()
     };
@@ -327,12 +328,16 @@ fn passing_a_cap_degrades_instead_of_growing() {
     assert_eq!(rig.watcher.reliability(), Reliability::Trusted);
     assert_eq!(rig.watcher.pending().len(), 3);
 
-    // Probes of excluded directories count against the same limit.
+    // Paths below excluded directories have a limit of their own.
     let before = rig.reconcile();
     assert_eq!(before.scan, Scan::Paths(3));
-    for rel in ["a.ts", "node_modules/x", "src/target/y", "b/venv/z"] {
+    for rel in ["a.ts", "node_modules/x", "src/target/y"] {
         rig.changed(rel);
     }
+    rig.watcher.poll(&mut rig.source);
+    assert_eq!(rig.watcher.reliability(), Reliability::Trusted);
+    assert_eq!(rig.watcher.probes().len(), 2);
+    rig.changed("b/venv/z");
     rig.watcher.poll(&mut rig.source);
     assert_eq!(
         rig.watcher.reliability(),

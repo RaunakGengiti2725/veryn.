@@ -80,7 +80,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use notify::event::{AccessKind, AccessMode, EventKind, ModifyKind, RenameMode};
 use notify::{RecursiveMode, Watcher as _};
 
-use super::source::{ChangeSource, QueueSource, Sequenced, SourceEvent};
+use super::source::{ChangeSource, QueueSource, RootIdentity, Sequenced, SourceEvent};
 
 /// How many events a [`NotifySource`] holds by default before it collapses them into
 /// one overflow.
@@ -128,6 +128,8 @@ fn lock(queue: &Shared) -> MutexGuard<'_, QueueSource> {
 /// A recursive operating-system watch of one root, as a [`ChangeSource`].
 pub struct NotifySource {
     queue: Shared,
+    /// The directory that was watched when the watch was set up.
+    root: Option<RootIdentity>,
     /// Kept for its `Drop`, which stops the backend.
     _backend: notify::RecommendedWatcher,
 }
@@ -163,9 +165,15 @@ impl NotifySource {
         backend
             .watch(&root, RecursiveMode::Recursive)
             .map_err(|e| NotifyError::of(&e))?;
+        // The directory the watch was set on, for the watcher to compare with its
+        // root at every reconcile. (A directory swapped in at this path between the
+        // two calls would be reported here while the backend watches the old one;
+        // the staleness bound is what finds changes in that case.)
+        let identity = RootIdentity::of(&root);
         lock(&queue).push(SourceEvent::Started);
         Ok(Self {
             queue,
+            root: identity,
             _backend: backend,
         })
     }
@@ -188,6 +196,10 @@ impl ChangeSource for NotifySource {
 
     fn next_sequence(&self) -> Option<u64> {
         lock(&self.queue).next_sequence()
+    }
+
+    fn watched_root(&self) -> Option<RootIdentity> {
+        self.root
     }
 }
 

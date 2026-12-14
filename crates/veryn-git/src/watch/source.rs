@@ -1,7 +1,32 @@
 //! Where events come from: the [`ChangeSource`] trait and a bounded in-memory source.
 
 use std::collections::VecDeque;
-use std::path::PathBuf;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+/// Which directory a source watches: its device and inode when the watch was set up.
+/// A path can come to name another directory (the old one moved away, a new one made
+/// in its place); a source keeps watching the directory it started on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RootIdentity(pub(super) (u64, u64));
+
+impl RootIdentity {
+    /// The identity of the directory `root` leads to now, or `None` when it cannot be
+    /// examined or the platform has no inode numbers.
+    pub fn of(root: &Path) -> Option<Self> {
+        let meta = fs::metadata(root).ok()?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            Some(Self((meta.dev(), meta.ino())))
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = meta;
+            None
+        }
+    }
+}
 
 /// What a source reports. Paths are absolute, or relative to the watched root.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -51,6 +76,12 @@ pub trait ChangeSource {
     /// `None` when the source cannot say: a lost final event is then found only when
     /// the staleness bound forces a full capture.
     fn next_sequence(&self) -> Option<u64>;
+
+    /// The directory this source watches, as it was when the watch was set up. The
+    /// watcher trusts a source only while this is the directory at its root. `None`
+    /// when the source cannot say; the watcher then has only the order of events to
+    /// go by, and a root swapped after the source started goes unnoticed by it.
+    fn watched_root(&self) -> Option<RootIdentity>;
 }
 
 /// A bounded first-in first-out source. Tests script it; a backend could push into it
@@ -70,15 +101,28 @@ pub struct QueueSource {
     queue: VecDeque<Sequenced>,
     capacity: usize,
     next_sequence: u64,
+    root: Option<RootIdentity>,
 }
 
 impl QueueSource {
-    /// An empty queue that holds at most `capacity` events (at least one).
+    /// An empty queue that holds at most `capacity` events (at least one). It does
+    /// not say which directory it watches.
     pub fn new(capacity: usize) -> Self {
         Self {
             queue: VecDeque::new(),
             capacity: capacity.max(1),
             next_sequence: 0,
+            root: None,
+        }
+    }
+
+    /// An empty queue for a source that watches the directory `root`: it reports the
+    /// identity of that directory as it is now, as a real source does when it sets up
+    /// its watch.
+    pub fn watching(capacity: usize, root: &Path) -> Self {
+        Self {
+            root: RootIdentity::of(root),
+            ..Self::new(capacity)
         }
     }
 
@@ -131,6 +175,10 @@ impl ChangeSource for QueueSource {
 
     fn next_sequence(&self) -> Option<u64> {
         Some(self.next_sequence)
+    }
+
+    fn watched_root(&self) -> Option<RootIdentity> {
+        self.root
     }
 }
 

@@ -89,15 +89,19 @@
 //!   (a full capture then fails), or the directory there is another one than at the
 //!   last full capture (a source that started before that counts as failed);
 //! - the policy file is another file than at the last full capture (replaced by a
-//!   rename, removed, created), is no longer a regular file with one name, or a
-//!   pending path is that file under another name;
+//!   rename, removed, created), holds other bytes than were captured (rewritten in
+//!   place), is no longer a regular file with one name, or a pending path is that
+//!   file under another name;
 //! - a directory above a pending path is a symlink, a file, or is not listed in its
 //!   parent under exactly the bytes of its name (another case or Unicode normal form
 //!   on a filesystem that folds them);
 //! - a tracked item is missing from a directory the look reads and is not pending
 //!   itself, which is the trace of a deletion reported under another spelling;
 //! - a pending path is a directory now (its subtree is unknown), lies below a path
-//!   tracked as a non-directory, or is a regular file with a second hard link;
+//!   tracked as a non-directory, is a regular file with a second hard link, or is a
+//!   symlink that leads to a regular file inside the root (whoever reported it may
+//!   have written through it; a symlink that leads nowhere, to a directory or out
+//!   of the root is only its own text);
 //! - anything it needs to read fails with an error other than plain absence.
 //!
 //! A path that was a directory and is now a file or gone needs no hand-over:
@@ -107,11 +111,13 @@
 //! since capture excludes only a real directory listed under exactly that name. Such
 //! a path is kept as a probe. A probe is clean if the directory with the excluded
 //! name is real and already tracked as excluded, or if nothing is there and nothing
-//! was, and if the path itself is not a regular file with a second hard link, which
-//! may be another name of a listed file (one `stat` per reported path). Otherwise the
-//! reconcile is a full capture. Probes count against the pending cap, so a burst of
-//! events below an excluded directory, such as a package install, costs one full
-//! capture.
+//! was, and if the path itself is neither a regular file with a second hard link nor
+//! a symlink to a file inside the root: either may be another way to a listed file.
+//! Otherwise the reconcile is a full capture. A probe costs a `stat` or two and reads
+//! nothing, so probes have a limit of their own
+//! ([`WatchLimits::max_probe_paths`], 65,536): a build that writes thousands of files
+//! below `target` between two reconciles stays a look at single paths, and one that
+//! writes more than the limit costs one full capture.
 //!
 //! # Costs worth knowing
 //!
@@ -126,9 +132,16 @@
 //!   to a file that got its second name after the last full capture; and a second
 //!   name made below an excluded directory, or anywhere, whose own event never
 //!   arrives.
-//! - Every reconcile, also one with nothing pending, makes two `stat` calls: one for
-//!   the root and one for the policy file. Another directory at the root's path, or
-//!   another file at the policy path, makes it a full capture.
+//! - Every reconcile, also one with nothing pending, examines the root (one `stat`)
+//!   and reads the policy file (at most the size cap) to compare it with the captured
+//!   one. Another directory at the root's path, another file at the policy path, or
+//!   other bytes in it, makes the reconcile a full capture.
+//! - A source says which directory it watches ([`ChangeSource::watched_root`]). One
+//!   that watches another directory than the root, because the root was moved away
+//!   and a new one made at its path, is not live for this root: the state is
+//!   `Unknown(SourceFailed)` until a source for the new directory starts. A source
+//!   that cannot say is judged by the order of events alone, and a swap after its
+//!   `Started` arrived goes unnoticed.
 //! - A file whose timestamp lies in the future never leaves the racy window, so it
 //!   is read again by every reconcile. More racy files than may be pending (a fresh
 //!   checkout scanned at once, or many files stamped in the future) make the state
@@ -141,9 +154,9 @@
 //!
 //! # Bounds
 //!
-//! Pending paths and probes are capped together ([`WatchLimits::max_pending_paths`]),
-//! as are the events taken in one [`Watcher::poll`] and the events a [`QueueSource`]
-//! holds. Passing a cap lowers the reliability, which costs one full rescan, instead
+//! Pending paths ([`WatchLimits::max_pending_paths`]) and probes
+//! ([`WatchLimits::max_probe_paths`]) are capped, as are the events taken in one
+//! [`Watcher::poll`] and the events a [`QueueSource`] holds. Passing a cap lowers the reliability, which costs one full rescan, instead
 //! of growing a set.
 //!
 //! # Event sources
@@ -180,5 +193,5 @@ mod watcher;
 pub use changes::{Change, ChangeSet};
 pub use notify_source::{DEFAULT_QUEUE_EVENTS, NotifyError, NotifySource};
 pub use reliability::{DegradedReason, Reliability, UnknownReason};
-pub use source::{ChangeSource, QueueSource, Sequenced, SourceEvent};
+pub use source::{ChangeSource, QueueSource, RootIdentity, Sequenced, SourceEvent};
 pub use watcher::{MAX_PATH_BYTES, PathRejected, Reconciled, Scan, WatchLimits, Watcher};

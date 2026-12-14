@@ -713,3 +713,171 @@ fn a_root_swapped_for_another_directory_is_captured_anew() {
     assert_eq!(rig.reconcile().reliability, Reliability::Trusted);
     assert_eq!(rig.reconcile().scan, Scan::Paths(0));
 }
+
+/// S2. A symlink to a source file. A write through the symlink changes the file it
+/// points at, and the event (or hint) names the symlink, whose own text is unchanged.
+#[test]
+fn a_write_through_a_symlink_to_a_listed_file_hands_over() {
+    let mut rig = Rig::trusted("s2", &[("a.py", "a = 1\n")]);
+    symlink("a.py", rig.root().join("s.txt")).unwrap();
+    rig.changed("s.txt");
+    assert_eq!(summary(&full(&mut rig).changes), ["+s.txt"]);
+
+    rig.write("s.txt", "a = 2\n");
+    assert!(
+        fs::symlink_metadata(rig.root().join("s.txt"))
+            .unwrap()
+            .is_symlink()
+    );
+    rig.changed("s.txt");
+    assert_eq!(summary(&full(&mut rig).changes), ["~a.py"]);
+
+    rig.write("s.txt", "a = 3\n");
+    rig.watcher.hint(Path::new("s.txt")).unwrap();
+    assert_eq!(summary(&full(&mut rig).changes), ["~a.py"]);
+
+    // A symlink that leads nowhere, or out of the root, is only its own text.
+    let outside = rig.beside("outside.py");
+    fs::write(&outside, "outside\n").unwrap();
+    symlink("missing.py", rig.root().join("dangling")).unwrap();
+    symlink(&outside, rig.root().join("out")).unwrap();
+    rig.changed("dangling");
+    rig.changed("out");
+    let found = rig.reconcile();
+    assert_eq!(found.scan, Scan::Paths(2));
+    assert_eq!(summary(&found.changes), ["+dangling", "+out"]);
+    assert_fresh(&rig.watcher);
+}
+
+/// S1. The same through a symlink that lies below an excluded directory.
+#[test]
+fn a_write_through_a_symlink_below_an_excluded_directory_hands_over() {
+    let files = [("a.py", "a = 1\n"), ("target/keep.bin", "built\n")];
+    let mut rig = Rig::trusted("s1", &files);
+    symlink("../a.py", rig.root().join("target/l")).unwrap();
+    rig.write("target/l", "a = 2\n");
+    rig.changed("target/l");
+    assert_eq!(summary(&full(&mut rig).changes), ["~a.py"]);
+}
+
+/// P1. The policy file is rewritten in place: the same file, new bytes, no event.
+#[test]
+fn a_policy_file_rewritten_in_place_is_noticed_without_an_event() {
+    let files = [("policy.toml", "version = 1\n"), ("a.py", "a = 1\n")];
+    let mut rig = Rig::trusted("p1", &files);
+    overwrite(&rig.root().join("policy.toml"), "version = 2\n");
+    assert_eq!(summary(&full(&mut rig).changes), ["~policy.toml"]);
+    // Same size, and the timestamp put back.
+    let stamp = mtime(&rig.root().join("policy.toml"));
+    overwrite(&rig.root().join("policy.toml"), "version = 3\n");
+    set_mtime(&rig.root().join("policy.toml"), stamp);
+    rig.changed("a.py");
+    assert_eq!(summary(&full(&mut rig).changes), ["~policy.toml"]);
+    assert_eq!(rig.reconcile().scan, Scan::Paths(0));
+
+    // A policy capture refuses is reported at once, and every time, as its error.
+    overwrite(
+        &rig.root().join("policy.toml"),
+        &"x".repeat(3 * 1024 * 1024),
+    );
+    for _ in 0..3 {
+        let error = fails_like_a_cold_capture(&mut rig);
+        assert!(matches!(error, CaptureError::Policy(_)), "{error:?}");
+    }
+    overwrite(&rig.root().join("policy.toml"), "version = 4\n");
+    assert_eq!(summary(&rig.reconcile().changes), ["~policy.toml"]);
+    assert_eq!(rig.reconcile().scan, Scan::Paths(0));
+}
+
+/// R2. A source says which directory it watches. One that started on a directory
+/// that is no longer the root is not a source for the root, whenever its `Started`
+/// arrived.
+#[test]
+fn a_source_that_watches_another_directory_is_not_trusted() {
+    use veryn_git::watch::QueueSource;
+    let rig = Rig::cold("r2", &[("a.py", "a = 1\n")], WatchLimits::default());
+    let root = rig.root().to_path_buf();
+    let mut watcher = Watcher::new(&root, policy(), options(), WatchLimits::default()).unwrap();
+    let mut source = QueueSource::watching(64, &root);
+    source.push(SourceEvent::Started);
+    watcher.poll(&mut source);
+    // The start has arrived; then the root is swapped for another directory.
+    fs::rename(&root, rig.beside("moved")).unwrap();
+    crate::support::write(&root, "b.py", "b = 1\n");
+    let found = watcher.reconcile(later()).unwrap();
+    assert_eq!(found.scan, Scan::Full);
+    assert_eq!(summary(&found.changes), ["+b.py"]);
+    let unwatched = Reliability::Unknown(UnknownReason::SourceFailed);
+    assert_eq!(found.reliability, unwatched);
+    // The old source can say `Started` as often as it likes.
+    source.push(SourceEvent::Started);
+    watcher.poll(&mut source);
+    assert_eq!(watcher.reconcile(later()).unwrap().reliability, unwatched);
+
+    // A source made for the directory that is there now is trusted.
+    let mut source = QueueSource::watching(64, &root);
+    source.push(SourceEvent::Started);
+    watcher.poll(&mut source);
+    assert_eq!(
+        watcher.reconcile(later()).unwrap().reliability,
+        Reliability::Trusted
+    );
+    assert_eq!(watcher.reconcile(later()).unwrap().scan, Scan::Paths(0));
+}
+
+/// A build writes more files below an excluded directory than may be pending. They
+/// are probes with a limit of their own, so the look at single paths survives it.
+#[test]
+fn a_burst_below_an_excluded_directory_does_not_use_up_the_pending_cap() {
+    let files = [("a.py", "a = 1\n"), ("target/keep.bin", "built\n")];
+    let mut rig = Rig::cold("e1", &files, WatchLimits::default());
+    rig.source = veryn_git::watch::QueueSource::new(8192);
+    rig.source.push(SourceEvent::Started);
+    rig.reconcile();
+    for n in 0..5000 {
+        rig.changed(&format!("target/obj/{n}.o"));
+    }
+    rig.write("a.py", "a = 2\n");
+    rig.changed("a.py");
+    rig.watcher.poll(&mut rig.source);
+    assert_eq!(rig.watcher.reliability(), Reliability::Trusted);
+    let found = rig.reconcile();
+    assert_eq!(found.scan, Scan::Paths(5001));
+    assert_eq!(summary(&found.changes), ["~a.py"]);
+
+    // The probes have a limit too, and passing it costs one full capture.
+    let limits = WatchLimits {
+        max_probe_paths: 10,
+        ..WatchLimits::default()
+    };
+    let mut rig = Rig::cold("e1cap", &files, limits);
+    rig.source.push(SourceEvent::Started);
+    rig.reconcile();
+    for n in 0..11 {
+        rig.changed(&format!("target/obj/{n}.o"));
+    }
+    rig.watcher.poll(&mut rig.source);
+    assert_eq!(
+        rig.watcher.reliability(),
+        Reliability::Degraded(DegradedReason::TooManyPaths)
+    );
+    assert!(rig.watcher.probes().is_empty());
+}
+
+/// A removed excluded directory is known by a probe below it, even when a probe for
+/// a neighbour sorts between the directory's name and its contents.
+#[test]
+fn a_probe_for_a_neighbour_does_not_hide_the_probe_for_a_removed_directory() {
+    let files = [
+        ("target/a.bin", "a\n"),
+        ("target-x/node_modules/b.bin", "b\n"),
+    ];
+    let mut rig = Rig::trusted("nit", &files);
+    fs::remove_dir_all(rig.root().join("target")).unwrap();
+    rig.changed("target/a.bin");
+    rig.changed("target-x/node_modules/b.bin");
+    let found = rig.reconcile();
+    assert_eq!(found.scan, Scan::Paths(2));
+    assert_eq!(summary(&found.changes), ["-target"]);
+    assert_fresh(&rig.watcher);
+}

@@ -308,10 +308,12 @@ fn a_retargeted_symlink_is_a_change_of_its_text() {
     let mut rig = Rig::trusted("link", &FILES);
     let root = rig.root().to_path_buf();
 
+    // A symlink to a file inside the root is listed by a full capture: whoever
+    // reported it may have written through it.
     symlink("src/app.ts", root.join("link.ts")).unwrap();
     rig.changed("link.ts");
     let found = rig.reconcile();
-    assert_eq!(found.scan, Scan::Paths(1));
+    assert_eq!(found.scan, Scan::Full);
     assert_eq!(summary(&found.changes), ["+link.ts"]);
     let added = &found.changes.changes()[&key("link.ts")];
     assert_eq!(added.digest(), Some(ContentDigest::of_bytes(b"src/app.ts")));
@@ -611,7 +613,7 @@ fn link_texts_equal_those_of_git_capture() {
     for rel in ["link.ts", "dangling", "src/up.md"] {
         rig.changed(rel);
     }
-    assert_eq!(rig.reconcile().scan, Scan::Paths(3));
+    rig.reconcile();
 
     let init = Command::new("git")
         .current_dir(&root)
@@ -643,7 +645,8 @@ fn a_racy_symlink_is_read_again_while_trusted() {
     for (rel, _) in FILES {
         set_mtime(&root.join(rel), old);
     }
-    symlink("src/app.ts", root.join("link.ts")).unwrap();
+    // The link leads nowhere, so a look at it alone is enough each time.
+    symlink("gone-0", root.join("link.ts")).unwrap();
     rig.source.push(SourceEvent::Started);
     rig.watcher.poll(&mut rig.source);
     // A scan "one second after" the link was made. Later links are racy all the more.
@@ -655,7 +658,7 @@ fn a_racy_symlink_is_read_again_while_trusted() {
     };
     assert_eq!(pending(&rig), ["link.ts"]);
 
-    for target in ["README.md", "src/lib.py"] {
+    for target in ["gone-1", "gone-2"] {
         fs::remove_file(root.join("link.ts")).unwrap();
         symlink(target, root.join("link.ts")).unwrap();
         let found = rig.watcher.reconcile(now).unwrap();
