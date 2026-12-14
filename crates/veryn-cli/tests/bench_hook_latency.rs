@@ -5,6 +5,7 @@ mod run;
 
 use run::{Delivery, Project, Sample, Summary, aggregate, measure, parse, validate};
 use serde_json::Value;
+use std::collections::BTreeSet;
 use std::fs;
 
 const CONTEXT: &[u8] = b"veryn. (advisory, not a review): fixture";
@@ -27,6 +28,13 @@ fn sample(ms: f64, timed: bool) -> Sample {
 
 fn summary(values: &[f64]) -> Summary<'static> {
     aggregate("claude", values.iter().map(|&ms| Ok(sample(ms, true)))).unwrap()
+}
+
+#[test]
+fn hook_projects_have_unique_roots() {
+    let projects: Vec<_> = (0..64).map(|_| Project::new("claude").unwrap()).collect();
+    let roots: BTreeSet<_> = projects.iter().map(Project::root).collect();
+    assert_eq!(roots.len(), 64);
 }
 
 #[test]

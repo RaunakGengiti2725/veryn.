@@ -1,11 +1,10 @@
 //! A-17T: the PHP shared-route table, activated with exactly the wave-1
 //! admitted rows. Every other node walks to Unsupported, which lowers to an
 //! UnsupportedConstruct gap and can never support a proof.
-use std::ops::Range;
 use veryn_core::{evidence::UnknownCause, id::RepoPath, ir::Instr};
 use veryn_lang::{
-    shared::{Kind, MappedUnit, Order, Role, Unsupported, adapter, lower, map, validate_adapter},
-    universal::{Grammar, Location},
+    shared::{Kind, MappedUnit, Order, Role, adapter, lower, map, validate_adapter},
+    universal::Grammar,
 };
 
 const G: Grammar = Grammar::Php;
@@ -45,31 +44,41 @@ fn gap_pins(l: &lower::Lowered) -> Vec<(Option<usize>, usize, &str)> {
         })
         .collect()
 }
-fn location(offset: usize) -> Location {
-    Location {
-        offset,
-        line: 1,
-        column: offset + 1,
-    }
-}
-/// A construct rejected at the root: the whole unit is one Unsupported record
-/// at the root node, nothing is lowered, and the control snippet still maps.
-fn root_rejection(
+// Node-local (D487): the walk consumes only the identity whose span equals
+// the node's span, keeps the node Unsupported with one diagnostic at the
+// node, and rejects only the owner that contains it, never the whole unit.
+fn node_local_rejection(
     src: &str,
+    node: &str,
     call: Option<&str>,
-    definition: Option<(Range<usize>, usize)>,
+    definition: Option<(std::ops::Range<usize>, usize)>,
     control: &str,
+    gaps: &[(Option<usize>, Option<&str>, usize)],
 ) {
     let m = mapped(src);
-    assert!(!m.complete && m.operations.is_empty() && m.operand_order.is_empty());
+    assert_eq!(m.operations[0].kind, Kind::Module, "{src}");
+    let at: Vec<_> = m.operations.iter().filter(|op| op.syntax == node).collect();
+    assert_eq!(at.len(), 1, "{src}");
+    let op = at[0];
+    assert_eq!((op.kind, op.call), (Kind::Unsupported, None), "{src}");
+    assert!(
+        !m.operations
+            .iter()
+            .any(|o| o.span == op.span && matches!(o.kind, Kind::Call | Kind::Function)),
+        "{src}"
+    );
     assert_eq!(
-        m.unsupported,
-        [Unsupported {
-            syntax: "program".into(),
-            span: 0..src.len(),
-            location: location(0),
-            cause: UnknownCause::UnsupportedConstruct
-        }]
+        m.unsupported
+            .iter()
+            .filter(|u| u.syntax == node)
+            .map(|u| (u.cause, u.location.clone(), u.span.clone()))
+            .collect::<Vec<_>>(),
+        [(
+            UnknownCause::UnsupportedConstruct,
+            op.location.clone(),
+            op.span.clone()
+        )],
+        "{src}"
     );
     assert!(m.index.complete);
     assert_eq!(
@@ -89,23 +98,21 @@ fn root_rejection(
         definition.iter().map(|d| &d.0).collect::<Vec<_>>()
     );
     let l = lowered(src);
-    assert!(l.bodies.is_empty());
-    assert_eq!(l.sites, vec![None; usize::from(call.is_some())]);
-    let mut gaps = vec![(None, location(0))];
-    if let Some((_, offset)) = definition {
-        gaps.push((Some(0), location(offset)));
-    }
-    assert_eq!(
-        l.gaps
-            .iter()
-            .map(|gap| {
-                assert_eq!(gap.cause, UnknownCause::UnsupportedConstruct);
-                assert_eq!(gap.operation, None);
-                (gap.owner, gap.location.clone())
-            })
-            .collect::<Vec<_>>(),
-        gaps
-    );
+    assert!(l.bodies.is_empty(), "{src}");
+    let actual = l
+        .gaps
+        .iter()
+        .map(|gap| {
+            assert_eq!(gap.cause, UnknownCause::UnsupportedConstruct);
+            (
+                gap.owner,
+                gap.operation
+                    .map(|i| l.inventory.mapped.operations[i].syntax.as_str()),
+                gap.location.offset,
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(actual, gaps, "{src}");
     let ok = mapped(control);
     assert_eq!(ok.operations[0].kind, Kind::Module);
     assert!(
@@ -295,8 +302,22 @@ fn rejected(src: &str, node: &str, expected: &str) {
 
 #[test]
 fn php_rejected_families_unsupported() {
-    root_rejection("<?php $x?->f();", Some("f"), None, "<?php f();");
-    root_rejection("<?php A::f();", Some("f"), None, "<?php f();");
+    node_local_rejection(
+        "<?php $x?->f();",
+        "nullsafe_member_call_expression",
+        Some("f"),
+        None,
+        "<?php f();",
+        &[(None, Some("$"), 6)],
+    );
+    node_local_rejection(
+        "<?php A::f();",
+        "scoped_call_expression",
+        Some("f"),
+        None,
+        "<?php f();",
+        &[(None, Some("::"), 7)],
+    );
     for (src, node, pins) in [
         (
             "$x?->y;",
@@ -346,7 +367,14 @@ fn php_rejected_families_unsupported() {
 #[test]
 fn php_receiver_and_operand_gates() {
     // $ws->save($x) is a member_call_expression, which stays unmapped.
-    root_rejection("<?php $ws->save($x);", Some("save"), None, "<?php f($x);");
+    node_local_rejection(
+        "<?php $ws->save($x);",
+        "member_call_expression",
+        Some("save"),
+        None,
+        "<?php f($x);",
+        &[(None, Some("$"), 6)],
+    );
     no_calls_lowered("<?php sink($ws->save($x));");
 }
 

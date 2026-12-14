@@ -131,33 +131,33 @@ Generated from fixtures/conformance/matrix.tsv. Do not edit by hand.
 | tree-sitter/scala | coverage only | 0 | 0 | 0 | 20 |
 | tree-sitter/swift | coverage only | 0 | 0 | 0 | 20 |
 | tree-sitter/tsx | coverage only | 0 | 20 | 0 | 0 |
-| tree-sitter/typescript | coverage only | 0 | 20 | 0 | 0 |
+| tree-sitter/typescript | coverage only | 15 | 5 | 0 | 0 |
 | oxc/typescript | coverage only | 18 | 2 | 0 | 0 |
 
 all passed: every conformance scenario passed for this route in the test harness. coverage only: at least one scenario did not pass.
 
 | Scenario | tree-sitter/bash | tree-sitter/c | tree-sitter/cpp | tree-sitter/csharp | tree-sitter/dart | tree-sitter/elixir | tree-sitter/go | tree-sitter/java | tree-sitter/javascript | tree-sitter/kotlin | tree-sitter/lua | tree-sitter/php | tree-sitter/python | tree-sitter/ruby | tree-sitter/rust | tree-sitter/scala | tree-sitter/swift | tree-sitter/tsx | tree-sitter/typescript | oxc/typescript |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| alias | - | - | - | F | - | - | F | F | F | - | - | F | F | F | - | - | - | F | F | P |
-| both_arms | - | - | - | F | - | - | F | F | F | - | - | F | F | F | - | - | - | F | F | P |
-| distinct_join | - | - | - | F | - | - | F | F | F | - | - | F | F | F | - | - | - | F | F | P |
+| alias | - | - | - | F | - | - | F | F | F | - | - | F | F | F | - | - | - | F | P | P |
+| both_arms | - | - | - | F | - | - | F | F | F | - | - | F | F | F | - | - | - | F | P | P |
+| distinct_join | - | - | - | F | - | - | F | F | F | - | - | F | F | F | - | - | - | F | P | P |
 | dynamic_call | - | - | - | F | - | - | F | F | F | - | - | F | F | F | - | - | - | F | F | P |
-| failure_exits | - | - | - | F | - | - | F | F | F | - | - | F | F | F | - | - | - | F | F | P |
-| failure_swallowed | - | - | - | F | - | - | F | F | F | - | - | F | F | F | - | - | - | F | F | P |
+| failure_exits | - | - | - | F | - | - | F | F | F | - | - | F | F | F | - | - | - | F | P | P |
+| failure_swallowed | - | - | - | F | - | - | F | F | F | - | - | F | F | F | - | - | - | F | P | P |
 | imported_check | - | - | - | F | - | - | F | F | F | - | - | F | F | F | - | - | - | F | F | P |
 | loader_equal | - | - | - | F | - | - | F | F | F | - | - | F | F | F | - | - | - | F | F | F |
 | loader_other | - | - | - | F | - | - | F | F | F | - | - | F | F | F | - | - | - | F | F | F |
-| loop_rebound | - | - | - | F | - | - | F | F | F | - | - | F | F | U | - | - | - | F | F | P |
-| one_arm | - | - | - | F | - | - | F | F | F | - | - | F | F | F | - | - | - | F | F | P |
-| rebound | - | - | - | F | - | - | F | F | F | - | - | F | F | F | - | - | - | F | F | P |
+| loop_rebound | - | - | - | F | - | - | F | F | F | - | - | F | F | U | - | - | - | F | P | P |
+| one_arm | - | - | - | F | - | - | F | F | F | - | - | F | F | F | - | - | - | F | P | P |
+| rebound | - | - | - | F | - | - | F | F | F | - | - | F | F | F | - | - | - | F | P | P |
 | shadowed_check | - | - | - | F | - | - | F | F | F | - | - | F | F | F | - | - | - | F | F | P |
-| sql_key | - | - | - | F | - | - | F | F | F | - | - | F | F | F | - | - | - | F | F | P |
-| sql_nonliteral | - | - | - | F | - | - | F | F | F | - | - | F | F | F | - | - | - | F | F | P |
-| sql_wrong_key | - | - | - | F | - | - | F | F | F | - | - | F | F | F | - | - | - | F | F | P |
-| stable_loop | - | - | - | F | - | - | F | F | F | - | - | F | F | U | - | - | - | F | F | P |
-| straight | - | - | - | F | - | - | F | F | F | - | - | F | F | F | - | - | - | F | F | P |
-| wrong_principal | - | - | - | F | - | - | F | F | F | - | - | F | F | F | - | - | - | F | F | P |
-| wrong_resource | - | - | - | F | - | - | F | F | F | - | - | F | F | F | - | - | - | F | F | P |
+| sql_key | - | - | - | F | - | - | F | F | F | - | - | F | F | F | - | - | - | F | P | P |
+| sql_nonliteral | - | - | - | F | - | - | F | F | F | - | - | F | F | F | - | - | - | F | P | P |
+| sql_wrong_key | - | - | - | F | - | - | F | F | F | - | - | F | F | F | - | - | - | F | P | P |
+| stable_loop | - | - | - | F | - | - | F | F | F | - | - | F | F | U | - | - | - | F | P | P |
+| straight | - | - | - | F | - | - | F | F | F | - | - | F | F | F | - | - | - | F | P | P |
+| wrong_principal | - | - | - | F | - | - | F | F | F | - | - | F | F | F | - | - | - | F | P | P |
+| wrong_resource | - | - | - | F | - | - | F | F | F | - | - | F | F | F | - | - | - | F | P | P |
 
 P = passed, F = failed, U = unsupported, - = not run.
 Blockers for every cell that did not pass: docs/conformance-blockers.md

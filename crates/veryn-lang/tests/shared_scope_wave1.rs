@@ -14,6 +14,76 @@ macro_rules! cases {
 // The shared route activates exactly the grammars in WAVE1_ACTIVE.
 const WAVE1_ACTIVE: [veryn_lang::universal::Grammar; 6] = [Go, Java, Csharp, Javascript, Php, Ruby];
 
+// The frontend diagnostics of the PHP and Ruby cases files, in order.
+const PHP_UNSUPPORTED: &str = "declare_statement declare declare_directive strict_types namespace_definition \
+    namespace namespace_name \\ namespace_use_declaration use namespace_use_clause \
+    qualified_name namespace_name \\ \\ namespace_use_declaration use namespace_use_clause \
+    qualified_name namespace_name \\ \\ namespace_use_declaration use namespace_use_clause \
+    qualified_name namespace_name \\ \\ namespace_use_declaration use namespace_use_clause \
+    qualified_name namespace_name \\ \\ as namespace_use_declaration use \
+    namespace_use_clause qualified_name namespace_name \\ \\ function_definition \
+    simple_parameter $ simple_parameter $ primitive_type $ $ $ function_definition \
+    simple_parameter $ simple_parameter $ simple_parameter primitive_type bool $ \
+    primitive_type $ $ $ $ $ $ function_definition simple_parameter $ simple_parameter $ \
+    primitive_type assignment_expression $ $ $ $ $ function_definition simple_parameter \
+    $ simple_parameter $ simple_parameter primitive_type array $ primitive_type $ $ \
+    foreach_statement foreach $ as $ $ function_definition simple_parameter $ \
+    simple_parameter $ primitive_type try_statement try $ $ catch_clause catch type_list \
+    named_type $ function_definition simple_parameter $ simple_parameter $ \
+    primitive_type $ $ $ function_definition simple_parameter $ simple_parameter $ \
+    simple_parameter primitive_type string $ primitive_type $ $ scoped_call_expression \
+    :: string string_content array_creation_expression [ array_element_initializer $ \
+    array_element_initializer $ -> ] function_definition simple_parameter $ \
+    simple_parameter primitive_type string $ simple_parameter primitive_type string $ \
+    primitive_type assignment_expression $ scoped_call_expression :: $ $ $ \
+    scoped_call_expression :: string string_content array_creation_expression [ \
+    array_element_initializer $ array_element_initializer $ ] function_definition \
+    simple_parameter $ simple_parameter $ simple_parameter $ primitive_type $ $ $ \
+    function_definition simple_parameter $ simple_parameter $ simple_parameter $ \
+    primitive_type $ $ $ function_definition simple_parameter $ simple_parameter $ \
+    simple_parameter primitive_type bool $ primitive_type $ $ $ $ function_definition \
+    simple_parameter $ simple_parameter $ simple_parameter $ primitive_type $ $ \
+    assignment_expression $ $ $ function_definition simple_parameter $ simple_parameter \
+    $ simple_parameter primitive_type array $ primitive_type $ $ foreach_statement \
+    foreach $ as $ $ assignment_expression $ $ function_definition simple_parameter $ \
+    simple_parameter $ primitive_type try_statement try $ $ catch_clause catch type_list \
+    named_type $ function_definition simple_parameter $ simple_parameter $ \
+    simple_parameter primitive_type string $ simple_parameter primitive_type string $ \
+    primitive_type $ $ scoped_call_expression :: string string_content \
+    array_creation_expression [ array_element_initializer $ array_element_initializer $ \
+    ] function_definition simple_parameter $ simple_parameter primitive_type string $ \
+    simple_parameter primitive_type string $ simple_parameter primitive_type string $ \
+    primitive_type assignment_expression $ scoped_call_expression :: $ \
+    assignment_expression $ scoped_call_expression :: $ $ $ scoped_call_expression :: \
+    string string_content array_creation_expression [ array_element_initializer $ \
+    array_element_initializer $ -> ] function_definition simple_parameter $ \
+    simple_parameter $ simple_parameter primitive_type array $ simple_parameter \
+    primitive_type string $ primitive_type subscript_expression $ [ $ ] $ $ $ \
+    function_definition simple_parameter $ simple_parameter $ simple_parameter $ \
+    primitive_type assignment_expression $ member_call_expression $ -> string \
+    string_content $ $ $ $ function_definition simple_parameter $ simple_parameter $ \
+    simple_parameter $ simple_parameter primitive_type bool $ primitive_type $ $ $ \
+    assignment_expression $ $ $ $ assignment_expression $ $ $ function_definition \
+    simple_parameter $ simple_parameter $ simple_parameter primitive_type string $ \
+    simple_parameter primitive_type string $ primitive_type $ $ scoped_call_expression \
+    :: $ array_creation_expression [ array_element_initializer $ \
+    array_element_initializer $ -> ]";
+const RUBY_UNSUPPORTED: &str = "call string string_content call string string_content module module constant module \
+    module constant constant call constant call constant call constant call do_block do \
+    block_parameters | | call constant begin begin rescue rescue exceptions \
+    scope_resolution constant :: constant call constant call scope_resolution constant \
+    :: constant call constant call scope_resolution constant :: constant string \
+    string_content array [ call ] call scope_resolution constant :: constant call \
+    scope_resolution constant :: constant string string_content array [ ] call constant \
+    call constant if_modifier call constant call constant call do_block do \
+    block_parameters | | call constant begin begin rescue rescue exceptions \
+    scope_resolution constant :: constant nil nil call constant call scope_resolution \
+    constant :: constant string string_content array [ ] call scope_resolution constant \
+    :: constant call scope_resolution constant :: constant call scope_resolution \
+    constant :: constant string string_content array [ call ] call constant call \
+    constant call simple_symbol call call constant call constant call scope_resolution \
+    constant :: constant array [ call ]";
+
 #[test]
 fn wave1_registry_stays_inactive() {
     let path = RepoPath::new("demo").unwrap();
@@ -46,7 +116,9 @@ fn wave1_registry_stays_inactive() {
             // Measured on the merged base: (operations, declarations, calls,
             // lexical unsupported) for the grammar's cases file.
             let pinned = match g {
-                Go => (1932, 1, 46, 568),
+                // Go parameters declare and the package clause, `func` and
+                // type identifiers no longer report (was (1932, 1, 46, 568)).
+                Go => (1932, 61, 46, 398),
                 Java => (1320, 10, 52, 295),
                 Csharp => (1351, 1, 46, 313),
                 _ => unreachable!("{g:?}"),
@@ -56,23 +128,37 @@ fn wave1_registry_stays_inactive() {
         } else if g == Javascript {
             assert!(!v.mapped.operations.is_empty());
             // JS-ARRAY admits array literals: 15 array records leave the
-            // unsupported list (28 before); every other count is unchanged.
-            assert_eq!(counts, (1006, 90, 46, 13));
+            // unsupported list (28 before). SH-TAINT: the three subscript
+            // callees inside function bodies are owned by their functions and
+            // leave it too (13 before); every other count is unchanged.
+            assert_eq!(counts, (1006, 90, 46, 10));
         } else {
-            // The PHP and Ruby case files hold shapes the tables do not admit
-            // (scoped and member calls, do blocks), so the whole file stays an
-            // honest root-level Unknown.
-            assert_eq!(counts, (0, 0, 0, 1));
+            // The node-local fallback makes PHP member and scoped calls and
+            // Ruby do blocks reject only the owner that contains them, so
+            // neither cases file is a root-level Unknown any more (it was
+            // (0, 0, 0, 1) with one `program` diagnostic). Pin the counts and
+            // every frontend diagnostic exactly, in order.
+            let (pinned, kinds) = match g {
+                Php => ((1518, 5, 37, 395), PHP_UNSUPPORTED),
+                Ruby => ((844, 87, 52, 154), RUBY_UNSUPPORTED),
+                _ => unreachable!("{g:?}"),
+            };
+            assert_eq!(counts, pinned, "{g:?}");
             assert!(!v.mapped.complete);
-            assert_eq!(v.mapped.unsupported.len(), 1);
-            let root = &v.mapped.unsupported[0];
-            assert_eq!(
-                root.cause,
-                veryn_core::evidence::UnknownCause::UnsupportedConstruct
+            assert!(
+                v.mapped
+                    .unsupported
+                    .iter()
+                    .all(|u| u.cause == veryn_core::evidence::UnknownCause::UnsupportedConstruct)
             );
             assert_eq!(
-                (root.syntax.as_str(), root.span.clone()),
-                ("program", 0..b.len())
+                v.mapped
+                    .unsupported
+                    .iter()
+                    .map(|u| u.syntax.as_str())
+                    .collect::<Vec<_>>(),
+                kinds.split(' ').collect::<Vec<_>>(),
+                "{g:?}"
             );
         }
     }
@@ -164,33 +250,38 @@ format!("go()\n{}","x".repeat(262143)),
         "from lib import go\ndef f(go):\n go()\ngo()".into(),
         "from lib import go\ndef f():\n go()\n go=0\n go()\ngo()".into(),
     ];
+    // SH-TAINT moved only the case-file digests (`cases`, `case_diag`) of
+    // the three lanes: function-body subscript callees left the lexical
+    // unsupported list, so `incomplete_at` moved later (TSX, Python) or
+    // cleared (TypeScript, whose exports now carry their operations). The
+    // `unit` and `diag` digests of the small inputs are unchanged.
     for (g, inputs, bytes, unit, cases, diag, case_diag) in [
         (
             Typescript,
             &ts,
             cases!("typescript/cases.ts"),
             "712d8733cd7099d4bad0bd590592ac50e1c1ec83617b7f14fccd72a7c67bb78f",
-            "4610e32bd133e0f22e574cd9ceae767f5a96c386e5a9a139682a79554acbfa72",
+            "cb45d915eb0b5ad653665373cd7a786455e36bd7226320c5261ea87e809659c3",
             "ea4c2fdbf5bc28dbc3d06a4c48c99d59170ceabfad6ee9172ddd089a052bb717",
-            "8d6f6da453ca254ffc88130ffba0d65955a07a2b497b115c0f6f09f7c4992c23",
+            "f124ed644bf76721c5129f795f918b501d07c86bd4a7188dbd8e5e0fbd51e06a",
         ),
         (
             Tsx,
             &ts,
             cases!("tsx/cases.tsx"),
             "37400a783ae7364a81dce40dc9dd819477d1315d78ba7a562a18c62bb8e3e2b4",
-            "92de99f052c3c011c120fec4d34b810cee7f13c922f4f8dc239bd51e7393ef58",
+            "41fb63c6197260879c69c072354146d76b397b0abe953091a0e5dbc853117abe",
             "60cd36dcace04a1e2e06bd960c3aa87fae1d6be43381fbf02d05c02af4921f7e",
-            "004181f4935c04fa3ea9a8c08072c3210224385059b85815e9a244e18c8dfb31",
+            "b0816ab126933450168853f3584e5bac4987fb40fcf22fe5ac03b7fa0a9e487a",
         ),
         (
             Python,
             &py,
             cases!("python/cases.py"),
             "06beb90835be0aa1eb2b7cb4c08b10168cd685ba4a147c31fce834e247debf4a",
-            "61f9b279bf30062d2a481f08358808688552b5ccc452d98351846e2f79e7b6a6",
+            "7448096024c04fe5b0e0621593a9b482aa2fcf523781ef454bcf97e8c8c135a4",
             "54713311092b6272057bdf93714c1fe3a1657b574f996cf889a652313e1ec623",
-            "daa305d1c83bc7e1db2a3c6583edb27dc2c060a687d00c76291937b51271c871",
+            "4c746d31bec61d4e5f76464073d773cfd12f9cf08388c0da3988855d4f634d20",
         ),
     ] {
         let mut log = String::new();

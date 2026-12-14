@@ -204,17 +204,18 @@ fn run(s: &Shared, corpus: &Corpus, b: &Bindings, case: &Case) -> Result<RouteRe
 /// InterproceduralNotSupported, unlocated `<module>` UnsupportedConstruct
 /// records). The wave-1 lanes lower no function body in these files, so each
 /// entry obligation is reported by name with InterproceduralNotSupported next
-/// to the UnsupportedConstruct that stopped lowering, and the PHP and Ruby
-/// files are rejected at the root without a location. Every such obligation
-/// is Unknown. A lane missing here gets the strict rules; any other lane,
-/// owner, cause or count fails.
+/// to the UnsupportedConstruct that stopped lowering. The PHP member and
+/// scoped calls and the Ruby do blocks in these files reject only the owner
+/// that contains them and carry a location, so no lane has an unlocated
+/// `<module>` record. Every such obligation is Unknown. A lane missing here
+/// gets the strict rules; any other lane, owner, cause or count fails.
 const UNLOWERED_ENTRY_CAUSES: [(&str, usize, usize); 6] = [
     ("tree-sitter/go", 20, 0),
     ("tree-sitter/java", 20, 0),
     ("tree-sitter/csharp", 20, 0),
     ("tree-sitter/javascript", 20, 0),
-    ("tree-sitter/php", 20, 20),
-    ("tree-sitter/ruby", 18, 20),
+    ("tree-sitter/php", 20, 0),
+    ("tree-sitter/ruby", 18, 0),
 ];
 
 #[test]

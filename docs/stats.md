@@ -90,8 +90,10 @@ including `.d.ts`, `.d.mts` and `.d.cts` declarations. The remaining `files`
 equal `files_measured` plus `files_not_measured`. The `not_measured` map
 counts failures by cause, such as `ReadError`, `ParseError`, `FrontendPanic`
 or `DepthCap`. A whole-file pre-scan rejection contributes no functions to
-the histogram. The current pre-scan can reject flat files as `DepthCap`,
-so a less restrictive pre-scan can increase the sample without a source change.
+the histogram. A file is rejected for its length only when it is larger
+than `MAX_BYTES`, as `SkippedFile`. Otherwise the pre-scan rejects deep
+nesting, or one statement, expression or class member whose token or chain
+count exceeds its limits.
 
 `functions` counts indexed bodies, including the top-level Program in each
 measured file. Each body contributes its maximum syntax depth to one
