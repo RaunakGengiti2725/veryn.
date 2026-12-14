@@ -1,0 +1,68 @@
+schema_version = 0
+
+[[entrypoint]]
+match = { file = "src/main.ts", export = "varargsOk" }
+principal = "param:0"
+
+[[entrypoint]]
+match = { file = "src/main.ts", export = "varargsWrong" }
+principal = "param:0"
+
+[[entrypoint]]
+match = { file = "src/main.ts", export = "varargsTooFew" }
+principal = "param:0"
+
+[[entrypoint]]
+match = { file = "src/main.ts", export = "varargsTooMany" }
+principal = "param:0"
+
+[[entrypoint]]
+match = { file = "src/main.ts", export = "varargsSpread" }
+principal = "param:0"
+
+[[entrypoint]]
+match = { file = "src/main.ts", export = "varargsCallKey" }
+principal = "param:0"
+
+[[entrypoint]]
+match = { file = "src/main.ts", export = "arrayCallKey" }
+principal = "param:0"
+
+[[guard]]
+callee = { import = "./auth", name = "admin" }
+kind = "throws"
+establishes = { pred = "Admin", args = ["arg:0", "arg:1"] }
+
+[[implies]]
+from = "Admin(p, r)"
+to = "Allowed(p, 'update', r)"
+
+[[sink]]
+callee = { import = "./db", name = "query" }
+sql_arg = 0
+params_from_arg = 1
+dialect = "postgres"
+
+[sink.tables.workspaces]
+key = "id"
+action_for = { UPDATE = "update", DELETE = "update", SELECT = "update" }
+
+[sink.tables.projects]
+key = "id"
+parent_key = "workspace_id"
+action_for = { INSERT = "update" }
+
+[[sink]]
+callee = { import = "./db", name = "queryArr" }
+sql_arg = 0
+params_arg = 1
+dialect = "postgres"
+
+[sink.tables.workspaces]
+key = "id"
+action_for = { UPDATE = "update", DELETE = "update", SELECT = "update" }
+
+[sink.tables.projects]
+key = "id"
+parent_key = "workspace_id"
+action_for = { INSERT = "update" }
