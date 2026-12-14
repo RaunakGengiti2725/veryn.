@@ -650,6 +650,7 @@ impl<'a> State<'a> {
         let ir = self.builder.finish().map_err(|_| UNSUPPORTED)?;
         Ok(Body {
             owner,
+            declared_async: owner.and_then(|i| t.declared_async.get(&i).copied()),
             ir,
             locations: self.locations,
         })
