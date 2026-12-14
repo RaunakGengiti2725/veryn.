@@ -124,6 +124,7 @@ const CANDIDATES: &[Adapter] = &[
             "else_clause" => Transparent,
             "lexical_declaration" => Transparent,
             "variable_declaration" => Transparent,
+            "await_expression" => Await,
             "call_expression" => Call ["function": Callee true, "arguments": Arguments true],
             "arguments" => Arguments,
             "array" => Arguments,
@@ -275,7 +276,6 @@ fn wave1_cross_grammar_productions_rejected() {
             &[
                 "arrow_function",
                 "augmented_assignment_expression",
-                "await_expression",
                 "binary_expression",
                 "break_statement",
                 "continue_statement",
@@ -353,8 +353,8 @@ fn wave1_cross_grammar_productions_rejected() {
         }
     }
     // The JavaScript try, catch, finally, throw and for-in/for-of
-    // productions are admitted (79 before).
-    assert_eq!(count, 74);
+    // productions are admitted (79 before), then JavaScript await (74 before).
+    assert_eq!(count, 73);
 }
 
 /// `IterableFirst` is admitted for exactly one wave-1 production: the

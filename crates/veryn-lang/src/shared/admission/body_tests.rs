@@ -1056,21 +1056,22 @@ fn e1c_baseline_unchanged() {
     // SH-TAINT B re-pinned 7b0383a0, 549183c0, 1ae5d043 (old prefixes): a gap now records its reach (Owner or
     // File), shown in the Gap Debug output, and a module-scope declaration
     // of a function is no longer invalidated by a gap owned by that function.
+    // WALK and LOWER now include suppressed_calls in the index (was 3d1d52ae, 83a29fdf, b4d5c0c2, af31bd02, a2eb8505, 1d0696f8).
     for (g, walk_expected, lower_expected) in [
         (
             Typescript,
-            "b3:3d1d52ae51dd356318e2b2c642ee90576a5fc43b8289a5007a063e860a64142e",
-            "b3:83a29fdf6f6499f9e84e8a43bf874d7c053fc5ba729b86978e6d9d089cf34451",
+            "b3:e61797eee4d089a8e34865544f25339ce96abc9580e672f55c02f273577ec3eb",
+            "b3:2b8e171107ef8d8846662ac14e01ba0a50da7d98f19236761c26bc37cc9b2c95",
         ),
         (
             Tsx,
-            "b3:b4d5c0c23ea58ca6cb1b3d10edef64b8d57334f057e263d8567dfd27149dd9d8",
-            "b3:af31bd02ac238717bcd219be8036833d985f86fbb6859604b4f4f272130a1b8a",
+            "b3:8dd25c987662d9a6421d32cac8f1cb6398310bc504e341a15105e3d2c77219ba",
+            "b3:cc2d2b18705197d84a03ec775c569258beb520c132f68397f6108129c6772f9d",
         ),
         (
             Python,
-            "b3:a2eb85050e5c07f03f04e469447b68a4eedc29a2796656fa59bafb903e1bebb8",
-            "b3:1d0696f8081dbaba2de3787e893e29580c1b40d9767aa85c3ceb7e59bb83a23d",
+            "b3:067e4b90bbf1a51337ccd864cd3d97a44849f1f9b26c6f10f145827d4ffb207e",
+            "b3:157da549a6567ada59e2b5a1500b081b2f160b0dd6688c15c4be0a05bea7bde3",
         ),
     ] {
         let mut walk = String::new();

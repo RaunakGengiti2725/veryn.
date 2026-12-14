@@ -200,18 +200,95 @@ fn run(s: &Shared, corpus: &Corpus, b: &Bindings, case: &Case) -> Result<RouteRe
 }
 
 /// Per lane, count targeted Unknown obligations with InterproceduralNotSupported,
-/// the subset without UnsupportedConstruct, and unlocated module gaps. Policies
-/// bind by export. Java and C# lack export tables, so even lowered entries
-/// can lack roles. D723 and D728 split the former (20, 0) for each into
-/// (20, 7, 0). Those seven require a located gap in the same function.
-/// Unlisted lanes must have no exceptions.
-const UNLOWERED_ENTRY_CAUSES: [(&str, usize, usize, usize); 5] = [
-    ("tree-sitter/go", 20, 0, 0),
-    ("tree-sitter/java", 20, 7, 0),
-    ("tree-sitter/csharp", 20, 7, 0),
-    ("tree-sitter/php", 20, 0, 0),
-    ("tree-sitter/ruby", 18, 0, 0),
+/// the subset without UnsupportedConstruct, and unlocated module gaps.
+/// Unlisted lanes must have no exceptions. D729: none. Every lane's entries
+/// now bind (the wave-1 lanes by symbol), so no targeted entry obligation
+/// carries InterproceduralNotSupported. Old pins: Go (20, 0, 0), Java
+/// (20, 7, 0), C# (20, 7, 0), PHP (20, 0, 0), Ruby (18, 0, 0).
+const UNLOWERED_ENTRY_CAUSES: [(&str, usize, usize, usize); 0] = [];
+
+/// How each wave-1 lane's targeted entry obligations bind, per lane on the
+/// reviewed corpus (D729): (lane, bound, unlowered, ambiguous, unbound,
+/// cases with no entry obligation). An obligation owned by the case entry is
+/// unbound when it carries InterproceduralNotSupported, ambiguous when it
+/// carries UnsupportedResolution (the symbol names more than one function),
+/// unlowered when it carries UnsupportedConstruct (the entry's body, or a
+/// construct in it, did not lower), and bound otherwise. The two Ruby cases
+/// without an entry obligation are the lane's Unsupported rows. The seven
+/// bound Java and C# entries each are still Unknown, with OpaqueCall alone
+/// (the static-import guard and sink are opaque calls). Before D729 the five
+/// lanes other than JavaScript had every entry obligation unbound (Go, Java,
+/// C# and PHP 20, Ruby 18).
+const WAVE1_ENTRY_BINDING: [(&str, usize, usize, usize, usize, usize); 6] = [
+    ("tree-sitter/javascript", 18, 2, 0, 0, 0),
+    ("tree-sitter/go", 0, 20, 0, 0, 0),
+    ("tree-sitter/java", 7, 13, 0, 0, 0),
+    ("tree-sitter/csharp", 7, 13, 0, 0, 0),
+    ("tree-sitter/php", 0, 20, 0, 0, 0),
+    ("tree-sitter/ruby", 0, 18, 0, 0, 2),
 ];
+
+/// The wave-1 entries bind by symbol: a targeted entry obligation carries
+/// InterproceduralNotSupported only next to the construct that stopped
+/// lowering or the ambiguity that stopped binding, and the measured counts
+/// per lane hold exactly, so an entry that silently stops binding fails.
+#[test]
+fn wave1_entries_bind_by_symbol() {
+    use std::collections::BTreeMap;
+    use veryn_core::{evidence::UnknownCause, task::TaskState};
+    let (corpus, catalog, bound) = super::corpus_ok();
+    let mut got: BTreeMap<String, [usize; 5]> = BTreeMap::new();
+    for (name, ..) in &WAVE1_ENTRY_BINDING {
+        let s = LANES
+            .iter()
+            .find(|s| s.lane.name() == *name)
+            .unwrap_or_else(|| panic!("{name} is a connected lane"));
+        let b = bound.iter().find(|b| b.grammar == s.lane.grammar).unwrap();
+        let counts = got.entry(s.lane.name()).or_default();
+        for id in catalog.sorted_ids() {
+            let c = b.case(id).unwrap();
+            let report = run(s, &corpus, b, c).unwrap();
+            let mut owned = 0;
+            for f in &report.obligations {
+                if f.task.obligation.site.function().qualified_symbol() != c.entry {
+                    continue;
+                }
+                owned += 1;
+                let empty = Vec::new();
+                let causes: Vec<&UnknownCause> = match &f.task.state {
+                    TaskState::Unknown(causes) => causes.iter().collect(),
+                    _ => empty.iter().collect(),
+                };
+                let has = |k: UnknownCause| causes.iter().any(|c| **c == k);
+                if has(UnknownCause::InterproceduralNotSupported) {
+                    assert!(
+                        has(UnknownCause::UnsupportedConstruct)
+                            || has(UnknownCause::UnsupportedResolution),
+                        "{name} {id}: entry unbound with no lowering or resolution cause: {causes:?}"
+                    );
+                    counts[3] += 1;
+                } else if has(UnknownCause::UnsupportedResolution) {
+                    counts[2] += 1;
+                } else if has(UnknownCause::UnsupportedConstruct) {
+                    counts[1] += 1;
+                } else {
+                    counts[0] += 1;
+                }
+            }
+            if owned == 0 {
+                counts[4] += 1;
+            }
+        }
+    }
+    let expected: BTreeMap<String, [usize; 5]> = WAVE1_ENTRY_BINDING
+        .iter()
+        .map(|(l, a, b, c, d, e)| ((*l).to_owned(), [*a, *b, *c, *d, *e]))
+        .collect();
+    assert_eq!(
+        got, expected,
+        "wave-1 entry binding: [bound, unlowered, ambiguous, unbound, no entry obligation]"
+    );
+}
 
 #[test]
 fn shared_route_unknowns_are_located() {
@@ -283,8 +360,27 @@ fn shared_route_unknowns_are_located() {
                             "{} {id} {name} missing location for {cause:?}",
                             s.lane.name()
                         );
-                        assert_eq!(causes.len(), 2);
-                        assert!(causes.contains(&UnknownCause::InterproceduralNotSupported));
+                        // D729: the case's own entry binds, so its opaque
+                        // sink is the only cause (it also carried
+                        // InterproceduralNotSupported before symbol binding).
+                        // Any other function in the file is not this case's
+                        // entry and keeps both causes.
+                        if name == c.entry {
+                            assert_eq!(
+                                causes.len(),
+                                1,
+                                "{} {id} {name}: {causes:?}",
+                                s.lane.name()
+                            );
+                        } else {
+                            assert_eq!(
+                                causes.len(),
+                                2,
+                                "{} {id} {name}: {causes:?}",
+                                s.lane.name()
+                            );
+                            assert!(causes.contains(&UnknownCause::InterproceduralNotSupported));
+                        }
                         assert_eq!(f.at.path(), &RepoPath::new(c.source.as_str()).unwrap());
                         assert!(f.at.line().get() >= 1 && f.at.column().get() >= 1);
                         assert!(

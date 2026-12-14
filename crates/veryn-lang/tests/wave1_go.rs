@@ -379,15 +379,15 @@ fn go_baseline_digests_unchanged() {
     for (g, expected) in [
         (
             Grammar::Typescript,
-            "b591c0c44ead523731f602a2cfa4fb655a9ac4f51464904d5c447c20e3f00194",
+            "fc577c240f6094cf21c6482704358310bf617696b8c19fb5782fecc2d7cf59a2",
         ),
         (
             Grammar::Tsx,
-            "ab6317245069f22adfc54d2e6df83c5aa90937a635d5423be26ffdb1fc2590b5",
+            "070b135bfde8863d7289505305340e0a400ef6083e8f07cb7bed1d04fb28a994",
         ),
         (
             Grammar::Python,
-            "a79466db545e9c6482576b522850c8d228544c70d3fab6eaf8d9607102f85ac1",
+            "da69d1cafdd5ee285d7037b8505ece74d8de2caced0ec4c3327390a0717eee7c",
         ),
     ] {
         let pins = baseline_pins(g);

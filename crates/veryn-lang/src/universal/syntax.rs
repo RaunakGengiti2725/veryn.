@@ -672,3 +672,48 @@ fn simple_receiver(mut n: Node<'_>) -> bool {
         n = base;
     }
 }
+
+/// These constructs may denote calls, but the grammar cannot establish that.
+pub(super) fn ambiguous_target<'a, 's>(
+    g: Grammar,
+    n: Node<'a>,
+    s: &'s str,
+) -> Option<(Node<'a>, Option<&'s str>)> {
+    match (g, n.kind()) {
+        (Grammar::Kotlin, "binary_expression") => {
+            let inner = n.child_by_field_name("left")?;
+            if inner.kind() != "binary_expression"
+                || n.child_by_field_name("operator")?.kind() != ">"
+                || inner.child_by_field_name("operator")?.kind() != "<"
+                || n.child_by_field_name("right")?.kind() != "parenthesized_expression"
+                || inner.child_by_field_name("right")?.kind() != "identifier"
+            {
+                return None;
+            }
+            let left = inner.child_by_field_name("left")?;
+            if !matches!(left.kind(), "identifier" | "navigation_expression") {
+                return None;
+            }
+            let (token, qualifier) = target(n, left, s);
+            Some((token?, qualifier))
+        }
+        (Grammar::Go, "type_conversion_expression") => {
+            let ty = n.child_by_field_name("type")?;
+            if ty.kind() != "generic_type" {
+                return None;
+            }
+            let base = ty.child_by_field_name("type")?;
+            match base.kind() {
+                "type_identifier" if identifier(base) => Some((base, None)),
+                "qualified_type" => {
+                    let name = base.child_by_field_name("name")?;
+                    let package = base.child_by_field_name("package")?;
+                    (identifier(name) && !package.has_error())
+                        .then(|| (name, Some(text(package, s))))
+                }
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
