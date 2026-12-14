@@ -840,6 +840,20 @@ impl Policy {
         &self.sink
     }
 
+    /// A copy without the guard, loader and non-guard rules whose callee is in
+    /// `removed`. Entrypoints, implications, predicates, sinks, explicit sinks
+    /// and the stored version are those of the policy as written. The copy is
+    /// for analysis only and is never serialized: its [`Policy::version`] still
+    /// names the document as written.
+    pub(crate) fn without_roles(&self, removed: &BTreeSet<&CalleePattern>) -> Policy {
+        let mut copy = self.clone();
+        copy.guard.retain(|rule| !removed.contains(&rule.callee));
+        copy.loader.retain(|rule| !removed.contains(&rule.callee));
+        copy.non_guard
+            .retain(|rule| !removed.contains(&rule.callee));
+        copy
+    }
+
     /// The canonical document in the pretty form, ending with one newline. Its compact
     /// form is what [`Policy::version`] hashes.
     pub fn canonical_document(&self) -> String {

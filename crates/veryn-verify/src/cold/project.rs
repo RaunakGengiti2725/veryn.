@@ -130,8 +130,10 @@ fn run(
         && let Some((strict, legacy)) = legacy::project(s, p)?
     {
         eligible = legacy;
+        // Selectors are checked over every captured source, not only strict ones.
+        let (restricted, _) = policy::selectors::restrict_project(p.legacy(), s, strict.policy());
         let report =
-            super::run_policy(&strict, p.legacy(), parallel, &observe, |path, lowered| {
+            super::run_policy(&strict, &restricted, parallel, &observe, |path, lowered| {
                 inventory.record(path, lowered)
             })?;
         inventory.results(&report);
@@ -173,7 +175,7 @@ fn run(
         BTreeMap::new()
     } else {
         let text = s.policy().map(|p| &**p.text());
-        shared::apply(*s.digest(), text, &jobs, promotion, &mut inventory)?
+        shared::apply(*s.digest(), text, &jobs, promotion, &mut inventory, s)?
     };
     Ok(ProjectReport::new(
         inputs,
