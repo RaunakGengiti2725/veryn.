@@ -87,13 +87,16 @@ fn summary_helper_guard_establishes_for_caller() {
             py!("def run(user, doc):\n    require_publisher(user, doc)\n    publish(doc)\n"),
         ),
     ];
-    // G5-e: the Python helper is synchronous, so it never delivers.
-    for ((summary, inlined), gap) in cases.iter().zip([Gap::None, Gap::SyncHelperNotDelivered]) {
+    // The Python helper is declared synchronous, so it runs to completion
+    // during the call and delivers on the call's success edge (G5-e closed).
+    for (summary, inlined) in &cases {
         assert_eq!(one(inlined).class, Class::Established, "inlined twin");
-        if gap == Gap::SyncHelperNotDelivered {
-            assert_ne!(one(summary).class, Class::Established, "G5-e pin moved");
-        }
-        assert_twin(summary, inlined, gap);
+        assert_eq!(
+            one(summary).class,
+            one(inlined).class,
+            "summary equals twin"
+        );
+        assert_twin(summary, inlined, Gap::None);
     }
 }
 
@@ -777,12 +780,14 @@ fn summary_complete_helper_guard_survives_nested_recursion() {
     // `scc_nested_recursion_without_guard_is_not_eum`.
     assert_eq!(one(&ts.0).class, Class::Established);
     assert_twin(&ts.0, &ts.1, Gap::None);
-    // Python helpers deliver no facts (G5-e): the summary side is Unknown
-    // while the inlined twin establishes.
+    // Python: `check` calls the guard in its own body, then the recursive
+    // `rec` (whose flag stays None). `check` is declared synchronous and is
+    // not recursive, so it runs to completion during the call and delivers
+    // its own guard on the call's success edge, like the inlined twin.
     let (s, i) = (one(&py.0), one(&py.1));
-    assert_eq!(s.class, Class::Unknown, "{s:?}");
     assert_eq!(i.class, Class::Established, "{i:?}");
-    assert_twin(&py.0, &py.1, Gap::SyncHelperNotDelivered);
+    assert_eq!(s.class, i.class, "{s:?}");
+    assert_twin(&py.0, &py.1, Gap::None);
 }
 
 #[test]
@@ -1140,8 +1145,9 @@ macro_rules! tss {
     };
 }
 
-/// G5-e in both languages: the TS flag is not in place, so a synchronous
-/// helper never delivers its facts while the inlined twin is EUM.
+/// G5-e closed in both languages: a helper declared synchronous runs to
+/// completion during the call, so it delivers its facts exactly as the
+/// inlined twin does.
 #[test]
 fn summary_sync_helper_establishes_for_caller() {
     let cases = [
@@ -1161,13 +1167,20 @@ fn summary_sync_helper_establishes_for_caller() {
     for (summary, inlined) in &cases {
         support::assert_summarized(summary, "check");
         assert_eq!(one(inlined).class, Class::Established, "inlined twin");
-        assert_ne!(one(summary).class, Class::Established, "G5-e pin moved");
-        assert_twin(summary, inlined, Gap::SyncHelperNotDelivered);
+        assert_eq!(
+            one(summary).class,
+            one(inlined).class,
+            "summary equals twin"
+        );
+        assert_twin(summary, inlined, Gap::None);
     }
 }
 
 /// Kills mI16: an async helper with no await, called without await, is a
-/// promise nobody settles before the sink, so the caller is never EUM.
+/// promise nobody settles before the sink, so the caller is never EUM. The
+/// helper is declared async, so its summary is proven not to run to
+/// completion (`runs_to_completion == Some(false)`) and delivers nothing on
+/// the call's success edge.
 #[test]
 fn summary_async_helper_without_await_unawaited() {
     let cases = [
@@ -1675,5 +1688,7 @@ fn summary_always_throwing_helper_uncaught() {
 
 #[path = "interproc/lift.rs"]
 mod lift;
+#[path = "interproc/rtc.rs"]
+mod rtc;
 #[path = "interproc/scc.rs"]
 mod scc;

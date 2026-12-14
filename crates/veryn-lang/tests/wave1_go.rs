@@ -183,6 +183,13 @@ fn go_table_equals_admitted_set() {
             ],
         ),
         ("parameter_list", Kind::Parameters, vec![]),
+        (
+            "parameter_declaration",
+            Kind::Transparent,
+            vec![("name", Parameter, true), ("type", Other, true)],
+        ),
+        ("type_identifier", Kind::Trivia, vec![]),
+        ("package_clause", Kind::Trivia, vec![]),
     ];
     assert_eq!(table(), expected);
     assert_eq!(
@@ -197,7 +204,7 @@ fn go_table_equals_admitted_set() {
 
 #[test]
 fn go_guard_walk_pins() {
-    let prefix = "Module/Root Unsupported/Statement Unsupported/Token Unsupported/Other Function/Statement Unsupported/Token Name/Name Parameters/Parameters T T Block/Body T Block/Statement Conditional/Statement T Call/Test Name/Callee Arguments/Arguments T Name/Argument T Name/Argument T Block/Then T Block/Statement";
+    let prefix = "Module/Root Trivia/Statement Trivia/Other Trivia/Other Function/Statement Trivia/Token Name/Name Parameters/Parameters T T Block/Body T Block/Statement Conditional/Statement T Call/Test Name/Callee Arguments/Arguments T Name/Argument T Name/Argument T Block/Then T Block/Statement";
     let tails = [
         "Transparent/Statement Call/Value Name/Callee Arguments/Arguments T Member/Argument Name/Receiver T Name/Property T T T",
         "Return/Statement T T T Transparent/Statement Call/Value Name/Callee Arguments/Arguments T Member/Argument Name/Receiver T Name/Property T T",
@@ -242,19 +249,25 @@ fn go_guard_walk_pins() {
 fn go_guard_lowering_pins() {
     for src in &guards(false) {
         let l = lowered(src);
-        assert_eq!(
-            gap_pins(&l),
-            [(None, 2, "package"), (Some(0), 5, "func")],
-            "{src}"
-        );
+        // The package clause and `func` no longer gap; the free `user` does.
+        assert_eq!(gap_pins(&l), [(Some(0), 19, "identifier")], "{src}");
         assert_eq!(l.sites, [None, None]);
         assert!(l.bodies.iter().all(|b| b.owner.is_none()));
+    }
+    // Bound parameters: the same guards commit both call sites in one body.
+    for src in &guards(false) {
+        let src = src.replace("func f()", "func f(user,ws T)");
+        let l = lowered(&src);
+        assert_eq!(gap_pins(&l), [], "{src}");
+        let [Some((body, _)), Some((other, _))] = l.sites.as_slice() else {
+            panic!("{src}: {:?}", l.sites)
+        };
+        assert_eq!(body, other, "{src}");
     }
 }
 
 #[test]
 fn go_rejected_families_unsupported() {
-    const HEAD: &str = "package_clause@0..9 package@0..7 package_identifier@8..9 func@10..14";
     for (body, node, pins) in [
         (
             "defer f()",
@@ -294,30 +307,25 @@ fn go_rejected_families_unsupported() {
             "unary_expression@22..37 !@22..23",
         ),
     ] {
-        rejected(
-            &format!("package p\nfunc f(){{{body}}}"),
-            node,
-            &format!("{HEAD} {pins}"),
-        );
+        rejected(&format!("package p\nfunc f(){{{body}}}"), node, pins);
     }
 }
 
 #[test]
 fn go_receiver_and_operand_gates() {
-    const HEAD: &str = "package_clause@0..9 package@0..7 package_identifier@8..9 func@10..14";
     for (src, node, pins) in [
         (
             "package p\nfunc f(){f[int](x)}",
             "type_conversion_expression",
-            "type_conversion_expression@19..28 generic_type@19..25 type_identifier@19..20 type_arguments@20..25 [@20..21 type_elem@21..24 type_identifier@21..24 ]@24..25",
+            "type_conversion_expression@19..28 generic_type@19..25 type_arguments@20..25 [@20..21 type_elem@21..24 ]@24..25",
         ),
         (
             "package p\nfunc f(){f[int,string](x,y)}",
             "call_expression",
-            "call_expression@19..37 type_arguments@20..32 [@20..21 type_elem@21..24 type_identifier@21..24 type_elem@25..31 type_identifier@25..31 ]@31..32",
+            "call_expression@19..37 type_arguments@20..32 [@20..21 type_elem@21..24 type_elem@25..31 ]@31..32",
         ),
     ] {
-        rejected(src, node, &format!("{HEAD} {pins}"));
+        rejected(src, node, pins);
         no_committed_call(&lowered(src), src);
     }
 }

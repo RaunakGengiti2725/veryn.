@@ -120,6 +120,21 @@ const RULES: &[Rule] = &[
         kind: Kind::Parameters,
         fields: &[],
     },
+    Rule {
+        node: "parameter_declaration",
+        kind: Kind::Transparent,
+        fields: &[("name", Role::Parameter, true), ("type", Role::Other, true)],
+    },
+    Rule {
+        node: "type_identifier",
+        kind: Kind::Trivia,
+        fields: &[],
+    },
+    Rule {
+        node: "package_clause",
+        kind: Kind::Trivia,
+        fields: &[],
+    },
 ];
 
 const HOOKS: &[Hook] = &[Hook {

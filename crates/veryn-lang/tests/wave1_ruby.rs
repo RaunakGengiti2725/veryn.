@@ -4,8 +4,8 @@
 use std::ops::Range;
 use veryn_core::{evidence::UnknownCause, id::RepoPath, ir::Instr};
 use veryn_lang::{
-    shared::{Kind, MappedUnit, Role, Unsupported, adapter, lower, map, validate_adapter},
-    universal::{Grammar, Location},
+    shared::{Kind, MappedUnit, Role, adapter, lower, map, validate_adapter},
+    universal::Grammar,
 };
 
 const G: Grammar = Grammar::Ruby;
@@ -45,31 +45,41 @@ fn gap_pins(l: &lower::Lowered) -> Vec<(Option<usize>, usize, &str)> {
         })
         .collect()
 }
-fn location(offset: usize) -> Location {
-    Location {
-        offset,
-        line: 1,
-        column: offset + 1,
-    }
-}
-/// A construct rejected at the root: the whole unit is one Unsupported record
-/// at the root node, nothing is lowered, and the control snippet still maps.
-fn root_rejection(
+// Node-local (D487): the walk consumes only the identity whose span equals
+// the node's span, keeps the node Unsupported with one diagnostic at the
+// node, and rejects only the owner that contains it, never the whole unit.
+fn node_local_rejection(
     src: &str,
+    node: &str,
     call: Option<&str>,
-    definition: Option<(Range<usize>, usize)>,
+    definition: Option<(std::ops::Range<usize>, usize)>,
     control: &str,
+    gaps: &[(Option<usize>, Option<&str>, usize)],
 ) {
     let m = mapped(src);
-    assert!(!m.complete && m.operations.is_empty() && m.operand_order.is_empty());
+    assert_eq!(m.operations[0].kind, Kind::Module, "{src}");
+    let at: Vec<_> = m.operations.iter().filter(|op| op.syntax == node).collect();
+    assert_eq!(at.len(), 1, "{src}");
+    let op = at[0];
+    assert_eq!((op.kind, op.call), (Kind::Unsupported, None), "{src}");
+    assert!(
+        !m.operations
+            .iter()
+            .any(|o| o.span == op.span && matches!(o.kind, Kind::Call | Kind::Function)),
+        "{src}"
+    );
     assert_eq!(
-        m.unsupported,
-        [Unsupported {
-            syntax: "program".into(),
-            span: 0..src.len(),
-            location: location(0),
-            cause: UnknownCause::UnsupportedConstruct
-        }]
+        m.unsupported
+            .iter()
+            .filter(|u| u.syntax == node)
+            .map(|u| (u.cause, u.location.clone(), u.span.clone()))
+            .collect::<Vec<_>>(),
+        [(
+            UnknownCause::UnsupportedConstruct,
+            op.location.clone(),
+            op.span.clone()
+        )],
+        "{src}"
     );
     assert!(m.index.complete);
     assert_eq!(
@@ -89,23 +99,21 @@ fn root_rejection(
         definition.iter().map(|d| &d.0).collect::<Vec<_>>()
     );
     let l = lowered(src);
-    assert!(l.bodies.is_empty());
-    assert_eq!(l.sites, vec![None; usize::from(call.is_some())]);
-    let mut gaps = vec![(None, location(0))];
-    if let Some((_, offset)) = definition {
-        gaps.push((Some(0), location(offset)));
-    }
-    assert_eq!(
-        l.gaps
-            .iter()
-            .map(|gap| {
-                assert_eq!(gap.cause, UnknownCause::UnsupportedConstruct);
-                assert_eq!(gap.operation, None);
-                (gap.owner, gap.location.clone())
-            })
-            .collect::<Vec<_>>(),
-        gaps
-    );
+    assert!(l.bodies.is_empty(), "{src}");
+    let actual = l
+        .gaps
+        .iter()
+        .map(|gap| {
+            assert_eq!(gap.cause, UnknownCause::UnsupportedConstruct);
+            (
+                gap.owner,
+                gap.operation
+                    .map(|i| l.inventory.mapped.operations[i].syntax.as_str()),
+                gap.location.offset,
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(actual, gaps, "{src}");
     let ok = mapped(control);
     assert_eq!(ok.operations[0].kind, Kind::Module);
     assert!(
@@ -212,9 +220,9 @@ fn ruby_table_equals_admitted_set() {
 fn ruby_guard_walk_pins() {
     let prefix = "Module/Root Function/Statement T Name/Name Parameters/Parameters T Name/Parameter T Name/Parameter T Block/Body Conditional/Statement T Call/Test Name/Callee Arguments/Arguments T Name/Argument T Name/Argument T Block/Then";
     let tails = [
-        "Call/Statement Name/Callee Arguments/Arguments T Name/Argument T Unsupported/Token Unsupported/Token",
-        "Return/Statement T Unsupported/Token Call/Statement Name/Callee Arguments/Arguments T Name/Argument T Unsupported/Token",
-        "Call/Statement Name/Callee Arguments/Arguments T Name/Argument T Block/Else T Return/Statement T Unsupported/Token Unsupported/Token",
+        "Call/Statement Name/Callee Arguments/Arguments T Name/Argument T T T",
+        "Return/Statement T T Call/Statement Name/Callee Arguments/Arguments T Name/Argument T T",
+        "Call/Statement Name/Callee Arguments/Arguments T Name/Argument T Block/Else T Return/Statement T T T",
     ];
     for (src, tail) in guards().iter().zip(tails) {
         assert_eq!(sequence(&mapped(src)), expand(prefix, tail), "{src}");
@@ -232,20 +240,19 @@ fn ruby_guard_walk_pins() {
             .any(|o| o.parent == Some(ret) && o.role == Role::Value && o.kind == Kind::Arguments)
     );
     assert!(ruby.bodies.iter().all(|b| b.owner.is_none()));
-    assert_eq!(gap_pins(&ruby), [(Some(0), 13, "end")]);
+    // `return x` carries an argument_list value, which the Return lowering
+    // does not admit, so the gap is at the return itself (operation 9).
+    assert_eq!(gap_pins(&ruby), [(Some(0), 9, "return")]);
 }
 
 #[test]
 fn ruby_guard_lowering_pins() {
-    // The keyword `end` token stays an UnsupportedConstruct inside the method,
-    // so no Ruby body is lowered and no site is committed.
+    // `end` and `then` are keyword tokens now, so the first gap is the free
+    // receiverless `check` call (operation 13): a Ruby method-position name is
+    // Dynamic, so no Ruby body is lowered and no site is committed.
     for (form, src) in guards().iter().enumerate() {
         let l = lowered(src);
-        assert_eq!(
-            gap_pins(&l),
-            [(Some(0), [28, 24, 32][form], "end")],
-            "{src}"
-        );
+        assert_eq!(gap_pins(&l), [(Some(0), 13, "call")], "{src}: form {form}");
         assert_eq!(l.sites, [None, None]);
         assert!(l.bodies.iter().all(|b| b.owner.is_none()));
     }
@@ -296,26 +303,36 @@ fn rejected(src: &str, node: &str, expected: &str) {
 
 #[test]
 fn ruby_rejected_families_unsupported() {
-    root_rejection("f do x end", Some("f"), Some((2..10, 2)), "f(x)");
-    root_rejection("f { x }", Some("f"), Some((2..7, 2)), "f(x)");
+    node_local_rejection(
+        "f do x end",
+        "do_block",
+        Some("f"),
+        Some((2..10, 2)),
+        "f(x)",
+        &[(None, Some("do"), 2), (Some(0), None, 2)],
+    );
+    node_local_rejection(
+        "f { x }",
+        "block",
+        Some("f"),
+        Some((2..7, 2)),
+        "f(x)",
+        &[(None, Some("block_body"), 4), (Some(0), None, 2)],
+    );
     for (src, node, pins) in [
-        ("begin x end", "begin", "begin@0..11 begin@0..5 end@8..11"),
+        ("begin x end", "begin", "begin@0..11 begin@0..5"),
         (
             "begin x; rescue; y end",
             "rescue",
-            "begin@0..22 begin@0..5 rescue@9..18 rescue@9..15 end@19..22",
+            "begin@0..22 begin@0..5 rescue@9..18 rescue@9..15",
         ),
         (
             "begin x; ensure; y end",
             "ensure",
-            "begin@0..22 begin@0..5 ensure@9..18 ensure@9..15 empty_statement@15..16 end@19..22",
+            "begin@0..22 begin@0..5 ensure@9..18 ensure@9..15 empty_statement@15..16",
         ),
         ("yield x", "yield", "yield@0..7 yield@0..5"),
-        (
-            "unless x then y end",
-            "unless",
-            "unless@0..19 unless@0..6 then@9..13 end@16..19",
-        ),
+        ("unless x then y end", "unless", "unless@0..19 unless@0..6"),
         ("x if y", "if_modifier", "if_modifier@0..6"),
         (
             "x unless y",
@@ -337,12 +354,12 @@ fn ruby_rejected_families_unsupported() {
         (
             "if not check(user,ws) then return end",
             "unary",
-            "unary@3..21 not@3..6 then@22..26 end@34..37",
+            "unary@3..21 not@3..6",
         ),
         (
             "if !check(user,ws) then return end",
             "unary",
-            "unary@3..18 !@3..4 then@19..23 end@31..34",
+            "unary@3..18 !@3..4",
         ),
     ] {
         rejected(src, node, pins);
@@ -521,10 +538,12 @@ fn ruby_heredoc_body_placements() {
             vec![None],
         ),
         (
+            // The block is node-local (D487), so the walk no longer rejects
+            // the unit (it was `program@0..36`); the call stays Unsupported.
             "a = <<~T; publish(x) {\n  body\nT\n  }\n",
             1,
-            "program@0..36",
-            vec![(None, None, 0), (Some(0), None, 21)],
+            "heredoc_beginning@4..8 call@10..35 block@21..35 heredoc_body@22..31 heredoc_content@22..30 heredoc_end@30..31",
+            vec![(None, Some(4), 4), (Some(0), None, 21)],
             vec![None],
         ),
         (

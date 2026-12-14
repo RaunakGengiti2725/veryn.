@@ -105,6 +105,9 @@ fn erased(g: super::Grammar, parent: &str, c: &Child<'_>) -> bool {
             | ("function_definition", Some("return_type"), _) => simple_annotation(c.node),
             _ => false,
         },
+        // The package clause names the file's package and evaluates nothing.
+        // Its identifier is inert only here; import names stay visible.
+        super::Grammar::Go => parent == "package_clause",
         super::Grammar::Typescript | super::Grammar::Tsx => match k {
             "type_annotation"
             | "type_arguments"
@@ -225,6 +228,11 @@ fn valid(
             && !(a.grammar == super::Grammar::Python
                 && rule.node == "if_statement"
                 && field == "alternative")
+            // A Go parameter declaration may name several parameters of
+            // one type; each declares in source order.
+            && !(a.grammar == super::Grammar::Go
+                && rule.node == "parameter_declaration"
+                && field == "name")
         {
             return false;
         }
@@ -424,11 +432,22 @@ fn logical(children: &[Child<'_>]) -> Option<Kind> {
     }
 }
 
-fn token(n: Node<'_>) -> Kind {
-    match n.kind() {
-        "(" | ")" | "{" | "}" | "," | ";" | ":" | "." | "=" | "=>" | "function" | "def"
-        | "lambda" | "return" | "if" | "else" | "elif" | "for" | "of" | "in" | "while" | "let"
-        | "const" | "var" | "'" | "\"" => Kind::Trivia,
+fn token(g: super::Grammar, n: Node<'_>) -> Kind {
+    token_kind(g, n.kind())
+}
+
+// The shared list is grammar-agnostic. A keyword that is meaning-free only
+// in one grammar's admitted parents is Trivia for that grammar alone.
+pub(super) fn token_kind(g: super::Grammar, kind: &str) -> Kind {
+    match (g, kind) {
+        (
+            _,
+            "(" | ")" | "{" | "}" | "," | ";" | ":" | "." | "=" | "=>" | "function" | "def"
+            | "lambda" | "return" | "if" | "else" | "elif" | "for" | "of" | "in" | "while" | "let"
+            | "const" | "var" | "'" | "\"",
+        )
+        | (super::Grammar::Go, "func" | "package")
+        | (super::Grammar::Ruby, "end" | "then") => Kind::Trivia,
         _ => Kind::Unsupported,
     }
 }
@@ -691,6 +710,13 @@ pub(super) fn collect_recording(
             "call" | "call_expression" | "new_expression" => calls.remove(&span(node)),
             _ => None,
         };
+        // A node-local construct stays Unsupported and rejects only its owner.
+        // Only the identities whose span equals the node's span are consumed.
+        let local = super::admission::node_local_fallback(a.grammar, node.kind());
+        if local {
+            calls.remove(&span(node));
+            definitions.remove(&span(node));
+        }
         let recovery = recovery || node.is_error() || node.is_missing();
         let mut kind = if recovery || node.has_error() {
             Kind::Unsupported
@@ -730,7 +756,7 @@ pub(super) fn collect_recording(
                 | (Some(Kind::Break), "break")
                 | (Some(Kind::Continue), "continue")
                 | (Some(Kind::Conditional), "?") => Kind::Trivia,
-                _ => token(node),
+                _ => token(a.grammar, node),
             }
         } else if let Some(rule) = rule.filter(|r| valid(a, r, hook, &children, asynchronous)) {
             if rule.kind == Kind::LogicalAssign {
@@ -743,7 +769,8 @@ pub(super) fn collect_recording(
         } else {
             Kind::Unsupported
         };
-        if (kind == Kind::Call) != call.is_some()
+        if local
+            || (kind == Kind::Call) != call.is_some()
             || (kind == Kind::Function) != definition.is_some()
         {
             kind = Kind::Unsupported;
