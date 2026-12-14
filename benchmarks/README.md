@@ -10,7 +10,7 @@ veryn checks whether a change preserves authorization behavior against a policy 
 | --- | --- | --- | --- | --- |
 | S1 | False PASS rate | PASS means the report states that the property holds (`EstablishedUnderModel`). Divide the number of known authorization regressions that receive PASS by the total number of known authorization regressions. A regression reported as `Unknown` is not a PASS; it counts toward S2. Soundness requires 0 false passes. | percent | harness: none yet |
 | S2 | Unknown rate and visibility | Divide `Unknown` checks by all checks per language. Break the rate down by cause. Verify that the report shows each `Unknown` and its cause. | percent and count of missing reports | harness: none yet |
-| P1 | Edit-to-verdict latency | Time the interval from an edit through the hook to the verdict. Report p50, p95 and p99. | milliseconds | harness: none yet |
+| P1 | Edit-to-verdict latency | Time the interval from an edit through the hook to the verdict. Report p50, p95 and p99. | milliseconds | Hook latency harness: `crates/veryn-cli/benches/hook_latency.rs`. |
 | P2 | Tokens per check | veryn uses no model. It consumes exactly 0 model tokens per check by design. This is not a measurement. | model tokens per check | harness: none yet |
 | P3 | Determinism | Compare output bytes across N runs with different worker counts and input orders. Report N and whether all outputs match. | runs and byte equality | Determinism soak: `crates/veryn-cli/benches/determinism.rs`. |
 | E1 | Detection quality | Score each external set under its own protocol. Keep the scores separate. | units from each protocol | harness: none yet |

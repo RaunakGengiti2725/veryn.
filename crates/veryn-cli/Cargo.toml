@@ -16,6 +16,10 @@ name = "determinism"
 harness = false
 
 [[bench]]
+name = "hook_latency"
+harness = false
+
+[[bench]]
 name = "cold_baseline"
 harness = false
 
