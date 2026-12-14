@@ -123,11 +123,22 @@ fn no_import(g: Grammar, src: &str) {
 }
 #[test]
 fn wave1_go_alias_binds_namespace() {
-    excluded(
-        Go,
-        "package p\nimport a \"p\"\nfunc f(a T){a.m()}",
-        "a",
-        Reason::Dynamic,
+    // A Go parameter now declares, so it shadows the import: the receiver
+    // binds the parameter, never the import, and the call target is unknown.
+    let src = "package p\nimport a \"p\"\nfunc f(a T){a.m()}";
+    let v = inventory(Go, src);
+    let l = &v.lexical;
+    let c = l.calls.last().unwrap();
+    let r = c.reference.unwrap();
+    let d = l.references[r].binding.unwrap();
+    assert_eq!(l.declarations[d].origin, Origin::Parameter);
+    let op = &v.mapped.operations[l.declarations[d].operation];
+    assert_eq!(op.span.start, src.find("(a T)").unwrap() + 1);
+    assert_eq!(c.target, Err(Reason::UnknownValue));
+    assert!(
+        !l.captures.iter().any(|c| c.reference == r
+            && matches!(l.declarations[c.declaration].origin, Origin::Import { .. })),
+        "capture bypass: {src}"
     );
     excluded(
         Go,
@@ -168,7 +179,8 @@ fn wave1_go_dot_import_poisons() {
 fn wave1_go_blank_import_binds_nothing() {
     let s = "package p\nimport _ \"p\"\nfunc f(){m()}";
     no_import(Go, s);
-    excluded(Go, s, "m", Reason::Unsupported);
+    // The package clause is inert, so a free callee is an unresolved global.
+    excluded(Go, s, "m", Reason::Unbound);
 }
 #[test]
 fn wave1_java_static_single_import_binds() {
@@ -195,10 +207,8 @@ fn wave1_java_on_demand_poisons() {
     for directive in ["p.*", "static p.C.*"] {
         for body in ["m();", "Runnable r = () -> m();"] {
             let s = format!("import {directive}; class T {{void f(){{{body}}}}}");
-            if body.contains("->") {
-                empty_walk(Java, &s);
-                continue;
-            }
+            // A Java lambda is node-local (D487): the nested call is walked
+            // and held to the same check as the direct call.
             no_import(Java, &s);
             excluded(Java, &s, "m", Reason::Dynamic);
         }
@@ -219,10 +229,7 @@ fn wave1_java_member_shadowing_is_dynamic() {
         "class T {void m(){} void f(){m();}}",
         "class T extends B {void f(){Runnable r=()->m();}}",
     ] {
-        if class.contains("->") {
-            empty_walk(Java, &format!("import static p.C.m; {class}"));
-            continue;
-        }
+        // The lambda variant is node-local (D487) and gets the same check.
         excluded(
             Java,
             &format!("import static p.C.m; {class}"),
@@ -261,7 +268,9 @@ fn wave1_csharp_using_static_poisons() {
     ] {
         for body in ["M();", "void H(){M();}", "Action a = () => M();"] {
             let s = format!("{directive} class T {{void F(){{{body}}}}}");
-            if body.starts_with("void") || body.contains("=>") {
+            // A C# local function is node-local (D487) and gets the same
+            // check as the direct call; a lambda still rejects the unit.
+            if body.contains("=>") {
                 empty_walk(Csharp, &s);
                 continue;
             }
@@ -418,7 +427,8 @@ fn wave1_namespace_csharp_boundary() {
         let s = format!(
             "namespace X {{using A = N.T;}} namespace Y {{class T {{void F(){{{body}}}}}}}"
         );
-        if body.starts_with("void") || body.contains("=>") {
+        // A C# local function is node-local (D487) and gets the same check.
+        if body.contains("=>") {
             empty_walk(Csharp, &s);
             continue;
         }
