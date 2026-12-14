@@ -427,6 +427,16 @@ pub(super) fn is_action_name(text: &str) -> bool {
 }
 
 /// `N` or `N.field`, where `N` is a decimal `u32` without leading zeros.
+/// One plain, unquoted SQL identifier: an ASCII letter or `_`, then ASCII
+/// letters, digits or `_`.
+fn is_sql_identifier(text: &str) -> bool {
+    let mut bytes = text.bytes();
+    bytes
+        .next()
+        .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
+        && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
 fn index_and_field(text: &str) -> Option<(u32, Option<String>)> {
     let (digits, field) = match text.split_once('.') {
         Some((digits, field)) => (digits, Some(field)),
@@ -717,6 +727,7 @@ fn sink<C>(entry: &Reader<'_>, read_callee: ReadCallee<C>) -> Result<SinkRule<C>
         "callee",
         "sql_arg",
         "params_arg",
+        "params_from_arg",
         "dialect",
         "tables",
         "arity",
@@ -724,9 +735,15 @@ fn sink<C>(entry: &Reader<'_>, read_callee: ReadCallee<C>) -> Result<SinkRule<C>
     ])?;
     if entry.optional("action").is_some() || entry.optional("resource").is_some() {
         let callee = read_callee(entry)?;
-        if ["sql_arg", "params_arg", "dialect", "tables"]
-            .iter()
-            .any(|key| entry.optional(key).is_some())
+        if [
+            "sql_arg",
+            "params_arg",
+            "params_from_arg",
+            "dialect",
+            "tables",
+        ]
+        .iter()
+        .any(|key| entry.optional(key).is_some())
         {
             return Err(PolicyError::MixedSinkForms {
                 at: entry.at.clone(),
@@ -756,7 +773,31 @@ fn sink<C>(entry: &Reader<'_>, read_callee: ReadCallee<C>) -> Result<SinkRule<C>
     }
     let callee = entry.callee()?;
     let sql_arg = entry.index("sql_arg")?;
-    let params_arg = entry.index("params_arg")?;
+    // Exactly one parameter form. Without `params_from_arg` the error for a
+    // missing `params_arg` is unchanged.
+    let params_from_arg = entry.optional_index("params_from_arg")?;
+    let params_arg = match params_from_arg {
+        None => Some(entry.index("params_arg")?),
+        Some(_) if entry.optional("params_arg").is_some() => {
+            return Err(PolicyError::InvalidSinkKey {
+                at: entry.path("params_from_arg"),
+                reason: "cannot be combined with params_arg",
+            });
+        }
+        Some(from) if from <= sql_arg => {
+            return Err(PolicyError::InvalidSinkKey {
+                at: entry.path("params_from_arg"),
+                reason: "must be greater than sql_arg",
+            });
+        }
+        Some(_) if entry.optional("arity").is_some() => {
+            return Err(PolicyError::InvalidSinkKey {
+                at: entry.path("params_from_arg"),
+                reason: "cannot be combined with arity",
+            });
+        }
+        Some(_) => None,
+    };
     let dialect = variant(
         entry.required("dialect")?,
         &entry.path("dialect"),
@@ -775,7 +816,7 @@ fn sink<C>(entry: &Reader<'_>, read_callee: ReadCallee<C>) -> Result<SinkRule<C>
         if name.is_empty() {
             return Err(PolicyError::EmptyValue { at: table.at });
         }
-        table.only(&["key", "action_for"])?;
+        table.only(&["key", "action_for", "parent_key"])?;
         let key = table.text("key")?.to_owned();
         let actions = table.table("action_for")?;
         if actions.table.is_empty() {
@@ -798,13 +839,41 @@ fn sink<C>(entry: &Reader<'_>, read_callee: ReadCallee<C>) -> Result<SinkRule<C>
             }
             action_for.insert(kind, action.to_owned());
         }
-        tables.insert(name.clone(), SinkTable { key, action_for });
+        let parent_key = match table.optional("parent_key") {
+            None => None,
+            Some(value) => {
+                let at = table.path("parent_key");
+                let column = non_empty(value, &at)?;
+                if !is_sql_identifier(column) {
+                    return Err(PolicyError::InvalidName {
+                        at,
+                        value: column.to_owned(),
+                    });
+                }
+                if !action_for.contains_key(&StatementKind::Insert) {
+                    return Err(PolicyError::InvalidSinkKey {
+                        at,
+                        reason: "requires an INSERT entry in action_for",
+                    });
+                }
+                Some(column.to_owned())
+            }
+        };
+        tables.insert(
+            name.clone(),
+            SinkTable {
+                key,
+                action_for,
+                parent_key,
+            },
+        );
     }
 
     Ok(SinkRule::Sql(SqlSink {
         callee,
         sql_arg,
         params_arg,
+        params_from_arg,
         dialect,
         tables,
         arity: entry.optional_index("arity")?,
