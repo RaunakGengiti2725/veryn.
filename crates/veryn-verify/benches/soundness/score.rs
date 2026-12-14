@@ -549,7 +549,11 @@ pub fn render_raw_tsv(rows: &[ScoreRow]) -> String {
             observed_label,
             row.conformance_state,
             fp,
-            causes_joined
+            if causes_joined.is_empty() {
+                "\"\""
+            } else {
+                &causes_joined
+            }
         );
     }
     out

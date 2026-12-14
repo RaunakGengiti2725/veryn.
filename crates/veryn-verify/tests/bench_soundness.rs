@@ -546,6 +546,31 @@ fn corpus_has_no_false_pass() {
 }
 
 #[test]
+fn raw_tsv_has_no_trailing_whitespace() {
+    let corpus = load_corpus();
+    let matrix = fs::read(Path::new(CORPUS).join("matrix.tsv")).expect("read matrix.tsv");
+    let out = run_pipeline(&corpus, &matrix, &sample_meta()).expect("pipeline ok");
+    assert!(out.raw_tsv.lines().all(|line| !line.ends_with([' ', '\t'])));
+    assert_eq!(out.raw_tsv.lines().count(), out.rows.len() + 1);
+    let mut empty = 0;
+    for (line, row) in out.raw_tsv.lines().skip(1).zip(&out.rows) {
+        let fields: Vec<_> = line.split('\t').collect();
+        assert_eq!(fields.len(), 7);
+        if let ObservedOutcome::Reported { causes, .. } = &row.observed
+            && !causes.is_empty()
+        {
+            let mut sorted = causes.clone();
+            sorted.sort();
+            assert_eq!(fields[6], sorted.join(","));
+        } else {
+            assert_eq!(fields[6], "\"\"");
+            empty += 1;
+        }
+    }
+    assert!(empty > 0);
+}
+
+#[test]
 fn scored_rows_agree_with_conformance_state() {
     let corpus = load_corpus();
     let matrix_bytes = fs::read(Path::new(CORPUS).join("matrix.tsv")).expect("read matrix.tsv");

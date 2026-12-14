@@ -47,6 +47,18 @@ fn parse(line: &str) -> Value {
         "S1" | "S2" | "P1" | "P2" | "P3" | "E1" | "P4" | "B1"
     ));
     assert!(clean_commit(&v["commit"]));
+    if v["metric"] == "P1" {
+        let rows = v["results"].as_array().unwrap();
+        assert!(!rows.is_empty());
+        for row in rows {
+            let percentiles = ["p50_ms", "p95_ms", "p99_ms"].map(|key| {
+                row[key]
+                    .as_f64()
+                    .unwrap_or_else(|| panic!("missing or invalid P1 {key}"))
+            });
+            assert!(percentiles.is_sorted(), "unordered P1 percentiles");
+        }
+    }
     let date = v["date"].as_str().unwrap();
     let pattern = "####-##-##T##:##:##Z";
     assert_eq!(date.len(), pattern.len());
@@ -128,7 +140,7 @@ fn render(lines: &[Value]) -> String {
         }
     );
     let mut shallow = false;
-    for metric in ["S1", "S2", "P3", "P4"] {
+    for metric in ["S1", "S2", "P1", "P3", "P4", "B1"] {
         let group: Vec<_> = lines.iter().filter(|l| l["metric"] == metric).collect();
         let Some(line) = group.first() else { continue };
         writeln!(out, "\n{metric}: `{}`\n", line["harness"].as_str().unwrap()).unwrap();
@@ -142,6 +154,15 @@ fn render(lines: &[Value]) -> String {
         let columns: &[&str] = match metric {
             "S1" => &["lane", "n", "false_passes", "rate", "wilson_high"],
             "S2" => &["lane", "ran", "not_run", "unknown_rate", "silent_unknowns"],
+            "P1" => &[
+                "provider",
+                "p50_ms",
+                "p95_ms",
+                "p99_ms",
+                "load_average",
+                "date",
+            ],
+            "B1" => &["status", "lanes"],
             "P3" => &[
                 "roots",
                 "total_runs",
@@ -199,10 +220,10 @@ fn render(lines: &[Value]) -> String {
                 let cells: Vec<_> = columns
                     .iter()
                     .map(|&key| {
-                        let source = if key == "load_average" {
-                            &report["machine"]
-                        } else {
-                            row
+                        let source = match key {
+                            "load_average" => &report["machine"],
+                            "date" => report,
+                            _ => row,
                         };
                         cell(
                             source
@@ -347,6 +368,78 @@ fn bench_table_rejects_dirty_commit() {
 
 #[test]
 fn bench_table_picks_newest_file() {
-    let paths = ["2026-12-13.jsonl", "2026-12-14.jsonl"].map(PathBuf::from);
-    assert_eq!(newest(&paths), paths[1]);
+    let paths = [
+        "2026-12-13.jsonl",
+        "2026-12-14.jsonl",
+        "2026-12-14T123000Z.jsonl",
+        "2026-12-14T091000Z.jsonl",
+        "2026-12-15.jsonl",
+    ]
+    .map(PathBuf::from);
+    assert_eq!(newest(&paths[..2]), paths[1]);
+    assert_eq!(newest(&paths[..4]), paths[2]);
+    assert_eq!(newest(&paths), paths[4]);
+}
+
+#[test]
+fn bench_table_renders_breadth() {
+    let mut report = sample("B1", json!({"status":"all passed","lanes":0,"names":[]}));
+    report["raw"] = Value::Null;
+    report["results"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"status":"total","lanes":20}));
+    let table = render(&[report]);
+    assert!(table.contains("B1: `example`\n\n| status | lanes |"));
+    assert!(table.contains("| all passed | 0 |\n| total | 20 |"));
+    assert!(table.contains("Raw output: not measured."));
+}
+
+#[test]
+fn bench_table_keeps_deep_and_shallow_rows() {
+    let mut deep = perf();
+    deep["results"][0]["deep"] = json!(true);
+    deep["results"][0]["dir"] = json!("policy");
+    let table = render(&[perf(), deep]);
+    assert_eq!(table.matches("P4: `example`").count(), 1);
+    assert_eq!(table.matches("`example.txt`").count(), 1);
+    assert!(table.contains("| fixtures | 3 | 4 | no |"));
+    assert!(table.contains("| policy | 3 | 4 | yes |"));
+}
+
+fn hook_line(results: Value) -> String {
+    format!(
+        r#"{{"schema":"verynbench/0","metric":"P1","harness":"hook_latency","veryn_version":"0","commit":"{}","date":"2026-12-14T09:00:00Z","machine":{{"os":"test","arch":"test","logical_cpus":2,"load_average":4}},"params":{{}},"results":{results},"raw":null}}"#,
+        "a".repeat(40)
+    )
+}
+
+#[test]
+fn bench_table_renders_hook_latency() {
+    let report = parse(&hook_line(
+        json!([{"provider":"claude","p50_ms":1,"p95_ms":2,"p99_ms":3}]),
+    ));
+    let table = render(&[report]);
+    assert!(table.contains(
+        "P1: `hook_latency`\n\n| provider | p50 ms | p95 ms | p99 ms | load average | date |"
+    ));
+    assert!(table.contains("| claude | 1 | 2 | 3 | 4 | 2026-12-14T09:00:00Z |"));
+}
+
+#[test]
+fn bench_results_reject_invalid_hook_latency() {
+    let valid = json!({"p50_ms":1,"p95_ms":2,"p99_ms":2});
+    parse(&hook_line(json!([valid])));
+    let reject = |rows| {
+        let line = hook_line(rows);
+        assert!(std::panic::catch_unwind(|| parse(&line)).is_err(), "{line}");
+    };
+    reject(json!([]));
+    for key in ["p50_ms", "p95_ms", "p99_ms"] {
+        let mut row = valid.clone();
+        row.as_object_mut().unwrap().remove(key);
+        reject(json!([valid, row]));
+    }
+    reject(json!([{"p50_ms":2,"p95_ms":1,"p99_ms":3}]));
+    reject(json!([{"p50_ms":1,"p95_ms":3,"p99_ms":2}]));
 }
