@@ -9,7 +9,10 @@ use serde_json::{Map, Value, json};
 use std::collections::BTreeSet;
 use veryn_core::{
     evidence::{EvidenceClass, Location},
-    report::{Coverage, Report, project::ProjectReport},
+    report::{
+        Coverage, Finding, Report,
+        project::{ProjectObligation, ProjectReport},
+    },
     task::{ResolvedClass, TaskState},
 };
 
@@ -113,6 +116,127 @@ fn uri(path: &str) -> String {
     out
 }
 
+fn physical(at: &Location) -> Value {
+    json!({
+        "artifactLocation": {
+            "uri": uri(at.path().as_str()),
+            "uriBaseId": "SRCROOT"
+        },
+        "region": { "startLine": at.line().get() }
+    })
+}
+
+fn plain(text: String) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        if matches!(ch, '[' | ']') {
+            out.push('\\');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// The `codeFlows` and `relatedLocations` members of one result. Empty unless
+/// `rule` is one of the three failing rules.
+fn flow_fields(
+    rule: usize,
+    steps: &[(&Location, &str)],
+    near_misses: &[(&Location, &str, &str)],
+    resource: Option<&str>,
+) -> Vec<(&'static str, Value)> {
+    if !matches!(rule, 2..=4) {
+        return Vec::new();
+    }
+    let mut fields = Vec::new();
+    if !steps.is_empty() {
+        let locations: Vec<Value> = steps
+            .iter()
+            .enumerate()
+            .map(|(index, (at, note))| {
+                json!({
+                    "executionOrder": index + 1,
+                    "location": {
+                        "message": { "text": plain(format!("{note:?}")) },
+                        "physicalLocation": physical(at),
+                        "properties": { "utf8Column": at.column().get() }
+                    }
+                })
+            })
+            .collect();
+        fields.push((
+            "codeFlows",
+            json!([{ "threadFlows": [{ "locations": locations }] }]),
+        ));
+    }
+    let mut seen = BTreeSet::new();
+    let mut related = Vec::new();
+    let target = match resource {
+        Some(resource) => format!("{resource:?}"),
+        None => "(no resource)".into(),
+    };
+    for &(at, callee, covers) in near_misses {
+        if !seen.insert((at, callee, covers)) {
+            continue;
+        }
+        let text = plain(format!(
+            "near miss: check {callee:?} covers {covers:?}, not {target}"
+        ));
+        related.push(json!({
+            "id": related.len() + 1,
+            "message": { "text": text },
+            "physicalLocation": physical(at),
+            "properties": { "utf8Column": at.column().get() }
+        }));
+    }
+    if !related.is_empty() {
+        fields.push(("relatedLocations", Value::Array(related)));
+    }
+    fields
+}
+
+fn finding_flows(rule: usize, finding: &Finding) -> Vec<(&'static str, Value)> {
+    let TaskState::Resolved(class) = &finding.task.state else {
+        return Vec::new();
+    };
+    let target = EvidenceClass::from(*class);
+    let mut evidence: Vec<_> = finding
+        .task
+        .ledger
+        .evidence_log()
+        .filter(|item| item.body().class == target)
+        .collect();
+    evidence.sort_by_key(|item| (&item.body().checker, item.body().class.as_str(), item.id()));
+    let steps: Vec<(&Location, &str)> = evidence
+        .iter()
+        .find_map(|item| {
+            item.body()
+                .path_witness
+                .as_ref()
+                .filter(|witness| !witness.steps.is_empty())
+        })
+        .map(|witness| {
+            witness
+                .steps
+                .iter()
+                .map(|step| (&step.at, step.note.as_str()))
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut near_misses = Vec::new();
+    for item in &evidence {
+        for miss in &item.body().near_misses {
+            near_misses.push((&miss.at, miss.guard.callee_hint(), miss.covers.as_str()));
+        }
+    }
+    flow_fields(
+        rule,
+        &steps,
+        &near_misses,
+        finding.task.requirement.resource.as_deref(),
+    )
+}
+
 fn result(rule: usize, text: String, at: Option<&Location>, task: Option<String>) -> Value {
     let (kind, level) = kind_level(rule);
     let mut result = Map::new();
@@ -121,15 +245,7 @@ fn result(rule: usize, text: String, at: Option<&Location>, task: Option<String>
     if let Some(at) = at {
         result.insert(
             "locations".into(),
-            json!([{
-                "physicalLocation": {
-                    "artifactLocation": {
-                        "uri": uri(at.path().as_str()),
-                        "uriBaseId": "SRCROOT"
-                    },
-                    "region": { "startLine": at.line().get() }
-                }
-            }]),
+            json!([{ "physicalLocation": physical(at) }]),
         );
     }
     result.insert("message".into(), json!({ "text": text }));
@@ -191,16 +307,22 @@ impl Deep {
 }
 
 /// The located results of a deep report, in gcc order, and its counters.
-fn deep_results(report: &Report, results: &mut Vec<Value>) -> Deep {
+fn deep_results(report: &Report, results: &mut Vec<Value>, counts: &mut Deep) {
     for finding in &report.obligations {
         let (rule, class) = obligation(&finding.task.state);
         let text = format!("{class} id={}", finding.task.id);
-        results.push(result(
+        let mut entry = result(
             rule,
             text,
             Some(&finding.at),
             Some(finding.task.id.to_string()),
-        ));
+        );
+        if let Value::Object(map) = &mut entry {
+            for (key, value) in finding_flows(rule, finding) {
+                map.insert(key.into(), value);
+            }
+        }
+        results.push(entry);
     }
     let mut unlocated_observations = 0;
     for observation in &report.unknowns {
@@ -215,21 +337,19 @@ fn deep_results(report: &Report, results: &mut Vec<Value>) -> Deep {
     for sink in &inventory.unmodeled_sinks {
         results.push(result(SINK, "UnmodeledSink".into(), Some(&sink.at), None));
     }
-    Deep {
-        files: inventory.files.len(),
-        skipped: inventory.skipped_files.len(),
-        excluded_dirs: inventory.excluded_dirs.len(),
-        partial: report
-            .functions
-            .iter()
-            .filter(|f| f.coverage == Coverage::Partial)
-            .count(),
-        unknown_functions: inventory.unknown_functions.len(),
-        unknown_observations: report.unknowns.len(),
-        unlocated_observations,
-        unmodeled_sinks: inventory.unmodeled_sinks.len(),
-        obligations: report.obligations.len(),
-    }
+    counts.files += inventory.files.len();
+    counts.skipped += inventory.skipped_files.len();
+    counts.excluded_dirs += inventory.excluded_dirs.len();
+    counts.partial += report
+        .functions
+        .iter()
+        .filter(|f| f.coverage == Coverage::Partial)
+        .count();
+    counts.unknown_functions += inventory.unknown_functions.len();
+    counts.unknown_observations += report.unknowns.len();
+    counts.unlocated_observations += unlocated_observations;
+    counts.unmodeled_sinks += inventory.unmodeled_sinks.len();
+    counts.obligations += report.obligations.len();
 }
 
 fn document(results: Vec<Value>, properties: Value, pretty: bool) -> String {
@@ -265,7 +385,8 @@ fn document(results: Vec<Value>, properties: Value, pretty: bool) -> String {
 /// The legacy route: the same report that `gcc::render` prints.
 pub fn render(report: &Report, pretty: bool) -> String {
     let mut results = Vec::new();
-    let counters = deep_results(report, &mut results);
+    let mut counters = Deep::default();
+    deep_results(report, &mut results, &mut counters);
     if counters.has_gap() {
         let text = format!("IncompleteCoverage({})", counters.gaps());
         results.push(result(INCOMPLETE, text, None, None));
@@ -286,7 +407,10 @@ fn incomplete_reasons(report: &ProjectReport) -> BTreeSet<&'static str> {
     };
     flag(!report.inputs().policy_present, "no_policy");
     flag(report.analysis().is_none(), "no_deep_analysis");
-    flag(!report.shared().is_empty(), "shared_route_not_counted");
+    flag(
+        report.shared_failures().next().is_some(),
+        "shared_route_failure",
+    );
     flag(!c.enumeration_complete, "enumeration_incomplete");
     flag(c.lower_bound, "lower_bound");
     flag(c.unanalyzed_sink_sites > 0, "unanalyzed_sink_sites");
@@ -299,7 +423,12 @@ fn incomplete_reasons(report: &ProjectReport) -> BTreeSet<&'static str> {
         flag(!file.enumeration_complete, "file_enumeration_incomplete");
         flag(file.causes.contains("ParseError"), "parse_error");
     }
-    if let Some(deep) = report.analysis() {
+    for deep in report.analysis().into_iter().chain(
+        report
+            .shared()
+            .values()
+            .filter_map(|file| file.report.as_ref()),
+    ) {
         flag(!deep.coverage.skipped_files.is_empty(), "skipped_files");
         flag(!deep.coverage.unmodeled_sinks.is_empty(), "unmodeled_sinks");
         flag(
@@ -319,14 +448,19 @@ fn incomplete_reasons(report: &ProjectReport) -> BTreeSet<&'static str> {
                 .any(|f| f.coverage != Coverage::Complete),
             "functions_not_complete",
         );
-        // A repeated id would hide one obligation behind another.
-        let mut ids = BTreeSet::new();
-        for finding in &deep.obligations {
-            flag(
-                !ids.insert(finding.task.id.to_string()),
-                "duplicate_obligation_id",
-            );
-        }
+    }
+    // Use the same cross-route identities as diff, including unmatched sites.
+    let mut ids = BTreeSet::new();
+    for item in report.obligations() {
+        let id = match item {
+            ProjectObligation::Analysis(finding) | ProjectObligation::Shared { finding, .. } => {
+                finding.task.id.to_string()
+            }
+            ProjectObligation::SharedUnmatched { unknown, .. } => {
+                veryn_core::id::ObligationId::derive(&unknown.observation.site).to_string()
+            }
+        };
+        flag(!ids.insert(id), "duplicate_obligation_id");
     }
     incomplete
 }
@@ -335,9 +469,28 @@ fn incomplete_reasons(report: &ProjectReport) -> BTreeSet<&'static str> {
 pub fn render_project(report: &ProjectReport, pretty: bool) -> String {
     let mut results = Vec::new();
     let mut properties = Map::new();
-    let deep = report
-        .analysis()
-        .map(|inner| deep_results(inner, &mut results));
+    let mut deep = Deep::default();
+    if let Some(inner) = report.analysis() {
+        deep_results(inner, &mut results, &mut deep);
+    }
+    for file in report.shared().values() {
+        if let Some(inner) = &file.report {
+            deep_results(inner, &mut results, &mut deep);
+        }
+        for unknown in &file.unmatched {
+            let causes: Vec<_> = unknown.causes.iter().map(|c| c.as_str()).collect();
+            let text = format!("Unknown({})", causes.join(","));
+            results.push(result(UNKNOWN, text, Some(&unknown.observation.at), None));
+            deep.obligations += 1;
+        }
+    }
+    let failures: Vec<_> = report
+        .shared_failures()
+        .map(|(path, _)| path.as_str())
+        .collect();
+    if !failures.is_empty() {
+        properties.insert("shared_failures".into(), json!(failures));
+    }
     for sink in report.syntax_sinks() {
         let s = &sink.0;
         let text = format!(
@@ -396,7 +549,7 @@ pub fn render_project(report: &ProjectReport, pretty: bool) -> String {
         let text = format!("IncompleteCoverage({})", list.join(","));
         results.push(result(INCOMPLETE, text, None, None));
     }
-    if let Some(deep) = &deep {
+    if report.analysis().is_some() || !report.shared().is_empty() {
         properties.insert("deep".into(), deep.properties());
     }
     properties.insert("excluded_dirs".into(), json!(excluded));
@@ -430,10 +583,82 @@ mod tests {
     use veryn_core::evidence::UnknownCause;
 
     #[test]
-    fn sarif_marks_shared_not_counted() {
-        let (plain, promoted) = crate::shared_fixture::promoted();
-        assert!(render_project(&promoted, false).contains("shared_route_not_counted"));
-        assert!(!render_project(&plain, false).contains("shared_route_not_counted"));
+    fn sarif_counts_shared_route() {
+        use crate::shared_fixture::{Case, injected};
+        for pretty in [false, true] {
+            let mixed = injected(Case::Mixed);
+            let doc: Value = serde_json::from_str(&render_project(&mixed, pretty)).unwrap();
+            let run = &doc["runs"][0];
+            let results = run["results"].as_array().unwrap();
+            assert_eq!(results.len(), 4);
+            let shared = mixed
+                .shared()
+                .first_key_value()
+                .unwrap()
+                .1
+                .report
+                .as_ref()
+                .unwrap();
+            let reference: Value = serde_json::from_str(&render(shared, pretty)).unwrap();
+            assert_eq!(
+                &results[..2],
+                reference["runs"][0]["results"].as_array().unwrap()
+            );
+            for (i, entry) in results[..3].iter().enumerate() {
+                let loc = &entry["locations"][0]["physicalLocation"];
+                assert_eq!(loc["artifactLocation"]["uri"], "src/a.py");
+                assert_eq!(loc["region"]["startLine"], i + 1);
+                assert_eq!(entry["properties"]["utf8Column"], 1);
+                assert_eq!(entry["kind"], if i == 0 { "pass" } else { "open" });
+                assert_eq!(
+                    entry["ruleId"],
+                    if i == 0 { RULES[0].0 } else { RULES[UNKNOWN].0 }
+                );
+                assert_eq!(entry["level"], "none");
+            }
+            assert!(
+                results[1]["message"]["text"]
+                    .as_str()
+                    .unwrap()
+                    .contains("Unknown(DynamicCall)")
+            );
+            assert!(
+                results[2]["message"]["text"]
+                    .as_str()
+                    .unwrap()
+                    .contains("Unknown(UnsupportedConstruct)")
+            );
+            assert!(results[2].get("partialFingerprints").is_none());
+            assert_eq!(results[3]["ruleIndex"], INCOMPLETE);
+            let props = &run["properties"]["veryn"];
+            assert_eq!(props["incomplete"], json!(["shared_route_failure"]));
+            assert_eq!(props["deep"]["obligations"], 3);
+            assert_eq!(props["shared_failures"], json!(["z.py"]));
+            assert_eq!(
+                render_project(&mixed.with_shared(Default::default()), pretty),
+                render_project(&injected(Case::Plain), pretty)
+            );
+            let successful = render_project(&injected(Case::Successful), pretty);
+            assert!(!successful.contains("shared_route_not_counted"));
+            assert!(!successful.contains("shared_route_failure"));
+        }
+    }
+
+    #[test]
+    fn sarif_shared_failure_is_incomplete() {
+        use crate::shared_fixture::{Case, injected};
+        let failure = injected(Case::Failure);
+        assert_eq!(failure.obligations().count(), 0);
+        assert_eq!(
+            incomplete_reasons(&failure),
+            BTreeSet::from(["shared_route_failure"])
+        );
+        let doc: Value = serde_json::from_str(&render_project(&failure, false)).unwrap();
+        assert_eq!(doc["runs"][0]["results"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            doc["runs"][0]["results"][0]["message"]["text"],
+            "IncompleteCoverage(shared_route_failure)"
+        );
     }
 
     #[test]
@@ -581,5 +806,244 @@ mod tests {
         let compact = document(results, properties, false);
         assert_eq!(compact.lines().count(), 1);
         assert_keys_sorted(&compact);
+    }
+
+    fn loc(line: u32, column: u32) -> Location {
+        Location::new(
+            veryn_core::id::RepoPath::new("src/a.ts").unwrap(),
+            std::num::NonZeroU32::new(line).unwrap(),
+            std::num::NonZeroU32::new(column).unwrap(),
+        )
+    }
+
+    #[test]
+    fn sarif_flows_only_on_fail_rules() {
+        let at = loc(4, 2);
+        let steps = [(&at, "branch false")];
+        let misses = [(&at, "requireAdmin", "ws#0")];
+        for rule in 0..RULES.len() {
+            let fields = flow_fields(rule, &steps, &misses, Some("other#0"));
+            if matches!(rule, 2..=4) {
+                assert_eq!(fields.len(), 2, "rule {rule}");
+                assert_eq!(fields[0].0, "codeFlows");
+                assert_eq!(fields[1].0, "relatedLocations");
+            } else {
+                assert!(fields.is_empty(), "rule {rule}");
+            }
+        }
+        let steps_only = flow_fields(2, &steps, &[], Some("other#0"));
+        assert_eq!(
+            steps_only.iter().map(|(k, _)| *k).collect::<Vec<_>>(),
+            vec!["codeFlows"]
+        );
+        let misses_only = flow_fields(2, &[], &misses, Some("other#0"));
+        assert_eq!(
+            misses_only.iter().map(|(k, _)| *k).collect::<Vec<_>>(),
+            vec!["relatedLocations"]
+        );
+        assert!(flow_fields(2, &[], &[], Some("other#0")).is_empty());
+    }
+
+    #[test]
+    fn sarif_related_locations_dedupe_in_order() {
+        let a = loc(10, 3);
+        let b = loc(11, 5);
+        let c = loc(12, 7);
+        let misses = [
+            (&a, "checkA", "r1"),
+            (&b, "checkB", "r2"),
+            (&a, "checkA", "r1"),
+            (&c, "checkC", "r3"),
+        ];
+        let fields = flow_fields(2, &[], &misses, Some("target"));
+        assert_eq!(fields.len(), 1);
+        assert_eq!(fields[0].0, "relatedLocations");
+        let list = fields[0].1.as_array().unwrap();
+        assert_eq!(list.len(), 3);
+        assert_eq!(list[0]["id"], 1);
+        assert_eq!(list[0]["physicalLocation"]["region"]["startLine"], 10);
+        assert!(
+            list[0]["message"]["text"]
+                .as_str()
+                .unwrap()
+                .contains("\"checkA\"")
+        );
+        assert_eq!(list[1]["id"], 2);
+        assert_eq!(list[1]["physicalLocation"]["region"]["startLine"], 11);
+        assert!(
+            list[1]["message"]["text"]
+                .as_str()
+                .unwrap()
+                .contains("\"checkB\"")
+        );
+        assert_eq!(list[2]["id"], 3);
+        assert_eq!(list[2]["physicalLocation"]["region"]["startLine"], 12);
+        assert!(
+            list[2]["message"]["text"]
+                .as_str()
+                .unwrap()
+                .contains("\"checkC\"")
+        );
+    }
+
+    #[test]
+    fn sarif_flow_text_is_inert() {
+        let at = loc(5, 9);
+        let hostile = "a\r\n\u{1b}[31m\u{2028}\u{202e}\u{85}\"\\[x](1)z";
+        let fields = flow_fields(
+            2,
+            &[(&at, hostile)],
+            &[(&at, hostile, hostile)],
+            Some(hostile),
+        );
+        assert_eq!(fields.len(), 2);
+        let mut texts = Vec::new();
+        for (_, value) in &fields {
+            let encoded = serde_json::to_string(value).unwrap();
+            let decoded: Value = serde_json::from_str(&encoded).unwrap();
+            if let Some(flows) = decoded.as_array() {
+                for entry in flows {
+                    if let Some(thread_flows) = entry.get("threadFlows").and_then(Value::as_array) {
+                        for tf in thread_flows {
+                            for loc in tf["locations"].as_array().unwrap() {
+                                texts.push(
+                                    loc["location"]["message"]["text"]
+                                        .as_str()
+                                        .unwrap()
+                                        .to_owned(),
+                                );
+                            }
+                        }
+                    } else if let Some(text) = entry
+                        .get("message")
+                        .and_then(|m| m.get("text"))
+                        .and_then(Value::as_str)
+                    {
+                        texts.push(text.to_owned());
+                    }
+                }
+            }
+        }
+        assert_eq!(texts.len(), 2);
+        for text in &texts {
+            assert!(
+                text.chars().all(|c| {
+                    c >= '\u{20}' && !matches!(c, '\u{85}' | '\u{2028}' | '\u{2029}' | '\u{202e}')
+                }),
+                "control or bidi char in {text:?}"
+            );
+            for needle in [r"\u{1b}", r"\u{202e}", r#"\""#, r"\\", r"\[x\](1)"] {
+                assert!(text.contains(needle), "missing {needle:?} in {text:?}");
+            }
+        }
+        let no_res = flow_fields(2, &[], &[(&at, hostile, hostile)], None);
+        let no_res_text = no_res[0].1[0]["message"]["text"].as_str().unwrap();
+        assert!(
+            no_res_text.ends_with(", not (no resource)"),
+            "unexpected text: {no_res_text:?}"
+        );
+    }
+
+    #[test]
+    fn finding_flows_respects_rule_gate() {
+        use std::collections::BTreeMap;
+        use veryn_core::{
+            evidence::{
+                CheckerId, CoverageStatus, EvidenceBody, EvidenceItem, NearMiss, PathWitness,
+                WitnessStep,
+            },
+            fact::PredicateKind,
+            id::{ContentDigest, RepoPath, SemanticKey, SiteKey, SiteKind},
+            task::{EvidenceLedger, Obligation, Requirement, StableRequirement, VerificationTask},
+        };
+
+        let make_finding = |resolved: ResolvedClass| -> Finding {
+            let root = SemanticKey::new(RepoPath::new("src/a.ts").unwrap(), "handler", 0).unwrap();
+            let sink = SiteKey::new(root.clone(), SiteKind::Sink, "save", 0);
+            let guard = SiteKey::new(root.clone(), SiteKind::Guard, "requireAdmin", 0);
+            let oblig = Obligation {
+                slice_root: root,
+                site: sink,
+                stable_requirement: StableRequirement {
+                    pred: PredicateKind::Allowed,
+                    action: "update".into(),
+                    principal_role: "param:0".into(),
+                    resource_binding: "arg-role:arg:1.id".into(),
+                },
+            };
+            let id = oblig.id();
+            let mut ledger = EvidenceLedger::new(id);
+            let item = EvidenceItem::new(EvidenceBody {
+                obligation: id,
+                class: EvidenceClass::from(resolved),
+                checker: CheckerId::new("perm-dataflow", 0).unwrap(),
+                inputs_digest: ContentDigest::from_bytes([0u8; 32]),
+                assumptions: BTreeSet::new(),
+                assumption_checks: BTreeMap::new(),
+                bounds: None,
+                witness_extent: None,
+                witness_trace: None,
+                coverage: CoverageStatus::Complete,
+                fact_origins: BTreeSet::new(),
+                path_witness: Some(PathWitness {
+                    steps: vec![
+                        WitnessStep {
+                            at: loc(2, 1),
+                            note: "branch false".into(),
+                        },
+                        WitnessStep {
+                            at: loc(6, 5),
+                            note: "sink reached".into(),
+                        },
+                    ],
+                }),
+                near_misses: BTreeSet::from([NearMiss {
+                    at: loc(4, 3),
+                    guard,
+                    covers: "other#0".into(),
+                }]),
+                unknown_causes: BTreeSet::new(),
+            })
+            .unwrap();
+            ledger.record(item).unwrap();
+            Finding {
+                task: VerificationTask {
+                    id,
+                    obligation: oblig,
+                    requirement: Requirement {
+                        pred: PredicateKind::Allowed,
+                        principal: Some("user#0".into()),
+                        action: "update".into(),
+                        resource: Some("target#0".into()),
+                        candidates: BTreeSet::new(),
+                    },
+                    policy_version: ContentDigest::from_bytes([1u8; 32]),
+                    state: TaskState::Resolved(resolved),
+                    ledger,
+                },
+                at: loc(6, 5),
+                taints: BTreeSet::new(),
+            }
+        };
+
+        for passing in [
+            ResolvedClass::EstablishedUnderModel,
+            ResolvedClass::BoundedCheckCompleted,
+        ] {
+            let finding = make_finding(passing);
+            let (rule, _) = obligation(&finding.task.state);
+            assert!(
+                finding_flows(rule, &finding).is_empty(),
+                "expected empty flows for {passing:?} (rule {rule})"
+            );
+        }
+
+        let control = make_finding(ResolvedClass::StaticCandidate);
+        let (control_rule, _) = obligation(&control.task.state);
+        let keys: Vec<&str> = finding_flows(control_rule, &control)
+            .into_iter()
+            .map(|(k, _)| k)
+            .collect();
+        assert_eq!(keys, vec!["codeFlows", "relatedLocations"]);
     }
 }
