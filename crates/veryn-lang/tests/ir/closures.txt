@@ -12,7 +12,8 @@ bb0:
 
 fn src/workspace.ts::f::cb [d=0] () partial
 bb0:
-  unknown Expression
+  %t0 = unsupported Expression()
+  return %t0
 
 fn src/workspace.ts::f::check [d=0] (x) complete
 bb0:
