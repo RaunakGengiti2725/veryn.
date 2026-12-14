@@ -769,6 +769,11 @@ impl Tree<'_> {
         if self.grammar == Php && directives.conflicts.contains(&name.to_ascii_lowercase()) {
             return Some(Reason::Conflict);
         }
+        // A receiverless Ruby call always calls a method, even when a local
+        // or parameter of the same name is in scope. Never bind it to one.
+        if self.grammar == Ruby && direct && self.ruby_receiverless_method(i) {
+            return Some(Reason::Dynamic);
+        }
         if d.is_some() && import.is_none() {
             return None;
         }
@@ -820,14 +825,14 @@ impl Tree<'_> {
                 Some(Reason::Dynamic)
             }
             Csharp if direct => Some(Reason::Dynamic),
-            Ruby if self.ops[i].parent.is_some_and(|p| {
-                self.syntax(p) == "call" && self.children[p].first() == Some(&i)
-            }) =>
-            {
-                Some(Reason::Dynamic)
-            }
+            Ruby if self.ruby_receiverless_method(i) => Some(Reason::Dynamic),
             _ => None,
         }
+    }
+    fn ruby_receiverless_method(&self, i: usize) -> bool {
+        self.ops[i]
+            .parent
+            .is_some_and(|p| self.syntax(p) == "call" && self.children[p].first() == Some(&i))
     }
     fn java_static_allowed(&self, i: usize, name: &str) -> bool {
         if matches!(

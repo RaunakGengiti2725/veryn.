@@ -4,11 +4,11 @@
 use veryn_core::{evidence::UnknownCause, id::RepoPath, ir::Instr};
 use veryn_lang::{
     shared::{
-        Field, Kind, MappedUnit, Role, Unsupported, adapter,
+        Field, Kind, MappedUnit, Role, adapter,
         lower::{Lowered, lower},
         map, validate_adapter,
     },
-    universal::{Grammar, Location},
+    universal::Grammar,
 };
 
 const G: Grammar = Grammar::Csharp;
@@ -110,31 +110,41 @@ fn rejected(src: &str, node: &str, expected: &str) {
 }
 use veryn_lang::shared::{Hook, Order};
 
-const ROOT: &str = "compilation_unit";
-
-/// An unmapped production that leaves an identity in the index rejects the
-/// whole unit: one root diagnostic, no operations, no bodies, no committed site.
-fn root_rejection(
+// Node-local (D487): the walk consumes only the identity whose span equals
+// the node's span, keeps the node Unsupported with one diagnostic at the
+// node, and rejects only the owner that contains it, never the whole unit.
+fn node_local_rejection(
     src: &str,
+    node: &str,
     call: Option<&str>,
     definition: Option<(std::ops::Range<usize>, usize)>,
     control: &str,
+    gaps: &[(Option<usize>, Option<&str>, usize)],
 ) {
     let m = mapped(src);
-    assert!(!m.complete && m.operations.is_empty() && m.operand_order.is_empty());
-    let location = |offset| Location {
-        offset,
-        line: 1,
-        column: offset + 1,
-    };
+    assert_eq!(m.operations[0].kind, Kind::Module, "{src}");
+    let at: Vec<_> = m.operations.iter().filter(|op| op.syntax == node).collect();
+    assert_eq!(at.len(), 1, "{src}");
+    let op = at[0];
+    assert_eq!((op.kind, op.call), (Kind::Unsupported, None), "{src}");
+    assert!(
+        !m.operations
+            .iter()
+            .any(|o| o.span == op.span && matches!(o.kind, Kind::Call | Kind::Function)),
+        "{src}"
+    );
     assert_eq!(
-        m.unsupported,
-        [Unsupported {
-            syntax: ROOT.into(),
-            span: 0..src.len(),
-            location: location(0),
-            cause: UnknownCause::UnsupportedConstruct
-        }]
+        m.unsupported
+            .iter()
+            .filter(|u| u.syntax == node)
+            .map(|u| (u.cause, u.location.clone(), u.span.clone()))
+            .collect::<Vec<_>>(),
+        [(
+            UnknownCause::UnsupportedConstruct,
+            op.location.clone(),
+            op.span.clone()
+        )],
+        "{src}"
     );
     assert!(m.index.complete);
     assert_eq!(
@@ -154,23 +164,21 @@ fn root_rejection(
         definition.iter().map(|d| &d.0).collect::<Vec<_>>()
     );
     let l = lowered(src);
-    assert!(l.bodies.is_empty());
-    assert_eq!(l.sites, vec![None; usize::from(call.is_some())]);
-    let mut gaps = vec![(None, location(0))];
-    if let Some((_, offset)) = definition {
-        gaps.push((Some(0), location(offset)));
-    }
-    assert_eq!(
-        l.gaps
-            .iter()
-            .map(|gap| {
-                assert_eq!(gap.cause, UnknownCause::UnsupportedConstruct);
-                assert_eq!(gap.operation, None);
-                (gap.owner, gap.location.clone())
-            })
-            .collect::<Vec<_>>(),
-        gaps
-    );
+    assert!(l.bodies.is_empty(), "{src}");
+    let actual = l
+        .gaps
+        .iter()
+        .map(|gap| {
+            assert_eq!(gap.cause, UnknownCause::UnsupportedConstruct);
+            (
+                gap.owner,
+                gap.operation
+                    .map(|i| l.inventory.mapped.operations[i].syntax.as_str()),
+                gap.location.offset,
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(actual, gaps, "{src}");
     let ok = mapped(control);
     assert_eq!(ok.operations[0].kind, Kind::Module);
     assert!(
@@ -320,7 +328,14 @@ fn csharp_guard_lowering_pins() {
 
 #[test]
 fn csharp_rejected_families_unsupported() {
-    root_rejection("void f() {}", None, Some((0..11, 5)), "f(x);");
+    node_local_rejection(
+        "void f() {}",
+        "local_function_statement",
+        None,
+        Some((0..11, 5)),
+        "f(x);",
+        &[(None, Some("predefined_type"), 0), (Some(0), None, 5)],
+    );
     for (src, node, pins) in [
         (
             "using(x) {}",
