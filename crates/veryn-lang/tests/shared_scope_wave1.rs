@@ -118,13 +118,15 @@ format!("go()\n{}","x".repeat(262143)),
         "from lib import go\ndef f(go):\n go()\ngo()".into(),
         "from lib import go\ndef f():\n go()\n go=0\n go()\ngo()".into(),
     ];
-    for (g, inputs, bytes, unit, cases) in [
+    for (g, inputs, bytes, unit, cases, diag, case_diag) in [
         (
             Typescript,
             &ts,
             cases!("typescript/cases.ts"),
             "712d8733cd7099d4bad0bd590592ac50e1c1ec83617b7f14fccd72a7c67bb78f",
             "4610e32bd133e0f22e574cd9ceae767f5a96c386e5a9a139682a79554acbfa72",
+            "ea4c2fdbf5bc28dbc3d06a4c48c99d59170ceabfad6ee9172ddd089a052bb717",
+            "8d6f6da453ca254ffc88130ffba0d65955a07a2b497b115c0f6f09f7c4992c23",
         ),
         (
             Tsx,
@@ -132,6 +134,8 @@ format!("go()\n{}","x".repeat(262143)),
             cases!("tsx/cases.tsx"),
             "37400a783ae7364a81dce40dc9dd819477d1315d78ba7a562a18c62bb8e3e2b4",
             "92de99f052c3c011c120fec4d34b810cee7f13c922f4f8dc239bd51e7393ef58",
+            "60cd36dcace04a1e2e06bd960c3aa87fae1d6be43381fbf02d05c02af4921f7e",
+            "004181f4935c04fa3ea9a8c08072c3210224385059b85815e9a244e18c8dfb31",
         ),
         (
             Python,
@@ -139,15 +143,35 @@ format!("go()\n{}","x".repeat(262143)),
             cases!("python/cases.py"),
             "06beb90835be0aa1eb2b7cb4c08b10168cd685ba4a147c31fce834e247debf4a",
             "61f9b279bf30062d2a481f08358808688552b5ccc452d98351846e2f79e7b6a6",
+            "54713311092b6272057bdf93714c1fe3a1657b574f996cf889a652313e1ec623",
+            "daa305d1c83bc7e1db2a3c6583edb27dc2c060a687d00c76291937b51271c871",
         ),
     ] {
         let mut log = String::new();
+        let mut diagnostics = String::new();
         for s in inputs {
             let inv = resolve(g, &RepoPath::new("src/a").unwrap(), s.as_bytes()).unwrap();
-            writeln!(log, "E2INV {g:?} {s:?} {inv:?}").unwrap();
+            writeln!(
+                log,
+                "E2INV {g:?} {s:?} Inventory {{ mapped: {:?}, lexical: {:?}, exports: {:?} }}",
+                inv.mapped, inv.lexical, inv.exports
+            )
+            .unwrap();
+            writeln!(
+                diagnostics,
+                "E2DIAG {g:?} {s:?} {:?}",
+                inv.export_diagnostics
+            )
+            .unwrap();
         }
         assert_eq!(sha256(log.as_bytes()), unit, "{g:?}");
         let v = resolve(g, &RepoPath::new("demo").unwrap(), bytes).unwrap();
+        assert_eq!(sha256(diagnostics.as_bytes()), diag, "{g:?}");
+        assert_eq!(
+            sha256(format!("{:?}", v.export_diagnostics).as_bytes()),
+            case_diag,
+            "{g:?}"
+        );
         assert_eq!(
             sha256(format!("{:?} {:?}", v.lexical, v.exports).as_bytes()),
             cases,
