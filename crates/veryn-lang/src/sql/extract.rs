@@ -5,9 +5,10 @@ use super::{
 use Error::{MissingKey, UnsupportedMarker, UnsupportedSql};
 use sqlparser::{
     ast::{
-        AssignmentTarget, BinaryOperator as Op, Expr, FunctionArg, FunctionArgExpr,
-        FunctionArguments, GroupByExpr, Insert, LockClause, LockType, Query, SelectItem, SetExpr,
-        Statement, Value, Values,
+        AssignmentTarget, BinaryOperator as Op, CastKind, Expr, FunctionArg, FunctionArgExpr,
+        FunctionArguments, GroupByExpr, InTarget, Insert, LimitClause, LockClause, LockType,
+        OrderBy, OrderByKind, OrderBySort, Query, SelectItem, SetExpr, Statement, UnaryOperator,
+        Value, Values,
     },
     tokenizer::{Span, Token, TokenWithSpan},
 };
@@ -181,13 +182,74 @@ impl Scope<'_> {
                     return Ok(Operand::Marker(slot));
                 }
             }
-            Expr::IsNull(x) | Expr::IsNotNull(x) => {
+            Expr::IsNull(x)
+            | Expr::IsNotNull(x)
+            | Expr::IsTrue(x)
+            | Expr::IsNotTrue(x)
+            | Expr::IsFalse(x)
+            | Expr::IsNotFalse(x)
+            | Expr::UnaryOp {
+                op: UnaryOperator::Not,
+                expr: x,
+            } => {
                 self.operand(x)?;
             }
+            // A cast is never a binding, not even of a bare marker: its
+            // marker is consumed here and the result is `Other`.
+            Expr::Cast {
+                kind: CastKind::Cast | CastKind::DoubleColon,
+                expr,
+                format: None,
+                ..
+            } => {
+                self.operand(expr)?;
+            }
+            Expr::In {
+                expr,
+                target: InTarget::List(list),
+                negated: _,
+                global: false,
+            } => {
+                self.operand(expr)?;
+                for item in list {
+                    self.operand(item)?;
+                }
+            }
+            Expr::Between {
+                expr,
+                negated: _,
+                low,
+                high,
+            } => {
+                self.operand(expr)?;
+                self.operand(low)?;
+                self.operand(high)?;
+            }
+            Expr::Like {
+                negated: _,
+                any: false,
+                expr,
+                pattern,
+                escape_char: None,
+            }
+            | Expr::ILike {
+                negated: _,
+                any: false,
+                expr,
+                pattern,
+                escape_char: None,
+            } => {
+                self.operand(expr)?;
+                self.operand(pattern)?;
+            }
+            // `Eq` here is a nested equality, such as `NOT (deleted = true)`.
+            // It never yields a (column, slot) pair: only the top-level
+            // conjunct loop in `equalities` extracts pairs.
             Expr::BinaryOp {
                 left,
                 op:
-                    Op::Plus
+                    Op::Eq
+                    | Op::Plus
                     | Op::Minus
                     | Op::Multiply
                     | Op::Divide
@@ -235,6 +297,59 @@ impl Scope<'_> {
                 }
                 SelectItem::Wildcard(opts) if opts == &Default::default() => {}
                 _ => return Err(UnsupportedSql),
+            }
+        }
+        Ok(())
+    }
+
+    /// `ORDER BY` with plain expressions only. Each expression is validated
+    /// like a predicate operand, so its columns must be visible and its
+    /// markers are consumed. Ordering never changes which rows match.
+    fn order_by(&mut self, order_by: Option<&OrderBy>) -> Result<(), Error> {
+        let Some(order_by) = order_by else {
+            return Ok(());
+        };
+        let OrderBy {
+            kind: OrderByKind::Expressions(exprs),
+            interpolate: None,
+        } = order_by
+        else {
+            return Err(UnsupportedSql);
+        };
+        for e in exprs {
+            if e.with_fill.is_some() || matches!(e.options.sort, Some(OrderBySort::Using(_))) {
+                return Err(UnsupportedSql);
+            }
+            self.operand(&e.expr)?;
+        }
+        Ok(())
+    }
+
+    /// `LIMIT` and `OFFSET` (and SQLite's `LIMIT offset, limit`). They only
+    /// narrow the selected rows; each expression is validated as an operand.
+    /// `LIMIT ALL` is rejected by the parser's token scan, and `LIMIT BY`
+    /// here.
+    fn limit(&mut self, clause: Option<&LimitClause>) -> Result<(), Error> {
+        match clause {
+            None => {}
+            Some(LimitClause::LimitOffset {
+                limit,
+                offset,
+                limit_by,
+            }) => {
+                if !limit_by.is_empty() {
+                    return Err(UnsupportedSql);
+                }
+                if let Some(limit) = limit {
+                    self.operand(limit)?;
+                }
+                if let Some(offset) = offset {
+                    self.operand(&offset.value)?;
+                }
+            }
+            Some(LimitClause::OffsetCommaLimit { offset, limit }) => {
+                self.operand(offset)?;
+                self.operand(limit)?;
             }
         }
         Ok(())
@@ -436,9 +551,7 @@ pub(super) fn equalities(
             return Ok(pairs);
         }
         Statement::Query(q)
-            if q.order_by.is_none()
-                && q.limit_clause.is_none()
-                && q.fetch.is_none()
+            if q.fetch.is_none()
                 && row_lock(&q.locks)
                 && q.for_clause.is_none()
                 && q.settings.is_none()
@@ -463,6 +576,8 @@ pub(super) fn equalities(
                 return Err(UnsupportedSql);
             }
             scope.projection(&s.projection)?;
+            scope.order_by(q.order_by.as_ref())?;
+            scope.limit(q.limit_clause.as_ref())?;
             &s.selection
         }
         _ => return Err(UnsupportedSql),

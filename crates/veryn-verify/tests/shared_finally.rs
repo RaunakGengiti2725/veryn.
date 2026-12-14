@@ -162,7 +162,7 @@ const ROWS: &[Row] = &[
             "try: work()\nexcept Exception as e: raise e\nfinally: cleanup()\nrequire_publisher(user, doc)\npublish(doc)",
         ),
         &[V::E],
-        &[V::G],
+        &[V::E],
     ),
     (
         "T14 caught_guard_failure",
@@ -229,7 +229,7 @@ const ROWS: &[Row] = &[
             "try:\n try: require_publisher(user, doc)\n except Exception as e: raise e\n finally: cleanup()\nexcept: pass\npublish(doc)",
         ),
         &[V::S],
-        &[V::G],
+        &[V::S],
     ),
     (
         "X7 inner_break_guarded_sink",
@@ -516,10 +516,8 @@ fn finally_table_integrity() {
     let mut want = BTreeSet::from([
         ("T12", "Typescript"),
         ("T12", "Tsx"),
-        ("T13", "Python"),
         ("X3", "Typescript"),
         ("X3", "Tsx"),
-        ("X6", "Python"),
         ("X10", "Python"),
         ("X11", "Python"),
         ("X12", "Python"),
@@ -529,7 +527,7 @@ fn finally_table_integrity() {
             want.insert((d, g));
         }
     }
-    assert_eq!(want.len(), 18);
+    assert_eq!(want.len(), 16);
     assert_eq!(gaps, want);
 
     let no_ts = ROWS

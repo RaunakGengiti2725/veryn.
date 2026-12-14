@@ -821,9 +821,8 @@ fn except_run(body: &str, entries: &[&str]) -> Out {
     run(Python, &format!("{PY_EXCEPT_HEAD}{body}"), &all)
 }
 
-/// The corpus verdict for tree-sitter/python failure_exits and
-/// failure_swallowed: the Python try statement is a gap confined to its own
-/// function (matrix.tsv: "verdict Unknown, expected ...").
+/// A Python try statement whose handler type is not a plain name (a tuple
+/// or a parenthesized type) is still a gap confined to its own function.
 fn assert_try_gap(out: &Out, function: &str) {
     assert!(!out.proves(function), "{function}");
     assert_eq!(
@@ -848,14 +847,15 @@ fn assert_blocked(out: &Out, why: &str) {
 fn except_type_import_keeps_straight() {
     let out = except_run(&exits("AccessDenied"), &["failure_exits"]);
     assert_eq!(out.state("straight"), &PROOF);
-    assert_try_gap(&out, "failure_exits");
+    // The corpus verdict: typed handler dispatch lowers the try statement.
+    assert_eq!(out.state("failure_exits"), &PROOF);
 }
 
 #[test]
 fn except_type_as_binding_keeps_straight() {
     let out = except_run(&exits("AccessDenied as err"), &["failure_exits"]);
     assert_eq!(out.state("straight"), &PROOF);
-    assert_try_gap(&out, "failure_exits");
+    assert_eq!(out.state("failure_exits"), &PROOF);
 }
 
 #[test]
@@ -871,9 +871,9 @@ fn except_type_tuple_keeps_straight() {
     }
 }
 
-/// The packet expected StaticCandidate for `failure_swallowed`; the shared
-/// route measures the same Unknown as the corpus row (the try statement is
-/// a function-local gap). It is never proved either way.
+/// The corpus verdict for `failure_swallowed`: typed handler dispatch lowers
+/// the try statement, and the swallowed failure reaches the sink, so it is a
+/// candidate and never proved.
 #[test]
 fn except_swallowed_never_proves() {
     let body = "
@@ -887,7 +887,11 @@ def failure_swallowed(user, doc):
 ";
     let out = except_run(body, &["failure_swallowed"]);
     assert_eq!(out.state("straight"), &PROOF);
-    assert_try_gap(&out, "failure_swallowed");
+    assert!(!out.proves("failure_swallowed"));
+    assert_eq!(
+        out.state("failure_swallowed"),
+        &TaskState::Resolved(ResolvedClass::StaticCandidate)
+    );
 }
 
 #[test]
