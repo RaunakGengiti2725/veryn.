@@ -1297,17 +1297,15 @@ fn python_block_shadow_kill_test() {
     }
 }
 
-// Known gap, fail-closed: a nested-suite loader assignment reads the imported
-// `db`, a name declared outside its function, so the resolver gives the
-// assignment gap file reach and every function in the file stays Unknown.
-// Pinned so that a change is reviewed.
+// A nested loader reads the imported receiver. Only its own function
+// remains unsupported, even when the suite contains two loader calls.
 #[test]
-fn python_nested_loader_assignment_stays_file_wide() {
+fn python_nested_loader_assignment_is_confined_to_its_function() {
     for trigger in &NESTED_SUITE_TRIGGERS[2..] {
         let out = conformance_with(trigger);
-        for function in ["straight", "wrong_resource", py_defined(trigger)[0]] {
-            py_unknown(&out, function, &[Cause::UnsupportedConstruct]);
-        }
+        assert_eq!(out.state("straight"), &PROOF, "{trigger}");
+        assert_eq!(out.state("wrong_resource"), &MISS, "{trigger}");
+        py_unknown(&out, py_defined(trigger)[0], &[Cause::UnsupportedConstruct]);
     }
 }
 

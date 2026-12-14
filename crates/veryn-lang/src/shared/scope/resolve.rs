@@ -331,10 +331,44 @@ fn marker(token: &str) -> bool {
             .any(|m| tokens(m.as_bytes()).any(|t| t == token))
 }
 
+/// Only the receiver in a plain local assignment such as
+/// `doc = db.load_document(id)` is a read eligible for the exception.
+/// Follow direct children so a target base or a nested write cannot qualify.
+fn python_read_receiver(t: &Tree<'_>, i: usize, local: impl Fn(&str) -> bool) -> Option<usize> {
+    if !t.python || t.syntax(i) != "assignment" {
+        return None;
+    }
+    let &[target, equals, call] = t.children[i].as_slice() else {
+        return None;
+    };
+    let &[callee, args] = t.children[call].as_slice() else {
+        return None;
+    };
+    let &[receiver, dot, property] = t.children[callee].as_slice() else {
+        return None;
+    };
+    let is = |j: usize, role, syntax| t.ops[j].role == role && t.syntax(j) == syntax;
+    (is(target, Role::Target, "identifier")
+        && local(t.text(target))
+        && is(equals, Role::Token, "=")
+        && is(call, Role::Value, "call")
+        && is(callee, Role::Callee, "attribute")
+        && is(receiver, Role::Receiver, "identifier")
+        && is(dot, Role::Token, ".")
+        && is(property, Role::Property, "identifier")
+        && is(args, Role::Arguments, "argument_list")
+        && t.children[args].iter().all(|&j| {
+            is(j, Role::Argument, "identifier")
+                || (t.ops[j].role == Role::Token && matches!(t.syntax(j), "(" | "," | ")"))
+        }))
+    .then_some(receiver)
+}
+
 /// Assigns each gap its reach. A gap is `Owner(F)` only when it sits in a
 /// plain function F (no method, no class ancestor), names no marker, F's
 /// subtree has no `global` or `nonlocal` statement, and every token in its
-/// text either is declared nowhere outside F or resolves inside F. A gap is
+/// text either is declared nowhere outside F or resolves inside F. A Python assignment
+/// may also read an external receiver as described above. A gap is
 /// `Value` only for an intrinsic JSX element with literal attributes and
 /// text. Everything else stays `File`.
 fn reach(t: &Tree<'_>, m: &MappedUnit, table: &mut Table, scopes: &[usize]) {
@@ -412,6 +446,16 @@ fn reach(t: &Tree<'_>, m: &MappedUnit, table: &mut Table, scopes: &[usize]) {
         };
         let confined = owner.filter(|&f| {
             let i = g.operation.unwrap_or(0);
+            let local = |name: &str| {
+                table
+                    .lookup(Some(scopes[i]), name)
+                    .is_some_and(|d| within(scope_def[table.declared_in[d]], f))
+            };
+            let receiver = if g.reason == Reason::Unsupported {
+                python_read_receiver(t, i, local)
+            } else {
+                None
+            };
             plain(f)
                 && !scope_statement(f)
                 && tokens(&t.source.as_bytes()[t.ops[i].span.clone()]).all(|tok| {
@@ -422,9 +466,10 @@ fn reach(t: &Tree<'_>, m: &MappedUnit, table: &mut Table, scopes: &[usize]) {
                         &*decl.key.name == tok && !within(scope_def[table.declared_in[d]], f)
                     });
                     !outside
-                        || table
-                            .lookup(Some(scopes[i]), tok)
-                            .is_some_and(|d| within(scope_def[table.declared_in[d]], f))
+                        || local(tok)
+                        // Both slices borrow the source. Match the exact occurrence,
+                        // not another token with the same spelling.
+                        || receiver.is_some_and(|j| std::ptr::eq(tok, t.text(j)))
                 })
         });
         reaches.push(match confined {
