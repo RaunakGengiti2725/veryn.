@@ -282,6 +282,21 @@ impl Table {
     }
 }
 
+/// A subscript callee (or one of its brackets) inside a function body.
+fn local_callee(t: &Tree<'_>, i: usize, function: &[usize]) -> bool {
+    let callee = |j: usize| {
+        matches!(
+            (t.syntax(j), t.ops[j].parent.map(|p| t.syntax(p))),
+            ("subscript", Some("call")) | ("subscript_expression", Some("call_expression"))
+        ) && t.ops[j].role == Role::Callee
+    };
+    function[i] != 0
+        && (callee(i)
+            || (matches!(t.syntax(i), "[" | "]")
+                && t.ops[i].role == Role::Token
+                && t.ops[i].parent.is_some_and(callee)))
+}
+
 fn pattern_node(syntax: &str) -> bool {
     matches!(
         syntax,
@@ -504,6 +519,9 @@ pub(super) fn collect(m: &MappedUnit, bytes: &[u8]) -> Result<Lexical, UnknownCa
                         == 1
                     && t.child(i, Role::Target)
                         .is_some_and(|j| t.syntax(j) == "identifier") => {}
+            // A computed callee inside a function has no binding effect.
+            // The function itself still lowers it as a dynamic call.
+            Kind::Unsupported if local_callee(&t, i, &function) => {}
             Kind::Unsupported => table.gap(i, Reason::Unsupported),
             _ => {}
         }

@@ -95,6 +95,7 @@ pub fn report(
         &mut scopes,
         &summaries,
     )?;
+    located_binder_unknowns(path, &mut report);
     let operations = &lowered.inventory.mapped.operations;
     for &op in &lowered.unindexed {
         let at = operations.get(op).map(|op| Coord {
@@ -110,6 +111,35 @@ pub fn report(
     }
     report.sort();
     Ok(report)
+}
+
+/// Causes the sink binder derives from the call's own arguments. Only these
+/// get a record located at the finding: a finding-located record for any
+/// other cause (a lowering gap, a depth cap) would hide a missing gap location.
+const BINDER_CAUSES: [UnknownCause; 3] = [
+    UnknownCause::UnresolvedSql,
+    UnknownCause::UnsupportedSql,
+    UnknownCause::UnboundResource,
+];
+
+/// One located unknown record per binder cause of each Unknown finding, at the
+/// finding's own site. Reporting only: no task state or coverage changes.
+fn located_binder_unknowns(path: &RepoPath, report: &mut Report) {
+    let mut records = Vec::new();
+    for finding in &report.obligations {
+        let veryn_core::task::TaskState::Unknown(causes) = &finding.task.state else {
+            continue;
+        };
+        for cause in causes.iter().filter(|c| BINDER_CAUSES.contains(c)) {
+            records.push(Unknown {
+                path: path.clone(),
+                cause: *cause,
+                function: Some(finding.task.obligation.site.function().clone()),
+                at: Some(finding.at.clone()),
+            });
+        }
+    }
+    report.unknowns.extend(records);
 }
 
 /// Function coverage and unsupported points, as the TypeScript route reports
