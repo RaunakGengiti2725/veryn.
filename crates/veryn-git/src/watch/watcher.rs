@@ -120,9 +120,9 @@ pub struct Watcher {
     next_sequence: Option<u64>,
     /// Paths to walk to in the next reconcile. Used only while `Trusted`.
     pending: BTreeSet<RepoPath>,
-    /// The root directory and the policy file as they were just before the last
-    /// full capture.
-    anchors: refresh::Anchors,
+    /// The root directory, by device and inode, as it was just before the last full
+    /// capture.
+    captured_root: Option<(u64, u64)>,
     /// Reconciles answered without a full capture since the last one.
     partial_reconciles: usize,
     last_now: Option<SystemTime>,
@@ -157,7 +157,7 @@ impl Watcher {
             started_since_capture: false,
             next_sequence: None,
             pending: BTreeSet::new(),
-            anchors: refresh::Anchors::default(),
+            captured_root: None,
             partial_reconciles: 0,
             last_now: None,
         })
@@ -242,13 +242,7 @@ impl Watcher {
     /// with the number the watcher expects: a difference means the last events were
     /// lost, which no later event has shown yet.
     pub fn poll(&mut self, source: &mut dyn ChangeSource) {
-        // A source that watches another directory than the last one polled is
-        // another source: what the old one said about being live does not carry over.
-        let watched = source.watched_root();
-        if watched != self.source_root {
-            self.source_root = watched;
-            self.fail_source();
-        }
+        self.source_root = source.watched_root();
         // shortcut: trusts the source to run dry (both sources here are bounded
         // queues); add a per-poll limit if an unbounded source ever exists.
         while let Some(event) = source.next_event() {
@@ -276,15 +270,13 @@ impl Watcher {
         if self.partial_reconciles >= self.limits.max_trusted_reconciles {
             self.degrade(DegradedReason::StalenessBound);
         }
-        let anchors = self.check_root();
-        // The policy file was replaced, removed, created or rewritten since the last
-        // capture. Capture reads it by its own rules, and an event for it may never
-        // come (a save by rename is reported under the temporary name). Its bytes are
-        // compared as well as its identity: a rewrite in place keeps the identity,
-        // and the identity is read just before a capture, not during it.
-        let policy_changed = anchors.policy != self.anchors.policy
-            || !refresh::policy_matches(&self.target(), &self.tracked);
-        if self.reliability != Reliability::Trusted || policy_changed {
+        self.check_root();
+        // The policy file is capture's to read, and an event for it may never come (a
+        // save by rename is reported under the temporary name, a rewrite in place
+        // perhaps not at all). So its bytes are compared with the captured ones.
+        if self.reliability != Reliability::Trusted
+            || !refresh::policy_matches(&self.target(), &self.tracked)
+        {
             return self.full(clock);
         }
         self.partial_reconciles = self.partial_reconciles.saturating_add(1);
@@ -314,21 +306,20 @@ impl Watcher {
         self.full(clock)
     }
 
-    /// Reads the anchors and compares the root with the one of the last full capture.
-    /// Another directory at the root's path means a source that started before the
-    /// change has been watching a directory that is no longer the root: it counts as
-    /// failed until it starts again.
-    fn check_root(&mut self) -> refresh::Anchors {
-        let anchors = refresh::anchors(&self.target());
-        let moved = self.reconciled && anchors.root != self.anchors.root;
+    /// Compares the root with the one of the last full capture. Another directory at
+    /// the root's path means a source that started before the change has been
+    /// watching a directory that is no longer the root: it counts as failed until it
+    /// starts again.
+    fn check_root(&mut self) {
+        let root = refresh::root_identity(&self.target());
+        let moved = self.reconciled && root != self.captured_root;
         // A source that says what it watches is believed only while that is the root.
         let elsewhere = self
             .source_root
-            .is_some_and(|watched| Some(watched.0) != anchors.root);
+            .is_some_and(|watched| Some(watched.0) != root);
         if elsewhere || (moved && self.source_root.is_none() && !self.started_since_capture) {
             self.fail_source();
         }
-        anchors
     }
 
     /// A live source turns out not to be one for this root.
@@ -372,7 +363,7 @@ impl Watcher {
         self.pending.clear();
         // Read before the capture: a replacement during it then shows as a difference
         // at the next reconcile.
-        let anchors = refresh::anchors(&self.target());
+        let root = refresh::root_identity(&self.target());
         let tracked = match refresh::full(&self.target()) {
             Ok(tracked) => tracked,
             Err(error) => {
@@ -381,7 +372,7 @@ impl Watcher {
             }
         };
         self.started_since_capture = false;
-        self.anchors = anchors;
+        self.captured_root = root;
         let changes = ChangeSet::between(&self.tracked, &tracked);
         self.tracked = tracked;
         self.reconciled = true;

@@ -762,6 +762,12 @@ fn a_policy_file_under_another_spelling_is_never_listed_as_an_entry() {
             .entries()
             .contains_key(&key("policy.toml"))
     );
+
+    // An event with no change behind it: still the policy file, not an entry.
+    source.push(SourceEvent::Changed("policy.toml".into()));
+    watcher.poll(&mut source);
+    assert!(watcher.reconcile(later()).unwrap().changes.is_empty());
+    assert_eq!(watcher.snapshot(), Some(&cold()));
 }
 
 /// A file became a directory and the only event is for a file inside it. The look

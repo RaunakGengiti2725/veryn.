@@ -392,6 +392,13 @@ fn a_root_under_the_second_view_of_the_data_volume_gets_its_events() {
         "firmlink",
     );
     assert_eq!(watcher.reliability(), Reliability::Trusted);
+    // And an event names a path the watcher can place under its own root.
+    write(&alias, "src/app.ts", "export const app = 3;\n");
+    let placed = settle(|| {
+        watcher.poll(&mut source);
+        watcher.pending().iter().any(|p| p.as_str() == "src/app.ts")
+    });
+    assert!(placed || !events_expected());
 }
 
 /// inotify adds the watch for a new directory after it has reported the directory.

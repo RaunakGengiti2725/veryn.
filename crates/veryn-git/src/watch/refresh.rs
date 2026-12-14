@@ -3,8 +3,8 @@
 //! The walk is never cleverer than capture. It answers only what its reads prove
 //! equal to a fresh capture and otherwise returns `None`, on which the caller runs a
 //! full capture. It hands over when:
-//! - the root as given no longer resolves to the watcher's root, or the policy file
-//!   is gone, has appeared, or is not a regular file with one name;
+//! - (checked by the caller before every walk) the root is another directory, or the
+//!   policy file does not hold the captured bytes;
 //! - a tracked item is missing from a directory on the way and is not pending;
 //! - a segment resolves without being listed under exactly its bytes (another case
 //!   or Unicode normal form), or a segment on the way is a symlink or a file;
@@ -110,27 +110,12 @@ fn root_is_current(target: &Target<'_>) -> Result<(), CaptureError> {
     Ok(())
 }
 
-/// What must stay the same file between two full captures for an answer from single
-/// paths to mean anything: the root directory and the policy file, each by device and
-/// inode. `None` for one that is absent, cannot be examined, or on a platform without
-/// inode numbers.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(super) struct Anchors {
-    /// The directory the given root leads to, followed through symlinks.
-    pub(super) root: Option<(u64, u64)>,
-    /// What is at the policy path, not followed.
-    pub(super) policy: Option<(u64, u64)>,
-}
-
-/// Reads the anchors as they are now: two `stat` calls.
-pub(super) fn anchors(target: &Target<'_>) -> Anchors {
-    let policy_at = target.root.join(target.policy.as_str());
-    Anchors {
-        root: fs::metadata(target.given).ok().and_then(|m| identity(&m)),
-        policy: fs::symlink_metadata(policy_at)
-            .ok()
-            .and_then(|m| identity(&m)),
-    }
+/// The directory the given root leads to now, by device and inode. It must stay the
+/// same directory between two full captures for an answer from single paths to mean
+/// anything. `None` when it cannot be examined, or on a platform without inode
+/// numbers.
+pub(super) fn root_identity(target: &Target<'_>) -> Option<(u64, u64)> {
+    fs::metadata(target.given).ok().and_then(|m| identity(&m))
 }
 
 /// Whether `path` is a symlink that leads to a regular file inside the root: a write
@@ -241,20 +226,15 @@ pub(super) fn paths(
     pending: &BTreeSet<RepoPath>,
     clock: Clock,
 ) -> Option<(Tracked, BTreeSet<RepoPath>, ChangeSet)> {
-    if !cfg!(unix) || root_is_current(target).is_err() {
+    if !cfg!(unix) {
         return None;
     }
-    // The policy file is capture's to read. All the walk needs is to know that it is
-    // where and what it was, and to recognise it under any name.
+    // The caller has just compared the policy file with the captured one. The walk
+    // only needs to recognise it under any name, so as not to list it as an entry.
     let policy_at = target.root.join(target.policy.as_str());
-    let policy_file = match (tracked.snapshot.policy(), fs::symlink_metadata(&policy_at)) {
-        (Some(_), Ok(meta)) if meta.file_type().is_file() && !has_other_names(&meta) => {
-            Some(identity(&meta)?)
-        }
-        (None, Err(e)) if e.kind() == io::ErrorKind::NotFound => None,
-        // Gone, appeared, a symlink, a directory, or hard-linked: capture decides.
-        _ => return None,
-    };
+    let policy_file = fs::symlink_metadata(policy_at)
+        .ok()
+        .and_then(|meta| identity(&meta));
     let mut walk = Walk {
         target,
         tracked,
