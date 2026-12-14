@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::Path;
 use std::process::Command;
@@ -54,6 +54,11 @@ pub struct S1Lane {
     pub rate: Option<f64>,
     pub wilson_low: Option<f64>,
     pub wilson_high: Option<f64>,
+    pub credible_n: usize,
+    pub families: usize,
+    pub credible_rate: Option<f64>,
+    pub credible_wilson_low: Option<f64>,
+    pub credible_wilson_high: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -156,6 +161,8 @@ pub fn wilson(k: usize, n: usize, z: f64) -> Option<(f64, f64)> {
 
 #[derive(Default)]
 struct LaneAcc {
+    credible_n: usize,
+    families: BTreeSet<String>,
     n_expected_static_candidate: usize,
     n_expected_unknown: usize,
     false_passes: usize,
@@ -174,30 +181,27 @@ struct LaneAcc {
 impl LaneAcc {
     fn to_s1(&self, lane: String, z: f64) -> S1Lane {
         let n = self.n_expected_static_candidate + self.n_expected_unknown;
-        if n == 0 {
-            S1Lane {
-                lane,
-                n: 0,
-                n_expected_static_candidate: 0,
-                n_expected_unknown: 0,
-                false_passes: None,
-                rate: None,
-                wilson_low: None,
-                wilson_high: None,
-            }
+        let raw = wilson(self.false_passes, n, z);
+        // Lanes share cases, so the pooled count is not a sample of independent trials.
+        let credible = if lane == "all" {
+            None
         } else {
-            let rate = (self.false_passes as f64) / (n as f64);
-            let (low, high) = wilson(self.false_passes, n, z).expect("n > 0");
-            S1Lane {
-                lane,
-                n,
-                n_expected_static_candidate: self.n_expected_static_candidate,
-                n_expected_unknown: self.n_expected_unknown,
-                false_passes: Some(self.false_passes),
-                rate: Some(rate),
-                wilson_low: Some(low),
-                wilson_high: Some(high),
-            }
+            wilson(self.false_passes, self.credible_n, z)
+        };
+        S1Lane {
+            lane,
+            n,
+            n_expected_static_candidate: self.n_expected_static_candidate,
+            n_expected_unknown: self.n_expected_unknown,
+            false_passes: (n > 0).then_some(self.false_passes),
+            rate: raw.map(|_| self.false_passes as f64 / n as f64),
+            wilson_low: raw.map(|v| v.0),
+            wilson_high: raw.map(|v| v.1),
+            credible_n: self.credible_n,
+            families: self.families.len(),
+            credible_rate: credible.map(|_| self.false_passes as f64 / self.credible_n as f64),
+            credible_wilson_low: credible.map(|v| v.0),
+            credible_wilson_high: credible.map(|v| v.1),
         }
     }
 
@@ -228,6 +232,8 @@ impl LaneAcc {
     }
 
     fn merge_into(&self, dst: &mut Self) {
+        dst.credible_n += self.credible_n;
+        dst.families.extend(self.families.iter().cloned());
         dst.n_expected_static_candidate += self.n_expected_static_candidate;
         dst.n_expected_unknown += self.n_expected_unknown;
         dst.false_passes += self.false_passes;
@@ -246,12 +252,83 @@ impl LaneAcc {
     }
 }
 
+pub fn credible_negatives(
+    rows: &[ScoreRow],
+    controls: &BTreeMap<String, Vec<String>>,
+) -> BTreeSet<(String, String)> {
+    let mut expected = BTreeMap::new();
+    let mut established = BTreeSet::new();
+    for row in rows {
+        expected.insert(&row.scenario, row.expected);
+        if matches!(
+            row.observed,
+            ObservedOutcome::Reported {
+                verdict: EvidenceClass::EstablishedUnderModel,
+                ..
+            }
+        ) && row.conformance_state == "Passed"
+        {
+            established.insert((&row.lane, &row.scenario));
+        }
+    }
+    let mut credible = BTreeSet::new();
+    for row in rows {
+        if row.expected == ExpectedVerdict::EstablishedUnderModel
+            || row.observed == ObservedOutcome::NotRun
+        {
+            continue;
+        }
+        let mut has_positive = false;
+        let paired = controls.get(&row.scenario).is_some_and(|ids| {
+            ids.iter().all(|id| match expected.get(id) {
+                None => false,
+                Some(ExpectedVerdict::EstablishedUnderModel) => {
+                    has_positive = true;
+                    established.contains(&(&row.lane, id))
+                }
+                Some(_) => true,
+            })
+        });
+        if is_false_pass(row.expected, &row.observed) || (paired && has_positive) {
+            credible.insert((row.lane.clone(), row.scenario.clone()));
+        }
+    }
+    credible
+}
+
+fn family(id: &str) -> &str {
+    match id.rsplit_once("_c") {
+        Some((base, suffix))
+            if !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_digit()) =>
+        {
+            base
+        }
+        _ => id,
+    }
+}
+
+#[allow(dead_code)] // Unpaired callers retain the original scoring interface.
 pub fn score_rows(lanes_order: &[String], rows: &[ScoreRow], z: f64) -> ScoreSummary {
+    score_rows_paired(lanes_order, rows, &BTreeMap::new(), z)
+}
+
+pub fn score_rows_paired(
+    lanes_order: &[String],
+    rows: &[ScoreRow],
+    controls: &BTreeMap<String, Vec<String>>,
+    z: f64,
+) -> ScoreSummary {
     let mut by_lane: BTreeMap<&str, LaneAcc> = BTreeMap::new();
     for lane in lanes_order {
         by_lane.entry(lane.as_str()).or_default();
     }
 
+    let credible = credible_negatives(rows, controls);
+    for (lane, scenario) in &credible {
+        let acc = by_lane.entry(lane).or_default();
+        acc.credible_n += 1;
+        acc.families.insert(family(scenario).to_owned());
+    }
     let mut offending = Vec::new();
     for row in rows {
         let acc = by_lane.entry(row.lane.as_str()).or_default();
@@ -475,6 +552,16 @@ pub fn render_s1_line(meta: &RunMeta, s1: &[S1Lane]) -> String {
         push_opt_f64_4(&mut out, row.wilson_low);
         out.push_str(",\"wilson_high\":");
         push_opt_f64_4(&mut out, row.wilson_high);
+        let _ = write!(
+            out,
+            ",\"credible_n\":{},\"families\":{},\"credible_rate\":",
+            row.credible_n, row.families
+        );
+        push_opt_f64_4(&mut out, row.credible_rate);
+        out.push_str(",\"credible_wilson_low\":");
+        push_opt_f64_4(&mut out, row.credible_wilson_low);
+        out.push_str(",\"credible_wilson_high\":");
+        push_opt_f64_4(&mut out, row.credible_wilson_high);
         out.push('}');
     }
     push_envelope_suffix(&mut out, meta);
