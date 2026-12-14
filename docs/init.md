@@ -104,7 +104,11 @@ The end of the draft may list:
 3. Replace every `EDIT` value. For a guard, set the real `kind` and the predicate and
    argument roles it establishes. For a sink, add either the SQL form (`sql_arg`,
    `params_arg`, `dialect` and `[sink.tables.<table>]`) or an explicit action and
-   resource. For an entrypoint, set the parameter that holds the acting user.
+   resource. In a SQL table, set `alternate_keys = ["slug"]` only after confirming
+   that each column uniquely identifies a row and the guard accepts that identifier.
+   The binder tries `key` first, then the listed columns in order. A guard on a
+   different value does not cover the lookup. INSERT still uses only `parent_key`.
+   For an entrypoint, set the parameter that holds the acting user.
 4. Add the predicates, loaders and implications your project needs. init never proposes
    them.
 5. Save the result as `policy.toml` and run `veryn analyze <dir>`.

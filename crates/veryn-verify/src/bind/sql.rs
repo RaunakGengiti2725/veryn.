@@ -11,7 +11,7 @@ use veryn_lang::{sql, ts::lower::LiteralKind};
 use super::{Scope, input::CallRecord};
 use crate::{
     perm::compile::{self, Evaluation, Resource, Sink},
-    policy::{Dialect, PolicyRule, SqlSink, StatementKind},
+    policy::{Dialect, PolicyRule, SinkTable, SqlSink, StatementKind},
 };
 
 fn cause(error: sql::Error) -> Cause {
@@ -56,12 +56,25 @@ fn kind(parsed: &sql::Parsed) -> StatementKind {
     }
 }
 
-fn placeholder(parsed: &sql::Parsed, key: &str) -> Result<u32, Cause> {
-    let slot = match parsed.kind() {
-        sql::Kind::Insert => sql::extract_parent(parsed, key),
-        _ => sql::extract(parsed, key),
+// Only a missing usable equality allows fallback. In particular, an
+// ambiguous key or unsupported marker must not be hidden by another key.
+fn binding(parsed: &sql::Parsed, target: &SinkTable) -> Result<(String, u32, bool), Cause> {
+    if parsed.kind() == sql::Kind::Insert {
+        let parent = target.parent_key.as_ref().ok_or(Cause::UnsupportedSql)?;
+        let slot = sql::extract_parent(parsed, parent).map_err(cause)?;
+        return Ok((parent.clone(), placeholder(slot)?, false));
     }
-    .map_err(cause)?;
+    for column in std::iter::once(&target.key).chain(&target.alternate_keys) {
+        match sql::extract(parsed, column) {
+            Ok(slot) => return Ok((column.clone(), placeholder(slot)?, column != &target.key)),
+            Err(sql::Error::MissingKey) => continue,
+            Err(error) => return Err(cause(error)),
+        }
+    }
+    Err(Cause::UnboundResource)
+}
+
+fn placeholder(slot: usize) -> Result<u32, Cause> {
     u32::try_from(slot)
         .ok()
         .and_then(|n| n.checked_add(1))
@@ -170,14 +183,7 @@ impl Scope<'_> {
             return Ok(None);
         };
 
-        // An INSERT creates the row, so it is checked on the declared parent
-        // key, never on the row key. Without one it stays unsupported.
-        let column = match parsed.kind() {
-            sql::Kind::Insert => target.parent_key.as_ref().ok_or(Cause::UnsupportedSql),
-            _ => Ok(&target.key),
-        };
-        let bound = column.and_then(|column| Ok((column.clone(), placeholder(&parsed, column)?)));
-        let (column, placeholder) = match bound {
+        let (column, placeholder, alternate) = match binding(&parsed, target) {
             Ok(bound) => bound,
             Err(error) => {
                 causes.insert(error);
@@ -199,6 +205,7 @@ impl Scope<'_> {
                 index,
                 table,
                 column,
+                alternate,
                 placeholder,
             };
             if args.len() != from as usize + parsed.slots() {
@@ -228,6 +235,7 @@ impl Scope<'_> {
             index: params_arg,
             table,
             column,
+            alternate,
             placeholder,
         };
         match params(f, values, literal(params_arg), parsed.slots()) {

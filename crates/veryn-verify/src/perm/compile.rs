@@ -50,6 +50,8 @@ pub enum Resource {
         index: u32,
         table: String,
         column: String,
+        /// Alternate identifiers require the exact value even for a field read.
+        alternate: bool,
         placeholder: u32,
     },
 }
@@ -328,7 +330,11 @@ fn bind<'a>(
                 .get(&sink.at)?
                 .get(&(value, Field::new(field)))?
         }
-        Resource::SqlKey { column, .. } => {
+        Resource::SqlKey {
+            column,
+            alternate: false,
+            ..
+        } => {
             if let Some(ValueKey::Proj { base, field, .. }) = vn.value_key(value)
                 && field.as_str() == column
                 && analysis
@@ -842,7 +848,11 @@ pub(crate) fn describe_sink(
                 .ok_or(UnknownCause::UnboundResource)?,
             Some(value),
         ),
-        Resource::SqlKey { column, .. } => match vn.value_key(value) {
+        Resource::SqlKey {
+            column,
+            alternate: false,
+            ..
+        } => match vn.value_key(value) {
             Some(ValueKey::Proj { base, field, .. })
                 if field.as_str() == column
                     && known.and_then(|known| known.get(&(*base, field.clone())))
@@ -852,7 +862,10 @@ pub(crate) fn describe_sink(
             }
             _ => (value, None),
         },
-        Resource::Argument { field: None, .. } => (value, None),
+        Resource::Argument { field: None, .. }
+        | Resource::SqlKey {
+            alternate: true, ..
+        } => (value, None),
     };
     let (index, field) =
         param_field(root_of(vn, resource)).ok_or(UnknownCause::InterproceduralNotSupported)?;
