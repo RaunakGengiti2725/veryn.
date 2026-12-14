@@ -1041,11 +1041,14 @@ fn entry_extent(
         return Err(format!("{} declarations of {entry}", decls.len()));
     };
     let from = decl + lang.decl.len();
+    // A declaration starts at its `async` keyword when it has one: the indexed
+    // definition of an async function spans that keyword.
+    let start = |at: usize| at - usize::from(src[..at].ends_with("async ")) * "async ".len();
     let end = tokens(lang, src, from..owner.end, lang.decl)
         .first()
-        .copied()
+        .map(|&next| start(next))
         .unwrap_or(owner.end);
-    Ok((from, decl..end))
+    Ok((from, start(decl)..end))
 }
 
 /// The one active `head name` declaration in `range`, token-bounded.

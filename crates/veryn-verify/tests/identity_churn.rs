@@ -162,25 +162,28 @@ fn rename(text: &str, entry: &str, new: &str) -> String {
 
 impl Case {
     fn edited(&self, lane: &str, edit: &str) -> Report {
-        let (comment, pad, header, end, local, terminator) = if lane == "tree-sitter/python" {
-            (
-                "#",
-                "def veryn_churn_pad():\n    pass\n",
-                "def",
-                ':',
-                "    ",
-                "",
-            )
-        } else {
-            (
-                "//",
-                "function veryn_churn_pad() {}\n",
-                "export function",
-                '{',
-                "  const ",
-                ";",
-            )
-        };
+        let (comment, pad, header, awaited, end, local, terminator) =
+            if lane == "tree-sitter/python" {
+                (
+                    "#",
+                    "def veryn_churn_pad():\n    pass\n",
+                    "def",
+                    "async def",
+                    ':',
+                    "    ",
+                    "",
+                )
+            } else {
+                (
+                    "//",
+                    "function veryn_churn_pad() {}\n",
+                    "export function",
+                    "export async function",
+                    '{',
+                    "  const ",
+                    ";",
+                )
+            };
         let text = &self.text;
         let entry = &self.entry;
         let new = format!("{entry}_churned");
@@ -189,8 +192,12 @@ impl Case {
             "E2" => format!("{pad}{text}"),
             "E3" => format!("{text}\n{pad}"),
             "E4a" | "E4b" => {
-                let prefix = format!("{header} {entry}(");
-                let line = text.lines().find(|l| l.starts_with(&prefix)).unwrap();
+                // An awaited loader body is an async function.
+                let prefixes = [format!("{header} {entry}("), format!("{awaited} {entry}(")];
+                let line = text
+                    .lines()
+                    .find(|l| prefixes.iter().any(|p| l.starts_with(p.as_str())))
+                    .unwrap();
                 assert!(line.ends_with(end), "{lane} {entry}: unsupported header");
                 text.replacen(
                     line,

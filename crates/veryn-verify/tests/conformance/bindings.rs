@@ -62,11 +62,11 @@ pub(super) const S1_SOURCES: [(&str, &str); 2] = [("tsx", "cases.tsx"), ("typesc
 pub(super) const S1_PINS: [(&str, &str); 2] = [
     (
         "tsx",
-        "5cb301a5261adb21ecd35aa3c2873c03f921265b87b7d54c8b8e27aebda92c21",
+        "8d0c317d8127036c2d02cf8b521a339a33a22be2b047e33638cf929255158f9e",
     ),
     (
         "typescript",
-        "4d16591e8eef3f163abd45abeefe6d339ff9959bb0b67d3bf478625a44b9a063",
+        "1d8067fc48a6d06032c717baf34ca4ab6925fddf12aa1513124eec1a24ecc92b",
     ),
 ];
 
@@ -1252,7 +1252,7 @@ pub(super) const CONTEXT_PINS: [(&str, &str); 19] = [
     ),
     (
         "python",
-        "2e1d1ce821f5e542c4cad744cb5cb7e96dd8f73857b4b57bee191435e7daa3cd",
+        "c61a85eff44f35038ba85c51b21941a1436b251a9334cb956abcc4d3cf4ae1d8",
     ),
     (
         "ruby",
@@ -1268,11 +1268,11 @@ pub(super) const CONTEXT_PINS: [(&str, &str); 19] = [
     ),
     (
         "tsx",
-        "1f119df38daa97f77f8b6bb872982b5896fa6c4e2d14c17437738dbdcdcfc012",
+        "07488c02a92b598209a5bce1b7051598e4ede8d229bd2889e8bc45e26354daed",
     ),
     (
         "typescript",
-        "5554d88614ee84a330f8341484e5b8444afb5b44a26bffdcd2a3ff6addd5f754",
+        "4941a0a998b58c738d7bc07dbd20b5574bacecfba4601feec439174cfb066a74",
     ),
 ];
 

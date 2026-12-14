@@ -16,17 +16,22 @@ use veryn_lang::{
 };
 use veryn_store::capture::{self, ProjectOptions};
 
-pub const USAGE: &str = "usage: veryn links <dir>";
+pub const USAGE: &str = "usage: veryn links [--rpc] <dir>";
 
 pub fn main(args: &[OsString]) -> ExitCode {
-    let root = match args {
-        [path] if !path.is_empty() && !path.as_encoded_bytes().starts_with(b"-") => Path::new(path),
-        _ => {
-            eprintln!("{USAGE}");
-            return ExitCode::from(64);
-        }
+    let (rpc, rest) = match args {
+        [flag, rest @ ..] if flag == "--rpc" => (true, rest),
+        _ => (false, args),
     };
-    match write_report(root) {
+    let [path] = rest else {
+        eprintln!("{USAGE}");
+        return ExitCode::from(64);
+    };
+    if path.is_empty() || path.as_encoded_bytes().starts_with(b"-") {
+        eprintln!("{USAGE}");
+        return ExitCode::from(64);
+    }
+    match write_report(Path::new(path), rpc) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
             eprintln!("veryn: {err}");
@@ -35,7 +40,7 @@ pub fn main(args: &[OsString]) -> ExitCode {
     }
 }
 
-fn write_report(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
+fn write_report(root: &Path, rpc: bool) -> Result<(), Box<dyn std::error::Error>> {
     let options = ProjectOptions::new(Arc::new(|path| match classify(path) {
         SourceKind::Grammar(g) => Some(SourceRoute::Grammar(GrammarId::new(g.id()).ok()?)),
         SourceKind::Declaration => Some(SourceRoute::Declaration),
@@ -60,12 +65,20 @@ fn write_report(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     let inputs: Vec<_> = files.iter().map(|(path, bytes)| (path, *bytes)).collect();
-    let mut report = links::scan(&inputs);
-    for lang in skipped {
-        *report.coverage.not_scanned.entry(lang).or_default() += 1;
-    }
-    io::stdout()
-        .lock()
-        .write_all(to_compact_document(&report).as_bytes())?;
+    let add_skipped = |coverage: &mut links::Coverage| {
+        for lang in skipped {
+            *coverage.not_scanned.entry(lang).or_default() += 1;
+        }
+    };
+    let document = if rpc {
+        let mut report = links::rpc::scan(&inputs);
+        add_skipped(&mut report.coverage);
+        to_compact_document(&report)
+    } else {
+        let mut report = links::scan(&inputs);
+        add_skipped(&mut report.coverage);
+        to_compact_document(&report)
+    };
+    io::stdout().lock().write_all(document.as_bytes())?;
     Ok(())
 }

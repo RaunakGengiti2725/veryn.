@@ -182,9 +182,11 @@ fn sql_direct_loader_partner_and_wrong_row_witnesses() {
             "Admin(u#0,id#0)"
         );
         let reverse = call("admin(u,row.id);", "id", PROOF);
+        // The loaded row whose current key projection is MUST-equal to the
+        // sink key is a candidate too.
         assert_eq!(
             reverse.task.requirement.candidates,
-            ["id#0".into(), "row#0.id@0".into()].into()
+            ["id#0".into(), "row#0".into(), "row#0.id@0".into()].into()
         );
         for (key, label, candidates) in [
             (
