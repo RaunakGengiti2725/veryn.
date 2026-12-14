@@ -9,6 +9,8 @@ mod overlay;
 mod parity;
 #[path = "capture/repository.rs"]
 mod repository;
+#[path = "capture/runner.rs"]
+mod runner;
 #[path = "capture/support.rs"]
 mod support;
 #[path = "capture/worktrees.rs"]

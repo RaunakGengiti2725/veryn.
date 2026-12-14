@@ -4,9 +4,15 @@
 //!
 //! See the crate docs for why the `git` binary is used and for the fixed environment.
 
-use std::io::{self, Read};
+use std::ffi::{OsStr, OsString};
+use std::fs;
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use crate::error::GitError;
 
@@ -26,7 +32,7 @@ const EMPTY_CONFIG: &str = "NUL";
 #[cfg(not(windows))]
 const EMPTY_CONFIG: &str = "/dev/null";
 
-/// The whole environment of every git process, besides `PATH`.
+/// The whole environment of every git process, besides the filtered `PATH`.
 const ENVIRONMENT: [(&str, &str); 8] = [
     ("LC_ALL", "C"),
     ("GIT_CONFIG_GLOBAL", EMPTY_CONFIG),
@@ -38,6 +44,84 @@ const ENVIRONMENT: [(&str, &str); 8] = [
     ("GIT_TERMINAL_PROMPT", "0"),
 ];
 
+/// The hooks directory override: a path that holds no hooks. Like [`EMPTY_CONFIG`] it
+/// is spelled for the platform.
+#[cfg(windows)]
+const NO_HOOKS: &str = "core.hooksPath=NUL";
+#[cfg(not(windows))]
+const NO_HOOKS: &str = "core.hooksPath=/dev/null";
+
+#[cfg(windows)]
+const GIT_FILE_NAME: &str = "git.exe";
+#[cfg(not(windows))]
+const GIT_FILE_NAME: &str = "git";
+
+/// How long a git command that prints a few lines may take. See [`Runtime`].
+pub const COMMAND_DEADLINE: Duration = Duration::from_secs(30);
+
+/// How long the recursive tree listing may take. It is the one command whose work
+/// grows with the repository.
+pub const LISTING_DEADLINE: Duration = Duration::from_secs(600);
+
+/// How long one blob may take to arrive from the batch process.
+pub const BLOB_DEADLINE: Duration = Duration::from_secs(30);
+
+/// Where git is looked up and how long it may take.
+///
+/// **Deadlines.** This is the only place in the crate that consults a clock. A git
+/// process is outside this program: a repository can make it block forever (a FIFO in
+/// place of a file git reads), and counting work, as analysis budgets do, cannot bound
+/// a process that does no work. So each git command, and each blob round-trip, has a
+/// wall-clock deadline. Passing it kills and reaps the process and gives
+/// [`GitError::Timeout`]. A deadline can only turn a capture into an error; it never
+/// selects or changes a result, and no time value reaches any output.
+///
+/// **Lookup.** `git` is resolved once to an absolute path from the absolute entries of
+/// `path`. Relative and empty entries are ignored, as is any entry inside the capture
+/// root, because git runs with the root as its working directory and such entries
+/// would name programs the repository supplies. The process gets a `PATH` holding
+/// only the entries that were kept.
+///
+/// Hidden: [`Runtime::from_environment`] is what every public entry point uses. Tests
+/// build other values to supply a `PATH` without changing the process environment and
+/// to shorten the deadlines.
+#[doc(hidden)]
+#[derive(Debug, Clone)]
+pub struct Runtime {
+    /// The `PATH` to resolve git from; `None` when the variable is unset.
+    pub path: Option<OsString>,
+    /// Deadline of a short command.
+    pub command_deadline: Duration,
+    /// Deadline of the tree listing.
+    pub listing_deadline: Duration,
+    /// Deadline of one blob round-trip.
+    pub blob_deadline: Duration,
+    /// When set, receives the process id of every git process started.
+    pub spawned: Option<Arc<Mutex<Vec<u32>>>>,
+}
+
+impl Runtime {
+    /// The caller's `PATH` and the documented deadlines.
+    pub fn from_environment() -> Self {
+        Self {
+            path: std::env::var_os("PATH"),
+            command_deadline: COMMAND_DEADLINE,
+            listing_deadline: LISTING_DEADLINE,
+            blob_deadline: BLOB_DEADLINE,
+            spawned: None,
+        }
+    }
+}
+
+/// Which limits a command runs under.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Bound {
+    /// A few short lines: [`SHORT_OUTPUT`] and the command deadline.
+    Short,
+    /// The tree listing: [`LISTING_OUTPUT`] and the listing deadline.
+    Listing,
+}
+
 /// Options before the subcommand of every git process. The configuration overrides
 /// win over the repository's own configuration.
 const GLOBAL_ARGUMENTS: [&str; 10] = [
@@ -48,7 +132,7 @@ const GLOBAL_ARGUMENTS: [&str; 10] = [
     "-c",
     "core.fsmonitor=false",
     "-c",
-    "core.hooksPath=/dev/null",
+    NO_HOOKS,
     "-c",
     "protocol.allow=never",
 ];
@@ -57,6 +141,11 @@ const GLOBAL_ARGUMENTS: [&str; 10] = [
 #[derive(Debug, Clone)]
 pub(crate) struct Git {
     root: PathBuf,
+    /// The absolute path of the git binary.
+    program: PathBuf,
+    /// The `PATH` given to git: the absolute entries outside the root.
+    path: OsString,
+    runtime: Runtime,
 }
 
 /// A finished command: its exit code (`None` after a signal) and standard output.
@@ -65,9 +154,26 @@ pub(crate) struct Finished {
     pub(crate) stdout: Vec<u8>,
 }
 
+/// A child process that is killed and reaped when dropped, on every path.
+struct Reaped(Child);
+
+impl Drop for Reaped {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 impl Git {
-    pub(crate) fn new(root: PathBuf) -> Self {
-        Self { root }
+    /// Resolves git for the canonical `root`.
+    pub(crate) fn new(root: PathBuf, runtime: &Runtime) -> Result<Self, GitError> {
+        let (program, path) = resolve(&root, runtime.path.as_deref())?;
+        Ok(Self {
+            root,
+            program,
+            path,
+            runtime: runtime.clone(),
+        })
     }
 
     pub(crate) fn root(&self) -> &Path {
@@ -75,74 +181,281 @@ impl Git {
     }
 
     /// A git command in the root with the fixed arguments, an environment holding only
-    /// [`ENVIRONMENT`] and `PATH`, and no standard input. Nothing is inherited, so no
-    /// variable of the caller (`GIT_DIR`, `GIT_INDEX_FILE`, as a hook exports them) can
-    /// point git elsewhere. Standard error is discarded: it is localized and never
-    /// parsed.
+    /// [`ENVIRONMENT`] and the filtered `PATH`, and no standard input. Nothing is
+    /// inherited, so no variable of the caller (`GIT_DIR`, `GIT_INDEX_FILE`, as a hook
+    /// exports them) can point git elsewhere. Standard error is discarded: it is
+    /// localized and never parsed.
     fn command(&self) -> Command {
-        let mut command = Command::new("git");
+        let mut command = Command::new(&self.program);
         command
             .current_dir(&self.root)
             .args(GLOBAL_ARGUMENTS)
             .env_clear()
-            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env("PATH", &self.path)
             .envs(ENVIRONMENT)
             .stdin(Stdio::null())
             .stderr(Stdio::null());
         command
     }
 
-    /// Runs `git <args>` to the end, whatever its exit code. At most `max_output`
-    /// bytes of standard output are kept in memory; a command that prints more is
-    /// killed and reported as [`GitError::OutputTooLarge`].
-    pub(crate) fn run(&self, args: &[&str], max_output: u64) -> Result<Finished, GitError> {
-        let mut child = self
-            .command()
-            .args(args)
-            .stdout(Stdio::piped())
-            .spawn()
-            .map_err(unavailable)?;
-        let mut stdout = Vec::new();
-        let read = match child.stdout.take() {
-            Some(pipe) => pipe
-                .take(max_output.saturating_add(1))
-                .read_to_end(&mut stdout),
-            None => Err(io::ErrorKind::BrokenPipe.into()),
-        };
-        if read.is_err() || stdout.len() as u64 > max_output {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(match read {
-                Err(e) => unavailable(e),
-                Ok(_) => GitError::OutputTooLarge,
-            });
+    fn spawn(&self, command: &mut Command) -> Result<Reaped, GitError> {
+        let child = command.spawn().map_err(unavailable)?;
+        if let Some(spawned) = &self.runtime.spawned
+            && let Ok(mut spawned) = spawned.lock()
+        {
+            spawned.push(child.id());
         }
-        let status = child.wait().map_err(unavailable)?;
-        Ok(Finished {
-            code: status.code(),
-            stdout,
-        })
+        Ok(Reaped(child))
     }
 
-    /// Starts `git cat-file --batch` with piped input and output. The caller bounds
-    /// what it reads and ends the process.
-    pub(crate) fn batch(&self) -> Result<Child, GitError> {
-        self.command()
-            .args(["cat-file", "--batch"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .map_err(unavailable)
+    /// Runs `git <args>` to the end, whatever its exit code. Output past the bound is
+    /// [`GitError::OutputTooLarge`]; a command still running at its deadline is
+    /// [`GitError::Timeout`]. Either way the process is killed and reaped.
+    pub(crate) fn run(
+        &self,
+        operation: &'static str,
+        args: &[&str],
+        bound: Bound,
+    ) -> Result<Finished, GitError> {
+        let (max_output, deadline) = match bound {
+            Bound::Short => (SHORT_OUTPUT, self.runtime.command_deadline),
+            Bound::Listing => (LISTING_OUTPUT, self.runtime.listing_deadline),
+        };
+        self.run_within(operation, args, max_output, deadline)
+    }
+
+    fn run_within(
+        &self,
+        operation: &'static str,
+        args: &[&str],
+        max_output: u64,
+        deadline: Duration,
+    ) -> Result<Finished, GitError> {
+        let expires = Instant::now() + deadline;
+        let mut child = self.spawn(self.command().args(args).stdout(Stdio::piped()))?;
+        let pipe = child.0.stdout.take().ok_or_else(broken_pipe)?;
+
+        // The read happens on a helper thread so this one can give up at the deadline.
+        // Killing the child closes the pipe, which ends the helper.
+        let (sender, receiver) = mpsc::channel();
+        thread::Builder::new()
+            .spawn(move || {
+                let mut stdout = Vec::new();
+                let read = pipe
+                    .take(max_output.saturating_add(1))
+                    .read_to_end(&mut stdout);
+                let _ = sender.send(read.map(|_| stdout));
+            })
+            .map_err(unavailable)?;
+        let stdout = match receiver.recv_timeout(deadline) {
+            Ok(Ok(stdout)) => stdout,
+            Ok(Err(error)) => return Err(unavailable(error)),
+            Err(_) => return Err(GitError::Timeout { operation }),
+        };
+        if stdout.len() as u64 > max_output {
+            return Err(GitError::OutputTooLarge);
+        }
+        // Output has ended; the exit normally follows at once.
+        loop {
+            if let Some(status) = child.0.try_wait().map_err(unavailable)? {
+                return Ok(Finished {
+                    code: status.code(),
+                    stdout,
+                });
+            }
+            if Instant::now() >= expires {
+                return Err(GitError::Timeout { operation });
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    /// Starts `git cat-file --batch`.
+    pub(crate) fn batch(&self) -> Result<Batch, GitError> {
+        let mut child = self.spawn(
+            self.command()
+                .args(["cat-file", "--batch"])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped()),
+        )?;
+        let stdin = child.0.stdin.take().ok_or_else(broken_pipe)?;
+        let stdout = child.0.stdout.take().ok_or_else(broken_pipe)?;
+        let (requests, incoming) = mpsc::channel();
+        let (outgoing, replies) = mpsc::channel();
+        thread::Builder::new()
+            .spawn(move || serve_batch(stdout, &incoming, &outgoing))
+            .map_err(unavailable)?;
+        Ok(Batch {
+            stdin: Some(stdin),
+            requests: Some(requests),
+            replies,
+            deadline: self.runtime.blob_deadline,
+            _child: child,
+        })
     }
 
     /// Checks that git is at least [`MINIMUM_VERSION`].
     pub(crate) fn check_version(&self) -> Result<(), GitError> {
-        let printed = self.run(&["version"], SHORT_OUTPUT)?;
+        let printed = self.run("version", &["version"], Bound::Short)?;
         match (printed.code, parse_version(&printed.stdout)) {
             (Some(0), Some(version)) if version >= MINIMUM_VERSION => Ok(()),
             _ => Err(GitError::UnsupportedGit),
         }
     }
+}
+
+/// One object asked of the batch process: the header git must answer with, and the
+/// number of content bytes that follow it.
+type BatchRequest = (Vec<u8>, u64);
+
+/// A running `git cat-file --batch`, answering one request at a time. Dropping it
+/// kills and reaps the process.
+pub(crate) struct Batch {
+    stdin: Option<ChildStdin>,
+    requests: Option<Sender<BatchRequest>>,
+    replies: Receiver<Option<Vec<u8>>>,
+    deadline: Duration,
+    // Declared last: the pipes above close before the process is killed and reaped.
+    _child: Reaped,
+}
+
+impl Batch {
+    /// Asks for object `name` and returns its content when git answers with exactly
+    /// `header` followed by `size` bytes; `None` for any other answer, after which the
+    /// batch answers nothing more. No answer by the deadline is [`GitError::Timeout`].
+    pub(crate) fn fetch(
+        &mut self,
+        name: &str,
+        header: String,
+        size: u64,
+    ) -> Result<Option<Vec<u8>>, GitError> {
+        let (Some(stdin), Some(requests)) = (self.stdin.as_mut(), self.requests.as_ref()) else {
+            return Ok(None);
+        };
+        if requests.send((header.into_bytes(), size)).is_err() {
+            return Ok(None);
+        }
+        // A request is one short line, far below a pipe's buffer, so this cannot block
+        // even when git is not reading.
+        let written = stdin
+            .write_all(format!("{name}\n").as_bytes())
+            .and_then(|()| stdin.flush());
+        if written.is_err() {
+            self.close();
+            return Ok(None);
+        }
+        match self.replies.recv_timeout(self.deadline) {
+            Ok(Some(bytes)) => Ok(Some(bytes)),
+            Ok(None) => {
+                self.close();
+                Ok(None)
+            }
+            Err(_) => {
+                self.close();
+                Err(GitError::Timeout {
+                    operation: "cat-file",
+                })
+            }
+        }
+    }
+
+    /// Stops talking to the process. It is killed when the batch drops.
+    fn close(&mut self) {
+        self.stdin = None;
+        self.requests = None;
+    }
+}
+
+/// The helper thread of a [`Batch`]: reads one answer per request until an answer is
+/// not the expected one or either side goes away.
+fn serve_batch(
+    stdout: ChildStdout,
+    requests: &Receiver<BatchRequest>,
+    replies: &Sender<Option<Vec<u8>>>,
+) {
+    let mut stdout = BufReader::new(stdout);
+    for (header, size) in requests {
+        let answer = read_answer(&mut stdout, &header, size);
+        let ended = answer.is_none();
+        if replies.send(answer).is_err() || ended {
+            return;
+        }
+    }
+}
+
+/// Reads `header`, then exactly `size` bytes and the newline git ends an object with.
+/// Nothing past the header is read unless the header is the expected one, so a tree
+/// that lies about a size cannot make this read more than the caller asked for.
+fn read_answer(stdout: &mut impl BufRead, header: &[u8], size: u64) -> Option<Vec<u8>> {
+    let mut line = Vec::with_capacity(header.len());
+    stdout
+        .by_ref()
+        .take(header.len() as u64)
+        .read_until(b'\n', &mut line)
+        .ok()?;
+    if line != header {
+        return None;
+    }
+    let mut bytes = Vec::with_capacity(usize::try_from(size).ok()?);
+    stdout.by_ref().take(size).read_to_end(&mut bytes).ok()?;
+    let mut end = [0_u8; 1];
+    stdout.read_exact(&mut end).ok()?;
+    (bytes.len() as u64 == size && end == *b"\n").then_some(bytes)
+}
+
+/// Finds git in the absolute entries of `path` that lie outside `root`, and returns
+/// its absolute path with the `PATH` those entries make. See [`Runtime`].
+fn resolve(root: &Path, path: Option<&OsStr>) -> Result<(PathBuf, OsString), GitError> {
+    let mut kept = Vec::new();
+    let mut program = None;
+    for directory in path.map(std::env::split_paths).into_iter().flatten() {
+        if !directory.is_absolute() {
+            continue;
+        }
+        // Canonical, so a link into the repository is seen for what it is.
+        let Ok(directory) = fs::canonicalize(&directory) else {
+            continue;
+        };
+        if directory.starts_with(root) {
+            continue;
+        }
+        if program.is_none() {
+            let candidate = directory.join(GIT_FILE_NAME);
+            if is_program_outside(&candidate, root) {
+                program = Some(candidate);
+            }
+        }
+        if !kept.contains(&directory) {
+            kept.push(directory);
+        }
+    }
+    let program = program.ok_or(GitError::GitUnavailable(io::ErrorKind::NotFound))?;
+    let path = std::env::join_paths(kept)
+        .map_err(|_| GitError::GitUnavailable(io::ErrorKind::InvalidInput))?;
+    Ok((program, path))
+}
+
+/// Whether `candidate` is, after following links, an executable regular file that is
+/// not inside `root`.
+fn is_program_outside(candidate: &Path, root: &Path) -> bool {
+    let Ok(real) = fs::canonicalize(candidate) else {
+        return false;
+    };
+    let Ok(meta) = fs::metadata(&real) else {
+        return false;
+    };
+    #[cfg(unix)]
+    let executable = {
+        use std::os::unix::fs::PermissionsExt;
+        meta.permissions().mode() & 0o111 != 0
+    };
+    #[cfg(not(unix))]
+    let executable = true;
+    meta.is_file() && executable && !real.starts_with(root)
+}
+
+fn broken_pipe() -> GitError {
+    GitError::GitUnavailable(io::ErrorKind::BrokenPipe)
 }
 
 fn unavailable(error: io::Error) -> GitError {
@@ -164,13 +477,18 @@ fn parse_version(output: &[u8]) -> Option<(u32, u32)> {
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
-    use std::ffi::OsStr;
 
     use super::*;
 
+    fn git() -> Git {
+        let root = fs::canonicalize(std::env::temp_dir()).unwrap();
+        Git::new(root, &Runtime::from_environment())
+            .expect("the git binary is required by these tests and was not found on PATH")
+    }
+
     #[test]
     fn the_environment_is_exactly_the_fixed_one() {
-        let git = Git::new(PathBuf::from("."));
+        let git = git();
         let command = git.command();
         let names: BTreeSet<_> = command.get_envs().map(|(name, _)| name).collect();
         let mut expected: BTreeSet<_> = ENVIRONMENT
@@ -182,19 +500,14 @@ mod tests {
         assert!(command.get_envs().all(|(_, value)| value.is_some()));
         let args: Vec<_> = command.get_args().collect();
         assert_eq!(args, GLOBAL_ARGUMENTS.map(OsStr::new));
+        assert!(Path::new(command.get_program()).is_absolute());
     }
 
     /// Run through the real binary: variables of the calling process do not reach git.
     #[test]
     fn nothing_is_inherited_from_the_calling_process() {
-        let git = Git::new(std::env::temp_dir());
-        let output = git
-            .command()
-            .args(["var", "-l"])
-            .stdout(Stdio::piped())
-            .output()
-            .expect("the git binary is required by these tests and could not be started");
-        let listed = String::from_utf8_lossy(&output.stdout);
+        let listed = git().run("var", &["var", "-l"], Bound::Short).unwrap();
+        let listed = String::from_utf8_lossy(&listed.stdout);
         // No user or system configuration is visible, only the command-line overrides.
         assert!(listed.contains("core.fsmonitor=false"), "{listed}");
         assert!(!listed.contains("user.name="), "{listed}");
@@ -202,13 +515,119 @@ mod tests {
     }
 
     #[test]
+    fn only_absolute_entries_outside_the_root_are_searched() {
+        let root = fs::canonicalize(std::env::temp_dir()).unwrap();
+        let not_found = Err(GitError::GitUnavailable(io::ErrorKind::NotFound));
+        let real = git();
+        let real_dir = real.program.parent().unwrap().to_owned();
+        let join = |parts: &[&OsStr]| std::env::join_paths(parts).unwrap();
+
+        assert_eq!(resolve(&root, None), not_found);
+        for path in ["", ".", "bin", "./node_modules/.bin", ":", "::."] {
+            assert_eq!(
+                resolve(&root, Some(OsStr::new(path))),
+                not_found,
+                "{path:?}"
+            );
+        }
+        // Relative and empty entries are dropped from the PATH git gets, too.
+        let mixed = join(&[
+            OsStr::new(""),
+            OsStr::new("."),
+            OsStr::new("./node_modules/.bin"),
+            real_dir.as_os_str(),
+            OsStr::new("/nonexistent-veryn-git-dir"),
+            real_dir.as_os_str(),
+        ]);
+        let (program, path) = resolve(&root, Some(&mixed)).unwrap();
+        assert_eq!(program, real.program);
+        assert_eq!(path, real_dir.as_os_str());
+        // An absolute entry inside the root is the repository's, not the user's.
+        assert_eq!(resolve(&real_dir, Some(real_dir.as_os_str())), not_found);
+    }
+
+    #[test]
     fn output_past_the_bound_is_an_error() {
-        let git = Git::new(std::env::temp_dir());
-        assert!(git.run(&["version"], SHORT_OUTPUT).is_ok());
+        let git = git();
+        assert!(git.run("version", &["version"], Bound::Short).is_ok());
         assert_eq!(
-            git.run(&["version"], 3).err(),
+            git.run_within("version", &["version"], 3, COMMAND_DEADLINE)
+                .err(),
             Some(GitError::OutputTooLarge)
         );
+    }
+
+    #[test]
+    fn a_batch_answer_must_be_exactly_the_expected_one() {
+        let mut stdout = BufReader::new(&b"abc blob 3\nxyz\n"[..]);
+        assert_eq!(
+            read_answer(&mut stdout, b"abc blob 3\n", 3).unwrap(),
+            b"xyz"
+        );
+        for (answer, header, size) in [
+            (&b"abc missing\n"[..], &b"abc blob 3\n"[..], 3),
+            (b"abc blob 9\nxyzxyzxyz\n", b"abc blob 3\n", 3),
+            (b"abc tree 3\nxyz\n", b"abc blob 3\n", 3),
+            (b"abc blob 3\nxy", b"abc blob 3\n", 3),
+            (b"abc blob 3\nxyzw", b"abc blob 3\n", 3),
+            (b"", b"abc blob 3\n", 3),
+        ] {
+            let mut stdout = BufReader::new(answer);
+            assert_eq!(read_answer(&mut stdout, header, size), None);
+        }
+    }
+
+    /// A program that never answers, in place of git: both kinds of call give up at
+    /// their deadline and leave no process behind.
+    #[cfg(unix)]
+    #[test]
+    fn a_silent_process_is_killed_at_the_deadline() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = git()
+            .root
+            .join(format!("veryn-git-silent-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let program = dir.join("silent");
+        fs::write(&program, "#!/bin/sh\nexec sleep 600\n").unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+        let spawned = Arc::new(Mutex::new(Vec::new()));
+        let mut silent = git();
+        silent.program = program;
+        silent.runtime.blob_deadline = Duration::from_millis(300);
+        silent.runtime.spawned = Some(Arc::clone(&spawned));
+
+        let started = Instant::now();
+        assert_eq!(
+            silent
+                .run_within("silent", &[], SHORT_OUTPUT, Duration::from_millis(300))
+                .err(),
+            Some(GitError::Timeout {
+                operation: "silent"
+            })
+        );
+        let mut batch = silent.batch().unwrap();
+        assert_eq!(
+            batch.fetch("abc", "abc blob 1\n".to_owned(), 1),
+            Err(GitError::Timeout {
+                operation: "cat-file"
+            })
+        );
+        // After a timeout the batch answers nothing more, without waiting again.
+        assert_eq!(batch.fetch("abc", "abc blob 1\n".to_owned(), 1), Ok(None));
+        drop(batch);
+        assert!(started.elapsed() < Duration::from_secs(60));
+
+        let spawned = spawned.lock().unwrap();
+        assert_eq!(spawned.len(), 2);
+        for pid in spawned.iter() {
+            let listed = Command::new("ps")
+                .args(["-p", &pid.to_string()])
+                .output()
+                .unwrap();
+            assert!(!listed.status.success(), "process {pid} was left behind");
+        }
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -216,6 +635,9 @@ mod tests {
         for (text, version) in [
             ("git version 2.54.0 (Apple Git-157)\n", Some((2, 54))),
             ("git version 2.45.1\n", Some((2, 45))),
+            ("git version 2.45.0.windows.1\n", Some((2, 45))),
+            ("git version 2.45.0-rc0\n", Some((2, 45))),
+            ("git version 2.45-rc0\n", Some((2, 45))),
             ("git version 2.9.rc1\n", Some((2, 9))),
             ("git version 3.0\n", Some((3, 0))),
             ("git version 2\n", None),
@@ -225,6 +647,6 @@ mod tests {
             assert_eq!(parse_version(text.as_bytes()), version, "{text}");
         }
         assert!((2, 9) < MINIMUM_VERSION && (3, 0) > MINIMUM_VERSION);
-        Git::new(std::env::temp_dir()).check_version().unwrap();
+        git().check_version().unwrap();
     }
 }

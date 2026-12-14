@@ -7,7 +7,7 @@ use std::path::Path;
 use veryn_store::capture::CaptureError;
 
 use crate::error::GitError;
-use crate::git::{Git, SHORT_OUTPUT};
+use crate::git::{Bound, Git, Runtime};
 
 /// A git object name: 40 (SHA-1) or 64 (SHA-256) lowercase hex digits.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -87,12 +87,18 @@ pub struct Repository {
 impl Repository {
     /// Opens the worktree whose top directory is `root`.
     pub fn open(root: &Path) -> Result<Self, GitError> {
+        Self::open_with(root, &Runtime::from_environment())
+    }
+
+    /// [`open`](Self::open) with the git lookup and deadlines of `runtime`.
+    #[doc(hidden)]
+    pub fn open_with(root: &Path, runtime: &Runtime) -> Result<Self, GitError> {
         let root = fs::canonicalize(root).map_err(|e| CaptureError::Root(e.kind()))?;
         let meta = fs::metadata(&root).map_err(|e| CaptureError::Root(e.kind()))?;
         if !meta.is_dir() {
             return Err(CaptureError::RootNotDirectory.into());
         }
-        let git = Git::new(root);
+        let git = Git::new(root, runtime)?;
         git.check_version()?;
         locate(&git)?;
         let head = resolve_head(&git)?;
@@ -119,13 +125,14 @@ impl Repository {
 fn locate(git: &Git) -> Result<(), GitError> {
     const OPERATION: &str = "rev-parse (locate)";
     let located = git.run(
+        OPERATION,
         &[
             "rev-parse",
             "--is-bare-repository",
             "--is-inside-work-tree",
             "--show-prefix",
         ],
-        SHORT_OUTPUT,
+        Bound::Short,
     )?;
     if located.code != Some(0) {
         return Err(GitError::NotARepository);
@@ -152,7 +159,11 @@ fn locate(git: &Git) -> Result<(), GitError> {
 /// Resolves `HEAD`. A branch is unborn only when git says its ref does not exist; a
 /// ref that exists but is broken, or names a missing object, is an error.
 fn resolve_head(git: &Git) -> Result<Head, GitError> {
-    let symbolic = git.run(&["symbolic-ref", "-q", "HEAD"], SHORT_OUTPUT)?;
+    let symbolic = git.run(
+        "symbolic-ref",
+        &["symbolic-ref", "-q", "HEAD"],
+        Bound::Short,
+    )?;
     let branch = match symbolic.code {
         Some(0) => Some(first_line(&symbolic.stdout)),
         // Exit code 1 with `-q`: `HEAD` is not a symbolic ref.
@@ -160,8 +171,9 @@ fn resolve_head(git: &Git) -> Result<Head, GitError> {
         _ => return Err(GitError::UnreadableHead),
     };
     let commit = git.run(
+        "rev-parse (HEAD)",
         &["rev-parse", "-q", "--verify", "HEAD^{commit}"],
-        SHORT_OUTPUT,
+        Bound::Short,
     )?;
     if commit.code == Some(0) {
         let id =
@@ -176,7 +188,11 @@ fn resolve_head(git: &Git) -> Result<Head, GitError> {
     };
     // `show-ref --exists` exits with 2 only when the ref does not exist.
     match git
-        .run(&["show-ref", "--exists", branch], SHORT_OUTPUT)?
+        .run(
+            "show-ref",
+            &["show-ref", "--exists", "--end-of-options", branch],
+            Bound::Short,
+        )?
         .code
     {
         Some(2) => Ok(Head::Unborn {

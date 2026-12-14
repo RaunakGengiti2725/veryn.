@@ -1,12 +1,9 @@
 //! The `HEAD` tree and its blobs, read from the object database.
 
-use std::io::{BufRead, BufReader, Read, Write};
-use std::process::{Child, ChildStdin, ChildStdout};
-
 use veryn_core::snapshot::CapturedPath;
 
 use crate::error::GitError;
-use crate::git::{Git, LISTING_OUTPUT};
+use crate::git::{Batch, Bound, Git};
 use crate::repo::ObjectId;
 
 /// What a tree entry is, from its mode.
@@ -37,8 +34,17 @@ const LIST: &str = "ls-tree";
 /// Every non-directory entry below `commit`'s tree, in git's order.
 pub(crate) fn list(git: &Git, commit: &ObjectId) -> Result<Vec<TreeEntry>, GitError> {
     let listed = git.run(
-        &["ls-tree", "-r", "-z", "-l", "--full-tree", commit.as_str()],
-        LISTING_OUTPUT,
+        LIST,
+        &[
+            "ls-tree",
+            "-r",
+            "-z",
+            "-l",
+            "--full-tree",
+            "--end-of-options",
+            commit.as_str(),
+        ],
+        Bound::Listing,
     )?;
     if listed.code != Some(0) {
         return Err(GitError::Command {
@@ -104,64 +110,20 @@ pub(crate) fn parse(output: &[u8]) -> Result<Vec<TreeEntry>, GitError> {
 }
 
 /// Reads blobs through one `git cat-file --batch` process, one request at a time.
-pub(crate) struct Blobs {
-    child: Child,
-    stdin: Option<ChildStdin>,
-    stdout: BufReader<ChildStdout>,
-}
+pub(crate) struct Blobs(Batch);
 
 impl Blobs {
     pub(crate) fn open(git: &Git) -> Result<Self, GitError> {
-        let mut child = git.batch()?;
-        let stdin = child.stdin.take();
-        let stdout = child
-            .stdout
-            .take()
-            .ok_or(GitError::GitUnavailable(std::io::ErrorKind::BrokenPipe))?;
-        Ok(Self {
-            child,
-            stdin,
-            stdout: BufReader::new(stdout),
-        })
+        git.batch().map(Self)
     }
 
     /// The bytes of blob `id`, which the tree lists with `size` bytes. Exactly `size`
     /// bytes are read, and only after git has confirmed the kind and the size, so a
     /// lying tree cannot make this read more than the caller's cap.
     pub(crate) fn read(&mut self, id: &ObjectId, size: u64) -> Result<Vec<u8>, GitError> {
-        self.read_checked(id, size)
+        self.0
+            .fetch(id.as_str(), format!("{id} blob {size}\n"), size)?
             .ok_or_else(|| GitError::Object(id.clone()))
-    }
-
-    fn read_checked(&mut self, id: &ObjectId, size: u64) -> Option<Vec<u8>> {
-        let stdin = self.stdin.as_mut()?;
-        stdin.write_all(format!("{id}\n").as_bytes()).ok()?;
-        stdin.flush().ok()?;
-
-        let expected = format!("{id} blob {size}\n");
-        let mut header = Vec::with_capacity(expected.len());
-        (&mut self.stdout)
-            .take(expected.len() as u64)
-            .read_until(b'\n', &mut header)
-            .ok()?;
-        if header != expected.as_bytes() {
-            return None;
-        }
-        let mut bytes = Vec::with_capacity(usize::try_from(size).ok()?);
-        (&mut self.stdout).take(size).read_to_end(&mut bytes).ok()?;
-        let mut end = [0_u8; 1];
-        self.stdout.read_exact(&mut end).ok()?;
-        (bytes.len() as u64 == size && end == *b"\n").then_some(bytes)
-    }
-}
-
-impl Drop for Blobs {
-    fn drop(&mut self) {
-        // After a failed read git may be blocked writing a blob nobody will read, so
-        // closing its input is not enough to end it.
-        self.stdin = None;
-        let _ = self.child.kill();
-        let _ = self.child.wait();
     }
 }
 

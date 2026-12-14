@@ -92,8 +92,13 @@ mod overlay;
 mod repo;
 mod tree;
 
+#[doc(hidden)]
+pub use capture::project_with;
 pub use capture::{GitCapture, capture, project};
 pub use error::GitError;
+#[doc(hidden)]
+pub use git::Runtime;
+pub use git::{BLOB_DEADLINE, COMMAND_DEADLINE, LISTING_DEADLINE};
 pub use overlay::{
     LinkTarget, LinkTargets, MAX_LINK_TARGET_BYTES, Overlay, OverlayError, Replacement,
 };

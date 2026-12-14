@@ -15,12 +15,20 @@ pub enum GitError {
     /// the errors of directory capture, unchanged.
     #[error(transparent)]
     Capture(#[from] CaptureError),
-    /// The `git` binary could not be started.
+    /// No `git` binary was found in the absolute entries of `PATH` outside the capture
+    /// root, or it could not be started.
     #[error("cannot run git: {0}")]
     GitUnavailable(io::ErrorKind),
     /// The installed git is older than 2.45, or its version cannot be read.
     #[error("git 2.45 or newer is required")]
     UnsupportedGit,
+    /// A git process did not finish by its deadline and was killed. A repository can
+    /// cause this, for example with a FIFO where git expects a file.
+    #[error("git {operation} did not finish in time")]
+    Timeout {
+        /// What was being read.
+        operation: &'static str,
+    },
     /// A git command printed more than this crate keeps in memory.
     #[error("git printed more output than capture accepts")]
     OutputTooLarge,

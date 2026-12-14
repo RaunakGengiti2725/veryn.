@@ -10,6 +10,7 @@ use veryn_store::capture::{self, ProjectOptions};
 
 use crate::base;
 use crate::error::GitError;
+use crate::git::Runtime;
 use crate::overlay::{LinkTarget, LinkTargets, MAX_LINK_TARGET_BYTES, Overlay};
 use crate::repo::{Head, Repository};
 
@@ -81,6 +82,17 @@ pub fn project(
     options: &ProjectOptions,
 ) -> Result<GitCapture, GitError> {
     capture(&Repository::open(root)?, policy, options)
+}
+
+/// [`project`] with the git lookup and deadlines of `runtime`.
+#[doc(hidden)]
+pub fn project_with(
+    root: &Path,
+    policy: &RepoPath,
+    options: &ProjectOptions,
+    runtime: &Runtime,
+) -> Result<GitCapture, GitError> {
+    capture(&Repository::open_with(root, runtime)?, policy, options)
 }
 
 /// [`project`] for a worktree that is already open.

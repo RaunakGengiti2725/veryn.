@@ -187,3 +187,23 @@ fn a_broken_head_is_an_error_not_an_unborn_branch() {
         GitError::NotARepository
     );
 }
+
+/// A branch name that looks like an option is passed to git as a name.
+#[test]
+fn a_branch_named_like_an_option_is_a_branch() {
+    let sandbox = Sandbox::new("option-branch");
+    let root = sandbox.init("r");
+    sandbox.git(&root, &["symbolic-ref", "HEAD", "refs/heads/--help"]);
+    assert_eq!(
+        Repository::open(&root).unwrap().head(),
+        &Head::Unborn {
+            branch: "refs/heads/--help".to_owned()
+        }
+    );
+    write(&root, "a.ts", "a");
+    sandbox.commit_all(&root, "one");
+    let repository = Repository::open(&root).unwrap();
+    assert!(
+        matches!(repository.head(), Head::Commit { branch: Some(branch), .. } if branch == "refs/heads/--help")
+    );
+}
