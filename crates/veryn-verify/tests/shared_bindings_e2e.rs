@@ -232,7 +232,7 @@ const JOINS: &[Row] = &[
         )
         .py(
             "admin(u, wsId)\nif flag:\n    ws = await fetch(wsId)\nelse:\n    ws = pick()\nexecute(\"UPDATE workspaces SET name=? WHERE id=?\", (name, ws.id))",
-            "11:5 Unknown{InterproceduralNotSupported, UnsupportedConstruct}",
+            "11:5 Unknown{UnsupportedConstruct}",
         )
         .py_differs("Python rebinding a name inside an if arm gaps the entry, which also makes the export table opaque, so the sink is Unknown"),
     Row::new("both-arms", SQLITE, Pinned)
@@ -242,7 +242,7 @@ const JOINS: &[Row] = &[
         )
         .py(
             "admin(u, wsId)\nif flag:\n    ws = await fetch(wsId)\nelse:\n    ws = await fetch(wsId)\nexecute(\"UPDATE workspaces SET name=? WHERE id=?\", (name, ws.id))",
-            "11:5 Unknown{InterproceduralNotSupported, UnsupportedConstruct}",
+            "11:5 Unknown{UnsupportedConstruct}",
         )
         .py_differs("Python rebinding a name inside an if arm gaps the entry, which also makes the export table opaque, so the sink is Unknown"),
 ];
@@ -254,7 +254,7 @@ const UNSUPPORTED: &[Row] = &[
     ),
     Row::new("U-fstring", SQLITE, Never).py(
         "admin(u, ws.id)\nexecute(f\"UPDATE workspaces SET name=? WHERE id={x}\", (name,))",
-        "7:5 Unknown{InterproceduralNotSupported, UnsupportedConstruct}",
+        "7:5 Unknown{UnsupportedConstruct}",
     ),
     Row::new("U-concat", SQLITE, Never)
         .ts(
@@ -263,7 +263,7 @@ const UNSUPPORTED: &[Row] = &[
         )
         .py(
             "admin(u, ws.id)\nexecute(\"UPDATE workspaces SET name=? \" + \"WHERE id=?\", (name, ws.id))",
-            "7:5 Unknown{InterproceduralNotSupported, UnsupportedConstruct}",
+            "7:5 Unknown{UnsupportedConstruct}",
         ),
     Row::new("U-variable", SQLITE, Never)
         .ts(
@@ -294,7 +294,7 @@ const UNSUPPORTED: &[Row] = &[
         ),
     Row::new("U-keyword", SQLITE, Never).py(
         "admin(u, ws.id)\nexecute(\"UPDATE workspaces SET name=? WHERE id=?\", params=(name, ws.id))",
-        "7:5 Unknown{InterproceduralNotSupported, UnsupportedConstruct}",
+        "7:5 Unknown{UnsupportedConstruct}",
     ),
     // An unlisted table: an unmodeled sink, no obligation (I4).
     Row::new("U-table", SQLITE, Never)
@@ -364,7 +364,7 @@ const OWNERS: &[Row] = &[
         .py_with(
             "require_publisher(u, doc)\npublish(doc)\nx.publish(doc)",
             "def other(d):\n    publish(d)\npublish(doc)\ndef gapped(d):\n    ys = [y for y in d]\n    publish(d)\n",
-            "7:5 Unknown{InterproceduralNotSupported}; 8:5 Unknown{InterproceduralNotSupported, OpaqueCall}; 10:5 Unknown{InterproceduralNotSupported}; 11:1 Unknown{InterproceduralNotSupported, UnsupportedConstruct}; 14:5 Unknown{InterproceduralNotSupported, UnsupportedConstruct}",
+            "7:5 Unknown{UnsupportedConstruct}; 8:5 Unknown{OpaqueCall, UnsupportedConstruct}; 10:5 Unknown{InterproceduralNotSupported}; 11:1 Unknown{InterproceduralNotSupported, UnsupportedConstruct}; 14:5 Unknown{InterproceduralNotSupported, UnsupportedConstruct}",
         ),
 ];
 

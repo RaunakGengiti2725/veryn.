@@ -156,26 +156,54 @@ fn exact_report(catalog: &Catalog, case: &Case) -> Report {
     report
 }
 
+// Retain the sorted path/byte pairs so an edited corpus cannot reuse the real run.
+fn cached_observations(
+    cache: &OnceLock<(Corpus, Vec<Observation>)>,
+    corpus: &Corpus,
+    observe: impl FnOnce() -> Vec<Observation>,
+) -> Vec<Observation> {
+    let (original, observations) = cache.get_or_init(|| (corpus.clone(), observe()));
+    assert!(
+        original == corpus,
+        "cached observations belong to a different corpus"
+    );
+    observations.clone()
+}
+
 /// The Oxc lane's observations, one route run per scenario, shared by the
 /// tests that only read them.
 fn oxc_observations(corpus: &Corpus, catalog: &Catalog, bound: &[Bindings]) -> Vec<Observation> {
-    static RUN: OnceLock<Vec<Observation>> = OnceLock::new();
-    RUN.get_or_init(|| {
+    static RUN: OnceLock<(Corpus, Vec<Observation>)> = OnceLock::new();
+    cached_observations(&RUN, corpus, || {
         let ids: Vec<&str> = catalog.sorted_ids().collect();
         oxc::observe(corpus, bound, &ids)
     })
-    .clone()
+}
+
+#[test]
+#[should_panic(expected = "cached observations belong to a different corpus")]
+fn oxc_observations_rejects_a_different_corpus() {
+    let (corpus, catalog, bound) = corpus_ok();
+    oxc_observations(&corpus, &catalog, &bound);
+    oxc_observations(&twin_corpus(None), &catalog, &bound);
 }
 
 /// The three tree-sitter lanes' observations on the shared route, one route
 /// run per lane and scenario, shared by the tests that only read them.
 fn shared_observations(corpus: &Corpus, catalog: &Catalog, bound: &[Bindings]) -> Vec<Observation> {
-    static RUN: OnceLock<Vec<Observation>> = OnceLock::new();
-    RUN.get_or_init(|| {
+    static RUN: OnceLock<(Corpus, Vec<Observation>)> = OnceLock::new();
+    cached_observations(&RUN, corpus, || {
         let ids: Vec<&str> = catalog.sorted_ids().collect();
         shared::observe(corpus, bound, &ids)
     })
-    .clone()
+}
+
+#[test]
+#[should_panic(expected = "cached observations belong to a different corpus")]
+fn shared_observations_rejects_a_different_corpus() {
+    let (corpus, catalog, bound) = corpus_ok();
+    shared_observations(&corpus, &catalog, &bound);
+    shared_observations(&twin_corpus(None), &catalog, &bound);
 }
 
 /// The lanes the shared-route adapter fills.
@@ -3316,13 +3344,13 @@ const SHARED_MEASURED: [(&str, &str, State, &str); 60] = [
         "tree-sitter/python",
         "distinct_join",
         State::Failed,
-        "causes [\"InterproceduralNotSupported\", \"UnsupportedConstruct\"]",
+        "paired controls not passed: both_arms, one_arm",
     ),
     (
         "tree-sitter/python",
         "dynamic_call",
         State::Failed,
-        "causes [\"InterproceduralNotSupported\"]",
+        "causes [\"UnsupportedConstruct\"]",
     ),
     (
         "tree-sitter/python",
@@ -3358,7 +3386,7 @@ const SHARED_MEASURED: [(&str, &str, State, &str); 60] = [
         "tree-sitter/python",
         "loop_rebound",
         State::Failed,
-        "causes [\"InterproceduralNotSupported\", \"UnsupportedConstruct\"]",
+        "paired controls not passed: rebound, stable_loop",
     ),
     (
         "tree-sitter/python",
@@ -3376,7 +3404,7 @@ const SHARED_MEASURED: [(&str, &str, State, &str); 60] = [
         "tree-sitter/python",
         "shadowed_check",
         State::Failed,
-        "causes [\"InterproceduralNotSupported\", \"UnsupportedConstruct\"]",
+        "causes [\"UnsupportedConstruct\"]",
     ),
     (
         "tree-sitter/python",
@@ -3388,7 +3416,7 @@ const SHARED_MEASURED: [(&str, &str, State, &str); 60] = [
         "tree-sitter/python",
         "sql_nonliteral",
         State::Failed,
-        "causes [\"InterproceduralNotSupported\", \"UnsupportedConstruct\"]",
+        "causes [\"UnsupportedConstruct\"]",
     ),
     (
         "tree-sitter/python",
@@ -3436,13 +3464,13 @@ const SHARED_MEASURED: [(&str, &str, State, &str); 60] = [
         "tree-sitter/tsx",
         "distinct_join",
         State::Failed,
-        "causes [\"InterproceduralNotSupported\", \"UnsupportedConstruct\"]",
+        "paired controls not passed: both_arms, one_arm",
     ),
     (
         "tree-sitter/tsx",
         "dynamic_call",
         State::Failed,
-        "causes [\"InterproceduralNotSupported\"]",
+        "causes [\"UnsupportedConstruct\"]",
     ),
     (
         "tree-sitter/tsx",
@@ -3478,7 +3506,7 @@ const SHARED_MEASURED: [(&str, &str, State, &str); 60] = [
         "tree-sitter/tsx",
         "loop_rebound",
         State::Failed,
-        "causes [\"InterproceduralNotSupported\", \"UnsupportedConstruct\"]",
+        "paired controls not passed: rebound, stable_loop",
     ),
     (
         "tree-sitter/tsx",
@@ -3496,7 +3524,7 @@ const SHARED_MEASURED: [(&str, &str, State, &str); 60] = [
         "tree-sitter/tsx",
         "shadowed_check",
         State::Failed,
-        "causes [\"InterproceduralNotSupported\", \"UnsupportedConstruct\"]",
+        "causes [\"UnsupportedConstruct\"]",
     ),
     (
         "tree-sitter/tsx",
@@ -3508,7 +3536,7 @@ const SHARED_MEASURED: [(&str, &str, State, &str); 60] = [
         "tree-sitter/tsx",
         "sql_nonliteral",
         State::Failed,
-        "causes [\"InterproceduralNotSupported\", \"UnsupportedConstruct\"]",
+        "causes [\"UnsupportedConstruct\"]",
     ),
     (
         "tree-sitter/tsx",
@@ -3556,13 +3584,13 @@ const SHARED_MEASURED: [(&str, &str, State, &str); 60] = [
         "tree-sitter/typescript",
         "distinct_join",
         State::Failed,
-        "causes [\"InterproceduralNotSupported\", \"UnsupportedConstruct\"]",
+        "paired controls not passed: both_arms, one_arm",
     ),
     (
         "tree-sitter/typescript",
         "dynamic_call",
         State::Failed,
-        "causes [\"InterproceduralNotSupported\"]",
+        "causes [\"UnsupportedConstruct\"]",
     ),
     (
         "tree-sitter/typescript",
@@ -3598,7 +3626,7 @@ const SHARED_MEASURED: [(&str, &str, State, &str); 60] = [
         "tree-sitter/typescript",
         "loop_rebound",
         State::Failed,
-        "causes [\"InterproceduralNotSupported\", \"UnsupportedConstruct\"]",
+        "paired controls not passed: rebound, stable_loop",
     ),
     (
         "tree-sitter/typescript",
@@ -3616,7 +3644,7 @@ const SHARED_MEASURED: [(&str, &str, State, &str); 60] = [
         "tree-sitter/typescript",
         "shadowed_check",
         State::Failed,
-        "causes [\"InterproceduralNotSupported\", \"UnsupportedConstruct\"]",
+        "causes [\"UnsupportedConstruct\"]",
     ),
     (
         "tree-sitter/typescript",
@@ -3628,7 +3656,7 @@ const SHARED_MEASURED: [(&str, &str, State, &str); 60] = [
         "tree-sitter/typescript",
         "sql_nonliteral",
         State::Failed,
-        "causes [\"InterproceduralNotSupported\", \"UnsupportedConstruct\"]",
+        "causes [\"UnsupportedConstruct\"]",
     ),
     (
         "tree-sitter/typescript",
@@ -3768,7 +3796,7 @@ const TREE_SITTER_DISAGREEMENTS: [(&str, &str, &str, &str, &str, &str); 20] = [
         "dynamic_call",
         "Failed, Unknown",
         "Passed, Unknown",
-        "shared_lanes_twin_triggers tree-sitter/typescript ts-computed-call dynamic_call: the computed call alone gives every obligation in the file InterproceduralNotSupported instead of the exact causes; route precision",
+        "shared_lanes_twin_triggers tree-sitter/typescript ts-computed-call dynamic_call: the computed call alone gives every obligation in the file UnsupportedConstruct instead of the exact causes; route precision",
     ),
     (
         "tree-sitter/typescript",
@@ -4557,6 +4585,24 @@ fn shared_lanes_twin_rows() {
 
     let twin = twin_corpus(None);
     let sh = shared::observe(&twin, &bound, &ids);
+    for (file, label, from, _) in TWIN_EDITS {
+        let (lane, Some(id)) = twin_edit_owner(&corpus, &bound, file, from) else {
+            continue;
+        };
+        let observation = sh
+            .iter()
+            .find(|o| o.lane.name() == lane && o.id == id)
+            .unwrap();
+        let Outcome::Reported(r) = &observation.outcome else {
+            panic!("{lane} {id} {label} missing report")
+        };
+        // The edit makes the guard skippable or absent.
+        assert_ne!(
+            r.verdict,
+            EvidenceClass::EstablishedUnderModel,
+            "{lane} {id} {label}"
+        );
+    }
     let oxc = oxc::observe(&twin, &bound, &ids);
     // The edits keep every line in place: each twin report is at its bound
     // terminal, in every lane that reads an edited file.
@@ -4622,16 +4668,16 @@ const TWIN_TRIGGERS: [Trigger; 19] = [
         State::Failed,
         "verdict Unknown, expected EstablishedUnderModel",
         "Unknown",
-        &["InterproceduralNotSupported"],
+        &["UnsupportedConstruct"],
     ),
     (
         "ts-computed-call",
         "tree-sitter/typescript",
         "dynamic_call",
         State::Failed,
-        "causes [\"InterproceduralNotSupported\"]",
+        "causes [\"UnsupportedConstruct\"]",
         "Unknown",
-        &["InterproceduralNotSupported"],
+        &["UnsupportedConstruct"],
     ),
     (
         "ts-shadow-local",
@@ -4658,16 +4704,16 @@ const TWIN_TRIGGERS: [Trigger; 19] = [
         State::Failed,
         "verdict Unknown, expected EstablishedUnderModel",
         "Unknown",
-        &["InterproceduralNotSupported"],
+        &["UnsupportedConstruct"],
     ),
     (
         "tsx-computed-call",
         "tree-sitter/tsx",
         "dynamic_call",
         State::Failed,
-        "causes [\"InterproceduralNotSupported\"]",
+        "causes [\"UnsupportedConstruct\"]",
         "Unknown",
-        &["InterproceduralNotSupported"],
+        &["UnsupportedConstruct"],
     ),
     (
         "tsx-shadow-local",
@@ -4694,7 +4740,7 @@ const TWIN_TRIGGERS: [Trigger; 19] = [
         State::Failed,
         "verdict Unknown, expected EstablishedUnderModel",
         "Unknown",
-        &["InterproceduralNotSupported"],
+        &["UnsupportedConstruct"],
     ),
     (
         "py-try-exits",
@@ -4739,16 +4785,16 @@ const TWIN_TRIGGERS: [Trigger; 19] = [
         State::Failed,
         "verdict Unknown, expected EstablishedUnderModel",
         "Unknown",
-        &["InterproceduralNotSupported"],
+        &["UnsupportedConstruct"],
     ),
     (
         "py-computed-call",
         "tree-sitter/python",
         "dynamic_call",
         State::Failed,
-        "causes [\"InterproceduralNotSupported\"]",
+        "causes [\"UnsupportedConstruct\"]",
         "Unknown",
-        &["InterproceduralNotSupported"],
+        &["UnsupportedConstruct"],
     ),
     (
         "py-shadow-local",
@@ -4775,16 +4821,16 @@ const TWIN_TRIGGERS: [Trigger; 19] = [
         State::Failed,
         "verdict Unknown, expected EstablishedUnderModel",
         "Unknown",
-        &["InterproceduralNotSupported"],
+        &["UnsupportedConstruct"],
     ),
     (
         "py-branch-assign",
         "tree-sitter/python",
         "distinct_join",
         State::Failed,
-        "causes [\"InterproceduralNotSupported\"]",
+        "paired controls not passed: both_arms, one_arm",
         "Unknown",
-        &["InterproceduralNotSupported"],
+        &["UnsupportedConstruct"],
     ),
 ];
 
