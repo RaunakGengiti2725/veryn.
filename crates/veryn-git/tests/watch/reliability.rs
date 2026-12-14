@@ -327,6 +327,24 @@ fn passing_a_cap_degrades_instead_of_growing() {
     assert_eq!(rig.watcher.reliability(), Reliability::Trusted);
     assert_eq!(rig.watcher.pending().len(), 3);
 
+    // Probes of excluded directories count against the same limit.
+    let before = rig.reconcile();
+    assert_eq!(before.scan, Scan::Paths(3));
+    for rel in ["a.ts", "node_modules/x", "src/target/y", "b/venv/z"] {
+        rig.changed(rel);
+    }
+    rig.watcher.poll(&mut rig.source);
+    assert_eq!(
+        rig.watcher.reliability(),
+        degraded(DegradedReason::TooManyPaths)
+    );
+    assert!(rig.watcher.pending().is_empty() && rig.watcher.probes().is_empty());
+    assert_eq!(rig.reconcile().scan, Scan::Full);
+    for rel in ["a.ts", "b.ts", "c.ts"] {
+        rig.changed(rel);
+    }
+    rig.watcher.poll(&mut rig.source);
+
     // The fourth is one too many: the set is dropped, not grown.
     rig.write("src/app.ts", "export const app = 2;\n");
     rig.changed("d.ts");
@@ -400,10 +418,17 @@ fn a_failed_rescan_is_an_error_and_unknown_until_one_succeeds() {
     rig.write("src/app.ts", "export const app = 2;\n");
     rig.changed("policy.toml");
     rig.watcher.poll(&mut rig.source);
+    rig.changed("node_modules/x.ts");
+    rig.watcher.poll(&mut rig.source);
+    assert_eq!(rig.watcher.pending().len(), 1);
+    assert_eq!(rig.watcher.probes().len(), 1);
     let error = rig.watcher.reconcile(later()).unwrap_err();
     assert_eq!(error, CaptureError::Policy(PolicyError::NotRegularFile));
     let failed = Reliability::Unknown(UnknownReason::RescanFailed);
     assert_eq!(rig.watcher.reliability(), failed);
+    // Nothing is kept for a look at single paths that will not happen.
+    assert!(rig.watcher.pending().is_empty());
+    assert!(rig.watcher.probes().is_empty());
     assert_eq!(rig.watcher.snapshot(), Some(&before));
     assert_eq!(rig.watcher.rescan(later()).unwrap_err(), error);
 

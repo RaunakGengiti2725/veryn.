@@ -454,3 +454,141 @@ fn a_start_after_a_failed_rescan_keeps_the_failure() {
     assert_eq!(recovered.scan, Scan::Full);
     assert_eq!(recovered.reliability, Reliability::Trusted);
 }
+
+/// The policy file is replaced by a symlink and the only event is for another path.
+/// The look does not wait to be told: a tracked policy must still be a regular file.
+#[test]
+fn a_policy_file_that_became_a_symlink_is_noticed_without_its_event() {
+    let files = [
+        ("policy.toml", "version = 1\n"),
+        ("a.py", "a = 1\n"),
+        ("t.txt", "t\n"),
+    ];
+    let mut rig = Rig::trusted("policylink", &files);
+    fs::remove_file(rig.root().join("policy.toml")).unwrap();
+    symlink("t.txt", rig.root().join("policy.toml")).unwrap();
+    rig.write("a.py", "a = 2\n");
+    rig.changed("a.py");
+    let error = fails_like_a_cold_capture(&mut rig);
+    assert!(matches!(error, CaptureError::Policy(_)), "{error:?}");
+}
+
+/// A policy file with a second name can change through that name. While it has one,
+/// no reconcile is answered from single paths, whatever the pending path is.
+#[test]
+fn a_hard_linked_policy_file_makes_every_reconcile_a_full_capture() {
+    let files = [("policy.toml", "version = 1\n"), ("a.py", "a = 1\n")];
+    let mut rig = Rig::trusted("policynames", &files);
+    let outside = rig.beside("policy-alias");
+    fs::hard_link(rig.root().join("policy.toml"), &outside).unwrap();
+    // Written through the name outside the root: no event names the policy.
+    let file = fs::File::options().write(true).open(&outside).unwrap();
+    std::io::Write::write_all(&mut &file, b"version = 2\n").unwrap();
+    drop(file);
+    rig.write("a.py", "a = 2\n");
+    rig.changed("a.py");
+    assert_eq!(summary(&full(&mut rig).changes), ["~a.py", "~policy.toml"]);
+}
+
+/// A symlink to a directory appeared without an event, and a write through it is
+/// reported under the symlink's name. The path is not an entry: capture never enters
+/// a symlink.
+#[test]
+fn a_path_through_an_untracked_symlinked_directory_is_never_an_entry() {
+    let mut rig = Rig::trusted("throughlink", &[("src/a.py", "a = 1\n")]);
+    symlink("src", rig.root().join("lnk")).unwrap();
+    rig.write("lnk/a.py", "a = 2\n");
+    rig.changed("lnk/a.py");
+    assert_eq!(summary(&full(&mut rig).changes), ["+lnk", "~src/a.py"]);
+    let entries = rig.watcher.snapshot().unwrap().entries();
+    assert!(!entries.keys().any(|path| path.as_str() == "lnk/a.py"));
+}
+
+/// A tracked excluded directory is replaced by a symlink with the same name, and the
+/// only event is for a path below it. The name alone does not make the probe clean.
+#[test]
+fn an_excluded_directory_replaced_by_a_symlink_is_not_taken_as_excluded() {
+    let files = [("src/x.py", "x = 1\n"), ("target/out.py", "built\n")];
+    let mut rig = Rig::trusted("excludedlink", &files);
+    fs::remove_dir_all(rig.root().join("target")).unwrap();
+    symlink("src", rig.root().join("target")).unwrap();
+    rig.write("target/x.py", "x = 2\n");
+    rig.changed("target/x.py");
+    let found = full(&mut rig);
+    // `target` is listed twice over: no longer as an excluded directory, now as an
+    // entry. The file behind the symlink changed under its real name.
+    assert_eq!(summary(&found.changes), ["~src/x.py", "~target"]);
+
+    // The same with a plain file in its place.
+    let mut rig = Rig::trusted("excludedfile", &files);
+    fs::remove_dir_all(rig.root().join("target")).unwrap();
+    rig.write("target", "a file\n");
+    rig.changed("target/out.py");
+    assert_eq!(summary(&full(&mut rig).changes), ["~target"]);
+}
+
+/// A file that could not be read is as racy as one that could: it may become
+/// readable, or change, within the tick of the timestamp that was seen.
+#[test]
+fn a_racy_file_that_could_not_be_read_is_read_again() {
+    use std::os::unix::fs::PermissionsExt;
+    let stamp = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+    let mut rig = Rig::cold(
+        "racylocked",
+        &[("locked.py", "secret = 1\n")],
+        WatchLimits::default(),
+    );
+    let file = rig.root().join("locked.py");
+    set_mtime(&file, stamp);
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o000)).unwrap();
+    if fs::read(&file).is_ok() {
+        eprintln!("SKIPPED a_racy_file_that_could_not_be_read_is_read_again: running as root");
+        return;
+    }
+    rig.source.push(SourceEvent::Started);
+    rig.watcher.poll(&mut rig.source);
+    let now = stamp + Duration::from_secs(1);
+    rig.watcher.reconcile(now).unwrap();
+    assert_eq!(rig.watcher.pending().len(), 1);
+    // A look at the path finds it unreadable still, and keeps it pending.
+    let again = rig.watcher.reconcile(now).unwrap();
+    assert_eq!(again.scan, Scan::Paths(1));
+    assert!(again.changes.is_empty());
+    assert_eq!(rig.watcher.pending().len(), 1);
+    // Made readable: a change of mode does not move the modification time.
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(mtime(&file), stamp);
+    let found = rig.watcher.reconcile(now).unwrap();
+    assert_eq!(found.scan, Scan::Paths(1));
+    assert_eq!(summary(&found.changes), ["~locked.py"]);
+}
+
+/// The same for an entry that is not a regular file: within the tick of its
+/// timestamp it can be replaced by one.
+#[test]
+fn a_racy_entry_that_is_not_a_regular_file_is_looked_at_again() {
+    let mut rig = Rig::cold("racysocket", &[("a.py", "a = 1\n")], WatchLimits::default());
+    let old = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+    set_mtime(&rig.root().join("a.py"), old);
+    let socket = rig.root().join("s.py");
+    drop(std::os::unix::net::UnixListener::bind(&socket).unwrap());
+    rig.source.push(SourceEvent::Started);
+    rig.watcher.poll(&mut rig.source);
+    let now = mtime(&socket) + Duration::from_secs(1);
+    rig.watcher.reconcile(now).unwrap();
+    let pending = |rig: &Rig| -> Vec<String> {
+        let paths = rig.watcher.pending().iter();
+        paths.map(|p| p.as_str().to_owned()).collect()
+    };
+    assert_eq!(pending(&rig), ["s.py"]);
+    let again = rig.watcher.reconcile(now).unwrap();
+    assert_eq!(again.scan, Scan::Paths(1));
+    assert!(again.changes.is_empty());
+    assert_eq!(pending(&rig), ["s.py"]);
+
+    fs::remove_file(&socket).unwrap();
+    rig.write("s.py", "s = 1\n");
+    let found = rig.watcher.reconcile(now).unwrap();
+    assert_eq!(found.scan, Scan::Paths(1));
+    assert_eq!(summary(&found.changes), ["~s.py"]);
+}

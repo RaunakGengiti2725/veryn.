@@ -115,7 +115,9 @@ fn has_other_names(meta: &Metadata) -> bool {
 
 /// Checks that the watched root is still where the caller pointed: the root given to
 /// the watcher resolves to the canonical root it was made for. Otherwise a capture
-/// would read one directory while events and hints are placed in another.
+/// would read one directory while events and hints are placed in another. This also
+/// covers a symlink put in the place of the canonical root: the given root leads
+/// through it, to wherever it points.
 fn root_is_current(target: &Target<'_>) -> Result<(), CaptureError> {
     let resolved = fs::canonicalize(target.given).map_err(|e| CaptureError::Root(e.kind()))?;
     if resolved != target.root {
@@ -123,14 +125,7 @@ fn root_is_current(target: &Target<'_>) -> Result<(), CaptureError> {
             path: CapturedPath::from_bytes(b""),
         });
     }
-    // The canonical root itself: a symlink put in its place resolves elsewhere.
-    match fs::canonicalize(target.root) {
-        Ok(resolved) if resolved != target.root => Err(CaptureError::OutsideRoot {
-            path: CapturedPath::from_bytes(b""),
-        }),
-        // A root that is gone or is a file is capture's error to report.
-        _ => Ok(()),
-    }
+    Ok(())
 }
 
 /// A cold capture of the root.
@@ -234,10 +229,8 @@ pub(super) fn paths(
     pending: &Pending<'_>,
     clock: Clock,
 ) -> Option<(Tracked, BTreeSet<RepoPath>)> {
+    // A root that is gone fails here; one that became a file fails when it is listed.
     if !cfg!(unix) || root_is_current(target).is_err() {
-        return None;
-    }
-    if !fs::symlink_metadata(target.root).is_ok_and(|meta| meta.file_type().is_dir()) {
         return None;
     }
     // The policy file is capture's to read. All the look needs is to know that it is
