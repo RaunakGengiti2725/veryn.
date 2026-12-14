@@ -55,6 +55,8 @@ Score every case in the suite, including failures. For each rate, report the sam
 
 Give each competing tool its best documented configuration. If you cannot reproduce a number locally, cite the source and label it "published, not rerun".
 
+See the [comparison pre-registration](PREREGISTRATION.md) for the research questions, datasets, scoring rules and targets.
+
 ## Results format
 
 Every published number names its machine, commit and date. Write one JSON object per line. Use these top-level keys in order. If the harness cannot measure a value, write `null`, never `0`.

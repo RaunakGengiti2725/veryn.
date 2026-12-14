@@ -139,6 +139,7 @@ fn positives() -> Vec<Case> {
     for g in [Typescript, Tsx] {
         for body in [
             "for (const i of k) { const f = () => doc; } requirePublisher(user, doc); publish(doc);",
+            "for (const i of k) { const d = doc; } requirePublisher(user, doc); publish(doc);",
             "requirePublisher(user, doc); const f = function* () { yield doc; }; publish(doc);",
             "await requirePublisher(user, doc); const f = async function* () { yield doc; }; publish(doc);",
             "requirePublisher(user, doc); const o = { m() { return doc; } }; publish(doc);",
@@ -188,6 +189,11 @@ fn precision_rows_prove() {
 fn negatives() -> Vec<Case> {
     let mut cases = vec![];
     for g in [Typescript, Tsx] {
+        cases.push(Case::new(
+            g,
+            "requirePublisher(user, doc); for (const i of k) { const d = other; doc = d; } publish(doc);",
+            Some(CANDIDATE),
+        ));
         for (write, sink) in [("doc = other", "doc"), ("doc.owner = other", "doc.owner")] {
             for shape in [
                 format!("const f = () => {{ {write}; }}; x(f);"),
@@ -212,7 +218,6 @@ fn negatives() -> Vec<Case> {
         }
         for shape in [
             "for (const i of k) { const f = () => i; }",
-            "for (const i of k) { const d = doc; }",
             "for (const i of k) { let f = () => doc; }",
             "const o = { a: doc, m() { return doc; } };",
             "const o = { doc, m() { return doc; } };",

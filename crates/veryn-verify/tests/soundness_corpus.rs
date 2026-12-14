@@ -1078,17 +1078,15 @@ fn soundness_context_examples() {
     }
 }
 
-// A const binding inside a for-of body is UnsupportedConstruct on the shared
-// route, pre-existing, follow-up LOOP-CONST. Only context C4 inserts such a
-// binding, so stable_loop_c4 stays Unknown and its paired control
-// loop_rebound_c4 cannot pass. Both rows fail closed; pin them so a change is
-// reviewed.
+// C4 initializes a fresh alias before each publish. The stable resource
+// retains its proof, but rebinding from the iterator must still report
+// Unknown(UnsupportedConstruct).
 #[test]
 fn soundness_shared_loop_const_rows_are_pinned() {
     let run = measurement();
     for row in [
-        "tree-sitter/typescript\tstable_loop_c4\tFailed\tverdict Unknown, expected EstablishedUnderModel",
-        "tree-sitter/typescript\tloop_rebound_c4\tFailed\tpaired controls not passed: stable_loop_c4",
+        "tree-sitter/typescript\tstable_loop_c4\tPassed\tproof at the bound checker",
+        "tree-sitter/typescript\tloop_rebound_c4\tPassed\texact causes",
     ] {
         assert!(run.matrix.lines().any(|l| l == row), "{row}");
     }
