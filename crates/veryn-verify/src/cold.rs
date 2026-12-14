@@ -73,8 +73,9 @@ fn run_policy(
         bounds: Bounds {
             max_transfers_per_fn: limits.transfers.max_transfers_per_fn as u64,
             max_dm_states: limits.max_dm_states as u64,
-            // Reserved for interprocedural iteration. Independent of VN rounds.
-            max_scc_iters: 64,
+            // Full fixpoint iterations per recursive helper component.
+            // Independent of VN rounds.
+            max_scc_iters: crate::interproc::DEFAULT_MAX_SCC_ITERS,
             // Per-function AST depth in TypeScript lowering.
             depth_cap: 64,
             vn_max_rounds: vn::Limits::default().max_rounds,
@@ -178,7 +179,11 @@ fn run_policy(
         // Summaries of this file's own helpers. Imported helpers stay
         // opaque calls.
         let functions: Vec<_> = lowered.module.functions().iter().collect();
-        let summaries = crate::interproc::summary::summarize(&functions, policy);
+        let summaries = crate::interproc::summary::summarize(
+            &functions,
+            policy,
+            report.inputs.bounds.max_scc_iters,
+        );
         bind::collect(&lowered, policy, &model, digest, &mut report, &summaries)?;
         record(path, &lowered);
     }

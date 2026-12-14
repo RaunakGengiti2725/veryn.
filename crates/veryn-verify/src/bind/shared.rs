@@ -59,7 +59,9 @@ pub fn report(
     functions(&lowered, &input, path, &mut report)?;
     // Helper summaries apply on the Python route only.
     let summaries = match grammar {
-        Grammar::Python => interproc::summarize_file(&input, policy),
+        Grammar::Python => {
+            interproc::summarize_file(&input, policy, report.inputs.bounds.max_scc_iters)
+        }
         _ => Summaries::default(),
     };
     let model = CallModel::with_summaries(policy, &summaries);
