@@ -3,7 +3,7 @@ use std::{collections::BTreeMap, fs, io::Read, path::Path};
 use veryn_core::{
     canon::{ToCanonical, ValueWriter, Written},
     canonical_struct,
-    evidence::EvidenceClass,
+    evidence::{EvidenceClass, UnknownCause},
     id::RepoPath,
     report::{
         Coverage, Report,
@@ -13,7 +13,7 @@ use veryn_core::{
 };
 use veryn_lang::{
     frontend::UastFrontend,
-    prescan::MAX_BYTES,
+    prescan::{self, MAX_BYTES},
     ts::{
         TypeScript,
         depth::{DEPTH_CAP, function_depths, over_cap},
@@ -51,8 +51,8 @@ canonical_struct!(Stats {
 
 struct Measurements {
     source: &'static str,
-    prescan: &'static str,
-    function_depth: BTreeMap<String, DepthStatus>,
+    prescan: BTreeMap<String, Measurement<Prescan>>,
+    function_depth: BTreeMap<String, Measurement<Depth>>,
 }
 canonical_struct!(Measurements {
     source,
@@ -60,16 +60,114 @@ canonical_struct!(Measurements {
     function_depth
 });
 
-enum DepthStatus {
+enum Measurement<T> {
     Unmeasured,
-    Measured(Depth),
+    Measured(T),
 }
-impl ToCanonical for DepthStatus {
+impl<T: ToCanonical> ToCanonical for Measurement<T> {
     fn write_canonical(&self, out: ValueWriter<'_>) -> Written {
         match self {
             Self::Unmeasured => out.str("unmeasured"),
-            Self::Measured(depth) => depth.write_canonical(out),
+            Self::Measured(value) => value.write_canonical(out),
         }
+    }
+}
+
+const SCAN_BUCKETS: [&str; 8] = [
+    "0-15", "16-31", "32-63", "64-127", "128-255", "256-511", "512-1023", "1024+",
+];
+
+struct HighWater {
+    max: u64,
+    histogram: Counts,
+}
+canonical_struct!(HighWater { max, histogram });
+
+impl Default for HighWater {
+    fn default() -> Self {
+        Self {
+            max: 0,
+            histogram: SCAN_BUCKETS.into_iter().map(|key| (key, 0)).collect(),
+        }
+    }
+}
+
+impl HighWater {
+    fn record(&mut self, value: usize) {
+        self.max = self.max.max(value as u64);
+        let bucket = [16, 32, 64, 128, 256, 512, 1024].partition_point(|&start| start <= value);
+        *self.histogram.entry(SCAN_BUCKETS[bucket]).or_default() += 1;
+    }
+}
+
+struct ScanLimits {
+    max_bytes: u64,
+    max_depth: u64,
+    max_tokens: u64,
+}
+canonical_struct!(ScanLimits {
+    max_bytes,
+    max_depth,
+    max_tokens
+});
+
+impl Default for ScanLimits {
+    fn default() -> Self {
+        Self {
+            max_bytes: MAX_BYTES as u64,
+            max_depth: prescan::MAX_DEPTH as u64,
+            max_tokens: prescan::MAX_TOKENS as u64,
+        }
+    }
+}
+
+#[derive(Default)]
+struct Prescan {
+    limits: ScanLimits,
+    files: u64,
+    files_measured: u64,
+    files_not_measured: u64,
+    not_measured: Counts,
+    rejected: Counts,
+    max_bracket_depth: HighWater,
+    max_chain: HighWater,
+    max_tokens: HighWater,
+}
+canonical_struct!(Prescan {
+    limits,
+    files,
+    files_measured,
+    files_not_measured,
+    not_measured,
+    rejected,
+    max_bracket_depth,
+    max_chain,
+    max_tokens
+});
+
+impl Prescan {
+    fn record(&mut self, bytes: Option<&[u8]>) {
+        self.files += 1;
+        let Some(scan) = bytes.map(prescan::measure) else {
+            self.skip("ReadError");
+            return;
+        };
+        if let Some(cause) = scan.rejection {
+            if cause == UnknownCause::SkippedFile {
+                self.skip(cause.as_str());
+                return;
+            }
+            *self.rejected.entry(cause.as_str()).or_default() += 1;
+        }
+        self.files_measured += 1;
+        self.max_bracket_depth.record(scan.max_bracket_depth);
+        self.max_chain.record(scan.max_chain);
+        self.max_tokens.record(scan.max_tokens);
+    }
+
+    fn skip(&mut self, cause: &'static str) {
+        self.files_not_measured += 1;
+        *self.not_measured.entry(cause).or_default() += 1;
     }
 }
 
@@ -124,47 +222,56 @@ fn read_source(root: &Path, path: &RepoPath) -> Option<Vec<u8>> {
 
 fn measure(report: &ProjectReport, root: &Path) -> Measurements {
     let coverage = report.coverage();
-    let mut function_depth: BTreeMap<_, _> = coverage
-        .languages
-        .iter()
-        .map(|row| {
-            let status = if row.language == "typescript" {
-                DepthStatus::Measured(Depth {
+    let mut function_depth = BTreeMap::new();
+    let mut prescan = BTreeMap::new();
+    for row in &coverage.languages {
+        let (depth, scan) = if row.language == "typescript" {
+            (
+                Measurement::Measured(Depth {
                     cap: DEPTH_CAP,
                     histogram: BUCKETS.into_iter().map(|key| (key, 0)).collect(),
                     ..Depth::default()
-                })
-            } else {
-                DepthStatus::Unmeasured
-            };
-            (row.language.clone(), status)
-        })
-        .collect();
+                }),
+                Measurement::Measured(Prescan::default()),
+            )
+        } else {
+            (Measurement::Unmeasured, Measurement::Unmeasured)
+        };
+        function_depth.insert(row.language.clone(), depth);
+        prescan.insert(row.language.clone(), scan);
+    }
     for file in &coverage.files {
-        let Some(DepthStatus::Measured(stats)) = function_depth.get_mut(&file.language) else {
+        let (Some(Measurement::Measured(stats)), Some(Measurement::Measured(scan))) = (
+            function_depth.get_mut(&file.language),
+            prescan.get_mut(&file.language),
+        ) else {
             continue;
         };
-        stats.record(root, RepoPath::from_bytes(&file.path.to_bytes()).ok());
+        stats.record(root, RepoPath::from_bytes(&file.path.to_bytes()).ok(), scan);
     }
     Measurements {
         source: "separate_pass",
-        prescan: "unmeasured",
+        prescan,
         function_depth,
     }
 }
 
 impl Depth {
-    fn record(&mut self, root: &Path, path: Option<RepoPath>) {
+    fn record(&mut self, root: &Path, path: Option<RepoPath>, scan: &mut Prescan) {
         if path.as_ref().is_some_and(|path| !TypeScript.handles(path)) {
             self.files_not_on_route += 1;
             return;
         }
         self.files += 1;
-        let result = path.ok_or("ReadError").and_then(|path| {
-            let bytes = read_source(root, &path).ok_or("ReadError")?;
-            // function_depths isolates each parse on a frontend worker.
-            function_depths(&path, &bytes).map_err(|cause| cause.as_str())
-        });
+        let bytes = path.as_ref().and_then(|path| read_source(root, path));
+        scan.record(bytes.as_deref());
+        let result = path
+            .zip(bytes)
+            .ok_or("ReadError")
+            .and_then(|(path, bytes)| {
+                // function_depths isolates each parse on a frontend worker.
+                function_depths(&path, &bytes).map_err(|cause| cause.as_str())
+            });
         let depths = match result {
             Ok(depths) => depths,
             Err(cause) => {
@@ -187,11 +294,18 @@ impl Depth {
 #[test]
 fn measurements_count_read_errors() {
     let mut depth = Depth::default();
+    let mut scan = Prescan::default();
     // A regular file cannot contain a child, regardless of process permissions.
     depth.record(
         Path::new("Cargo.toml"),
         Some(RepoPath::new("missing.ts").unwrap()),
+        &mut scan,
     );
+    assert_eq!(
+        (scan.files, scan.files_measured, scan.files_not_measured),
+        (1, 0, 1)
+    );
+    assert_eq!(scan.not_measured, Counts::from([("ReadError", 1)]));
     assert_eq!(
         (depth.files, depth.files_measured, depth.files_not_measured),
         (1, 0, 1)
