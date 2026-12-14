@@ -15,7 +15,7 @@ veryn checks whether a change preserves authorization behavior against a policy 
 | P3 | Determinism | Compare output bytes across N runs with different worker counts and input orders. Report N and whether all outputs match. | runs and byte equality | harness: none yet |
 | E1 | Detection quality | Score each external set under its own protocol. Keep the scores separate. | units from each protocol | harness: none yet |
 | P4 | Throughput and memory | Report files per second, peak resident memory and the time for the first run. | files per second, bytes and milliseconds | `crates/veryn-cli/benches/perf.rs`. For the separate baseline, see `crates/veryn-cli/benches/cold_baseline.rs` and `docs/cold-baseline.md`. |
-| B1 | Language breadth | Count languages in each support tier using the generated matrix in the README. | languages per tier | harness: none yet |
+| B1 | Language breadth | Count conformance lanes (one route plus grammar each) in each status of the generated matrix in the README. Lanes are not languages: several lanes can share one language. | lanes per matrix status | Breadth line: `crates/veryn-cli/benches/breadth.rs`. |
 
 ## Tracks
 
