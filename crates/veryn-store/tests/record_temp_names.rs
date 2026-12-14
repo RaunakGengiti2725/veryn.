@@ -13,7 +13,7 @@ use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
 use veryn_core::id::ContentDigest;
-use veryn_store::record::{AnalyzerVersion, Lookup, Store};
+use veryn_store::record::{AnalyzerVersion, Lookup, Store, StoreError};
 
 /// How many upcoming temp names each test occupies.
 const PLANTED: u64 = 200;
@@ -46,8 +46,21 @@ impl Drop for TempDir {
     }
 }
 
+/// Opens a store on another thread and fails, instead of hanging the test binary, if
+/// the open blocks (which a broken store lock would cause).
+fn try_open(root: &Path, version: AnalyzerVersion) -> Result<Store, StoreError> {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let root = root.to_path_buf();
+    std::thread::spawn(move || {
+        let _ = sender.send(Store::open(&root, version));
+    });
+    receiver
+        .recv_timeout(std::time::Duration::from_secs(60))
+        .expect("Store::open blocked for 60 seconds")
+}
+
 fn open(root: &Path) -> Store {
-    Store::open(root, AnalyzerVersion::new(b"veryn test 1").unwrap()).unwrap()
+    try_open(root, AnalyzerVersion::new(b"veryn test 1").unwrap()).unwrap()
 }
 
 fn key(text: &str) -> ContentDigest {

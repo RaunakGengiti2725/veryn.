@@ -45,8 +45,21 @@ fn version(text: &str) -> AnalyzerVersion {
     AnalyzerVersion::new(text.as_bytes()).unwrap()
 }
 
+/// Opens a store on another thread and fails, instead of hanging the test binary, if
+/// the open blocks (which a broken store lock would cause).
+fn try_open(root: &Path, version: AnalyzerVersion) -> Result<Store, StoreError> {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let root = root.to_path_buf();
+    std::thread::spawn(move || {
+        let _ = sender.send(Store::open(&root, version));
+    });
+    receiver
+        .recv_timeout(std::time::Duration::from_secs(60))
+        .expect("Store::open blocked for 60 seconds")
+}
+
 fn open(root: &Path) -> Store {
-    Store::open(root, version("veryn test 1")).unwrap()
+    try_open(root, version("veryn test 1")).unwrap()
 }
 
 fn key(text: &str) -> ContentDigest {
@@ -211,10 +224,10 @@ fn a_corrupt_record_is_rebuilt_and_the_next_read_hits() {
 #[test]
 fn an_analyzer_version_skew_is_a_rebuild_not_an_error() {
     let dir = TempDir::new("avskew");
-    let old = Store::open(dir.path(), version("analyzer 1")).unwrap();
+    let old = try_open(dir.path(), version("analyzer 1")).unwrap();
     old.put(&key("k"), b"old result").unwrap();
 
-    let new = Store::open(dir.path(), version("analyzer 2")).unwrap();
+    let new = try_open(dir.path(), version("analyzer 2")).unwrap();
     assert_eq!(
         new.get(&key("k")),
         Lookup::Invalid(InvalidReason::AnalyzerVersionSkew)
@@ -311,30 +324,34 @@ fn a_leftover_temp_file_breaks_neither_reads_nor_writes() {
     store.put(&key("k"), b"value").unwrap();
     store.put(&key("k"), b"value 2").unwrap();
     assert_eq!(store.get(&key("k")), Lookup::Hit(b"value 2".to_vec()));
-    // The debris was not adopted, overwritten, or removed by a store that is in use.
+    // The debris was not adopted or overwritten; only an open removes it.
     assert_eq!(fs::read(&temp).unwrap(), b"half a rec");
 }
 
+/// A long-lived holder (a daemon) must not stop crashed writers' temp files from being
+/// collected: every open cleans up, and only a temp file a writer still has locked is
+/// kept.
 #[test]
-fn leftover_temp_files_are_removed_only_when_nobody_else_has_the_store_open() {
+fn stale_temp_files_are_removed_on_every_open_and_one_in_use_is_kept() {
     let dir = TempDir::new("sweep");
-    let first = open(dir.path());
-    first.put(&key("k"), b"value").unwrap();
-    let temp = plant_temp_file(&first, &key("k"));
+    let holder = open(dir.path());
+    holder.put(&key("k"), b"value").unwrap();
+    let stale = plant_temp_file(&holder, &key("k"));
+    let in_use = stale.with_file_name("424242-7");
+    let writer = fs::File::create(&in_use).unwrap();
+    writer.lock().unwrap();
 
-    // `first` holds the lock shared, so a second opener cannot prove the temp file is
-    // not an in-flight write. It opens without waiting and leaves the file alone.
     let second = open(dir.path());
-    assert!(temp.exists());
+    assert!(!stale.exists(), "a stale temp file outlived an open");
+    assert!(in_use.exists(), "a temp file in use was removed");
     assert_eq!(second.get(&key("k")), Lookup::Hit(b"value".to_vec()));
     second.put(&key("other"), b"both stores can write").unwrap();
-    first.put(&key("third"), b"at the same time").unwrap();
+    holder.put(&key("third"), b"at the same time").unwrap();
 
-    drop(first);
-    drop(second);
-    let alone = open(dir.path());
-    assert!(!temp.exists());
-    assert_eq!(alone.get(&key("k")), Lookup::Hit(b"value".to_vec()));
+    // The writer goes away; the next open collects its file too.
+    drop(writer);
+    drop(open(dir.path()));
+    assert!(!in_use.exists());
     // Three records, and nothing left in the temp directory.
     assert_eq!(record_dir_entries(dir.path()).len(), 3);
 }
@@ -384,7 +401,7 @@ fn a_root_that_is_a_file_is_an_error() {
     let file = dir.path().join("not-a-dir");
     fs::write(&file, b"").unwrap();
     assert_eq!(
-        Store::open(&file, version("v")).err(),
+        try_open(&file, version("v")).err(),
         Some(StoreError::RootNotDirectory)
     );
     // Nothing was created beside or inside it.
@@ -398,7 +415,7 @@ fn a_root_below_a_file_is_a_root_error() {
     let file = dir.path().join("not-a-dir");
     fs::write(&file, b"").unwrap();
     assert!(matches!(
-        Store::open(&file.join("store"), version("v")),
+        try_open(&file.join("store"), version("v")),
         Err(StoreError::Root(_))
     ));
 }
@@ -407,7 +424,7 @@ fn a_root_below_a_file_is_a_root_error() {
 fn a_missing_root_is_created_with_its_parents() {
     let dir = TempDir::new("rootnew");
     let root = dir.path().join("a").join("b");
-    let store = Store::open(&root, version("v")).unwrap();
+    let store = try_open(&root, version("v")).unwrap();
     store.put(&key("k"), b"v").unwrap();
     assert_eq!(store.get(&key("k")), Lookup::Hit(b"v".to_vec()));
 }
@@ -431,8 +448,8 @@ fn the_record_path_of_a_known_key_is_pinned() {
 #[test]
 fn two_analyzer_versions_on_one_root_overwrite_each_other_and_stay_correct() {
     let dir = TempDir::new("pingpong");
-    let a = Store::open(dir.path(), version("1.2")).unwrap();
-    let b = Store::open(dir.path(), version("1.20")).unwrap();
+    let a = try_open(dir.path(), version("1.2")).unwrap();
+    let b = try_open(dir.path(), version("1.20")).unwrap();
     let mut computes = 0;
     for _ in 0..3 {
         let (payload, stored) = a.get_or_rebuild(&key("k"), || {
@@ -454,7 +471,7 @@ fn a_lock_path_that_is_a_directory_is_an_error() {
     let dir = TempDir::new("lockdir");
     fs::create_dir(dir.path().join("LOCK")).unwrap();
     assert_eq!(
-        Store::open(dir.path(), version("v")).err(),
+        try_open(dir.path(), version("v")).err(),
         Some(StoreError::LockNotRegularFile)
     );
 }

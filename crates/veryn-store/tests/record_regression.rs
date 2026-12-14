@@ -1,7 +1,7 @@
 //! Regression tests for defects found in review of the record store: what opening a
 //! store may delete, what happens when the lock file is removed under a live store,
-//! the modes of what the store creates, each write error, and the lock across two
-//! processes.
+//! the modes of what the store creates, each write error, the retry paths of a write,
+//! and the locks across two processes.
 //!
 //! Each test works in its own new directory under the system temp directory and
 //! removes it when done.
@@ -49,8 +49,21 @@ fn version() -> AnalyzerVersion {
     AnalyzerVersion::new(b"veryn test 1").unwrap()
 }
 
+/// Opens a store on another thread and fails, instead of hanging the test binary, if
+/// the open blocks (which a broken store lock would cause).
+fn try_open(root: &Path, version: AnalyzerVersion) -> Result<Store, StoreError> {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let root = root.to_path_buf();
+    std::thread::spawn(move || {
+        let _ = sender.send(Store::open(&root, version));
+    });
+    receiver
+        .recv_timeout(std::time::Duration::from_secs(60))
+        .expect("Store::open blocked for 60 seconds")
+}
+
 fn open(root: &Path) -> Store {
-    Store::open(root, version()).unwrap()
+    try_open(root, version()).unwrap()
 }
 
 fn key(text: &str) -> ContentDigest {
@@ -128,7 +141,7 @@ fn a_symlink_where_the_temp_directory_should_be_is_an_error() {
     fs::write(&bait, b"not ours").unwrap();
     symlink(outside.path(), dir.path().join("tmp")).unwrap();
     assert_eq!(
-        Store::open(dir.path(), version()).err(),
+        try_open(dir.path(), version()).err(),
         Some(StoreError::TempDirNotDirectory)
     );
     assert_eq!(fs::read(&bait).unwrap(), b"not ours");
@@ -279,7 +292,7 @@ fn a_read_only_root_without_a_lock_file_is_a_lock_error() {
         return;
     }
     assert_eq!(
-        Store::open(dir.path(), version()).err(),
+        try_open(dir.path(), version()).err(),
         Some(StoreError::Lock(io::ErrorKind::PermissionDenied))
     );
 }
@@ -345,6 +358,9 @@ const CHILD_ROOT: &str = "VERYN_RECORD_TEST_CHILD_ROOT";
 /// What the child prints once it holds the store open.
 const CHILD_READY: &str = "STORE-HELD";
 
+/// The temp file the child keeps locked, as a writer in the middle of a write would.
+const CHILD_TEMP: &str = "424242-0";
+
 /// Not a test of its own. The two-process test below runs this test binary again with
 /// [`CHILD_ROOT`] set, selecting only this function; in a normal run it returns at once.
 #[test]
@@ -352,7 +368,10 @@ fn child_process_holds_the_store_open() {
     let Some(root) = std::env::var_os(CHILD_ROOT) else {
         return;
     };
-    let _store = open(Path::new(&root));
+    let root = Path::new(&root);
+    let _store = open(root);
+    let temp = fs::File::create(root.join("tmp").join(CHILD_TEMP)).unwrap();
+    temp.lock().unwrap();
     let mut stdout = io::stdout();
     writeln!(stdout, "{CHILD_READY}").unwrap();
     stdout.flush().unwrap();
@@ -371,11 +390,11 @@ impl Drop for ChildGuard {
     }
 }
 
-/// The store lock works between processes: while another process has the store open,
-/// an opener does not clean up; once that process is killed, the kernel releases its
-/// lock and the next opener does.
+/// Both kinds of lock work between processes. While another process has the store
+/// open and a temp file locked, the store lock cannot be taken exclusive and cleanup
+/// keeps that temp file. Once the process is killed, the kernel releases both.
 #[test]
-fn another_process_holding_the_store_open_suppresses_cleanup_until_it_dies() {
+fn locks_held_by_another_process_are_honored_until_it_dies() {
     let dir = TempDir::new("two-process");
     drop(open(dir.path()));
 
@@ -399,27 +418,36 @@ fn another_process_holding_the_store_open_suppresses_cleanup_until_it_dies() {
         .any(|line| line.contains(CHILD_READY));
     assert!(ready, "the child exited without opening the store");
 
-    // Planted now, because the child, opening alone, would have removed it.
+    let in_use = dir.path().join("tmp").join(CHILD_TEMP);
     let stale = dir.path().join("tmp").join("1-1");
     fs::write(&stale, b"half a rec").unwrap();
+    let lock = fs::File::open(dir.path().join("LOCK")).unwrap();
 
-    // The child is alive and holds the lock shared: no cleanup.
+    // The child is alive: the store lock is held shared, its temp file is kept, and
+    // debris beside it is still collected.
+    assert!(matches!(lock.try_lock(), Err(fs::TryLockError::WouldBlock)));
     let store = open(dir.path());
     assert!(
-        stale.exists(),
-        "cleanup ran while another process had the store open"
+        in_use.exists(),
+        "cleanup removed another process's temp file in use"
+    );
+    assert!(
+        !stale.exists(),
+        "cleanup skipped debris while another process was open"
     );
     store
         .put(&key("k"), b"written beside the other process")
         .unwrap();
     drop(store);
 
-    // SIGKILL: the child runs no cleanup code, so only the kernel can release its lock.
+    // SIGKILL: the child runs no cleanup code, so only the kernel can release its locks.
     drop(child);
+    lock.try_lock().unwrap();
+    lock.unlock().unwrap();
     drop(open(dir.path()));
     assert!(
-        !stale.exists(),
-        "cleanup did not run after the other process died"
+        !in_use.exists(),
+        "the dead process's temp file was not collected"
     );
 }
 
@@ -454,7 +482,7 @@ fn a_root_that_is_a_dangling_symlink_is_a_root_error() {
     let link = dir.path().join("link");
     symlink(&target, &link).unwrap();
     assert_eq!(
-        Store::open(&link, version()).err(),
+        try_open(&link, version()).err(),
         Some(StoreError::Root(io::ErrorKind::AlreadyExists))
     );
     assert!(!target.exists());
@@ -485,4 +513,140 @@ fn a_read_only_root_that_was_set_up_before_opens_and_serves_reads() {
         store.put(&new_shard_key, b"x"),
         Err(StoreError::CreateShard(io::ErrorKind::PermissionDenied))
     );
+}
+
+/// Runs `body` while another thread runs `interfere` in a tight loop.
+fn while_interfering<T>(interfere: impl Fn() + Sync, body: impl FnOnce() -> T) -> T {
+    let stop = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            while !stop.load(Ordering::Relaxed) {
+                interfere();
+            }
+        });
+        let result = body();
+        stop.store(true, Ordering::Relaxed);
+        result
+    })
+}
+
+/// Something that ignores the temp-file locks deletes every temp file as fast as it
+/// can. A write must then either succeed for real or say that it failed: an `Ok` whose
+/// record is not there would be a lost write reported as stored.
+#[test]
+fn a_write_whose_temp_files_are_deleted_succeeds_for_real_or_reports_it() {
+    let dir = TempDir::new("temp-deleter");
+    let store = open(dir.path());
+    let temp_dir = dir.path().join("tmp");
+    let delete_all = || {
+        for entry in fs::read_dir(&temp_dir).into_iter().flatten().flatten() {
+            let _ = fs::remove_file(entry.path());
+        }
+    };
+
+    let (stored, removed) = while_interfering(delete_all, || {
+        let (mut stored, mut removed) = (0_u32, 0_u32);
+        for n in 0..150_u32 {
+            let name = format!("k{}", n % 3);
+            let mut payload = vec![n as u8; 128 * 1024];
+            payload.extend_from_slice(&n.to_le_bytes());
+            match store.put(&key(&name), &payload) {
+                Ok(()) => {
+                    assert_eq!(store.get(&key(&name)), Lookup::Hit(payload), "put {n}");
+                    stored += 1;
+                }
+                Err(StoreError::TempRemoved) => removed += 1,
+                Err(other) => panic!("put {n} failed with {other:?}"),
+            }
+        }
+        (stored, removed)
+    });
+    assert_eq!(stored + removed, 150);
+    // No count is asserted for either outcome: how often the deleter wins depends on
+    // how long a flush takes on this machine.
+}
+
+/// The record's shard directory is deleted while writes to it are in flight. The temp
+/// file is intact, so the failure is the rename's, not `TempRemoved`.
+#[test]
+fn a_write_whose_shard_is_deleted_reports_the_rename_not_a_removed_temp_file() {
+    let dir = TempDir::new("shard-deleter");
+    let store = open(dir.path());
+    let root = dir.path().to_path_buf();
+    // Removes every empty shard directory; one holding a record cannot be removed.
+    let delete_empty_shards = || {
+        for entry in fs::read_dir(&root).into_iter().flatten().flatten() {
+            if entry.file_name().len() == 2 {
+                let _ = fs::remove_dir(entry.path());
+            }
+        }
+    };
+
+    while_interfering(delete_empty_shards, || {
+        for n in 0..300_u32 {
+            let name = format!("fresh shard {n}");
+            match store.put(&key(&name), b"value") {
+                Ok(()) => assert_eq!(store.get(&key(&name)), Lookup::Hit(b"value".to_vec())),
+                Err(StoreError::Rename(io::ErrorKind::NotFound)) => {}
+                Err(other) => panic!("put {n} failed with {other:?}"),
+            }
+        }
+    });
+}
+
+#[test]
+fn a_temp_directory_deleted_under_an_open_store_is_put_back_by_the_next_write() {
+    let dir = TempDir::new("tmp-gone");
+    let store = open(dir.path());
+    store.put(&key("before"), b"1").unwrap();
+    fs::remove_dir_all(dir.path().join("tmp")).unwrap();
+
+    store.put(&key("after"), b"2").unwrap();
+    assert_eq!(store.get(&key("after")), Lookup::Hit(b"2".to_vec()));
+    assert!(dir.path().join("tmp").is_dir());
+    assert_eq!(fs::read_dir(dir.path().join("tmp")).unwrap().count(), 0);
+}
+
+#[test]
+fn a_read_only_root_without_a_temp_directory_is_a_temp_directory_error() {
+    let dir = TempDir::new("ro-root-no-tmp");
+    drop(open(dir.path()));
+    fs::remove_dir(dir.path().join("tmp")).unwrap();
+    let _guard = ModeGuard::set(dir.path(), 0o500);
+    if ignores_permissions(dir.path()) {
+        eprintln!("SKIPPED a permission test: this user ignores file modes");
+        return;
+    }
+    assert_eq!(
+        try_open(dir.path(), version()).err(),
+        Some(StoreError::CreateTempDir(io::ErrorKind::PermissionDenied))
+    );
+}
+
+/// The lock file is deleted over and over while stores are opened. Every open either
+/// ends up holding the file at the lock path or reports that it could not.
+#[test]
+fn opening_while_the_lock_file_is_deleted_is_ok_or_a_typed_error() {
+    let dir = TempDir::new("lock-deleter");
+    drop(open(dir.path()));
+    let lock_path = dir.path().join("LOCK");
+    let delete_lock = || {
+        let _ = fs::remove_file(&lock_path);
+    };
+
+    let (opened, replaced) = while_interfering(delete_lock, || {
+        let (mut opened, mut replaced) = (0_u32, 0_u32);
+        for n in 0..400_u32 {
+            match Store::open(dir.path(), version()) {
+                Ok(store) => {
+                    store.put(&key("k"), &n.to_le_bytes()).unwrap();
+                    opened += 1;
+                }
+                Err(StoreError::LockReplaced) => replaced += 1,
+                Err(other) => panic!("open {n} failed with {other:?}"),
+            }
+        }
+        (opened, replaced)
+    });
+    assert_eq!(opened + replaced, 400);
 }

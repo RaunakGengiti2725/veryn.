@@ -115,36 +115,48 @@
 //! computation is not deterministic; that is the caller's bug to detect, and the
 //! Phase B differential harness is what looks for it.
 //!
-//! # Locking and cleanup
+//! # Cleanup
 //!
-//! The store has one lock file, `LOCK`, locked with `std::fs::File::lock` and friends.
-//!
-//! * Every open [`Store`] holds the lock **shared** for its whole life. Readers and
-//!   writers both run under the shared lock and never wait for each other: writers
-//!   cannot collide (unique temp names, atomic rename) and readers verify what they
-//!   read.
-//! * The lock is taken **exclusive** only inside [`Store::open`], without waiting, to
-//!   learn that nobody else has the store open. Only then does the open clean up. If
-//!   the store is in use, the open skips the cleanup and proceeds.
-//!
-//! So the lock does not serialize access; it answers "is anyone else here?" for
-//! maintenance. Later maintenance that removes records (garbage collection) must take
-//! it exclusive in the same way.
+//! Every [`Store::open`] removes temp files that no running writer owns, whether or
+//! not other stores are open. That is safe beside running writers because of the
+//! per-file locks, and it means a long-lived process holding the store open does not
+//! stop the debris of crashed writers from being collected.
 //!
 //! Cleanup deletes exactly this: an entry directly inside `tmp/` whose name is
 //! `<digits>-<digits>` (the only names the store generates), that is a regular file,
-//! and whose lock can be taken. It does not enter any other directory, does not follow
-//! symlinks, and does not delete anything with another name or type. If `tmp` itself is
-//! a symlink or a file, the store refuses to open.
+//! and whose lock can be taken. It does not enter any other directory and does not
+//! delete anything with another name or type. If `tmp` is a symlink or a file when the
+//! store is opened, the open is refused; that is checked at open time only, so it is
+//! not a defense against someone who can change the store directory later (see "Who
+//! is trusted").
+//!
+//! A writer can lose its temp file to another opener's cleanup in the instant between
+//! creating it and locking it. `put` notices, because the name no longer leads to the
+//! file it wrote, and writes it again, up to a fixed number of times before reporting
+//! [`StoreError::TempRemoved`]. If `tmp/` itself is deleted while a store is open, the
+//! next write creates it again.
+//!
+//! # The store lock
+//!
+//! The store has one lock file, `LOCK`, locked with `std::fs::File::lock` and friends.
+//! Every open [`Store`] holds it **shared** for its whole life, so readers and writers
+//! never wait for each other: writers cannot collide (unique temp names, atomic
+//! rename) and readers verify what they read.
+//!
+//! Nothing in this module takes the lock exclusive, and nothing here depends on it for
+//! correctness: cleanup relies on the per-file locks instead. It is kept because it is
+//! the only way for later maintenance that removes or rewrites records (garbage
+//! collection, deleting a store) to know that no store is open: such maintenance takes
+//! the lock **exclusive**, and an opener waits until it is released. Adding the lock
+//! only when that maintenance arrives would not work, since stores built before then
+//! would not hold it.
 //!
 //! `LOCK` must not be deleted or replaced while any process has the store open. If it
-//! is, a later opener locks a different file from the one the running stores hold, so
-//! it believes it is alone and runs cleanup while they are writing. Nothing is
-//! corrupted and no record is lost: the per-file locks keep cleanup away from temp
-//! files in use, and a writer whose temp file disappears anyway (it can be deleted in
-//! the instant between its creation and its lock) writes it again, up to a fixed number
-//! of times before reporting [`StoreError::TempRemoved`]. An opener also checks that
-//! the file it locked is still the one at the lock path, and starts over if not.
+//! is, later openers lock a different file from the one the running stores hold, and
+//! exclusive maintenance could then run beside them. An opener checks that the file it
+//! locked is still the one at the lock path and starts over if not, a fixed number of
+//! times before reporting [`StoreError::LockReplaced`]. Reads, writes, and cleanup are
+//! unaffected by a replaced lock file.
 //!
 //! # Known limits
 //!

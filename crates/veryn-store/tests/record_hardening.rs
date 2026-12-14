@@ -73,8 +73,21 @@ fn version() -> AnalyzerVersion {
     AnalyzerVersion::new(b"veryn test 1").unwrap()
 }
 
+/// Opens a store on another thread and fails, instead of hanging the test binary, if
+/// the open blocks (which a broken store lock would cause).
+fn try_open(root: &Path, version: AnalyzerVersion) -> Result<Store, StoreError> {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let root = root.to_path_buf();
+    std::thread::spawn(move || {
+        let _ = sender.send(Store::open(&root, version));
+    });
+    receiver
+        .recv_timeout(std::time::Duration::from_secs(60))
+        .expect("Store::open blocked for 60 seconds")
+}
+
 fn open(root: &Path) -> Store {
-    Store::open(root, version()).unwrap()
+    try_open(root, version()).unwrap()
 }
 
 fn key(text: &str) -> ContentDigest {
@@ -371,7 +384,7 @@ fn a_symlink_at_the_lock_path_is_an_error() {
     fs::write(&target, b"").unwrap();
     symlink(&target, dir.path().join("LOCK")).unwrap();
     assert_eq!(
-        Store::open(dir.path(), version()).err(),
+        try_open(dir.path(), version()).err(),
         Some(StoreError::LockNotRegularFile)
     );
 }
