@@ -19,7 +19,7 @@ use std::{
 use common::{CP01, TIMEOUT, Temp, analyze, request};
 use veryn_daemon::{
     ClientError, Config, ErrorKind, Request, Response, ServeError,
-    protocol::{self, FrameError, MAX_REQUEST_BYTES},
+    protocol::{self, MAX_REQUEST_BYTES},
     serve,
 };
 
@@ -34,8 +34,7 @@ fn serves(socket: &Path) -> bool {
 /// Sends raw bytes, half-closes, and returns the daemon's one response. Reading on to
 /// end of stream shows the daemon closed the connection afterwards.
 fn raw(socket: &Path, bytes: &[u8]) -> Response {
-    let mut stream = UnixStream::connect(socket).unwrap();
-    stream.set_read_timeout(Some(TIMEOUT)).unwrap();
+    let mut stream = connect(socket);
     stream.write_all(bytes).unwrap();
     stream.shutdown(std::net::Shutdown::Write).unwrap();
     let response = protocol::read_response(&mut stream).unwrap();
@@ -148,8 +147,7 @@ fn clients_that_vanish_or_stall_do_not_hold_the_daemon() {
     // Connected and silent: the single worker gives up after the i/o timeout, says so,
     // and is free again.
     let started = Instant::now();
-    let mut silent = UnixStream::connect(&socket).unwrap();
-    silent.set_read_timeout(Some(TIMEOUT)).unwrap();
+    let mut silent = connect(&socket);
     let response = protocol::read_response(&mut silent).unwrap();
     assert!(matches!(
         response,
@@ -199,33 +197,51 @@ fn the_socket_is_private_and_removed_on_shutdown() {
     assert!(fs::symlink_metadata(&socket).is_err());
 }
 
+/// That `wait` also joins the workers is shown where a request can be held in flight:
+/// the unit test `wait_returns_only_after_every_worker_has_finished`.
 #[test]
-fn a_shutdown_request_stops_the_daemon_and_every_thread_is_joined() {
+fn a_shutdown_request_ends_wait_and_removes_the_socket() {
     let temp = Temp::new();
     let socket = temp.socket();
     let daemon = serve(&socket, Config::default()).unwrap();
-    let waiter = thread::spawn(move || daemon.wait());
+    let waited = in_background(move || daemon.wait());
     assert!(serves(&socket));
-    assert!(!waiter.is_finished());
+    // Serving requests does not end it.
+    assert!(waited.recv_timeout(Duration::from_millis(200)).is_err());
     assert_eq!(
         veryn_daemon::request(&socket, &Request::Shutdown, TIMEOUT).unwrap(),
         Response::Ok(Vec::new())
     );
-    // `wait` returns only after the accept thread has joined every worker.
-    waiter.join().unwrap();
+    waited
+        .recv_timeout(Duration::from_secs(10))
+        .expect("wait did not return");
     assert!(fs::symlink_metadata(&socket).is_err());
 }
 
-/// Runs `finish` on its own thread and fails if it has not returned in ten seconds.
-fn returns_promptly(finish: impl FnOnce() + Send + 'static) {
+/// Runs `finish` on its own thread; the receiver hears when it has returned. Joining
+/// through a channel keeps a daemon that never stops from hanging the test run.
+fn in_background(finish: impl FnOnce() + Send + 'static) -> mpsc::Receiver<()> {
     let (sender, receiver) = mpsc::channel();
     thread::spawn(move || {
         finish();
         let _ = sender.send(());
     });
     receiver
+}
+
+/// Fails if `finish` has not returned in ten seconds.
+fn returns_promptly(finish: impl FnOnce() + Send + 'static) {
+    in_background(finish)
         .recv_timeout(Duration::from_secs(10))
         .expect("the daemon did not stop");
+}
+
+/// A connection whose reads are bounded, so a daemon that never answers fails the
+/// test that asked instead of hanging the run.
+fn connect(socket: &Path) -> UnixStream {
+    let stream = UnixStream::connect(socket).unwrap();
+    stream.set_read_timeout(Some(TIMEOUT)).unwrap();
+    stream
 }
 
 #[test]
@@ -240,8 +256,7 @@ fn shutdown_does_not_need_the_socket_file() {
 
     // By request, on a connection opened before the unlink.
     let daemon = serve(&socket, Config::default()).unwrap();
-    let mut stream = UnixStream::connect(&socket).unwrap();
-    stream.set_read_timeout(Some(TIMEOUT)).unwrap();
+    let mut stream = connect(&socket);
     fs::remove_file(&socket).unwrap();
     protocol::write_request(&mut stream, &Request::Shutdown).unwrap();
     assert_eq!(
@@ -257,21 +272,74 @@ fn shutdown_does_not_need_the_socket_file() {
 }
 
 #[test]
-fn shutdown_waits_for_the_request_in_flight_and_answers_it() {
+fn requests_in_one_byte_writes_and_pipelined_requests() {
     let temp = Temp::new();
     let socket = temp.socket();
     let daemon = serve(&socket, Config::default()).unwrap();
-    let mut stream = UnixStream::connect(&socket).unwrap();
-    stream.set_read_timeout(Some(TIMEOUT)).unwrap();
-    protocol::write_request(&mut stream, &Request::Analyze(analyze(CP01))).unwrap();
-    daemon.shutdown();
-    // Either a worker had taken the request, and it was answered in full, or it was
-    // still queued and was closed unanswered. Never a partial document.
-    match protocol::read_response(&mut stream) {
-        Ok(Response::Ok(document)) => assert!(document.ends_with(b"\n")),
-        Err(FrameError::Io(_)) => {}
-        other => panic!("{other:?}"),
+    let Response::Ok(expected) = request(&socket, analyze(CP01)) else {
+        panic!("no document");
+    };
+    let mut bytes = Vec::new();
+    protocol::write_request(&mut bytes, &Request::Analyze(analyze(CP01))).unwrap();
+
+    // Framing does not depend on how the bytes are cut up.
+    let mut stream = connect(&socket);
+    for byte in &bytes {
+        stream.write_all(&[*byte]).unwrap();
     }
+    assert_eq!(
+        protocol::read_response(&mut stream).unwrap(),
+        Response::Ok(expected.clone())
+    );
+    assert_eq!(stream.read(&mut [0]).unwrap(), 0);
+
+    // One request per connection: the first of two is answered, then the connection
+    // is closed. (`raw` reads on to the end of the stream.) A shutdown sent second is
+    // not acted on either.
+    let twice = [&bytes[..], &bytes[..]].concat();
+    assert_eq!(raw(&socket, &twice), Response::Ok(expected.clone()));
+    let mut then_shutdown = bytes.clone();
+    protocol::write_request(&mut then_shutdown, &Request::Shutdown).unwrap();
+    assert_eq!(raw(&socket, &then_shutdown), Response::Ok(expected));
+    assert!(serves(&socket));
+    daemon.shutdown();
+}
+
+#[test]
+fn a_daemon_whose_socket_file_is_gone_still_holds_the_path() {
+    let temp = Temp::new();
+    let socket = temp.socket();
+    let daemon = serve(&socket, Config::default()).unwrap();
+    // Nothing is left to connect to, so only the lock can say the path is taken.
+    fs::remove_file(&socket).unwrap();
+    for _ in 0..2 {
+        assert!(matches!(
+            serve(&socket, Config::default()),
+            Err(ServeError::AlreadyRunning)
+        ));
+        assert!(fs::symlink_metadata(&socket).is_err());
+    }
+    daemon.shutdown();
+    // The lock goes with the daemon.
+    serve(&socket, Config::default()).unwrap().shutdown();
+}
+
+#[test]
+fn shutdown_leaves_a_socket_it_did_not_create() {
+    let temp = Temp::new();
+    let socket = temp.socket();
+    let daemon = serve(&socket, Config::default()).unwrap();
+    fs::remove_file(&socket).unwrap();
+    let foreign = UnixListener::bind(&socket).unwrap();
+    daemon.shutdown();
+    assert!(
+        fs::symlink_metadata(&socket)
+            .unwrap()
+            .file_type()
+            .is_socket()
+    );
+    let _client = UnixStream::connect(&socket).unwrap();
+    foreign.accept().unwrap();
 }
 
 #[test]
