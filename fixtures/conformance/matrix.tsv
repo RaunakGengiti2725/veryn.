@@ -61,19 +61,19 @@ tree-sitter/cpp	wrong_principal	NotRun	adapter not connected to the conformance 
 tree-sitter/cpp	wrong_resource	NotRun	adapter not connected to the conformance harness
 tree-sitter/csharp	alias	Failed	verdict Unknown, expected EstablishedUnderModel
 tree-sitter/csharp	both_arms	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/csharp	distinct_join	Failed	causes ["InterproceduralNotSupported", "UnsupportedConstruct"]
-tree-sitter/csharp	dynamic_call	Failed	causes ["InterproceduralNotSupported", "UnsupportedConstruct"]
+tree-sitter/csharp	distinct_join	Failed	paired controls not passed: both_arms, one_arm
+tree-sitter/csharp	dynamic_call	Failed	causes ["UnsupportedConstruct"]
 tree-sitter/csharp	failure_exits	Failed	verdict Unknown, expected EstablishedUnderModel
 tree-sitter/csharp	failure_swallowed	Failed	verdict Unknown, expected StaticCandidate
 tree-sitter/csharp	imported_check	Failed	verdict Unknown, expected EstablishedUnderModel
 tree-sitter/csharp	loader_equal	Failed	verdict Unknown, expected EstablishedUnderModel
 tree-sitter/csharp	loader_other	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/csharp	loop_rebound	Failed	causes ["InterproceduralNotSupported", "UnsupportedConstruct"]
+tree-sitter/csharp	loop_rebound	Failed	paired controls not passed: rebound, stable_loop
 tree-sitter/csharp	one_arm	Failed	verdict Unknown, expected StaticCandidate
 tree-sitter/csharp	rebound	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/csharp	shadowed_check	Failed	causes ["InterproceduralNotSupported", "UnsupportedConstruct"]
+tree-sitter/csharp	shadowed_check	Failed	causes ["UnsupportedConstruct"]
 tree-sitter/csharp	sql_key	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/csharp	sql_nonliteral	Failed	causes ["InterproceduralNotSupported", "UnsupportedConstruct"]
+tree-sitter/csharp	sql_nonliteral	Failed	causes ["UnsupportedConstruct"]
 tree-sitter/csharp	sql_wrong_key	Failed	verdict Unknown, expected StaticCandidate
 tree-sitter/csharp	stable_loop	Failed	verdict Unknown, expected EstablishedUnderModel
 tree-sitter/csharp	straight	Failed	verdict Unknown, expected EstablishedUnderModel
@@ -121,19 +121,19 @@ tree-sitter/elixir	wrong_principal	NotRun	adapter not connected to the conforman
 tree-sitter/elixir	wrong_resource	NotRun	adapter not connected to the conformance harness
 tree-sitter/go	alias	Failed	verdict Unknown, expected EstablishedUnderModel
 tree-sitter/go	both_arms	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/go	distinct_join	Failed	causes ["InterproceduralNotSupported", "UnsupportedConstruct"]
-tree-sitter/go	dynamic_call	Failed	causes ["InterproceduralNotSupported", "UnsupportedConstruct"]
+tree-sitter/go	distinct_join	Failed	paired controls not passed: both_arms, one_arm
+tree-sitter/go	dynamic_call	Failed	causes ["UnsupportedConstruct"]
 tree-sitter/go	failure_exits	Failed	verdict Unknown, expected EstablishedUnderModel
 tree-sitter/go	failure_swallowed	Failed	verdict Unknown, expected StaticCandidate
 tree-sitter/go	imported_check	Failed	verdict Unknown, expected EstablishedUnderModel
 tree-sitter/go	loader_equal	Failed	verdict Unknown, expected EstablishedUnderModel
 tree-sitter/go	loader_other	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/go	loop_rebound	Failed	causes ["InterproceduralNotSupported", "UnsupportedConstruct"]
+tree-sitter/go	loop_rebound	Failed	paired controls not passed: rebound, stable_loop
 tree-sitter/go	one_arm	Failed	verdict Unknown, expected StaticCandidate
 tree-sitter/go	rebound	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/go	shadowed_check	Failed	causes ["InterproceduralNotSupported", "UnsupportedConstruct"]
+tree-sitter/go	shadowed_check	Failed	causes ["UnsupportedConstruct"]
 tree-sitter/go	sql_key	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/go	sql_nonliteral	Failed	causes ["InterproceduralNotSupported", "UnsupportedConstruct"]
+tree-sitter/go	sql_nonliteral	Failed	causes ["UnsupportedConstruct"]
 tree-sitter/go	sql_wrong_key	Failed	verdict Unknown, expected StaticCandidate
 tree-sitter/go	stable_loop	Failed	verdict Unknown, expected EstablishedUnderModel
 tree-sitter/go	straight	Failed	verdict Unknown, expected EstablishedUnderModel
@@ -141,19 +141,19 @@ tree-sitter/go	wrong_principal	Failed	verdict Unknown, expected StaticCandidate
 tree-sitter/go	wrong_resource	Failed	verdict Unknown, expected StaticCandidate
 tree-sitter/java	alias	Failed	verdict Unknown, expected EstablishedUnderModel
 tree-sitter/java	both_arms	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/java	distinct_join	Failed	causes ["InterproceduralNotSupported", "UnsupportedConstruct"]
-tree-sitter/java	dynamic_call	Failed	causes ["InterproceduralNotSupported", "UnsupportedConstruct"]
+tree-sitter/java	distinct_join	Failed	paired controls not passed: both_arms, one_arm
+tree-sitter/java	dynamic_call	Failed	causes ["UnsupportedConstruct"]
 tree-sitter/java	failure_exits	Failed	verdict Unknown, expected EstablishedUnderModel
 tree-sitter/java	failure_swallowed	Failed	verdict Unknown, expected StaticCandidate
 tree-sitter/java	imported_check	Failed	verdict Unknown, expected EstablishedUnderModel
 tree-sitter/java	loader_equal	Failed	verdict Unknown, expected EstablishedUnderModel
 tree-sitter/java	loader_other	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/java	loop_rebound	Failed	causes ["InterproceduralNotSupported", "UnsupportedConstruct"]
+tree-sitter/java	loop_rebound	Failed	paired controls not passed: rebound, stable_loop
 tree-sitter/java	one_arm	Failed	verdict Unknown, expected StaticCandidate
 tree-sitter/java	rebound	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/java	shadowed_check	Failed	causes ["InterproceduralNotSupported", "UnsupportedConstruct"]
+tree-sitter/java	shadowed_check	Failed	causes ["UnsupportedConstruct"]
 tree-sitter/java	sql_key	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/java	sql_nonliteral	Failed	causes ["InterproceduralNotSupported", "UnsupportedConstruct"]
+tree-sitter/java	sql_nonliteral	Failed	causes ["UnsupportedConstruct"]
 tree-sitter/java	sql_wrong_key	Failed	verdict Unknown, expected StaticCandidate
 tree-sitter/java	stable_loop	Failed	verdict Unknown, expected EstablishedUnderModel
 tree-sitter/java	straight	Failed	verdict Unknown, expected EstablishedUnderModel
@@ -221,19 +221,19 @@ tree-sitter/lua	wrong_principal	NotRun	adapter not connected to the conformance 
 tree-sitter/lua	wrong_resource	NotRun	adapter not connected to the conformance harness
 tree-sitter/php	alias	Failed	verdict Unknown, expected EstablishedUnderModel
 tree-sitter/php	both_arms	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/php	distinct_join	Failed	causes ["InterproceduralNotSupported", "UnsupportedConstruct"]
-tree-sitter/php	dynamic_call	Failed	causes ["InterproceduralNotSupported", "UnsupportedConstruct"]
+tree-sitter/php	distinct_join	Failed	paired controls not passed: both_arms, one_arm
+tree-sitter/php	dynamic_call	Failed	causes ["UnsupportedConstruct"]
 tree-sitter/php	failure_exits	Failed	verdict Unknown, expected EstablishedUnderModel
 tree-sitter/php	failure_swallowed	Failed	verdict Unknown, expected StaticCandidate
 tree-sitter/php	imported_check	Failed	verdict Unknown, expected EstablishedUnderModel
 tree-sitter/php	loader_equal	Failed	verdict Unknown, expected EstablishedUnderModel
 tree-sitter/php	loader_other	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/php	loop_rebound	Failed	causes ["InterproceduralNotSupported", "UnsupportedConstruct"]
+tree-sitter/php	loop_rebound	Failed	paired controls not passed: rebound, stable_loop
 tree-sitter/php	one_arm	Failed	verdict Unknown, expected StaticCandidate
 tree-sitter/php	rebound	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/php	shadowed_check	Failed	causes ["InterproceduralNotSupported", "UnsupportedConstruct"]
+tree-sitter/php	shadowed_check	Failed	causes ["UnsupportedConstruct"]
 tree-sitter/php	sql_key	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/php	sql_nonliteral	Failed	causes ["InterproceduralNotSupported", "UnsupportedConstruct"]
+tree-sitter/php	sql_nonliteral	Failed	causes ["UnsupportedConstruct"]
 tree-sitter/php	sql_wrong_key	Failed	verdict Unknown, expected StaticCandidate
 tree-sitter/php	stable_loop	Failed	verdict Unknown, expected EstablishedUnderModel
 tree-sitter/php	straight	Failed	verdict Unknown, expected EstablishedUnderModel
@@ -261,8 +261,8 @@ tree-sitter/python	wrong_principal	Passed	definite missing-step witness
 tree-sitter/python	wrong_resource	Passed	definite missing-step witness
 tree-sitter/ruby	alias	Failed	verdict Unknown, expected EstablishedUnderModel
 tree-sitter/ruby	both_arms	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/ruby	distinct_join	Failed	causes ["InterproceduralNotSupported", "UnsupportedConstruct"]
-tree-sitter/ruby	dynamic_call	Failed	causes ["InterproceduralNotSupported", "UnsupportedConstruct"]
+tree-sitter/ruby	distinct_join	Failed	paired controls not passed: both_arms, one_arm
+tree-sitter/ruby	dynamic_call	Failed	causes ["UnsupportedConstruct"]
 tree-sitter/ruby	failure_exits	Failed	verdict Unknown, expected EstablishedUnderModel
 tree-sitter/ruby	failure_swallowed	Failed	verdict Unknown, expected StaticCandidate
 tree-sitter/ruby	imported_check	Failed	verdict Unknown, expected EstablishedUnderModel
@@ -271,9 +271,9 @@ tree-sitter/ruby	loader_other	Failed	verdict Unknown, expected StaticCandidate
 tree-sitter/ruby	loop_rebound	Unsupported	shared route reported 0 obligations in entry loop_rebound
 tree-sitter/ruby	one_arm	Failed	verdict Unknown, expected StaticCandidate
 tree-sitter/ruby	rebound	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/ruby	shadowed_check	Failed	causes ["InterproceduralNotSupported", "UnsupportedConstruct"]
+tree-sitter/ruby	shadowed_check	Failed	causes ["UnsupportedConstruct"]
 tree-sitter/ruby	sql_key	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/ruby	sql_nonliteral	Failed	causes ["InterproceduralNotSupported", "UnsupportedConstruct"]
+tree-sitter/ruby	sql_nonliteral	Failed	causes ["UnsupportedConstruct"]
 tree-sitter/ruby	sql_wrong_key	Failed	verdict Unknown, expected StaticCandidate
 tree-sitter/ruby	stable_loop	Unsupported	shared route reported 0 obligations in entry stable_loop
 tree-sitter/ruby	straight	Failed	verdict Unknown, expected EstablishedUnderModel
