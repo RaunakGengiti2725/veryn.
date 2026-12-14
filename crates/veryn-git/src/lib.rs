@@ -7,9 +7,12 @@
 //!   cap, root boundary, policy rules, invalid paths, nothing but grammar-route regular
 //!   files opened). Untracked and ignored files are part of it: `.gitignore` hides
 //!   nothing, because hiding a file from analysis must never be silent.
-//! - the **base**: the `HEAD` tree as a snapshot, built from git objects alone. On a
-//!   clean, full checkout it equals the snapshot. (A sparse checkout is not full: the
-//!   files git left out are tombstones.)
+//! - the **base**: the `HEAD` tree as a snapshot, built from git objects alone. It
+//!   equals the snapshot on a clean, full checkout whose files are byte for byte their
+//!   blobs. It does not when git rewrote files on checkout (end-of-line conversion,
+//!   clean/smudge filters: those files are replacements), when a submodule is checked
+//!   out (its files are replacements), or when the checkout is sparse (the files left
+//!   out are tombstones).
 //! - the **overlay**: the replacements and tombstones that turn the base into the
 //!   snapshot, computed by comparing captured content, never stat data.
 //!

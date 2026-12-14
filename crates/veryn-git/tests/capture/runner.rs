@@ -225,3 +225,251 @@ fn a_fifo_for_a_tree_or_commit_times_out() {
     fifo(&object_file(&sandbox, &root, "HEAD"));
     assert_timeout(bounded(&root));
 }
+
+/// A directory holding a program named `git` with the given shell body, and a
+/// runtime that finds it first. `REAL` in the body is replaced by the real git.
+fn fake_git(sandbox: &Sandbox, name: &str, body: &str) -> Runtime {
+    let real = real_git_directory();
+    let directory = sandbox.path(&format!("fake-{name}"));
+    let body = body.replace("REAL", &format!("'{}'", real.join("git").display()));
+    write(&directory, "git", format!("#!/bin/sh\n{body}\n"));
+    fs::set_permissions(directory.join("git"), fs::Permissions::from_mode(0o755)).unwrap();
+    Runtime {
+        path: Some(std::env::join_paths([directory, real]).unwrap()),
+        ..Runtime::from_environment()
+    }
+}
+
+/// Real git for everything except the named subcommand, which runs `instead`.
+fn git_except(sandbox: &Sandbox, name: &str, subcommand: &str, instead: &str) -> Runtime {
+    let body = format!(
+        "for a in \"$@\"; do\n  if [ \"$a\" = {subcommand} ]; then\n    {instead}\n    exit 0\n  fi\ndone\nexec REAL \"$@\""
+    );
+    fake_git(sandbox, name, &body)
+}
+
+/// The version gate, through the public path: a git older than the minimum, or one
+/// whose version cannot be read, is refused before anything else is asked of it.
+#[test]
+fn an_old_or_unreadable_git_version_is_refused() {
+    let sandbox = Sandbox::new("old-git");
+    let root = repository(&sandbox);
+    for (name, version) in [
+        ("old", "git version 2.44.0"),
+        ("older", "git version 1.9.5"),
+        ("garbage", "this is not a version"),
+        ("silent", ""),
+    ] {
+        let runtime = git_except(&sandbox, name, "version", &format!("echo '{version}'"));
+        assert_eq!(
+            capture_with(&root, &runtime).unwrap_err(),
+            GitError::UnsupportedGit,
+            "{version:?}"
+        );
+    }
+    // The same wrapper reporting the minimum is accepted.
+    let runtime = git_except(&sandbox, "minimum", "version", "echo 'git version 2.45.0'");
+    assert!(capture_with(&root, &runtime).is_ok());
+}
+
+/// The tree listing succeeded, and then the batch process answers something other
+/// than the blob the tree listed. Every such answer is an unreadable object, and
+/// nothing past the header is trusted.
+#[test]
+fn a_batch_answer_that_contradicts_the_tree_is_an_unreadable_object() {
+    let sandbox = Sandbox::new("lying-batch");
+    let root = repository(&sandbox);
+    let id = sandbox.git(&root, &["rev-parse", "HEAD:src/app.ts"]);
+    let expected = GitError::Object(veryn_git::ObjectId::from_hex(id.trim().as_bytes()).unwrap());
+    // The real blob is 22 bytes.
+    for (name, answer) in [
+        ("missing", r#"printf '%s missing\n' "$id""#),
+        (
+            "tree",
+            r#"printf '%s tree 22\n0123456789012345678901\n' "$id""#,
+        ),
+        (
+            "longer",
+            r#"printf '%s blob 23\n01234567890123456789012\n' "$id""#,
+        ),
+        (
+            "shorter",
+            r#"printf '%s blob 21\n012345678901234567890\n' "$id""#,
+        ),
+        ("truncated", r#"printf '%s blob 22\nshort' "$id"; exit 0"#),
+        (
+            "overlong",
+            r#"printf '%s blob 22\n0123456789012345678901extra\n' "$id""#,
+        ),
+        (
+            "other",
+            r#"printf '0000000000000000000000000000000000000000 blob 22\n0123456789012345678901\n'"#,
+        ),
+        ("nothing", "exit 0"),
+    ] {
+        let instead = format!("while read id; do {answer}; done");
+        let runtime = git_except(&sandbox, name, "cat-file", &instead);
+        assert_eq!(
+            capture_with(&root, &runtime).unwrap_err(),
+            expected,
+            "{name}"
+        );
+    }
+    // An honest answer in the same harness is accepted.
+    let honest = r#"while read id; do printf '%s blob 22\nexport const app = 1;\n\n' "$id"; done"#;
+    let runtime = git_except(&sandbox, "honest", "cat-file", honest);
+    assert!(capture_with(&root, &runtime).unwrap().overlay().is_empty());
+}
+
+#[test]
+fn output_that_is_not_understood_is_an_error() {
+    let sandbox = Sandbox::new("garbled");
+    let root = repository(&sandbox);
+    let runtime = git_except(&sandbox, "tree", "ls-tree", r"printf 'garbage\0'");
+    assert_eq!(
+        capture_with(&root, &runtime).unwrap_err(),
+        GitError::MalformedOutput {
+            operation: "ls-tree"
+        }
+    );
+    let runtime = git_except(&sandbox, "head", "HEAD^{commit}", "echo not-an-object-name");
+    assert_eq!(
+        capture_with(&root, &runtime).unwrap_err(),
+        GitError::MalformedOutput {
+            operation: "rev-parse (HEAD)"
+        }
+    );
+    let runtime = git_except(&sandbox, "locate", "--show-prefix", "echo maybe");
+    assert_eq!(
+        capture_with(&root, &runtime).unwrap_err(),
+        GitError::MalformedOutput {
+            operation: "rev-parse (locate)"
+        }
+    );
+}
+
+const ISOLATION_ROOT: &str = "VERYN_GIT_TEST_ISOLATION_ROOT";
+const ISOLATION_EXPECTED: &str = "VERYN_GIT_TEST_ISOLATION_EXPECTED";
+const ISOLATION_TRACE: &str = "VERYN_GIT_TEST_ISOLATION_TRACE";
+
+fn fingerprint(captured: &GitCapture) -> String {
+    format!(
+        "{} {} {:?} {}",
+        captured.base().digest(),
+        captured.snapshot().digest(),
+        captured.head(),
+        captured.overlay().is_empty()
+    )
+}
+
+/// The second half of the isolation test below, run in a process whose environment
+/// is hostile. Run on its own, without that environment, it has nothing to check.
+#[test]
+fn isolation_child() {
+    let Some(root) = std::env::var_os(ISOLATION_ROOT) else {
+        return;
+    };
+    let expected = std::env::var(ISOLATION_EXPECTED).unwrap();
+    let trace = PathBuf::from(std::env::var_os(ISOLATION_TRACE).unwrap());
+    // The hostile variables really are set in this process.
+    for name in [
+        "GIT_DIR",
+        "GIT_INDEX_FILE",
+        "GIT_CONFIG_GLOBAL",
+        "GIT_TRACE",
+    ] {
+        assert!(std::env::var_os(name).is_some(), "{name}");
+    }
+    let captured = veryn_git::project(Path::new(&root), &policy(), &options()).unwrap();
+    assert_eq!(fingerprint(&captured), expected);
+    assert!(
+        !trace.exists(),
+        "git saw GIT_TRACE from the calling process"
+    );
+}
+
+/// Capture in a process whose environment tries everything: variables that point git
+/// at another repository, index and object store, global and system configuration
+/// files git cannot parse, a home directory with such a `.gitconfig`, configuration
+/// injected through `GIT_CONFIG_COUNT`, and `GIT_TRACE` naming a file. The process
+/// environment cannot be changed safely from inside a test, so the test binary is run
+/// again with that environment and the child does the capture. The result must be the
+/// one computed here, and git must not have written the trace file.
+#[test]
+fn the_calling_environment_does_not_reach_git() {
+    let sandbox = Sandbox::new("isolation");
+    let root = repository(&sandbox);
+    let other = sandbox.init("other");
+    write(&other, "secret.ts", "export const secret = 1;\n");
+    sandbox.commit_all(&other, "other");
+    let expected = fingerprint(&capture_with(&root, &Runtime::from_environment()).unwrap());
+
+    let home = sandbox.path("home");
+    write(&home, ".gitconfig", "[this is not\nconfiguration\n");
+    write(&home, "git/config", "[this is not\nconfiguration\n");
+    let broken = home.join(".gitconfig");
+    let trace = sandbox.path("trace");
+    let marker = sandbox.path("marker");
+    plant(&sandbox.path("evil"), &marker);
+
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "runner::isolation_child", "--test-threads=1"])
+        .env(ISOLATION_ROOT, &root)
+        .env(ISOLATION_EXPECTED, &expected)
+        .env(ISOLATION_TRACE, &trace)
+        .env("HOME", &home)
+        .env("XDG_CONFIG_HOME", &home)
+        .env("GIT_CONFIG_GLOBAL", &broken)
+        .env("GIT_CONFIG_SYSTEM", &broken)
+        .env("GIT_CONFIG_NOSYSTEM", "0")
+        .env("GIT_CONFIG_COUNT", "1")
+        .env("GIT_CONFIG_KEY_0", "core.fsmonitor")
+        .env("GIT_CONFIG_VALUE_0", sandbox.path("evil"))
+        .env("GIT_DIR", other.join(".git"))
+        .env("GIT_WORK_TREE", &other)
+        .env("GIT_COMMON_DIR", other.join(".git"))
+        .env("GIT_INDEX_FILE", &broken)
+        .env("GIT_OBJECT_DIRECTORY", other.join(".git/objects"))
+        .env(
+            "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+            other.join(".git/objects"),
+        )
+        .env("GIT_CEILING_DIRECTORIES", &root)
+        .env("GIT_NAMESPACE", "elsewhere")
+        .env("GIT_EXEC_PATH", sandbox.path("no-such-exec-path"))
+        .env("GIT_TRACE", &trace)
+        .env("GIT_NO_LAZY_FETCH", "0")
+        .env("GIT_OPTIONAL_LOCKS", "1")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains("1 passed"),
+        "child failed:\n{stdout}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(!trace.exists());
+    assert!(!marker.exists());
+
+    // Control: the same environment does break, redirect and trace an ordinary git.
+    let ordinary = Command::new(real_git_directory().join("git"))
+        .current_dir(&root)
+        .args(["rev-parse", "--absolute-git-dir"])
+        .env("GIT_DIR", other.join(".git"))
+        .env("GIT_TRACE", &trace)
+        .output()
+        .unwrap();
+    let reported = String::from_utf8_lossy(&ordinary.stdout);
+    assert_eq!(Path::new(reported.trim()), other.join(".git"));
+    assert!(trace.exists(), "GIT_TRACE was never live");
+    let broken_home = Command::new(real_git_directory().join("git"))
+        .current_dir(&root)
+        .args(["rev-parse", "HEAD"])
+        .env("GIT_CONFIG_GLOBAL", &broken)
+        .output()
+        .unwrap();
+    assert!(
+        !broken_home.status.success(),
+        "the broken configuration was never live"
+    );
+}

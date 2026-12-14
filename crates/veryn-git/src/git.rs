@@ -503,6 +503,58 @@ mod tests {
         assert!(Path::new(command.get_program()).is_absolute());
     }
 
+    /// The arguments and environment of every git process, written out. Each line is
+    /// a defence; changing one must be a decision, so this list is literal and does
+    /// not reuse the constants it checks. Several lines are defence in depth with
+    /// another (`--no-optional-locks` and `GIT_OPTIONAL_LOCKS`, `protocol.allow=never`
+    /// and `GIT_NO_LAZY_FETCH`, `--no-replace-objects` and `GIT_NO_REPLACE_OBJECTS`,
+    /// the two system-configuration switches); for those this test is the only pin.
+    #[cfg(unix)]
+    #[test]
+    fn the_command_line_and_environment_are_pinned() {
+        let git = git();
+        let command = git.command();
+        let args: Vec<_> = command
+            .get_args()
+            .map(|arg| arg.to_str().unwrap())
+            .collect();
+        assert_eq!(
+            args,
+            [
+                "--no-pager",
+                "--no-replace-objects",
+                "--no-optional-locks",
+                "--literal-pathspecs",
+                "-c",
+                "core.fsmonitor=false",
+                "-c",
+                "core.hooksPath=/dev/null",
+                "-c",
+                "protocol.allow=never",
+            ]
+        );
+        let mut envs: Vec<_> = command
+            .get_envs()
+            .filter(|(name, _)| *name != "PATH")
+            .map(|(name, value)| (name.to_str().unwrap(), value.and_then(OsStr::to_str)))
+            .collect();
+        envs.sort();
+        assert_eq!(
+            envs,
+            [
+                ("GIT_CONFIG_GLOBAL", Some("/dev/null")),
+                ("GIT_CONFIG_NOSYSTEM", Some("1")),
+                ("GIT_CONFIG_SYSTEM", Some("/dev/null")),
+                ("GIT_NO_LAZY_FETCH", Some("1")),
+                ("GIT_NO_REPLACE_OBJECTS", Some("1")),
+                ("GIT_OPTIONAL_LOCKS", Some("0")),
+                ("GIT_TERMINAL_PROMPT", Some("0")),
+                ("LC_ALL", Some("C")),
+            ]
+        );
+        assert_eq!(command.get_current_dir(), Some(git.root()));
+    }
+
     /// Run through the real binary: variables of the calling process do not reach git.
     #[test]
     fn nothing_is_inherited_from_the_calling_process() {

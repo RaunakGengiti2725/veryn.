@@ -4,11 +4,12 @@
 //! and nothing outside the directory is touched.
 
 use std::fs;
-use std::io;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use veryn_core::id::RepoPath;
 use veryn_core::snapshot::{CapturedPath, GrammarId, ProjectSnapshot, SourceRoute};
@@ -20,17 +21,27 @@ pub struct Sandbox {
 }
 
 impl Sandbox {
+    /// A directory no other sandbox can have: the name holds this process's id, the
+    /// time it first made a sandbox, and a counter, and creation fails loudly instead
+    /// of sharing a directory that already exists.
     pub fn new(label: &str) -> Self {
+        static STARTED: OnceLock<u128> = OnceLock::new();
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let started = STARTED.get_or_init(|| {
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |since| since.as_nanos())
+        });
         let base = fs::canonicalize(std::env::temp_dir()).unwrap();
-        let mut n = 0_u32;
-        loop {
-            let dir = base.join(format!("veryn-git-{label}-{}-{n}", std::process::id()));
-            match fs::create_dir(&dir) {
-                Ok(()) => return Self { dir },
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => n += 1,
-                Err(e) => panic!("cannot create {}: {e}", dir.display()),
-            }
+        let dir = base.join(format!(
+            "veryn-git-{label}-{}-{started}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        if let Err(e) = fs::create_dir(&dir) {
+            panic!("cannot create sandbox {}: {e}", dir.display());
         }
+        Self { dir }
     }
 
     pub fn path(&self, rel: &str) -> PathBuf {

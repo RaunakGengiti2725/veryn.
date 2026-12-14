@@ -9,8 +9,9 @@
 //! - a *tombstone* for every path the base has and the worktree does not.
 //!
 //! Applying the overlay to the base gives back the worktree snapshot exactly
-//! ([`Overlay::apply`]), and an empty overlay means nothing analysis can see differs
-//! from `HEAD`.
+//! ([`Overlay::apply`]). An empty overlay means the worktree snapshot is the base. The
+//! converse does not hold: a symlink that only changed its text is a replacement
+//! although the two snapshots, which list a symlink by route, are equal.
 //!
 //! Items are compared as captured, never by `(mtime, size, inode)`: a grammar-route
 //! file by the bytes read from the worktree against the bytes of its blob, a symlink
@@ -110,7 +111,9 @@ pub enum OverlayError {
     /// overlay was computed from.
     #[error("two policy files: '{0}' and '{1}'")]
     TwoPolicies(CapturedPath, CapturedPath),
-    /// The result is not a snapshot.
+    /// The result is not a snapshot. No overlay this crate computes can cause it,
+    /// whatever base it is applied to: every item it carries came out of a valid
+    /// snapshot. The variant exists so that applying never panics.
     #[error(transparent)]
     Snapshot(#[from] ProjectSnapshotError),
 }
