@@ -2003,3 +2003,276 @@ fn overriding_cleanup_has_no_resume_predecessor() {
     assert!(Resumes::new(&ir).sites.is_empty());
     assert!(vn(&ir).block(resume).is_none());
 }
+
+// ---------------------------------------------------------------------------------------
+// Behavior summaries at a call (interprocedural conditions (a) to (e))
+// ---------------------------------------------------------------------------------------
+
+mod summary_effect {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    use veryn_core::fact::MayEffectMask;
+
+    use super::*;
+    use crate::interproc::{BehaviorSummary, Coverage, OpaqueReach, Root};
+
+    /// Every call is opaque except `Local` calls, which carry `summary`.
+    struct WithSummary(BehaviorSummary);
+
+    impl CallModel for WithSummary {
+        fn summary(&self, callee: &Callee) -> Option<&BehaviorSummary> {
+            matches!(callee, Callee::Local(_)).then_some(&self.0)
+        }
+    }
+
+    /// A complete, effect-free synchronous summary.
+    fn pure() -> BehaviorSummary {
+        BehaviorSummary {
+            key: SemanticKey::new(RepoPath::new("src/t.ts").unwrap(), "h", 0).unwrap(),
+            coverage: Coverage::Complete,
+            unknown_causes: BTreeSet::new(),
+            establishes_on_normal_exit: BTreeMap::new(),
+            may_establish: BTreeSet::new(),
+            opaque_reach: OpaqueReach {
+                params: BTreeSet::new(),
+                heap: false,
+                causes: BTreeSet::new(),
+            },
+            writes: BTreeSet::new(),
+            escapes: BTreeSet::new(),
+            clobbers_escaped: false,
+            fresh_result: true,
+            may_effects: MayEffectMask::default(),
+            may_throw: false,
+            awaits: false,
+            runs_to_completion: Some(true),
+        }
+    }
+
+    fn number_with(function: &FunctionIr, summary: BehaviorSummary) -> ValueNumbering {
+        number(function, &WithSummary(summary), Limits::default()).unwrap()
+    }
+
+    fn local_call(f: &mut F, bb: BlockId, dst: LocalId, args: Vec<Operand>) {
+        let site = f.site("h");
+        let key = SemanticKey::new(RepoPath::new("src/t.ts").unwrap(), "h", 0).unwrap();
+        f.b.push(
+            bb,
+            Instr::Call {
+                dst,
+                callee: Callee::Local(key),
+                args,
+                site,
+            },
+        );
+    }
+
+    /// `if c { x = ws } else { x = other }; before = ws.f; <step x>; after = ws.f`,
+    /// where the step is the call `h(x)` or the write `x.f = 1`.
+    fn diamond_step(call: bool) -> (FunctionIr, BlockId, InstrRef) {
+        let mut f = F::new("diamond_step");
+        let c = f.b.param("c");
+        let ws = f.b.param("ws");
+        let other = f.b.param("other");
+        let x = f.b.local("x");
+        let before = f.b.local("before");
+        let after = f.b.local("after");
+        let r = f.b.local("r");
+        let bb0 = f.b.entry();
+        let then_ = f.b.block();
+        let else_ = f.b.block();
+        let join = f.b.block();
+        f.b.terminate(
+            bb0,
+            Terminator::Branch {
+                cond: l(c),
+                then_,
+                else_,
+            },
+        );
+        f.assign(then_, x, l(ws));
+        f.assign(else_, x, l(other));
+        f.b.terminate(then_, Terminator::Goto(join));
+        f.b.terminate(else_, Terminator::Goto(join));
+        f.read(join, before, ws, "f");
+        if call {
+            local_call(&mut f, join, r, vec![l(x)]);
+        } else {
+            f.write(
+                join,
+                x,
+                "f",
+                Operand::Const(ConstValue::Num("1".to_owned())),
+            );
+        }
+        f.read(join, after, ws, "f");
+        f.b.terminate(join, Terminator::Return(None));
+        (
+            f.finish(),
+            join,
+            InstrRef {
+                block: join,
+                index: 1,
+            },
+        )
+    }
+
+    fn labels(
+        vn: &ValueNumbering,
+        writes: &BTreeSet<(ValueId, Field)>,
+    ) -> BTreeSet<(String, Field)> {
+        writes
+            .iter()
+            .map(|(v, f)| (vn.label(*v).to_owned(), f.clone()))
+            .collect()
+    }
+
+    /// (a) A summary write is the field-write path: the same phi-connected
+    /// values get the same field writes, and a later read of an alias sees
+    /// a new value. With no write the read is unchanged.
+    #[test]
+    fn a_summary_write_is_exactly_a_field_write() {
+        let (direct, join, step) = diamond_step(false);
+        let direct_vn = vn(&direct);
+        let mut writes = pure();
+        writes.writes.insert((Root::Param(0), field("f")));
+        let (call, _, _) = diamond_step(true);
+        let call_vn = number_with(&call, writes);
+        let expected = labels(&direct_vn, &direct_vn.instr(step).unwrap().field_writes);
+        assert!(!expected.is_empty());
+        assert_eq!(
+            labels(&call_vn, &call_vn.instr(step).unwrap().field_writes),
+            expected
+        );
+        for vn in [&direct_vn, &call_vn] {
+            assert_ne!(def(vn, join, 0), def(vn, join, 2), "ws.f after the write");
+        }
+        let pure_vn = number_with(&call, pure());
+        assert!(pure_vn.instr(step).unwrap().field_writes.is_empty());
+        assert_eq!(def(&pure_vn, join, 0), def(&pure_vn, join, 2));
+        assert!(!pure_vn.instr(step).unwrap().opaque_call);
+    }
+
+    /// `r = h(ws, other); return r` in one block.
+    fn straight(pre_escape: bool) -> (FunctionIr, BlockId, InstrRef, LocalId) {
+        let mut f = F::new("straight");
+        let ws = f.b.param("ws");
+        let other = f.b.param("other");
+        let holder = f.b.param("holder");
+        let r = f.b.local("r");
+        let t = f.b.local("t");
+        let bb0 = f.b.entry();
+        let mut index = 0;
+        if pre_escape {
+            f.write(bb0, holder, "y", l(other));
+            index += 1;
+        }
+        local_call(&mut f, bb0, r, vec![l(ws), l(other)]);
+        f.read(bb0, t, other, "g");
+        f.b.terminate(bb0, Terminator::Return(Some(l(r))));
+        (f.finish(), bb0, InstrRef { block: bb0, index }, r)
+    }
+
+    /// (b) Every escaped parameter's argument value is escaped.
+    #[test]
+    fn b_every_summary_escape_escapes_the_argument() {
+        let (function, bb, call, _) = straight(false);
+        let ws = |vn: &ValueNumbering| vn.param(0).unwrap();
+        let mut escapes = pure();
+        escapes.escapes.insert(Root::Param(0));
+        let vn = number_with(&function, escapes);
+        assert!(vn.instr(call).unwrap().escaped.contains(&ws(&vn)));
+        assert!(vn.is_escaped_at_exit(bb, ws(&vn)));
+        assert!(!vn.is_escaped_at_exit(bb, vn.param(1).unwrap()));
+        let vn = number_with(&function, pure());
+        assert!(!vn.instr(call).unwrap().escaped.contains(&ws(&vn)));
+        assert!(!vn.is_escaped_at_exit(bb, ws(&vn)));
+    }
+
+    /// (c) Escaped values are clobbered if and only if the summary says so.
+    #[test]
+    fn c_clobber_iff_clobbers_escaped() {
+        let (function, bb, call, _) = straight(true);
+        let other = |vn: &ValueNumbering| vn.param(1).unwrap();
+        let read = InstrRef {
+            block: bb,
+            index: call.index + 1,
+        };
+        let mut clobbers = pure();
+        clobbers.clobbers_escaped = true;
+        let clobbered = number_with(&function, clobbers);
+        assert!(
+            clobbered
+                .instr(call)
+                .unwrap()
+                .clobbered
+                .contains(&other(&clobbered))
+        );
+        let kept = number_with(&function, pure());
+        assert!(kept.instr(call).unwrap().clobbered.is_empty());
+        // A read of the escaped value after the call sees a new projection
+        // only when it was clobbered.
+        let value = |vn: &ValueNumbering| vn.label(vn.instr(read).unwrap().def.unwrap()).to_owned();
+        assert_ne!(value(&clobbered), value(&kept));
+        // Without a prior escape there is nothing to clobber.
+        let (function, _, call, _) = straight(false);
+        let mut clobbers = pure();
+        clobbers.clobbers_escaped = true;
+        assert!(
+            number_with(&function, clobbers)
+                .instr(call)
+                .unwrap()
+                .clobbered
+                .is_empty()
+        );
+    }
+
+    /// (d) The result is escaped unless every return is a constant or a
+    /// fresh, unescaped allocation.
+    #[test]
+    fn d_result_escapes_unless_fresh() {
+        let (function, bb, call, _) = straight(false);
+        let vn = number_with(&function, pure());
+        let result = vn.instr(call).unwrap().def.unwrap();
+        assert!(!vn.is_escaped_at_exit(bb, result));
+        let mut aliasing = pure();
+        aliasing.fresh_result = false;
+        let vn = number_with(&function, aliasing);
+        let result = vn.instr(call).unwrap().def.unwrap();
+        assert!(vn.is_escaped_at_exit(bb, result));
+    }
+
+    /// (e) A proven-asynchronous helper with any write or escape is a full
+    /// opaque call; without them its summary applies.
+    #[test]
+    fn e_async_helper_with_effects_is_opaque() {
+        let (function, bb, call, _) = straight(false);
+        let ws = |vn: &ValueNumbering| vn.param(0).unwrap();
+        let other = |vn: &ValueNumbering| vn.param(1).unwrap();
+        for (awaits, proven) in [(true, Some(true)), (false, Some(false))] {
+            let mut base = pure();
+            base.awaits = awaits;
+            base.runs_to_completion = proven;
+            let vn = number_with(&function, base.clone());
+            assert!(!vn.instr(call).unwrap().opaque_call, "{awaits} {proven:?}");
+            assert!(!vn.is_escaped_at_exit(bb, other(&vn)));
+            let mut writes = base.clone();
+            writes.writes.insert((Root::Param(0), field("f")));
+            let mut escapes = base;
+            escapes.escapes.insert(Root::Param(0));
+            for summary in [writes, escapes] {
+                let vn = number_with(&function, summary);
+                assert!(vn.instr(call).unwrap().opaque_call, "{awaits} {proven:?}");
+                // An opaque call escapes every argument, not only parameter 0.
+                assert!(vn.is_escaped_at_exit(bb, ws(&vn)));
+                assert!(vn.is_escaped_at_exit(bb, other(&vn)));
+            }
+        }
+        // The same effects on a synchronous helper apply precisely.
+        let mut sync = pure();
+        sync.escapes.insert(Root::Param(0));
+        let vn = number_with(&function, sync);
+        assert!(!vn.instr(call).unwrap().opaque_call);
+        assert!(!vn.is_escaped_at_exit(bb, other(&vn)));
+    }
+}

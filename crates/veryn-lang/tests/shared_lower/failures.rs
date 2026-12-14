@@ -80,24 +80,14 @@ fn instructions(f: &FunctionIr) -> impl Iterator<Item = &Instr> {
 
 #[test]
 fn ts_try_marks_every_failure_point() {
-    each(
-        "function run(user,ws,name,viaService,requireLogin,sink){try { requireLogin(user); ws.name = name; const t = viaService.flag.on; } catch { sink(ws) }}",
-        |f| {
-            graph(f, &[&[2, 1], &[3], &[4], &[4], &[]]);
-            assert_eq!(
-                marks(f),
-                [(0, 2, 1), (0, 5, 1), (0, 7, 1), (0, 8, 1)],
-                "{f}"
-            );
-            let b = f.blocks()[0].instrs();
-            assert!(
-                matches!(b[2], Instr::Call { .. })
-                    && matches!(b[5], Instr::FieldWrite { .. })
-                    && matches!(b[7], Instr::FieldRead { .. })
-                    && matches!(b[8], Instr::FieldRead { .. })
-            );
-        },
-    );
+    // Rule 5: the member write `ws.name = name` is a Written lexical gap
+    // confined to run, so run stops, located at the enclosing try. No
+    // gap-free form of a member write exists, so the former CFG and mark
+    // assertions have no equivalent input.
+    let src = "function run(user,ws,name,viaService,requireLogin,sink){try { requireLogin(user); ws.name = name; const t = viaService.flag.on; } catch { sink(ws) }}";
+    for g in [Typescript, Tsx] {
+        stopped(&unit(g, src, src), 0, (1, 57));
+    }
 }
 
 #[test]
@@ -333,11 +323,43 @@ fn py_typed_except_dispatch() {
         f.blocks()[4].terminator(),
         &Terminator::Throw(Operand::Local(*payload))
     );
-    try_gap(Python, "def run():\n try: a()\n except KeyError: return");
-    try_gap(
-        Python,
+    // A type name that is not a local (a builtin or an import) is read only
+    // by the two-way match: it gets an infallible opaque token, while the
+    // payload and the match stay fallible Unsupported instructions.
+    for s in [
+        "def run():\n try: a()\n except KeyError: return",
         "from docflow.auth import AccessDenied\ndef run():\n try: a()\n except AccessDenied: return",
-    );
+    ] {
+        let f = py(s);
+        graph(&f, &[&[2, 1], &[3, 4], &[5], &[], &[], &[]]);
+        let [
+            Instr::Unsupported {
+                dst: Some(payload),
+                reason: UnsupportedReason::ExceptionHandling,
+                ..
+            },
+            Instr::Alloc {
+                dst: ty,
+                kind: AllocKind::Object,
+            },
+            Instr::Unsupported {
+                dst: Some(m),
+                reason: UnsupportedReason::ExceptionHandling,
+                operands,
+            },
+        ] = f.blocks()[1].instrs()
+        else {
+            panic!("{f}")
+        };
+        assert_eq!(operands, &[Operand::Local(*ty)]);
+        assert!(
+            matches!(f.blocks()[1].terminator(),Terminator::Branch{cond:Operand::Local(c),..} if c==m)
+        );
+        assert_eq!(
+            f.blocks()[4].terminator(),
+            &Terminator::Throw(Operand::Local(*payload))
+        );
+    }
 }
 #[test]
 fn py_except_chain_order() {
@@ -467,8 +489,13 @@ fn py_try_unbound_read_gap() {
 #[test]
 fn py_truthiness_not_marked() {
     // D269: implicit truthiness hooks are outside the model.
+    // Rule 5: the conditional assignment `y=not x` is a lexical gap confined
+    // to run, so run stops there (Python has no gap-free form of it).
+    let src = "def run(x,y):\n try:\n  if x: y=not x\n  while y: break\n  return x and y or (y if x else x)\n except: raise";
+    stopped(&unit(Python, src, src), 0, (2, 2));
+    // The same truthiness tests without the conditional assignment.
     let f = py(
-        "def run(x,y):\n try:\n  if x: y=not x\n  while y: break\n  return x and y or (y if x else x)\n except: raise",
+        "def run(x,y):\n try:\n  if x: pass\n  while y: break\n  return x and y or (y if x else not x)\n except: raise",
     );
     assert!(marks(&f).is_empty());
     assert_eq!(
@@ -589,13 +616,10 @@ fn py_unresolved_type_marker_is_inert() {
             "{prefix}from m import check\ndef f(x):\n try: # eval\n  raise x\n except {ty}: return\ndef h(): check()"
         );
         let u = unit(Python, "", &s);
-        let problem = u.gaps.iter().find(|x| x.owner == Some(0)).unwrap();
-        assert_eq!(problem.cause, UnknownCause::UnsupportedConstruct);
-        assert_eq!(problem.location.offset, s.find("try").unwrap());
-        assert_eq!(
-            u.inventory.mapped.operations[problem.operation.unwrap()].kind,
-            veryn_lang::shared::Kind::Try
-        );
+        // The non-local handler type now lowers (opaque type token), so the
+        // marker comment leaves no gap at all in f.
+        assert!(u.gaps.iter().all(|x| x.owner != Some(0)), "{:?}", u.gaps);
+        assert!(u.bodies.iter().any(|b| b.owner == Some(0)));
         resolved(
             &u,
             0,
@@ -627,14 +651,17 @@ fn projection(u: &Lowered) -> String {
 
 #[test]
 fn rejected_try_preserves_lexical_and_lowering_bytes() {
+    // SH-TAINT B re-pinned 619da16c, d71db4a0, e65fe809, 9b7a3c9d (old prefixes): representation only. A gap now records its
+    // reach, shown in the Gap Debug output; with reach hidden and the
+    // stop-at-own-gap rule off, these bytes reproduce the previous pins.
     // Original unsupported syntax projections in TS, TSX and Python order.
     let expected = [
-        "b3:619da16cc81b0bc3d2cc08111b229045e697b39e21eae914ea6b3a253a57ecc6",
-        "b3:d71db4a01de1c4020d2c414ff669a3863b4eb908a7a1f54261957dd3a023d5de",
-        "b3:619da16cc81b0bc3d2cc08111b229045e697b39e21eae914ea6b3a253a57ecc6",
-        "b3:d71db4a01de1c4020d2c414ff669a3863b4eb908a7a1f54261957dd3a023d5de",
-        "b3:e65fe809ab87b7a8689ca2d019271ba15a06e3939e122bc369f2595e21871669",
-        "b3:9b7a3c9dd16e670cc980aecb0219f1d4a109b18eecc5a4bdc7b1829eb47c70cd",
+        "b3:1af7ad38300472e571bd97299930d84afa13d922b0548e28e82e6a68db33edb0",
+        "b3:06c67a3bb783bdcf91d96fcca8c93f880e85cf49bc406c7a65bdd6a721e07f29",
+        "b3:1af7ad38300472e571bd97299930d84afa13d922b0548e28e82e6a68db33edb0",
+        "b3:06c67a3bb783bdcf91d96fcca8c93f880e85cf49bc406c7a65bdd6a721e07f29",
+        "b3:baee88688a883d104a1ba8f5426e466d905f9b217878922398e0c845c108a8f9",
+        "b3:d66813d3014a5bf4902ea4279f03ec94ba35ebfdee7f41b5ceb6ea1614b35f23",
     ];
     let cases = rejected_cases();
     assert_eq!(cases.len(), expected.len());

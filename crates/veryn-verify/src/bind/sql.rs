@@ -21,7 +21,10 @@ fn cause(error: sql::Error) -> Cause {
     }
 }
 
-fn parse(dialect: Dialect, value: Option<&Operand>) -> Result<sql::Parsed, Cause> {
+/// `pyformat` is true only for a Python host with a parameters argument:
+/// psycopg rewrites `%s` only when parameters are passed, and no other host
+/// driver in scope uses the style, so everywhere else `%s` stays unsupported.
+fn parse(dialect: Dialect, value: Option<&Operand>, pyformat: bool) -> Result<sql::Parsed, Cause> {
     let Some(Operand::Const(ConstValue::Str(text))) = value else {
         return Err(Cause::UnresolvedSql);
     };
@@ -30,7 +33,18 @@ fn parse(dialect: Dialect, value: Option<&Operand>) -> Result<sql::Parsed, Cause
         Dialect::Sqlite => sql::Dialect::Sqlite,
         Dialect::Generic | Dialect::MySql => return Err(Cause::UnsupportedSql),
     };
+    if pyformat && dialect == sql::Dialect::Postgres && sql::pyformat::uses_pyformat(text) {
+        let normalized = sql::pyformat::normalize(text).map_err(cause)?;
+        return sql::parse(dialect, &normalized.text).map_err(cause);
+    }
     sql::parse(dialect, text).map_err(cause)
+}
+
+/// Decided from the call site's file, the only host signal the binder has.
+/// Anything not named as a Python source is not Python (fail closed).
+fn python_host(call: &CallRecord<'_>) -> bool {
+    let path = call.site.function().repo_path().as_str();
+    path.ends_with(".py") || path.ends_with(".pyi")
 }
 
 fn kind(parsed: &sql::Parsed) -> StatementKind {
@@ -43,7 +57,11 @@ fn kind(parsed: &sql::Parsed) -> StatementKind {
 }
 
 fn placeholder(parsed: &sql::Parsed, key: &str) -> Result<u32, Cause> {
-    let slot = sql::extract(parsed, key).map_err(cause)?;
+    let slot = match parsed.kind() {
+        sql::Kind::Insert => sql::extract_parent(parsed, key),
+        _ => sql::extract(parsed, key),
+    }
+    .map_err(cause)?;
     u32::try_from(slot)
         .ok()
         .and_then(|n| n.checked_add(1))
@@ -113,19 +131,29 @@ impl Scope<'_> {
         let sql = args
             .get(rule.sql_arg as usize)
             .filter(|_| literal(rule.sql_arg) == Some(LiteralKind::String));
-        let values = args
-            .get(rule.params_arg as usize)
-            .filter(|_| !shifted(rule.params_arg));
+        // The parameter values: one array argument, or (varargs) every
+        // argument from `params_from_arg` on, which a spread anywhere makes
+        // uncountable.
+        let any_spread = spread.is_some_and(|s| !s.is_empty());
+        let (values, params_shifted) = match (rule.params_arg, rule.params_from_arg) {
+            (Some(index), None) => (
+                args.get(index as usize).filter(|_| !shifted(index)),
+                shifted(index),
+            ),
+            (None, Some(from)) => (args.get(from as usize).filter(|_| !any_spread), any_spread),
+            _ => return Err(compile::Error::InvalidSink),
+        };
         if values.is_none() {
             causes.insert(Cause::UnboundResource);
         }
         causes.extend(super::callee_issue(
             call,
             callee,
-            shifted(rule.sql_arg) || shifted(rule.params_arg),
+            shifted(rule.sql_arg) || params_shifted,
         ));
 
-        let parsed = match parse(rule.dialect, sql) {
+        let pyformat = values.is_some() && python_host(call);
+        let parsed = match parse(rule.dialect, sql, pyformat) {
             Ok(parsed) => parsed,
             Err(error) => {
                 causes.insert(error);
@@ -142,8 +170,15 @@ impl Scope<'_> {
             return Ok(None);
         };
 
-        let placeholder = match placeholder(&parsed, &target.key) {
-            Ok(n) => n,
+        // An INSERT creates the row, so it is checked on the declared parent
+        // key, never on the row key. Without one it stays unsupported.
+        let column = match parsed.kind() {
+            sql::Kind::Insert => target.parent_key.as_ref().ok_or(Cause::UnsupportedSql),
+            _ => Ok(&target.key),
+        };
+        let bound = column.and_then(|column| Ok((column.clone(), placeholder(&parsed, column)?)));
+        let (column, placeholder) = match bound {
+            Ok(bound) => bound,
             Err(error) => {
                 causes.insert(error);
                 return self
@@ -151,13 +186,51 @@ impl Scope<'_> {
                     .map(Some);
             }
         };
+        if let Some(from) = rule.params_from_arg {
+            // Varargs: marker `$k` is argument `from + k - 1`, and the call
+            // passes exactly one argument per parameter slot.
+            let Some(index) = from.checked_add(placeholder - 1) else {
+                causes.insert(Cause::UnboundResource);
+                return self
+                    .unknown(site, action.clone(), "sql-unbound".into(), causes)
+                    .map(Some);
+            };
+            let resource = Resource::SqlKey {
+                index,
+                table,
+                column,
+                placeholder,
+            };
+            if args.len() != from as usize + parsed.slots() {
+                causes.insert(Cause::UnboundResource);
+            }
+            if causes.is_empty() {
+                let principal = self
+                    .entry
+                    .principal
+                    .clone()
+                    .ok_or(compile::Error::InvalidSink)?;
+                let sink = Sink {
+                    at,
+                    site: site.clone(),
+                    action: action.clone(),
+                    principal,
+                    resource,
+                };
+                return self.check(f, &sink, None).map(Some);
+            }
+            return self
+                .unknown(site, action.clone(), resource.binding(), causes)
+                .map(Some);
+        }
+        let params_arg = rule.params_arg.ok_or(compile::Error::InvalidSink)?;
         let resource = Resource::SqlKey {
-            index: rule.params_arg,
+            index: params_arg,
             table,
-            column: target.key.clone(),
+            column,
             placeholder,
         };
-        match params(f, values, literal(rule.params_arg), parsed.slots()) {
+        match params(f, values, literal(params_arg), parsed.slots()) {
             Ok(array) if causes.is_empty() => {
                 let principal = self
                     .entry

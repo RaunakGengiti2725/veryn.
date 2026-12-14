@@ -1,0 +1,157 @@
+schema = "veryn.links-rpc-fixture/0"
+
+[[rpc_server]]
+service = "DocService"
+method = "GetDoc"
+at = "ambiguous.rb:6:3"
+status = "static"
+cause = ""
+
+[[rpc_server]]
+service = "DocService"
+method = "GetDoc"
+at = "rpc.rb:7:3"
+status = "static"
+cause = ""
+
+[[rpc_server]]
+service = "DocService"
+method = "ListDocs"
+at = "rpc.rb:10:3"
+status = "static"
+cause = ""
+
+[[rpc_server]]
+service = "DocService"
+method = "DeleteDoc"
+at = "rpc.rb:15:3"
+status = "unknown"
+cause = "UnresolvedRegistration"
+
+[[rpc_client]]
+service = "DocService"
+method = "GetDoc"
+at = "rpc.rb:27:3"
+status = "static"
+cause = ""
+
+[[rpc_client]]
+service = "DocService"
+method = "ListDocs"
+at = "rpc.rb:28:3"
+status = "static"
+cause = ""
+
+[[rpc_client]]
+service = "DocService"
+method = "DeleteDoc"
+at = "rpc.rb:29:3"
+status = "static"
+cause = ""
+
+[[rpc_client]]
+service = "UserService"
+method = "GetDoc"
+at = "rpc.rb:30:3"
+status = "static"
+cause = ""
+
+[[rpc_client]]
+service = "DocService"
+method = ""
+at = "rpc.rb:31:3"
+status = "unknown"
+cause = "DynamicMethod"
+
+[[producer]]
+topic = "doc.created"
+at = "events.rb:8:3"
+status = "static"
+cause = ""
+
+[[producer]]
+topic = "doc.archived"
+at = "events.rb:9:3"
+status = "static"
+cause = ""
+
+[[producer]]
+topic = "doc.create"
+at = "events.rb:10:3"
+status = "static"
+cause = ""
+
+[[producer]]
+topic = ""
+at = "events.rb:11:3"
+status = "unknown"
+cause = "DynamicTopic"
+
+[[consumer]]
+topic = "doc.created"
+at = "events.rb:15:3"
+status = "static"
+cause = ""
+
+[[consumer]]
+topic = "doc.created"
+at = "events.rb:16:3"
+status = "static"
+cause = ""
+
+[[consumer]]
+topic = ""
+at = "events.rb:17:3"
+status = "unknown"
+cause = "PatternTopic"
+
+[[link]]
+kind = "topic"
+from = "events.rb:8:3"
+to = "events.rb:15:3"
+key = "doc.created"
+status = "linked"
+
+[[link]]
+kind = "topic"
+from = "events.rb:8:3"
+to = "events.rb:16:3"
+key = "doc.created"
+status = "linked"
+
+[[link]]
+kind = "rpc"
+from = "rpc.rb:27:3"
+to = "ambiguous.rb:6:3"
+key = "DocService/GetDoc"
+status = "ambiguous"
+
+[[link]]
+kind = "rpc"
+from = "rpc.rb:27:3"
+to = "rpc.rb:7:3"
+key = "DocService/GetDoc"
+status = "ambiguous"
+
+[[link]]
+kind = "rpc"
+from = "rpc.rb:28:3"
+to = "rpc.rb:10:3"
+key = "DocService/ListDocs"
+status = "linked"
+
+[[unmatched]]
+kind = "topic"
+from = "events.rb:9:3"
+
+[[unmatched]]
+kind = "topic"
+from = "events.rb:10:3"
+
+[[unmatched]]
+kind = "rpc"
+from = "rpc.rb:29:3"
+
+[[unmatched]]
+kind = "rpc"
+from = "rpc.rb:30:3"

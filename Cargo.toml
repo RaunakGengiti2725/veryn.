@@ -23,6 +23,7 @@ veryn-core = { path = "crates/veryn-core" }
 veryn-lang = { path = "crates/veryn-lang" }
 veryn-verify = { path = "crates/veryn-verify" }
 veryn-store = { path = "crates/veryn-store" }
+veryn-render = { path = "crates/veryn-render" }
 
 # TS/JS parsing and scoping. All oxc_* crates move together on one exact version.
 oxc_allocator = "=0.162.0"

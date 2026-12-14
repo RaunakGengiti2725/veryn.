@@ -1,0 +1,157 @@
+schema = "veryn.links-rpc-fixture/0"
+
+[[rpc_server]]
+service = "DocService"
+method = "GetDoc"
+at = "ambiguous.py:6:5"
+status = "static"
+cause = ""
+
+[[rpc_server]]
+service = "DocService"
+method = "GetDoc"
+at = "rpc.py:8:5"
+status = "static"
+cause = ""
+
+[[rpc_server]]
+service = "DocService"
+method = "ListDocs"
+at = "rpc.py:11:5"
+status = "static"
+cause = ""
+
+[[rpc_server]]
+service = "DocService"
+method = "DeleteDoc"
+at = "rpc.py:16:5"
+status = "unknown"
+cause = "UnresolvedRegistration"
+
+[[rpc_client]]
+service = "DocService"
+method = "GetDoc"
+at = "rpc.py:28:5"
+status = "static"
+cause = ""
+
+[[rpc_client]]
+service = "DocService"
+method = "ListDocs"
+at = "rpc.py:29:5"
+status = "static"
+cause = ""
+
+[[rpc_client]]
+service = "DocService"
+method = "DeleteDoc"
+at = "rpc.py:30:5"
+status = "static"
+cause = ""
+
+[[rpc_client]]
+service = "UserService"
+method = "GetDoc"
+at = "rpc.py:31:5"
+status = "static"
+cause = ""
+
+[[rpc_client]]
+service = "DocService"
+method = ""
+at = "rpc.py:32:5"
+status = "unknown"
+cause = "DynamicMethod"
+
+[[producer]]
+topic = "doc.created"
+at = "events.py:9:5"
+status = "static"
+cause = ""
+
+[[producer]]
+topic = "doc.archived"
+at = "events.py:10:5"
+status = "static"
+cause = ""
+
+[[producer]]
+topic = "doc.create"
+at = "events.py:11:5"
+status = "static"
+cause = ""
+
+[[producer]]
+topic = ""
+at = "events.py:12:5"
+status = "unknown"
+cause = "DynamicTopic"
+
+[[consumer]]
+topic = "doc.created"
+at = "events.py:13:13"
+status = "static"
+cause = ""
+
+[[consumer]]
+topic = "doc.created"
+at = "events.py:15:5"
+status = "static"
+cause = ""
+
+[[consumer]]
+topic = ""
+at = "events.py:17:5"
+status = "unknown"
+cause = "PatternTopic"
+
+[[link]]
+kind = "topic"
+from = "events.py:9:5"
+to = "events.py:13:13"
+key = "doc.created"
+status = "linked"
+
+[[link]]
+kind = "topic"
+from = "events.py:9:5"
+to = "events.py:15:5"
+key = "doc.created"
+status = "linked"
+
+[[link]]
+kind = "rpc"
+from = "rpc.py:28:5"
+to = "ambiguous.py:6:5"
+key = "DocService/GetDoc"
+status = "ambiguous"
+
+[[link]]
+kind = "rpc"
+from = "rpc.py:28:5"
+to = "rpc.py:8:5"
+key = "DocService/GetDoc"
+status = "ambiguous"
+
+[[link]]
+kind = "rpc"
+from = "rpc.py:29:5"
+to = "rpc.py:11:5"
+key = "DocService/ListDocs"
+status = "linked"
+
+[[unmatched]]
+kind = "topic"
+from = "events.py:10:5"
+
+[[unmatched]]
+kind = "topic"
+from = "events.py:11:5"
+
+[[unmatched]]
+kind = "rpc"
+from = "rpc.py:30:5"
+
+[[unmatched]]
+kind = "rpc"
+from = "rpc.py:31:5"

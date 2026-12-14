@@ -6,6 +6,7 @@
 )]
 
 pub mod frontend;
+pub mod links;
 pub mod prescan;
 pub mod resolve;
 pub mod shared;

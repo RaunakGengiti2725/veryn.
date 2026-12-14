@@ -84,7 +84,7 @@ fn first_duplicate<T, K: Ord>(rules: &[Located<T>], key: impl Fn(&T) -> K) -> Re
 
 fn check_duplicates<C>(document: &Document<C>, key: KeyOf<C>) -> Result<()> {
     first_duplicate(&document.entrypoint, |rule| {
-        (rule.file.clone(), rule.target.clone())
+        (rule.file.clone(), rule.target.clone(), rule.disambiguator)
     })?;
     first_duplicate(&document.guard, |rule| key(&rule.callee))?;
     first_duplicate(&document.implies, |rule| {
@@ -238,7 +238,9 @@ fn check_argument_ranges<C>(document: &Document<C>) -> Result<()> {
         match rule {
             SinkRule::Sql(rule) => {
                 out_of_range(format!("{at}.sql_arg"), rule.sql_arg, rule.arity)?;
-                out_of_range(format!("{at}.params_arg"), rule.params_arg, rule.arity)?;
+                if let Some(params_arg) = rule.params_arg {
+                    out_of_range(format!("{at}.params_arg"), params_arg, rule.arity)?;
+                }
             }
             SinkRule::Explicit(rule) => {
                 if let ArgRole::Arg { index, .. } = rule.resource {

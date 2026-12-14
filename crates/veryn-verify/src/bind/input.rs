@@ -59,6 +59,8 @@ pub(crate) struct BindingInput<'a> {
     pub calls: Vec<CallRecord<'a>>,
     /// Exported names that denote a local function.
     pub exports: BTreeMap<&'a str, &'a SemanticKey>,
+    /// Diagnostic causes only, never a source of entry roles.
+    pub export_causes: BTreeMap<&'a SemanticKey, BTreeSet<UnknownCause>>,
     /// Every function and module key, for symbol uniqueness.
     pub function_keys: Vec<&'a SemanticKey>,
     pub functions: BTreeMap<&'a SemanticKey, FunctionInput<'a>>,
@@ -76,6 +78,111 @@ fn oxc_coord(loc: &lower::Location) -> Coord {
 }
 
 impl<'a> BindingInput<'a> {
+    /// Project only diagnostics requested by this file's export rules.
+    pub(super) fn record_export_gaps(
+        &mut self,
+        inventory: &'a shared::scope::Inventory,
+        policy: &super::Policy,
+        report: &mut veryn_core::report::Report,
+    ) -> Result<(), super::compile::Error> {
+        use shared::scope::{ExportGap, Reason};
+        use veryn_core::report::Unknown;
+        let index = &inventory.mapped.index;
+        let module = &index.module;
+        let path = module.repo_path();
+        let diagnostics = &inventory.export_diagnostics;
+        let operations = &inventory.mapped.operations;
+        let mut unique = BTreeMap::new();
+        for op in operations {
+            let Some(d) = op.owner else { continue };
+            let def = &index.definitions[d];
+            if op.span != def.span
+                || !op.parent.is_some_and(|p| {
+                    p == 0
+                        || (operations[p].syntax == "export_statement"
+                            && operations[p].parent == Some(0))
+                })
+            {
+                continue;
+            }
+            unique
+                .entry(def.key.qualified_symbol())
+                .and_modify(|k| *k = None)
+                .or_insert(Some(&def.key));
+        }
+
+        let mut record = |cause, operation: Option<usize>| {
+            let at = operation
+                .map(|i| {
+                    let loc = &operations[i].location;
+                    super::coord(
+                        path,
+                        Coord {
+                            line: loc.line,
+                            column: loc.column,
+                        },
+                    )
+                })
+                .transpose()?;
+            report.unknowns.insert(Unknown {
+                path: path.clone(),
+                function: Some(module.clone()),
+                cause,
+                at,
+            });
+            Ok::<_, super::compile::Error>(())
+        };
+        let mut incomplete = BTreeSet::new();
+        if let Some(cause) = diagnostics.failure {
+            record(cause, None)?;
+        }
+        for rule in policy.entrypoints().iter().filter(|r| r.file == *path) {
+            let super::EntryTarget::Export(name) = &rule.target else {
+                continue;
+            };
+            let target = |local: &str| unique.get(local).copied().flatten();
+            if let Some(cause) = diagnostics.failure {
+                if let Some(key) = target(name) {
+                    self.export_causes.entry(key).or_default().insert(cause);
+                }
+                continue;
+            }
+            let Some(Exported::Opaque(gap)) = inventory.exports.names.get(name.as_str()) else {
+                continue;
+            };
+            let Some(source) = diagnostics.sources.get(name.as_str()) else {
+                continue;
+            };
+            let key = source.local.as_deref().and_then(target);
+            if *gap == ExportGap::Incomplete {
+                // All incomplete exports share the same lexical gaps. Record them once.
+                if incomplete.is_empty() {
+                    for gap in &inventory.lexical.unsupported {
+                        let cause = match gap.reason {
+                            Reason::Frontend(cause) => cause,
+                            _ => UnknownCause::UnsupportedConstruct,
+                        };
+                        record(cause, gap.operation)?;
+                        incomplete.insert(cause);
+                    }
+                }
+                if let Some(key) = key {
+                    self.export_causes
+                        .entry(key)
+                        .or_default()
+                        .extend(&incomplete);
+                }
+            } else {
+                let cause = UnknownCause::UnsupportedResolution;
+                record(cause, source.operation)?;
+                if let Some(key) = key {
+                    self.export_causes.entry(key).or_default().insert(cause);
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn from_oxc(lowered: &'a lower::Lowered) -> Self {
         let symbols = &lowered.symbols;
         let module = &lowered.module;
@@ -121,6 +228,7 @@ impl<'a> BindingInput<'a> {
             })
             .collect();
         Self {
+            export_causes: BTreeMap::new(),
             calls: symbols
                 .calls
                 .iter()
@@ -261,6 +369,7 @@ impl<'a> BindingInput<'a> {
         let mut function_keys = vec![&index.module];
         function_keys.extend(index.definitions.iter().map(|d| &d.key));
         Self {
+            export_causes: BTreeMap::new(),
             calls,
             exports: lowered
                 .inventory
@@ -453,4 +562,138 @@ export function go(u,x,y) { guard(u,x); const z = [x]; query("UPDATE t SET v=1 W
         .unwrap()
         .kind = LiteralKind::DenseArray(decoy);
     assert_eq!(evaluate(&copy, queries[0]), unbound);
+}
+
+#[test]
+fn oxc_has_no_shared_export_diagnostics() {
+    use veryn_core::id::{RepoPath, SiteKind};
+    let path = RepoPath::new("a.ts").unwrap();
+    for source in [
+        "export function f() {}",
+        "export function f() {}\nf = other;",
+        "module;",
+    ] {
+        let lowered = lower::file(&path, source.as_bytes(), |_| SiteKind::Call).unwrap();
+        assert!(
+            BindingInput::from_oxc(&lowered).export_causes.is_empty(),
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn table_failure_is_recorded() {
+    use veryn_core::{
+        id::RepoPath,
+        report::Unknown,
+        snapshot::{PolicySource, Snapshot},
+    };
+    use veryn_lang::universal::Grammar;
+
+    let rules = r#"schema_version=0
+[[entrypoint]]
+match={file="a.ts",export="f"}
+principal="param:0"
+"#;
+    let policy = crate::policy::parse(rules).unwrap();
+    let path = RepoPath::new("a.ts").unwrap();
+    let source = b"export function f(x) {}\nfunction g(y) {}";
+    let snapshot = Snapshot::new(
+        Default::default(),
+        Default::default(),
+        Default::default(),
+        PolicySource::new(RepoPath::new("policy.toml").unwrap(), rules),
+    );
+    for cause in [UnknownCause::ParseError, UnknownCause::FrontendPanic] {
+        let mut report = crate::cold::analyze(&snapshot).unwrap();
+        let mut lowered = shared::lower::lower(Grammar::Typescript, &path, source).unwrap();
+        let inventory = &mut lowered.inventory;
+        inventory.exports = Default::default();
+        inventory.export_diagnostics = shared::scope::ExportDiagnostics {
+            failure: Some(cause),
+            ..Default::default()
+        };
+        let mut input = BindingInput::from_shared(&lowered, source);
+        let inventory = &lowered.inventory;
+        input
+            .record_export_gaps(inventory, &policy, &mut report)
+            .unwrap();
+        let index = &inventory.mapped.index;
+        assert_eq!(
+            report.unknowns,
+            BTreeSet::from([Unknown {
+                path: path.clone(),
+                function: Some(index.module.clone()),
+                cause,
+                at: None,
+            }])
+        );
+        assert_eq!(index.definitions.len(), 2);
+        for def in &index.definitions {
+            let entry = super::entry(&policy, &input, &def.key);
+            assert!(entry.principal.is_none());
+            let expected = match def.key.qualified_symbol() {
+                "f" => cause,
+                "g" => UnknownCause::InterproceduralNotSupported,
+                other => panic!("unexpected definition {other}"),
+            };
+            assert_eq!(entry.causes, BTreeSet::from([expected]));
+        }
+    }
+}
+
+#[test]
+fn missing_export_source_and_empty_causes_keep_the_fallback() {
+    use veryn_core::{
+        id::RepoPath,
+        snapshot::{PolicySource, Snapshot},
+    };
+    use veryn_lang::universal::Grammar;
+
+    let rules = r#"schema_version=0
+[[entrypoint]]
+match={file="a.ts",export="f"}
+principal="param:0"
+"#;
+    let policy = crate::policy::parse(rules).unwrap();
+    let snapshot = Snapshot::new(
+        Default::default(),
+        Default::default(),
+        Default::default(),
+        PolicySource::new(RepoPath::new("policy.toml").unwrap(), rules),
+    );
+    let mut report = crate::cold::analyze(&snapshot).unwrap();
+    let source = b"export function f(x) {} f = other;";
+    let path = RepoPath::new("a.ts").unwrap();
+    let mut lowered = shared::lower::lower(Grammar::Typescript, &path, source).unwrap();
+    assert!(matches!(
+        lowered.inventory.exports.names.get("f"),
+        Some(Exported::Opaque(_))
+    ));
+    assert!(
+        lowered
+            .inventory
+            .export_diagnostics
+            .sources
+            .remove("f")
+            .is_some()
+    );
+    let mut input = BindingInput::from_shared(&lowered, source);
+    let inventory = &lowered.inventory;
+    input
+        .record_export_gaps(inventory, &policy, &mut report)
+        .unwrap();
+    let key = &inventory.mapped.index.definitions[0].key;
+    let check = |input: &BindingInput<'_>| {
+        let entry = super::entry(&policy, input, key);
+        assert!(entry.principal.is_none());
+        assert_eq!(
+            entry.causes,
+            BTreeSet::from([UnknownCause::InterproceduralNotSupported])
+        );
+    };
+    assert!(input.export_causes.is_empty());
+    check(&input);
+    input.export_causes.insert(key, BTreeSet::new());
+    check(&input);
 }

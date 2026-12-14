@@ -371,24 +371,36 @@ fn inert_conformance_files() {
             .collect();
         assert_eq!(declarations, [None, Some(17)]);
         assert_eq!(defs.len(), 20);
-        let missing: &[usize] = if g == Python {
-            &[
-                0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 17, 18, 19,
-            ]
-        } else {
-            &[
-                0, 1, 2, 3, 4, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 17, 18, 19,
-            ]
+        // Python: a bare except-type read of an import (`except
+        // AccessDenied:`) is no longer an escape of its module, so the
+        // Python functions are no longer gapped through the module. The two
+        // try statements (owners 4 and 13) are lowered with typed handler
+        // dispatch, so only distinct_join's (owner 18) conditional
+        // assignments gap their own function. TypeScript: a function-local declaration
+        // of the guard name stays local and a subscript callee is owned by its
+        // function, so no function is gapped and only the module-level gap
+        // remains. TSX matches TypeScript: its inert JSX banner is a value
+        // gap (confined gap reach), so owner 17's call of the shadowing local
+        // (cases.tsx line 120) no longer gaps and its three calls (38 to
+        // 40) are mapped.
+        let missing: &[usize] = match g {
+            Python => &[18],
+            _ => &[],
         };
         assert_eq!(u.gaps.len(), missing.len() + 1);
         assert_eq!(u.gaps[0].owner, None);
         for &i in missing {
             gap(&u, i);
         }
+        let lowered: Vec<usize> = (0..u.inventory.mapped.index.calls.len()).collect();
         let expected: &[usize] = if g == Python {
-            &[36, 37]
+            // Every site but those of the gapped owner 18 (41 to 43).
+            &[
+                0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22,
+                23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 44, 45,
+            ]
         } else {
-            &[11, 12, 36, 37]
+            &lowered
         };
         assert_eq!(
             u.sites
@@ -398,15 +410,21 @@ fn inert_conformance_files() {
                 .collect::<Vec<_>>(),
             expected
         );
+        // The check-carrying bodies: owner 5 (alias import) and owner 16
+        // (computed callee). Python lowers owner 16 and owner 17, whose
+        // shadowing local carries no check.
+        let checked: &[[usize; 2]] = if g == Python {
+            &[[36, 37]]
+        } else {
+            &[[11, 12], [36, 37]]
+        };
         let import = |module: &str, name: &str| Callee::Import {
             specifier: module.into(),
             imported_name: name.into(),
             member_path: vec![],
         };
-        assert_eq!(u.bodies.len(), expected.len() / 2);
-        let (pairs, remainder) = expected.as_chunks::<2>();
-        assert!(remainder.is_empty());
-        for pair in pairs {
+        assert_eq!(u.bodies.len(), defs.len() - missing.len());
+        for pair in checked {
             let owner = if pair[0] == 11 { 5 } else { 16 };
             let b = body(&u, owner);
             let calls: Vec<_> =

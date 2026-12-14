@@ -34,11 +34,7 @@ enum V {
 const DYN: V = V::U(&[UnknownCause::DynamicCall]);
 const OPQ: V = V::U(&[UnknownCause::OpaqueCall]);
 const UNS: V = V::U(&[UnknownCause::UnsupportedConstruct]);
-const DYN_OPQ: V = V::U(&[UnknownCause::DynamicCall, UnknownCause::OpaqueCall]);
-const INTERPROC: V = V::U(&[
-    UnknownCause::InterproceduralNotSupported,
-    UnknownCause::UnsupportedConstruct,
-]);
+const INTERPROC: V = V::U(&[UnknownCause::InterproceduralNotSupported]);
 
 // The guard kind the policy declares for requirePublisher. The entry owner
 // `run` is `async` exactly when the kind is AsyncThrows.
@@ -331,7 +327,11 @@ const ROWS: &[Row] = &[
         ),
         &[DYN],
         &[DYN],
-        &[OPQ],
+        // The helper returns its parameter, so its same-file summary is declined (it may alias caller memory) and recorded as InterproceduralNotSupported; the call stays opaque.
+        &[V::U(&[
+            UnknownCause::InterproceduralNotSupported,
+            UnknownCause::OpaqueCall,
+        ])],
     ),
     (
         "N8 destructuring_rebind_called",
@@ -525,7 +525,8 @@ const ROWS: &[Row] = &[
         ),
         &[V::G],
         &[V::G],
-        &[DYN_OPQ],
+        // f is summarized (no effects, returns a fresh closure), so the opaque cause goes away; the dynamic call on its result keeps the row Unknown.
+        &[DYN],
     ),
     (
         "N24 field_write_through_captured_alias",
@@ -577,6 +578,9 @@ const ROWS: &[Row] = &[
         &[DYN],
         &[OPQ],
     ),
+    // SH-TAINT B rule 5: the Python `f = lambda: doc` in the loop body is a
+    // lexical gap owned by `run`, so the Python sink is a gap (no gap-free
+    // form keeps the closure).
     (
         "L2 closure_in_for_of",
         K::Throws,
@@ -586,7 +590,7 @@ const ROWS: &[Row] = &[
         ),
         Some("for i in k:\n    f = lambda: doc\nrequire_publisher(user, doc)\npublish(doc)"),
         &[V::E],
-        &[V::E],
+        &[V::G],
         &[V::E],
     ),
     (
@@ -1275,7 +1279,7 @@ fn closure_table_integrity() {
         "labels"
     );
     const PROMOTED: &[(&str, &[V], &[V])] = &[
-        ("L2", &[V::E], &[V::E]),
+        ("L2", &[V::E], &[V::G]),
         ("L5", &[V::E], &[V::E]),
         ("L6", &[V::E], &[V::E]),
         ("L8", &[V::E], &[V::E]),

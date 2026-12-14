@@ -168,7 +168,7 @@ impl<'a> Calls<'a> {
             }
         }
         Ok(Self {
-            model: CallModel::new(cx.policy),
+            model: CallModel::with_summaries(cx.policy, cx.summaries),
             sites,
         })
     }
@@ -210,7 +210,18 @@ impl<'a> Calls<'a> {
         analysis: &must::Analysis,
         site: &SiteKey,
     ) -> Result<FactOrigin, Error> {
-        let at = self.sites.get(site).ok_or(Error::InvalidOrigin)?.0;
+        let &(at, instr) = self.sites.get(site).ok_or(Error::InvalidOrigin)?;
+        if let Instr::Call { callee, .. } = instr
+            && let CallClass::Summary(summary) = self.model.classify(callee)
+        {
+            // A helper's facts are named by the helper; its own guard
+            // sites belong to another function.
+            return Ok(FactOrigin {
+                site: site.clone(),
+                at: cx.location(Point::Instr(at))?,
+                fact: format!("{}(..)", summary.key.qualified_symbol()),
+            });
+        }
         let (guard, args) = self.guard(analysis, site)?;
         let labels = args
             .into_iter()
@@ -264,6 +275,14 @@ fn can_unify(vn: &ValueNumbering, args: &[Option<Argument>]) -> bool {
     false
 }
 
+fn predicate_named(predicate: &veryn_core::fact::PredicateKind, name: &str) -> bool {
+    use veryn_core::fact::PredicateKind;
+    match predicate {
+        PredicateKind::Custom(custom) => custom == name,
+        other => format!("{other:?}") == name,
+    }
+}
+
 /// MUST may have no unsupported marker when only one incoming edge
 /// satisfies a repeated-variable premise. Only DM decides relevance.
 fn needs_selection(
@@ -299,6 +318,29 @@ fn needs_selection(
             && at.index as usize >= dm::relevant_end(block, &relevant)
         {
             continue;
+        }
+        // A helper that may establish a conditional source needs the same
+        // path selection as the guard inside it.
+        if let Instr::Call { callee, .. } = instr
+            && let CallClass::Summary(summary) = calls.model.classify(callee)
+            && (summary.is_unknown()
+                || summary
+                    .may_establish
+                    .iter()
+                    .map(|template| &template.predicate)
+                    .chain(
+                        summary
+                            .establishes_on_normal_exit
+                            .keys()
+                            .map(|t| &t.predicate),
+                    )
+                    .any(|predicate| {
+                        sources
+                            .iter()
+                            .any(|source| predicate_named(predicate, source))
+                    }))
+        {
+            return Ok(true);
         }
         if let Instr::Call { callee, .. } = instr
             && let CallClass::Guard(guard) = calls.model.classify(callee)
