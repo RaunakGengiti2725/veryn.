@@ -566,7 +566,15 @@ fn baseline_admission_unchanged() {
 pub(super) fn mapped(g: Grammar, source: &str) -> MappedUnit {
     let path = RepoPath::new("demo").unwrap();
     universal::with_index(&[(g, &path, source.as_bytes())], |idx, root| {
-        finish_with(idx, root, |i, r| walk::collect_with(candidate(g), i, r))
+        finish_with(idx, root, |i, r| {
+            walk::collect_recording(
+                candidate(g),
+                i,
+                r,
+                &mut Default::default(),
+                Some(source.as_bytes()),
+            )
+        })
     })
     .pop()
     .unwrap()
@@ -644,7 +652,7 @@ fn wave1_guarded_sink_walk_kinds() {
         ),
         (
             Java,
-            "Module/Root Unsupported/Statement Unsupported/Token Name/Other Unsupported/Other T Unsupported/Other Unsupported/Other Name/Name Parameters/Parameters T T Block/Body T Conditional/Statement T Transparent/Test T Call/Value Name/Callee Arguments/Arguments T Name/Argument T Name/Argument T T Block/Then T",
+            "Module/Root Block/Statement Trivia/Other Trivia/Other Block/Other T Function/Statement Trivia/Other Trivia/Other Parameters/Parameters T T Block/Body T Conditional/Statement T Transparent/Test T Call/Value Name/Callee Arguments/Arguments T Name/Argument T Name/Argument T T Block/Then T",
             [
                 "Transparent/Statement Call/Value Name/Callee Arguments/Arguments T Member/Argument Name/Receiver T Name/Property T T T T T",
                 "Return/Statement T T T Transparent/Statement Call/Value Name/Callee Arguments/Arguments T Member/Argument Name/Receiver T Name/Property T T T T",
@@ -653,7 +661,7 @@ fn wave1_guarded_sink_walk_kinds() {
         ),
         (
             Csharp,
-            "Module/Root Unsupported/Statement Unsupported/Token Name/Other Unsupported/Other T Unsupported/Other Unsupported/Other Name/Name Parameters/Parameters T T Block/Body T Conditional/Statement T T Call/Test Name/Callee Arguments/Arguments T Transparent/Argument Name/Value T Transparent/Argument Name/Value T T Block/Then T",
+            "Module/Root Block/Statement Trivia/Other Trivia/Other Block/Other T Function/Statement Trivia/Other Trivia/Other Parameters/Parameters T T Block/Body T Conditional/Statement T T Call/Test Name/Callee Arguments/Arguments T Transparent/Argument Name/Value T Transparent/Argument Name/Value T T Block/Then T",
             [
                 "Transparent/Statement Call/Value Name/Callee Arguments/Arguments T Transparent/Argument Member/Value Name/Receiver T Name/Property T T T T T",
                 "Return/Statement T T T Transparent/Statement Call/Value Name/Callee Arguments/Arguments T Transparent/Argument Member/Value Name/Receiver T Name/Property T T T T",
@@ -804,17 +812,19 @@ fn wave1_guard_branch_lowered() {
     for a in CANDIDATES {
         let g = a.grammar;
         for (form, src) in guards(g, false).iter().enumerate() {
+            let typed;
+            let src = if matches!(g, Java | Csharp) {
+                typed = src.replace("void f()", "void f(T user,T ws)");
+                &typed
+            } else {
+                src
+            };
             let l = lowered(g, src);
             let expected: &[(Option<usize>, usize, &str)] = match g {
-                Javascript | Go => {
+                Javascript | Go | Java | Csharp => {
                     assert_branch(&l, form);
                     continue;
                 }
-                Java => &[(None, 6, "method_declaration"), (Some(0), 7, "void_type")],
-                Csharp => &[
-                    (None, 6, "method_declaration"),
-                    (Some(0), 7, "predefined_type"),
-                ],
                 Php => &[(Some(0), 20, "$")],
                 // A receiverless Ruby call is a method on self: scope Dynamic.
                 Ruby => &[(Some(0), 13, "call")],

@@ -651,6 +651,16 @@ impl<'a> State<'a> {
                 } else {
                     Some(self.take(body)?)
                 }
+            } else if matches!(
+                t.inventory.mapped.index.grammar,
+                Grammar::Java | Grammar::Csharp
+            ) && t.ops[root].syntax == "method_declaration"
+                && !t.children[root].iter().any(|&j| {
+                    matches!(t.ops[j].syntax.as_str(), "void_type" | "predefined_type")
+                        && t.text(j) == "void"
+                })
+            {
+                Some(self.opaque_binding(t, root)?)
             } else if t.inventory.mapped.index.grammar == Grammar::Ruby
                 && t.ops[root].syntax == "method"
             {

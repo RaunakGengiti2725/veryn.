@@ -16,6 +16,9 @@ use super::shared;
 // Copied from tests/conformance.rs::CORPUS
 pub const CORPUS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/conformance");
 
+// The S1 corpus root is absolute so the harness works from any current directory.
+pub const SOUNDNESS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/soundness");
+
 // Copied from tests/conformance.rs::OXC
 const OXC: Lane = Lane {
     frontend: Frontend::Oxc,

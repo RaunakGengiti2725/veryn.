@@ -199,33 +199,29 @@ fn run(s: &Shared, corpus: &Corpus, b: &Bindings, case: &Case) -> Result<RouteRe
         .map_err(|e| format!("shared route error: {e}"))
 }
 
-/// The measured exceptions to the located-cause rules below, per lane on the
-/// reviewed corpus: (lane, entry obligations that carry
-/// InterproceduralNotSupported, unlocated `<module>` UnsupportedConstruct
-/// records). These wave-1 lanes lower no function body in these files, so each
-/// entry obligation is reported by name with InterproceduralNotSupported next
-/// to the UnsupportedConstruct that stopped lowering. The JavaScript lane
-/// lowers every body and matches its entries by export, like TypeScript, so
-/// it has no exception and gets the strict rules. The PHP member and
-/// scoped calls and the Ruby do blocks in these files reject only the owner
-/// that contains them and carry a location, so no lane has an unlocated
-/// `<module>` record. Every such obligation is Unknown. A lane missing here
-/// gets the strict rules; any other lane, owner, cause or count fails.
-const UNLOWERED_ENTRY_CAUSES: [(&str, usize, usize); 5] = [
-    ("tree-sitter/go", 20, 0),
-    ("tree-sitter/java", 20, 0),
-    ("tree-sitter/csharp", 20, 0),
-    ("tree-sitter/php", 20, 0),
-    ("tree-sitter/ruby", 18, 0),
+/// Per lane, count targeted Unknown obligations with InterproceduralNotSupported,
+/// the subset without UnsupportedConstruct, and unlocated module gaps. Policies
+/// bind by export. Java and C# lack export tables, so even lowered entries
+/// can lack roles. D723 and D728 split the former (20, 0) for each into
+/// (20, 7, 0). Those seven require a located gap in the same function.
+/// Unlisted lanes must have no exceptions.
+const UNLOWERED_ENTRY_CAUSES: [(&str, usize, usize, usize); 5] = [
+    ("tree-sitter/go", 20, 0, 0),
+    ("tree-sitter/java", 20, 7, 0),
+    ("tree-sitter/csharp", 20, 7, 0),
+    ("tree-sitter/php", 20, 0, 0),
+    ("tree-sitter/ruby", 18, 0, 0),
 ];
 
 #[test]
 fn shared_route_unknowns_are_located() {
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, BTreeSet};
     use veryn_core::{evidence::UnknownCause, task::TaskState};
     let (corpus, catalog, bound) = super::corpus_ok();
-    let mut exceptions: BTreeMap<String, (usize, usize)> = BTreeMap::new();
+    let mut exceptions: BTreeMap<String, (usize, usize, usize)> = BTreeMap::new();
     for s in &LANES {
+        let mut opaque_count = 0;
+        let mut opaque_names = BTreeSet::new();
         let b = bound.iter().find(|b| b.grammar == s.lane.grammar).unwrap();
         for id in catalog.sorted_ids() {
             let c = b.case(id).unwrap();
@@ -237,7 +233,7 @@ fn shared_route_unknowns_are_located() {
                     && unknown.cause == UnknownCause::UnsupportedConstruct
                     && unknown.function.as_ref().map(|f| f.qualified_symbol()) == Some("<module>")
                 {
-                    exceptions.entry(s.lane.name()).or_default().1 += 1;
+                    exceptions.entry(s.lane.name()).or_default().2 += 1;
                     continue;
                 }
                 assert!(
@@ -251,37 +247,95 @@ fn shared_route_unknowns_are_located() {
                 let TaskState::Unknown(causes) = &f.task.state else {
                     continue;
                 };
+                let located_gap = || {
+                    report.unknowns.iter().any(|u| {
+                        u.cause == UnknownCause::UnsupportedConstruct
+                            && u.at.is_some()
+                            && u.function.as_ref() == Some(f.task.obligation.site.function())
+                    })
+                };
                 for cause in causes.iter() {
                     // Each case policy names only its own entry. No operation-less
                     // table failures (module ParseError or FrontendPanic) occur here.
                     if *cause == UnknownCause::InterproceduralNotSupported {
                         if name == c.entry {
-                            // Only next to the construct that stopped lowering,
-                            // which the next branch requires to be located.
-                            assert!(
-                                causes.contains(&UnknownCause::UnsupportedConstruct),
-                                "{} {id} targeted entry",
-                                s.lane.name()
-                            );
-                            exceptions.entry(s.lane.name()).or_default().0 += 1;
+                            let counts = exceptions.entry(s.lane.name()).or_default();
+                            counts.0 += 1;
+                            if !causes.contains(&UnknownCause::UnsupportedConstruct) {
+                                assert!(
+                                    located_gap(),
+                                    "{} {id} {name} missing located entry gap",
+                                    s.lane.name()
+                                );
+                                counts.1 += 1;
+                            }
                         }
-                    } else {
-                        assert!(
-                            report
-                                .unknowns
-                                .iter()
-                                .any(|u| u.cause == *cause && u.at.is_some()),
+                    } else if !report
+                        .unknowns
+                        .iter()
+                        .any(|u| u.cause == *cause && u.at.is_some())
+                    {
+                        // D728: bind/shared.rs locates this opaque sink call on
+                        // the finding itself, outside report.unknowns.
+                        assert_eq!(
+                            *cause,
+                            UnknownCause::OpaqueCall,
                             "{} {id} {name} missing location for {cause:?}",
                             s.lane.name()
                         );
+                        assert_eq!(causes.len(), 2);
+                        assert!(causes.contains(&UnknownCause::InterproceduralNotSupported));
+                        assert_eq!(f.at.path(), &RepoPath::new(c.source.as_str()).unwrap());
+                        assert!(f.at.line().get() >= 1 && f.at.column().get() >= 1);
+                        assert!(
+                            located_gap(),
+                            "{} {id} {name} missing located sink gap",
+                            s.lane.name()
+                        );
+                        opaque_count += 1;
+                        opaque_names.insert(name.to_owned());
                     }
                 }
             }
         }
+        let (count, names): (usize, &[&str]) = match s.lane.name().as_str() {
+            "tree-sitter/java" => (
+                105,
+                &[
+                    "alias",
+                    "bothArms",
+                    "oneArm",
+                    "rebound",
+                    "straight",
+                    "wrongPrincipal",
+                    "wrongResource",
+                ],
+            ),
+            "tree-sitter/csharp" => (
+                105,
+                &[
+                    "Alias",
+                    "BothArms",
+                    "OneArm",
+                    "Rebound",
+                    "Straight",
+                    "WrongPrincipal",
+                    "WrongResource",
+                ],
+            ),
+            _ => (0, &[]),
+        };
+        assert_eq!(opaque_count, count, "{} opaque sink count", s.lane.name());
+        assert_eq!(
+            opaque_names,
+            names.iter().map(|n| (*n).to_owned()).collect(),
+            "{} opaque sink owners",
+            s.lane.name()
+        );
     }
-    let expected: BTreeMap<String, (usize, usize)> = UNLOWERED_ENTRY_CAUSES
+    let expected: BTreeMap<String, (usize, usize, usize)> = UNLOWERED_ENTRY_CAUSES
         .iter()
-        .map(|(l, a, b)| ((*l).to_owned(), (*a, *b)))
+        .map(|(l, a, b, c)| ((*l).to_owned(), (*a, *b, *c)))
         .collect();
     assert_eq!(exceptions, expected, "the measured exceptions, exactly");
 }

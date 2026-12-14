@@ -36,7 +36,7 @@ use std::io::{self, Write as _};
 use std::path::Path;
 use std::process::ExitCode;
 
-use pipeline::{CORPUS, run_bench};
+use pipeline::{CORPUS, SOUNDNESS, run_bench};
 use score::{RunMeta, Z_95, detect_commit, detect_machine, now_rfc3339};
 
 fn parse_args() -> Result<(Option<String>, Option<String>), String> {
@@ -99,7 +99,7 @@ fn main() -> ExitCode {
     };
 
     let output = match run_bench(
-        Path::new("fixtures/soundness"),
+        Path::new(SOUNDNESS),
         Path::new(CORPUS),
         &meta,
         raw.clone(),

@@ -58,9 +58,16 @@ fn links_cli_json_schema_and_order() {
 #[test]
 fn links_cli_reports_not_scanned_languages() {
     let doc: Value =
-        serde_json::from_str(&invoke(&["links", "../../fixtures/conformance/go"])).unwrap();
-    assert_eq!(doc["coverage"]["not_scanned"]["go"], 1);
+        serde_json::from_str(&invoke(&["links", "../../fixtures/conformance/kotlin"])).unwrap();
+    assert_eq!(doc["coverage"]["not_scanned"]["kotlin"], 1);
     assert!(doc["coverage"]["scanned"].as_object().unwrap().is_empty());
+}
+
+#[test]
+fn links_wave1_cli_scans_wave1() {
+    let doc: serde_json::Value =
+        serde_json::from_str(&invoke(&["links", "../../fixtures/links/go"])).unwrap();
+    assert_eq!(doc["coverage"]["scanned"]["go"], 1);
 }
 
 #[test]
