@@ -14,6 +14,7 @@ use veryn_lang::{shared::lower, universal::Grammar};
 
 use super::{BindingInput, CallRecord, Coord, Scopes, collect_input, coord, push, scope};
 use crate::{
+    interproc::{self, Summaries},
     perm::{
         compile,
         transfer::{CallClass, CallModel},
@@ -53,12 +54,25 @@ pub fn report(
             return Ok(report);
         }
     };
-    let model = CallModel::new(policy);
     let mut input = BindingInput::from_shared(&lowered, bytes);
     input.record_export_gaps(&lowered.inventory, policy, &mut report)?;
     functions(&lowered, &input, path, &mut report)?;
+    // Helper summaries apply on the Python route only.
+    let summaries = match grammar {
+        Grammar::Python => interproc::summarize_file(&input, policy),
+        _ => Summaries::default(),
+    };
+    let model = CallModel::with_summaries(policy, &summaries);
     let mut scopes = Scopes::new();
-    collect_input(&input, policy, &model, digest, &mut report, &mut scopes)?;
+    collect_input(
+        &input,
+        policy,
+        &model,
+        digest,
+        &mut report,
+        &mut scopes,
+        &summaries,
+    )?;
     potential(
         grammar,
         &lowered,
@@ -68,6 +82,7 @@ pub fn report(
         digest,
         &mut report,
         &mut scopes,
+        &summaries,
     )?;
     let operations = &lowered.inventory.mapped.operations;
     for &op in &lowered.unindexed {
@@ -242,6 +257,7 @@ fn potential<'a>(
     digest: veryn_core::id::ContentDigest,
     report: &mut Report,
     scopes: &mut Scopes<'a>,
+    summaries: &'a Summaries,
 ) -> Result<(), compile::Error> {
     let records: BTreeMap<&SiteKey, &CallRecord<'_>> =
         input.calls.iter().map(|r| (r.site, r)).collect();
@@ -263,7 +279,7 @@ fn potential<'a>(
             None => None,
         };
         let key = call.key.function();
-        let scope = scope(scopes, input, key, policy, model, digest)?;
+        let scope = scope(scopes, input, key, policy, model, digest, summaries)?;
         let cause = match (record, alias) {
             (None, _) => UnknownCause::UnsupportedConstruct,
             (Some(_), Some(rule)) => {
