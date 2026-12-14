@@ -81,6 +81,8 @@ fn receipts_groups_by_root_cause() {
   src/workspace.ts:27:9 in renameDynamic
 3. Resolved:EstablishedUnderModel · update · saveWorkspace · 1 obligation(s)
   src/workspace.ts:12:9 in renameJoin
+unknown causes in the groups above:
+  DynamicCall: A dynamic or computed call reaches the principal or a resource.
 coverage: 0 skipped file(s), 0 unmodeled sink(s), 0 unknown function(s), 1 function(s) not complete, 1 unknown site(s)
 All 3 obligations are in the JSON report.
 "
@@ -655,4 +657,116 @@ source: {} (a report file; it is not checked against the current tree)
         path.display()
     );
     assert_eq!(run("witness", &path, &[&id], 0), expected);
+}
+
+#[test]
+fn receipts_lists_meanings_for_shown_unknown_causes() {
+    let mut doc = report(4);
+    let rows = &mut doc["obligations"];
+    rows[0]["state"] = json!({"Unknown": ["OpaqueCall"]});
+    rows[3]["state"] = json!({"Unknown": ["OpaqueCall"]});
+    rows[3]["site"]["callee_hint"] = json!("call0");
+    rows[1]["state"] = json!({"Unknown": ["DynamicCall", "OpaqueCall"]});
+    assert_eq!(
+        receipts(&doc, &[]),
+        "1. Resolved:StaticCandidate · read · call2 · 1 obligation(s)
+  a:2 in f2
+2. Unknown:OpaqueCall · read · call0 · 2 obligation(s)
+  a:0 in f0
+  a:3 in f3
+3. Unknown:DynamicCall+OpaqueCall · read · call1 · 1 obligation(s)
+  a:1 in f1
+unknown causes in the groups above:
+  DynamicCall: A dynamic or computed call reaches the principal or a resource.
+  OpaqueCall: A call whose behavior is opaque reaches the principal or a resource.
+coverage: no recorded gaps
+All 4 obligations are in the JSON report.
+"
+    );
+}
+
+#[test]
+fn receipts_meanings_only_for_shown_unknown_groups() {
+    let out_a = receipts(&report(2), &[]);
+    assert!(
+        !out_a.lines().any(|line| line.starts_with("unknown causes")),
+        "{out_a}"
+    );
+
+    let mut doc = report(2);
+    doc["obligations"][1]["state"] = json!({"Unknown": ["DynamicCall"]});
+    let out_b = receipts(&doc, &["--max-groups", "1"]);
+    assert!(
+        !out_b.lines().any(|line| line.starts_with("unknown causes")),
+        "{out_b}"
+    );
+    assert!(
+        out_b.lines().any(|line| {
+            line == "+ 1 more group(s) with 1 obligation(s), 1 of them not passing; rerun with --max-groups 2 or read the JSON report"
+        }),
+        "{out_b}"
+    );
+
+    let out_c = receipts(&doc, &["--max-groups", "2"]);
+    assert_eq!(
+        out_c,
+        "1. Resolved:StaticCandidate · read · call0 · 1 obligation(s)
+  a:0 in f0
+2. Unknown:DynamicCall · read · call1 · 1 obligation(s)
+  a:1 in f1
+unknown causes in the groups above:
+  DynamicCall: A dynamic or computed call reaches the principal or a resource.
+coverage: no recorded gaps
+All 2 obligations are in the JSON report.
+"
+    );
+}
+
+#[test]
+fn receipts_unrecognized_cause_keeps_a_line() {
+    let mut doc = report(1);
+    doc["obligations"][0]["state"] = json!({"Unknown": ["FutureCause", "DepthCap"]});
+    assert_eq!(
+        receipts(&doc, &[]),
+        "1. Unknown:FutureCause+DepthCap · read · call0 · 1 obligation(s)
+  a:0 in f0
+unknown causes in the groups above:
+  DepthCap: The byte scan or semantic nesting exceeded a depth limit.
+  FutureCause: (unrecognized cause; no meaning recorded)
+coverage: no recorded gaps
+All 1 obligations are in the JSON report.
+"
+    );
+}
+
+#[test]
+fn explain_prints_cause_meanings() {
+    let mut doc = report(2);
+    doc["obligations"][1]["id"] = json!("b3:1234567890");
+    doc["obligations"][1]["state"] =
+        json!({"Unknown": ["OpaqueCall", "DynamicCall", "FutureCause"]});
+    let path = save(&doc.to_string());
+
+    let out = run("explain", &path, &["b3:12345678"], 0);
+    let lines: Vec<_> = out.lines().collect();
+    let state_idx = lines
+        .iter()
+        .position(|&line| line == "state: Unknown:OpaqueCall+DynamicCall+FutureCause")
+        .expect("missing state line");
+    assert_eq!(
+        &lines[state_idx + 1..state_idx + 4],
+        &[
+            "cause: OpaqueCall: A call whose behavior is opaque reaches the principal or a resource.",
+            "cause: DynamicCall: A dynamic or computed call reaches the principal or a resource.",
+            "cause: FutureCause: (unrecognized cause; no meaning recorded)",
+        ]
+    );
+    assert!(lines[state_idx + 4].starts_with("requirement: "), "{out}");
+
+    let id0 = format!("b3:{:064x}", 0);
+    let out0 = run("explain", &path, &[&id0], 0);
+    assert!(
+        !out0.lines().any(|line| line.starts_with("cause:")),
+        "{out0}"
+    );
 }

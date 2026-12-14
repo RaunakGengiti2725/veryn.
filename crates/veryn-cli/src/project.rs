@@ -99,7 +99,34 @@ pub fn render(report: &ProjectReport, editor: bool) -> String {
     writeln!(out, "{note}project coverage policy={:?} matching={matching} enumeration_complete={} lower_bound={} files={} functions={} sink_sites={} unanalyzed_sink_sites={} dynamic_calls={} unmatched_calls={} excluded_dirs={} non_source={}",
         report.policy_status(), c.enumeration_complete, c.lower_bound, c.files.len(), c.functions,
         c.sink_sites, c.unanalyzed_sink_sites, c.dynamic_calls, c.unmatched_calls, c.excluded_dirs.len(), c.non_source.len()).unwrap();
+    let n = report.shared().len();
+    if n > 0 {
+        if editor {
+            writeln!(out, "veryn: note: shared route: {n} files are not counted").unwrap();
+        } else {
+            writeln!(
+                out,
+                "Shared route: {n} files are not counted in this summary."
+            )
+            .unwrap();
+        }
+    }
     out
+}
+
+#[test]
+fn project_render_marks_shared_not_counted() {
+    let (plain, promoted) = crate::shared_fixture::promoted();
+    let n = promoted.shared().len();
+    assert!(render(&promoted, false).ends_with(&format!(
+        "\nShared route: {n} files are not counted in this summary.\n"
+    )));
+    assert!(render(&promoted, true).ends_with(&format!(
+        "\nveryn: note: shared route: {n} files are not counted\n"
+    )));
+    for editor in [false, true] {
+        assert!(!render(&plain, editor).contains("files are not counted"));
+    }
 }
 
 // Some filesystems reject non-UTF-8 names before capture can observe them.

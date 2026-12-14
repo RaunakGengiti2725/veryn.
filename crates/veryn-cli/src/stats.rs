@@ -361,7 +361,10 @@ canonical_struct!(Language {
     enumeration_complete
 });
 
-pub fn from_report(report: &ProjectReport, root: &Path) -> Stats {
+pub fn from_report(report: &ProjectReport, root: &Path) -> Result<Stats, &'static str> {
+    if !report.shared().is_empty() {
+        return Err("stats do not count the shared route yet");
+    }
     let c = report.coverage();
     let mut files_by_status = grouped(c.files.iter().map(|f| f.status));
     for status in ["indexed", "partial", "failed", "skipped"] {
@@ -401,7 +404,7 @@ pub fn from_report(report: &ProjectReport, root: &Path) -> Stats {
         })),
         syntax_guards: report.syntax_guards().len() as u64,
     };
-    Stats {
+    Ok(Stats {
         schema: "veryn-stats/1",
         policy: report.policy_status(),
         enumeration_complete: c.enumeration_complete,
@@ -409,7 +412,19 @@ pub fn from_report(report: &ProjectReport, root: &Path) -> Stats {
         discovery,
         deep: report.analysis().map(deep_counts),
         measurements: measure(report, root),
-    }
+    })
+}
+
+#[test]
+fn stats_refuse_shared_route() {
+    let (plain, promoted) = crate::shared_fixture::promoted();
+    let root =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../veryn-verify/tests/project_routing/mixed");
+    assert!(from_report(&plain, &root).is_ok());
+    assert_eq!(
+        from_report(&promoted, &root).err(),
+        Some("stats do not count the shared route yet")
+    );
 }
 
 struct Deep {

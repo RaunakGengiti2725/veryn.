@@ -225,20 +225,81 @@ crate::canonical_unit_enum!(SiteKind {
 /// Persistent identity of a call site: the enclosing function, the site's role, a callee
 /// hint, and the ordinal among sites with the same `(kind, callee_hint)` in that function,
 /// so unrelated calls never shift it (IMPLEMENTATION_PLAN.md §7.2).
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+///
+/// A site reached through calls into same-file helpers also carries the call chain that
+/// reaches it from the obligation's root: one [`CallLink`] per call, outermost first. The
+/// other members then name the site inside the innermost helper. An empty chain is not
+/// written, so the canonical bytes of every direct site are unchanged.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct SiteKey {
     function: SemanticKey,
     kind: SiteKind,
     callee_hint: String,
     ordinal: u32,
+    chain: Vec<CallLink>,
 }
 
-crate::canonical_struct!(SiteKey {
-    function,
-    kind,
-    callee_hint,
-    ordinal
-});
+impl crate::canon::ToCanonical for SiteKey {
+    fn write_canonical(&self, out: crate::canon::ValueWriter<'_>) -> crate::canon::Written {
+        let SiteKey {
+            function,
+            kind,
+            callee_hint,
+            ordinal,
+            chain,
+        } = self;
+        out.object(|members| {
+            members.field("function", function);
+            members.field("kind", kind);
+            members.field("callee_hint", callee_hint);
+            members.field("ordinal", ordinal);
+            if !chain.is_empty() {
+                members.field("chain", chain);
+            }
+        })
+    }
+}
+
+impl fmt::Debug for SiteKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut out = f.debug_struct("SiteKey");
+        out.field("function", &self.function)
+            .field("kind", &self.kind)
+            .field("callee_hint", &self.callee_hint)
+            .field("ordinal", &self.ordinal);
+        if !self.chain.is_empty() {
+            out.field("chain", &self.chain);
+        }
+        out.finish()
+    }
+}
+
+/// One call on the chain to a site inside a helper: the calling function and the call's
+/// ordinal among that function's calls to same-file helpers, in lowering order.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct CallLink {
+    function: SemanticKey,
+    ordinal: u32,
+}
+
+crate::canonical_struct!(CallLink { function, ordinal });
+
+impl CallLink {
+    /// Builds a call link.
+    pub fn new(function: SemanticKey, ordinal: u32) -> Self {
+        Self { function, ordinal }
+    }
+
+    /// The calling function.
+    pub fn function(&self) -> &SemanticKey {
+        &self.function
+    }
+
+    /// The call's ordinal among the caller's calls to same-file helpers.
+    pub fn ordinal(&self) -> u32 {
+        self.ordinal
+    }
+}
 
 impl SiteKey {
     /// Builds a site key.
@@ -253,7 +314,20 @@ impl SiteKey {
             kind,
             callee_hint: callee_hint.into(),
             ordinal,
+            chain: Vec::new(),
         }
+    }
+
+    /// The same site reached through `chain` (outermost call first).
+    pub fn with_chain(mut self, chain: Vec<CallLink>) -> Self {
+        self.chain = chain;
+        self
+    }
+
+    /// The calls through which this site is reached, outermost first; empty for a
+    /// site in the obligation's own function.
+    pub fn chain(&self) -> &[CallLink] {
+        &self.chain
     }
 
     /// The enclosing function.
@@ -590,6 +664,33 @@ mod tests {
             to_compact_string(&site),
             r#"{"function":{"repo_path":"src/workspace.ts","qualified_symbol":"renameJoin","disambiguator":0},"kind":"sink","callee_hint":"saveWorkspace","ordinal":0}"#
         );
+    }
+
+    #[test]
+    fn site_key_chain_is_written_only_when_present() {
+        let direct = SiteKey::new(key("src/a.ts", "save", 0), SiteKind::Sink, "query", 0);
+        assert_eq!(
+            to_compact_string(&direct.clone().with_chain(Vec::new())),
+            to_compact_string(&direct)
+        );
+        assert_eq!(
+            format!("{:?}", direct.clone().with_chain(Vec::new())),
+            format!("{direct:?}")
+        );
+        let first = direct
+            .clone()
+            .with_chain(vec![CallLink::new(key("src/a.ts", "run", 0), 0)]);
+        let second = direct
+            .clone()
+            .with_chain(vec![CallLink::new(key("src/a.ts", "run", 0), 1)]);
+        assert_eq!(
+            to_compact_string(&first),
+            r#"{"function":{"repo_path":"src/a.ts","qualified_symbol":"save","disambiguator":0},"kind":"sink","callee_hint":"query","ordinal":0,"chain":[{"function":{"repo_path":"src/a.ts","qualified_symbol":"run","disambiguator":0},"ordinal":0}]}"#
+        );
+        assert_ne!(to_compact_string(&first), to_compact_string(&second));
+        assert_ne!(first, direct);
+        assert_eq!(first.chain().len(), 1);
+        assert_eq!(first.chain()[0].ordinal(), 0);
     }
 
     #[test]
