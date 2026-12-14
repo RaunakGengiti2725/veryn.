@@ -49,6 +49,10 @@ serde_json = "=1.0.157"
 # Dependency rule 4: default `fork`, `timeout`, and `bit-set` are unused, so only `std` is
 # enabled. Members cannot switch off defaults that this entry enables, so it is set here.
 proptest = { version = "=1.12.0", default-features = false, features = ["std"] }
+# OS file events for change discovery (B7, veryn-git only). 8.2.2 is pinned by a ruling of
+# the project lead: 9.x depends on a BSL-1.0 crate on every target. Only the FSEvents
+# backend is enabled on macOS; Linux (inotify) and Windows backends carry no feature.
+notify = { version = "=8.2.2", default-features = false, features = ["macos_fsevent"] }
 
 tree-sitter = "=0.27.2"
 tree-sitter-go = "=0.25.0"
