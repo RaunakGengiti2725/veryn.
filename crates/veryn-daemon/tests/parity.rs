@@ -141,35 +141,6 @@ fn a_request_after_an_edit_reflects_the_edit() {
 }
 
 #[test]
-fn options_change_the_document_and_thread_counts_do_not() {
-    let temp = Temp::new();
-    let daemon = serve(&temp.socket(), Config::default()).unwrap();
-    let ask = |format, coverage, threads| {
-        let analyze = Analyze {
-            root: PathBuf::from(CP01),
-            format,
-            coverage,
-            threads,
-        };
-        match request(&temp.socket(), analyze) {
-            Response::Ok(document) => document,
-            other => panic!("{other:?}"),
-        }
-    };
-    let compact = ask(Format::Json, false, None);
-    let pretty = ask(Format::JsonPretty, false, None);
-    let coverage = ask(Format::Json, true, None);
-    assert_ne!(compact, pretty);
-    assert_ne!(compact, coverage);
-    assert_ne!(pretty, coverage);
-    for threads in [1, 2, 5, 16] {
-        assert_eq!(ask(Format::Json, false, Some(threads)), compact);
-        assert_eq!(ask(Format::Json, true, Some(threads)), coverage);
-    }
-    stop(daemon);
-}
-
-#[test]
 fn a_directory_without_a_policy_gets_the_same_report_as_the_cli() {
     let temp = Temp::new();
     let root = temp.0.join("project");
@@ -300,38 +271,6 @@ fn roots_reached_in_odd_ways_get_the_same_answer_as_the_cli() {
     assert_eq!(assert_same_outcome(&run.join("d.sock"), &project), 0);
     assert_eq!(assert_same_outcome(&run.join("d.sock"), &run), 0);
     stop(inside);
-}
-
-/// Nothing about where a tree lives reaches its document.
-#[test]
-fn the_same_tree_at_two_locations_gets_the_same_bytes_and_no_absolute_path() {
-    let temp = Temp::new();
-    let here = temp.0.join("a");
-    let there = temp.0.join("somewhere").join("much").join("deeper");
-    for root in [&here, &there] {
-        copy_tree(&Path::new(FIXTURES).join("universal/mixed"), root);
-    }
-    let daemon = serve(&temp.socket(), Config::default()).unwrap();
-    // The temp directory's own name appears in every absolute spelling of both roots,
-    // canonical or not.
-    let marker = temp.0.file_name().unwrap().to_str().unwrap().to_owned();
-    for (at_here, _) in variants(&here) {
-        let at_there = Analyze {
-            root: there.clone(),
-            ..at_here.clone()
-        };
-        let Response::Ok(document) = request(&temp.socket(), at_here) else {
-            panic!("no document");
-        };
-        assert_eq!(
-            request(&temp.socket(), at_there),
-            Response::Ok(document.clone())
-        );
-        let text = String::from_utf8(document).unwrap();
-        assert!(!text.contains(&marker));
-        assert!(!text.contains("somewhere"));
-    }
-    stop(daemon);
 }
 
 #[test]

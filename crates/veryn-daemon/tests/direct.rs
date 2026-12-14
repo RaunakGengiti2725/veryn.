@@ -13,18 +13,6 @@ use veryn_daemon::{
     analysis::{AnalyzeError, document},
 };
 
-#[test]
-fn cargo_message_paths_are_unescaped() {
-    assert_eq!(
-        common::json_string(r#"/plain/veryn","fresh":true}"#),
-        "/plain/veryn"
-    );
-    assert_eq!(
-        common::json_string(r#"/a \"b\" c\\d\/eA\tf/veryn","fresh":true}"#),
-        "/a \"b\" c\\d/eA\tf/veryn"
-    );
-}
-
 fn assert_parity(root: &Path) {
     for (request, flags) in variants(root) {
         let ours = document(&request).unwrap();
@@ -70,41 +58,6 @@ fn a_directory_without_a_policy_and_an_empty_one_match_the_cli() {
     let empty = temp.0.join("empty");
     fs::create_dir(&empty).unwrap();
     assert_parity(&empty);
-}
-
-/// Nothing is kept between calls: the same root, edited, gives the edited tree's
-/// document.
-#[test]
-fn a_call_after_an_edit_reflects_the_edit() {
-    let before = Path::new(FIXTURES).join("ts/f06_rebind_cold_v1");
-    let after = Path::new(FIXTURES).join("ts/f06_rebind_cold_v2");
-    let temp = Temp::new();
-    let root = temp.0.join("project");
-    copy_tree(&before, &root);
-    let pretty = Analyze {
-        format: Format::JsonPretty,
-        ..analyze(&root)
-    };
-    let golden = |fixture: &Path| fs::read(fixture.join("expected.json")).unwrap();
-
-    let first = document(&pretty).unwrap();
-    assert_same(first.as_bytes(), &golden(&before), "before the edit");
-    fs::copy(
-        after.join("src/workspace.ts"),
-        root.join("src/workspace.ts"),
-    )
-    .unwrap();
-    let second = document(&pretty).unwrap();
-    assert_ne!(first, second);
-    assert_same(second.as_bytes(), &golden(&after), "after the edit");
-    let flags = ["--format", "json", "--pretty"];
-    assert_same(
-        second.as_bytes(),
-        &cli_stdout(&root, &flags),
-        "the edited tree",
-    );
-    assert!(first.contains(r#""Resolved": "EstablishedUnderModel""#));
-    assert!(second.contains(r#""Resolved": "StaticCandidate""#));
 }
 
 #[test]

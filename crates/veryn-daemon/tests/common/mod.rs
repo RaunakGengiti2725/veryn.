@@ -9,7 +9,7 @@ use std::{
     env, fs,
     os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
-    process::{Command, Output, Stdio},
+    process::{Command, Output},
     sync::{
         OnceLock,
         atomic::{AtomicUsize, Ordering},
@@ -64,21 +64,13 @@ pub fn analyze(root: impl AsRef<Path>) -> Analyze {
 
 pub const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures");
 
-/// The `veryn` binary, built by the cargo that is running this test.
-///
-/// `CARGO_BIN_EXE_veryn` exists only for the package that owns the binary, and a
-/// binary-only package cannot be a dev-dependency. Asking cargo keeps the comparison
-/// honest: a binary found lying in the target directory could be stale, and under
-/// `-p veryn-daemon` nothing else builds it at all. It is offline and locked: every
-/// dependency was needed to compile this test.
-///
-/// The cost. This is a real build, not a no-op, even under `cargo test --workspace`:
-/// `-p veryn-cli` unifies features differently from a workspace test build, so cargo
-/// recompiles the dependencies whose features differ (about twenty crates and some
-/// tens of seconds, once per target directory and toolchain). It also replaces the
-/// `veryn` file in the target directory. Plain `cargo test` runs one test binary at a
-/// time, so nothing else is using that file then; a runner that runs packages
-/// concurrently (nextest) could catch veryn-cli's own tests mid-replacement.
+/// The `veryn` binary, built by the cargo that is running this test (offline and
+/// locked: every dependency was needed to compile the test). `CARGO_BIN_EXE_veryn`
+/// exists only for the package that owns the binary, and one found lying in the
+/// target directory could be stale. The build is real, not a no-op: `-p veryn-cli`
+/// unifies features differently from a workspace test build, and it replaces the
+/// `veryn` file, so a runner that runs packages concurrently could catch veryn-cli's
+/// own tests mid-replacement.
 pub fn veryn() -> &'static Path {
     static BIN: OnceLock<PathBuf> = OnceLock::new();
     BIN.get_or_init(|| {
@@ -86,59 +78,20 @@ pub fn veryn() -> &'static Path {
         let mut build = Command::new(cargo);
         build
             .current_dir(env!("CARGO_MANIFEST_DIR"))
-            .args(["build", "--locked", "--offline", "--message-format=json"])
-            .args(["-p", "veryn-cli", "--bin", "veryn"])
-            .stderr(Stdio::inherit());
+            .args(["build", "--locked", "--offline"])
+            .args(["-p", "veryn-cli", "--bin", "veryn"]);
         if !cfg!(debug_assertions) {
             build.arg("--release");
         }
-        let output = build.output().unwrap();
-        assert!(output.status.success(), "could not build the veryn binary");
-        let messages = String::from_utf8(output.stdout).unwrap();
-        let artifact = messages
-            .lines()
-            .find(|line| line.contains(r#""name":"veryn""#) && line.contains(r#""kind":["bin"]"#))
-            .expect("cargo reported no veryn binary");
-        let (_, rest) = artifact
-            .split_once(r#""executable":""#)
-            .expect("cargo's message names no executable");
-        PathBuf::from(json_string(rest))
+        assert!(build.status().unwrap().success(), "could not build veryn");
+        // The profile directory is an ancestor of this test binary; how many levels
+        // up depends on the cargo version.
+        let exe = env::current_exe().unwrap();
+        exe.ancestors()
+            .map(|dir| dir.join("veryn"))
+            .find(|bin| bin.is_file())
+            .expect("no veryn binary above the test binary")
     })
-}
-
-/// Decodes a JSON string body up to its closing quote. A checkout path may hold a
-/// quote or a backslash, which cargo escapes.
-pub fn json_string(body: &str) -> String {
-    let mut text = String::new();
-    let mut chars = body.chars();
-    loop {
-        match chars
-            .next()
-            .expect("unterminated string in cargo's message")
-        {
-            '"' => return text,
-            '\\' => match chars
-                .next()
-                .expect("unterminated escape in cargo's message")
-            {
-                'b' => text.push('\u{8}'),
-                'f' => text.push('\u{c}'),
-                'n' => text.push('\n'),
-                'r' => text.push('\r'),
-                't' => text.push('\t'),
-                'u' => {
-                    let hex: String = chars.by_ref().take(4).collect();
-                    let unit = u32::from_str_radix(&hex, 16).expect("bad \\u escape");
-                    // A surrogate pair would need two escapes; cargo writes non-ASCII
-                    // characters raw, so one here is a path this helper cannot read.
-                    text.push(char::from_u32(unit).expect("surrogate escape in a path"));
-                }
-                literal @ ('"' | '\\' | '/') => text.push(literal),
-                other => panic!("unknown escape \\{other} in cargo's message"),
-            },
-            plain => text.push(plain),
-        }
-    }
 }
 
 pub fn cli(root: &Path, flags: &[&str]) -> Output {
