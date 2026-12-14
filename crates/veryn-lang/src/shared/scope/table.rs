@@ -201,7 +201,7 @@ struct Bindings<'a> {
 impl Bindings<'_> {
     fn classify(&self, source: Source<'_>) -> Result<usize, ExportGap> {
         use ExportGap::*;
-        if !self.lexical.unsupported.is_empty() {
+        if self.lexical.file_gap() {
             return Err(Incomplete);
         }
         if self.dynamic.is_some() {
@@ -412,6 +412,7 @@ pub(super) fn build(
         incomplete_at: lexical
             .unsupported
             .iter()
+            .filter(|gap| gap.reach == super::Reach::File)
             .find_map(|gap| gap.operation)
             .or(dynamic)
             .or(unparsed),
@@ -419,7 +420,7 @@ pub(super) fn build(
     };
     let mut table = ExportTable {
         star: names.star,
-        complete: lexical.unsupported.is_empty() && dynamic.is_none() && unparsed.is_none(),
+        complete: !lexical.file_gap() && dynamic.is_none() && unparsed.is_none(),
         names: BTreeMap::new(),
     };
     for (public, (source, statement)) in names.entries {

@@ -355,6 +355,10 @@ const OWNERS: &[Row] = &[
     ),
     // A gapped owner. Any gap in a function makes the shared export table
     // opaque, so the entry is not matched in this file (MORE_CONSERVATIVE).
+    // SH-TAINT B: the Python comprehension gap is confined to its owner
+    // `gapped` (reach Owner), so it stops only that function and the entry
+    // proves as in the ungapped row; the TS generator expression still
+    // leaves every TS sink Unknown.
     Row::new("owners-gapped", SQLITE, Pinned)
         .ts_with(
             "requirePublisher(u, doc);\npublish(doc);\nx.publish(doc);",
@@ -364,8 +368,9 @@ const OWNERS: &[Row] = &[
         .py_with(
             "require_publisher(u, doc)\npublish(doc)\nx.publish(doc)",
             "def other(d):\n    publish(d)\npublish(doc)\ndef gapped(d):\n    ys = [y for y in d]\n    publish(d)\n",
-            "7:5 Unknown{UnsupportedConstruct}; 8:5 Unknown{OpaqueCall, UnsupportedConstruct}; 10:5 Unknown{InterproceduralNotSupported}; 11:1 Unknown{InterproceduralNotSupported, UnsupportedConstruct}; 14:5 Unknown{InterproceduralNotSupported, UnsupportedConstruct}",
-        ),
+            "7:5 Proof; 8:5 Unknown{OpaqueCall}; 10:5 Unknown{InterproceduralNotSupported}; 11:1 Unknown{InterproceduralNotSupported, UnsupportedConstruct}; 14:5 Unknown{InterproceduralNotSupported, UnsupportedConstruct}",
+        )
+        .py_differs("a Python comprehension gap is confined to its own function, so the guarded entry still proves; the TS generator expression leaves the entry Unknown"),
 ];
 
 const METHODS: &[Row] = &[

@@ -639,3 +639,83 @@ fn lowering_gap_unknown_gets_no_finding_record() {
         assert_eq!(unsupported, gaps, "{g:?}: {:?}", out.unknowns);
     }
 }
+
+const PY_JOIN: &str = "
+
+def distinct_join(user, doc, draft, use_draft):
+    if use_draft:
+        require_publisher(user, draft)
+        target = draft
+    else:
+        require_publisher(user, doc)
+        target = doc
+    publish(target)
+";
+
+#[test]
+fn reach_confined_python_gap_keeps_straight() {
+    let out = run(
+        Python,
+        &format!("{PY_HEAD}{PY_JOIN}"),
+        &["straight", "distinct_join"],
+    );
+    assert_eq!(out.state("straight"), &PROOF);
+    // F itself stops at its gap and is never proved.
+    assert!(!out.proves("distinct_join"));
+    assert!(causes(&out, "distinct_join").contains(&Cause::UnsupportedConstruct));
+}
+
+#[test]
+fn reach_python_escapes_keep_file() {
+    for (why, text) in [
+        (
+            "module name in the gap",
+            format!(
+                "{PY_HEAD}{}",
+                PY_JOIN.replace("target = draft", "target = publish")
+            ),
+        ),
+        (
+            "global in F",
+            format!(
+                "{PY_HEAD}{}",
+                PY_JOIN.replace("    if use_draft:", "    global target\n    if use_draft:")
+            ),
+        ),
+        (
+            "module-level conditional assignment",
+            format!("{PY_HEAD}\nif registry:\n    target = 1\n"),
+        ),
+    ] {
+        let out = run(Python, &text, &["straight"]);
+        assert!(!out.proves("straight"), "{why}");
+        assert_eq!(
+            causes(&out, "straight"),
+            vec![Cause::UnsupportedConstruct],
+            "{why}"
+        );
+    }
+}
+
+#[test]
+fn reach_tsx_intrinsic_value_keeps_straight() {
+    let out = run(
+        Tsx,
+        &format!("{TS_HEAD}export const banner = <p className=\"draft-banner\">Draft</p>;\n"),
+        &["straight"],
+    );
+    assert_eq!(out.state("straight"), &PROOF);
+    for value in ["<Banner />", "<p>{requirePublisher}</p>", "<ui.Banner />"] {
+        let out = run(
+            Tsx,
+            &format!("{TS_HEAD}export const banner = {value};\n"),
+            &["straight"],
+        );
+        assert!(!out.proves("straight"), "{value}");
+        assert_eq!(
+            causes(&out, "straight"),
+            vec![Cause::UnsupportedConstruct],
+            "{value}"
+        );
+    }
+}

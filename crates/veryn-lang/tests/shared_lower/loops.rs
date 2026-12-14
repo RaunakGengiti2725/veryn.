@@ -17,6 +17,16 @@ fn lower_loop_cfg() {
                 "function f(start,test,step,work){for(var x=start();test(x);x=step(x)){work();}return x;}",
                 "",
             );
+            // Rule 5: the `var` loop initializer is a lexical gap confined
+            // to f, so f stops there.
+            stopped(&u, 0, (1, 38));
+            // Gap-free equivalent with the declaration hoisted: the original
+            // CFG and site assertions are unchanged.
+            let u = unit(
+                g,
+                "function f(start,test,step,work){var x;for(x=start();test(x);x=step(x)){work();}return x;}",
+                "",
+            );
             graph(
                 &u,
                 &[&[1], &[2, 3], &[4], &[], &[1]],
@@ -101,6 +111,12 @@ fn lower_loop_back_edge_write() {
             "function f(x,compute){while(x){x=compute();}}",
             "def f(x,compute):\n while x: x=compute()",
         );
+        if g == Python {
+            // Rule 5: the assignment in the loop body is a lexical gap
+            // confined to f, so f stops there. Python has no gap-free form.
+            stopped(&u, 0, (2, 11));
+            continue;
+        }
         let b = graph(&u, SIMPLE, &[(2, 1)]);
         let mut at = b.ir.entry();
         let mut written = None;
@@ -242,6 +258,12 @@ fn lower_loop_definite_init() {
             "function f(c,x){while(c){x=1;break;}return x;}",
             "def f(c,x):\n while c:\n  x=1\n  break\n return x",
         );
+        if g == Python {
+            // Rule 5: the assignment in the loop body is a lexical gap
+            // confined to f, so f stops there. Python has no gap-free form.
+            stopped(&u, 0, (3, 3));
+            continue;
+        }
         graph(&u, &[&[1], &[2, 3], &[3], &[]], &[]);
         if g != Python {
             gap(&unit(
@@ -345,6 +367,12 @@ fn lower_loop_provenance_back_edge() {
             "function f(c,paint,other){while(c){paint();paint=other;paint();}}",
             "def f(c,paint,other):\n while c:\n  paint()\n  paint=other\n  paint()",
         );
+        if g == Python {
+            // Rule 5: the assignment in the loop body is a lexical gap
+            // confined to f, so f stops there. Python has no gap-free form.
+            stopped(&u, 0, (4, 3));
+            continue;
+        }
         let b = graph(&u, SIMPLE, &[(2, 1), (2, 5)]);
         let block = b.ir.blocks()[2].instrs();
         for i in [1, 5] {

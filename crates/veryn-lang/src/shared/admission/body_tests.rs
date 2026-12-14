@@ -1048,21 +1048,24 @@ fn e1c_baseline_unchanged() {
     // outcome>` line per case, digested separately. E1c must leave TypeScript,
     // TSX and Python byte-identical.
     let p = veryn_core::id::RepoPath::new("test").unwrap();
+    // SH-TAINT B re-pinned 7b0383a0, 549183c0, 1ae5d043 (old prefixes): a gap now records its reach (Owner or
+    // File), shown in the Gap Debug output, and a module-scope declaration
+    // of a function is no longer invalidated by a gap owned by that function.
     for (g, walk_expected, lower_expected) in [
         (
             Typescript,
             "b3:3d1d52ae51dd356318e2b2c642ee90576a5fc43b8289a5007a063e860a64142e",
-            "b3:7b0383a054d2d550d7406b7506dc12c22552d8e43179fc93288a8e0e8a351064",
+            "b3:83a29fdf6f6499f9e84e8a43bf874d7c053fc5ba729b86978e6d9d089cf34451",
         ),
         (
             Tsx,
             "b3:b4d5c0c23ea58ca6cb1b3d10edef64b8d57334f057e263d8567dfd27149dd9d8",
-            "b3:549183c031e3c84a69d6b5a78fb826cda2947d42047432349aac4ce86c00e1aa",
+            "b3:af31bd02ac238717bcd219be8036833d985f86fbb6859604b4f4f272130a1b8a",
         ),
         (
             Python,
             "b3:a2eb85050e5c07f03f04e469447b68a4eedc29a2796656fa59bafb903e1bebb8",
-            "b3:1ae5d043418b532f3dbe7ad995b1b56b6767d378075480db21e0a138176e6d44",
+            "b3:1d0696f8081dbaba2de3787e893e29580c1b40d9767aa85c3ceb7e59bb83a23d",
         ),
     ] {
         let mut walk = String::new();

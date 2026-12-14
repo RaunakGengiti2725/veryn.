@@ -45,6 +45,27 @@ fn body(u: &Lowered, n: usize) -> &Body {
     }
     b
 }
+/// Rule 5 (confined gap subtree stop): a lexical gap confined to plain
+/// function `n` stops `n`, located at the gap, with no body for `n`.
+fn stopped(u: &Lowered, n: usize, at: (usize, usize)) {
+    assert!(u.bodies.iter().all(|b| b.owner != Some(n)), "{:?}", u.gaps);
+    let gap = u
+        .gaps
+        .iter()
+        .find(|g| g.owner == Some(n))
+        .unwrap_or_else(|| panic!("{:?}", u.gaps));
+    assert_eq!(gap.cause, UnknownCause::UnsupportedConstruct);
+    assert_eq!((gap.location.line, gap.location.column), at, "{:?}", u.gaps);
+    assert!(
+        u.inventory
+            .lexical
+            .unsupported
+            .iter()
+            .any(|g| matches!(g.reach, scope::Reach::Owner(_))),
+        "{:?}",
+        u.inventory.lexical.unsupported
+    );
+}
 #[test]
 fn lower_values() {
     for g in ALL {
