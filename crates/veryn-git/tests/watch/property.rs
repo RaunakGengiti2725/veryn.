@@ -29,10 +29,13 @@ use veryn_store::capture::{self, ProjectOptions};
 
 use crate::support::{Dir, classify, later, policy, set_mtime, summary};
 
-/// Paths operations act on: files and directories, nested, excluded, and names that
-/// are a file in one history and a directory in another. The policy file has its own
+/// Paths operations act on: files and directories, nested, excluded at several
+/// depths, names that are a file in one history and a directory in another, and names
+/// that differ from another only by case or Unicode normal form. On a filesystem that
+/// folds those, an operation on one spelling acts on the entry with the other, and
+/// its event carries the spelling the writer used. The policy file has its own
 /// operation, so that most histories keep a policy a capture accepts.
-const PATHS: [&str; 15] = [
+const PATHS: [&str; 24] = [
     "a.ts",
     "b.py",
     "README.md",
@@ -48,6 +51,15 @@ const PATHS: [&str; 15] = [
     "dir/target",
     "dir/target/t.ts",
     "a.ts/below.ts",
+    "A.ts",
+    "DIR/c.ts",
+    "\u{e9}.py",
+    "e\u{301}.py",
+    "target",
+    "target/c.ts",
+    "Target/c.ts",
+    "dir/sub/venv/v.py",
+    "alias.txt",
 ];
 
 /// The capture size cap of these tests.
@@ -110,7 +122,14 @@ enum Op {
     Link(usize, usize),
     Touch(usize),
     Mkdir(usize),
-    /// Writes (0 to 4), removes (5, 6) or breaks (7) the policy file.
+    /// A second name for a file.
+    HardLink(usize, usize),
+    /// Rewrites a file in place, through whatever names it has.
+    Overwrite(usize, usize),
+    /// A socket: an entry that is neither a file, a directory nor a symlink.
+    Socket(usize),
+    /// Writes (0 to 4, under one of two spellings), removes (5, 6) or breaks (7) the
+    /// policy file, replaces it by a symlink (8) or gives it a second name (9).
     Policy(usize),
     Hint(usize),
     /// An event for a stray path, with nothing behind it.
@@ -132,8 +151,12 @@ fn op() -> impl Strategy<Value = Op> {
         6 => (path.clone(), path.clone()).prop_map(|(from, to)| Op::Rename(from, to)),
         4 => (path.clone(), 0..TARGETS.len()).prop_map(|(p, t)| Op::Link(p, t)),
         2 => path.clone().prop_map(Op::Touch),
-        2 => path.prop_map(Op::Mkdir),
-        2 => (0..8_usize).prop_map(Op::Policy),
+        2 => path.clone().prop_map(Op::Mkdir),
+        3 => (path.clone(), path.clone()).prop_map(|(from, to)| Op::HardLink(from, to)),
+        4 => (path.clone(), 0..CONTENTS.len()).prop_map(|(p, c)| Op::Overwrite(p, c)),
+        1 => path.prop_map(Op::Socket),
+        3 => prop_oneof![8 => 0..8_usize, 1 => Just(8_usize), 1 => Just(9_usize)]
+            .prop_map(Op::Policy),
         3 => (0..STRAY.len()).prop_map(Op::Hint),
         3 => (0..STRAY.len()).prop_map(Op::Stray),
         1 => Just(Op::Overflow),
@@ -154,6 +177,8 @@ enum Kind {
     Dir,
     File,
     Symlink,
+    /// A socket.
+    Other,
 }
 
 fn kind(path: &Path) -> Kind {
@@ -161,7 +186,8 @@ fn kind(path: &Path) -> Kind {
         Err(_) => Kind::Absent,
         Ok(meta) if meta.file_type().is_dir() => Kind::Dir,
         Ok(meta) if meta.file_type().is_symlink() => Kind::Symlink,
-        Ok(_) => Kind::File,
+        Ok(meta) if meta.file_type().is_file() => Kind::File,
+        Ok(_) => Kind::Other,
     }
 }
 
@@ -180,7 +206,7 @@ fn remove(path: &Path) {
     match kind(path) {
         Kind::Absent => {}
         Kind::Dir => fs::remove_dir_all(path).unwrap(),
-        Kind::File | Kind::Symlink => fs::remove_file(path).unwrap(),
+        Kind::File | Kind::Symlink | Kind::Other => fs::remove_file(path).unwrap(),
     }
 }
 
@@ -245,31 +271,104 @@ fn apply(root: &Path, op: &Op) -> Vec<SourceEvent> {
         }
         Op::Rename(from, to) => {
             let (from, to) = (PATHS[from], PATHS[to]);
+            // Judged as the filesystem may see the names: `dir` is above `DIR/c.ts`.
+            let (folded_from, folded_to) = (fold(from), fold(to));
             let nested = |a: &str, b: &str| b.strip_prefix(a).is_some_and(|r| r.starts_with('/'));
             let movable = from != to
-                && !nested(from, to)
-                && !nested(to, from)
+                && !nested(&folded_from, &folded_to)
+                && !nested(&folded_to, &folded_from)
                 && reachable(root, from)
                 && kind(&root.join(from)) != Kind::Absent;
             if movable {
-                make_dirs(root, to, &mut touched);
-                remove(&root.join(to));
-                fs::rename(root.join(from), root.join(to)).unwrap();
-                events.push(SourceEvent::Renamed {
-                    from: root.join(from),
-                    to: root.join(to),
-                });
+                let same_entry = kind(&root.join(to)) != Kind::Symlink
+                    && kind(&root.join(from)) != Kind::Symlink
+                    && fs::canonicalize(root.join(to)).ok()
+                        == fs::canonicalize(root.join(from)).ok();
+                if !same_entry {
+                    // Otherwise `to` is another spelling of `from`: a rename of case.
+                    make_dirs(root, to, &mut touched);
+                    remove(&root.join(to));
+                }
+                // Making the way to `to` may have replaced what held `from`.
+                if fs::rename(root.join(from), root.join(to)).is_ok() {
+                    events.push(SourceEvent::Renamed {
+                        from: root.join(from),
+                        to: root.join(to),
+                    });
+                }
             }
         }
-        Op::Policy(kind) => {
-            let path = root.join("policy.toml");
-            remove(&path);
-            match kind {
-                0..=4 => fs::write(&path, format!("version = {kind}\n")).unwrap(),
-                5..=6 => {}
-                _ => fs::create_dir(&path).unwrap(),
+        Op::HardLink(from, to) => {
+            let (from, to) = (PATHS[from], PATHS[to]);
+            let linkable = reachable(root, from)
+                && kind(&root.join(from)) == Kind::File
+                && kind(&root.join(to)) != Kind::Dir
+                && fs::canonicalize(root.join(to)).ok() != fs::canonicalize(root.join(from)).ok();
+            if linkable {
+                make_dirs(root, to, &mut touched);
+                remove(&root.join(to));
+                // The source may have gone with a replaced directory above `to`.
+                if fs::hard_link(root.join(from), root.join(to)).is_ok() {
+                    touched.push(to.to_owned());
+                }
             }
-            touched.push("policy.toml".to_owned());
+        }
+        Op::Overwrite(path, contents) => {
+            let rel = PATHS[path];
+            if reachable(root, rel) && kind(&root.join(rel)) == Kind::File {
+                // In place: every other name of the file changes with it, and the
+                // event names only this one.
+                let mut options = fs::File::options();
+                let mut file = options
+                    .write(true)
+                    .truncate(true)
+                    .open(root.join(rel))
+                    .unwrap();
+                std::io::Write::write_all(&mut file, CONTENTS[contents].as_bytes()).unwrap();
+            }
+            touched.push(rel.to_owned());
+        }
+        Op::Socket(path) => {
+            let rel = PATHS[path];
+            make_dirs(root, rel, &mut touched);
+            remove(&root.join(rel));
+            // A path too long for a socket address leaves nothing behind.
+            drop(std::os::unix::net::UnixListener::bind(root.join(rel)));
+            touched.push(rel.to_owned());
+        }
+        Op::Policy(kind) => {
+            // Two spellings: on a filesystem that folds case they are one file, and
+            // capture reads it under the name it was asked for.
+            let name = if kind % 2 == 1 {
+                "POLICY.toml"
+            } else {
+                "policy.toml"
+            };
+            let path = root.join(name);
+            match kind {
+                0..=4 => {
+                    remove(&path);
+                    fs::write(&path, format!("version = {kind}\n")).unwrap();
+                }
+                5..=6 => remove(&path),
+                7 => {
+                    remove(&path);
+                    fs::create_dir(&path).unwrap();
+                }
+                8 => {
+                    remove(&path);
+                    symlink("a.ts", &path).unwrap();
+                }
+                _ => {
+                    let alias = root.join("alias.txt");
+                    if kind_of_policy(&path) {
+                        remove(&alias);
+                        fs::hard_link(&path, &alias).unwrap();
+                    }
+                }
+            }
+            // A new name for the policy file is reported under that name.
+            touched.push(if kind == 9 { "alias.txt" } else { name }.to_owned());
         }
         _ => unreachable!("not a file operation: {op:?}"),
     }
@@ -279,6 +378,11 @@ fn apply(root: &Path, op: &Op) -> Vec<SourceEvent> {
             .map(|rel| SourceEvent::Changed(root.join(rel))),
     );
     events
+}
+
+/// Whether the policy path holds a regular file.
+fn kind_of_policy(path: &Path) -> bool {
+    kind(path) == Kind::File
 }
 
 /// Everything a capture lists, as text by path: entries with their link text, excluded
@@ -354,8 +458,31 @@ struct History {
     last_time: Option<SystemTime>,
     /// Reconciles answered without a full capture since the last one.
     partial: usize,
-    /// Paths whose events were lost without a trace since the last full capture.
+    /// Paths whose events were lost without a trace since the last full capture,
+    /// folded by `fold`.
     lost: BTreeSet<String>,
+    /// Whether a hard link was ever made. From then on a lost event may stand for a
+    /// change at any other name of the file, so a loss excuses every path.
+    links: bool,
+    lost_everywhere: bool,
+}
+
+/// How the events of one file operation reach the source.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Delivery {
+    /// Every event.
+    All,
+    /// Only the event for the path the operation was about: directories made or
+    /// replaced on the way to it go unreported. The watcher must still be exact.
+    Leaf,
+    /// None, and no gap to show for it.
+    Lost,
+}
+
+/// A path as a filesystem that folds case and Unicode normal form sees it, for the
+/// names these tests use.
+fn fold(path: &str) -> String {
+    path.to_lowercase().replace("e\u{301}", "\u{e9}")
 }
 
 impl History {
@@ -392,6 +519,7 @@ impl History {
         if reconciled.scan == Scan::Full {
             self.partial = 0;
             self.lost.clear();
+            self.lost_everywhere = false;
         } else {
             prop_assert!(!must_be_full, "a partial answer where a full one was due");
             self.partial += 1;
@@ -404,13 +532,14 @@ impl History {
         prop_assert_eq!(reconciled.reliability, expected);
         prop_assert_eq!(self.watcher.reliability(), expected);
 
-        if self.lost.is_empty() {
+        if self.lost.is_empty() && !self.lost_everywhere {
             // An answer was given and nothing was lost: it is the cold capture.
             prop_assert_eq!(Ok(after), cold);
-        } else if let Ok(cold) = cold {
+        } else if let (Ok(cold), false) = (cold, self.lost_everywhere) {
             // Behind, but only at or below the paths whose events were lost.
             for path in difference(&after, &cold) {
-                let path = &path[1..];
+                let path = fold(&path[1..]);
+                let path = path.as_str();
                 let excused = self.lost.iter().any(|lost| {
                     path == lost
                         || path
@@ -426,7 +555,7 @@ impl History {
 
 /// Runs one history. With `started` false no source ever starts on its own, so until
 /// a `Start` operation the watcher is the polling baseline.
-fn run(ops: &[(Op, bool)], started: bool) -> Result<(), TestCaseError> {
+fn run(ops: &[(Op, Delivery)], started: bool) -> Result<(), TestCaseError> {
     let dir = Dir::new("property");
     let root = dir.path().join("root");
     fs::create_dir(&root).unwrap();
@@ -453,6 +582,8 @@ fn run(ops: &[(Op, bool)], started: bool) -> Result<(), TestCaseError> {
         last_time: None,
         partial: 0,
         lost: BTreeSet::new(),
+        links: false,
+        lost_everywhere: false,
     };
     if started {
         history.source.push(SourceEvent::Started);
@@ -460,7 +591,7 @@ fn run(ops: &[(Op, bool)], started: bool) -> Result<(), TestCaseError> {
     }
     let times = times();
 
-    for (op, delivered) in ops {
+    for (op, delivery) in ops {
         match op {
             Op::Reconcile(time) => history.reconcile(times[*time], false)?,
             Op::Hint(hint) => {
@@ -482,23 +613,36 @@ fn run(ops: &[(Op, bool)], started: bool) -> Result<(), TestCaseError> {
                 history.live = Live::Yes;
             }
             file_operation => {
-                let events = apply(&history.root, file_operation);
-                if *delivered {
-                    events
-                        .into_iter()
-                        .for_each(|event| history.source.push(event));
-                } else {
-                    for event in events {
-                        let paths = match event {
-                            SourceEvent::Changed(path) => vec![path],
-                            SourceEvent::Renamed { from, to } => vec![from, to],
-                            other => unreachable!("{other:?}"),
+                let mut events = apply(&history.root, file_operation);
+                history.links |= matches!(file_operation, Op::HardLink(..) | Op::Policy(9));
+                match delivery {
+                    Delivery::All => {}
+                    Delivery::Leaf => {
+                        // A rename is its own event and comes first; otherwise the
+                        // path the operation was about comes last.
+                        let own = match events.first() {
+                            Some(SourceEvent::Renamed { .. }) => Some(events.swap_remove(0)),
+                            _ => events.pop(),
                         };
-                        for path in paths {
-                            let rel = path.strip_prefix(&history.root).unwrap();
-                            history.lost.insert(rel.to_str().unwrap().to_owned());
+                        events = own.into_iter().collect();
+                    }
+                    Delivery::Lost => {
+                        history.lost_everywhere |= history.links;
+                        for event in events.drain(..) {
+                            let paths = match event {
+                                SourceEvent::Changed(path) => vec![path],
+                                SourceEvent::Renamed { from, to } => vec![from, to],
+                                other => unreachable!("{other:?}"),
+                            };
+                            for path in paths {
+                                let rel = path.strip_prefix(&history.root).unwrap();
+                                history.lost.insert(fold(rel.to_str().unwrap()));
+                            }
                         }
                     }
+                }
+                for event in events {
+                    history.source.push(event);
                 }
             }
         }
@@ -512,8 +656,9 @@ fn run(ops: &[(Op, bool)], started: bool) -> Result<(), TestCaseError> {
             Ok(tracked(&history.watcher)),
             cold(&history.root, &history.options)
         );
-        if history.live == Live::Yes {
+        if history.live == Live::Yes && history.watcher.pending().is_empty() {
             // And from there, with nothing pending, nothing is read and nothing changes.
+            // (A hard-linked file stays pending for as long as it has two names.)
             let idle = history.watcher.reconcile(later()).unwrap();
             prop_assert_eq!(idle.scan, Scan::Paths(0));
             prop_assert!(idle.changes.is_empty());
@@ -533,15 +678,29 @@ fn config() -> ProptestConfig {
     }
 }
 
+/// A history in which nothing is lost without a trace: every event arrives, or only
+/// the one for the path an operation was about.
+fn reported() -> impl Strategy<Value = Vec<(Op, Delivery)>> {
+    let delivery = prop_oneof![3 => Just(Delivery::All), 1 => Just(Delivery::Leaf)];
+    prop::collection::vec((op(), delivery), 1..40)
+}
+
+/// A history in which any operation may go entirely unreported.
+fn lossy() -> impl Strategy<Value = Vec<(Op, Delivery)>> {
+    let delivery = prop_oneof![
+        6 => Just(Delivery::All),
+        2 => Just(Delivery::Leaf),
+        3 => Just(Delivery::Lost)
+    ];
+    prop::collection::vec((op(), delivery), 1..40)
+}
+
 proptest! {
     #![proptest_config(config())]
 
-    /// Every event delivered: each reconcile equals a cold capture.
+    /// Nothing lost without a trace: each reconcile equals a cold capture.
     #[test]
-    fn with_every_event_delivered_each_reconcile_equals_a_cold_capture(
-        ops in prop::collection::vec(op(), 1..40),
-    ) {
-        let ops: Vec<_> = ops.into_iter().map(|op| (op, true)).collect();
+    fn with_every_change_reported_each_reconcile_equals_a_cold_capture(ops in reported()) {
         run(&ops, true)?;
     }
 
@@ -549,18 +708,14 @@ proptest! {
     /// every reconcile that no silent loss precedes, and any other is behind only at
     /// the lost paths.
     #[test]
-    fn with_events_lost_reconciliation_equals_a_cold_capture(
-        ops in prop::collection::vec((op(), prop::bool::weighted(0.7)), 1..40),
-    ) {
+    fn with_events_lost_reconciliation_equals_a_cold_capture(ops in lossy()) {
         run(&ops, true)?;
     }
 
     /// No source until the history starts one: the polling baseline, where every
     /// reconcile is a full capture and loses nothing.
     #[test]
-    fn without_a_source_every_reconcile_equals_a_cold_capture(
-        ops in prop::collection::vec((op(), prop::bool::weighted(0.5)), 1..40),
-    ) {
+    fn without_a_source_every_reconcile_equals_a_cold_capture(ops in lossy()) {
         run(&ops, false)?;
     }
 }
