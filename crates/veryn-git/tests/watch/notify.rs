@@ -1,22 +1,35 @@
-//! The operating-system source. Events arrive late, coalesced, repeated or not at
-//! all, so nothing here asserts that a particular event came in time. What is
-//! asserted always: the watcher never tracks a state the root was not in, and a full
-//! rescan ends at the cold capture.
+//! The operating-system source, against real events.
+//!
+//! The staleness bound is switched off here, so the watcher reaches the cold capture
+//! by events or not at all: a backend that is dead, lossy or not recursive fails
+//! these tests. Events arrive when they arrive, so each wait is a loop with a
+//! deadline. Where the platform delivers no file events at all (some sandboxes and
+//! network filesystems), set `VERYN_NO_FS_EVENTS=1`: a wait that times out then
+//! checks only that a rescan gives the cold capture. CI must not set it. A test whose
+//! source cannot be made because the inotify watch limit is exhausted prints SKIPPED
+//! and passes; any other failure to make one fails the test.
 
 use std::fs;
+use std::io::Write;
+use std::os::unix::fs::symlink;
 use std::path::Path;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use veryn_core::snapshot::ProjectSnapshot;
 use veryn_git::watch::{
-    ChangeSource, NotifyError, NotifySource, Reliability, Scan, SourceEvent, WatchLimits, Watcher,
+    ChangeSource, DEFAULT_QUEUE_EVENTS, NotifyError, NotifySource, Reliability, Scan, SourceEvent,
+    UnknownReason, WatchLimits, Watcher,
 };
 
 use crate::support::{Dir, fresh, later, options, policy, write};
 
-/// How long a test waits for the operating system before it falls back to a rescan.
-const DEADLINE: Duration = Duration::from_secs(5);
+/// How long a test waits for the operating system.
+const DEADLINE: Duration = Duration::from_secs(10);
+
+fn events_expected() -> bool {
+    std::env::var_os("VERYN_NO_FS_EVENTS").is_none()
+}
 
 /// Calls `done` until it says yes or the deadline passes. Says whether it said yes.
 fn settle(mut done: impl FnMut() -> bool) -> bool {
@@ -32,29 +45,61 @@ fn settle(mut done: impl FnMut() -> bool) -> bool {
     }
 }
 
+/// A source for `root`, or `None` (after saying so) when the inotify watch limit is
+/// exhausted.
+fn source(root: &Path, capacity: usize) -> Option<NotifySource> {
+    match NotifySource::watch(root, capacity) {
+        Ok(source) => Some(source),
+        Err(NotifyError::TooManyWatches) => {
+            eprintln!("SKIPPED: the inotify watch limit is exhausted");
+            None
+        }
+        Err(error) => panic!("cannot watch {}: {error}", root.display()),
+    }
+}
+
+fn watcher(root: &Path) -> Watcher {
+    let limits = WatchLimits {
+        max_trusted_reconciles: usize::MAX,
+        ..WatchLimits::default()
+    };
+    Watcher::new(root, policy(), options(), limits).unwrap()
+}
+
 /// A root with a few files, a source watching it, and a watcher that has polled the
-/// source and reconciled once.
-fn watched(label: &str, capacity: usize) -> (Dir, Watcher, NotifySource) {
+/// source, reconciled, and seen the events for the files just written go by.
+fn watched(label: &str, capacity: usize) -> Option<(Dir, Watcher, NotifySource)> {
     let dir = Dir::new(label);
     write(dir.path(), "src/app.ts", "export const app = 1;\n");
-    write(dir.path(), "src/lib.py", "lib = 1\n");
+    write(dir.path(), "src/deep/lib.py", "lib = 1\n");
     write(dir.path(), "README.md", "read me\n");
-    let mut source = NotifySource::watch(dir.path(), capacity).unwrap();
-    let mut watcher =
-        Watcher::new(dir.path(), policy(), options(), WatchLimits::default()).unwrap();
+    let mut source = source(dir.path(), capacity)?;
+    assert!(!source.is_empty());
+    let mut watcher = watcher(dir.path());
     watcher.poll(&mut source);
-    let first = watcher.reconcile(later()).unwrap();
-    assert_eq!(first.scan, Scan::Full);
-    (dir, watcher, source)
+    assert_eq!(watcher.reconcile(later()).unwrap().scan, Scan::Full);
+    // FSEvents also reports what was written shortly before the stream started.
+    let mut quiet = 0;
+    settle(|| {
+        watcher.poll(&mut source);
+        quiet = if watcher.pending().is_empty() {
+            quiet + 1
+        } else {
+            0
+        };
+        watcher.reconcile(later()).unwrap();
+        quiet >= 10
+    });
+    assert_eq!(watcher.reliability(), Reliability::Trusted);
+    Some((dir, watcher, source))
 }
 
 fn tracked(watcher: &Watcher) -> ProjectSnapshot {
     watcher.snapshot().expect("reconciled").clone()
 }
 
-/// Polls and reconciles until the watcher tracks `after`. Every state it tracks on the
-/// way must be `before` or `after` when `exact` is set (a change of one path has no
-/// state in between). When the deadline passes, a rescan must give `after`.
+/// Polls and reconciles until the watcher tracks `after`. With `exact`, every state
+/// on the way must be `before` or `after` (a change of one path has none in between).
 fn follow(
     watcher: &mut Watcher,
     source: &mut NotifySource,
@@ -76,22 +121,10 @@ fn follow(
         &now == after
     });
     if !arrived {
-        eprintln!("NOTE {step}: no event within the deadline; checking the rescan only");
+        assert!(!events_expected(), "{step}: no event within the deadline");
         watcher.rescan(later()).unwrap();
     }
     assert_eq!(&tracked(watcher), after, "{step}");
-}
-
-/// The watch is established before `Started` is queued, so the first reconcile after
-/// a poll is trusted. This needs no event from the operating system.
-#[test]
-fn a_new_source_has_started_and_makes_the_watcher_trusted() {
-    let (dir, watcher, source) = watched("notifystart", 1024);
-    assert_eq!(watcher.reliability(), Reliability::Trusted);
-    assert_eq!(&tracked(&watcher), &fresh(dir.path()));
-    // It numbers its own events, so a lost final event can be noticed.
-    assert!(source.next_sequence().is_some_and(|next| next >= 1));
-    assert!(format!("{source:?}").starts_with("NotifySource"));
 }
 
 #[test]
@@ -101,19 +134,23 @@ fn a_root_that_cannot_be_watched_is_an_error() {
     assert_eq!(error, NotifyError::Root(std::io::ErrorKind::NotFound));
 }
 
-/// The first event queued by a source that was just made is `Started`, unless the
-/// operating system reported something even earlier; either way `Started` is there.
+/// A new source has queued exactly one `Started`, numbers its events without a gap,
+/// and says which directory it watches.
 #[test]
-fn started_is_queued_when_the_source_is_made() {
+fn started_is_queued_once_when_the_source_is_made() {
     let dir = Dir::new("notifyqueue");
-    let mut source = NotifySource::watch(dir.path(), 1024).unwrap();
+    let Some(mut source) = source(dir.path(), DEFAULT_QUEUE_EVENTS) else {
+        return;
+    };
     assert!(!source.is_empty());
+    assert!(source.watched_root().is_some());
+    assert!(format!("{source:?}").starts_with("NotifySource"));
     let mut seen = Vec::new();
     while let Some(event) = source.next_event() {
         seen.push(event);
     }
-    assert!(seen.iter().any(|event| event.event == SourceEvent::Started));
-    // Numbers follow queue order with no gap.
+    let started = seen.iter().filter(|e| e.event == SourceEvent::Started);
+    assert_eq!(started.count(), 1);
     for pair in seen.windows(2) {
         assert_eq!(pair[1].sequence, pair[0].sequence.wrapping_add(1));
     }
@@ -121,15 +158,17 @@ fn started_is_queued_when_the_source_is_made() {
     assert!(source.next_sequence() >= last);
 }
 
-/// The differential property with real events: after each change the watcher ends at
-/// the cold capture, by events if they come and by a rescan if they do not, and on
-/// the way it never tracks a state the root was not in.
+/// The differential property with real events and no staleness bound: after each
+/// change the watcher reaches the cold capture, and on the way it never tracks a
+/// state the root was not in.
 #[test]
 fn with_a_notify_source_the_watcher_follows_the_root_to_the_cold_capture() {
-    let (dir, mut watcher, mut source) = watched("notifyfollow", 4096);
+    let Some((dir, mut watcher, mut source)) = watched("notifyfollow", DEFAULT_QUEUE_EVENTS) else {
+        return;
+    };
     let root = dir.path().to_path_buf();
     type Step = (&'static str, bool, fn(&Path));
-    let steps: [Step; 9] = [
+    let steps: [Step; 10] = [
         ("modify a file", true, |root| {
             write(root, "src/app.ts", "export const app = 2;\n");
         }),
@@ -137,7 +176,7 @@ fn with_a_notify_source_the_watcher_follows_the_root_to_the_cold_capture() {
             write(root, "src/new.ts", "new\n")
         }),
         ("remove a file", true, |root| {
-            fs::remove_file(root.join("src/lib.py")).unwrap();
+            fs::remove_file(root.join("src/deep/lib.py")).unwrap();
         }),
         ("rename a file", false, |root| {
             fs::rename(root.join("src/new.ts"), root.join("src/moved.ts")).unwrap();
@@ -145,6 +184,11 @@ fn with_a_notify_source_the_watcher_follows_the_root_to_the_cold_capture() {
         ("add a directory with files", false, |root| {
             write(root, "pkg/deep/a.ts", "a\n");
             write(root, "pkg/deep/b.py", "b\n");
+        }),
+        ("write two hundred files", false, |root| {
+            for n in 0..200 {
+                write(root, &format!("pkg/many/f{n}.ts"), format!("f{n}\n"));
+            }
         }),
         ("save by rename over a file", false, |root| {
             write(root, "src/app.ts.tmp", "export const app = 3;\n");
@@ -167,78 +211,218 @@ fn with_a_notify_source_the_watcher_follows_the_root_to_the_cold_capture() {
         assert_ne!(before, after, "{name}");
         follow(&mut watcher, &mut source, &before, &after, exact, name);
     }
-    // At rest: whatever stragglers arrive, the answer stays the cold capture.
-    let rest = fresh(&root);
-    for _ in 0..5 {
-        watcher.poll(&mut source);
-        watcher.reconcile(later()).unwrap();
-        assert_eq!(tracked(&watcher), rest);
-        thread::sleep(Duration::from_millis(20));
-    }
 }
 
 /// A queue far smaller than a burst of events: it never holds more than its capacity,
-/// and whatever was collapsed, the watcher still ends at the cold capture.
+/// and whatever was collapsed, the watcher still reaches the cold capture.
 #[test]
 fn a_burst_larger_than_the_queue_still_ends_at_the_cold_capture() {
-    let (dir, mut watcher, mut source) = watched("notifyburst", 4);
+    let Some((dir, mut watcher, mut source)) = watched("notifyburst", 4) else {
+        return;
+    };
     let before = fresh(dir.path());
     for n in 0..200 {
         write(dir.path(), &format!("burst/f{n}.ts"), "x\n");
         assert!(source.len() <= 4);
     }
     let after = fresh(dir.path());
-    let arrived = settle(|| {
-        assert!(source.len() <= 4);
-        watcher.poll(&mut source);
-        watcher.reconcile(later()).unwrap();
-        tracked(&watcher) == after
-    });
-    if !arrived {
-        eprintln!("NOTE burst: no event within the deadline; checking the rescan only");
-        watcher.rescan(later()).unwrap();
-    }
-    assert_eq!(tracked(&watcher), after);
-    assert_ne!(before, after);
+    follow(&mut watcher, &mut source, &before, &after, false, "burst");
 }
 
-/// Dropping the source stops the backend; a new source on the same root starts
-/// again, and a watcher that sees its `Started` is trusted after a rescan.
+/// Dropping the source stops the backend; a new source on the same root starts again.
 #[test]
 fn a_dropped_source_can_be_replaced_by_a_new_one() {
-    let (dir, mut watcher, source) = watched("notifydrop", 1024);
+    let Some((dir, mut watcher, source)) = watched("notifydrop", 1024) else {
+        return;
+    };
     drop(source);
     write(dir.path(), "src/app.ts", "export const app = 2;\n");
-    let mut again = NotifySource::watch(dir.path(), 1024).unwrap();
-    watcher.poll(&mut again);
-    assert_ne!(watcher.reliability(), Reliability::Trusted);
-    let found = watcher.reconcile(later()).unwrap();
-    assert_eq!(found.scan, Scan::Full);
-    assert_eq!(found.reliability, Reliability::Trusted);
-    assert_eq!(tracked(&watcher), fresh(dir.path()));
-    // Made and dropped repeatedly, nothing hangs and nothing is left running that
-    // could keep the next one from starting.
-    for _ in 0..20 {
-        drop(NotifySource::watch(dir.path(), 8).unwrap());
+    for _ in 0..3 {
+        let Some(mut again) = self::source(dir.path(), 1024) else {
+            return;
+        };
+        watcher.poll(&mut again);
+        assert_ne!(watcher.reliability(), Reliability::Trusted);
+        let found = watcher.reconcile(later()).unwrap();
+        assert_eq!(found.scan, Scan::Full);
+        assert_eq!(found.reliability, Reliability::Trusted);
+        assert_eq!(tracked(&watcher), fresh(dir.path()));
     }
 }
 
-/// Smoke test: an event from the operating system actually reaches the watcher.
-/// This is the one test that depends on the platform delivering events at all
-/// (a sandbox, a network filesystem or an exhausted watch limit can prevent it), so
-/// when nothing arrives within the deadline it says so and passes.
+/// Smoke test: an event for a file in a nested directory reaches the watcher and is
+/// answered from that one path. Fails when no event arrives, unless
+/// `VERYN_NO_FS_EVENTS` is set.
 #[test]
 fn smoke_an_os_event_reaches_the_watcher() {
-    let (dir, mut watcher, mut source) = watched("notifysmoke", 1024);
-    write(dir.path(), "src/app.ts", "export const app = 2;\n");
+    let Some((dir, mut watcher, mut source)) = watched("notifysmoke", 1024) else {
+        return;
+    };
+    write(dir.path(), "src/deep/lib.py", "lib = 2\n");
     let arrived = settle(|| {
         watcher.poll(&mut source);
-        !watcher.pending().is_empty() || watcher.reliability() != Reliability::Trusted
+        watcher
+            .pending()
+            .iter()
+            .any(|p| p.as_str() == "src/deep/lib.py")
     });
     if !arrived {
-        eprintln!("SKIPPED smoke_an_os_event_reaches_the_watcher: no event within the deadline");
+        assert!(
+            !events_expected(),
+            "no event for src/deep/lib.py within the deadline"
+        );
+        eprintln!("SKIPPED smoke_an_os_event_reaches_the_watcher: VERYN_NO_FS_EVENTS is set");
         return;
     }
-    watcher.reconcile(later()).unwrap();
+    let found = watcher.reconcile(later()).unwrap();
+    assert!(
+        matches!(found.scan, Scan::Paths(n) if n >= 1),
+        "{:?}",
+        found.scan
+    );
+    assert_eq!(found.reliability, Reliability::Trusted);
     assert_eq!(tracked(&watcher), fresh(dir.path()));
+}
+
+/// A link in the tree does not extend the watch: a write in a directory that the
+/// root only links to raises no event for the root.
+#[test]
+fn a_symlink_in_the_tree_is_not_followed_by_the_watch() {
+    let Some((dir, mut watcher, mut source)) = watched("notifylink", 1024) else {
+        return;
+    };
+    let sibling = Dir::new("notifysibling");
+    write(sibling.path(), "s.ts", "s = 1\n");
+    let before = fresh(dir.path());
+    symlink(sibling.path(), dir.path().join("out")).unwrap();
+    // The symlink itself is an event; follow it until it is tracked.
+    let after = fresh(dir.path());
+    follow(&mut watcher, &mut source, &before, &after, true, "link");
+    watcher.poll(&mut source);
+    watcher.reconcile(later()).unwrap();
+    write(sibling.path(), "s.ts", "s = 2\n");
+    write(sibling.path(), "new.ts", "new\n");
+    for _ in 0..25 {
+        watcher.poll(&mut source);
+        assert!(watcher.pending().is_empty(), "{:?}", watcher.pending());
+        assert_eq!(watcher.reliability(), Reliability::Trusted);
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// A source says which directory it watches. One made for a subdirectory is not a
+/// source for the root.
+#[test]
+fn a_source_for_another_directory_does_not_make_the_watcher_trusted() {
+    let dir = Dir::new("notifysub");
+    write(dir.path(), "src/app.ts", "app\n");
+    let Some(mut source) = source(&dir.path().join("src"), 64) else {
+        return;
+    };
+    let mut watcher = watcher(dir.path());
+    watcher.poll(&mut source);
+    let found = watcher.reconcile(later()).unwrap();
+    assert_eq!(found.scan, Scan::Full);
+    assert_eq!(
+        found.reliability,
+        Reliability::Unknown(UnknownReason::SourceFailed)
+    );
+}
+
+/// A documented limit, pinned: a write through a descriptor that stays open may raise
+/// no event until it is closed. A rescan sees it at once; after the close the
+/// watcher sees it by events.
+#[test]
+fn a_write_through_an_open_descriptor_is_seen_by_a_rescan_and_after_the_close() {
+    let Some((dir, mut watcher, mut source)) = watched("notifyopen", 1024) else {
+        return;
+    };
+    let before = fresh(dir.path());
+    let mut file = fs::File::options()
+        .write(true)
+        .open(dir.path().join("src/app.ts"))
+        .unwrap();
+    file.write_all(b"export const app = 9;\n").unwrap();
+    file.flush().unwrap();
+    let written = fresh(dir.path());
+    assert_ne!(before, written);
+    watcher.poll(&mut source);
+    watcher.rescan(later()).unwrap();
+    assert_eq!(tracked(&watcher), written);
+
+    file.write_all(b"export const more = 1;\n").unwrap();
+    drop(file);
+    let closed = fresh(dir.path());
+    follow(&mut watcher, &mut source, &written, &closed, true, "close");
+}
+
+/// macOS shows the data volume a second time under `/System/Volumes/Data`, and
+/// FSEvents reports paths without that prefix. A root given under it is watched all
+/// the same, and its events are placed under the root the watcher knows.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_root_under_the_second_view_of_the_data_volume_gets_its_events() {
+    let dir = Dir::new("notifyfirm");
+    let alias = Path::new("/System/Volumes/Data").join(dir.path().strip_prefix("/").unwrap());
+    if fs::canonicalize(&alias).ok().as_deref() != Some(alias.as_path()) {
+        eprintln!(
+            "SKIPPED a_root_under_the_second_view_...: {} is not there",
+            alias.display()
+        );
+        return;
+    }
+    write(&alias, "src/app.ts", "export const app = 1;\n");
+    let Some(mut source) = source(&alias, 1024) else {
+        return;
+    };
+    let mut watcher = watcher(&alias);
+    assert_eq!(watcher.root(), alias);
+    watcher.poll(&mut source);
+    watcher.reconcile(later()).unwrap();
+    let before = fresh(&alias);
+    write(&alias, "src/app.ts", "export const app = 2;\n");
+    write(&alias, "src/new.ts", "new\n");
+    let after = fresh(&alias);
+    follow(
+        &mut watcher,
+        &mut source,
+        &before,
+        &after,
+        false,
+        "firmlink",
+    );
+    assert_eq!(watcher.reliability(), Reliability::Trusted);
+}
+
+/// inotify adds the watch for a new directory after it has reported the directory.
+/// A file made in the new directory right then must still be found: by its own
+/// event, or by the capture the directory's event leads to, which the source holds
+/// back until the watch exists.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_file_made_in_a_new_directory_right_away_is_not_missed() {
+    let Some((dir, mut watcher, mut source)) = watched("notifyrace", DEFAULT_QUEUE_EVENTS) else {
+        return;
+    };
+    let root = dir.path().to_path_buf();
+    let before = fresh(&root);
+    let writer = {
+        let root = root.clone();
+        thread::spawn(move || {
+            for d in 0..20 {
+                for f in 0..10 {
+                    write(&root, &format!("race/d{d}/f{f}.ts"), "x\n");
+                    thread::sleep(Duration::from_millis(1));
+                }
+            }
+        })
+    };
+    // Reconcile all the while, so captures run between a directory and its files.
+    while !writer.is_finished() {
+        watcher.poll(&mut source);
+        watcher.reconcile(later()).unwrap();
+    }
+    writer.join().unwrap();
+    let after = fresh(&root);
+    follow(&mut watcher, &mut source, &before, &after, false, "race");
 }
