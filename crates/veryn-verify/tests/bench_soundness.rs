@@ -37,7 +37,7 @@ use std::path::Path;
 
 use veryn_core::evidence::EvidenceClass;
 
-use pipeline::{CORPUS, PipelineError, load_corpus, run_pipeline};
+use pipeline::{CORPUS, PipelineError, SOUNDNESS, load_corpus, run_pipeline};
 use score::{
     ExpectedVerdict, MachineInfo, ObservedOutcome, RunMeta, ScoreRow, Z_95, credible_negatives,
     escape_json_str, format_rfc3339, render_s1_line, render_s2_line, score_rows, score_rows_paired,
@@ -775,7 +775,34 @@ fn bench_s1_line_names_soundness_corpus() {
     }
 }
 
-const SOUNDNESS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/soundness");
+#[test]
+fn bench_default_roots_load_from_the_package_directory() {
+    let cwd = std::env::current_dir().unwrap();
+    assert!(cwd.join("Cargo.toml").is_file());
+    assert!(!cwd.join("fixtures/soundness/matrix.tsv").exists());
+    assert!(Path::new(SOUNDNESS).is_absolute());
+    assert!(Path::new(CORPUS).is_absolute());
+
+    let output = bench(None, None);
+    let hash = blake3::hash(&fs::read(Path::new(SOUNDNESS).join("matrix.tsv")).unwrap());
+    assert!(output.s1_line.contains(r#""corpus":"fixtures/soundness""#));
+    assert!(
+        output
+            .s1_line
+            .contains(&format!(r#""matrix_blake3":"{}""#, hash.to_hex()))
+    );
+    assert!(
+        output
+            .s2_line
+            .contains(r#""corpus":"fixtures/conformance""#)
+    );
+
+    // Cargo does not expose a bench executable to integration tests.
+    let source = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/benches/soundness.rs"));
+    assert!(source.contains("Path::new(SOUNDNESS)"));
+    assert!(source.contains("Path::new(CORPUS)"));
+    assert!(!source.contains("Path::new(\"fixtures"));
+}
 
 fn bench(raw: Option<&str>, raw_s2: Option<&str>) -> pipeline::BenchOutput {
     pipeline::run_bench(
