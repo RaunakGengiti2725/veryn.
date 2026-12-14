@@ -1,6 +1,11 @@
-//! Bound recursion before entering Oxc. Count raw bytes conservatively even
-//! inside literals. Only discard a path's cost after a complete declaration.
-//! Unrecognized syntax keeps its cost through the rest of the file.
+//! Bound recursion before entering Oxc. Charge raw bytes even inside literals.
+//! At each token retain at least the cost of the open ancestor path, including
+//! during recovery. Discard only completed siblings. A statement list saves
+//! its enclosing cost through the opening brace. A sibling resumes there,
+//! never at zero except at module scope. On ambiguity stop certifying resets.
+//! In TypeScript a brace after an arrow may also be an object return type.
+//! Semicolon-separated members are siblings there too. The closing brace
+//! restores the full cost through the opener, including the enclosing type.
 
 use veryn_core::evidence::UnknownCause;
 
@@ -22,14 +27,24 @@ pub struct Measure {
 /// High-water marks include the first rejected token. Oversize or invalid
 /// UTF-8 input is skipped before measuring any tokens.
 pub fn measure(bytes: &[u8]) -> Measure {
-    scan(bytes).0
+    measure_source(bytes, true)
 }
 
 pub fn check(bytes: &[u8]) -> Result<&str, UnknownCause> {
-    scan(bytes).1
+    check_source(bytes, true)
 }
 
-fn scan(bytes: &[u8]) -> (Measure, Result<&str, UnknownCause>) {
+/// Measure with the same grammar as the parser. Keep JSX enabled if unknown.
+pub fn measure_source(bytes: &[u8], jsx: bool) -> Measure {
+    scan(bytes, jsx).0
+}
+
+/// Only non-JSX sources may treat angle brackets as ordinary punctuation.
+pub fn check_source(bytes: &[u8], jsx: bool) -> Result<&str, UnknownCause> {
+    scan(bytes, jsx).1
+}
+
+fn scan(bytes: &[u8], jsx: bool) -> (Measure, Result<&str, UnknownCause>) {
     let mut stats = Measure::default();
     let result = (|| {
         if bytes.len() > MAX_BYTES {
@@ -38,9 +53,11 @@ fn scan(bytes: &[u8]) -> (Measure, Result<&str, UnknownCause>) {
         let text = std::str::from_utf8(bytes).map_err(|_| UnknownCause::SkippedFile)?;
         let source = text.strip_prefix('\u{feff}').unwrap_or(text).as_bytes();
         let mut depth = 0usize;
-        let mut boundaries = Boundaries::default();
-        let mut tokens = 0;
-        let mut chain = 0;
+        let mut boundaries = Boundaries {
+            jsx,
+            ..Boundaries::default()
+        };
+        let mut cost = Cost::default();
         let mut word_len = 0;
         for (i, &byte) in source.iter().enumerate() {
             match byte {
@@ -52,27 +69,24 @@ fn scan(bytes: &[u8]) -> (Measure, Result<&str, UnknownCause>) {
             if depth > MAX_DEPTH {
                 return Err(UnknownCause::DepthCap);
             }
+            boundaries.before(source, i, &mut cost);
             let word = is_word(byte);
             if !byte.is_ascii_whitespace() && (!word || word_len == 0) {
-                tokens += 1;
-                stats.max_tokens = stats.max_tokens.max(tokens);
+                cost.tokens += 1;
+                stats.max_tokens = stats.max_tokens.max(cost.tokens);
                 if !matches!(byte, b')' | b']' | b'}') {
-                    chain += 1;
-                    stats.max_chain = stats.max_chain.max(chain);
-                    if chain > MAX_DEPTH + usize::from(word) {
+                    cost.chain += 1;
+                    stats.max_chain = stats.max_chain.max(cost.chain);
+                    if cost.chain > MAX_DEPTH + usize::from(word) {
                         return Err(UnknownCause::DepthCap);
                     }
                 }
-                if tokens > MAX_TOKENS {
+                if cost.tokens > MAX_TOKENS {
                     return Err(UnknownCause::DepthCap);
                 }
             }
             // Bound expansion of long names into qualified keys.
             word_len = if word { (word_len + 1) % 64 } else { 0 };
-            if boundaries.completed(source, i) {
-                tokens = 0;
-                chain = 0;
-            }
         }
         Ok(text)
     })();
@@ -84,132 +98,226 @@ fn is_word(b: u8) -> bool {
     b.is_ascii_alphanumeric() || matches!(b, b'_' | b'$')
 }
 
-#[derive(Default)]
-enum Statement {
-    #[default]
-    Start,
-    Declaration,
-    Function,
-    ReturnType,
-    TypedFunction,
-    Body,
+#[derive(Default, Clone, Copy)]
+struct Cost {
+    tokens: usize,
+    chain: usize,
 }
 
-/// Recognize only module-level siblings. Never infer a boundary from a
-/// newline, a close brace in an expression, or a nested statement terminator.
-/// The lexical stack is separate from the raw bracket limit above.
+#[derive(Default, Clone, Copy, PartialEq)]
+enum Position {
+    #[default]
+    Start,
+    Prefix,
+    Function,
+    Name,
+    Parameters,
+    Control,
+    Block,
+    Else,
+    AfterBlock,
+    Other,
+}
+
+#[derive(Default)]
+struct List {
+    baseline: Cost,
+    position: Position,
+    suspended: bool,
+    // A type alias or annotation may introduce a function *type* whose
+    // arrow is followed by an object type, not a statement list.
+    possible_type: bool,
+}
+
+enum Frame {
+    Group(u8, Position),
+    Block(List, bool),
+    Template,
+}
+
+#[derive(Default)]
+enum Slash {
+    #[default]
+    Ambiguous,
+    Regex,
+    Division,
+}
+
+impl Slash {
+    fn after(token: &[u8], previous: u8) -> Self {
+        match token {
+            b"]" => Self::Division,
+            b"return" | b"typeof" | b"instanceof" | b"in" | b"of" | b"new" | b"delete"
+            | b"void" | b"throw" | b"case" | b"do" | b"else" | b"yield" | b"await"
+                if previous != b'.' =>
+            {
+                Self::Regex
+            }
+            b"break" | b"catch" | b"class" | b"const" | b"continue" | b"debugger" | b"default"
+            | b"enum" | b"export" | b"extends" | b"finally" | b"for" | b"function" | b"if"
+            | b"import" | b"let" | b"super" | b"switch" | b"try" | b"var" | b"while" | b"with" => {
+                Self::Ambiguous
+            }
+            _ if is_word(token[0]) => Self::Division,
+            _ => Self::Ambiguous,
+        }
+    }
+}
+
+/// Independent of raw depth, which counts even delimiters inside literals.
+/// A list is active only when no expression delimiter intervenes.
 #[derive(Default)]
 struct Boundaries {
-    statement: Statement,
-    closers: Vec<u8>,
+    stack: Vec<Frame>,
+    list: List,
     next: usize,
     previous: u8,
+    jsx: bool,
+    slash: Slash,
+    pending: bool,
+    templates: usize,
 }
 
 impl Boundaries {
-    fn completed(&mut self, source: &[u8], i: usize) -> bool {
-        if i < self.next || source[i].is_ascii_whitespace() {
-            return false;
-        }
-        self.next = i;
-        let Some(done) = self.advance(&source[i..]) else {
-            // An ambiguous lexical context cannot certify later siblings.
-            self.next = source.len();
-            return false;
-        };
-        if done {
-            self.statement = Statement::Start;
-        }
-        done
+    fn at_list(&self) -> bool {
+        matches!(self.stack.last(), None | Some(Frame::Block(..)))
     }
 
-    fn advance(&mut self, s: &[u8]) -> Option<bool> {
-        use Statement::*;
+    fn before(&mut self, source: &[u8], i: usize, cost: &mut Cost) {
+        if i < self.next || source[i].is_ascii_whitespace() {
+            return;
+        }
+        self.next = i;
+        if self.advance(&source[i..], cost).is_none() {
+            // Keep counting through the rest of the file on lexical uncertainty.
+            self.next = source.len();
+        }
+    }
+
+    fn advance(&mut self, s: &[u8], cost: &mut Cost) -> Option<()> {
+        use Position::*;
         let b = s[0];
-        // next always advances from the start of this token.
-        let mut len = 1;
         match s {
             [b'/', b'/', ..] => {
-                // Include both Unicode line terminators without treating
-                // every multibyte punctuation mark as a line break.
                 let end = s.iter().enumerate().position(|(i, &c)| {
                     matches!(c, b'\r' | b'\n') || matches!(&s[i..], [0xe2, 0x80, 0xa8 | 0xa9, ..])
                 })?;
                 self.next += end + if s[end] == 0xe2 { 3 } else { 1 };
-                return Some(false);
+                return Some(());
             }
             [b'/', b'*', ..] => {
                 self.next += s[2..].windows(2).position(|w| w == b"*/")? + 4;
-                return Some(false);
+                return Some(());
             }
             _ => {}
         }
-        let mut done = false;
-        match b {
-            b if is_word(b) => {
-                len = s.iter().take_while(|&&c| is_word(c)).count();
-                if matches!(self.statement, ReturnType) {
-                    self.statement = TypedFunction;
-                } else if matches!(self.statement, Start) {
-                    self.statement = match &s[..len] {
-                        b"export" | b"default" | b"async" => Start,
-                        b"function" => Function,
-                        b"const" | b"let" | b"var" | b"import" | b"type" => Declaration,
-                        _ => return None,
-                    };
-                }
+        if !b.is_ascii() || (self.jsx && b == b'<') || b == b'\\' {
+            return None;
+        }
+        let mut len = s.iter().take_while(|&&c| is_word(c)).count().max(1);
+        let token = &s[..len];
+        let at_list = self.at_list();
+        // Delay the reset through comments and trivia. An unbraced body
+        // can end in a semicolon while its parent is still open.
+        if std::mem::take(&mut self.pending)
+            && !matches!(token, b"else" | b"while" | b"catch" | b"finally")
+        {
+            *cost = self.list.baseline;
+            self.list.position = Start;
+            self.list.possible_type = false;
+        }
+        let pos = self.list.position;
+        if token == b"type" || (b == b':' && pos != Parameters) {
+            self.list.possible_type = true;
+        }
+        self.list.position = match token {
+            b"export" | b"default" | b"async" if matches!(pos, Start | Prefix) => Prefix,
+            b"function" if matches!(pos, Start | Prefix) => Function,
+            _ if pos == Function && is_word(b) => Name,
+            b"return" | b"throw" if at_list => {
+                self.list.suspended = true;
+                Other
             }
-            b';' if self.closers.is_empty() => {
-                if !matches!(self.statement, Start | Declaration) {
-                    return None;
-                }
-                done = true;
+            b"const" | b"let" | b"class" if pos == Else => {
+                self.list.suspended = true;
+                Other
             }
-            _ if matches!(self.statement, Start) => return None,
-            b':' if self.closers.is_empty()
-                && matches!(self.statement, Function)
-                && self.previous == b')' =>
+            b"if" | b"for" | b"while" | b"catch"
+                if at_list && matches!(pos, Start | Else | Block | AfterBlock) =>
             {
-                self.statement = ReturnType;
+                Control
             }
-            b'{' if matches!(self.statement, TypedFunction) => {
-                self.statement = Body;
-                self.closers.push(b'}');
+            b"else" if at_list && self.previous != b'.' => Else,
+            b"do" | b"try" | b"finally"
+                if at_list && matches!(pos, Start | Else | Block | AfterBlock) =>
+            {
+                Block
             }
-            _ if matches!(self.statement, ReturnType | TypedFunction) => return None,
-            b'(' => self.closers.push(b')'),
-            b'[' => self.closers.push(b']'),
-            b'{' => {
-                if self.closers.is_empty() && matches!(self.statement, Function) {
-                    if self.previous != b')' {
-                        return None;
-                    }
-                    self.statement = Body;
+            _ => Other,
+        };
+        match b {
+            b';' if at_list => self.pending = !self.list.suspended,
+            b':' if pos == Parameters => {
+                len = return_type(s)?;
+                self.list.position = Parameters;
+            }
+            b'(' | b'[' => {
+                let after = match (b, pos) {
+                    (b'(', Name | Function) => Parameters,
+                    (b'(', Control) => Block,
+                    _ => Other,
+                };
+                self.stack
+                    .push(Frame::Group(if b == b'(' { b')' } else { b']' }, after));
+            }
+            b'=' if s.starts_with(b"=>") => {
+                len = 2;
+                if !self.jsx || !self.list.possible_type {
+                    self.list.position = Block;
                 }
-                self.closers.push(b'}');
             }
-            // A template interpolation resumes its enclosing template after
-            // the matching brace. Nested expressions use the same stack.
+            b'{' if self.templates == 0 && matches!(pos, Start | Block | Else | Parameters) => {
+                // The opening brace itself is charged by scan after this step.
+                let outer = std::mem::replace(
+                    &mut self.list,
+                    List {
+                        baseline: Cost {
+                            tokens: cost.tokens + 1,
+                            chain: cost.chain + 1,
+                        },
+                        ..List::default()
+                    },
+                );
+                self.stack.push(Frame::Block(outer, pos == Parameters));
+            }
+            b'{' => self.stack.push(Frame::Group(b'}', Other)),
             b'`' => len = self.template_part(s)?,
-            b'}' if self.closers.last() == Some(&b'$') => {
-                self.closers.pop();
-                len = self.template_part(s)?;
-            }
-            b')' | b']' | b'}' => {
-                if self.closers.pop()? != b {
-                    return None;
+            b')' | b']' | b'}' => match self.stack.pop()? {
+                Frame::Template if b == b'}' => {
+                    self.templates -= 1;
+                    len = self.template_part(s)?;
                 }
-                done = self.closers.is_empty() && matches!(self.statement, Body);
-            }
+                Frame::Group(end, after) if b == end => self.list.position = after,
+                Frame::Block(outer, declaration) if b == b'}' => {
+                    *cost = self.list.baseline;
+                    self.list = outer;
+                    self.list.position = AfterBlock;
+                    self.pending = declaration && self.stack.is_empty() && !self.list.suspended;
+                }
+                _ => return None,
+            },
             b'\'' | b'"' => len = literal_len(s)?,
-            // Only recognize regex literals in an unambiguous initializer.
-            b'/' if self.previous == b'=' => len = literal_len(s)?,
-            b'/' | b'\\' => return None,
+            b'/' if self.previous == b'=' || (!self.jsx && matches!(self.slash, Slash::Regex)) => {
+                len = literal_len(s)?
+            }
+            b'/' if !self.jsx && matches!(self.slash, Slash::Division) => (),
+            b'/' => return None,
             _ => {}
         }
-        self.previous = b;
+        self.slash = Slash::after(token, self.previous);
+        self.previous = s[len - 1];
         self.next += len;
-        Some(done)
+        Some(())
     }
 
     fn template_part(&mut self, s: &[u8]) -> Option<usize> {
@@ -219,7 +327,8 @@ impl Boundaries {
                 b'\\' => i += 1,
                 b'`' => return Some(i + 1),
                 b'$' if s.get(i + 1) == Some(&b'{') => {
-                    self.closers.push(b'$');
+                    self.stack.push(Frame::Template);
+                    self.templates += 1;
                     return Some(i + 2);
                 }
                 _ => {}
@@ -228,6 +337,54 @@ impl Boundaries {
         }
         None
     }
+}
+
+/// Recognize only a qualified name, optional generic arguments and one array
+/// suffix. Leave the body opener to the main loop. Raw charging never skips
+/// the header, including the type argument punctuation.
+fn return_type(s: &[u8]) -> Option<usize> {
+    let mut i = 1;
+    let skip = |i: &mut usize| {
+        while s.get(*i).is_some_and(u8::is_ascii_whitespace) {
+            *i += 1;
+        }
+    };
+    loop {
+        skip(&mut i);
+        if !is_word(*s.get(i)?) || s[i].is_ascii_digit() {
+            return None;
+        }
+        while s.get(i).is_some_and(|&b| is_word(b)) {
+            i += 1;
+        }
+        skip(&mut i);
+        if s.get(i) != Some(&b'.') {
+            break;
+        }
+        i += 1;
+    }
+    if s.get(i) == Some(&b'<') {
+        let mut depth = 0;
+        loop {
+            match *s.get(i)? {
+                b'<' => depth += 1,
+                b'>' => depth -= 1,
+                b'.' | b',' | b'|' | b'&' | b'[' | b']' => (),
+                b if is_word(b) || b.is_ascii_whitespace() => (),
+                _ => return None,
+            }
+            i += 1;
+            if depth == 0 {
+                break;
+            }
+        }
+        skip(&mut i);
+    }
+    if s[i..].starts_with(b"[]") {
+        i += 2;
+        skip(&mut i);
+    }
+    (s.get(i) == Some(&b'{')).then_some(i)
 }
 
 fn literal_len(s: &[u8]) -> Option<usize> {
