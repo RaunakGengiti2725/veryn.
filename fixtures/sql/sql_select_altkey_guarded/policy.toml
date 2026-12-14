@@ -1,0 +1,25 @@
+schema_version = 0
+
+[[entrypoint]]
+match = { file = "src/main.ts", export = "lookup" }
+principal = "param:0"
+
+[[guard]]
+callee = { import = "./auth", name = "admin" }
+kind = "throws"
+establishes = { pred = "Admin", args = ["arg:0", "arg:1"] }
+
+[[implies]]
+from = "Admin(p, r)"
+to = "Allowed(p, 'read', r)"
+
+[[sink]]
+callee = { import = "./db", name = "query" }
+sql_arg = 0
+params_arg = 1
+dialect = "postgres"
+
+[sink.tables.plans]
+key = "id"
+alternate_keys = ["slug"]
+action_for = { SELECT = "read" }

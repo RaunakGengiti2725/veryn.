@@ -1,0 +1,43 @@
+:root {
+  --ink: #183249;
+  --line: #c1d1db;
+  --accent: #00765f;
+  font: 16px/1.5 "Avenir Next", "Trebuchet MS", sans-serif;
+  color: var(--ink);
+}
+body, h1, h2 { margin: 0; }
+header, aside div { display: flex; justify-content: space-between; align-items: center; }
+header { padding: 12px 5vw; border-bottom: 1px solid var(--line); }
+h1 { letter-spacing: -1px; font-size: 26px; }
+small { font: bold 13px monospace; color: var(--accent); letter-spacing: 1px; }
+main { display: grid; grid-template-columns: minmax(0, 1fr) min(34%, 26rem); }
+section {
+  display: grid;
+  grid-template: minmax(0, 1fr) auto / minmax(0, 1fr);
+  height: calc(100dvh - 69px);
+  background: radial-gradient(var(--line) 1px, transparent 1px) 0 0 / 20px 20px #f3f7fa;
+}
+canvas { width: 100%; height: 100%; min-height: 0; touch-action: none; cursor: grab; }
+canvas:active { cursor: grabbing; }
+#help { text-align: center; padding: 12px; background: #f3f7fa; font-size: 14px; margin: 0; }
+aside { border-left: 1px solid var(--line); overflow-wrap: anywhere; }
+aside div, article { padding: 18px; }
+aside div { border-bottom: 1px solid var(--line); }
+pre { white-space: pre-wrap; font: 14px/1.6 monospace; }
+button {
+  font: inherit;
+  color: var(--ink);
+  background: white;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  min-height: 44px;
+  padding: 0 14px;
+  cursor: pointer;
+}
+button:hover { color: white; background: var(--ink); }
+:focus-visible { outline: 3px solid var(--accent); outline-offset: -3px; }
+@media (max-width: 740px) {
+  main { display: block; }
+  section { height: 55dvh; }
+  aside { border: 0; }
+}

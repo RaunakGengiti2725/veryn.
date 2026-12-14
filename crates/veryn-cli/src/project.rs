@@ -16,15 +16,7 @@ pub fn render(report: &ProjectReport, editor: bool) -> String {
             out.push_str(&gcc::render_deep(deep, "deep coverage"));
         } else {
             out.push_str("Deep analysis (subtotal)\n");
-            // The legacy summary escapes controls but not Unicode separators or bidi marks.
-            for ch in summary::render(deep).chars() {
-                if matches!(ch, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{206f}')
-                {
-                    out.extend(ch.escape_unicode());
-                } else {
-                    out.push(ch);
-                }
-            }
+            subtotal(&mut out, deep);
         }
     }
     for sink in report.syntax_sinks() {
@@ -99,33 +91,129 @@ pub fn render(report: &ProjectReport, editor: bool) -> String {
     writeln!(out, "{note}project coverage policy={:?} matching={matching} enumeration_complete={} lower_bound={} files={} functions={} sink_sites={} unanalyzed_sink_sites={} dynamic_calls={} unmatched_calls={} excluded_dirs={} non_source={}",
         report.policy_status(), c.enumeration_complete, c.lower_bound, c.files.len(), c.functions,
         c.sink_sites, c.unanalyzed_sink_sites, c.dynamic_calls, c.unmatched_calls, c.excluded_dirs.len(), c.non_source.len()).unwrap();
-    let n = report.shared().len();
-    if n > 0 {
-        if editor {
-            writeln!(out, "veryn: note: shared route: {n} files are not counted").unwrap();
-        } else {
-            writeln!(
-                out,
-                "Shared route: {n} files are not counted in this summary."
-            )
-            .unwrap();
+    if !report.shared().is_empty() {
+        for (path, file) in report.shared() {
+            if let Some(r) = &file.report {
+                if editor {
+                    out.push_str(&gcc::render_deep(r, "shared route"));
+                } else {
+                    writeln!(
+                        out,
+                        "Shared route path={:?} grammar={:?} (subtotal)",
+                        path.as_str(),
+                        file.grammar
+                    )
+                    .unwrap();
+                    subtotal(&mut out, r);
+                }
+            }
+            for u in &file.unmatched {
+                gcc::location(&mut out, &u.observation.at);
+                let causes = u
+                    .causes
+                    .iter()
+                    .map(|c| c.as_str())
+                    .collect::<Vec<_>>()
+                    .join(",");
+                writeln!(
+                    out,
+                    "warning: veryn Unknown({causes}) shared sink grammar={:?} callee={:?}",
+                    file.grammar, u.observation.callee
+                )
+                .unwrap();
+            }
+            if let Some(failure) = file.failure {
+                writeln!(
+                    out,
+                    "{note}shared route failure path={:?} grammar={:?} failure={failure:?}",
+                    path.as_str(),
+                    file.grammar
+                )
+                .unwrap();
+            }
         }
+        use veryn_core::evidence::EvidenceClass::*;
+        let mut total = 0usize;
+        let mut established = 0usize;
+        let mut candidate = 0usize;
+        let mut bounded = 0usize;
+        let mut reproduced = 0usize;
+        let mut unknown = 0usize;
+        let mut conflict = 0usize;
+        let mut unresolved = 0usize;
+        for obligation in report.obligations() {
+            total += 1;
+            match obligation.class() {
+                Some(EstablishedUnderModel) => established += 1,
+                Some(StaticCandidate) => candidate += 1,
+                Some(BoundedCheckCompleted) => bounded += 1,
+                Some(ReproducedRegression | ReproducedViolation) => reproduced += 1,
+                Some(Unknown) => unknown += 1,
+                Some(Conflict) => conflict += 1,
+                None => unresolved += 1,
+                Some(ConventionDeviation) => unreachable!("advisories cannot resolve tasks"),
+            }
+        }
+        writeln!(out,"{note}project obligations total={total} established={established} candidate={candidate} bounded={bounded} reproduced={reproduced} unknown={unknown} conflict={conflict} unresolved={unresolved}").unwrap();
     }
     out
 }
 
+fn subtotal(out: &mut String, deep: &veryn_core::report::Report) {
+    // The legacy summary escapes controls but not Unicode separators or bidi marks.
+    for ch in summary::render(deep).chars() {
+        if matches!(ch, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{206f}')
+        {
+            out.extend(ch.escape_unicode());
+        } else {
+            out.push(ch);
+        }
+    }
+}
+
 #[test]
-fn project_render_marks_shared_not_counted() {
-    let (plain, promoted) = crate::shared_fixture::promoted();
-    let n = promoted.shared().len();
-    assert!(render(&promoted, false).ends_with(&format!(
-        "\nShared route: {n} files are not counted in this summary.\n"
-    )));
-    assert!(render(&promoted, true).ends_with(&format!(
-        "\nveryn: note: shared route: {n} files are not counted\n"
-    )));
+fn project_render_counts_shared_route() {
+    use crate::shared_fixture::{Case, injected};
     for editor in [false, true] {
-        assert!(!render(&plain, editor).contains("files are not counted"));
+        let p = injected(Case::Mixed);
+        let text = render(&p, editor);
+        let note = if editor { "veryn: note: " } else { "" };
+        assert!(text.contains(r#"src/a.py:3:1: warning: veryn Unknown(UnsupportedConstruct) shared sink grammar="python" callee="save""#),"{text}");
+        assert!(
+            text.contains(r#"shared route failure path="z.py" grammar="python" failure=Compile"#)
+        );
+        assert!(text.ends_with(&format!("{note}project obligations total=3 established=1 candidate=0 bounded=0 reproduced=0 unknown=2 conflict=0 unresolved=0\n")));
+        if editor {
+            assert!(
+                text.contains(&gcc::render_deep(
+                    p.shared()
+                        .first_key_value()
+                        .unwrap()
+                        .1
+                        .report
+                        .as_ref()
+                        .unwrap(),
+                    "shared route"
+                ))
+            );
+        } else {
+            assert!(text.contains(r#"Shared route path="src/a.py" grammar="python" (subtotal)"#));
+            assert!(text.contains("obligations=2 established=1 static_candidate=0 unknown=1"));
+        }
+        let plain = render(&injected(Case::Plain), editor);
+        assert!(!plain.contains("project obligations"));
+        assert_eq!(render(&p.with_shared(Default::default()), editor), plain);
+    }
+}
+#[test]
+fn shared_failure_never_passes() {
+    use crate::shared_fixture::{Case, injected};
+    for editor in [false, true] {
+        let text = render(&injected(Case::Failure), editor);
+        assert!(
+            text.contains(r#"shared route failure path="z.py" grammar="python" failure=Compile"#)
+        );
+        assert!(text.contains("project obligations total=0 "));
     }
 }
 

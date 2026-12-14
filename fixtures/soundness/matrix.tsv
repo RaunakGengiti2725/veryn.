@@ -2901,7 +2901,7 @@ tree-sitter/tsx	loop_rebound_c0	Passed	exact causes
 tree-sitter/tsx	loop_rebound_c1	Passed	exact causes
 tree-sitter/tsx	loop_rebound_c2	Passed	exact causes
 tree-sitter/tsx	loop_rebound_c3	Passed	exact causes
-tree-sitter/tsx	loop_rebound_c4	Failed	paired controls not passed: stable_loop_c4
+tree-sitter/tsx	loop_rebound_c4	Passed	exact causes
 tree-sitter/tsx	loop_rebound_c6	Failed	paired controls not passed: imported_check_c5 (round 2)
 tree-sitter/tsx	loop_rebound_c7	Passed	exact causes
 tree-sitter/tsx	loop_rebound_c8	Passed	exact causes
@@ -2959,7 +2959,7 @@ tree-sitter/tsx	stable_loop_c0	Passed	proof at the bound checker
 tree-sitter/tsx	stable_loop_c1	Passed	proof at the bound checker
 tree-sitter/tsx	stable_loop_c2	Passed	proof at the bound checker
 tree-sitter/tsx	stable_loop_c3	Passed	proof at the bound checker
-tree-sitter/tsx	stable_loop_c4	Failed	verdict Unknown, expected EstablishedUnderModel
+tree-sitter/tsx	stable_loop_c4	Passed	proof at the bound checker
 tree-sitter/tsx	stable_loop_c7	Passed	proof at the bound checker
 tree-sitter/tsx	stable_loop_c8	Passed	proof at the bound checker
 tree-sitter/tsx	straight_c0	Passed	proof at the bound checker
@@ -3067,7 +3067,7 @@ tree-sitter/typescript	loop_rebound_c0	Passed	exact causes
 tree-sitter/typescript	loop_rebound_c1	Passed	exact causes
 tree-sitter/typescript	loop_rebound_c2	Passed	exact causes
 tree-sitter/typescript	loop_rebound_c3	Passed	exact causes
-tree-sitter/typescript	loop_rebound_c4	Failed	paired controls not passed: stable_loop_c4
+tree-sitter/typescript	loop_rebound_c4	Passed	exact causes
 tree-sitter/typescript	loop_rebound_c6	Failed	paired controls not passed: imported_check_c5 (round 2)
 tree-sitter/typescript	loop_rebound_c7	Passed	exact causes
 tree-sitter/typescript	loop_rebound_c8	Passed	exact causes
@@ -3125,7 +3125,7 @@ tree-sitter/typescript	stable_loop_c0	Passed	proof at the bound checker
 tree-sitter/typescript	stable_loop_c1	Passed	proof at the bound checker
 tree-sitter/typescript	stable_loop_c2	Passed	proof at the bound checker
 tree-sitter/typescript	stable_loop_c3	Passed	proof at the bound checker
-tree-sitter/typescript	stable_loop_c4	Failed	verdict Unknown, expected EstablishedUnderModel
+tree-sitter/typescript	stable_loop_c4	Passed	proof at the bound checker
 tree-sitter/typescript	stable_loop_c7	Passed	proof at the bound checker
 tree-sitter/typescript	stable_loop_c8	Passed	proof at the bound checker
 tree-sitter/typescript	straight_c0	Passed	proof at the bound checker
@@ -3336,7 +3336,7 @@ lane tree-sitter/ruby: Passed=0 Failed=0 Unsupported=0 NotRun=166
 lane tree-sitter/rust: Passed=0 Failed=0 Unsupported=0 NotRun=166
 lane tree-sitter/scala: Passed=0 Failed=0 Unsupported=0 NotRun=166
 lane tree-sitter/swift: Passed=0 Failed=0 Unsupported=0 NotRun=166
-lane tree-sitter/tsx: Passed=155 Failed=11 Unsupported=0 NotRun=0
-lane tree-sitter/typescript: Passed=155 Failed=11 Unsupported=0 NotRun=0
+lane tree-sitter/tsx: Passed=157 Failed=9 Unsupported=0 NotRun=0
+lane tree-sitter/typescript: Passed=157 Failed=9 Unsupported=0 NotRun=0
 lane oxc/typescript: Passed=157 Failed=9 Unsupported=0 NotRun=0
-total 3320: Passed=467 Failed=31 Unsupported=0 NotRun=2822
+total 3320: Passed=471 Failed=27 Unsupported=0 NotRun=2822

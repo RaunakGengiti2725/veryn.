@@ -1437,6 +1437,8 @@ dependencies = [
 name = "veryn-store"
 version = "0.0.0"
 dependencies = [
+ "blake3",
+ "proptest",
  "thiserror",
  "veryn-core",
 ]
