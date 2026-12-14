@@ -1,0 +1,15 @@
+schema_version = 0
+[[entrypoint]]
+match = { file = "src/docflow.py", export = "run" }
+principal = "param:0"
+[[guard]]
+callee = { import = "docflow.auth", name = "require_publisher" }
+kind = "throws"
+establishes = { pred = "Publisher", args = ["arg:0", "arg:1"] }
+[[implies]]
+from = "Publisher(p,r)"
+to = "Allowed(p,'publish',r)"
+[[sink]]
+callee = { import = "docflow.store", name = "publish" }
+action = "publish"
+resource = "arg:0"
