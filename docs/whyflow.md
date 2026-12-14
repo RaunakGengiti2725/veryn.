@@ -39,6 +39,56 @@ reproduced regressions and reproduced violations. The line title distinguishes
 them. A dotted `Convention` line is advisory and runs beside the state line.
 An unfamiliar state appears as `Unknown` with the label `unrecognized state`.
 
+## 3D view
+
+To explore the paths on a rotating map, write an HTML file with `--3d`:
+
+```sh
+veryn view after.json --before before.json --3d --out map.html
+```
+
+Entrypoints sit above guards and assumptions. Sinks sit below them. Drag
+to rotate, scroll to zoom, and select a node to read its full label and
+the recorded states of its paths. With the map in focus, use Left and
+Right to select nodes, Up and Down to rotate, and `+` and `-` to zoom.
+
+Line colors distinguish WhyFlow classes. Omit `--before` for a single
+report. With `--before`, select **Before** or **After** to switch between
+reports without moving the camera. The map opens on **After**.
+Without a diff, a thick line marks a `gained` path. A dashed
+line marked `lost` means the path disappeared or its evidence weakened.
+If an established path becomes `Unknown`, the line uses the `Unknown`
+color and the panel shows `lost / Unknown` with the earlier state listed
+separately. In **Before**, a gray dashed line marked `lost (before only)`
+means the path is absent from the new report.
+
+To add the same attention marks as the PR comment, save the JSON output
+of `veryn diff` for the same inputs and pass it to the 3D view:
+
+```sh
+veryn diff base-dir head-dir --format json > diff.json
+veryn view after.json --before before.json --diff diff.json --3d --out review.html
+```
+
+In **After**, a red glow marks paths that need attention. A thick line
+with a dot marks a `gained` obligation. All paths with the same
+obligation ID share one mark. The panel lists unmatched entries and
+extra entries for duplicate IDs. The number of distinct matched IDs
+plus the number of unplaced entries equals the total diff entry count.
+
+Marks can be missing if the comparison is incomplete, the reports are
+not comparable, or the policy changed. An edge without a red mark is
+not necessarily protected. The diff never changes the reported class.
+`--diff` requires `--3d` (exit `64`). An unreadable or invalid diff
+returns `65` without writing a page.
+
+The file works offline. Its content security policy permits only the
+embedded script and style by SHA-256 hash and blocks network requests.
+Report text stays in an escaped JSON block. The viewer draws labels on
+the canvas and displays details as plain text, never as HTML. The file
+contains report data, so share it as carefully as the original reports.
+We have not measured the frame rate for large maps.
+
 ## Output and errors
 
 Choose a new file in an existing directory. The command never overwrites a

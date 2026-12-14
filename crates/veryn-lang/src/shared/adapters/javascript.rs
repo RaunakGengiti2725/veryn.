@@ -92,6 +92,11 @@ const RULES: &[Rule] = &[
         fields: &[],
     },
     Rule {
+        node: "await_expression",
+        kind: Kind::Await,
+        fields: &[],
+    },
+    Rule {
         node: "call_expression",
         kind: Kind::Call,
         fields: &[

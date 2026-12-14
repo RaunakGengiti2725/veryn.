@@ -438,7 +438,7 @@ fn statusline_no_policy_and_null_analysis() {
 }
 
 #[test]
-fn statusline_shared_route_is_unresolved() {
+fn statusline_counts_shared_route() {
     let root = TempDir::new("shared-root");
     let reports = TempDir::new("shared-rep");
     copy_dir(
@@ -450,22 +450,33 @@ fn statusline_shared_route_is_unresolved() {
 
     let mut doc: Value =
         serde_json::from_slice(&fs::read(&report).expect("read report")).expect("parse report");
-    doc["shared"] = serde_json::json!({
-        "src/x.py": {
-            "grammar": "python",
-            "report": null,
-            "unmatched": [],
-            "failure": "Compile"
-        }
-    });
+    assert_eq!(run_statusline_ok(root.path(), &report), CP01_EXPECTED);
+    use serde_json::json;
+    doc["analysis"]["obligations"] = json!([]);
+    doc["coverage"]["enumeration_complete"] = json!(true);
+    doc["coverage"]["lower_bound"] = json!(false);
+    doc["coverage"]["unanalyzed_sink_sites"] = json!(0);
     let shared_report = reports.path().join("report-shared.json");
-    fs::write(&shared_report, serde_json::to_vec(&doc).expect("encode"))
-        .expect("write shared report");
-
+    let render = |doc: &Value| {
+        fs::write(&shared_report, serde_json::to_vec(doc).unwrap()).unwrap();
+        run_statusline_ok(root.path(), &shared_report)
+    };
+    let clean = "veryn. · 0 obligations · 0 established · 0 candidate · 0 unknown · 0 conflict · 0 unresolved";
+    assert_eq!(render(&doc), clean);
+    doc["shared"] =
+        json!({"src/x.py":{"grammar":"python","report":null,"unmatched":[],"failure":"Compile"}});
+    assert_eq!(render(&doc), format!("{clean} · coverage incomplete"));
+    doc["shared"]["y.py"] = json!({"grammar":"python","failure":null,"report":{"obligations":[
+        {"state":{"Resolved":"EstablishedUnderModel"}},{"state":{"Unknown":["DynamicCall"]}}
+    ]},"unmatched":[{"causes":["UnsupportedConstruct"]}]});
     assert_eq!(
-        run_statusline_ok(root.path(), &shared_report),
-        "veryn. \u{00b7} UNRESOLVED (shared route not counted)"
+        render(&doc),
+        "veryn. · 3 obligations · 1 established · 0 candidate · 2 unknown · 0 conflict · 0 unresolved · coverage incomplete"
     );
+    let mut malformed = doc.clone();
+    malformed["shared"]["y.py"]["unmatched"] = json!([{}]);
+    assert_eq!(render(&malformed), "veryn. · UNRESOLVED (report invalid)");
+    assert!(render(&doc).ends_with("coverage incomplete"));
 
     let ws = root.path().join("src/workspace.ts");
     let mut src = fs::read(&ws).expect("read workspace.ts");

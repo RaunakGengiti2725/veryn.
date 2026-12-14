@@ -6,7 +6,7 @@ use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum EdgeClass {
+pub(crate) enum EdgeClass {
     Established,
     Bounded,
     Observed,
@@ -55,7 +55,7 @@ fn display(v: &Value) -> String {
 }
 
 #[derive(Ord, PartialOrd, Eq, PartialEq, Clone, Debug)]
-enum Node {
+pub(crate) enum Node {
     Entrypoint(String),
     Guard(String),
     Assumption(String, String),
@@ -64,7 +64,7 @@ enum Node {
 }
 
 impl Node {
-    fn lane(&self) -> usize {
+    pub(crate) fn lane(&self) -> usize {
         match self {
             Self::Entrypoint(_) => 0,
             Self::Sink(_) => 2,
@@ -73,26 +73,26 @@ impl Node {
     }
 }
 
-struct Edge {
-    id: String,
-    root: Node,
-    via: BTreeSet<Node>,
-    sink: Node,
-    class: EdgeClass,
-    label: String,
-    advisory: bool,
+pub(crate) struct Edge {
+    pub(crate) id: String,
+    pub(crate) root: Node,
+    pub(crate) via: BTreeSet<Node>,
+    pub(crate) sink: Node,
+    pub(crate) class: EdgeClass,
+    pub(crate) label: String,
+    pub(crate) advisory: bool,
 }
 
 #[derive(Default)]
-struct Graph {
-    labels: BTreeMap<Node, [String; 2]>,
-    edges: BTreeMap<String, Edge>,
+pub(crate) struct Graph {
+    pub(crate) labels: BTreeMap<Node, [String; 2]>,
+    pub(crate) edges: BTreeMap<String, Edge>,
 }
 
-const NO_DATA: &str = "no guard data in this report";
+pub(crate) const NO_DATA: &str = "no guard data in this report";
 
 impl Graph {
-    fn add(&mut self, item: &Value) -> Result<(), String> {
+    pub(crate) fn add(&mut self, item: &Value) -> Result<(), String> {
         let id = item["id"]
             .as_str()
             .ok_or("missing obligation id")?

@@ -121,7 +121,7 @@ Generated from fixtures/conformance/matrix.tsv. Do not edit by hand.
 | tree-sitter/elixir | coverage only | 0 | 0 | 0 | 20 |
 | tree-sitter/go | coverage only | 0 | 20 | 0 | 0 |
 | tree-sitter/java | coverage only | 0 | 20 | 0 | 0 |
-| tree-sitter/javascript | coverage only | 18 | 2 | 0 | 0 |
+| tree-sitter/javascript | all passed | 20 | 0 | 0 | 0 |
 | tree-sitter/kotlin | coverage only | 0 | 0 | 0 | 20 |
 | tree-sitter/lua | coverage only | 0 | 0 | 0 | 20 |
 | tree-sitter/php | coverage only | 0 | 20 | 0 | 0 |
@@ -145,8 +145,8 @@ all passed: every conformance scenario passed for this route in the test harness
 | failure_exits | - | - | - | F | - | - | F | F | P | - | - | F | P | F | - | - | - | P | P | P |
 | failure_swallowed | - | - | - | F | - | - | F | F | P | - | - | F | P | F | - | - | - | P | P | P |
 | imported_check | - | - | - | F | - | - | F | F | P | - | - | F | P | F | - | - | - | P | P | P |
-| loader_equal | - | - | - | F | - | - | F | F | F | - | - | F | P | F | - | - | - | P | P | P |
-| loader_other | - | - | - | F | - | - | F | F | F | - | - | F | P | F | - | - | - | P | P | P |
+| loader_equal | - | - | - | F | - | - | F | F | P | - | - | F | P | F | - | - | - | P | P | P |
+| loader_other | - | - | - | F | - | - | F | F | P | - | - | F | P | F | - | - | - | P | P | P |
 | loop_rebound | - | - | - | F | - | - | F | F | P | - | - | F | P | U | - | - | - | P | P | P |
 | one_arm | - | - | - | F | - | - | F | F | P | - | - | F | P | F | - | - | - | P | P | P |
 | rebound | - | - | - | F | - | - | F | F | P | - | - | F | P | F | - | - | - | P | P | P |

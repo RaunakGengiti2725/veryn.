@@ -67,7 +67,7 @@ use veryn_core::id::{SemanticKey, SiteKey};
 use crate::interproc::{BehaviorSummary, Root};
 use veryn_core::ir::{
     AllocKind, BlockId, Callee, ConstValue, Field, FunctionCoverage, FunctionIr, Instr, InstrRef,
-    LocalId, LocalName, Operand, Point, Terminator,
+    LocalId, LocalName, Operand, Point, Terminator, UnsupportedReason,
 };
 
 pub use cfg::Cfg;
@@ -1403,7 +1403,11 @@ impl Run<'_> {
                 }
                 Some(self.interner.intern(fresh))
             }
-            Instr::Unsupported { dst, operands, .. } => {
+            Instr::Unsupported {
+                dst,
+                reason,
+                operands,
+            } => {
                 let inputs: Vec<ValueId> = operands
                     .iter()
                     .map(|operand| self.operand(state, operand))
@@ -1411,7 +1415,12 @@ impl Run<'_> {
                 for input in inputs {
                     self.escape(state, input, &mut effects.escaped);
                 }
-                effects.clobbered = self.clobber(state, at);
+                // A captured read with no operands reads a declared binding:
+                // it runs no code and writes no state, so nothing is
+                // clobbered. Its result is still fresh and escaped below.
+                if !(*reason == UnsupportedReason::CapturedRead && operands.is_empty()) {
+                    effects.clobbered = self.clobber(state, at);
+                }
                 match dst {
                     Some(_) => {
                         let result = self.interner.intern(fresh);
