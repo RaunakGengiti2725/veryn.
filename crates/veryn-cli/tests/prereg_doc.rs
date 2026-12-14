@@ -43,6 +43,7 @@ fn prereg_doc_has_sections_in_order() {
             "## Dataset pins",
             "## Arms",
             "## Metrics and scoring",
+            "### B1 matcher",
             "## Comparison rules",
             "## Threats to validity",
             "## Amendments",
@@ -144,4 +145,36 @@ fn prereg_doc_names_no_product() {
     for name in ["coderabbit", "greptile", "qodo", "semgrep", "codeql"] {
         assert!(!doc.contains(name), "unexpected comparator: {name}");
     }
+}
+
+#[test]
+fn prereg_doc_b1_matcher_is_registered() {
+    let doc = document();
+    let (_, section) = doc.split_once("\n### B1 matcher\n").expect("B1 matcher");
+    let (matcher, _) = section.split_once("\n## ").expect("next section");
+    for phrase in [
+        "sink_locations",
+        "line_start",
+        "line_end",
+        "sink_files",
+        "widened by 5 lines",
+        "284, 285, 639, 862 and 863",
+        "never detected and never gone",
+        "no finding and no Unknown obligation in any `sink_files` file",
+    ] {
+        assert!(matcher.contains(phrase), "missing B1 rule: {phrase}");
+    }
+    let pins = rows(
+        &doc,
+        "## Dataset pins\n",
+        "| Dataset | Source | Version or commit | Retrieved (UTC) | Case list sha256 |",
+    );
+    let b1 = pins.iter().find(|row| row[0] == "B1").expect("B1 pin");
+    assert_eq!(b1[2], "80e30361ebe3d6a779886ecb42a8ecbe7e75a561");
+    assert_eq!(
+        b1[4],
+        "c630f6c4b2b576ac893797a5d3ca4a3df93aa4e22f83d20226080ba748a58607"
+    );
+    assert!(!doc.contains("in a pilot before registration"));
+    assert!(doc.contains("17 of 30 paired"));
 }
