@@ -241,19 +241,19 @@ tree-sitter/php	wrong_principal	NotRun	adapter not connected to the conformance 
 tree-sitter/php	wrong_resource	NotRun	adapter not connected to the conformance harness
 tree-sitter/python	alias	Failed	verdict Unknown, expected EstablishedUnderModel
 tree-sitter/python	both_arms	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/python	distinct_join	Failed	causes ["InterproceduralNotSupported", "UnsupportedConstruct"]
-tree-sitter/python	dynamic_call	Failed	causes ["InterproceduralNotSupported"]
+tree-sitter/python	distinct_join	Failed	paired controls not passed: both_arms, one_arm
+tree-sitter/python	dynamic_call	Failed	causes ["UnsupportedConstruct"]
 tree-sitter/python	failure_exits	Failed	verdict Unknown, expected EstablishedUnderModel
 tree-sitter/python	failure_swallowed	Failed	verdict Unknown, expected StaticCandidate
 tree-sitter/python	imported_check	Failed	verdict Unknown, expected EstablishedUnderModel
 tree-sitter/python	loader_equal	Failed	verdict Unknown, expected EstablishedUnderModel
 tree-sitter/python	loader_other	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/python	loop_rebound	Failed	causes ["InterproceduralNotSupported", "UnsupportedConstruct"]
+tree-sitter/python	loop_rebound	Failed	paired controls not passed: rebound, stable_loop
 tree-sitter/python	one_arm	Failed	verdict Unknown, expected StaticCandidate
 tree-sitter/python	rebound	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/python	shadowed_check	Failed	causes ["InterproceduralNotSupported", "UnsupportedConstruct"]
+tree-sitter/python	shadowed_check	Failed	causes ["UnsupportedConstruct"]
 tree-sitter/python	sql_key	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/python	sql_nonliteral	Failed	causes ["InterproceduralNotSupported", "UnsupportedConstruct"]
+tree-sitter/python	sql_nonliteral	Failed	causes ["UnsupportedConstruct"]
 tree-sitter/python	sql_wrong_key	Failed	verdict Unknown, expected StaticCandidate
 tree-sitter/python	stable_loop	Failed	verdict Unknown, expected EstablishedUnderModel
 tree-sitter/python	straight	Failed	verdict Unknown, expected EstablishedUnderModel
@@ -341,19 +341,19 @@ tree-sitter/swift	wrong_principal	NotRun	adapter not connected to the conformanc
 tree-sitter/swift	wrong_resource	NotRun	adapter not connected to the conformance harness
 tree-sitter/tsx	alias	Failed	verdict Unknown, expected EstablishedUnderModel
 tree-sitter/tsx	both_arms	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/tsx	distinct_join	Failed	causes ["InterproceduralNotSupported", "UnsupportedConstruct"]
-tree-sitter/tsx	dynamic_call	Failed	causes ["InterproceduralNotSupported"]
+tree-sitter/tsx	distinct_join	Failed	paired controls not passed: both_arms, one_arm
+tree-sitter/tsx	dynamic_call	Failed	causes ["UnsupportedConstruct"]
 tree-sitter/tsx	failure_exits	Failed	verdict Unknown, expected EstablishedUnderModel
 tree-sitter/tsx	failure_swallowed	Failed	verdict Unknown, expected StaticCandidate
 tree-sitter/tsx	imported_check	Failed	verdict Unknown, expected EstablishedUnderModel
 tree-sitter/tsx	loader_equal	Failed	verdict Unknown, expected EstablishedUnderModel
 tree-sitter/tsx	loader_other	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/tsx	loop_rebound	Failed	causes ["InterproceduralNotSupported", "UnsupportedConstruct"]
+tree-sitter/tsx	loop_rebound	Failed	paired controls not passed: rebound, stable_loop
 tree-sitter/tsx	one_arm	Failed	verdict Unknown, expected StaticCandidate
 tree-sitter/tsx	rebound	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/tsx	shadowed_check	Failed	causes ["InterproceduralNotSupported", "UnsupportedConstruct"]
+tree-sitter/tsx	shadowed_check	Failed	causes ["UnsupportedConstruct"]
 tree-sitter/tsx	sql_key	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/tsx	sql_nonliteral	Failed	causes ["InterproceduralNotSupported", "UnsupportedConstruct"]
+tree-sitter/tsx	sql_nonliteral	Failed	causes ["UnsupportedConstruct"]
 tree-sitter/tsx	sql_wrong_key	Failed	verdict Unknown, expected StaticCandidate
 tree-sitter/tsx	stable_loop	Failed	verdict Unknown, expected EstablishedUnderModel
 tree-sitter/tsx	straight	Failed	verdict Unknown, expected EstablishedUnderModel
@@ -361,19 +361,19 @@ tree-sitter/tsx	wrong_principal	Failed	verdict Unknown, expected StaticCandidate
 tree-sitter/tsx	wrong_resource	Failed	verdict Unknown, expected StaticCandidate
 tree-sitter/typescript	alias	Failed	verdict Unknown, expected EstablishedUnderModel
 tree-sitter/typescript	both_arms	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/typescript	distinct_join	Failed	causes ["InterproceduralNotSupported", "UnsupportedConstruct"]
-tree-sitter/typescript	dynamic_call	Failed	causes ["InterproceduralNotSupported"]
+tree-sitter/typescript	distinct_join	Failed	paired controls not passed: both_arms, one_arm
+tree-sitter/typescript	dynamic_call	Failed	causes ["UnsupportedConstruct"]
 tree-sitter/typescript	failure_exits	Failed	verdict Unknown, expected EstablishedUnderModel
 tree-sitter/typescript	failure_swallowed	Failed	verdict Unknown, expected StaticCandidate
 tree-sitter/typescript	imported_check	Failed	verdict Unknown, expected EstablishedUnderModel
 tree-sitter/typescript	loader_equal	Failed	verdict Unknown, expected EstablishedUnderModel
 tree-sitter/typescript	loader_other	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/typescript	loop_rebound	Failed	causes ["InterproceduralNotSupported", "UnsupportedConstruct"]
+tree-sitter/typescript	loop_rebound	Failed	paired controls not passed: rebound, stable_loop
 tree-sitter/typescript	one_arm	Failed	verdict Unknown, expected StaticCandidate
 tree-sitter/typescript	rebound	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/typescript	shadowed_check	Failed	causes ["InterproceduralNotSupported", "UnsupportedConstruct"]
+tree-sitter/typescript	shadowed_check	Failed	causes ["UnsupportedConstruct"]
 tree-sitter/typescript	sql_key	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/typescript	sql_nonliteral	Failed	causes ["InterproceduralNotSupported", "UnsupportedConstruct"]
+tree-sitter/typescript	sql_nonliteral	Failed	causes ["UnsupportedConstruct"]
 tree-sitter/typescript	sql_wrong_key	Failed	verdict Unknown, expected StaticCandidate
 tree-sitter/typescript	stable_loop	Failed	verdict Unknown, expected EstablishedUnderModel
 tree-sitter/typescript	straight	Failed	verdict Unknown, expected EstablishedUnderModel

@@ -418,11 +418,19 @@ fn wave1_missing_required_operand_rejected() {
     invalid(|r| r.fields = &r.fields[1..], "missing required operand");
 }
 
+// A-17T activates exactly the grammars in WAVE1_ACTIVE, with the candidate tables.
+const WAVE1_ACTIVE: [Grammar; 3] = [Javascript, Php, Ruby];
+
 #[test]
 fn wave1_inactive_until_tables() {
     for a in CANDIDATES {
-        assert_eq!(adapter(a.grammar), None);
-        assert_eq!(validate_adapter(a), Err("unmapped grammar"));
+        if WAVE1_ACTIVE.contains(&a.grammar) {
+            assert_eq!(adapter(a.grammar), Some(a));
+            assert_eq!(validate_adapter(a), Ok(()));
+        } else {
+            assert_eq!(adapter(a.grammar), None);
+            assert_eq!(validate_adapter(a), Err("unmapped grammar"));
+        }
     }
 }
 

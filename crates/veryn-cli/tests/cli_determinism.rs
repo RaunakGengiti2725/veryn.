@@ -185,16 +185,85 @@ fn a15_determinism_matrix_rejects_drift() {
     );
 }
 
-fn stats_dir() -> PathBuf {
-    for n in 0.. {
-        let dir = std::env::temp_dir().join(format!("veryn-stats-{}-{n}", std::process::id()));
-        match fs::create_dir(&dir) {
-            Ok(()) => return dir,
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
-            Err(error) => panic!("{error}"),
+struct ScratchDir(PathBuf);
+
+impl ScratchDir {
+    fn new() -> Self {
+        for n in 0.. {
+            let dir = std::env::temp_dir().join(format!("veryn-matrix-{}-{n}", std::process::id()));
+            match fs::create_dir(&dir) {
+                Ok(()) => return Self(dir),
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(error) => panic!("{error}"),
+            }
+        }
+        unreachable!()
+    }
+}
+
+impl Drop for ScratchDir {
+    fn drop(&mut self) {
+        if let Err(error) = fs::remove_dir_all(&self.0) {
+            eprintln!("could not remove {:?}: {error}", self.0);
         }
     }
-    unreachable!()
+}
+
+#[test]
+fn a15_scratch_guard_removes_its_directory() {
+    let sibling = ScratchDir::new();
+    let marker = sibling.0.join("marker");
+    fs::write(&marker, b"keep").unwrap();
+    for panic_on_exit in [false, true] {
+        let dir = ScratchDir::new();
+        let path = dir.0.clone();
+        fs::write(path.join("stats"), b"data").unwrap();
+        let result = std::panic::catch_unwind(move || {
+            let _guard = dir;
+            assert!(!panic_on_exit, "exercise cleanup during unwinding");
+        });
+        assert_eq!(result.is_err(), panic_on_exit);
+        assert!(!path.try_exists().unwrap());
+        assert_eq!(fs::read(&marker).unwrap(), b"keep");
+    }
+}
+
+#[test]
+fn a15_error_exits_are_deterministic() {
+    let project = ScratchDir::new();
+    fs::write(project.0.join("policy.toml"), "schema_version = [\n").unwrap();
+    // The parser requires --format first but validates threads and seed before rejecting its name.
+    for (format, expected_status) in [("bogus", 64), ("json", 1)] {
+        let mut reference = None;
+        for threads in ["1", "2", "4", "10"] {
+            for seed in ["1", "8"] {
+                let mut command = Command::new(env!("CARGO_BIN_EXE_veryn"));
+                command.arg("analyze").arg(&project.0).args([
+                    "--format",
+                    format,
+                    "--threads",
+                    threads,
+                    "--debug-shuffle-input",
+                    seed,
+                ]);
+                let output = command.output().unwrap();
+                assert_eq!(output.status.code(), Some(expected_status), "{command:?}");
+                assert!(output.stdout.is_empty(), "{command:?}");
+                assert!(!output.stderr.is_empty(), "{command:?}");
+                let actual = Observation {
+                    status: expected_status,
+                    stdout: output.stdout,
+                    stderr: output.stderr,
+                    stats: vec![],
+                };
+                if let Some(first) = &reference {
+                    compare(first, &actual).unwrap_or_else(|error| panic!("{command:?}: {error}"));
+                } else {
+                    reference = Some(actual);
+                }
+            }
+        }
+    }
 }
 
 fn observe(root: &Path, format: &str, flags: &[&str], stats: Option<&Path>) -> Observation {
@@ -235,46 +304,82 @@ fn observe(root: &Path, format: &str, flags: &[&str], stats: Option<&Path>) -> O
 #[test]
 #[ignore = "A15 matrix: run with --include-ignored"]
 fn a15_determinism_matrix() {
-    const MIN_ROOTS: usize = 42;
+    const MIN_TS_ROOTS: usize = 41;
+    const MIN_CONFORMANCE_ROOTS: usize = 19;
+    const MIN_UNIVERSAL_ROOTS: usize = 1;
     let ts = Path::new(FIXTURES);
-    let mixed = ts.parent().unwrap().join("universal/mixed");
-    let mut roots: Vec<_> = fs::read_dir(ts)
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .chain([mixed.clone()])
-        .filter(|path| path.is_dir())
-        .collect();
+    let fixtures = ts.parent().unwrap();
+    let families = [
+        (ts.to_owned(), MIN_TS_ROOTS),
+        (fixtures.join("conformance"), MIN_CONFORMANCE_ROOTS),
+        (fixtures.join("universal"), MIN_UNIVERSAL_ROOTS),
+    ];
+    let mut roots = Vec::new();
+    for (family, _) in &families {
+        roots.extend(
+            fs::read_dir(family)
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .filter(|path| path.is_dir()),
+        );
+    }
     roots.sort();
-    assert!(roots.len() >= MIN_ROOTS, "only {} roots", roots.len());
     assert!(roots.contains(&ts.join("cp01_workspace_family")));
-    assert!(roots.contains(&mixed));
+    assert!(roots.contains(&fixtures.join("universal/mixed")));
+    assert!(roots.contains(&fixtures.join("conformance/python")));
+    assert!(roots.contains(&fixtures.join("conformance/go")));
+    assert!(roots.contains(&fixtures.join("conformance/typescript")));
+    for (family, minimum) in families {
+        let count = roots
+            .iter()
+            .filter(|root| root.starts_with(&family))
+            .count();
+        assert!(count >= minimum, "{family:?}: only {count} roots");
+    }
 
-    let dir = stats_dir();
+    let scratch = ScratchDir::new();
     for root in roots {
-        let name = root.file_name().unwrap().to_str().unwrap();
+        let relative = root.strip_prefix(fixtures).unwrap();
+        let name = relative.display();
+        let dir = scratch.0.join(relative);
+        fs::create_dir_all(&dir).unwrap();
         let json = observe(&root, "json", &[], None);
         let summary = observe(&root, "summary", &[], None);
+        let gcc = observe(&root, "gcc", &[], None);
+        let coverage = observe(&root, "json", &["--coverage"], None);
         // A fresh path for every write prevents a stale file from passing.
-        let stats = observe(&root, "json", &[], Some(&dir.join(format!("{name}-plain"))));
-        let mut counts = [0; 3];
+        let stats = observe(&root, "json", &[], Some(&dir.join("plain")));
+        let mut counts = [0; 5];
         for threads in ["1", "2", "4", "10"] {
             for seed in 1..=8 {
                 let seed = seed.to_string();
                 let flags = ["--threads", threads, "--debug-shuffle-input", &seed];
-                let check = |reference: &Observation, format: &str, path: Option<&Path>| {
-                    let actual = observe(&root, format, &flags, path);
-                    compare(reference, &actual).unwrap_or_else(|error| {
-                        panic!("{root:?} --format {format} {flags:?} stats={path:?}: {error}")
-                    });
-                };
-                check(&json, "json", None);
+                let check =
+                    |reference: &Observation, format: &str, flags: &[&str], path: Option<&Path>| {
+                        let actual = observe(&root, format, flags, path);
+                        compare(reference, &actual).unwrap_or_else(|error| {
+                            panic!("{root:?} --format {format} {flags:?} stats={path:?}: {error}")
+                        });
+                    };
+                check(&json, "json", &flags, None);
                 counts[0] += 1;
                 if matches!(threads, "1" | "10") && matches!(seed.as_str(), "1" | "8") {
-                    check(&summary, "summary", None);
+                    check(&summary, "summary", &flags, None);
                     counts[1] += 1;
-                    let path = dir.join(format!("{name}-{threads}-{seed}"));
-                    check(&stats, "json", Some(&path));
+                    let path = dir.join(format!("{threads}-{seed}"));
+                    check(&stats, "json", &flags, Some(&path));
                     counts[2] += 1;
+                    check(&gcc, "gcc", &flags, None);
+                    counts[3] += 1;
+                    let coverage_flags = [
+                        "--coverage",
+                        "--threads",
+                        threads,
+                        "--debug-shuffle-input",
+                        &seed,
+                    ];
+                    check(&coverage, "json", &coverage_flags, None);
+                    counts[4] += 1;
                 }
             }
         }
@@ -284,6 +389,6 @@ fn a15_determinism_matrix() {
             json.stdout.len(),
             stats.stats.len(),
         );
-        assert_eq!(counts, [32, 4, 4], "{name}: incomplete matrix");
+        assert_eq!(counts, [32, 4, 4, 4, 4], "{name}: incomplete matrix");
     }
 }
