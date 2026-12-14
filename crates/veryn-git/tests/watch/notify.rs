@@ -233,9 +233,7 @@ fn smoke_an_os_event_reaches_the_watcher() {
     write(dir.path(), "src/app.ts", "export const app = 2;\n");
     let arrived = settle(|| {
         watcher.poll(&mut source);
-        !watcher.pending().is_empty()
-            || !watcher.probes().is_empty()
-            || watcher.reliability() != Reliability::Trusted
+        !watcher.pending().is_empty() || watcher.reliability() != Reliability::Trusted
     });
     if !arrived {
         eprintln!("SKIPPED smoke_an_os_event_reaches_the_watcher: no event within the deadline");

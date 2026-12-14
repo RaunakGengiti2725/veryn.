@@ -177,12 +177,12 @@ fn hostile_hints_are_refused_and_change_nothing() {
     // The longest path that is allowed is taken, and names nothing.
     let longest = "x".repeat(MAX_PATH_BYTES);
     rig.watcher.hint(Path::new(&longest)).unwrap();
-    // Below an excluded directory: accepted, and ignored.
+    // Below an excluded directory: accepted, and found to change nothing.
     rig.watcher
         .hint(Path::new("node_modules/pkg/index.ts"))
         .unwrap();
     rig.watcher.hint(Path::new(".git/config")).unwrap();
-    assert_eq!(rig.watcher.pending().len(), 1);
+    assert_eq!(rig.watcher.pending().len(), 3);
     let found = rig.reconcile();
     assert!(found.changes.is_empty());
     assert_fresh(&rig.watcher);

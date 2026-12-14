@@ -35,11 +35,10 @@ use std::time::{Duration, SystemTime};
 
 use veryn_core::id::RepoPath;
 use veryn_core::snapshot::project::{UnreadReason, route_for};
-use veryn_core::snapshot::{
-    CapturedPath, GrammarId, ProjectEntry, ProjectSnapshot, ReadErrorKind, Route, SourceFile,
-};
+use veryn_core::snapshot::{CapturedPath, ProjectEntry, ProjectSnapshot, Route, SourceFile};
 use veryn_store::capture::{self, CaptureError, ProjectOptions};
 
+use super::changes::ChangeSet;
 use crate::overlay::{LinkTarget, LinkTargets, MAX_LINK_TARGET_BYTES};
 
 /// One capture of the root: the snapshot and the text of its symlinks.
@@ -56,13 +55,6 @@ pub(super) struct Target<'a> {
     pub(super) given: &'a Path,
     pub(super) policy: &'a RepoPath,
     pub(super) options: &'a ProjectOptions,
-}
-
-/// What the next reconcile looks at: paths named by events and hints, and paths
-/// reported below a directory with an excluded name.
-pub(super) struct Pending<'a> {
-    pub(super) paths: &'a BTreeSet<RepoPath>,
-    pub(super) probes: &'a BTreeSet<RepoPath>,
 }
 
 /// The injected time of a reconciliation and the racy window.
@@ -273,32 +265,27 @@ pub(super) fn unsettled_entries(
 
 /// What one pending path turned out to be.
 enum Seen {
-    /// Nothing a capture would list at `clear` or below it.
-    Absent { clear: Vec<u8> },
-    /// What is tracked for this path is what a capture lists.
+    /// Nothing a capture would list at this prefix of the path, or below it.
+    Absent(String),
+    /// Below an excluded directory that is tracked as one: nothing is listed there.
     Unchanged,
-    /// A non-directory entry.
-    Entry {
-        entry: ProjectEntry,
-        link: Option<LinkTarget>,
-        racy: bool,
-    },
+    /// A regular file with one name.
+    Entry { entry: ProjectEntry, racy: bool },
 }
 
-/// Looks at each pending path and probe and returns the tracked state brought up to
-/// date, plus the paths that stay pending because their timestamp is racy. `None`
+/// Walks to each pending path and returns the tracked state brought up to date, the
+/// paths that stay pending because their timestamp is racy, and what changed. `None`
 /// when a full capture is needed instead: see the module docs for when.
 pub(super) fn paths(
     target: &Target<'_>,
     tracked: &Tracked,
-    pending: &Pending<'_>,
+    pending: &BTreeSet<RepoPath>,
     clock: Clock,
-) -> Option<(Tracked, BTreeSet<RepoPath>)> {
-    // A root that is gone fails here; one that became a file fails when it is listed.
+) -> Option<(Tracked, BTreeSet<RepoPath>, ChangeSet)> {
     if !cfg!(unix) || root_is_current(target).is_err() {
         return None;
     }
-    // The policy file is capture's to read. All the look needs is to know that it is
+    // The policy file is capture's to read. All the walk needs is to know that it is
     // where and what it was, and to recognise it under any name.
     let policy_at = target.root.join(target.policy.as_str());
     let policy_file = match (tracked.snapshot.policy(), fs::symlink_metadata(&policy_at)) {
@@ -309,71 +296,42 @@ pub(super) fn paths(
         // Gone, appeared, a symlink, a directory, or hard-linked: capture decides.
         _ => return None,
     };
-    let mut look = Look {
+    let mut walk = Walk {
         target,
         tracked,
         pending,
         policy_file,
         clock,
         listings: BTreeMap::new(),
-        children: tracked_children(&tracked.snapshot),
+        checked: BTreeSet::new(),
     };
 
-    let mut cleared: BTreeSet<Vec<u8>> = BTreeSet::new();
-    let mut found = Vec::new();
+    let mut cleared: BTreeSet<String> = BTreeSet::new();
+    let mut found = BTreeMap::new();
     let mut racy = BTreeSet::new();
-    let excluded_names = &target.options.excluded_dir_names;
-    let mut probed: BTreeSet<&str> = BTreeSet::new();
-    for probe in pending.probes {
-        // The watcher files a path here only if it has such a directory above it.
-        let dir = excluded_prefix(probe.as_str(), excluded_names)?;
-        if probed.insert(dir) {
-            match look.excluded(dir)? {
-                Seen::Absent { clear } => {
-                    cleared.insert(clear);
-                }
-                Seen::Unchanged => {}
-                // A probe never yields an entry.
-                Seen::Entry { .. } => return None,
-            }
-        }
-        // Capture lists nothing below an excluded directory, but a file there may be
-        // a second name of a file it does list.
-        // Capture lists nothing below an excluded directory, but a file there may be
-        // a second name of a file it does list, or a symlink to one.
-        let below = target.root.join(probe.as_str());
-        let linked = fs::symlink_metadata(&below)
-            .is_ok_and(|meta| meta.file_type().is_file() && has_other_names(&meta));
-        if linked || leads_to_file_in_root(target.root, &below) {
-            return None;
-        }
-    }
-    for path in pending.paths {
-        match look.at(path)? {
+    for path in pending {
+        match walk.to(path)? {
             Seen::Unchanged => {}
-            Seen::Absent { clear } => {
-                cleared.insert(clear);
+            Seen::Absent(prefix) => {
+                cleared.insert(prefix);
             }
             Seen::Entry {
                 entry,
-                link,
                 racy: still_racy,
             } => {
                 // A tracked item where this entry needs a directory: the event that
                 // replaced it never arrived, so its subtree is unknown.
-                if above(path.as_str()).any(|dir| {
+                let above = path.as_str().match_indices('/').map(|(end, _)| end);
+                for dir in above.filter_map(|end| path.as_str().get(..end)) {
                     let dir = CapturedPath::from_bytes(dir.as_bytes());
-                    tracked.snapshot.entries().contains_key(&dir)
+                    if tracked.snapshot.entries().contains_key(&dir)
                         || tracked.snapshot.excluded_dirs().contains(&dir)
-                }) {
-                    return None;
+                    {
+                        return None;
+                    }
                 }
-                cleared.insert(path.as_str().as_bytes().to_vec());
-                found.push((
-                    CapturedPath::from_bytes(path.as_str().as_bytes()),
-                    entry,
-                    link,
-                ));
+                cleared.insert(path.as_str().to_owned());
+                found.insert(CapturedPath::from_bytes(path.as_str().as_bytes()), entry);
                 if still_racy {
                     racy.insert(path.clone());
                 }
@@ -381,339 +339,234 @@ pub(super) fn paths(
         }
     }
 
-    // A looked-at path is a non-directory entry or nothing, so whatever was tracked at
-    // it or below it is gone.
-    let covered = |path: &CapturedPath| {
-        let bytes = path.to_bytes();
-        cleared.contains(bytes.as_slice())
-            || bytes
-                .iter()
-                .enumerate()
-                .any(|(end, &byte)| byte == b'/' && cleared.contains(&bytes[..end]))
-    };
+    // A path that was walked to is a file or nothing, so whatever was tracked at it or
+    // below it is gone. Only those items and the files found can differ, so the change
+    // set is the difference of two small states holding just them.
     let mut entries = tracked.snapshot.entries().clone();
     let mut excluded_dirs = tracked.snapshot.excluded_dirs().clone();
     let mut links = tracked.links.clone();
-    entries.retain(|path, _| !covered(path));
-    excluded_dirs.retain(|path| !covered(path));
-    links.retain(|path, _| !covered(path));
-    for (path, entry, link) in found {
-        if let Some(link) = link {
-            links.insert(path.clone(), link);
+    let mut old = (BTreeMap::new(), BTreeSet::new(), LinkTargets::new());
+    for prefix in &cleared {
+        let at_or_below = |key: &&CapturedPath| {
+            let rest = key.as_str().strip_prefix(prefix.as_str());
+            rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+        };
+        let start = CapturedPath::from_bytes(prefix.as_bytes());
+        // Keys that merely begin like the prefix sort among those below it.
+        let begins = |key: &&CapturedPath| key.as_str().starts_with(prefix.as_str());
+        let tracked_entries = tracked.snapshot.entries().range(start.clone()..);
+        for key in tracked_entries
+            .map(|(key, _)| key)
+            .take_while(begins)
+            .filter(at_or_below)
+        {
+            if let Some(entry) = entries.remove(key) {
+                old.0.insert(key.clone(), entry);
+            }
+            if let Some(link) = links.remove(key) {
+                old.2.insert(key.clone(), link);
+            }
         }
-        entries.insert(path, entry);
+        let tracked_excluded = tracked.snapshot.excluded_dirs().range(start..);
+        for key in tracked_excluded.take_while(begins).filter(at_or_below) {
+            if excluded_dirs.remove(key) {
+                old.1.insert(key.clone());
+            }
+        }
     }
+    let before = Tracked {
+        snapshot: ProjectSnapshot::new(None, old.0, old.1).ok()?,
+        links: old.2,
+    };
+    let after = Tracked {
+        snapshot: ProjectSnapshot::new(None, found.clone(), BTreeSet::new()).ok()?,
+        links: LinkTargets::new(),
+    };
+    let changes = ChangeSet::between(&before, &after);
+    entries.extend(found);
     let policy = tracked.snapshot.policy().cloned();
     let snapshot = ProjectSnapshot::new(policy, entries, excluded_dirs).ok()?;
-    Some((Tracked { snapshot, links }, racy))
-}
-
-/// For every directory, the names of the tracked items directly in it: entries,
-/// excluded directories, and directories that hold either. The root is the empty
-/// path. The policy file is left out: capture finds it by its own rules, and its name
-/// on disk may be spelled differently from the path that was asked for.
-fn tracked_children(snapshot: &ProjectSnapshot) -> BTreeMap<Vec<u8>, BTreeSet<Vec<u8>>> {
-    let mut children: BTreeMap<Vec<u8>, BTreeSet<Vec<u8>>> = BTreeMap::new();
-    for path in snapshot.entries().keys().chain(snapshot.excluded_dirs()) {
-        let bytes = path.to_bytes();
-        let mut start = 0_usize;
-        for (end, _) in bytes
-            .iter()
-            .enumerate()
-            .filter(|&(_, &byte)| byte == b'/')
-            .chain([(bytes.len(), &b'/')])
-        {
-            let dir = bytes[..start.saturating_sub(1)].to_vec();
-            children
-                .entry(dir)
-                .or_default()
-                .insert(bytes[start..end].to_vec());
-            start = end + 1;
-        }
-    }
-    children
-}
-
-/// Where the directory part of a pending path leads.
-enum Reached {
-    /// Every segment is a real directory, listed under exactly that name.
-    Dir(PathBuf),
-    /// The segment `missing` (a path relative to the root) does not exist.
-    Missing { missing: String },
+    Some((Tracked { snapshot, links }, racy, changes))
 }
 
 /// The state of one [`paths`] call.
-struct Look<'a> {
+struct Walk<'a> {
     target: &'a Target<'a>,
     tracked: &'a Tracked,
-    pending: &'a Pending<'a>,
+    pending: &'a BTreeSet<RepoPath>,
     /// Device and inode of the policy file, when one is tracked.
     policy_file: Option<(u64, u64)>,
     clock: Clock,
     /// The exact names in each directory listed so far.
     listings: BTreeMap<PathBuf, BTreeSet<Vec<u8>>>,
-    children: BTreeMap<Vec<u8>, BTreeSet<Vec<u8>>>,
+    /// Directories (relative to the root) whose tracked children were checked.
+    checked: BTreeSet<String>,
 }
 
-impl Look<'_> {
-    /// What a fresh capture would have at `path`, or `None` when only a full capture
-    /// can tell.
-    fn at(&mut self, path: &RepoPath) -> Option<Seen> {
+impl Walk<'_> {
+    /// One walk from the root to `path`, a segment at a time. Answers what a fresh
+    /// capture would have there, or `None` when only a full capture can tell.
+    fn to(&mut self, path: &RepoPath) -> Option<Seen> {
         let text = path.as_str();
-        let (parent, name) = text.rsplit_once('/').unwrap_or(("", text));
-        let dir = match self.reach(parent)? {
-            Reached::Dir(dir) => dir,
-            Reached::Missing { missing } => return self.absent(&missing),
-        };
-        let full = dir.join(name);
-        if !self.names(&dir)?.contains(name.as_bytes()) {
-            return self.unlisted(&full, text);
-        }
-        let meta = fs::symlink_metadata(&full).ok()?;
-        let file_type = meta.file_type();
-        if file_type.is_dir() {
-            // Only an excluded directory that is already tracked needs no walk.
-            return self.tracked_excluded(text, name).then_some(Seen::Unchanged);
-        }
-        if self.policy_file.is_some() && identity(&meta) == self.policy_file {
-            return None;
-        }
-
-        // From here on: the rules of directory capture for one non-directory entry.
-        let route = route_for(path, (self.target.options.classifier)(path));
-        if file_type.is_symlink() {
-            // The symlink is listed by its text, but whoever reported this path may
-            // have written through it, to a file listed under its own name.
-            if leads_to_file_in_root(self.target.root, &full) {
-                return None;
-            }
-            return Some(Seen::Entry {
-                entry: ProjectEntry::Symlink(route),
-                link: read_link(&full),
-                racy: self.clock.racy(meta.modified()),
-            });
-        }
-        // A second name: a write through this one changes a file listed under the
-        // other, whatever this name's own route is.
-        if file_type.is_file() && has_other_names(&meta) {
-            return None;
-        }
-        let Route::Grammar(grammar) = route else {
-            return Some(Seen::Entry {
-                entry: ProjectEntry::NotOpened(route),
-                link: None,
-                racy: false,
-            });
-        };
-        // An entry that was not captured can become one by a write within the same
-        // timestamp tick, so it is as racy as a captured one.
-        let racy = self.clock.racy(meta.modified());
-        if !file_type.is_file() {
-            return Some(unread(grammar, ReadErrorKind::NotRegularFile, racy));
-        }
-        match fs::canonicalize(&full) {
-            Ok(resolved) if resolved.starts_with(self.target.root) => {}
-            // Capture fails with `OutsideRoot` here.
-            Ok(_) => return None,
-            Err(e) => return Some(unread(grammar, read_error_kind(e.kind()), true)),
-        }
-        let max = self.target.options.max_file_bytes;
-        Some(match read_bounded(&full, max) {
-            Ok(Bounded::Bytes(bytes, modified)) => Seen::Entry {
-                entry: ProjectEntry::Captured(SourceFile::new(grammar, bytes)),
-                link: None,
-                racy: self.clock.racy(modified),
-            },
-            Ok(Bounded::TooLarge(modified)) => Seen::Entry {
-                entry: ProjectEntry::Unread {
-                    grammar,
-                    reason: UnreadReason::TooLarge,
-                },
-                link: None,
-                racy: self.clock.racy(modified),
-            },
-            Ok(Bounded::NotRegularFile) => unread(grammar, ReadErrorKind::NotRegularFile, true),
-            Err(e) => unread(grammar, read_error_kind(e.kind()), true),
-        })
-    }
-
-    /// A probe: something was reported below the excluded directory name `text`. It
-    /// is clean only if `text` is a real directory, listed under exactly that name,
-    /// that is already tracked as excluded. If nothing is there, nothing is listed.
-    fn excluded(&mut self, text: &str) -> Option<Seen> {
-        let (parent, name) = text.rsplit_once('/').unwrap_or(("", text));
-        let dir = match self.reach(parent)? {
-            Reached::Dir(dir) => dir,
-            Reached::Missing { missing } => return self.absent(&missing),
-        };
-        let full = dir.join(name);
-        if !self.names(&dir)?.contains(name.as_bytes()) {
-            return self.unlisted(&full, text);
-        }
-        let is_dir = fs::symlink_metadata(&full).is_ok_and(|meta| meta.file_type().is_dir());
-        (is_dir && self.tracked_excluded(text, name)).then_some(Seen::Unchanged)
-    }
-
-    /// Whether `path`, a directory on disk named `name`, is tracked as excluded.
-    fn tracked_excluded(&self, path: &str, name: &str) -> bool {
-        let key = CapturedPath::from_bytes(path.as_bytes());
-        self.target.options.excluded_dir_names.contains(name)
-            && self.tracked.snapshot.excluded_dirs().contains(&key)
-    }
-
-    /// Follows the directory `rel` (empty for the root) down from the root, one exact
-    /// listed name at a time. `None` when a segment is a symlink, a file, another
-    /// spelling of a listed name, or cannot be examined.
-    fn reach(&mut self, rel: &str) -> Option<Reached> {
         let mut dir = self.target.root.to_path_buf();
         let mut end = 0;
-        for segment in rel.split('/').filter(|segment| !segment.is_empty()) {
-            // Every directory the walk passes must still hold its tracked items.
-            self.children_listed(rel.get(..end)?, &dir)?;
+        let mut segments = text.split('/').peekable();
+        while let Some(segment) = segments.next() {
+            let last = segments.peek().is_none();
+            // Every directory on the way must still hold its tracked items.
+            self.children_listed(text.get(..end)?, &dir)?;
             end += segment.len() + usize::from(end > 0);
-            let so_far = rel.get(..end)?;
+            let so_far = text.get(..end)?;
             let next = dir.join(segment);
             if !self.names(&dir)?.contains(segment.as_bytes()) {
                 return match fs::symlink_metadata(&next) {
-                    Err(e) if e.kind() == io::ErrorKind::NotFound => Some(Reached::Missing {
-                        missing: so_far.to_owned(),
-                    }),
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                        Some(Seen::Absent(so_far.to_owned()))
+                    }
                     // It resolves without being listed: another spelling.
                     _ => None,
                 };
             }
-            if !fs::symlink_metadata(&next).is_ok_and(|meta| meta.file_type().is_dir()) {
+            let meta = fs::symlink_metadata(&next).ok()?;
+            let file_type = meta.file_type();
+            if file_type.is_dir() {
+                if self.target.options.excluded_dir_names.contains(segment) {
+                    // Capture lists this directory and nothing below it. That holds
+                    // only if it is tracked as excluded, and if the path reported
+                    // below it is not another way to a file that is listed.
+                    let key = CapturedPath::from_bytes(so_far.as_bytes());
+                    let listed = self.tracked.snapshot.excluded_dirs().contains(&key);
+                    let leaf = self.target.root.join(text);
+                    let another_way = !last
+                        && (leads_to_file_in_root(self.target.root, &leaf)
+                            || fs::symlink_metadata(&leaf)
+                                .is_ok_and(|m| m.file_type().is_file() && has_other_names(&m)));
+                    return (listed && !another_way).then_some(Seen::Unchanged);
+                }
+                if last {
+                    // A directory: its subtree is unknown.
+                    return None;
+                }
+                dir = next;
+                continue;
+            }
+            // A symlink or a file on the way; or, as the last segment, anything that is
+            // not a regular file with one name that is not the policy file: a
+            // symlink (it may have been written through), a FIFO, a socket, a device,
+            // a second hard link.
+            let plain = last
+                && file_type.is_file()
+                && !has_other_names(&meta)
+                && (self.policy_file.is_none() || identity(&meta) != self.policy_file);
+            if !plain {
                 return None;
             }
-            dir = next;
+            // From here on: the rules of directory capture for one regular file.
+            let entry = match route_for(path, (self.target.options.classifier)(path)) {
+                Route::Grammar(grammar) => grammar,
+                route => {
+                    return Some(Seen::Entry {
+                        entry: ProjectEntry::NotOpened(route),
+                        racy: false,
+                    });
+                }
+            };
+            if !fs::canonicalize(&next).is_ok_and(|resolved| resolved.starts_with(self.target.root))
+            {
+                return None;
+            }
+            return match read_bounded(&next, self.target.options.max_file_bytes).ok()? {
+                Bounded::Bytes(bytes, modified) => Some(Seen::Entry {
+                    entry: ProjectEntry::Captured(SourceFile::new(entry, bytes)),
+                    racy: self.clock.racy(modified),
+                }),
+                Bounded::TooLarge(modified) => Some(Seen::Entry {
+                    entry: ProjectEntry::Unread {
+                        grammar: entry,
+                        reason: UnreadReason::TooLarge,
+                    },
+                    racy: self.clock.racy(modified),
+                }),
+                Bounded::NotRegularFile => None,
+            };
         }
-        self.children_listed(rel, &dir)?;
-        Some(Reached::Dir(dir))
-    }
-
-    /// A name that is not in the listing of its directory: absent, unless it still
-    /// resolves, in which case it is another spelling of a name that is listed.
-    fn unlisted(&mut self, full: &Path, path: &str) -> Option<Seen> {
-        match fs::symlink_metadata(full) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => self.absent(path),
-            _ => None,
-        }
-    }
-
-    /// `missing` does not exist, and its parent directory was reached and found to
-    /// hold every tracked item it should. So nothing is listed at or below `missing`.
-    fn absent(&mut self, missing: &str) -> Option<Seen> {
-        let (parent, _) = missing.rsplit_once('/').unwrap_or(("", missing));
-        let dir = match parent {
-            "" => self.target.root.to_path_buf(),
-            parent => self.target.root.join(parent),
-        };
-        // `reach` checked the children of the directory it returned; a directory in
-        // which a segment went missing on the way has not been checked yet.
-        self.children_listed(parent, &dir)?;
-        Some(Seen::Absent {
-            clear: missing.as_bytes().to_vec(),
-        })
+        None
     }
 
     /// Requires every tracked item directly in the directory `rel` to be listed in it
-    /// under its exact name, or to be pending itself. An item that is neither was
-    /// removed, and whatever reported it did not use its name.
+    /// under its exact name, or to be pending itself, or to have a pending path below
+    /// it. An item that is none of these was removed, and whatever reported it did
+    /// not use its name.
     fn children_listed(&mut self, rel: &str, dir: &Path) -> Option<()> {
-        let Some(children) = self.children.get(rel.as_bytes()) else {
+        if !self.checked.insert(rel.to_owned()) {
             return Some(());
+        }
+        self.names(dir)?;
+        let names = self.listings.get(dir)?;
+        let prefix = match rel {
+            "" => String::new(),
+            rel => format!("{rel}/"),
         };
-        let names = match self.listings.get(dir) {
-            Some(names) => names,
-            None => {
-                let names = list(dir)?;
-                self.listings.entry(dir.to_path_buf()).or_insert(names)
+        let start = CapturedPath::from_bytes(prefix.as_bytes());
+        let below = |key: &&CapturedPath| key.as_str().starts_with(&prefix);
+        let snapshot = &self.tracked.snapshot;
+        let entries = snapshot
+            .entries()
+            .range(start.clone()..)
+            .map(|(key, _)| key);
+        let excluded = snapshot.excluded_dirs().range(start..);
+        // shortcut: linear in the tracked items below `rel` (all of them for the
+        // root); seek past each child's subtree if this shows in a profile.
+        let mut previous = "";
+        for key in entries.take_while(below).chain(excluded.take_while(below)) {
+            let rest = key.as_str().get(prefix.len()..)?;
+            let child = rest.split('/').next()?;
+            if child == previous {
+                continue;
             }
-        };
-        let is_pending = |child: &[u8]| {
-            let Ok(child) = std::str::from_utf8(child) else {
-                return false;
+            previous = child;
+            // An escaped name (a backslash, bytes that are not UTF-8) is compared by
+            // its raw bytes and is never a pending path.
+            let listed = if child.contains('\\') {
+                let bytes = key.to_bytes();
+                let name = bytes.get(prefix.len()..)?.split(|&b| b == b'/').next()?;
+                names.contains(name)
+            } else {
+                names.contains(child.as_bytes()) || self.is_pending(&format!("{prefix}{child}"))
             };
-            let path = match rel {
-                "" => child.to_owned(),
-                rel => format!("{rel}/{child}"),
-            };
-            RepoPath::new(&path).is_ok_and(|path| {
-                // Pending itself, or an excluded directory with a probe below it. Names
-                // that merely begin like this one sort among its contents.
-                let below = format!("{}/", path.as_str());
-                self.pending.paths.contains(&path)
-                    || self
-                        .pending
-                        .probes
-                        .range(&path..)
-                        .take_while(|probe| probe.as_str().starts_with(path.as_str()))
-                        .any(|probe| probe.as_str().starts_with(&below))
-            })
-        };
-        children
-            .iter()
-            .all(|child| names.contains(child) || is_pending(child))
-            .then_some(())
+            if !listed {
+                return None;
+            }
+        }
+        Some(())
+    }
+
+    /// Whether `path` is pending, or a path below it is.
+    fn is_pending(&self, path: &str) -> bool {
+        RepoPath::new(path).is_ok_and(|path| {
+            // Names that merely begin like this one sort among its contents.
+            self.pending
+                .range(&path..)
+                .take_while(|pending| pending.as_str().starts_with(path.as_str()))
+                .any(|pending| {
+                    let rest = &pending.as_str()[path.as_str().len()..];
+                    rest.is_empty() || rest.starts_with('/')
+                })
+        })
     }
 
     /// The exact names in `dir`, listed once per call of [`paths`]. `None` when the
     /// directory cannot be listed.
     fn names(&mut self, dir: &Path) -> Option<&BTreeSet<Vec<u8>>> {
         if !self.listings.contains_key(dir) {
-            let names = list(dir)?;
+            let names = fs::read_dir(dir)
+                .ok()?
+                .map(|entry| entry.map(|entry| entry.file_name().as_encoded_bytes().to_vec()))
+                .collect::<io::Result<_>>()
+                .ok()?;
             self.listings.insert(dir.to_path_buf(), names);
         }
         self.listings.get(dir)
-    }
-}
-
-/// The directory with an excluded name that is nearest the root among those above
-/// `path`: `a/target` for `a/target/b/node_modules/c`. `None` when no segment before
-/// the last has an excluded name.
-pub(super) fn excluded_prefix<'a>(path: &'a str, excluded: &BTreeSet<String>) -> Option<&'a str> {
-    let (above, _) = path.rsplit_once('/')?;
-    let mut end = 0;
-    for segment in above.split('/') {
-        end += segment.len() + usize::from(end > 0);
-        if excluded.contains(segment) {
-            return path.get(..end);
-        }
-    }
-    None
-}
-
-/// The names in `dir` as raw bytes, or `None` when it cannot be listed.
-fn list(dir: &Path) -> Option<BTreeSet<Vec<u8>>> {
-    fs::read_dir(dir)
-        .ok()?
-        .map(|entry| entry.map(|entry| entry.file_name().as_encoded_bytes().to_vec()))
-        .collect::<io::Result<_>>()
-        .ok()
-}
-
-/// Every directory above `path`, nearest last: `a` and `a/b` for `a/b/c`.
-fn above(path: &str) -> impl Iterator<Item = &str> {
-    path.match_indices('/').map(|(end, _)| &path[..end])
-}
-
-fn unread(grammar: GrammarId, error: ReadErrorKind, racy: bool) -> Seen {
-    Seen::Entry {
-        entry: ProjectEntry::Unread {
-            grammar,
-            reason: UnreadReason::ReadError(error),
-        },
-        link: None,
-        racy,
-    }
-}
-
-/// The mapping directory capture uses.
-fn read_error_kind(kind: io::ErrorKind) -> ReadErrorKind {
-    match kind {
-        io::ErrorKind::PermissionDenied => ReadErrorKind::PermissionDenied,
-        io::ErrorKind::NotFound => ReadErrorKind::NotFound,
-        _ => ReadErrorKind::Other,
     }
 }
 

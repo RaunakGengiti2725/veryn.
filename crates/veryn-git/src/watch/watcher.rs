@@ -10,7 +10,7 @@ use veryn_core::snapshot::ProjectSnapshot;
 use veryn_store::capture::{CaptureError, ProjectOptions};
 
 use super::changes::ChangeSet;
-use super::refresh::{self, Clock, Pending, Target, Tracked};
+use super::refresh::{self, Clock, Target, Tracked};
 use super::reliability::{DegradedReason, Reliability, UnknownReason};
 use super::source::{ChangeSource, RootIdentity, Sequenced, SourceEvent};
 use crate::overlay::LinkTargets;
@@ -22,14 +22,9 @@ pub const MAX_PATH_BYTES: usize = 4096;
 /// beyond it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WatchLimits {
-    /// Most paths that may be pending at once.
+    /// Most paths that may be pending at once. More (a build, a package install)
+    /// make the next reconcile a full capture.
     pub max_pending_paths: usize,
-    /// Most paths below excluded directories that may be waiting to be examined. They
-    /// cost one `stat` each and nothing is read, so the limit is larger than the one
-    /// for pending paths: a build may write thousands of files between two reconciles.
-    pub max_probe_paths: usize,
-    /// Most events one [`Watcher::poll`] takes from its source.
-    pub max_events_per_poll: usize,
     /// Most reconciles in a row that may be answered without a full capture. The
     /// next one is a full capture, which finds any change whose event was lost without
     /// a trace. Zero makes every reconcile a full capture.
@@ -40,9 +35,8 @@ pub struct WatchLimits {
 }
 
 impl Default for WatchLimits {
-    /// 4,096 pending paths, 65,536 probes, 65,536 events per poll, a full capture
-    /// after 32 reconciles without one, and a two-second window (the timestamp step
-    /// of FAT, the coarsest in common use).
+    /// 4,096 pending paths, a full capture after 32 reconciles without one, and a
+    /// two-second window (the timestamp step of FAT, the coarsest in common use).
     ///
     /// 32 is a guess on the careful side: with one reconcile per agent edit, a silent
     /// loss is found within a few dozen edits, and at most one reconcile in 33 pays
@@ -50,8 +44,6 @@ impl Default for WatchLimits {
     fn default() -> Self {
         Self {
             max_pending_paths: 4096,
-            max_events_per_poll: 65_536,
-            max_probe_paths: 65_536,
             max_trusted_reconciles: 32,
             racy_window: Duration::from_secs(2),
         }
@@ -75,8 +67,6 @@ pub struct Reconciled {
     pub changes: ChangeSet,
     /// How much was read to find out.
     pub scan: Scan,
-    /// The reliability when the call began, which decided the scan.
-    pub before: Reliability,
     /// The reliability now.
     pub reliability: Reliability,
 }
@@ -88,17 +78,6 @@ enum Source {
     Absent,
     Live,
     Failed,
-}
-
-/// Where a path named by an event or a hint lies.
-enum Located {
-    /// A path capture may list.
-    Inside(RepoPath),
-    /// Below a directory with an excluded name: capture lists nothing there if that
-    /// directory is a real one. The next reconcile checks that it is, and that the
-    /// path is not a second name of a file capture does list.
-    Below(RepoPath),
-    Rejected(PathRejected),
 }
 
 /// Why a named path is not one the watcher can look at. Paths are judged by their text
@@ -131,23 +110,19 @@ pub struct Watcher {
     reconciled: bool,
     reliability: Reliability,
     source: Source,
-    /// The sequence number the next event must carry.
-    next_sequence: Option<u64>,
-    /// Paths to look at in the next reconcile. Used only while `Trusted`.
-    pending: BTreeSet<RepoPath>,
-    /// Paths reported below a directory with an excluded name. Used only while
-    /// `Trusted`, with a limit of their own.
-    probes: BTreeSet<RepoPath>,
     /// The directory the source last polled says it watches.
     source_root: Option<RootIdentity>,
-    /// The root directory and the policy file as they were just before the last
-    /// full capture.
-    anchors: refresh::Anchors,
     /// Whether a source has started since the last full capture. Such a source was
     /// started on the root as it is now.
     started_since_capture: bool,
-    /// Whether the last full capture failed.
-    rescan_failed: bool,
+    /// The sequence number the next event must carry. Sequence numbers are how a
+    /// dropped event is caught, which B7 requires.
+    next_sequence: Option<u64>,
+    /// Paths to walk to in the next reconcile. Used only while `Trusted`.
+    pending: BTreeSet<RepoPath>,
+    /// The root directory and the policy file as they were just before the last
+    /// full capture.
+    anchors: refresh::Anchors,
     /// Reconciles answered without a full capture since the last one.
     partial_reconciles: usize,
     last_now: Option<SystemTime>,
@@ -178,13 +153,11 @@ impl Watcher {
             reconciled: false,
             reliability: Reliability::Unknown(UnknownReason::NeverReconciled),
             source: Source::Absent,
+            source_root: None,
+            started_since_capture: false,
             next_sequence: None,
             pending: BTreeSet::new(),
-            probes: BTreeSet::new(),
-            source_root: None,
             anchors: refresh::Anchors::default(),
-            started_since_capture: false,
-            rescan_failed: false,
             partial_reconciles: 0,
             last_now: None,
         })
@@ -211,16 +184,9 @@ impl Watcher {
         self.reconciled.then_some(&self.tracked.links)
     }
 
-    /// The paths the next reconcile will look at if the state is still `Trusted`.
+    /// The paths the next reconcile will walk to if the state is still `Trusted`.
     pub fn pending(&self) -> &BTreeSet<RepoPath> {
         &self.pending
-    }
-
-    /// Paths reported below a directory with an excluded name. The next reconcile
-    /// checks that each such directory is still a real one tracked as excluded, and
-    /// that no path is a second name of a file outside it.
-    pub fn probes(&self) -> &BTreeSet<RepoPath> {
-        &self.probes
     }
 
     /// Takes in one event. Never fails: an event that cannot be used lowers the
@@ -236,9 +202,7 @@ impl Watcher {
             SourceEvent::Started => {
                 self.source = Source::Live;
                 self.started_since_capture = true;
-                self.distrust(if self.rescan_failed {
-                    Reliability::Unknown(UnknownReason::RescanFailed)
-                } else if self.reconciled {
+                self.distrust(if self.reconciled {
                     Reliability::Degraded(DegradedReason::SourceStarted)
                 } else {
                     Reliability::Unknown(UnknownReason::NeverReconciled)
@@ -249,7 +213,7 @@ impl Watcher {
                 self.distrust(Reliability::Unknown(UnknownReason::SourceFailed));
             }
             SourceEvent::Overflow => self.degrade(DegradedReason::Overflow),
-            SourceEvent::Unrecognized => self.degrade(DegradedReason::UnrecognizedEvent),
+            SourceEvent::Unrecognized => self.degrade(DegradedReason::UnusableEvent),
             SourceEvent::Changed(path) => self.touched(&path),
             SourceEvent::Renamed { from, to } => {
                 self.touched(&from);
@@ -260,25 +224,19 @@ impl Watcher {
 
     /// Takes in a path that an agent says it edited, absolute or relative to the root.
     ///
-    /// A hint is advice: it adds the path to those the next reconcile looks at, and
+    /// A hint is advice: it adds the path to those the next reconcile walks to, and
     /// that is all it can do. It never marks anything clean and never improves the
-    /// reliability. A path below an excluded directory name is accepted and stands
-    /// for that directory. A path that cannot name anything under the root is
-    /// refused and changes nothing; unlike such a path in an event, it says nothing
-    /// about the source. More hints than may be pending lower the reliability, like
-    /// any other pending path.
+    /// reliability. A path that cannot name anything under the root is refused and
+    /// changes nothing; unlike such a path in an event, it says nothing about the
+    /// source. More hints than may be pending lower the reliability, like any other
+    /// pending path.
     pub fn hint(&mut self, path: &Path) -> Result<(), PathRejected> {
-        match self.locate(path) {
-            Located::Inside(path) => self.mark(path, false),
-            Located::Below(excluded) => self.mark(excluded, true),
-            Located::Rejected(rejected) => return Err(rejected),
-        }
+        let path = self.locate(path)?;
+        self.mark(path);
         Ok(())
     }
 
-    /// Takes in every event the source has waiting, up to
-    /// [`WatchLimits::max_events_per_poll`]. If the source still holds one after that,
-    /// the reliability is lowered, since this call did not see everything.
+    /// Takes in every event the source has waiting.
     ///
     /// When the source is empty, the number it will give its next event is compared
     /// with the number the watcher expects: a difference means the last events were
@@ -291,23 +249,11 @@ impl Watcher {
             self.source_root = watched;
             self.fail_source();
         }
-        for _ in 0..self.limits.max_events_per_poll {
-            match source.next_event() {
-                Some(event) => self.observe(event),
-                None => return self.caught_up(source),
-            }
+        // shortcut: trusts the source to run dry (both sources here are bounded
+        // queues); add a per-poll limit if an unbounded source ever exists.
+        while let Some(event) = source.next_event() {
+            self.observe(event);
         }
-        match source.next_event() {
-            None => self.caught_up(source),
-            Some(event) => {
-                self.observe(event);
-                self.degrade(DegradedReason::TooManyEvents);
-            }
-        }
-    }
-
-    /// The source is empty: checks that nothing was lost after the last event taken.
-    fn caught_up(&mut self, source: &dyn ChangeSource) {
         if let (Some(expected), Some(next)) = (self.next_sequence, source.next_sequence())
             && expected != next
         {
@@ -331,46 +277,31 @@ impl Watcher {
             self.degrade(DegradedReason::StalenessBound);
         }
         let anchors = self.check_root();
-        let before = self.reliability;
-        if before != Reliability::Trusted {
-            return self.full(clock, before);
-        }
         // The policy file was replaced, removed, created or rewritten since the last
         // capture. Capture reads it by its own rules, and an event for it may never
         // come (a save by rename is reported under the temporary name). Its bytes are
         // compared as well as its identity: a rewrite in place keeps the identity,
         // and the identity is read just before a capture, not during it.
-        if anchors.policy != self.anchors.policy
-            || !refresh::policy_matches(&self.target(), &self.tracked)
-        {
-            return self.full(clock, before);
+        let policy_changed = anchors.policy != self.anchors.policy
+            || !refresh::policy_matches(&self.target(), &self.tracked);
+        if self.reliability != Reliability::Trusted || policy_changed {
+            return self.full(clock);
         }
         self.partial_reconciles = self.partial_reconciles.saturating_add(1);
-        if self.pending.is_empty() && self.probes.is_empty() {
-            return Ok(Reconciled {
-                changes: ChangeSet::default(),
-                scan: Scan::Paths(0),
-                before,
-                reliability: before,
-            });
+        let scan = Scan::Paths(self.pending.len());
+        let mut changes = ChangeSet::default();
+        if !self.pending.is_empty() {
+            let walked = refresh::paths(&self.target(), &self.tracked, &self.pending, clock);
+            let Some((tracked, racy, found)) = walked else {
+                return self.full(clock);
+            };
+            self.tracked = tracked;
+            self.pending = racy;
+            changes = found;
         }
-        let pending = Pending {
-            paths: &self.pending,
-            probes: &self.probes,
-        };
-        let Some((tracked, racy)) = refresh::paths(&self.target(), &self.tracked, &pending, clock)
-        else {
-            return self.full(clock, before);
-        };
-        let changes = ChangeSet::between(&self.tracked, &tracked);
-        let scan = Scan::Paths(self.pending.len() + self.probes.len());
-        self.tracked = tracked;
-        self.pending = racy;
-        self.probes = BTreeSet::new();
         Ok(Reconciled {
             changes,
             scan,
-            before,
             reliability: self.reliability,
         })
     }
@@ -380,7 +311,7 @@ impl Watcher {
     pub fn rescan(&mut self, now: SystemTime) -> Result<Reconciled, CaptureError> {
         let clock = self.clock(now);
         self.check_root();
-        self.full(clock, self.reliability)
+        self.full(clock)
     }
 
     /// Reads the anchors and compares the root with the one of the last full capture.
@@ -413,8 +344,10 @@ impl Watcher {
         }
     }
 
-    /// Records the time of a reconciliation. A time before the previous one means the
-    /// clock was set back, and with it every earlier racy decision is in doubt.
+    /// Records the time of a reconciliation, for the racy-timestamp rule (stat-only
+    /// changes must be rehashed, which B7 requires). A time before the previous one
+    /// means the clock was set back, and with it every earlier racy decision is in
+    /// doubt.
     fn clock(&mut self, now: SystemTime) -> Clock {
         if self.last_now.is_some_and(|last| now < last) {
             self.degrade(DegradedReason::ClockWentBackwards);
@@ -435,21 +368,18 @@ impl Watcher {
         }
     }
 
-    fn full(&mut self, clock: Clock, before: Reliability) -> Result<Reconciled, CaptureError> {
+    fn full(&mut self, clock: Clock) -> Result<Reconciled, CaptureError> {
         self.pending.clear();
-        self.probes.clear();
         // Read before the capture: a replacement during it then shows as a difference
         // at the next reconcile.
         let anchors = refresh::anchors(&self.target());
         let tracked = match refresh::full(&self.target()) {
             Ok(tracked) => tracked,
             Err(error) => {
-                self.rescan_failed = true;
                 self.reliability = Reliability::Unknown(UnknownReason::RescanFailed);
                 return Err(error);
             }
         };
-        self.rescan_failed = false;
         self.started_since_capture = false;
         self.anchors = anchors;
         let changes = ChangeSet::between(&self.tracked, &tracked);
@@ -471,7 +401,6 @@ impl Watcher {
         Ok(Reconciled {
             changes,
             scan: Scan::Full,
-            before,
             reliability: self.reliability,
         })
     }
@@ -489,36 +418,24 @@ impl Watcher {
     fn distrust(&mut self, to: Reliability) {
         self.reliability = to;
         self.pending = BTreeSet::new();
-        self.probes = BTreeSet::new();
     }
 
-    /// A path named by an event.
+    /// A path named by an event. One the watcher cannot place is a sign that it and
+    /// the source disagree about what is watched.
     fn touched(&mut self, path: &Path) {
         match self.locate(path) {
-            Located::Inside(path) => self.mark(path, false),
-            Located::Below(excluded) => self.mark(excluded, true),
-            Located::Rejected(PathRejected::OutsideRoot) => {
-                self.degrade(DegradedReason::PathOutsideRoot);
-            }
-            Located::Rejected(_) => self.degrade(DegradedReason::UnusablePath),
+            Ok(path) => self.mark(path),
+            Err(_) => self.degrade(DegradedReason::UnusableEvent),
         }
     }
 
-    /// Adds a path to look at, or a probe of an excluded directory. Below `Trusted`
-    /// everything is looked at anyway.
-    fn mark(&mut self, path: RepoPath, probe: bool) {
-        let (set, limit) = if probe {
-            (&self.probes, self.limits.max_probe_paths)
-        } else {
-            (&self.pending, self.limits.max_pending_paths)
-        };
-        if self.reliability != Reliability::Trusted || set.contains(&path) {
+    /// Adds a path to walk to. Below `Trusted` everything is read anyway.
+    fn mark(&mut self, path: RepoPath) {
+        if self.reliability != Reliability::Trusted || self.pending.contains(&path) {
             return;
         }
-        if set.len() >= limit {
+        if self.pending.len() >= self.limits.max_pending_paths {
             self.degrade(DegradedReason::TooManyPaths);
-        } else if probe {
-            self.probes.insert(path);
         } else {
             self.pending.insert(path);
         }
@@ -526,33 +443,18 @@ impl Watcher {
 
     /// Turns a named path into a repository path, by its text alone: nothing is
     /// resolved on disk, so `..` is refused, not followed.
-    fn locate(&self, path: &Path) -> Located {
+    fn locate(&self, path: &Path) -> Result<RepoPath, PathRejected> {
         let relative = if path.is_absolute() {
-            let stripped = path
-                .strip_prefix(&self.root)
-                .or_else(|_| path.strip_prefix(&self.given_root));
-            match stripped {
-                Ok(relative) => relative,
-                Err(_) => return Located::Rejected(PathRejected::OutsideRoot),
-            }
+            path.strip_prefix(&self.root)
+                .or_else(|_| path.strip_prefix(&self.given_root))
+                .map_err(|_| PathRejected::OutsideRoot)?
         } else {
             path
         };
         let bytes = relative.as_os_str().as_encoded_bytes();
         if bytes.len() > MAX_PATH_BYTES {
-            return Located::Rejected(PathRejected::TooLong);
+            return Err(PathRejected::TooLong);
         }
-        let path = match RepoPath::from_bytes(bytes) {
-            Ok(path) => path,
-            Err(error) => return Located::Rejected(PathRejected::NotARepoPath(error)),
-        };
-        // A segment before the last with an excluded name: if it is a real directory,
-        // capture lists it and nothing below it. Whether it is one cannot be told from
-        // the text (it may be a symlink, or another spelling of an ordinary directory),
-        // so the next reconcile checks that directory, and the path itself.
-        if refresh::excluded_prefix(path.as_str(), &self.options.excluded_dir_names).is_some() {
-            return Located::Below(path);
-        }
-        Located::Inside(path)
+        RepoPath::from_bytes(bytes).map_err(PathRejected::NotARepoPath)
     }
 }

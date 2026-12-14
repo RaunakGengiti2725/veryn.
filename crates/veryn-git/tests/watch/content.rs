@@ -182,7 +182,6 @@ fn too_many_racy_files_degrade_until_they_settle() {
     assert!(rig.watcher.pending().is_empty());
 
     let settled = rig.watcher.reconcile(later()).unwrap();
-    assert_eq!(settled.before, too_many);
     assert_eq!(settled.scan, Scan::Full);
     assert!(settled.changes.is_empty());
     assert_eq!(settled.reliability, Reliability::Trusted);
@@ -325,7 +324,7 @@ fn a_retargeted_symlink_is_a_change_of_its_text() {
     symlink(&target, root.join("link.ts")).unwrap();
     rig.changed("link.ts");
     let found = rig.reconcile();
-    assert_eq!(found.scan, Scan::Paths(1));
+    assert_eq!(found.scan, Scan::Full);
     assert_eq!(summary(&found.changes), ["~link.ts"]);
     let Change::Modified(Replacement::Entry { entry, link }) =
         &found.changes.changes()[&key("link.ts")]
@@ -402,8 +401,7 @@ fn excluded_directories_produce_no_changes() {
         rig.changed(rel);
     }
     rig.watcher.poll(&mut rig.source);
-    assert!(rig.watcher.pending().is_empty());
-    let probes: Vec<_> = rig.watcher.probes().iter().map(|p| p.as_str()).collect();
+    let probes: Vec<_> = rig.watcher.pending().iter().map(|p| p.as_str()).collect();
     assert_eq!(
         probes,
         [
@@ -417,7 +415,7 @@ fn excluded_directories_produce_no_changes() {
     let quiet = rig.reconcile();
     assert_eq!(quiet.scan, Scan::Paths(4));
     assert!(quiet.changes.is_empty());
-    assert!(rig.watcher.probes().is_empty());
+    assert!(rig.watcher.pending().is_empty());
 
     // The excluded directory itself is an item. One that is already tracked needs no
     // walk; a new one is found by a full capture and listed, not entered.
@@ -474,13 +472,13 @@ fn single_paths_follow_the_rules_of_capture() {
     source.push(SourceEvent::Started);
     watcher.poll(&mut source);
     watcher.reconcile(later()).unwrap();
-    let mut step = |watcher: &mut Watcher, rels: &[&str]| {
+    let mut step_as = |watcher: &mut Watcher, rels: &[&str], scan: Scan| {
         for rel in rels {
             source.push(SourceEvent::Changed(Path::new(rel).to_path_buf()));
         }
         watcher.poll(&mut source);
         let found = watcher.reconcile(later()).unwrap();
-        assert_eq!(found.scan, Scan::Paths(rels.len()));
+        assert_eq!(found.scan, scan);
         let cold = veryn_store::capture::project(dir.path(), &policy(), &options).unwrap();
         assert_eq!(watcher.snapshot(), Some(&cold));
         found
@@ -488,10 +486,10 @@ fn single_paths_follow_the_rules_of_capture() {
 
     // Exactly at the cap is captured; one byte more is listed as too large.
     write(dir.path(), "src/app.ts", "x".repeat(32));
-    let at_cap = step(&mut watcher, &["src/app.ts"]);
+    let at_cap = step_as(&mut watcher, &["src/app.ts"], Scan::Paths(1));
     assert_eq!(summary(&at_cap.changes), ["~src/app.ts"]);
     write(dir.path(), "src/app.ts", "x".repeat(33));
-    let over = step(&mut watcher, &["src/app.ts"]);
+    let over = step_as(&mut watcher, &["src/app.ts"], Scan::Paths(1));
     let Change::Modified(Replacement::Entry { entry, .. }) =
         &over.changes.changes()[&key("src/app.ts")]
     else {
@@ -511,31 +509,33 @@ fn single_paths_follow_the_rules_of_capture() {
     write(dir.path(), "notes.txt", "notes\n");
     write(dir.path(), "types.d.ts", "declare const x: number;\n");
     write(dir.path(), "query.sql", "select 1;\n");
-    let listed = step(
+    let listed = step_as(
         &mut watcher,
         &["README.md", "notes.txt", "types.d.ts", "query.sql"],
+        Scan::Paths(4),
     );
     assert_eq!(
         summary(&listed.changes),
         ["+notes.txt", "+query.sql", "+types.d.ts"]
     );
 
-    // A grammar-route path that is not a regular file is listed and never opened
-    // (opening a FIFO would block this test forever).
+    // Anything that is not a readable regular file is left to capture, which lists
+    // it and never opens it (opening a FIFO would block this test forever).
     let fifo = dir.path().join("pipe.ts");
     let made = Command::new("mkfifo").arg(&fifo).status().unwrap();
     assert!(made.success());
-    let pipe = step(&mut watcher, &["pipe.ts"]);
+    let pipe = step_as(&mut watcher, &["pipe.ts"], Scan::Full);
     assert_eq!(summary(&pipe.changes), ["+pipe.ts"]);
 
-    // An unreadable file is listed with its error.
     write(dir.path(), "locked.ts", "secret\n");
     let locked = dir.path().join("locked.ts");
     let mut permissions = fs::metadata(&locked).unwrap().permissions();
     std::os::unix::fs::PermissionsExt::set_mode(&mut permissions, 0o000);
     fs::set_permissions(&locked, permissions).unwrap();
-    let unreadable = step(&mut watcher, &["locked.ts"]);
-    assert_eq!(summary(&unreadable.changes), ["+locked.ts"]);
+    if fs::read(&locked).is_err() {
+        let unreadable = step_as(&mut watcher, &["locked.ts"], Scan::Full);
+        assert_eq!(summary(&unreadable.changes), ["+locked.ts"]);
+    }
 }
 
 /// The policy file is captured by its own rules, so an event for it becomes a full
@@ -662,7 +662,7 @@ fn a_racy_symlink_is_read_again_while_trusted() {
         fs::remove_file(root.join("link.ts")).unwrap();
         symlink(target, root.join("link.ts")).unwrap();
         let found = rig.watcher.reconcile(now).unwrap();
-        assert_eq!(found.scan, Scan::Paths(1));
+        assert_eq!(found.scan, Scan::Full);
         assert_eq!(summary(&found.changes), ["~link.ts"]);
         assert_eq!(
             found.changes.changes()[&key("link.ts")].digest(),

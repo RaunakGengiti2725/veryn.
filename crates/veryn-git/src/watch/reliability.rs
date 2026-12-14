@@ -26,17 +26,12 @@ pub enum DegradedReason {
     Overflow,
     /// An event did not carry the sequence number that follows the previous one.
     SequenceGap,
-    /// The source reported something it could not describe.
-    UnrecognizedEvent,
-    /// An event named a path outside the root.
-    PathOutsideRoot,
-    /// An event named the root itself or a path that is not a repository path (not
-    /// UTF-8, a backslash, a `.` or `..` segment, or too long).
-    UnusablePath,
+    /// The source reported something it could not describe, or an event named a
+    /// path the watcher cannot place: outside the root, the root itself, or not a
+    /// repository path (not UTF-8, a backslash, a `.` or `..` segment, too long).
+    UnusableEvent,
     /// More paths were pending than the limit allows.
     TooManyPaths,
-    /// One poll took the limit of events and the source may hold more.
-    TooManyEvents,
     /// A reconcile was given a time earlier than the previous one.
     ClockWentBackwards,
     /// As many reconciles in a row as the limit allows were answered without a full

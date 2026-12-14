@@ -40,7 +40,6 @@ fn a_new_watcher_knows_nothing_and_its_first_reconcile_is_a_full_capture() {
 
     let first = rig.reconcile();
     assert_eq!(first.scan, Scan::Full);
-    assert_eq!(first.before, never);
     assert_eq!(first.reliability, Reliability::Trusted);
     assert_eq!(
         summary(&first.changes),
@@ -68,7 +67,6 @@ fn without_a_source_every_reconcile_is_a_full_rescan() {
     fs::remove_file(rig.root().join("src/lib.py")).unwrap();
     let polled = rig.reconcile();
     assert_eq!(polled.scan, Scan::Full);
-    assert_eq!(polled.before, no_source);
     assert_eq!(polled.reliability, no_source);
     assert_eq!(
         summary(&polled.changes),
@@ -141,7 +139,6 @@ fn a_sequence_gap_degrades_and_the_next_reconcile_rescans() {
 
     let found = rig.reconcile();
     assert_eq!(found.scan, Scan::Full);
-    assert_eq!(found.before, degraded(DegradedReason::SequenceGap));
     assert_eq!(found.reliability, Reliability::Trusted);
     assert_eq!(summary(&found.changes), ["~src/app.ts"]);
     assert_fresh(&rig.watcher);
@@ -228,7 +225,7 @@ fn an_unrecognized_event_degrades() {
     rig.watcher.poll(&mut rig.source);
     assert_eq!(
         rig.watcher.reliability(),
-        degraded(DegradedReason::UnrecognizedEvent)
+        degraded(DegradedReason::UnusableEvent)
     );
     assert_eq!(rig.reconcile().scan, Scan::Full);
     assert_eq!(rig.watcher.reliability(), Reliability::Trusted);
@@ -238,8 +235,8 @@ fn an_unrecognized_event_degrades() {
 /// watcher disagree about what is watched: rescan.
 #[test]
 fn events_outside_the_root_or_with_unusable_paths_degrade() {
-    let outside = DegradedReason::PathOutsideRoot;
-    let unusable = DegradedReason::UnusablePath;
+    let outside = DegradedReason::UnusableEvent;
+    let unusable = DegradedReason::UnusableEvent;
     let mut rig = Rig::trusted("outside", &FILES);
     let root = rig.root().to_path_buf();
     let sibling = root.with_file_name("elsewhere").join("x.ts");
@@ -312,43 +309,20 @@ fn relative_and_absolute_event_paths_name_the_same_file() {
 fn passing_a_cap_degrades_instead_of_growing() {
     let limits = WatchLimits {
         max_pending_paths: 3,
-        max_probe_paths: 2,
-        max_events_per_poll: 5,
         ..WatchLimits::default()
     };
     let mut rig = Rig::cold("caps", &FILES, limits);
     rig.source.push(SourceEvent::Started);
     assert_eq!(rig.reconcile().reliability, Reliability::Trusted);
 
-    // Three distinct paths fit and a repeat costs nothing.
-    for rel in ["a.ts", "b.ts", "a.ts", "c.ts"] {
+    // Three distinct paths fit and a repeat costs nothing. A path below an excluded
+    // directory is a pending path like any other.
+    for rel in ["a.ts", "b.ts", "a.ts", "node_modules/c.ts"] {
         rig.changed(rel);
     }
     rig.watcher.poll(&mut rig.source);
     assert_eq!(rig.watcher.reliability(), Reliability::Trusted);
     assert_eq!(rig.watcher.pending().len(), 3);
-
-    // Paths below excluded directories have a limit of their own.
-    let before = rig.reconcile();
-    assert_eq!(before.scan, Scan::Paths(3));
-    for rel in ["a.ts", "node_modules/x", "src/target/y"] {
-        rig.changed(rel);
-    }
-    rig.watcher.poll(&mut rig.source);
-    assert_eq!(rig.watcher.reliability(), Reliability::Trusted);
-    assert_eq!(rig.watcher.probes().len(), 2);
-    rig.changed("b/venv/z");
-    rig.watcher.poll(&mut rig.source);
-    assert_eq!(
-        rig.watcher.reliability(),
-        degraded(DegradedReason::TooManyPaths)
-    );
-    assert!(rig.watcher.pending().is_empty() && rig.watcher.probes().is_empty());
-    assert_eq!(rig.reconcile().scan, Scan::Full);
-    for rel in ["a.ts", "b.ts", "c.ts"] {
-        rig.changed(rel);
-    }
-    rig.watcher.poll(&mut rig.source);
 
     // The fourth is one too many: the set is dropped, not grown.
     rig.write("src/app.ts", "export const app = 2;\n");
@@ -368,20 +342,6 @@ fn passing_a_cap_degrades_instead_of_growing() {
     assert_eq!(summary(&found.changes), ["~src/app.ts"]);
     assert_eq!(found.reliability, Reliability::Trusted);
 
-    // One poll takes its limit, finds one event more, and stops trusting what it has.
-    for _ in 0..7 {
-        rig.changed("a.ts");
-    }
-    rig.watcher.poll(&mut rig.source);
-    assert_eq!(rig.source.len(), 1);
-    assert_eq!(
-        rig.watcher.reliability(),
-        degraded(DegradedReason::TooManyEvents)
-    );
-    let drained = rig.reconcile();
-    assert_eq!(drained.scan, Scan::Full);
-    assert_eq!(drained.reliability, Reliability::Trusted);
-
     // The queue is bounded too: a burst past its capacity arrives as an overflow.
     let mut small = QueueSource::new(4);
     for n in 0..100 {
@@ -400,7 +360,6 @@ fn a_clock_that_runs_backwards_forces_a_full_rescan() {
     rig.write("src/app.ts", "export const app = 2;\n");
     let earlier = later() - std::time::Duration::from_secs(1);
     let found = rig.watcher.reconcile(earlier).unwrap();
-    assert_eq!(found.before, degraded(DegradedReason::ClockWentBackwards));
     assert_eq!(found.scan, Scan::Full);
     assert_eq!(summary(&found.changes), ["~src/app.ts"]);
     assert_eq!(found.reliability, Reliability::Trusted);
@@ -423,24 +382,19 @@ fn a_failed_rescan_is_an_error_and_unknown_until_one_succeeds() {
     rig.write("src/app.ts", "export const app = 2;\n");
     rig.changed("policy.toml");
     rig.watcher.poll(&mut rig.source);
-    rig.changed("node_modules/x.ts");
-    rig.watcher.poll(&mut rig.source);
     assert_eq!(rig.watcher.pending().len(), 1);
-    assert_eq!(rig.watcher.probes().len(), 1);
     let error = rig.watcher.reconcile(later()).unwrap_err();
     assert_eq!(error, CaptureError::Policy(PolicyError::NotRegularFile));
     let failed = Reliability::Unknown(UnknownReason::RescanFailed);
     assert_eq!(rig.watcher.reliability(), failed);
     // Nothing is kept for a look at single paths that will not happen.
     assert!(rig.watcher.pending().is_empty());
-    assert!(rig.watcher.probes().is_empty());
     assert_eq!(rig.watcher.snapshot(), Some(&before));
     assert_eq!(rig.watcher.rescan(later()).unwrap_err(), error);
 
     fs::remove_dir(rig.root().join("policy.toml")).unwrap();
     rig.write("policy.toml", "version = 2\n");
     let recovered = rig.reconcile();
-    assert_eq!(recovered.before, failed);
     assert_eq!(recovered.scan, Scan::Full);
     assert_eq!(recovered.reliability, Reliability::Trusted);
     assert_eq!(summary(&recovered.changes), ["~policy.toml", "~src/app.ts"]);
@@ -521,7 +475,6 @@ fn a_silent_loss_is_found_when_the_staleness_bound_is_reached() {
         assert_eq!(quiet.reliability, Reliability::Trusted);
     }
     let bound = rig.reconcile();
-    assert_eq!(bound.before, degraded(DegradedReason::StalenessBound));
     assert_eq!(bound.scan, Scan::Full);
     assert_eq!(summary(&bound.changes), ["~src/app.ts"]);
     assert_eq!(bound.reliability, Reliability::Trusted);
@@ -577,7 +530,6 @@ fn a_restart_while_trusted_degrades_and_the_next_reconcile_rescans() {
     );
     assert!(rig.watcher.pending().is_empty());
     let found = rig.reconcile();
-    assert_eq!(found.before, degraded(DegradedReason::SourceStarted));
     assert_eq!(found.scan, Scan::Full);
     assert_eq!(summary(&found.changes), ["~src/app.ts"]);
     assert_eq!(found.reliability, Reliability::Trusted);
@@ -687,24 +639,6 @@ fn sequence_numbers_wrap_without_a_gap() {
     assert_eq!(rig.watcher.reliability(), Reliability::Trusted);
 }
 
-#[test]
-fn a_clock_that_runs_backwards_is_noticed_by_a_rescan_too() {
-    let mut rig = Rig::trusted("clockrescan", &FILES);
-    let earlier = later() - std::time::Duration::from_secs(1);
-    let rescanned = rig.watcher.rescan(earlier).unwrap();
-    assert_eq!(
-        rescanned.before,
-        degraded(DegradedReason::ClockWentBackwards)
-    );
-    assert_eq!(rescanned.scan, Scan::Full);
-    assert_eq!(rescanned.reliability, Reliability::Trusted);
-    // Forwards again is nothing special.
-    assert_eq!(
-        rig.watcher.rescan(later()).unwrap().before,
-        Reliability::Trusted
-    );
-}
-
 /// Events from a source that never said it started do not make it live.
 #[test]
 fn events_without_a_start_leave_the_watcher_without_a_source() {
@@ -720,7 +654,6 @@ fn events_without_a_start_leave_the_watcher_without_a_source() {
         rig.watcher.poll(&mut rig.source);
         assert!(rig.watcher.pending().is_empty());
         let found = rig.reconcile();
-        assert_eq!(found.before, no_source);
         assert_eq!(found.scan, Scan::Full);
         assert_eq!(summary(&found.changes), ["~src/app.ts"]);
         assert_eq!(found.reliability, no_source);

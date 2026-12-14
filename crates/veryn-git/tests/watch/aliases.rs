@@ -326,35 +326,6 @@ fn a_lost_final_event_is_noticed_by_the_poll() {
     assert_eq!(rig.watcher.reliability(), Reliability::Trusted);
 }
 
-/// A source that held exactly as many events as one poll takes, and is empty after
-/// it, was read to the end.
-#[test]
-fn a_poll_that_empties_the_source_at_its_limit_does_not_degrade() {
-    let limits = WatchLimits {
-        max_events_per_poll: 4,
-        ..WatchLimits::default()
-    };
-    let mut rig = Rig::cold("exact", &[("a.py", "a = 1\n")], limits);
-    rig.source.push(SourceEvent::Started);
-    rig.reconcile();
-    for _ in 0..4 {
-        rig.changed("a.py");
-    }
-    rig.watcher.poll(&mut rig.source);
-    assert!(rig.source.is_empty());
-    assert_eq!(rig.watcher.reliability(), Reliability::Trusted);
-    // One more than the limit: the poll stops and says so.
-    for _ in 0..6 {
-        rig.changed("a.py");
-    }
-    rig.watcher.poll(&mut rig.source);
-    assert_eq!(rig.source.len(), 1);
-    assert_eq!(
-        rig.watcher.reliability(),
-        Reliability::Degraded(DegradedReason::TooManyEvents)
-    );
-}
-
 /// The racy rule covers every outcome that depends on what a file holds, not only a
 /// captured one: here a file over the size cap that shrinks within its timestamp tick.
 #[test]
@@ -427,34 +398,6 @@ fn a_given_root_that_resolves_elsewhere_is_an_error() {
     assert!(found.changes.is_empty());
 }
 
-/// A source that starts while the last rescan has failed does not hide the failure.
-#[test]
-fn a_start_after_a_failed_rescan_keeps_the_failure() {
-    let mut rig = Rig::cold("startfail", &[("a.py", "a = 1\n")], WatchLimits::default());
-    let failed = Reliability::Unknown(UnknownReason::RescanFailed);
-    // Never reconciled, and the first capture fails.
-    fs::create_dir(rig.root().join("policy.toml")).unwrap();
-    rig.watcher.reconcile(later()).unwrap_err();
-    assert_eq!(rig.watcher.reliability(), failed);
-    rig.source.push(SourceEvent::Started);
-    rig.watcher.poll(&mut rig.source);
-    assert_eq!(rig.watcher.reliability(), failed);
-
-    // Reconciled once, then a failure, then a restart.
-    fs::remove_dir(rig.root().join("policy.toml")).unwrap();
-    assert_eq!(rig.reconcile().reliability, Reliability::Trusted);
-    fs::create_dir(rig.root().join("policy.toml")).unwrap();
-    rig.watcher.rescan(later()).unwrap_err();
-    rig.source.push(SourceEvent::Started);
-    rig.watcher.poll(&mut rig.source);
-    assert_eq!(rig.watcher.reliability(), failed);
-    fs::remove_dir(rig.root().join("policy.toml")).unwrap();
-    let recovered = rig.reconcile();
-    assert_eq!(recovered.before, failed);
-    assert_eq!(recovered.scan, Scan::Full);
-    assert_eq!(recovered.reliability, Reliability::Trusted);
-}
-
 /// The policy file is replaced by a symlink and the only event is for another path.
 /// The look does not wait to be told: a tracked policy must still be a regular file.
 #[test]
@@ -525,72 +468,6 @@ fn an_excluded_directory_replaced_by_a_symlink_is_not_taken_as_excluded() {
     rig.write("target", "a file\n");
     rig.changed("target/out.py");
     assert_eq!(summary(&full(&mut rig).changes), ["~target"]);
-}
-
-/// A file that could not be read is as racy as one that could: it may become
-/// readable, or change, within the tick of the timestamp that was seen.
-#[test]
-fn a_racy_file_that_could_not_be_read_is_read_again() {
-    use std::os::unix::fs::PermissionsExt;
-    let stamp = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
-    let mut rig = Rig::cold(
-        "racylocked",
-        &[("locked.py", "secret = 1\n")],
-        WatchLimits::default(),
-    );
-    let file = rig.root().join("locked.py");
-    set_mtime(&file, stamp);
-    fs::set_permissions(&file, fs::Permissions::from_mode(0o000)).unwrap();
-    if fs::read(&file).is_ok() {
-        eprintln!("SKIPPED a_racy_file_that_could_not_be_read_is_read_again: running as root");
-        return;
-    }
-    rig.source.push(SourceEvent::Started);
-    rig.watcher.poll(&mut rig.source);
-    let now = stamp + Duration::from_secs(1);
-    rig.watcher.reconcile(now).unwrap();
-    assert_eq!(rig.watcher.pending().len(), 1);
-    // A look at the path finds it unreadable still, and keeps it pending.
-    let again = rig.watcher.reconcile(now).unwrap();
-    assert_eq!(again.scan, Scan::Paths(1));
-    assert!(again.changes.is_empty());
-    assert_eq!(rig.watcher.pending().len(), 1);
-    // Made readable: a change of mode does not move the modification time.
-    fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
-    assert_eq!(mtime(&file), stamp);
-    let found = rig.watcher.reconcile(now).unwrap();
-    assert_eq!(found.scan, Scan::Paths(1));
-    assert_eq!(summary(&found.changes), ["~locked.py"]);
-}
-
-/// The same for an entry that is not a regular file: within the tick of its
-/// timestamp it can be replaced by one.
-#[test]
-fn a_racy_entry_that_is_not_a_regular_file_is_looked_at_again() {
-    let mut rig = Rig::cold("racysocket", &[("a.py", "a = 1\n")], WatchLimits::default());
-    let old = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
-    set_mtime(&rig.root().join("a.py"), old);
-    let socket = rig.root().join("s.py");
-    drop(std::os::unix::net::UnixListener::bind(&socket).unwrap());
-    rig.source.push(SourceEvent::Started);
-    rig.watcher.poll(&mut rig.source);
-    let now = mtime(&socket) + Duration::from_secs(1);
-    rig.watcher.reconcile(now).unwrap();
-    let pending = |rig: &Rig| -> Vec<String> {
-        let paths = rig.watcher.pending().iter();
-        paths.map(|p| p.as_str().to_owned()).collect()
-    };
-    assert_eq!(pending(&rig), ["s.py"]);
-    let again = rig.watcher.reconcile(now).unwrap();
-    assert_eq!(again.scan, Scan::Paths(1));
-    assert!(again.changes.is_empty());
-    assert_eq!(pending(&rig), ["s.py"]);
-
-    fs::remove_file(&socket).unwrap();
-    rig.write("s.py", "s = 1\n");
-    let found = rig.watcher.reconcile(now).unwrap();
-    assert_eq!(found.scan, Scan::Paths(1));
-    assert_eq!(summary(&found.changes), ["~s.py"]);
 }
 
 /// Rewrites a file in place, through whatever names it has.
@@ -735,18 +612,6 @@ fn a_write_through_a_symlink_to_a_listed_file_hands_over() {
     rig.write("s.txt", "a = 3\n");
     rig.watcher.hint(Path::new("s.txt")).unwrap();
     assert_eq!(summary(&full(&mut rig).changes), ["~a.py"]);
-
-    // A symlink that leads nowhere, or out of the root, is only its own text.
-    let outside = rig.beside("outside.py");
-    fs::write(&outside, "outside\n").unwrap();
-    symlink("missing.py", rig.root().join("dangling")).unwrap();
-    symlink(&outside, rig.root().join("out")).unwrap();
-    rig.changed("dangling");
-    rig.changed("out");
-    let found = rig.reconcile();
-    assert_eq!(found.scan, Scan::Paths(2));
-    assert_eq!(summary(&found.changes), ["+dangling", "+out"]);
-    assert_fresh(&rig.watcher);
 }
 
 /// S1. The same through a symlink that lies below an excluded directory.
@@ -823,45 +688,6 @@ fn a_source_that_watches_another_directory_is_not_trusted() {
         Reliability::Trusted
     );
     assert_eq!(watcher.reconcile(later()).unwrap().scan, Scan::Paths(0));
-}
-
-/// A build writes more files below an excluded directory than may be pending. They
-/// are probes with a limit of their own, so the look at single paths survives it.
-#[test]
-fn a_burst_below_an_excluded_directory_does_not_use_up_the_pending_cap() {
-    let files = [("a.py", "a = 1\n"), ("target/keep.bin", "built\n")];
-    let mut rig = Rig::cold("e1", &files, WatchLimits::default());
-    rig.source = veryn_git::watch::QueueSource::new(8192);
-    rig.source.push(SourceEvent::Started);
-    rig.reconcile();
-    for n in 0..5000 {
-        rig.changed(&format!("target/obj/{n}.o"));
-    }
-    rig.write("a.py", "a = 2\n");
-    rig.changed("a.py");
-    rig.watcher.poll(&mut rig.source);
-    assert_eq!(rig.watcher.reliability(), Reliability::Trusted);
-    let found = rig.reconcile();
-    assert_eq!(found.scan, Scan::Paths(5001));
-    assert_eq!(summary(&found.changes), ["~a.py"]);
-
-    // The probes have a limit too, and passing it costs one full capture.
-    let limits = WatchLimits {
-        max_probe_paths: 10,
-        ..WatchLimits::default()
-    };
-    let mut rig = Rig::cold("e1cap", &files, limits);
-    rig.source.push(SourceEvent::Started);
-    rig.reconcile();
-    for n in 0..11 {
-        rig.changed(&format!("target/obj/{n}.o"));
-    }
-    rig.watcher.poll(&mut rig.source);
-    assert_eq!(
-        rig.watcher.reliability(),
-        Reliability::Degraded(DegradedReason::TooManyPaths)
-    );
-    assert!(rig.watcher.probes().is_empty());
 }
 
 /// A removed excluded directory is known by a probe below it, even when a probe for
