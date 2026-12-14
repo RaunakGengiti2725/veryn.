@@ -4,6 +4,7 @@ mod diff;
 mod gcc;
 mod hook;
 mod init;
+mod links;
 mod project;
 mod receipts;
 mod sarif;
@@ -179,6 +180,9 @@ fn write_report(options: Options<'_>) -> Result<(), Box<dyn std::error::Error>> 
 
 fn main() -> ExitCode {
     let args: Vec<_> = env::args_os().skip(1).collect();
+    if args.first().is_some_and(|command| command == "links") {
+        return links::main(&args[1..]);
+    }
     if args.first().is_some_and(|command| command == "diff") {
         return diff::main(&args[1..]);
     }
@@ -210,6 +214,7 @@ fn main() -> ExitCode {
         eprintln!("{}", diff::USAGE);
         eprintln!("{}", view::USAGE);
         eprintln!("{}", init::USAGE);
+        eprintln!("{}", links::USAGE);
         eprintln!("{}", receipts::USAGE);
         eprintln!("{}", statusline::USAGE);
         return ExitCode::from(64);
