@@ -25,7 +25,8 @@
 //!
 //! Tree paths are data only. Nothing here opens a worktree file, so a tree naming
 //! `../x` or `.git/config` cannot cause a read outside the root; a path no checkout
-//! could create (an empty, `.` or `..` segment, or the same path twice) is an error.
+//! could create (an empty, `.` or `..` segment, the same path twice, or a path that is
+//! also a directory of another) is an error.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -49,18 +50,30 @@ pub(crate) struct Base {
     pub(crate) gitlinks: BTreeSet<CapturedPath>,
 }
 
+/// The policy file to look for in the tree.
+pub(crate) struct BasePolicy<'a> {
+    /// The policy path as requested; the base policy carries it.
+    pub(crate) path: &'a RepoPath,
+    /// The raw tree path that is the policy file: the spelling of the directory entry
+    /// the worktree capture resolved `path` to, which on a case-insensitive
+    /// filesystem can differ from `path` in case. Directory capture identifies the
+    /// policy by that entry, so the base must as well.
+    pub(crate) spelling: &'a [u8],
+}
+
 /// Builds the base for `head`. The worktree capture supplies only the administrative
 /// `.git` entry.
 pub(crate) fn build(
     git: &Git,
     head: &Head,
     (worktree, worktree_links): (&ProjectSnapshot, &LinkTargets),
-    policy: &RepoPath,
+    policy: &BasePolicy<'_>,
     options: &ProjectOptions,
 ) -> Result<Base, GitError> {
     let mut listing = Listing::default();
     if let Some(commit) = head.commit() {
         let entries = tree::list(git, commit)?;
+        check_paths(&entries)?;
         let mut blobs = Blobs::open(git)?;
         for entry in &entries {
             listing.add(entry, &mut blobs, policy, options)?;
@@ -84,6 +97,26 @@ pub(crate) fn build(
     })
 }
 
+/// Refuses a tree no checkout could create: the same path twice, or a path that is
+/// also a directory of another path (a file `a` beside `a/b`).
+fn check_paths(entries: &[TreeEntry]) -> Result<(), GitError> {
+    let mut paths = BTreeSet::new();
+    for entry in entries {
+        if !paths.insert(entry.path.as_slice()) {
+            return Err(GitError::TreePath(CapturedPath::from_bytes(&entry.path)));
+        }
+    }
+    for entry in entries {
+        let is_separator = |(at, byte): (usize, &u8)| (*byte == b'/').then_some(at);
+        for at in entry.path.iter().enumerate().filter_map(is_separator) {
+            if entry.path.get(..at).is_some_and(|dir| paths.contains(dir)) {
+                return Err(GitError::TreePath(CapturedPath::from_bytes(&entry.path)));
+            }
+        }
+    }
+    Ok(())
+}
+
 #[derive(Default)]
 struct Listing {
     policy: Option<PolicySource>,
@@ -98,7 +131,7 @@ impl Listing {
         &mut self,
         entry: &TreeEntry,
         blobs: &mut Blobs,
-        policy: &RepoPath,
+        policy: &BasePolicy<'_>,
         options: &ProjectOptions,
     ) -> Result<(), GitError> {
         let key = CapturedPath::from_bytes(&entry.path);
@@ -121,9 +154,8 @@ impl Listing {
 
         // The policy is captured wherever it is, as directory capture reads it before
         // the walk; an excluded directory above it is still listed.
-        let is_policy = self.policy.is_none()
-            && entry.path == policy.as_str().as_bytes()
-            && self.capture_policy(entry, blobs, policy, options)?;
+        let is_policy = entry.path == policy.spelling
+            && self.capture_policy(entry, blobs, policy.path, options)?;
         if let Some(depth) = directories.iter().position(|name| excluded(name)) {
             let top = segments.get(..=depth).unwrap_or(&segments).join(&b'/');
             self.excluded_dirs.insert(CapturedPath::from_bytes(&top));
@@ -173,9 +205,7 @@ impl Listing {
                 }
             }
         };
-        if self.entries.insert(key.clone(), listed).is_some() {
-            return Err(GitError::TreePath(key));
-        }
+        self.entries.insert(key, listed);
         Ok(())
     }
 

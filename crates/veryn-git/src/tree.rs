@@ -110,6 +110,10 @@ pub(crate) fn parse(output: &[u8]) -> Result<Vec<TreeEntry>, GitError> {
 }
 
 /// Reads blobs through one `git cat-file --batch` process, one request at a time.
+///
+/// Each blob is a pipe round-trip, which dominates the base of a large repository
+/// (about 40 s for 200,000 files in a debug build). Sending requests ahead of the
+/// answers is the obvious follow-up; it is not done yet.
 pub(crate) struct Blobs(Batch);
 
 impl Blobs {

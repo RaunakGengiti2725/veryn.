@@ -8,7 +8,8 @@
 //!   files opened). Untracked and ignored files are part of it: `.gitignore` hides
 //!   nothing, because hiding a file from analysis must never be silent.
 //! - the **base**: the `HEAD` tree as a snapshot, built from git objects alone. On a
-//!   clean checkout it equals the snapshot.
+//!   clean, full checkout it equals the snapshot. (A sparse checkout is not full: the
+//!   files git left out are tombstones.)
 //! - the **overlay**: the replacements and tombstones that turn the base into the
 //!   snapshot, computed by comparing captured content, never stat data.
 //!
@@ -48,8 +49,8 @@
 //! Capture needs three read-only operations (resolve `HEAD`, list one tree, read
 //! blobs), so this crate runs the user's `git` instead: no new dependency, no mapping
 //! in this process, and git's own object and ref code. The cost is that `git` 2.45 or
-//! newer must be on `PATH`; otherwise capture fails with [`GitError::GitUnavailable`]
-//! or [`GitError::UnsupportedGit`]. All process handling is in one private module
+//! newer must be in an absolute `PATH` entry outside the capture root; otherwise capture
+//! fails with [`GitError::GitUnavailable`] or [`GitError::UnsupportedGit`]. All process handling is in one private module
 //! (`git`), so the choice can be reversed without touching capture.
 //!
 //! # How git is run
@@ -61,24 +62,47 @@
 //!   `cat-file --batch` are run. None reads the index, the worktree or attributes.
 //!   `status`, `diff-files` and `ls-files` are never run; the worktree is compared with
 //!   `HEAD` by this crate, from bytes it reads itself.
-//! - The environment is empty except `PATH` and a fixed list: no user or system
+//! - Git itself is never taken from the repository. It is resolved once to an absolute
+//!   path from the absolute `PATH` entries outside the capture root; relative and
+//!   empty entries, which would resolve inside the repository git runs in, are
+//!   ignored, and git's own `PATH` holds only the entries that were kept.
+//! - The environment is empty except that `PATH` and a fixed list: no user or system
 //!   configuration, no lazy fetch, no replace objects, no optional locks, no prompt.
 //!   Nothing is inherited, so `GIT_DIR` or `GIT_INDEX_FILE` exported by a hook cannot
 //!   redirect a capture.
-//! - Every command carries `core.fsmonitor=false`, `core.hooksPath=/dev/null` and
+//! - Every command carries `core.fsmonitor=false`, a hooks path that holds no hooks and
 //!   `protocol.allow=never`, which override the repository's configuration.
+//!   Repository-derived arguments follow `--end-of-options`.
+//! - The git directory and the object store must be the worktree's own: a real
+//!   `<root>/.git` directory, or a linked worktree its repository points back to, with
+//!   no object alternates. Anything else is [`GitError::ExternalGitDir`] or
+//!   [`GitError::ExternalObjectStore`], so the base cannot be filled from another
+//!   repository. A submodule's own worktree is refused as a capture root for the same
+//!   reason.
 //! - `HEAD` is resolved to an object name once and every later read names that object.
 //! - Output kept in memory is bounded, and a blob is read only after git has confirmed
 //!   the size its tree lists. A failed, killed or unintelligible command is a typed
 //!   error.
+//! - Every git process has a deadline ([`COMMAND_DEADLINE`], [`LISTING_DEADLINE`],
+//!   [`BLOB_DEADLINE`]), because a repository can make git block forever, for example
+//!   with a FIFO where git expects a file. At the deadline the process is killed and
+//!   reaped and the capture fails with [`GitError::Timeout`]. This is the one place the
+//!   crate consults a clock: an external process cannot be bounded by counting work.
+//!   The deadline can only produce an error, never a result, and no time value reaches
+//!   any output.
 //!
 //! Nothing is ever written. Git's ownership check (`safe.directory`) stays in force; a
 //! repository git refuses to open is reported as [`GitError::NotARepository`].
 //!
-//! Residual risks: the repository's own configuration is still read by git and can
-//! change what git reads (`core.worktree`, `include.path`, object alternates). That can
-//! change the base, never the worktree snapshot, which this crate reads itself inside
-//! the canonical root.
+//! Residual risks:
+//! - Git still parses the repository's own configuration, including files named by
+//!   `include.path`, which may lie outside the root. Nothing in it is executed by the
+//!   commands above, and it cannot move the git directory or the object store past the
+//!   checks above; it is read as configuration only.
+//! - A git process blocked on a hostile file is killed at its deadline, but not if
+//!   this process dies first; it is then left behind.
+//! - The worktree snapshot never depends on git: this crate reads it itself, inside
+//!   the canonical root.
 #![cfg_attr(
     not(test),
     deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)

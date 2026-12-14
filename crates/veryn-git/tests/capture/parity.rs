@@ -291,3 +291,42 @@ fn the_size_cap_applies_to_blobs() {
         ProjectEntry::Captured(_)
     ));
 }
+
+/// Whether the filesystem holding `dir` treats names that differ only in case as one.
+fn case_insensitive(dir: &Path) -> bool {
+    write(dir, "CaseProbe", "");
+    let folded = dir.join("caseprobe").exists();
+    std::fs::remove_file(dir.join("CaseProbe")).unwrap();
+    folded
+}
+
+/// The policy is committed as `Policy.toml` and asked for as `policy.toml`. Where the
+/// filesystem folds case, directory capture reads that file as the policy and does not
+/// list it, so the base must find it in the tree under its committed spelling. Where
+/// it does not, there is no policy on either side and the file is an ordinary entry.
+/// Both ways a clean checkout has an empty overlay.
+#[test]
+fn a_policy_spelled_in_another_case_keeps_a_clean_checkout_clean() {
+    let sandbox = Sandbox::new("policy-case");
+    let folds = case_insensitive(&sandbox.path(""));
+    let root = sandbox.init("r");
+    write(&root, "Policy.toml", "version = 1\n");
+    write(&root, "src/app.ts", "export {};\n");
+    sandbox.commit_all(&root, "tree");
+    assert_eq!(sandbox.git(&root, &["status", "--porcelain"]), "");
+
+    let expected = directory(&root);
+    let captured = git_capture(&root);
+    assert_same(captured.snapshot(), &expected);
+    assert_same(captured.base(), &expected);
+    assert!(captured.overlay().is_empty(), "{:?}", captured.overlay());
+    if folds {
+        let policy = captured.base().policy().unwrap();
+        assert_eq!(policy.path().as_str(), "policy.toml");
+        assert_eq!(&**policy.text(), "version = 1\n");
+        assert!(!captured.base().entries().contains_key(&key("Policy.toml")));
+    } else {
+        assert_eq!(captured.base().policy(), None);
+        assert!(captured.base().entries().contains_key(&key("Policy.toml")));
+    }
+}

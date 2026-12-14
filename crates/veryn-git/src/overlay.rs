@@ -9,8 +9,8 @@
 //! - a *tombstone* for every path the base has and the worktree does not.
 //!
 //! Applying the overlay to the base gives back the worktree snapshot exactly
-//! ([`Overlay::apply`]), and the overlay is empty exactly when nothing analysis can
-//! see differs from `HEAD`.
+//! ([`Overlay::apply`]), and an empty overlay means nothing analysis can see differs
+//! from `HEAD`.
 //!
 //! Items are compared as captured, never by `(mtime, size, inode)`: a grammar-route
 //! file by the bytes read from the worktree against the bytes of its blob, a symlink
@@ -22,6 +22,11 @@
 //! - Bytes are raw on both sides. Git's end-of-line conversion and clean/smudge
 //!   filters are not applied, so a file the checkout rewrote (`core.autocrlf`, LFS)
 //!   is a replacement although `git status` calls it clean.
+//! - A symlink whose text could not be read, or is longer than
+//!   [`MAX_LINK_TARGET_BYTES`], is always a replacement, even when the base has the
+//!   same entry: an unknown text is never assumed equal.
+//! - A file git leaves out of the worktree on purpose (sparse checkout) is a tombstone
+//!   like any other missing file. The overlay describes the disk, not git's intent.
 //! - An entry that capture lists without opening (documentation, metadata, unknown
 //!   suffixes) is compared by its route, so editing it produces no replacement.
 
@@ -84,6 +89,20 @@ pub enum Replacement {
     Policy(PolicySource),
 }
 
+impl Replacement {
+    /// A symlink whose text is not known. It is never equal to anything, itself
+    /// included: two unknown texts cannot be shown to be the same.
+    fn is_unread_link(&self) -> bool {
+        matches!(
+            self,
+            Self::Entry {
+                entry: ProjectEntry::Symlink(_),
+                link: None
+            }
+        )
+    }
+}
+
 /// Why an overlay cannot be applied to a base.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum OverlayError {
@@ -118,7 +137,7 @@ impl Overlay {
             .collect();
         let replacements = worktree
             .into_iter()
-            .filter(|(path, item)| base.get(path) != Some(item))
+            .filter(|(path, item)| base.get(path) != Some(item) || item.is_unread_link())
             .collect();
         Self {
             replacements,
@@ -293,9 +312,19 @@ mod tests {
         };
         assert_eq!(link.bytes(), b"new");
         assert_eq!(link.digest(), ContentDigest::of_bytes(b"new"));
-        // Unreadable text on one side is a difference too.
+        // Unreadable text is a difference: on one side, and on both.
         let unread = LinkTargets::new();
-        assert!(!Overlay::between((&snapshot, &old), (&snapshot, &unread)).is_empty());
+        for base in [&old, &unread] {
+            let overlay = Overlay::between((&snapshot, base), (&snapshot, &unread));
+            assert_eq!(
+                overlay.replacements().get(&path),
+                Some(&Replacement::Entry {
+                    entry: ProjectEntry::Symlink(Route::Unknown { suffix: None }),
+                    link: None
+                })
+            );
+            assert_eq!(overlay.apply(&snapshot).unwrap(), snapshot);
+        }
     }
 
     #[test]

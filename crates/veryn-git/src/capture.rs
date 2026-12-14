@@ -8,7 +8,7 @@ use veryn_core::id::RepoPath;
 use veryn_core::snapshot::{CapturedPath, ProjectEntry, ProjectSnapshot};
 use veryn_store::capture::{self, ProjectOptions};
 
-use crate::base;
+use crate::base::{self, BasePolicy};
 use crate::error::GitError;
 use crate::git::Runtime;
 use crate::overlay::{LinkTarget, LinkTargets, MAX_LINK_TARGET_BYTES, Overlay};
@@ -103,11 +103,15 @@ pub fn capture(
 ) -> Result<GitCapture, GitError> {
     let snapshot = capture::project(repository.root(), policy, options)?;
     let link_targets = read_links(repository.root(), &snapshot);
+    let spelling = policy_spelling(repository.root(), policy, &snapshot);
     let base = base::build(
         repository.git(),
         repository.head(),
         (&snapshot, &link_targets),
-        policy,
+        &BasePolicy {
+            path: policy,
+            spelling: &spelling,
+        },
         options,
     )?;
     let overlay = Overlay::between((&base.snapshot, &base.links), (&snapshot, &link_targets));
@@ -165,4 +169,23 @@ fn nested_repositories(snapshot: &ProjectSnapshot) -> BTreeSet<CapturedPath> {
             Some(CapturedPath::from_bytes(parent))
         })
         .collect()
+}
+
+/// The path, relative to the root, of the directory entry the captured policy file
+/// is: `policy` itself, unless the filesystem resolved it to another spelling (case on
+/// a case-insensitive filesystem). Without a captured policy it is `policy`.
+fn policy_spelling(root: &Path, policy: &RepoPath, snapshot: &ProjectSnapshot) -> Vec<u8> {
+    let requested = policy.as_str().as_bytes().to_vec();
+    if snapshot.policy().is_none() {
+        return requested;
+    }
+    // Directory capture has checked that no component of the path is a symlink, so
+    // resolving it changes spelling only.
+    let Ok(resolved) = fs::canonicalize(root.join(policy.as_str())) else {
+        return requested;
+    };
+    match resolved.strip_prefix(root) {
+        Ok(relative) => relative.as_os_str().as_encoded_bytes().to_vec(),
+        Err(_) => requested,
+    }
 }

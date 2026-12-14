@@ -331,3 +331,28 @@ fn editing_an_unopened_file_is_not_a_replacement() {
     let captured = checked(&root);
     assert!(captured.overlay().is_empty(), "{:?}", captured.overlay());
 }
+
+/// Git leaves the files outside a sparse checkout off the disk on purpose. The overlay
+/// describes the disk, so they are tombstones, although `git status` is clean.
+#[test]
+fn files_left_out_by_a_sparse_checkout_are_tombstones() {
+    let sandbox = Sandbox::new("sparse");
+    let root = repository(&sandbox);
+    write(&root, "docs/guide.ts", "export const guide = 1;\n");
+    sandbox.commit_all(&root, "docs");
+    sandbox.git(&root, &["sparse-checkout", "set", "docs"]);
+    assert_eq!(sandbox.git(&root, &["status", "--porcelain"]), "");
+    assert!(!root.join("src").exists());
+
+    let captured = checked(&root);
+    assert_eq!(
+        tombstones(&captured),
+        ["src/alias.ts", "src/app.ts", "src/lib.ts"]
+    );
+    assert_eq!(replaced(&captured), [""; 0]);
+    assert!(captured.base().entries().contains_key(&key("src/app.ts")));
+    assert_eq!(
+        text(&captured, "docs/guide.ts"),
+        "export const guide = 1;\n"
+    );
+}

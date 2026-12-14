@@ -321,3 +321,66 @@ fn a_missing_object_never_triggers_a_fetch() {
     let _ = sandbox.git_with_input(&root, &["cat-file", "-p", id.trim()], b"");
     assert!(marker.exists(), "the promisor remote was never live");
 }
+
+/// Writes a tree object from `(mode, name, object)` triples exactly as given, with no
+/// sorting or checking, so it can hold what no index could.
+fn raw_tree(sandbox: &Sandbox, root: &Path, entries: &[(&str, &str, &str)]) -> String {
+    let mut bytes = Vec::new();
+    for (mode, name, id) in entries {
+        bytes.extend_from_slice(format!("{mode} {name}\0").as_bytes());
+        for pair in id.as_bytes().chunks(2) {
+            let digits = std::str::from_utf8(pair).unwrap();
+            bytes.push(u8::from_str_radix(digits, 16).unwrap());
+        }
+    }
+    let output = sandbox.git_with_input(
+        root,
+        &["hash-object", "-t", "tree", "-w", "--literally", "--stdin"],
+        &bytes,
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).unwrap().trim().to_owned()
+}
+
+/// A tree with a file `a` and a directory `a`, and trees naming one path twice. No
+/// checkout can hold either, so the base refuses them, the policy path included.
+#[test]
+fn a_path_that_is_both_a_file_and_a_directory_is_an_error() {
+    let sandbox = Sandbox::new("file-and-dir");
+    let root = repository(&sandbox);
+    let id = blob(&sandbox, &root, b"export const a = 1;\n");
+    let inner = mktree(
+        &sandbox,
+        &root,
+        format!("100644 blob {id}\tb.ts\0").as_bytes(),
+    );
+
+    let both = raw_tree(
+        &sandbox,
+        &root,
+        &[("100644", "a", &id), ("40000", "a", &inner)],
+    );
+    commit_tree(&sandbox, &root, &both);
+    assert_eq!(
+        capture(&root).unwrap_err(),
+        GitError::TreePath(key("a/b.ts"))
+    );
+
+    for name in ["twice.ts", "README.md", "policy.toml"] {
+        let twice = raw_tree(
+            &sandbox,
+            &root,
+            &[("100644", name, &id), ("100644", name, &id)],
+        );
+        commit_tree(&sandbox, &root, &twice);
+        assert_eq!(
+            capture(&root).unwrap_err(),
+            GitError::TreePath(key(name)),
+            "{name}"
+        );
+    }
+}
