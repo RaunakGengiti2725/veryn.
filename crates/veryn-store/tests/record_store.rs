@@ -53,7 +53,8 @@ fn key(text: &str) -> ContentDigest {
     ContentDigest::of_bytes(text.as_bytes())
 }
 
-/// Names of every file below the store's shard directories.
+/// Names of every file below the store's directories: its shards and its temp
+/// directory.
 fn record_dir_entries(root: &Path) -> Vec<String> {
     let mut names = Vec::new();
     for shard in fs::read_dir(root).unwrap() {
@@ -289,11 +290,12 @@ fn a_file_over_the_limit_is_invalid_and_not_read() {
     assert_eq!(store.get(&key("k")), Lookup::Hit(b"12345".to_vec()));
 }
 
-/// Plants a file that looks like a crashed writer's temp file next to `key`'s record.
+/// Plants a file that looks like a crashed writer's temp file in the store's temp
+/// directory.
 fn plant_temp_file(store: &Store, key: &ContentDigest) -> PathBuf {
-    let shard = store.record_path(key).parent().unwrap().to_path_buf();
-    fs::create_dir_all(&shard).unwrap();
-    let path = shard.join(format!(".tmp-{}-0", std::process::id()));
+    let record = store.record_path(key);
+    let root = record.parent().and_then(Path::parent).unwrap();
+    let path = root.join("tmp").join(format!("{}-0", std::process::id()));
     fs::write(&path, b"half a rec").unwrap();
     path
 }
@@ -332,6 +334,7 @@ fn leftover_temp_files_are_removed_only_when_nobody_else_has_the_store_open() {
     let alone = open(dir.path());
     assert!(!temp.exists());
     assert_eq!(alone.get(&key("k")), Lookup::Hit(b"value".to_vec()));
+    // Three records, and nothing left in the temp directory.
     assert_eq!(record_dir_entries(dir.path()).len(), 3);
 }
 

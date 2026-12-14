@@ -46,13 +46,25 @@
 //! directory; the size and file-type checks are repeated on the open handle, and the
 //! digest check does not depend on the path at all.
 //!
+//! # Layout
+//!
+//! Under the store root: `LOCK`, the lock file; `tmp/`, in-flight temp files; and one
+//! directory per two-hex-digit prefix holding the records whose key starts with it,
+//! each named by the key's 64 hex digits. The store creates, reads, and deletes nothing
+//! else. Other files in the root are ignored.
+//!
 //! # Writes
 //!
-//! [`Store::put`] writes a uniquely named temp file in the record's own directory,
-//! flushes it, renames it over the record path, and flushes the directory. A crash
-//! leaves the old record or the new one. A temp file left by a crash is never read (its
-//! name is not a record name) and is deleted the next time the store is opened with
-//! nobody else using it.
+//! [`Store::put`] writes a uniquely named temp file in `tmp/`, flushes it, renames it
+//! over the record path, and flushes the record's directory. `tmp/` is inside the root,
+//! so it is on the same file system and the rename is atomic: a reader or a crash sees
+//! the old record or the new one. Keeping temp files in one directory, instead of
+//! beside each record, means cleanup looks at a single directory that only the store
+//! writes to, however many records exist.
+//!
+//! A writer holds an exclusive lock on its temp file from creation until the rename.
+//! That lock, not the file's name or age, is what marks a temp file as in use; the
+//! kernel releases it when the writer exits or dies.
 //!
 //! Writing a key twice with the same payload writes identical bytes, so it is
 //! idempotent. Writing a key with a *different* payload replaces the record: **the last
@@ -64,7 +76,7 @@
 //! computation is not deterministic; that is the caller's bug to detect, and the
 //! Phase B differential harness is what looks for it.
 //!
-//! # Locking
+//! # Locking and cleanup
 //!
 //! The store has one lock file, `LOCK`, locked with `std::fs::File::lock` and friends.
 //!
@@ -73,13 +85,27 @@
 //!   cannot collide (unique temp names, atomic rename) and readers verify what they
 //!   read.
 //! * The lock is taken **exclusive** only inside [`Store::open`], without waiting, to
-//!   learn that nobody else has the store open. Only then is it safe to delete temp
-//!   files, because none of them can belong to a writer that is still running. If the
-//!   store is in use, the open skips the cleanup and proceeds.
+//!   learn that nobody else has the store open. Only then does the open clean up. If
+//!   the store is in use, the open skips the cleanup and proceeds.
 //!
 //! So the lock does not serialize access; it answers "is anyone else here?" for
 //! maintenance. Later maintenance that removes records (garbage collection) must take
 //! it exclusive in the same way.
+//!
+//! Cleanup deletes exactly this: an entry directly inside `tmp/` whose name is
+//! `<digits>-<digits>` (the only names the store generates), that is a regular file,
+//! and whose lock can be taken. It does not enter any other directory, does not follow
+//! symlinks, and does not delete anything with another name or type. If `tmp` itself is
+//! a symlink or a file, the store refuses to open.
+//!
+//! `LOCK` must not be deleted or replaced while any process has the store open. If it
+//! is, a later opener locks a different file from the one the running stores hold, so
+//! it believes it is alone and runs cleanup while they are writing. Nothing is
+//! corrupted and no record is lost: the per-file locks keep cleanup away from temp
+//! files in use, and a writer whose temp file disappears anyway (it can be deleted in
+//! the instant between its creation and its lock) writes it again, up to a fixed number
+//! of times before reporting [`StoreError::TempRemoved`]. An opener also checks that
+//! the file it locked is still the one at the lock path, and starts over if not.
 //!
 //! # Plain files or redb (decision L7)
 //!

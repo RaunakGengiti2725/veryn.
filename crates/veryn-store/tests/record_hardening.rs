@@ -56,6 +56,11 @@ fn key(text: &str) -> ContentDigest {
     ContentDigest::of_bytes(text.as_bytes())
 }
 
+/// How many entries are in the store's temp directory.
+fn temp_file_count(root: &Path) -> usize {
+    fs::read_dir(root.join("tmp")).unwrap().count()
+}
+
 fn is_invalid(lookup: &Lookup) -> bool {
     matches!(lookup, Lookup::Invalid(_))
 }
@@ -225,12 +230,7 @@ fn a_directory_at_a_record_path_is_invalid() {
         Lookup::Invalid(InvalidReason::NotRegularFile)
     );
     // The failed write left no temp file behind.
-    let leftovers: Vec<_> = fs::read_dir(other.parent().unwrap())
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name())
-        .filter(|name| name.to_str().unwrap().starts_with(".tmp-"))
-        .collect();
-    assert_eq!(leftovers, Vec::<std::ffi::OsString>::new());
+    assert_eq!(temp_file_count(dir.path()), 0);
 }
 
 /// Opening a FIFO for reading blocks until a writer appears, so if the store opened
@@ -298,13 +298,7 @@ fn a_symlinked_shard_directory_is_neither_read_nor_written_through() {
         Err(StoreError::ShardNotDirectory)
     );
     assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 1);
-
-    // Opening the store alone sweeps temp files, and that does not follow the link.
-    let bait = outside.path().join(".tmp-1-1");
-    fs::write(&bait, b"not ours").unwrap();
-    drop(store);
-    drop(open(dir.path()));
-    assert!(bait.exists());
+    assert_eq!(temp_file_count(dir.path()), 0);
 }
 
 #[test]
@@ -428,6 +422,7 @@ fn concurrent_writers_of_one_key_leave_one_whole_record() {
     // No temp file outlives its writer.
     let shard = store.record_path(&key("k")).parent().unwrap().to_path_buf();
     assert_eq!(fs::read_dir(shard).unwrap().count(), 1);
+    assert_eq!(temp_file_count(dir.path()), 0);
 }
 
 #[test]

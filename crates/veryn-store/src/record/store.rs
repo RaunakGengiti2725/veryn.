@@ -16,8 +16,21 @@ pub const DEFAULT_MAX_PAYLOAD_BYTES: u64 = 64 * 1024 * 1024;
 /// Name of the lock file directly under the store root.
 const LOCK_FILE: &str = "LOCK";
 
-/// Prefix of in-flight temp files. No record name starts with it: record names are hex.
-const TEMP_PREFIX: &str = ".tmp-";
+/// Name of the directory, directly under the store root, that holds in-flight temp
+/// files. It is on the same file system as the shards, so moving a finished temp file
+/// to its record path is one atomic rename. No shard has this name: shards are two hex
+/// digits.
+const TEMP_DIR: &str = "tmp";
+
+/// How many temp names a writer tries before giving up. Each name is new, so a
+/// collision needs debris from a crashed process whose id was reused.
+const TEMP_NAME_ATTEMPTS: u32 = 1000;
+
+/// How many times a write starts over when its temp file is deleted under it.
+const PUT_ATTEMPTS: u32 = 8;
+
+/// How many times opening starts over when the lock file is replaced under it.
+const LOCK_ATTEMPTS: u32 = 8;
 
 /// Makes temp names unique among the threads of this process.
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -50,6 +63,16 @@ pub enum StoreError {
     /// The lock file could not be opened or locked.
     #[error("store lock cannot be taken: {0}")]
     Lock(io::ErrorKind),
+    /// The lock file was deleted or replaced every time it was opened. Something is
+    /// removing it, which the store does not allow.
+    #[error("store lock file keeps being replaced")]
+    LockReplaced,
+    /// The temp directory path is a symlink or a file.
+    #[error("store temp directory is not a real directory")]
+    TempDirNotDirectory,
+    /// The temp directory could not be created.
+    #[error("cannot create store temp directory: {0}")]
+    CreateTempDir(io::ErrorKind),
     /// The payload is larger than the store's limit, so it could never be read back.
     #[error("payload is {len} bytes; the store's limit is {max}")]
     PayloadTooLarge {
@@ -65,9 +88,14 @@ pub enum StoreError {
     /// The shard directory could not be created.
     #[error("cannot create record shard directory: {0}")]
     CreateShard(io::ErrorKind),
-    /// The temp file could not be created.
+    /// The temp file could not be created or locked. `AlreadyExists` means every name
+    /// tried was taken.
     #[error("cannot create temp file: {0}")]
     CreateTemp(io::ErrorKind),
+    /// The temp file was deleted before it could be moved into place, on every attempt.
+    /// Something other than this store is deleting files in its temp directory.
+    #[error("temp file was removed before the record could be moved into place")]
+    TempRemoved,
     /// The record bytes could not be written or flushed to disk.
     #[error("cannot write record: {0}")]
     Write(io::ErrorKind),
@@ -97,8 +125,8 @@ impl Store {
     /// this analyzer version.
     ///
     /// Takes the store lock shared and keeps it. If no other process or `Store` has the
-    /// store open at that moment, leftover temp files from crashed writers are removed
-    /// first. Blocks only while another opener is doing that cleanup.
+    /// store open at that moment, temp files left by crashed writers are removed first.
+    /// Blocks only while another opener is doing that cleanup.
     pub fn open(root: &Path, analyzer_version: AnalyzerVersion) -> Result<Self, StoreError> {
         let kind = |error: io::Error| error.kind();
         fs::create_dir_all(root)
@@ -112,33 +140,7 @@ impl Store {
             return Err(StoreError::RootNotDirectory);
         }
 
-        let lock_path = root.join(LOCK_FILE);
-        match fs::symlink_metadata(&lock_path) {
-            Ok(metadata) if !metadata.is_file() => return Err(StoreError::LockNotRegularFile),
-            Ok(_) => {}
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(StoreError::Lock(error.kind())),
-        }
-        let lock = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(&lock_path)
-            .map_err(kind)
-            .map_err(StoreError::Lock)?;
-        match lock.try_lock() {
-            // Exclusive: nobody else has the store open, so no write is in flight and
-            // every temp file is debris.
-            Ok(()) => {
-                remove_temp_files(&root);
-                lock.unlock().map_err(kind).map_err(StoreError::Lock)?;
-            }
-            Err(TryLockError::WouldBlock) => {}
-            Err(TryLockError::Error(error)) => return Err(StoreError::Lock(error.kind())),
-        }
-        lock.lock_shared().map_err(kind).map_err(StoreError::Lock)?;
-
+        let lock = open_lock(&root)?;
         Ok(Self {
             root,
             _lock: lock,
@@ -224,9 +226,9 @@ impl Store {
 
     /// Writes the record for `key`, replacing whatever is at its path.
     ///
-    /// The bytes go to a temp file in the record's own directory, are flushed to disk,
-    /// and are renamed over the record path; then the directory is flushed. A reader or
-    /// a crash sees the old record or the new one, never a mixture.
+    /// The bytes go to a new temp file in the store's temp directory, are flushed to
+    /// disk, and are renamed over the record path; then the record's directory is
+    /// flushed. A reader or a crash sees the old record or the new one, never a mixture.
     pub fn put(&self, key: &ContentDigest, payload: &[u8]) -> Result<(), StoreError> {
         let len = payload.len() as u64;
         if len > self.max_payload_bytes {
@@ -240,24 +242,38 @@ impl Store {
         self.ensure_shard(shard)?;
 
         let bytes = encode(key, &self.analyzer_version, payload);
-        let (temp_path, mut temp) = create_temp(shard)?;
-        let written = temp
-            .write_all(&bytes)
-            .and_then(|()| temp.sync_all())
-            .map_err(|error| StoreError::Write(error.kind()))
-            .and_then(|()| {
-                // A directory squatting on the record path would make the rename fail.
-                // Only an empty one can be removed; otherwise the rename reports it.
-                if fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.is_dir()) {
-                    let _ = fs::remove_dir(&path);
+        let temp_dir = self.root.join(TEMP_DIR);
+        for _ in 0..PUT_ATTEMPTS {
+            let (temp_path, mut temp) = create_temp(&temp_dir)?;
+            let written = temp
+                .write_all(&bytes)
+                .and_then(|()| temp.sync_all())
+                .map_err(|error| StoreError::Write(error.kind()));
+            if let Err(error) = written {
+                let _ = fs::remove_file(&temp_path);
+                return Err(error);
+            }
+            // A directory squatting on the record path would make the rename fail.
+            // Only an empty one can be removed; otherwise the rename reports it.
+            if fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.is_dir()) {
+                let _ = fs::remove_dir(&path);
+            }
+            // `temp` stays open, and so locked, until the rename is done.
+            match fs::rename(&temp_path, &path) {
+                Ok(()) => return sync_dir(shard),
+                // The temp file is gone: it was deleted between its creation and its
+                // lock, or by something that ignores the lock. Write it again.
+                Err(error)
+                    if error.kind() == io::ErrorKind::NotFound
+                        && is_missing(&temp_path)
+                        && !is_missing(shard) => {}
+                Err(error) => {
+                    let _ = fs::remove_file(&temp_path);
+                    return Err(StoreError::Rename(error.kind()));
                 }
-                fs::rename(&temp_path, &path).map_err(|error| StoreError::Rename(error.kind()))
-            });
-        if written.is_err() {
-            let _ = fs::remove_file(&temp_path);
+            }
         }
-        written?;
-        sync_dir(shard)
+        Err(StoreError::TempRemoved)
     }
 
     /// The payload for `key`: the stored one if it verifies, otherwise the result of
@@ -317,49 +333,143 @@ fn hex(bytes: &[u8; 32]) -> String {
     out
 }
 
-/// Creates a new temp file in `dir` that no other writer is using.
+/// Opens and locks the store's lock file, removing stale temp files if nobody else
+/// has the store open. Returns the handle holding the shared lock.
+fn open_lock(root: &Path) -> Result<File, StoreError> {
+    let lock_error = |error: io::Error| StoreError::Lock(error.kind());
+    let lock_path = root.join(LOCK_FILE);
+    for _ in 0..LOCK_ATTEMPTS {
+        match fs::symlink_metadata(&lock_path) {
+            Ok(metadata) if !metadata.is_file() => return Err(StoreError::LockNotRegularFile),
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(lock_error(error)),
+        }
+        let lock = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&lock_path)
+            .map_err(lock_error)?;
+        let alone = match lock.try_lock() {
+            Ok(()) => true,
+            Err(TryLockError::WouldBlock) => {
+                lock.lock_shared().map_err(lock_error)?;
+                false
+            }
+            Err(TryLockError::Error(error)) => return Err(lock_error(error)),
+        };
+        // A lock on a file that is no longer the one at the lock path excludes nobody.
+        // Start over on the file that is there now.
+        if !is_file_at(&lock, &lock_path) {
+            continue;
+        }
+        let temp_dir = ensure_temp_dir(root)?;
+        if alone {
+            remove_stale_temp_files(&temp_dir);
+            lock.unlock().map_err(lock_error)?;
+            lock.lock_shared().map_err(lock_error)?;
+        }
+        return Ok(lock);
+    }
+    Err(StoreError::LockReplaced)
+}
+
+/// Whether `file` is the file currently at `path`, by device and inode.
+#[cfg(unix)]
+fn is_file_at(file: &File, path: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match (file.metadata(), fs::symlink_metadata(path)) {
+        (Ok(held), Ok(present)) => held.dev() == present.dev() && held.ino() == present.ino(),
+        _ => false,
+    }
+}
+
+/// File identity is not available from `std` on this platform, so the check is skipped.
+#[cfg(not(unix))]
+fn is_file_at(_file: &File, _path: &Path) -> bool {
+    true
+}
+
+/// Makes sure `<root>/tmp` is a real directory, creating it if absent.
+fn ensure_temp_dir(root: &Path) -> Result<PathBuf, StoreError> {
+    let temp_dir = root.join(TEMP_DIR);
+    match fs::create_dir(&temp_dir) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+        Err(error) => return Err(StoreError::CreateTempDir(error.kind())),
+    }
+    match fs::symlink_metadata(&temp_dir) {
+        Ok(metadata) if metadata.is_dir() => Ok(temp_dir),
+        Ok(_) => Err(StoreError::TempDirNotDirectory),
+        Err(error) => Err(StoreError::CreateTempDir(error.kind())),
+    }
+}
+
+/// Whether nothing is at `path` (a dangling symlink counts as something).
+fn is_missing(path: &Path) -> bool {
+    matches!(fs::symlink_metadata(path), Err(error) if error.kind() == io::ErrorKind::NotFound)
+}
+
+/// Whether `name` is one this store gives a temp file: `<digits>-<digits>`.
+fn is_temp_name(name: &str) -> bool {
+    let digits = |part: &str| !part.is_empty() && part.bytes().all(|c| c.is_ascii_digit());
+    name.split_once('-')
+        .is_some_and(|(pid, n)| digits(pid) && digits(n))
+}
+
+/// Creates a new temp file in `temp_dir` and locks it exclusively.
 ///
 /// The name carries the process id and a process-wide counter, so writers in one
 /// process never pick the same name. `create_new` settles every other case (a crashed
 /// process whose id was reused, or two containers sharing a volume): the loser of the
 /// exclusive create moves on to the next counter value.
-fn create_temp(dir: &Path) -> Result<(PathBuf, File), StoreError> {
-    loop {
+///
+/// The lock is what tells cleanup that the file belongs to a writer that is still
+/// running. The kernel drops it when the handle closes, including when the process
+/// dies.
+fn create_temp(temp_dir: &Path) -> Result<(PathBuf, File), StoreError> {
+    for _ in 0..TEMP_NAME_ATTEMPTS {
         let n = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let path = dir.join(format!("{TEMP_PREFIX}{}-{n}", std::process::id()));
+        let path = temp_dir.join(format!("{}-{n}", std::process::id()));
         match OpenOptions::new().write(true).create_new(true).open(&path) {
-            Ok(file) => return Ok((path, file)),
+            Ok(file) => {
+                if let Err(error) = file.lock() {
+                    let _ = fs::remove_file(&path);
+                    return Err(StoreError::CreateTemp(error.kind()));
+                }
+                return Ok((path, file));
+            }
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
             Err(error) => return Err(StoreError::CreateTemp(error.kind())),
         }
     }
+    Err(StoreError::CreateTemp(io::ErrorKind::AlreadyExists))
 }
 
-/// Removes every temp file under `root`. Best effort: a temp file that cannot be
-/// removed is never read as a record, so it costs only space.
+/// Removes temp files that no running writer owns. Best effort: a temp file that
+/// cannot be removed is never read as a record, so it costs only space.
 ///
-/// Called only while holding the store lock exclusively. Enters real shard directories
-/// only, and `remove_file` removes a symlink itself, so nothing outside the root is
-/// touched.
-fn remove_temp_files(root: &Path) {
-    let Ok(shards) = fs::read_dir(root) else {
+/// Looks only at the entries of `temp_dir` itself. Removes an entry only if its name
+/// is one the store generates (`<digits>-<digits>`), it is a regular file, and its
+/// lock can be taken, which means no writer has it open. Everything else in the
+/// directory, and everything outside it, is left alone.
+fn remove_stale_temp_files(temp_dir: &Path) {
+    let Ok(entries) = fs::read_dir(temp_dir) else {
         return;
     };
-    for shard in shards.flatten() {
-        if !shard.file_type().is_ok_and(|kind| kind.is_dir()) {
+    for entry in entries.flatten() {
+        let named_by_store = entry.file_name().to_str().is_some_and(is_temp_name);
+        if !named_by_store || !entry.file_type().is_ok_and(|kind| kind.is_file()) {
             continue;
         }
-        let Ok(entries) = fs::read_dir(shard.path()) else {
+        let path = entry.path();
+        let Ok(file) = OpenOptions::new().write(true).open(&path) else {
             continue;
         };
-        for entry in entries.flatten() {
-            let is_temp = entry
-                .file_name()
-                .to_str()
-                .is_some_and(|name| name.starts_with(TEMP_PREFIX));
-            if is_temp {
-                let _ = fs::remove_file(entry.path());
-            }
+        if file.try_lock().is_ok() {
+            let _ = fs::remove_file(&path);
         }
     }
 }
@@ -398,17 +508,92 @@ mod tests {
         assert!(text.starts_with("2e2f00"));
     }
 
+    /// A new, empty directory, removed on drop, including when the test panics.
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(label: &str) -> Self {
+            let mut n = 0_u32;
+            loop {
+                let name = format!("veryn-record-unit-{label}-{}-{n}", std::process::id());
+                let dir = std::env::temp_dir().join(name);
+                match fs::create_dir(&dir) {
+                    Ok(()) => return Self(dir),
+                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists => n += 1,
+                    Err(e) => panic!("cannot create {}: {e}", dir.display()),
+                }
+            }
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
     #[test]
-    fn temp_names_are_distinct_and_never_look_like_records() {
-        let dir = std::env::temp_dir().join(format!("veryn-record-unit-{}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
-        let (first, _a) = create_temp(&dir).unwrap();
-        let (second, _b) = create_temp(&dir).unwrap();
+    fn temp_names_are_distinct_and_match_the_cleanup_pattern() {
+        let dir = TempDir::new("names");
+        let (first, _a) = create_temp(&dir.0).unwrap();
+        let (second, _b) = create_temp(&dir.0).unwrap();
         assert_ne!(first, second);
         for path in [&first, &second] {
-            let name = path.file_name().unwrap().to_str().unwrap();
-            assert!(name.starts_with(TEMP_PREFIX));
+            assert!(is_temp_name(path.file_name().unwrap().to_str().unwrap()));
         }
-        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn only_digits_dash_digits_is_a_temp_name() {
+        for name in ["1-1", "48213-0", "0-18446744073709551615"] {
+            assert!(is_temp_name(name), "{name}");
+        }
+        for name in [
+            "",
+            "-",
+            "1-",
+            "-1",
+            "1",
+            "1-1-1",
+            "a-1",
+            "1-b",
+            ".tmp-1-1",
+            "1-1.txt",
+            " 1-1",
+            "+1-1",
+            "notes",
+            "\u{0661}-1",
+        ] {
+            assert!(!is_temp_name(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_temp_file_held_by_a_writer_is_not_removed_and_a_released_one_is() {
+        let dir = TempDir::new("held");
+        let (held_path, held) = create_temp(&dir.0).unwrap();
+        let (stale_path, stale) = create_temp(&dir.0).unwrap();
+        drop(stale);
+        remove_stale_temp_files(&dir.0);
+        assert!(held_path.exists());
+        assert!(!stale_path.exists());
+        drop(held);
+        remove_stale_temp_files(&dir.0);
+        assert!(!held_path.exists());
+    }
+
+    #[test]
+    fn running_out_of_temp_names_is_a_typed_error() {
+        let dir = TempDir::new("exhaust");
+        // Take every name the next call could try. Other tests in this process draw
+        // from the same counter, so cover a generous range ahead of it.
+        let start = TEMP_COUNTER.load(Ordering::Relaxed);
+        for n in start..start + u64::from(TEMP_NAME_ATTEMPTS) + 64 {
+            fs::write(dir.0.join(format!("{}-{n}", std::process::id())), b"").unwrap();
+        }
+        assert_eq!(
+            create_temp(&dir.0).err(),
+            Some(StoreError::CreateTemp(io::ErrorKind::AlreadyExists))
+        );
     }
 }
