@@ -1,6 +1,6 @@
 use veryn_core::{evidence::UnknownCause, id::RepoPath};
 use veryn_lang::{
-    shared::{self, Kind, Role, map, map_batch},
+    shared::{self, Kind, Role, adapter, map, map_batch},
     universal::{Grammar, MAX_BYTES, MAX_DEPTH, REGISTRY, index},
 };
 fn path() -> RepoPath {
@@ -10,6 +10,8 @@ fn mapped(g: Grammar, s: &str) -> shared::MappedUnit {
     map(g, &path(), s.as_bytes()).unwrap()
 }
 const SUPPORTED: [Grammar; 3] = [Grammar::Typescript, Grammar::Tsx, Grammar::Python];
+/// A-17T activates exactly these wave-1 grammars on the shared route.
+const WAVE1_ACTIVE: [Grammar; 3] = [Grammar::Javascript, Grammar::Php, Grammar::Ruby];
 #[test]
 fn shared_dispatch() {
     for g in SUPPORTED {
@@ -337,10 +339,13 @@ fn shared_index_parity() {
         };
         let u = mapped(g, s);
         assert_eq!(u.index, index(g, &p, s.as_bytes()).unwrap());
-        if !SUPPORTED.contains(&g) {
+        if !SUPPORTED.contains(&g) && !WAVE1_ACTIVE.contains(&g) {
             assert_eq!(u.mapping_version, None);
             assert!(!u.complete && u.operations.is_empty());
             assert_eq!(u.unsupported[0].cause, UnknownCause::UnsupportedConstruct);
+        } else if WAVE1_ACTIVE.contains(&g) {
+            assert!(u.mapping_version.is_some(), "{g:?}");
+            assert_eq!(u.mapping_version, adapter(g).map(|a| a.version), "{g:?}");
         }
     }
     for (g, s) in [
