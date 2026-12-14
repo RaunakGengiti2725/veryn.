@@ -154,8 +154,11 @@ fn lower_recorded(
             }
         }
     }
+    let mut captured = BTreeSet::new();
     for capture in &inventory.lexical.captures {
-        unsafe_names.insert(inventory.lexical.declarations[capture.declaration].operation);
+        let target = inventory.lexical.declarations[capture.declaration].operation;
+        captured.insert(target);
+        unsafe_names.insert(target);
     }
     for gap in &inventory.lexical.unsupported {
         if let Some(i) = gap.operation
@@ -324,8 +327,12 @@ fn lower_recorded(
                 // Validate the entire owner, including unreachable syntax.
                 if op.owner != owner
                     || (unsafe_names.contains(&i) && !tree.closures.storage.contains(&i))
-                    // Lexical declarations require a new binding on every trip.
-                    || (in_loop[i] && op.syntax == "lexical_declaration" && !tree.loop_closure(i))
+                    // A captured binding can outlive its trip. Only the dedicated
+                    // closure path models that allocation.
+                    || (in_loop[i] && op.syntax == "lexical_declaration"
+                        && !tree.loop_closure(i)
+                        && !(matches!(grammar, Grammar::Typescript | Grammar::Tsx | Grammar::Javascript)
+                            && tree.loop_local(i, &captured)))
                     || (!in_loop[i] && matches!(op.kind,Kind::Break|Kind::Continue))
                     || (op.syntax == "object" && uses_super[i])
                     || op.kind == Kind::Unsupported
@@ -552,6 +559,27 @@ struct Tree<'a> {
 }
 
 impl Tree<'_> {
+    // The existing assignment stays in the loop body. Reusing its local is
+    // safe only if each trip initializes it and no closure retains the slot.
+    fn loop_local(&self, i: usize, captured: &BTreeSet<usize>) -> bool {
+        let mut parts = self.children[i]
+            .iter()
+            .copied()
+            .filter(|&j| self.ops[j].kind != Kind::Trivia);
+        let Some(d) = parts.next() else { return false };
+        parts.next().is_none()
+            && self.children[i]
+                .iter()
+                .any(|&j| matches!(self.ops[j].syntax.as_str(), "const" | "let"))
+            && self.ops[d].syntax == "variable_declarator"
+            && self
+                .one(d, Role::Target)
+                .is_ok_and(|j| self.ops[j].syntax == "identifier" && !captured.contains(&j))
+            && self
+                .one(d, Role::Value)
+                .is_ok_and(|j| self.ops[j].kind != Kind::Function)
+    }
+
     // The initializer emits a fresh allocation on every trip. Block
     // regions and the later-write check still constrain captured slots.
     fn loop_closure(&self, i: usize) -> bool {

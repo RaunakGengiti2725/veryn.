@@ -23,7 +23,10 @@ use veryn_core::{
     evidence::EvidenceClass,
     fact::PredicateKind,
     id::RepoPath,
-    report::{Finding, project::ProjectReport},
+    report::{
+        Finding,
+        project::{ProjectObligation, ProjectReport},
+    },
     task::TaskState,
 };
 use veryn_store::capture::{self, ProjectOptions};
@@ -190,7 +193,18 @@ struct State {
 }
 
 impl State {
-    fn of(finding: &Finding) -> Self {
+    fn of(item: ProjectObligation<'_>) -> Self {
+        let finding = match item {
+            ProjectObligation::Analysis(f) | ProjectObligation::Shared { finding: f, .. } => f,
+            ProjectObligation::SharedUnmatched { unknown, .. } => {
+                return State {
+                    name: "Unknown".into(),
+                    causes: unknown.causes.iter().map(|c| c.as_str()).collect(),
+                    at: unknown.observation.at.to_string(),
+                    missing: vec![],
+                };
+            }
+        };
         let task = &finding.task;
         let (name, causes) = match &task.state {
             TaskState::Resolved(class) => (EvidenceClass::from(*class).to_string(), Vec::new()),
@@ -321,7 +335,7 @@ struct Entry {
     class: Class,
     id: String,
     callee_hint: String,
-    requirement: Requirement,
+    requirement: Option<Requirement>,
     base: Option<State>,
     head: Option<State>,
 }
@@ -394,7 +408,7 @@ fn classify(base: Option<&State>, head: Option<&State>) -> Class {
 struct Side<'a> {
     report: &'a ProjectReport,
     incomplete: BTreeSet<&'static str>,
-    obligations: BTreeMap<String, &'a Finding>,
+    obligations: BTreeMap<String, ProjectObligation<'a>>,
 }
 
 impl<'a> Side<'a> {
@@ -409,7 +423,10 @@ impl<'a> Side<'a> {
         };
         flag(!inputs.policy_present, "no_policy");
         flag(report.analysis().is_none(), "no_deep_analysis");
-        flag(!report.shared().is_empty(), "shared_route_not_counted");
+        flag(
+            report.shared_failures().next().is_some(),
+            "shared_route_failure",
+        );
         flag(!c.enumeration_complete, "enumeration_incomplete");
         flag(c.lower_bound, "lower_bound");
         flag(c.unanalyzed_sink_sites > 0, "unanalyzed_sink_sites");
@@ -423,7 +440,12 @@ impl<'a> Side<'a> {
             flag(file.causes.contains("ParseError"), "parse_error");
         }
         let mut obligations = BTreeMap::new();
-        if let Some(deep) = report.analysis() {
+        for deep in report.analysis().into_iter().chain(
+            report
+                .shared()
+                .values()
+                .filter_map(|file| file.report.as_ref()),
+        ) {
             flag(!deep.coverage.skipped_files.is_empty(), "skipped_files");
             flag(!deep.coverage.unmodeled_sinks.is_empty(), "unmodeled_sinks");
             flag(
@@ -443,14 +465,20 @@ impl<'a> Side<'a> {
                     .any(|f| f.coverage != veryn_core::report::Coverage::Complete),
                 "functions_not_complete",
             );
-            for finding in &deep.obligations {
-                // A repeated id would hide one obligation behind another.
-                if obligations
-                    .insert(finding.task.id.to_string(), finding)
-                    .is_some()
-                {
-                    flag(true, "duplicate_obligation_id");
+        }
+        // Task ids include the stable requirement on both routes. Only unmatched
+        // sinks lack a task and use the site digest. Losing a match therefore
+        // removes the task and adds an Unknown observation at the same site.
+        for item in report.obligations() {
+            let id = match item {
+                ProjectObligation::Analysis(finding)
+                | ProjectObligation::Shared { finding, .. } => finding.task.id.to_string(),
+                ProjectObligation::SharedUnmatched { unknown, .. } => {
+                    veryn_core::id::ObligationId::derive(&unknown.observation.site).to_string()
                 }
+            };
+            if obligations.insert(id, item).is_some() {
+                flag(true, "duplicate_obligation_id");
             }
         }
         Side {
@@ -505,12 +533,22 @@ impl<'a> Diff<'a> {
                 let b = base.obligations.get(id).copied();
                 let h = head.obligations.get(id).copied();
                 let shown = h.or(b).expect("id comes from one side");
+                let (callee_hint, requirement) = match shown {
+                    ProjectObligation::Analysis(f)
+                    | ProjectObligation::Shared { finding: f, .. } => (
+                        f.task.obligation.site.callee_hint().to_owned(),
+                        Some(Requirement::of(f)),
+                    ),
+                    ProjectObligation::SharedUnmatched { unknown, .. } => {
+                        (unknown.observation.callee.clone(), None)
+                    }
+                };
                 let (bs, hs) = (b.map(State::of), h.map(State::of));
                 Entry {
                     class: classify(bs.as_ref(), hs.as_ref()),
                     id: id.clone(),
-                    callee_hint: shown.task.obligation.site.callee_hint().to_owned(),
-                    requirement: Requirement::of(shown),
+                    callee_hint,
+                    requirement,
                     base: bs,
                     head: hs,
                 }
@@ -664,17 +702,195 @@ impl ToCanonical for SideView<'_, '_> {
 }
 
 #[test]
-fn diff_with_shared_side_is_not_clean() {
-    let (plain, promoted) = crate::shared_fixture::promoted();
-    for base in [&plain, &promoted] {
-        let diff = Diff::new(base, &promoted);
-        assert!(diff.head.incomplete.contains("shared_route_not_counted"));
+fn diff_counts_shared_route() {
+    use crate::shared_fixture::{Case, injected};
+    let plain = injected(Case::Plain);
+    let p = injected(Case::Mixed);
+    for base in [&plain, &p] {
+        let d = Diff::new(base, &p);
+        assert!(d.head.incomplete.contains("shared_route_failure"));
         assert_eq!(
-            diff.base.incomplete.contains("shared_route_not_counted"),
+            d.base.incomplete.contains("shared_route_failure"),
             !base.shared().is_empty()
         );
-        assert!(!diff.complete());
-        assert!(!diff.clean());
+        assert!(!d.complete());
+        assert!(!d.clean());
+        assert_eq!(d.entries.len(), 3);
+        let states: Vec<_> = d.entries.iter().map(|e| e.head.as_ref().unwrap()).collect();
+        assert_eq!(states.iter().filter(|s| s.established()).count(), 1);
+        assert_eq!(states.iter().filter(|s| s.unknown()).count(), 2);
+        assert!(states.iter().any(|s| s.causes == ["UnsupportedConstruct"]));
+        assert!(states.iter().any(|s| s.causes == ["DynamicCall"]));
+    }
+    let stripped = p.with_shared(BTreeMap::new());
+    assert_eq!(
+        Diff::new(&plain, &stripped).summary(),
+        Diff::new(&plain, &plain).summary()
+    );
+    assert_eq!(
+        to_compact_document(&Diff::new(&plain, &stripped)),
+        to_compact_document(&Diff::new(&plain, &plain))
+    );
+}
+
+#[test]
+fn diff_shared_verdict_change_is_reported() {
+    use crate::shared_fixture::{Case, injected};
+    let base = injected(Case::Successful);
+    let head = injected(Case::Lost);
+    let d = Diff::new(&base, &head);
+    assert!(d.complete());
+    assert_eq!(d.count(Class::Lost), 1);
+    assert_eq!(d.count(Class::Unchanged), 2);
+    let entry = d.entries.iter().find(|e| e.class == Class::Lost).unwrap();
+    assert_eq!(entry.head.as_ref().unwrap().at, "src/a.py:1:1");
+    assert!(entry.base.as_ref().unwrap().established());
+    assert!(entry.head.as_ref().unwrap().unknown());
+    assert!(!d.clean());
+}
+
+#[cfg(test)]
+fn single_site(shared: bool, binding: Option<&str>) -> ProjectReport {
+    use crate::shared_fixture::{Case, injected};
+    use veryn_core::{
+        evidence::UnknownCause,
+        report::{
+            Report,
+            project::{LocatedSinkUnknown, Observation, ParserBounds, ProjectInputs, SharedFile},
+        },
+        task::EvidenceLedger,
+    };
+    let template = injected(Case::Successful);
+    let (path, file) = template.shared().first_key_value().unwrap();
+    let source = file.report.as_ref().unwrap();
+    let empty = || Report {
+        inputs: source.inputs.clone(),
+        obligations: vec![],
+        functions: vec![],
+        coverage: Default::default(),
+        unknowns: Default::default(),
+    };
+    let mut report = empty();
+    let finding = &source.obligations[0];
+    let mut unmatched = vec![];
+    if let Some(binding) = binding {
+        let mut task = finding.task.clone();
+        task.obligation.stable_requirement.resource_binding = binding.into();
+        task.id = task.obligation.id();
+        task.ledger = EvidenceLedger::new(task.id);
+        report.obligations.push(Finding {
+            task,
+            at: finding.at.clone(),
+            taints: Default::default(),
+        });
+    } else {
+        assert!(shared);
+        let site = finding.task.obligation.site.clone();
+        unmatched.push(LocatedSinkUnknown {
+            observation: Observation {
+                language: "python",
+                owner: site.function().clone(),
+                callee: site.callee_hint().into(),
+                site,
+                at: finding.at.clone(),
+                start: 0,
+                end: 1,
+                legacy_site: None,
+            },
+            causes: vec![UnknownCause::UnsupportedConstruct],
+        });
+    }
+    let mut files = BTreeMap::new();
+    let analysis = if shared {
+        files.insert(
+            path.clone(),
+            SharedFile {
+                grammar: file.grammar.clone(),
+                report: Some(report),
+                unmatched,
+                failure: None,
+            },
+        );
+        empty()
+    } else {
+        report
+    };
+    let i = template.inputs();
+    ProjectReport::new(
+        ProjectInputs {
+            project_digest: i.project_digest,
+            policy_present: true,
+            policy_digest: i.policy_digest,
+            policy_version: i.policy_version,
+            registry_version: i.registry_version,
+            parser_version: i.parser_version,
+            grammars: i.grammars.clone(),
+            bounds: ParserBounds {
+                max_bytes: 1,
+                max_depth: 1,
+                max_nodes: 1,
+                max_progress_checks: 1,
+                max_key_bytes: 1,
+            },
+        },
+        Some(analysis),
+        Default::default(),
+        vec![],
+        vec![],
+        false,
+    )
+    .with_shared(files)
+}
+
+#[test]
+fn diff_shared_requirement_change_matches_analysis() {
+    let compare = |shared| {
+        let base = single_site(shared, Some("doc"));
+        let head = single_site(shared, Some("other"));
+        let d = Diff::new(&base, &head);
+        assert!(d.complete());
+        assert_eq!(d.count(Class::Removed), 1);
+        assert_eq!(d.count(Class::Added), 1);
+        assert_eq!(d.entries.len(), 2);
+        assert!(!d.clean());
+        d.entries
+            .into_iter()
+            .map(|e| (e.id, e.class))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(compare(true), compare(false));
+}
+
+#[test]
+fn diff_shared_matched_to_unmatched_is_attention() {
+    let base = single_site(true, Some("doc"));
+    let head = single_site(true, None);
+    let d = Diff::new(&base, &head);
+    assert!(d.complete());
+    assert_eq!(d.count(Class::Removed), 1);
+    assert_eq!(d.count(Class::Added), 1);
+    assert_eq!(d.attention(), 2);
+    assert!(!d.clean());
+    let removed = d
+        .entries
+        .iter()
+        .find(|e| e.class == Class::Removed)
+        .unwrap();
+    assert!(removed.base.as_ref().unwrap().established());
+    let added = d.entries.iter().find(|e| e.class == Class::Added).unwrap();
+    assert!(added.head.as_ref().unwrap().unknown());
+}
+
+#[test]
+fn shared_failure_never_passes() {
+    use crate::shared_fixture::{Case, injected};
+    let plain = injected(Case::Plain);
+    let failed = injected(Case::Failure);
+    assert!(Diff::new(&plain, &plain).clean());
+    for d in [Diff::new(&plain, &failed), Diff::new(&failed, &plain)] {
+        assert!(!d.complete());
+        assert!(!d.clean());
+        assert!(d.summary().contains("shared_route_failure"));
     }
 }
 

@@ -42,3 +42,14 @@ class, requirement and both states with locations, causes and missing
 evidence. `--max-entries` limits each list separately (default 50). Use
 zero for counts only. Markdown also stops at whole lines within 32,000
 bytes. Counts always cover the full comparison.
+
+## Fix recipes
+
+Only entries under **Needs attention** get a recipe. For a StaticCandidate,
+ReproducedViolation or ReproducedRegression, the recipe restates the
+requirement and the head location where the check must hold. It adds no
+analysis. Rerun `veryn diff` to see whether the change worked.
+
+An Unknown head gets `none` until you resolve its causes. An absent head
+or any other head state also gets `none`. In JSON, `data.fix_recipes`
+matches `data.needs_attention` by position and has the same omitted count.

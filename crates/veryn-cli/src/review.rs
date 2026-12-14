@@ -212,6 +212,83 @@ impl Entry {
     }
 }
 
+struct Recipe<'a>(&'a Entry);
+
+enum Advice<'a> {
+    AddCheck(&'a str),
+    Absent,
+    Unknown,
+    Other,
+}
+
+impl Recipe<'_> {
+    fn advice(&self) -> Advice<'_> {
+        match &self.0.head {
+            None => Advice::Absent,
+            Some(head) => match head.state.as_str() {
+                "StaticCandidate" | "ReproducedViolation" | "ReproducedRegression" => {
+                    Advice::AddCheck(&head.at)
+                }
+                "Unknown" => Advice::Unknown,
+                _ => Advice::Other,
+            },
+        }
+    }
+
+    fn markdown(&self) -> String {
+        match self.advice() {
+            Advice::Absent => "none; the head records no obligation for this requirement".into(),
+            Advice::Unknown => {
+                "none; resolve the Unknown causes first, then rerun veryn diff".into()
+            }
+            Advice::Other => "none for this head state".into(),
+            Advice::AddCheck(at) => {
+                let req = &self.0.requirement;
+                let principal = req["principal"]
+                    .as_deref()
+                    .map(|p| format!(" by {}", span(p)))
+                    .unwrap_or_default();
+                let resource = req["resource"]
+                    .as_deref()
+                    .map_or_else(|| "(no resource)".into(), span);
+                format!(
+                    "add a check of {} for {}{principal} on {resource} on every path to {}, then rerun veryn diff",
+                    span(req["pred"].as_deref().expect("required predicate")),
+                    span(req["action"].as_deref().expect("required action")),
+                    span(at)
+                )
+            }
+        }
+    }
+}
+
+impl ToCanonical for Recipe<'_> {
+    fn write_canonical(&self, out: ValueWriter<'_>) -> Written {
+        let (before, reason) = match self.advice() {
+            Advice::AddCheck(at) => (Some(at), None),
+            Advice::Absent => (None, Some("head_absent")),
+            Advice::Unknown => (None, Some("head_unknown")),
+            Advice::Other => (None, Some("head_other")),
+        };
+        out.object(|o| {
+            o.field("id", &self.0.id);
+            o.field(
+                "kind",
+                if before.is_some() {
+                    "add_check"
+                } else {
+                    "none"
+                },
+            );
+            o.field("reason", &reason);
+            for key in ["pred", "principal", "action", "resource"] {
+                o.field(key, &before.and(self.0.requirement[key].as_deref()));
+            }
+            o.field("before", &before);
+        })
+    }
+}
+
 struct FileCount {
     path: String,
     count: u64,
@@ -352,7 +429,14 @@ impl Brief {
             section(
                 title,
                 entries.len(),
-                &mut entries.iter().map(|e| e.markdown()),
+                &mut entries.iter().map(|e| {
+                    let mut line = e.markdown();
+                    if title == "Needs attention" {
+                        line.push_str(" recipe: ");
+                        line.push_str(&Recipe(e).markdown());
+                    }
+                    line
+                }),
             );
         }
         section(
@@ -394,9 +478,11 @@ impl ToCanonical for Data<'_> {
     fn write_canonical(&self, out: ValueWriter<'_>) -> Written {
         let b = self.0;
         let [needs, gained, unknown] = b.lists();
+        let recipes: Vec<_> = needs.iter().copied().map(Recipe).collect();
         out.object(|o| {
             o.field("comparison", &b.comparison);
             o.field("needs_attention", &List(&needs, b.max));
+            o.field("fix_recipes", &List(&recipes, b.max));
             o.field("gained", &List(&gained, b.max));
             o.field("open_unknowns", &List(&unknown, b.max));
             o.field("reading_order", &List(&b.files, b.max));
