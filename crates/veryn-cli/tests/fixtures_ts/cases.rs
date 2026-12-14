@@ -208,8 +208,8 @@ fn requirements(name: &str) -> (Stable, Need) {
             "other#0.id@0",
             strings(&["other#0", "other#0.id@0", "second#0"]),
         ),
-        "u_opaque_call" => ("ws#0.id@b0.0", strings(&["ws#0", "ws#0.id@b0.0"])),
-        "u_dynamic_call" => ("ws#0.id@b0.1", strings(&["ws#0", "ws#0.id@b0.1"])),
+        "u_opaque_call" => ("ws#0.id@b0.1", strings(&["ws#0", "ws#0.id@b0.1"])),
+        "u_dynamic_call" => ("ws#0.id@b0.2", strings(&["ws#0", "ws#0.id@b0.2"])),
         n if n.starts_with("f03_") => (WS, strings(&["ws#0", WS, "wsId#0"])),
         n if n.starts_with('f') || n == "u_loader_receives_principal" => {
             (WS, strings(&["ws#0", WS]))
@@ -279,13 +279,13 @@ fn taints(name: &str, root: &Key) -> Vec<Taint> {
             "DynamicCall",
             "4:9",
             "<dynamic>",
-            strings(&["user#0", "ws#0", "ws#0.id@b0.1"]),
+            strings(&["user#0", "ws#0", "ws#0.id@b0.2"]),
         ),
         "u_opaque_call" => (
             "OpaqueCall",
             "4:9",
             "check",
-            strings(&["user#0", "ws#0", "ws#0.id@b0.0"]),
+            strings(&["user#0", "ws#0", "ws#0.id@b0.1"]),
         ),
         "u_loader_receives_principal" | "f02_variant_loader_receives_principal" => (
             "OpaqueCall",

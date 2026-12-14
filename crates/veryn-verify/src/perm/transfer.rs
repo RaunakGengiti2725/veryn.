@@ -400,18 +400,27 @@ fn kill(flow: &mut Flow, vn: &ValueNumbering, events: &InstrValues) {
     if !events.suspends && events.clobbered.is_empty() && events.field_writes.is_empty() {
         return;
     }
-    let remove = |facts: &mut Facts| {
+    // Pending promises have no suspension lifetime yet, but mutation still applies.
+    let mutation = events.suspends.then(|| InstrValues {
+        suspends: false,
+        ..events.clone()
+    });
+    let remove = |facts: &mut Facts, events: &InstrValues| {
         facts.retain(|fact, origins| {
             origins.retain(|_, triggers| !killed(vn, events, fact, triggers));
             !origins.is_empty()
         });
     };
-    remove(&mut Arc::make_mut(&mut flow.state).facts);
+    remove(&mut Arc::make_mut(&mut flow.state).facts, events);
     for ((_, when), facts) in &mut flow.pending {
-        // A promise's fact has no suspension lifetime until it is awaited.
-        if !events.suspends || *when == When::Truthy {
-            remove(facts);
-        }
+        remove(
+            facts,
+            if *when == When::Truthy {
+                events
+            } else {
+                mutation.as_ref().unwrap_or(events)
+            },
+        );
     }
     flow.projections
         .retain(|key, _| !events.clobbered.contains(&key.0) && !events.field_writes.contains(key));

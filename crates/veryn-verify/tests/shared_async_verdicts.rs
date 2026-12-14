@@ -26,6 +26,7 @@ enum V {
     E,
     S,
     G,
+    DynamicCall,
 }
 
 // The guard kind the policy declares for requirePublisher.
@@ -185,8 +186,8 @@ const ROWS: &[Row] = &[
         K::AsyncThrows,
         Some("doc = await k(); await requirePublisher(user, doc); publish(doc);"),
         Some("doc = await k()\nawait require_publisher(user, doc)\npublish(doc)"),
-        &[V::E],
-        &[V::E],
+        &[V::DynamicCall],
+        &[V::DynamicCall],
         Ox::Same,
     ),
     (
@@ -1040,6 +1041,28 @@ fn check(cell: &Cell, r: &Run) {
                     assert!(body.fact_origins.is_empty(), "{at}: fact origins");
                 }
             }
+            V::DynamicCall => {
+                let Outcome::Checked { task, .. } = o else {
+                    panic!("{at}: expected Checked, got {o:?}");
+                };
+                assert_eq!(
+                    task.state,
+                    TaskState::Unknown(vec![UnknownCause::DynamicCall]),
+                    "{at}"
+                );
+                let log = task.ledger.evidence_log().collect::<Vec<_>>();
+                assert_eq!(log.len(), 1, "{at}");
+                let body = log[0].body();
+                assert_eq!(
+                    body.unknown_causes,
+                    BTreeSet::from([UnknownCause::DynamicCall]),
+                    "{at}"
+                );
+                assert!(
+                    body.path_witness.is_none() && body.fact_origins.is_empty(),
+                    "{at}"
+                );
+            }
             V::G => {
                 let Outcome::Gap { site, causes } = o else {
                     panic!("{at}: expected Gap, got {o:?}");
@@ -1074,6 +1097,10 @@ fn verdicts(test: &str, cells: &[Cell]) -> Vec<Run> {
 fn async_controls() {
     let cells = row_cells("async_controls", 'C', 19);
     for cell in &cells {
+        if cell.label == "C13" {
+            assert_eq!(cell.want, &[V::DynamicCall]);
+            continue;
+        }
         assert!(
             !cell.want.is_empty() && cell.want.iter().all(|v| *v == V::E),
             "{}: a control proves every sink",
@@ -1266,19 +1293,19 @@ fn async_failure_sites() {
 }
 
 fn oxc(body: &str, kind: K, trigger: bool) -> Vec<TaskState> {
-    let text = ts_source(body);
+    oxc_source(&ts_source(body), config(Typescript, kind, trigger))
+}
+
+fn oxc_source(text: &str, policy: String) -> Vec<TaskState> {
     let snapshot = Snapshot::new(
         [(
             RepoPath::new(fixtures::path(Typescript)).unwrap(),
-            FileEntry::new(text.as_str(), Language::TypeScript),
+            FileEntry::new(text, Language::TypeScript),
         )]
         .into(),
         Default::default(),
         Default::default(),
-        PolicySource::new(
-            RepoPath::new("policy.toml").unwrap(),
-            config(Typescript, kind, trigger),
-        ),
+        PolicySource::new(RepoPath::new("policy.toml").unwrap(), policy),
     );
     let report = cold::analyze(&snapshot).expect("the Oxc route analyzes the TS source");
     report
@@ -1296,6 +1323,7 @@ fn ox_holds(rel: Ox, ts: &[V], ox: &[TaskState]) -> bool {
                 && ts.iter().zip(ox).all(|(v, s)| match v {
                     V::E => *s == EUM,
                     V::S => *s == CANDIDATE,
+                    V::DynamicCall => *s == TaskState::Unknown(vec![UnknownCause::DynamicCall]),
                     V::G => false,
                 })
         }
@@ -1319,6 +1347,7 @@ type OxRun = (
 
 #[test]
 fn async_oxc_differential() {
+    suspension_oxc(&suspension_cells());
     let mut runs: Vec<OxRun> = Vec::new();
     for row in ROWS {
         let body = row.2.expect("every row has a TS body");
@@ -1406,7 +1435,9 @@ fn async_table_integrity() {
     for row in ROWS {
         let name = label(row.0);
         for side in [row.4, row.5] {
-            if name.starts_with('C') {
+            if name == "C13" {
+                assert_eq!(side, &[V::DynamicCall]);
+            } else if name.starts_with('C') {
                 assert!(
                     !side.is_empty() && side.iter().all(|v| *v == V::E),
                     "{name}: control"
@@ -1542,4 +1573,229 @@ fn async_repeatable() {
             cell.g
         );
     }
+}
+
+// Compare the same source and policy on both TypeScript routes.
+fn suspension_oxc(cells: &[Cell]) {
+    for cell in cells.iter().filter(|c| c.g == Typescript) {
+        let states = oxc_source(&cell.source, cell.policy.clone());
+        assert!(
+            ox_holds(Ox::Same, cell.want, &states),
+            "{} Oxc {states:?}",
+            cell.label
+        );
+    }
+}
+
+#[test]
+fn c13_modeled_loader_control() {
+    let cells = fixtures::ALL.map(|g| {
+        let (source, module, loader) = if g == Python {
+            (format!("from docflow.store import load_document\n{}", py_source("doc = await load_document(x)\nawait require_publisher(user, doc)\npublish(doc)")), "docflow.store", "load_document")
+        } else {
+            (format!("import {{ loadDocument }} from \"./store\";\n{}", ts_source("doc = await loadDocument(x); await requirePublisher(user, doc); publish(doc);")), "./store", "loadDocument")
+        };
+        let policy = config(g, K::AsyncThrows, false) + &format!("[[loader]]\ncallee = {{ import = \"{module}\", name = \"{loader}\" }}\nreturns_row = {{ table = \"documents\", key_arg = 0 }}\n");
+        Cell { label: "modeled_loader", g, trigger: false, source, policy, want: &[V::E] }
+    });
+    suspension_oxc(&cells);
+    verdicts("c13_modeled_loader_control", &cells);
+}
+
+#[test]
+fn async_suspension_clobber() {
+    verdicts("async_suspension_clobber", &suspension_cells());
+}
+
+fn suspension_cells() -> Vec<Cell> {
+    enum Model {
+        Default,
+        Owner,
+        Alias,
+        Time,
+    }
+    let mut cells = Vec::new();
+    for (label, model, body, want) in [
+        (
+            "A1",
+            Model::Owner,
+            "doc.owner; await requirePublisher(user, doc); publish(doc.owner);",
+            &[V::E][..],
+        ),
+        (
+            "A3",
+            Model::Owner,
+            "const p = x(() => x(doc)); doc.owner; await requirePublisher(user, doc); await p; publish(doc.owner);",
+            &[V::DynamicCall][..],
+        ),
+        (
+            "A3b",
+            Model::Owner,
+            "const p = x(doc); doc.owner; await requirePublisher(user, doc); await p; publish(doc.owner);",
+            &[V::DynamicCall][..],
+        ),
+        (
+            "A3c",
+            Model::Owner,
+            "x(doc); doc.owner; await requirePublisher(user, doc); await k; publish(doc.owner);",
+            &[V::DynamicCall][..],
+        ),
+        (
+            "C4",
+            Model::Owner,
+            "x(doc); doc.owner; await requirePublisher(user, doc); publish(doc.owner);",
+            &[V::DynamicCall][..],
+        ),
+        (
+            "C5",
+            Model::Owner,
+            "const p = x(doc); doc.owner; await requirePublisher(user, doc); other(); publish(doc.owner);",
+            &[V::DynamicCall][..],
+        ),
+        (
+            "C7",
+            Model::Owner,
+            "doc.owner; await requirePublisher(user, doc); await k; publish(doc.owner);",
+            &[V::E][..],
+        ),
+        (
+            "C8",
+            Model::Default,
+            "x(doc); await requirePublisher(user, doc); await k; publish(doc);",
+            &[V::DynamicCall][..],
+        ),
+        (
+            "M1",
+            Model::Alias,
+            "await requirePublisher(user, doc); await k; publish(doc);",
+            &[V::E][..],
+        ),
+        (
+            "M2",
+            Model::Alias,
+            "x(doc); await requirePublisher(user, doc); publish(doc);",
+            &[V::DynamicCall][..],
+        ),
+        (
+            "M3",
+            Model::Alias,
+            "x(doc); await requirePublisher(user, doc); await k; publish(doc);",
+            &[V::DynamicCall][..],
+        ),
+        (
+            "M4",
+            Model::Alias,
+            "x(doc); const p = requirePublisher(user, doc); await k; await p; publish(doc);",
+            &[V::DynamicCall][..],
+        ),
+        (
+            "M5",
+            Model::Alias,
+            "x(doc); const p = requirePublisher(user, doc); other(); await p; publish(doc);",
+            &[V::DynamicCall][..],
+        ),
+        (
+            "M7",
+            Model::Time,
+            "const p = requirePublisher(user, doc); await k; await p; publish(doc);",
+            &[V::E][..],
+        ),
+        (
+            "M8",
+            Model::Time,
+            "await requirePublisher(user, doc); await k; publish(doc);",
+            &[V::S][..],
+        ),
+        (
+            "M6",
+            Model::Alias,
+            "const p = requirePublisher(user, doc); await k; await p; publish(doc);",
+            &[V::E][..],
+        ),
+        (
+            "PA1",
+            Model::Owner,
+            "doc.owner\nawait require_publisher(user, doc)\npublish(doc.owner)",
+            &[V::E][..],
+        ),
+        (
+            "PA3b",
+            Model::Owner,
+            "p = x(doc)\ndoc.owner\nawait require_publisher(user, doc)\nawait p\npublish(doc.owner)",
+            &[V::DynamicCall][..],
+        ),
+        (
+            "PC4",
+            Model::Owner,
+            "x(doc)\ndoc.owner\nawait require_publisher(user, doc)\npublish(doc.owner)",
+            &[V::DynamicCall][..],
+        ),
+        (
+            "PC7",
+            Model::Owner,
+            "doc.owner\nawait require_publisher(user, doc)\nawait k\npublish(doc.owner)",
+            &[V::E][..],
+        ),
+        (
+            "PM2",
+            Model::Alias,
+            "x(doc)\nawait require_publisher(user, doc)\npublish(doc)",
+            &[V::DynamicCall][..],
+        ),
+        (
+            "PM3",
+            Model::Alias,
+            "x(doc)\nawait require_publisher(user, doc)\nawait k\npublish(doc)",
+            &[V::DynamicCall][..],
+        ),
+        (
+            "PM4",
+            Model::Alias,
+            "x(doc)\np = require_publisher(user, doc)\nawait k\nawait p\npublish(doc)",
+            &[V::DynamicCall][..],
+        ),
+        (
+            "PM6",
+            Model::Alias,
+            "p = require_publisher(user, doc)\nawait k\nawait p\npublish(doc)",
+            &[V::E][..],
+        ),
+    ] {
+        let grammars = if label.starts_with('P') {
+            &[Python][..]
+        } else {
+            &[Typescript, Grammar::Tsx][..]
+        };
+        for &g in grammars {
+            let source = if g == Python {
+                py_source(body)
+            } else {
+                ts_source(body).replace("doc, x, k)", "doc, x, k, other)")
+            };
+            let mut policy = config(g, K::AsyncThrows, false);
+            let triggers = match model {
+                Model::Default => None,
+                Model::Owner => {
+                    policy = policy.replace("arg:1", "arg:1.owner");
+                    Some("\"field_write\", \"alias_mutation\"")
+                }
+                Model::Alias => Some("\"alias_mutation\""),
+                Model::Time => Some("\"await\""),
+            };
+            if let Some(list) = triggers {
+                policy +=
+                    &format!("[[predicate]]\nname = \"Publisher\"\ninvalidated_by = [{list}]\n");
+            }
+            cells.push(Cell {
+                label,
+                g,
+                trigger: false,
+                source,
+                policy,
+                want,
+            });
+        }
+    }
+    assert_eq!(cells.len(), 40);
+    cells
 }

@@ -24,7 +24,12 @@
 //!   closure, or used by an `Unsupported` construct. The results of opaque calls and
 //!   `Unsupported` constructs are escaped from the start. Escape is closed: a `Proj` whose
 //!   base escaped, and a phi with an escaped input, are escaped; escaping a phi escapes its
-//!   inputs. An opaque call or `Unsupported` construct clobbers every escaped value.
+//!   inputs. An opaque call, `Unsupported` construct or suspension (`await`) clobbers every
+//!   escaped value. For time-based invalidation an awaited guard checks at resumption,
+//!   so its pending fact is exempt from the await trigger. Mutation through escaped
+//!   references can occur at any suspension from invocation through resumption,
+//!   including inside the guard itself. Its own await can therefore kill the pending
+//!   fact before success establishes it.
 //! - Phis are placed at join blocks only for locals live there; a dead local is reset to
 //!   `Undef`. Trivial phis (every input is the same value, or the phi itself) are removed.
 //!
@@ -1305,6 +1310,7 @@ impl Run<'_> {
             Instr::IsNullish { .. } => Some(self.interner.intern(fresh)),
             Instr::Await { src, .. } => {
                 effects.suspends = true;
+                effects.clobbered = self.clobber(state, at);
                 let source = self.operand(state, src);
                 let result = self.interner.intern(fresh);
                 self.record_row(result, source);

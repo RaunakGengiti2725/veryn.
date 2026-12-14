@@ -42,10 +42,10 @@
         "pred": "Allowed",
         "principal": "user#0",
         "action": "update",
-        "resource": "ws#0.id@b0.0",
+        "resource": "ws#0.id@b0.1",
         "candidates": [
           "ws#0",
-          "ws#0.id@b0.0"
+          "ws#0.id@b0.1"
         ]
       },
       "slice_root": {
@@ -102,7 +102,7 @@
           "reached": [
             "user#0",
             "ws#0",
-            "ws#0.id@b0.0"
+            "ws#0.id@b0.1"
           ]
         }
       ]
