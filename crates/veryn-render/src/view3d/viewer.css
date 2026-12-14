@@ -10,8 +10,8 @@ header, aside div { display: flex; justify-content: space-between; align-items: 
 header { padding: 12px 5vw; border-bottom: 1px solid var(--line); gap: 8px; flex-wrap: wrap; }
 header div { display: flex; gap: 4px; }
 button[aria-pressed="true"] { background: var(--ink); color: white; font-weight: bold; }
-#notice, #unplaced { margin: 16px 18px; }
-#notice:empty, #unplaced:empty { display: none; }
+#notice, #unplaced, #filtered { margin: 16px 18px; }
+#notice:empty, #unplaced:empty, #filtered:empty { display: none; }
 #unplaced { max-height: 12rem; overflow: auto; }
 h1 { letter-spacing: -1px; font-size: 26px; }
 small { font: bold 13px monospace; color: var(--accent); letter-spacing: 1px; }
@@ -29,7 +29,8 @@ aside { border-left: 1px solid var(--line); overflow-wrap: anywhere; }
 aside div, article { padding: 18px; }
 aside div { border-bottom: 1px solid var(--line); }
 pre { white-space: pre-wrap; font: 14px/1.6 monospace; }
-button {
+select { max-width: min(22rem, 65vw); }
+button, select {
   font: inherit;
   color: var(--ink);
   background: white;
