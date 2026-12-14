@@ -1,0 +1,7 @@
+//! Tests against real repositories built with the `git` binary.
+#![cfg(unix)]
+
+#[path = "capture/repository.rs"]
+mod repository;
+#[path = "capture/support.rs"]
+mod support;
