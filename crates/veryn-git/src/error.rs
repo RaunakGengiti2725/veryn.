@@ -41,6 +41,15 @@ pub enum GitError {
     /// The root is inside a repository but is not the top of its worktree.
     #[error("capture root is not the top of a git worktree")]
     NotWorktreeRoot,
+    /// The git directory of this worktree is not its own: `.git` is a symlink or names
+    /// another repository, or it is a linked worktree the named repository does not
+    /// point back to. A submodule's worktree is refused for the same reason.
+    #[error("the git directory of this worktree lies outside it")]
+    ExternalGitDir,
+    /// Objects could come from another repository: the object directory is not a real
+    /// directory of this repository, or it lists alternates.
+    #[error("the object store borrows from outside this repository")]
+    ExternalObjectStore,
     /// `HEAD` names neither a commit nor a branch that does not exist yet.
     #[error("HEAD cannot be resolved to a commit")]
     UnreadableHead,
