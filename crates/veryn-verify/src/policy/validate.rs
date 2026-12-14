@@ -84,7 +84,7 @@ fn first_duplicate<T, K: Ord>(rules: &[Located<T>], key: impl Fn(&T) -> K) -> Re
 
 fn check_duplicates<C>(document: &Document<C>, key: KeyOf<C>) -> Result<()> {
     first_duplicate(&document.entrypoint, |rule| {
-        (rule.file.clone(), rule.target.clone())
+        (rule.file.clone(), rule.target.clone(), rule.disambiguator)
     })?;
     first_duplicate(&document.guard, |rule| key(&rule.callee))?;
     first_duplicate(&document.implies, |rule| {
