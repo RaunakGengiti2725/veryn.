@@ -222,7 +222,17 @@ fn adapter_unavailable() {
         .iter()
         .filter(|g| !ACTIVE.contains(g) && !WAVE1_ACTIVE.contains(g))
     {
-        assert!(adapter(g).is_none());
+        if g == Grammar::Kotlin {
+            // Kotlin is active with its legacy-admitted table; a foreign
+            // table is still rejected for it below.
+            assert_eq!(adapter(g).map(|a| a.grammar), Some(g));
+            let unit = map(g, &p, b"run()").unwrap();
+            assert_eq!(unit.mapping_version, Some(shared::VERSION));
+            assert!(unit.complete && unit.unsupported.is_empty(), "{unit:?}");
+            assert_eq!(unit.operations.len(), 6, "{unit:?}");
+        } else {
+            assert!(adapter(g).is_none());
+        }
         assert!(
             validate_adapter(&Adapter {
                 grammar: g,
@@ -230,6 +240,9 @@ fn adapter_unavailable() {
             })
             .is_err()
         );
+        if g == Grammar::Kotlin {
+            continue;
+        }
         let unit = map(g, &p, b"run()").unwrap();
         assert!(!unit.complete && unit.operations.is_empty());
         assert_eq!(
