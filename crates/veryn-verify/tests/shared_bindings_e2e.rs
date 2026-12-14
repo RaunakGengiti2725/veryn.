@@ -312,7 +312,7 @@ const NESTED: &[Row] = &[
     Row::new("NC-arrow", SQLITE, Never)
         .ts(
             "requirePublisher(u, doc);\nconst f = () => publish(doc);\nf();",
-            "7:19 Unknown{InterproceduralNotSupported, UnsupportedConstruct}",
+            "7:19 Unknown{InterproceduralNotSupported}",
         )
         .py("require_publisher(u, doc)\nf = lambda: publish(doc)\nf()", "7:17 Unknown{InterproceduralNotSupported, UnsupportedConstruct}"),
     Row::new("NC-param", SQLITE, Never)
@@ -333,7 +333,7 @@ const NESTED: &[Row] = &[
     Row::new("NC-deep", SQLITE, Never)
         .ts(
             "requirePublisher(u, doc);\nconst f = () => {\n  const g = () => publish(doc);\n  g();\n};\nf();",
-            "8:21 Unknown{InterproceduralNotSupported, UnsupportedConstruct}",
+            "8:21 Unknown{InterproceduralNotSupported}",
         )
         .py(
             "require_publisher(u, doc)\ndef f():\n    def g():\n        publish(doc)\n    g()\nf()",
@@ -355,6 +355,10 @@ const OWNERS: &[Row] = &[
     ),
     // A gapped owner. Any gap in a function makes the shared export table
     // opaque, so the entry is not matched in this file (MORE_CONSERVATIVE).
+    // SH-TAINT B: the Python comprehension gap is confined to its owner
+    // `gapped` (reach Owner), so it stops only that function and the entry
+    // proves as in the ungapped row; the TS generator expression still
+    // leaves every TS sink Unknown.
     Row::new("owners-gapped", SQLITE, Pinned)
         .ts_with(
             "requirePublisher(u, doc);\npublish(doc);\nx.publish(doc);",
@@ -364,8 +368,9 @@ const OWNERS: &[Row] = &[
         .py_with(
             "require_publisher(u, doc)\npublish(doc)\nx.publish(doc)",
             "def other(d):\n    publish(d)\npublish(doc)\ndef gapped(d):\n    ys = [y for y in d]\n    publish(d)\n",
-            "7:5 Unknown{UnsupportedConstruct}; 8:5 Unknown{OpaqueCall, UnsupportedConstruct}; 10:5 Unknown{InterproceduralNotSupported}; 11:1 Unknown{InterproceduralNotSupported, UnsupportedConstruct}; 14:5 Unknown{InterproceduralNotSupported, UnsupportedConstruct}",
-        ),
+            "7:5 Proof; 8:5 Unknown{OpaqueCall}; 10:5 Unknown{InterproceduralNotSupported}; 11:1 Unknown{InterproceduralNotSupported, UnsupportedConstruct}; 14:5 Unknown{InterproceduralNotSupported, UnsupportedConstruct}",
+        )
+        .py_differs("a Python comprehension gap is confined to its own function, so the guarded entry still proves; the TS generator expression leaves the entry Unknown"),
 ];
 
 const METHODS: &[Row] = &[
@@ -382,11 +387,11 @@ const METHODS: &[Row] = &[
 const OPTIONAL: &[Row] = &[
     Row::new("E-optional-guard", SQLITE, Pinned).ts(
         "requirePublisher?.(u, doc);\npublish(doc);",
-        "7:3 Unknown{UnsupportedConstruct}",
+        "7:3 StaticCandidate",
     ),
     Row::new("E-optional-member-guard", SQLITE, Pinned).ts(
         "auth?.requirePublisher(u, doc);\npublish(doc);",
-        "7:3 Unknown{UnsupportedConstruct}",
+        "7:3 StaticCandidate",
     ),
     Row::new("E-new-guard", SQLITE, Pinned).ts(
         "new requirePublisher(u, doc);\npublish(doc);",
@@ -394,7 +399,7 @@ const OPTIONAL: &[Row] = &[
     ),
     Row::new("E-optional-sink", SQLITE, Pinned).ts(
         "requirePublisher(u, doc);\npublish?.(doc);",
-        "7:3 Unknown{UnsupportedConstruct}",
+        "7:3 Unknown{DynamicCall, UnsupportedConstruct}",
     ),
     Row::new("E-new-sink", SQLITE, Pinned).ts("requirePublisher(u, doc);\nnew publish(doc);", ""),
     // `auth` names the guard module, so this callee is no sink on either
@@ -403,7 +408,7 @@ const OPTIONAL: &[Row] = &[
         .ts("requirePublisher(u, doc);\n(auth?.publish)(doc);", ""),
     Row::new("E-optional-callee-store", SQLITE, Pinned).ts(
         "requirePublisher(u, doc);\n(store?.publish)(doc);",
-        "7:3 Unknown{UnsupportedConstruct}",
+        "7:3 Unknown{DynamicCall, UnsupportedConstruct}",
     ),
 ];
 
@@ -419,7 +424,7 @@ const LITERALS: &[Row] = &[
         ),
     Row::new("L-after-optional", SQLITE, Pinned).ts(
         "admin(u, ws.id);\nrequirePublisher?.(u, doc);\nquery(\"UPDATE workspaces SET name=? WHERE id=?\", [name, ws.id]);",
-        "8:3 Unknown{UnsupportedConstruct}",
+        "8:3 Unknown{DynamicCall}",
     ),
     // The construct-free twins of the SHARED_RESOLVES_OXC_GAP entries: the
     // same source with only the construct Oxc gaps removed. Both routes must
@@ -462,7 +467,7 @@ const LITERALS: &[Row] = &[
         ),
     Row::new("N-after-optional-wrong-row", SQLITE, Never).ts(
         "admin(u, ws.id);\nrequirePublisher?.(u, doc);\nquery(\"UPDATE workspaces SET name=? WHERE id=?\", [name, otherId]);",
-        "8:3 Unknown{UnsupportedConstruct}",
+        "8:3 StaticCandidate",
     ),
 ];
 
@@ -627,9 +632,8 @@ fn shared_literal_keys_must_match_the_kept_call() {
     rows("shared_literal_keys_must_match_the_kept_call", LITERALS);
 }
 
-/// Every gap entry is live and justified: Oxc is exactly Unknown with only
-/// UnsupportedConstruct there, shared has exactly the entry's state, and the
-/// construct-free twin proves on both routes.
+/// Pin both routes at each site, including the bypass witnesses where
+/// both now give candidates. Each construct-free twin proves on both routes.
 #[test]
 fn shared_gap_entries_are_justified() {
     let find = |name: &str| -> &Row {
@@ -654,9 +658,16 @@ fn shared_gap_entries_are_justified() {
         let oxc = run.oxc.as_ref().unwrap();
         assert_eq!(
             harness::states_at(oxc, entry.at),
-            [harness::OXC_GAP],
+            [entry.oxc_state()],
             "{label}: Oxc"
         );
+        if entry.oxc_state() == "StaticCandidate" {
+            assert_eq!(
+                harness::witness_at(oxc, entry.at),
+                entry.witness,
+                "{label}: Oxc nullish bypass"
+            );
+        }
         assert_eq!(
             harness::states_at(&run.shared, entry.at),
             [entry.shared],

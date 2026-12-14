@@ -251,23 +251,16 @@ fn promoted_python_gives_shared_verdicts() {
             )
         })
         .collect::<Vec<_>>();
-    // The same starred argument is located twice: once for the exported
-    // entrypoint's gap (owned by the module) and once inside `run`.
-    let at = Some((7, 13));
+    // The starred argument is located once, inside `run`: its gap is owned
+    // by `run` (SH-TAINT B reach Owner), so it no longer also makes a
+    // `<module>` export-gap record.
     assert_eq!(
         located,
-        [
-            (
-                Some("<module>".to_owned()),
-                UnknownCause::UnsupportedConstruct,
-                at
-            ),
-            (
-                Some("run".to_owned()),
-                UnknownCause::UnsupportedConstruct,
-                at
-            ),
-        ]
+        [(
+            Some("run".to_owned()),
+            UnknownCause::UnsupportedConstruct,
+            Some((7, 13))
+        )]
     );
     assert!(file.unmatched.is_empty() && file.failure.is_none());
 }

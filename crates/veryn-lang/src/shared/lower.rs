@@ -16,6 +16,7 @@ mod depth;
 mod failures;
 use veryn_core::ir::PendingKind;
 mod provenance;
+pub(in crate::shared) use provenance::{PY_DYNAMIC, TS_DYNAMIC};
 
 /// In addition to the shared file, mapping, name and key budgets.
 pub const MAX_INSTRUCTIONS: usize = 1024;
@@ -213,6 +214,40 @@ fn lower_recorded(
     let mut literals = BTreeMap::new();
     let mut sites = vec![None; index.calls.len()];
     let mut gaps = vec![];
+    // A confined gap in F stops lowering of F and every definition nested
+    // in F, located at the gap; any other failure of the same owner wins.
+    let mut confined: BTreeMap<usize, usize> = BTreeMap::new();
+    {
+        let mut parent = vec![None; index.definitions.len()];
+        for op in ops {
+            if op.kind == Kind::Function
+                && let Some(d) = op.owner
+                && parent[d].is_none()
+            {
+                parent[d] = Some(op.parent.and_then(|p| ops[p].owner));
+            }
+        }
+        for gap in &inventory.lexical.unsupported {
+            if let (scope::Reach::Owner(f), Some(i)) = (gap.reach, gap.operation) {
+                for d in 0..index.definitions.len() {
+                    let mut x = Some(d);
+                    for _ in 0..=index.definitions.len() {
+                        match x {
+                            Some(y) if y == f => {
+                                confined
+                                    .entry(d)
+                                    .and_modify(|at| *at = (*at).min(i))
+                                    .or_insert(i);
+                                break;
+                            }
+                            Some(y) => x = parent[y].flatten(),
+                            None => break,
+                        }
+                    }
+                }
+            }
+        }
+    }
     for (n, group) in groups.iter().enumerate() {
         let owner = n.checked_sub(1);
         let mut current = group.last().copied();
@@ -367,6 +402,14 @@ fn lower_recorded(
                 && tree.closures.restricted_defs.contains(&root)
             {
                 current = Some(root);
+                return Err(UNSUPPORTED);
+            }
+            Ok(body)
+        });
+        // Rule 5 runs last, so a natural failure keeps its own location.
+        let result = result.and_then(|body| {
+            if let Some(&i) = owner.and_then(|d| confined.get(&d)) {
+                current = Some(i);
                 return Err(UNSUPPORTED);
             }
             Ok(body)
