@@ -84,17 +84,19 @@ pub(crate) fn parse(output: &[u8]) -> Result<Vec<TreeEntry>, GitError> {
                 });
             }
         };
+        let id = ObjectId::from_hex(id).ok_or_else(malformed)?;
+        // Git prints a placeholder instead of a size for a blob it cannot read.
         let size = match (kind, size) {
             (EntryKind::Gitlink, _) => 0,
             (_, size) => std::str::from_utf8(size)
                 .ok()
                 .and_then(|size| size.parse().ok())
-                .ok_or_else(malformed)?,
+                .ok_or_else(|| GitError::Object(id.clone()))?,
         };
         entries.push(TreeEntry {
             path: path.to_vec(),
             kind,
-            id: ObjectId::from_hex(id).ok_or_else(malformed)?,
+            id,
             size,
         });
     }
@@ -209,12 +211,17 @@ mod tests {
             &b"no tab here\0"[..],
             b"100644 blob\tpath\0",
             b"100644 blob 587be6b 2\tpath\0",
-            &record("100644", "blob", "-", b"a"),
-            &record("100644", "blob", "-1", b"a"),
-            &record("100644", "blob", "99999999999999999999999", b"a"),
             &record("100644", "blob", "2 extra", b"a"),
         ] {
             assert_eq!(parse(output), malformed, "{:?}", output.escape_ascii());
+        }
+        let unreadable = Err(GitError::Object(ObjectId::from_hex(ID.as_bytes()).unwrap()));
+        for size in ["-", "BAD", "-1", "99999999999999999999999"] {
+            assert_eq!(
+                parse(&record("100644", "blob", size, b"a")),
+                unreadable,
+                "{size}"
+            );
         }
         assert_eq!(
             parse(&record("040000", "tree", "-", b"dir")),

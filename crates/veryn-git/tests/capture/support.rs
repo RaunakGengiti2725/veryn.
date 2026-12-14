@@ -5,8 +5,9 @@
 
 use std::fs;
 use std::io;
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output, Stdio};
 use std::sync::Arc;
 
 use veryn_core::id::RepoPath;
@@ -39,7 +40,7 @@ impl Sandbox {
     /// `git init` in a new directory `name`, on branch `main`.
     pub fn init(&self, name: &str) -> PathBuf {
         let root = self.path(name);
-        fs::create_dir(&root).unwrap();
+        fs::create_dir_all(&root).unwrap();
         self.git(&root, &["init", "-q"]);
         root
     }
@@ -47,7 +48,19 @@ impl Sandbox {
     /// Runs git in `cwd` and returns its standard output. Panics when git is missing
     /// or the command fails: a test never passes because git could not run.
     pub fn git(&self, cwd: &Path, args: &[&str]) -> String {
-        let output = Command::new("git")
+        let output = self.git_with_input(cwd, args, b"");
+        assert!(
+            output.status.success(),
+            "git {args:?} failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap()
+    }
+
+    /// Runs git in `cwd` with `input` on standard input, whatever its exit code.
+    /// Panics when git cannot be started.
+    pub fn git_with_input(&self, cwd: &Path, args: &[&str], input: &[u8]) -> Output {
+        let mut child = Command::new("git")
             .current_dir(cwd)
             .args(["-c", "init.defaultBranch=main", "-c", "core.autocrlf=false"])
             .args([
@@ -68,14 +81,14 @@ impl Sandbox {
             .env("GIT_COMMITTER_NAME", "Test Committer")
             .env("GIT_COMMITTER_EMAIL", "committer@example.invalid")
             .env("GIT_COMMITTER_DATE", "2026-01-01T00:00:00Z")
-            .output()
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
             .expect("the git binary is required by these tests and could not be started");
-        assert!(
-            output.status.success(),
-            "git {args:?} failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        String::from_utf8(output.stdout).unwrap()
+        // Inputs here are a few lines, far below a pipe's buffer.
+        child.stdin.take().unwrap().write_all(input).unwrap();
+        child.wait_with_output().unwrap()
     }
 
     /// Stages everything and commits it.

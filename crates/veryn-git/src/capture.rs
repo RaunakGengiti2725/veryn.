@@ -23,6 +23,7 @@ pub struct GitCapture {
     snapshot: ProjectSnapshot,
     link_targets: LinkTargets,
     gitlinks: BTreeSet<CapturedPath>,
+    nested_repositories: BTreeSet<CapturedPath>,
 }
 
 impl GitCapture {
@@ -56,9 +57,19 @@ impl GitCapture {
         &self.link_targets
     }
 
-    /// Submodule entries of the `HEAD` tree. The base lists nothing for them.
+    /// Submodule entries of the `HEAD` tree. The base lists nothing for them: their
+    /// files are in another repository.
     pub fn gitlinks(&self) -> &BTreeSet<CapturedPath> {
         &self.gitlinks
+    }
+
+    /// Directories below the root that hold their own `.git`: checked-out submodules
+    /// and nested repositories. Their files are captured from disk like any others, as
+    /// directory capture does, so relative to the base they are replacements; this
+    /// list names them so the descent is never silent. `HEAD` and history of a nested
+    /// repository are not read.
+    pub fn nested_repositories(&self) -> &BTreeSet<CapturedPath> {
+        &self.nested_repositories
     }
 }
 
@@ -88,6 +99,7 @@ pub fn capture(
         options,
     )?;
     let overlay = Overlay::between((&base.snapshot, &base.links), (&snapshot, &link_targets));
+    let nested_repositories = nested_repositories(&snapshot);
     Ok(GitCapture {
         head: repository.head().clone(),
         base: base.snapshot,
@@ -95,6 +107,7 @@ pub fn capture(
         snapshot,
         link_targets,
         gitlinks: base.gitlinks,
+        nested_repositories,
     })
 }
 
@@ -125,4 +138,19 @@ fn read_links(root: &Path, snapshot: &ProjectSnapshot) -> LinkTargets {
         }
     }
     links
+}
+
+/// Parents of every `.git` below the top, whether it is listed as an entry (a file,
+/// as in a submodule or linked worktree) or as an excluded directory.
+fn nested_repositories(snapshot: &ProjectSnapshot) -> BTreeSet<CapturedPath> {
+    snapshot
+        .entries()
+        .keys()
+        .chain(snapshot.excluded_dirs())
+        .filter_map(|path| {
+            let bytes = path.to_bytes();
+            let parent = bytes.strip_suffix(b"/.git")?;
+            Some(CapturedPath::from_bytes(parent))
+        })
+        .collect()
 }

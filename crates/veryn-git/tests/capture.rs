@@ -1,6 +1,8 @@
 //! Tests against real repositories built with the `git` binary.
 #![cfg(unix)]
 
+#[path = "capture/hostile.rs"]
+mod hostile;
 #[path = "capture/overlay.rs"]
 mod overlay;
 #[path = "capture/parity.rs"]
@@ -9,3 +11,5 @@ mod parity;
 mod repository;
 #[path = "capture/support.rs"]
 mod support;
+#[path = "capture/worktrees.rs"]
+mod worktrees;
