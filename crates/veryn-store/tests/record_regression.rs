@@ -192,6 +192,8 @@ fn a_live_writer_loses_no_write_when_the_lock_file_is_deleted_and_the_store_reop
             }
             (puts, errors)
         });
+        // Stops the writer even if an open below panics, so the test fails, not hangs.
+        let _stop = StopOnDrop(&stop);
         let end = Instant::now() + Duration::from_millis(1500);
         let mut opens = 0_u64;
         while Instant::now() < end {
@@ -515,6 +517,16 @@ fn a_read_only_root_that_was_set_up_before_opens_and_serves_reads() {
     );
 }
 
+/// Sets the flag when dropped, so a panicking test body still stops its helper thread
+/// and the test fails instead of hanging.
+struct StopOnDrop<'a>(&'a AtomicBool);
+
+impl Drop for StopOnDrop<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
 /// Runs `body` while another thread runs `interfere` in a tight loop.
 fn while_interfering<T>(interfere: impl Fn() + Sync, body: impl FnOnce() -> T) -> T {
     let stop = AtomicBool::new(false);
@@ -524,9 +536,8 @@ fn while_interfering<T>(interfere: impl Fn() + Sync, body: impl FnOnce() -> T) -
                 interfere();
             }
         });
-        let result = body();
-        stop.store(true, Ordering::Relaxed);
-        result
+        let _stop = StopOnDrop(&stop);
+        body()
     })
 }
 
