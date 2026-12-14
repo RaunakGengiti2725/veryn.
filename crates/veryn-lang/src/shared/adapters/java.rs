@@ -60,6 +60,7 @@ const RULES: &[Rule] = &[
         node: "method_invocation",
         kind: Kind::Call,
         fields: &[
+            ("object", Role::Receiver, false),
             ("name", Role::Callee, true),
             ("arguments", Role::Arguments, true),
         ],

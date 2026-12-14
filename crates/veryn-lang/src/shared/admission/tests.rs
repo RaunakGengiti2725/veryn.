@@ -58,7 +58,7 @@ const CANDIDATES: &[Adapter] = &[
             "block_comment" => Trivia,
             "expression_statement" => Transparent,
             "parenthesized_expression" => Transparent,
-            "method_invocation" => Call ["name": Callee true, "arguments": Arguments true],
+            "method_invocation" => Call ["object": Receiver false, "name": Callee true, "arguments": Arguments true],
             "argument_list" => Arguments,
             "field_access" => Member ["object": Receiver true, "field": Property true],
             "assignment_expression" => Assign ["left": Target true, "right": Value true],
@@ -159,6 +159,8 @@ const CANDIDATES: &[Adapter] = &[
             "argument" => Transparent,
             "else_clause" => Transparent ["body": Body true],
             "function_call_expression" => Call ["function": Callee true, "arguments": Arguments true],
+            "member_call_expression" => Call ["object": Receiver true, "name": Callee true, "arguments": Arguments true],
+            "scoped_call_expression" => Call ["scope": Receiver true, "name": Callee true, "arguments": Arguments true],
             "arguments" => Arguments,
             "member_access_expression" => Member ["object": Receiver true, "name": Property true],
             "assignment_expression" => Assign ["left": Target true, "right": Value true],
@@ -187,7 +189,7 @@ const CANDIDATES: &[Adapter] = &[
             "true" => Literal,
             "false" => Literal,
             "comment" => Trivia,
-            "call" => Call ["method": Callee true, "arguments": Arguments true],
+            "call" => Call ["receiver": Receiver false, "method": Callee true, "arguments": Arguments true],
             "argument_list" => Arguments,
             "assignment" => Assign ["left": Target true, "right": Value true],
             "if" => Conditional ["condition": Test true, "consequence": Then true, "alternative": Else false],
@@ -391,7 +393,7 @@ fn wave1_wrong_field_role_rejected() {
     invalid(
         |r| {
             let mut fields = r.fields.to_vec();
-            fields[0].1 = if r.kind == Kind::Call {
+            fields[0].1 = if fields[0].1 == Role::Callee {
                 Role::Receiver
             } else {
                 Role::Callee
@@ -889,29 +891,25 @@ fn rejected(g: Grammar, src: &str, node: &str, expected: &str) {
 }
 #[test]
 fn wave1_receiver_calls_never_drop_receiver() {
-    node_local_rejection(
-        Php,
-        "<?php $ws->save($x);",
-        "member_call_expression",
-        Some("save"),
-        None,
-        "<?php f($x);",
-        &[(None, Some("$"), 6)],
+    assert_eq!(
+        sequence(&mapped(Php, "<?php $ws->save($x);")),
+        "Module/Root Trivia/Statement Transparent/Statement Call/Value Member/Callee Name/Receiver Unsupported/Token Name/Other Trivia/Token Name/Property Arguments/Arguments Trivia/Token Transparent/Argument Name/Value Unsupported/Token Name/Other Trivia/Token Trivia/Token"
+    );
+    assert_eq!(
+        sequence(&mapped(Java, "ws.save(x);")),
+        "Module/Root Transparent/Statement Call/Value Member/Callee Name/Receiver Trivia/Token Name/Property Arguments/Arguments Trivia/Token Name/Argument Trivia/Token Trivia/Token"
+    );
+    assert_eq!(
+        sequence(&mapped(Ruby, "ws.save(x)")),
+        "Module/Root Call/Statement Member/Callee Name/Receiver Trivia/Token Name/Property Arguments/Arguments Trivia/Token Name/Argument Trivia/Token"
     );
     for (g, src, node, pins) in [
-        (
-            Java,
-            "ws.save(x);",
-            "method_invocation",
-            "method_invocation@0..10",
-        ),
         (
             Java,
             "ws.<T>save(x);",
             "method_invocation",
             "method_invocation@0..13 type_arguments@3..6 <@3..4 type_identifier@4..5 >@5..6",
         ),
-        (Ruby, "ws.save(x)", "call", "call@0..10"),
         (Ruby, "ws&.save(x)", "call", "call@0..11 &.@2..4"),
         (Ruby, "ws.id", "call", "call@0..5"),
         (
@@ -995,14 +993,9 @@ fn wave1_rejected_families_stay_unsupported() {
         "<?php f();",
         &[(None, Some("$"), 6)],
     );
-    node_local_rejection(
-        Php,
-        "<?php A::f();",
-        "scoped_call_expression",
-        Some("f"),
-        None,
-        "<?php f();",
-        &[(None, Some("::"), 7)],
+    assert_eq!(
+        sequence(&mapped(Php, "<?php A::f();")),
+        "Module/Root Trivia/Statement Transparent/Statement Call/Value Member/Callee Name/Receiver Trivia/Token Name/Property Arguments/Arguments Trivia/Token Trivia/Token Trivia/Token"
     );
     node_local_rejection(
         Ruby,

@@ -175,6 +175,7 @@ fn ruby_table_equals_admitted_set() {
             "call",
             Kind::Call,
             &[
+                ("receiver", Role::Receiver, false),
                 ("method", Role::Callee, true),
                 ("arguments", Role::Arguments, true),
             ],
@@ -368,8 +369,11 @@ fn ruby_rejected_families_unsupported() {
 
 #[test]
 fn ruby_receiver_and_operand_gates() {
+    assert_eq!(
+        sequence(&mapped("ws.save(x)")),
+        "Module/Root Call/Statement Member/Callee Name/Receiver Trivia/Token Name/Property Arguments/Arguments Trivia/Token Name/Argument Trivia/Token"
+    );
     for (src, pins) in [
-        ("ws.save(x)", "call@0..10"),
         ("ws&.save(x)", "call@0..11 &.@2..4"),
         ("ws.id", "call@0..5"),
     ] {
@@ -632,13 +636,16 @@ fn receiver_rejected(src: &str, span: Range<usize>, bare: &str) {
 }
 
 #[test]
-fn ruby_receiver_calls_rejected() {
-    // D523: the Ruby mA7b equivalence rests on the Call row rejecting every
-    // receiver. ruby_receiver_and_operand_gates pins the unsupported records
-    // of ws.save(x) and ws&.save(x); this adds the lowering side and the
-    // heredoc case (ii) snippet. A later table that admits a Ruby receiver
-    // must kill mA7b with ruby_fieldless_operand_unsupported instead.
-    receiver_rejected("ws.save(x)", 0..10, "save");
+fn ruby_receiver_calls_admitted_without_heredoc() {
+    // D523: the Ruby mA7b equivalence rested on rejecting every receiver.
+    // Receiver admission ends that equivalence. The fieldless heredoc test now kills mA7b.
+    let u = lowered("ws.save(x)");
+    assert!(u.inventory.mapped.unsupported.is_empty());
+    assert_eq!(
+        sequence(&u.inventory.mapped),
+        "Module/Root Call/Statement Member/Callee Name/Receiver Trivia/Token Name/Property Arguments/Arguments Trivia/Token Name/Argument Trivia/Token"
+    );
+    no_calls_lowered("ws.save(x)");
     receiver_rejected("ws&.save(x)", 0..11, "save");
     receiver_rejected("load(<<~T)\n  body\nT\n  .publish(y)\n", 0..33, "publish");
     receiver_rejected("load(<<~T)\n  body\nT\n  &.publish(y)\n", 0..34, "publish");
