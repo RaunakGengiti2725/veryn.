@@ -152,7 +152,14 @@ fn render(lines: &[Value]) -> String {
             );
         }
         let columns: &[&str] = match metric {
-            "S1" => &["lane", "n", "false_passes", "rate", "wilson_high"],
+            "S1" => &[
+                "lane",
+                "n",
+                "credible_n",
+                "families",
+                "false_passes",
+                "credible_wilson_high",
+            ],
             "S2" => &["lane", "ran", "not_run", "unknown_rate", "silent_unknowns"],
             "P1" => &[
                 "provider",
@@ -225,6 +232,12 @@ fn render(lines: &[Value]) -> String {
                             "date" => report,
                             _ => row,
                         };
+                        if metric == "S1"
+                            && matches!(key, "credible_n" | "families" | "credible_wilson_high")
+                            && source[key].is_null()
+                        {
+                            return "-".into();
+                        }
                         cell(
                             source
                                 .get(key)
@@ -335,6 +348,30 @@ fn bench_table_renders_null_as_not_measured() {
         )
     );
     assert!(table.contains("deep `no`:"));
+}
+
+#[test]
+fn bench_table_s1_shows_credible_columns() {
+    let lines = [
+        sample(
+            "S1",
+            json!({"lane":"zero","n":12,"false_passes":0,"wilson_high":0.2425,
+            "credible_n":0,"families":0,"credible_wilson_high":null}),
+        ),
+        sample(
+            "S1",
+            json!({"lane":"legacy","n":12,"false_passes":0,"wilson_high":0.2425}),
+        ),
+        sample(
+            "S1",
+            json!({"lane":"paired","n":12,"false_passes":0,"wilson_high":0.2425,
+            "credible_n":2,"families":1,"credible_wilson_high":0.6576}),
+        ),
+    ];
+    let table = render(&lines);
+    assert!(table.contains("| zero | 12 | 0 | 0 | 0 | - |"));
+    assert!(table.contains("| legacy | 12 | - | - | 0 | - |"));
+    assert!(table.contains("| paired | 12 | 2 | 1 | 0 | 0.6576 |"));
 }
 
 #[test]
