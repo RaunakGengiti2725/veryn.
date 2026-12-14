@@ -1,80 +1,63 @@
 //! An event source backed by the operating system, through the `notify` crate.
 //!
-//! [`NotifySource`] watches one root recursively and is a [`ChangeSource`] like any
-//! other: the watcher core stays synchronous and has no clock. The backend runs its
-//! own thread, and all that thread does here is translate what it is told and push the
-//! result into a bounded queue behind a mutex. The queue is a [`QueueSource`], so the
-//! bound, the numbering and the collapse on overflow are the ones the core is tested
-//! with: a full queue becomes a single [`SourceEvent::Overflow`] (or the latest
-//! `Started` or `Failed`), never a longer queue and never a silent drop.
-//!
-//! # No trust in what the backend says
-//!
-//! A path in an event gets no more trust than a hint. The core places it by its text,
-//! looks at it under the rules of the module docs, and hands over to a full capture
-//! whenever it cannot prove the answer. The kind of an event is used for one thing:
-//! deciding that it cannot be acted on. Everything not understood lowers the
-//! reliability:
+//! [`NotifySource`] watches one root recursively. The backend's thread only translates
+//! what it is told and pushes it into a [`QueueSource`] behind a mutex, so the bound,
+//! the numbering and the collapse on overflow are the ones the core is tested with,
+//! and the watcher core stays synchronous. A path in an event gets no more trust than
+//! a hint; the kind of an event only decides whether it can be acted on:
 //!
 //! | The backend reports | The watcher sees |
 //! |---|---|
-//! | create, remove, data or metadata change, rename | [`SourceEvent::Changed`] or [`SourceEvent::Renamed`] for its paths |
-//! | a file opened or read, or closed after reading | nothing: reading changes no content, and the watcher's own reads raise these |
-//! | a file closed after writing, or an access of unknown kind | [`SourceEvent::Changed`] |
-//! | events were dropped (the rescan flag) | [`SourceEvent::Overflow`] |
-//! | a kind it could not name (`Any`, `Other`), or an event with no path | [`SourceEvent::Unrecognized`] |
-//! | an error of any kind | [`SourceEvent::Failed`] |
+//! | create, remove, modify, rename, close after write, unclassified access | `Changed` / `Renamed` |
+//! | open, read, close after read (capture's own reads raise these) | nothing |
+//! | the rescan flag: FSEvents `MustScanSubDirs`, inotify `IN_Q_OVERFLOW` | `Overflow` |
+//! | a kind it could not name, or no path | `Unrecognized` |
+//! | any error | `Failed`, for good: make a new source to watch again |
 //!
-//! After `Failed` the source reports nothing the watcher will trust: it never sends
-//! `Started` again. The watcher is then `Unknown(SourceFailed)` and every reconcile is
-//! a full capture. To watch again, drop the source and make a new one.
+//! `Started` is queued once, after the backend has confirmed the watch.
 //!
-//! `Started` is queued once, after the backend has confirmed the watch. Events that
-//! arrive before it are queued before it, and `Started` tells the watcher that
-//! everything earlier is unknown.
+//! # Contract for callers
 //!
-//! # What each backend reports when it loses events
+//! 1. `Trusted` means every event delivered before the last poll has been applied. It
+//!    says nothing about the present: events arrive some milliseconds late, with no
+//!    guaranteed bound.
+//! 2. After a known edit, pass [`Watcher::hint`](super::Watcher::hint) for each edited
+//!    path. Hints need no event.
+//! 3. For a verdict about "now" without hints, call
+//!    [`Watcher::rescan`](super::Watcher::rescan). Waiting only narrows the window.
+//! 4. Never publish from a `Trusted` reconcile alone.
+//! 5. `Trusted` never covers the limits below.
 //!
-//! - **macOS, FSEvents.** `MustScanSubDirs` (with "user dropped" or "kernel dropped")
-//!   arrives as an event with the rescan flag: `Overflow`. A change to the watched
-//!   root arrives as an event for the root path, which the core cannot place below
-//!   the root and so degrades on. FSEvents coalesces and delays events; nothing here
-//!   depends on when they arrive.
-//! - **Linux, inotify.** `IN_Q_OVERFLOW` arrives with the rescan flag: `Overflow`. The
-//!   backend adds one watch per directory. When the per-user limit
-//!   (`fs.inotify.max_user_watches`) is reached while the watch is set up, creating
-//!   the source fails with [`NotifyError::TooManyWatches`]; when it is reached later,
-//!   for a new directory, the backend reports an error and the watcher sees `Failed`.
-//! - **Windows, `ReadDirectoryChangesW`.** `notify` 8.2.2 has no rescan flag on this
-//!   backend, so an overflow of the kernel buffer is not reported. Nor does the look
-//!   at single paths run there (it needs inode numbers and link counts), so every
-//!   reconcile on Windows is a full capture whatever the source says.
-//! - **kqueue** (the BSDs; not enabled on macOS). It has no loss report at all. A
-//!   loss there is found only by the staleness bound
-//!   ([`WatchLimits::max_trusted_reconciles`](super::WatchLimits)) or a rescan.
+//! # Limits: changes no event is raised for
 //!
-//! On every platform the staleness bound stays in force, because a backend can lose
-//! an event without knowing it.
+//! Each is found by a rescan, or when the staleness bound forces a full capture.
+//! - A write through a descriptor that is still open, or through a mapping: FSEvents
+//!   reports it when the file is closed; inotify reports `write` at once but a mapped
+//!   write only when the writable descriptor closes.
+//! - A directory above the root moved away, the tree edited, and moved back. The root
+//!   is the same directory afterwards, and this version of `notify` cannot ask
+//!   FSEvents to watch the path to the root.
+//! - Network and virtual filesystems (NFS, SMB, FUSE, shared folders), for changes
+//!   made on the other side.
+//! - A backend thread that died (`notify` panics on a path that is not UTF-8 or a flag
+//!   it does not know): no more events, and no error.
+//! - Windows: `notify` 8.2.2 has no rescan flag there and drops a watch silently on an
+//!   unknown error; kqueue (the BSDs) has no loss report; a platform `notify` has no
+//!   backend for is polled by it. On a platform without inode numbers every
+//!   reconcile is a full capture anyway.
+//! - inotify `IN_UNMOUNT` and `IN_IGNORED` are not translated by `notify`.
 //!
-//! # Limits
+//! inotify needs one watch per directory. Reaching `fs.inotify.max_user_watches`
+//! while the watch is set up is [`NotifyError::TooManyWatches`]; reaching it later is
+//! an error from the backend, so `Failed`.
 //!
-//! - Network and virtual filesystems (NFS, SMB, FUSE, shared folders of a virtual
-//!   machine, some container mounts) deliver no events for changes made on the other
-//!   side, and say nothing about it. Only the staleness bound and
-//!   [`Watcher::rescan`](super::Watcher::rescan) find those changes.
-//! - The watch is on the root as it resolves when the source is made. If the root is
-//!   moved or replaced, the backend may go on reporting for the old directory; the
-//!   core notices on its own that the root it was given no longer resolves to the one
-//!   it was made for.
-//! - Dropping the source stops the backend. On macOS the backend's thread is joined
-//!   before the drop returns. On Linux and Windows `notify` 8.2.2 asks its thread to
-//!   stop and does not wait for it, so a last call into the queue may still happen
-//!   after the drop; it finds a queue nobody reads.
+//! Dropping the source stops the backend. On macOS its thread is joined; on Linux and
+//! Windows `notify` asks it to stop and does not wait.
 
 use std::fmt;
 use std::fs;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use notify::event::{AccessKind, AccessMode, EventKind, ModifyKind, RenameMode};
@@ -99,6 +82,11 @@ pub enum NotifyError {
     /// The backend failed with an I/O error.
     #[error("the file watcher failed: {0}")]
     Io(io::ErrorKind),
+    /// The root lies under the second view macOS has of its data volume
+    /// (`/System/Volumes/Data`) and has no counterpart outside it. FSEvents reports
+    /// paths without that prefix, so no event would ever match.
+    #[error("watch root has no path the backend reports events under")]
+    UnwatchableRoot,
     /// The backend failed in a way it did not classify.
     #[error("the file watcher failed")]
     Backend,
@@ -130,8 +118,11 @@ pub struct NotifySource {
     queue: Shared,
     /// The directory that was watched when the watch was set up.
     root: Option<RootIdentity>,
-    /// Kept for its `Drop`, which stops the backend.
-    _backend: notify::RecommendedWatcher,
+    /// Stops the backend when dropped.
+    backend: notify::RecommendedWatcher,
+    /// Whether a poll is taking events: the queue has not been found empty since the
+    /// last call that started one.
+    draining: bool,
 }
 
 impl fmt::Debug for NotifySource {
@@ -142,39 +133,69 @@ impl fmt::Debug for NotifySource {
     }
 }
 
+/// The path the backend reports events under for the canonical `root`. They differ on
+/// macOS for a root under the second view of the data volume, where FSEvents reports
+/// the path without the prefix.
+fn backend_spelling(root: &Path) -> Result<PathBuf, NotifyError> {
+    let (true, Ok(rest)) = (
+        cfg!(target_os = "macos"),
+        root.strip_prefix("/System/Volumes/Data"),
+    ) else {
+        return Ok(root.to_path_buf());
+    };
+    let plain = Path::new("/").join(rest);
+    let same = RootIdentity::of(&plain).is_some_and(|id| Some(id) == RootIdentity::of(root));
+    same.then_some(plain).ok_or(NotifyError::UnwatchableRoot)
+}
+
+/// Symlinks are not followed when watches are added: a link in the tree must not
+/// extend the watch outside the root.
+fn config() -> notify::Config {
+    notify::Config::default().with_follow_symlinks(false)
+}
+
 impl NotifySource {
     /// Watches the directory `root` and everything below it, holding at most
     /// `capacity` events between two polls.
     ///
     /// `Started` is queued when the backend has confirmed the watch, so a watcher that
     /// polls this source and then reconciles is `Trusted` from that reconcile on.
+    /// Event paths are reported under the canonical root, as the watcher spells it.
     pub fn watch(root: &Path, capacity: usize) -> Result<Self, NotifyError> {
         let root = fs::canonicalize(root).map_err(|e| NotifyError::Root(e.kind()))?;
+        let watched = backend_spelling(&root)?;
         let queue: Shared = Arc::new(Mutex::new(QueueSource::new(capacity)));
         let sink = Arc::clone(&queue);
-        let mut backend =
-            notify::recommended_watcher(move |result: notify::Result<notify::Event>| {
-                let events = translate(result);
-                // Numbered and queued under one lock, so numbers follow queue order.
-                let mut queue = lock(&sink);
-                for event in events {
-                    queue.push(event);
+        let (from, to) = (watched.clone(), root.clone());
+        let handler = move |mut result: notify::Result<notify::Event>| {
+            if let (true, Ok(event)) = (from != to, &mut result) {
+                for path in &mut event.paths {
+                    if let Ok(rest) = path.strip_prefix(&from) {
+                        *path = to.join(rest);
+                    }
                 }
-            })
-            .map_err(|e| NotifyError::of(&e))?;
+            }
+            let events = translate(result);
+            // One lock for the whole report, so its events are numbered in order.
+            let mut queue = lock(&sink);
+            for event in events {
+                queue.push(event);
+            }
+        };
+        let mut backend =
+            notify::RecommendedWatcher::new(handler, config()).map_err(|e| NotifyError::of(&e))?;
         backend
-            .watch(&root, RecursiveMode::Recursive)
+            .watch(&watched, RecursiveMode::Recursive)
             .map_err(|e| NotifyError::of(&e))?;
         // The directory the watch was set on, for the watcher to compare with its
-        // root at every reconcile. (A directory swapped in at this path between the
-        // two calls would be reported here while the backend watches the old one;
-        // the staleness bound is what finds changes in that case.)
+        // root at every reconcile.
         let identity = RootIdentity::of(&root);
         lock(&queue).push(SourceEvent::Started);
         Ok(Self {
             queue,
             root: identity,
-            _backend: backend,
+            backend,
+            draining: false,
         })
     }
 
@@ -191,7 +212,19 @@ impl NotifySource {
 
 impl ChangeSource for NotifySource {
     fn next_event(&mut self) -> Option<Sequenced> {
-        lock(&self.queue).next_event()
+        // The inotify backend adds the watch for a new directory after it has handed
+        // over the event for it. A capture that follows this poll must not run before
+        // that watch exists, or a file made in between is never reported. A
+        // configuration round trip is answered by the backend's thread after the
+        // watches it owes, so one at the start of each poll is the barrier.
+        // shortcut: taken from reading notify 8.2.2, never run on Linux; confirm
+        // with the Linux test in tests/watch/notify.rs when CI has run it.
+        if cfg!(target_os = "linux") && !self.draining {
+            let _ = self.backend.configure(config());
+        }
+        let event = lock(&self.queue).next_event();
+        self.draining = event.is_some();
+        event
     }
 
     fn next_sequence(&self) -> Option<u64> {

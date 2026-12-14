@@ -128,6 +128,13 @@ impl QueueSource {
 
     /// Appends an event with the next sequence number.
     pub fn push(&mut self, event: SourceEvent) {
+        // A backend reports one write several times over; a repeat of the event that
+        // is waiting last says nothing new.
+        let repeat = matches!(event, SourceEvent::Changed(_))
+            && self.queue.back().is_some_and(|last| last.event == event);
+        if repeat {
+            return;
+        }
         let event = if self.queue.len() < self.capacity {
             event
         } else {
@@ -241,10 +248,20 @@ mod tests {
 
         // Capacity zero is one: every push after the first collapses.
         let mut source = QueueSource::new(0);
-        for _ in 0..100 {
-            source.push(changed("a"));
+        for n in 0..100 {
+            source.push(changed(&format!("a{n}")));
             assert_eq!(source.len(), 1);
         }
         assert_eq!(drain(&mut source), [(99, SourceEvent::Overflow)]);
+
+        // A repeat of the event that is waiting last is not queued, and uses no number.
+        let mut source = QueueSource::new(8);
+        for path in ["a", "a", "b", "a", "a"] {
+            source.push(changed(path));
+        }
+        assert_eq!(
+            drain(&mut source),
+            [(0, changed("a")), (1, changed("b")), (2, changed("a"))]
+        );
     }
 }
