@@ -79,14 +79,16 @@
 //! - Before any git process starts, the git directory is inspected without git: it
 //!   must be a real `<root>/.git` directory, or a linked worktree its repository
 //!   points back to, and inside it `HEAD`, the configuration files, `packed-refs` and
-//!   everything below `refs` and `objects` must be real directories and regular files
-//!   (no symlink, no FIFO), with no object alternates. Anything else is
+//!   everything below `refs` and `objects` must be real directories and regular
+//!   files, with no object alternates. A symlink there is
 //!   [`GitError::ExternalGitDir`] or [`GitError::ExternalObjectStore`], so the base
 //!   cannot be filled from another repository and git never reads one this crate
-//!   refuses. Refused as a consequence: a symlinked `.git`, `--separate-git-dir`,
+//!   refuses; a FIFO or other special file is [`GitError::UnsupportedGitDirEntry`].
+//!   Refused as a consequence: a symlinked `.git`, `--separate-git-dir`,
 //!   `clone --shared` and `clone --reference`, an alternates file holding only
-//!   comments, a symlinked `config`, and a submodule's own worktree as a capture
-//!   root. After git starts, the directories it reports are compared with the ones
+//!   comments, a symlinked `config`, checkouts whose `objects`, `refs` or `config`
+//!   are symlinks into a shared store (Android's `repo`, `git-new-workdir`), and a
+//!   submodule's own worktree as a capture root. After git starts, the directories it reports are compared with the ones
 //!   inspected.
 //! - `HEAD` is resolved to an object name once and every later read names that object.
 //! - Output kept in memory is bounded, the entries of the tree listing are counted as
@@ -95,7 +97,8 @@
 //!   command is a typed error.
 //! - Every git process has a deadline ([`COMMAND_DEADLINE`], [`LISTING_DEADLINE`],
 //!   [`BLOB_DEADLINE`]), because a repository can make git block forever, for example
-//!   with a FIFO where git expects a file. At the deadline the process is killed and
+//!   with a FIFO at a file the inspection above does not cover, such as one named by
+//!   `include.path`. At the deadline the process is killed and
 //!   reaped and the capture fails with [`GitError::Timeout`]. This is the one place the
 //!   crate consults a clock: an external process cannot be bounded by counting work.
 //!   The deadline can only produce an error, never a result, and no time value reaches

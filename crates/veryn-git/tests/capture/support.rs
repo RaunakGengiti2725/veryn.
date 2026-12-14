@@ -199,3 +199,21 @@ pub fn script(path: &Path, body: &str) {
     }
     panic!("{} stayed busy", path.display());
 }
+
+/// A Unix socket at `path`. A socket address is limited to about a hundred bytes,
+/// less than a path inside a sandbox, so the socket is bound under a short name in
+/// the temporary directory and moved into place.
+pub fn socket_at(path: &Path) -> std::os::unix::net::UnixListener {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let short = fs::canonicalize(std::env::temp_dir())
+        .unwrap()
+        .join(format!(
+            "vg{}-{}.s",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+    let listener = std::os::unix::net::UnixListener::bind(&short)
+        .unwrap_or_else(|e| panic!("cannot bind a socket at {}: {e}", short.display()));
+    fs::rename(&short, path).unwrap();
+    listener
+}

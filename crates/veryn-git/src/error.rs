@@ -50,14 +50,22 @@ pub enum GitError {
     NotWorktreeRoot,
     /// The git directory of this worktree is not provably its own: `.git` is a symlink
     /// or names another repository, it is a linked worktree the named repository does
-    /// not point back to, or `HEAD`, the configuration or a ref is a symlink or a
-    /// special file. A submodule's worktree is refused for the same reason.
+    /// not point back to, or `HEAD`, a configuration file or a ref is a symlink. A
+    /// submodule's worktree is refused for the same reason.
     #[error("the git directory of this worktree lies outside it")]
     ExternalGitDir,
     /// Objects could come from another repository: something in the object directory
-    /// is a symlink or a special file, or it lists alternates.
+    /// is a symlink, or it lists alternates.
     #[error("the object store borrows from outside this repository")]
     ExternalObjectStore,
+    /// Something git would read in the git directory is a FIFO, socket or device, or a
+    /// directory that cannot be listed.
+    #[error("'{path}' in the git directory is unreadable or not a file or directory")]
+    UnsupportedGitDirEntry {
+        /// The entry, relative to the repository's common git directory. Bytes that
+        /// are not UTF-8 are replaced.
+        path: String,
+    },
     /// The git directory holds more entries than are checked for symlinks.
     #[error("the git directory has too many entries to check")]
     GitDirTooLarge,

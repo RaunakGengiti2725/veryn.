@@ -12,21 +12,31 @@
 //!    that repository created this worktree.
 //!
 //! Inside the accepted directories, everything a capture can cause git to read must
-//! be a real directory or a regular file, never a symlink, FIFO or other special
-//! file: `HEAD`, `config`, `config.worktree`, `packed-refs`, and every entry below
-//! `refs`, `reftable` and `objects`, at any depth; in a linked worktree also every
-//! entry of its administrative directory. A symlink there would let git follow it
-//! into another repository; a FIFO would make git wait forever. The one exception is
-//! a `HEAD` that is a symlink whose text starts with `refs/`, the form old
-//! repositories use for a symbolic ref.
+//! be a real directory or a regular file: `HEAD`, `config`, `config.worktree`,
+//! `packed-refs`, `shallow`, `info/grafts`, and every entry below `refs`, `reftable`
+//! and `objects`, at any depth. A linked worktree's administrative directory holds
+//! its own `HEAD`, `config.worktree` and refs, which are checked the same way; its
+//! other entries, which git does not read for a capture (the socket of a running
+//! fsmonitor daemon, for one), are left alone.
+//!
+//! - A **symlink** there would let git follow it into another repository:
+//!   [`GitError::ExternalGitDir`], or [`GitError::ExternalObjectStore`] below
+//!   `objects`. The one exception is a `HEAD` that is a symlink whose text is a ref
+//!   name below `refs/` with only ordinary segments, the form old repositories use
+//!   for a symbolic ref.
+//! - A **FIFO, socket or device**, or a directory that cannot be listed, would make
+//!   git wait forever or fail obscurely: [`GitError::UnsupportedGitDirEntry`], which
+//!   names the entry.
 //!
 //! `objects/info/alternates` must be absent or empty, even when it holds only
 //! comments: nothing is parsed here.
 //!
 //! Refused as a consequence, although ordinary git accepts them: a `.git` that is a
 //! symlink, `git init --separate-git-dir`, `git clone --shared` and
-//! `git clone --reference` (alternates), a symlinked `config`, and the worktree of a
-//! submodule as a capture root (its git directory lives in the parent repository).
+//! `git clone --reference` (alternates), a symlinked `config`, checkouts made by
+//! tools that symlink `objects`, `refs` or `config` into a shared store (Android's
+//! `repo`, `git-new-workdir`), and the worktree of a submodule as a capture root
+//! (its git directory lives in the parent repository).
 //!
 //! What this cannot see, and why that is acceptable:
 //! - A hard link to another repository's object or pack file is indistinguishable
@@ -37,6 +47,9 @@
 //!   model, as for every other tool that reads a repository.
 //! - Files named by `include.path` in `config` may lie anywhere. Git parses them as
 //!   configuration; none of the commands this crate runs executes anything from it.
+//!
+//! Files this inspection does not cover can still make git block; the deadline of
+//! each git process is the answer to those.
 //!
 //! The walk counts entries and stops at [`MAX_CHECKED_ENTRIES`]. Only file types,
 //! link texts and three small regular files are read.
@@ -83,12 +96,15 @@ pub(crate) fn inspect_within(root: &Path, max_entries: u64) -> Result<Layout, Gi
         }
     } else if meta.is_file() {
         let layout = linked(root, &dot_git)?;
-        walk_real(&layout.git_dir, &mut budget, &GitError::ExternalGitDir)?;
+        // Only what git reads there for a capture. The directory also holds things
+        // git never reads for one, such as the socket of a running fsmonitor daemon.
+        check_references(&layout.git_dir, &layout.common, &mut budget)?;
         layout
     } else {
         return Err(GitError::ExternalGitDir);
     };
-    check_common(&layout.common, &mut budget)?;
+    check_references(&layout.common, &layout.common, &mut budget)?;
+    check_objects(&layout.common, &mut budget)?;
     Ok(layout)
 }
 
@@ -182,68 +198,135 @@ fn read_pointer(path: &Path) -> Option<Vec<u8>> {
     (!text.is_empty() && !text.contains(&b'\n')).then_some(text)
 }
 
-/// Checks the parts of the common directory git reads for a capture.
-fn check_common(common: &Path, budget: &mut u64) -> Result<(), GitError> {
-    let kind = |name: &str| match fs::symlink_metadata(common.join(name)) {
-        Ok(meta) => Ok(Some(meta.file_type())),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(_) => Err(GitError::ExternalGitDir),
-    };
-    // A missing or malformed `HEAD` is git's to report.
-    if let Some(head) = kind("HEAD")? {
-        let legacy_symbolic_ref = head.is_symlink()
-            && fs::read_link(common.join("HEAD"))
-                .is_ok_and(|text| text.as_os_str().as_encoded_bytes().starts_with(b"refs/"));
-        if !head.is_file() && !legacy_symbolic_ref {
-            return Err(GitError::ExternalGitDir);
-        }
-    }
-    for file in ["config", "config.worktree", "packed-refs"] {
-        if kind(file)?.is_some_and(|kind| !kind.is_file()) {
-            return Err(GitError::ExternalGitDir);
-        }
-    }
-    for directory in ["refs", "reftable"] {
-        match kind(directory)? {
-            None => {}
-            Some(kind) if kind.is_dir() => {
-                walk_real(&common.join(directory), budget, &GitError::ExternalGitDir)?;
-            }
-            Some(_) => return Err(GitError::ExternalGitDir),
-        }
-    }
+/// What is at a path, without following a link.
+enum Kind {
+    Absent,
+    File,
+    Directory,
+    Link,
+    /// A FIFO, socket or device, or something whose type cannot be read.
+    Special,
+}
 
-    let objects = common.join("objects");
-    let foreign = GitError::ExternalObjectStore;
-    if !fs::symlink_metadata(&objects).is_ok_and(|meta| meta.is_dir()) {
-        return Err(foreign);
-    }
-    walk_real(&objects, budget, &foreign)?;
-    match fs::symlink_metadata(objects.join("info/alternates")) {
-        Ok(meta) if meta.len() == 0 => Ok(()),
-        Ok(_) => Err(foreign),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(_) => Err(foreign),
+fn kind_of(path: &Path) -> Kind {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_file() => Kind::File,
+        Ok(meta) if meta.is_dir() => Kind::Directory,
+        Ok(meta) if meta.file_type().is_symlink() => Kind::Link,
+        Ok(_) => Kind::Special,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Kind::Absent,
+        Err(_) => Kind::Special,
     }
 }
 
+/// The error for an entry that is neither a link nor usable: its path below the
+/// common directory, so the message never holds an absolute path.
+fn unsupported(common: &Path, path: &Path) -> GitError {
+    let relative = path.strip_prefix(common).unwrap_or(path);
+    GitError::UnsupportedGitDirEntry {
+        path: relative.to_string_lossy().into_owned(),
+    }
+}
+
+/// Whether the text of a `HEAD` symlink is a ref name as old repositories wrote it:
+/// below `refs/`, every segment an ordinary name. Anything else (`refs/../../x`)
+/// would be followed out of the repository.
+fn is_legacy_symbolic_ref(text: &[u8]) -> bool {
+    text.starts_with(b"refs/")
+        && text
+            .split(|&byte| byte == b'/')
+            .all(|segment| !matches!(segment, b"" | b"." | b".."))
+}
+
+/// Files git reads from a git directory for a capture, besides `HEAD`. Each must be
+/// absent or a regular file. `shallow` and `info/grafts` rewrite commit parents; git
+/// opens them whenever it reads a commit.
+const READ_FILES: [&str; 5] = [
+    "config",
+    "config.worktree",
+    "packed-refs",
+    "shallow",
+    "info/grafts",
+];
+
+/// Checks `HEAD`, the files of [`READ_FILES`] and everything below `refs` and
+/// `reftable` in `directory`: the common directory, or the administrative directory
+/// of a linked worktree, which holds that worktree's own `HEAD` and refs.
+fn check_references(directory: &Path, common: &Path, budget: &mut u64) -> Result<(), GitError> {
+    let external = GitError::ExternalGitDir;
+    // A missing or malformed `HEAD` is git's to report.
+    let head = directory.join("HEAD");
+    match kind_of(&head) {
+        Kind::Absent | Kind::File => {}
+        Kind::Link => {
+            let legacy = fs::read_link(&head)
+                .is_ok_and(|text| is_legacy_symbolic_ref(text.as_os_str().as_encoded_bytes()));
+            if !legacy {
+                return Err(external);
+            }
+        }
+        Kind::Directory | Kind::Special => return Err(unsupported(common, &head)),
+    }
+    // `info` first, so `info/grafts` is not examined through a link.
+    match kind_of(&directory.join("info")) {
+        Kind::Absent | Kind::Directory => {}
+        Kind::Link => return Err(external),
+        Kind::File | Kind::Special => return Err(unsupported(common, &directory.join("info"))),
+    }
+    for file in READ_FILES {
+        let path = directory.join(file);
+        match kind_of(&path) {
+            Kind::Absent | Kind::File => {}
+            Kind::Link => return Err(external),
+            Kind::Directory | Kind::Special => return Err(unsupported(common, &path)),
+        }
+    }
+    for name in ["refs", "reftable"] {
+        let path = directory.join(name);
+        match kind_of(&path) {
+            Kind::Absent => {}
+            Kind::Directory => walk_real(&path, common, budget, &external)?,
+            Kind::Link => return Err(external),
+            Kind::File | Kind::Special => return Err(unsupported(common, &path)),
+        }
+    }
+    Ok(())
+}
+
+/// Checks the object store of the common directory.
+fn check_objects(common: &Path, budget: &mut u64) -> Result<(), GitError> {
+    let foreign = GitError::ExternalObjectStore;
+    let objects = common.join("objects");
+    match kind_of(&objects) {
+        Kind::Directory => walk_real(&objects, common, budget, &foreign)?,
+        Kind::Link => return Err(foreign),
+        Kind::Absent | Kind::File | Kind::Special => return Err(unsupported(common, &objects)),
+    }
+    // The walk has shown this is a regular file if it exists. Any content is
+    // refused, comments included: nothing is parsed here.
+    let borrows =
+        fs::symlink_metadata(objects.join("info/alternates")).is_ok_and(|meta| meta.len() > 0);
+    if borrows { Err(foreign) } else { Ok(()) }
+}
+
 /// Requires every entry below the real directory `top`, at any depth, to be a real
-/// directory or a regular file; anything else is `refusal`. Each entry costs one unit
-/// of `budget`.
-fn walk_real(top: &Path, budget: &mut u64, refusal: &GitError) -> Result<(), GitError> {
+/// directory or a regular file. A symlink is `link`; a special file, or a directory
+/// that cannot be listed, is [`GitError::UnsupportedGitDirEntry`]. Each entry costs
+/// one unit of `budget`.
+fn walk_real(top: &Path, common: &Path, budget: &mut u64, link: &GitError) -> Result<(), GitError> {
     // An explicit stack, so a deep tree cannot overflow the call stack.
     let mut pending = vec![top.to_owned()];
     while let Some(directory) = pending.pop() {
-        let entries = fs::read_dir(&directory).map_err(|_| refusal.clone())?;
+        let entries = fs::read_dir(&directory).map_err(|_| unsupported(common, &directory))?;
         for entry in entries {
             *budget = budget.checked_sub(1).ok_or(GitError::GitDirTooLarge)?;
-            let entry = entry.map_err(|_| refusal.clone())?;
+            let entry = entry.map_err(|_| unsupported(common, &directory))?;
             // `DirEntry::file_type` does not follow symlinks.
-            let kind = entry.file_type().map_err(|_| refusal.clone())?;
-            if kind.is_dir() {
-                pending.push(entry.path());
-            } else if !kind.is_file() {
-                return Err(refusal.clone());
+            match entry.file_type() {
+                Ok(kind) if kind.is_dir() => pending.push(entry.path()),
+                Ok(kind) if kind.is_file() => {}
+                Ok(kind) if kind.is_symlink() => return Err(link.clone()),
+                _ => return Err(unsupported(common, &entry.path())),
             }
         }
     }

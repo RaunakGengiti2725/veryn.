@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 
 use veryn_git::{GitCapture, GitError, Runtime};
 
-use crate::support::{Sandbox, key, options, policy, write};
+use crate::support::{Sandbox, key, options, policy, socket_at, write};
 
 fn capture(root: &Path) -> Result<GitCapture, GitError> {
     veryn_git::project(root, &policy(), &options())
@@ -86,7 +86,10 @@ fn a_rewritten_commondir_is_refused() {
         ".git/commondir",
         format!("{}\n", other.join(".git").display()),
     );
-    assert_eq!(capture(&root).unwrap_err(), GitError::ExternalGitDir);
+    // Refused by the inspection alone: git is not asked.
+    let (result, ran) = counted(&root);
+    assert_eq!(result.unwrap_err(), GitError::ExternalGitDir);
+    assert_eq!(ran, 0);
 }
 
 #[test]
@@ -116,7 +119,12 @@ fn alternates_are_refused() {
             .unwrap()
             .success()
     );
-    assert_eq!(capture(&root).unwrap_err(), GitError::ExternalObjectStore);
+    assert_eq!(
+        capture(&root).unwrap_err(),
+        GitError::UnsupportedGitDirEntry {
+            path: "objects/info/alternates".to_owned()
+        }
+    );
     fs::remove_file(&alternates).unwrap();
 
     // So is a symlink, to a file or in place of a directory.
@@ -464,4 +472,205 @@ fn a_linked_worktree_with_relative_pointers_is_accepted_from_any_directory() {
             directory.display()
         );
     }
+}
+
+/// The administrative directory of a linked worktree holds more than git reads for a
+/// capture. With git's fsmonitor daemon running it holds the daemon's socket, which
+/// must not get the worktree refused.
+#[test]
+fn a_socket_in_a_linked_worktree_directory_is_left_alone() {
+    let sandbox = Sandbox::new("fsmonitor-socket");
+    let root = repository(&sandbox);
+    let linked = linked(&sandbox, &root);
+    let clean = capture(&linked).unwrap();
+    let admin = root.join(".git/worktrees/linked");
+    let _socket = socket_at(&admin.join("fsmonitor--daemon.ipc"));
+    fs::write(admin.join("index.lock"), "").unwrap();
+    symlink(admin.join("HEAD"), admin.join("unrelated-link")).unwrap();
+    assert_eq!(capture(&linked).unwrap(), clean);
+    // The main worktree's directory may hold one too.
+    let _main = socket_at(&root.join(".git/fsmonitor--daemon.ipc"));
+    assert!(capture(&root).is_ok());
+    assert_eq!(capture(&linked).unwrap(), clean);
+}
+
+/// What git does read from the administrative directory is checked like the common
+/// directory: the worktree's own `HEAD`, configuration and refs.
+#[test]
+fn links_in_a_linked_worktree_directory_are_refused_where_git_reads() {
+    let sandbox = Sandbox::new("admin-links");
+    let other = other(&sandbox);
+    let root = repository(&sandbox);
+    let linked = linked(&sandbox, &root);
+    let admin = root.join(".git/worktrees/linked");
+    let head = fs::read(admin.join("HEAD")).unwrap();
+    fs::create_dir_all(admin.join("refs/bisect")).unwrap();
+
+    let refused = |target: &Path, link: &Path| {
+        relink(target, link);
+        let (result, ran) = counted(&linked);
+        assert_eq!(
+            result.unwrap_err(),
+            GitError::ExternalGitDir,
+            "{}",
+            link.display()
+        );
+        assert_eq!(ran, 0, "{}", link.display());
+        fs::remove_file(link).unwrap();
+    };
+    refused(&other.join(".git/HEAD"), &admin.join("HEAD"));
+    fs::write(admin.join("HEAD"), head).unwrap();
+    refused(&other.join(".git/config"), &admin.join("config.worktree"));
+    refused(
+        &other.join(".git/refs/heads/main"),
+        &admin.join("refs/bisect/bad"),
+    );
+    fs::remove_dir_all(admin.join("refs")).unwrap();
+    refused(&other.join(".git/refs"), &admin.join("refs"));
+    assert!(capture(&linked).is_ok());
+}
+
+/// A linked worktree is checked by the inspection alone, before git is asked.
+#[test]
+fn a_wrong_linked_layout_is_refused_before_git_runs() {
+    let sandbox = Sandbox::new("linked-pre-git");
+    let other = other(&sandbox);
+    let root = repository(&sandbox);
+    let linked = linked(&sandbox, &root);
+    let admin = root.join(".git/worktrees/linked");
+    let pointer = fs::read_to_string(linked.join(".git")).unwrap();
+    let refused = |what: &str| {
+        let (result, ran) = counted(&linked);
+        assert_eq!(result.unwrap_err(), GitError::ExternalGitDir, "{what}");
+        assert_eq!(ran, 0, "{what}");
+    };
+
+    // The administrative directory is not below a directory named `worktrees`.
+    fs::rename(root.join(".git/worktrees"), root.join(".git/elsewhere")).unwrap();
+    let moved = root.join(".git/elsewhere/linked");
+    write(&linked, ".git", format!("gitdir: {}\n", moved.display()));
+    refused("parent is not worktrees");
+    fs::rename(root.join(".git/elsewhere"), root.join(".git/worktrees")).unwrap();
+    write(&linked, ".git", &pointer);
+    assert!(capture(&linked).is_ok());
+
+    // `commondir` leads to another repository, or nowhere, or is missing.
+    write(
+        &admin,
+        "commondir",
+        format!("{}\n", other.join(".git").display()),
+    );
+    refused("commondir names another repository");
+    write(&admin, "commondir", "../../nowhere\n");
+    refused("commondir names nothing");
+    fs::remove_file(admin.join("commondir")).unwrap();
+    refused("commondir is missing");
+    write(&admin, "commondir", "../..\n");
+    assert!(capture(&linked).is_ok());
+}
+
+/// The legacy `HEAD` symlink is accepted only as a plain ref name: a text that climbs
+/// out of the git directory is refused before git can follow it.
+#[test]
+fn a_head_symlink_that_leaves_the_git_directory_is_refused() {
+    let sandbox = Sandbox::new("head-traversal");
+    let root = repository(&sandbox);
+    write(
+        &sandbox.path(""),
+        "x",
+        "0000000000000000000000000000000000000000\n",
+    );
+    for text in [
+        "refs/../../../x",
+        "refs/heads/../../../../x",
+        "refs//heads/main",
+        "refs/./heads/main",
+        "refs/",
+        "refs",
+        "../x",
+        "/etc/passwd",
+        "HEAD",
+    ] {
+        relink(Path::new(text), &root.join(".git/HEAD"));
+        let (result, ran) = counted(&root);
+        assert_eq!(result.unwrap_err(), GitError::ExternalGitDir, "{text}");
+        assert_eq!(ran, 0, "{text}");
+    }
+    relink(Path::new("refs/heads/main"), &root.join(".git/HEAD"));
+    assert!(capture(&root).is_ok());
+}
+
+/// A directory git would read that cannot be listed is named in the error, not
+/// reported as belonging to another repository.
+#[test]
+fn an_unlistable_directory_is_named() {
+    use std::os::unix::fs::PermissionsExt;
+    let sandbox = Sandbox::new("unlistable");
+    let root = repository(&sandbox);
+    for directory in ["objects/pack", "refs/heads"] {
+        let path = root.join(".git").join(directory);
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
+        let listable = fs::read_dir(&path).is_ok();
+        let (result, ran) = counted(&root);
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        if listable {
+            // Running as a user the mode does not stop (root): nothing to observe.
+            return;
+        }
+        assert_eq!(
+            result.unwrap_err(),
+            GitError::UnsupportedGitDirEntry {
+                path: directory.to_owned()
+            }
+        );
+        assert_eq!(ran, 0);
+    }
+    // A socket in a directory that is walked is named the same way.
+    let socket = root.join(".git/refs/heads/socket");
+    let _bound = socket_at(&socket);
+    assert_eq!(
+        capture(&root).unwrap_err(),
+        GitError::UnsupportedGitDirEntry {
+            path: "refs/heads/socket".to_owned()
+        }
+    );
+}
+
+/// A repository that stores refs in reftable files: the `reftable` directory is
+/// checked like `refs`.
+#[test]
+fn a_symlink_inside_reftable_is_refused() {
+    let sandbox = Sandbox::new("reftable");
+    let other = other(&sandbox);
+    let root = sandbox.path("r");
+    fs::create_dir(&root).unwrap();
+    let created = sandbox.git_with_input(&root, &["init", "-q", "--ref-format=reftable"], b"");
+    if !created.status.success() {
+        eprintln!(
+            "SKIPPED a_symlink_inside_reftable_is_refused: \
+             the installed git cannot create a reftable repository"
+        );
+        return;
+    }
+    write(&root, "src/app.ts", "export const app = 1;\n");
+    sandbox.commit_all(&root, "tree");
+    assert!(root.join(".git/reftable").is_dir());
+    let clean = capture(&root).unwrap();
+    assert!(clean.overlay().is_empty());
+
+    symlink(
+        other.join(".git/HEAD"),
+        root.join(".git/reftable/extra.ref"),
+    )
+    .unwrap();
+    let (result, ran) = counted(&root);
+    assert_eq!(result.unwrap_err(), GitError::ExternalGitDir);
+    assert_eq!(ran, 0);
+    fs::remove_file(root.join(".git/reftable/extra.ref")).unwrap();
+
+    fs::rename(root.join(".git/reftable"), sandbox.path("moved-reftable")).unwrap();
+    symlink(sandbox.path("moved-reftable"), root.join(".git/reftable")).unwrap();
+    let (result, ran) = counted(&root);
+    assert_eq!(result.unwrap_err(), GitError::ExternalGitDir);
+    assert_eq!(ran, 0);
 }

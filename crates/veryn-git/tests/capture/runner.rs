@@ -172,11 +172,18 @@ fn a_fifo_in_the_git_directory_is_refused_before_git_runs() {
     assert!(clean.is_ok() && !spawned.is_empty());
     sandbox.git(&root, &["branch", "side"]);
 
-    let refused = |path: PathBuf, expected: GitError| {
+    // Each is reported by name, relative to the git directory, and git never runs.
+    let refused = |path: PathBuf| {
         let saved = fs::read(&path).ok();
         fifo(&path);
         let (result, spawned) = traced(&root, Runtime::from_environment());
-        assert_eq!(result.unwrap_err(), expected, "{}", path.display());
+        let name = path.strip_prefix(root.join(".git")).unwrap();
+        assert_eq!(
+            result.unwrap_err(),
+            GitError::UnsupportedGitDirEntry {
+                path: name.to_str().unwrap().to_owned()
+            }
+        );
         assert_eq!(spawned, [0_u32; 0], "git ran for {}", path.display());
         fs::remove_file(&path).unwrap();
         if let Some(saved) = saved {
@@ -187,22 +194,60 @@ fn a_fifo_in_the_git_directory_is_refused_before_git_runs() {
     for file in [
         "HEAD",
         "config",
+        "config.worktree",
         "packed-refs",
+        "shallow",
+        "info/grafts",
         "refs/heads/main",
         "refs/heads/side",
+        "objects/pack/pack-0.pack",
+        "objects/info/alternates",
     ] {
-        refused(root.join(".git").join(file), GitError::ExternalGitDir);
+        refused(root.join(".git").join(file));
     }
     for object in ["HEAD:src/app.ts", "HEAD^{tree}", "HEAD"] {
-        refused(
-            object_file(&sandbox, &root, object),
-            GitError::ExternalObjectStore,
-        );
+        refused(object_file(&sandbox, &root, object));
     }
-    refused(
-        root.join(".git/objects/pack/pack-0.pack"),
-        GitError::ExternalObjectStore,
+
+    // The same files of the common directory, reached from a linked worktree, and
+    // the linked worktree's own `HEAD` and refs.
+    let linked = sandbox.path("linked");
+    sandbox.git(
+        &root,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "other",
+            linked.to_str().unwrap(),
+        ],
     );
+    let admin = "worktrees/linked";
+    fs::create_dir_all(root.join(".git").join(admin).join("refs/bisect")).unwrap();
+    for file in [
+        "shallow".to_owned(),
+        "info/grafts".to_owned(),
+        "refs/heads/other".to_owned(),
+        format!("{admin}/HEAD"),
+        format!("{admin}/config.worktree"),
+        format!("{admin}/refs/bisect/bad"),
+    ] {
+        let path = root.join(".git").join(&file);
+        let saved = fs::read(&path).ok();
+        fifo(&path);
+        let (result, spawned) = traced(&linked, Runtime::from_environment());
+        assert_eq!(
+            result.unwrap_err(),
+            GitError::UnsupportedGitDirEntry { path: file.clone() }
+        );
+        assert_eq!(spawned, [0_u32; 0], "git ran for {file}");
+        fs::remove_file(&path).unwrap();
+        if let Some(saved) = saved {
+            fs::write(&path, saved).unwrap();
+        }
+        assert!(capture_with(&linked, &Runtime::from_environment()).is_ok());
+    }
 }
 
 /// A file named by `include.path` can be anywhere, so the layout check cannot see
