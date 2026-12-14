@@ -312,7 +312,7 @@ const NESTED: &[Row] = &[
     Row::new("NC-arrow", SQLITE, Never)
         .ts(
             "requirePublisher(u, doc);\nconst f = () => publish(doc);\nf();",
-            "7:19 Unknown{InterproceduralNotSupported, UnsupportedConstruct}",
+            "7:19 Unknown{InterproceduralNotSupported}",
         )
         .py("require_publisher(u, doc)\nf = lambda: publish(doc)\nf()", "7:17 Unknown{InterproceduralNotSupported, UnsupportedConstruct}"),
     Row::new("NC-param", SQLITE, Never)
@@ -333,7 +333,7 @@ const NESTED: &[Row] = &[
     Row::new("NC-deep", SQLITE, Never)
         .ts(
             "requirePublisher(u, doc);\nconst f = () => {\n  const g = () => publish(doc);\n  g();\n};\nf();",
-            "8:21 Unknown{InterproceduralNotSupported, UnsupportedConstruct}",
+            "8:21 Unknown{InterproceduralNotSupported}",
         )
         .py(
             "require_publisher(u, doc)\ndef f():\n    def g():\n        publish(doc)\n    g()\nf()",

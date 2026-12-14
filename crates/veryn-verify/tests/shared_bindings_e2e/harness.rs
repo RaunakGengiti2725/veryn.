@@ -453,6 +453,22 @@ pub const CAUSE_DIFFERENCE: &[(&str, &str)] = &[
         "the module body is a gapped owner on the shared route, so its call is unkept (I2) and adds UnsupportedConstruct",
     ),
     (
+        "NC-arrow TS 7:19",
+        "Oxc now lowers the arrow's captured read of the outer binding, and the shared route still adds UnsupportedConstruct",
+    ),
+    (
+        "NC-arrow TSX 7:19",
+        "Oxc now lowers the arrow's captured read of the outer binding, and the shared route still adds UnsupportedConstruct",
+    ),
+    (
+        "NC-deep TS 8:21",
+        "Oxc now lowers the arrow's captured read of the outer binding, and the shared route still adds UnsupportedConstruct",
+    ),
+    (
+        "NC-deep TSX 8:21",
+        "Oxc now lowers the arrow's captured read of the outer binding, and the shared route still adds UnsupportedConstruct",
+    ),
+    (
         "E-new-guard TS 7:3",
         "the shared route gaps the entry at `new`, so every call in it is unkept (I2); Oxc keeps the guard as an opaque call",
     ),
