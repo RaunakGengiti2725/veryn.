@@ -1,7 +1,7 @@
 //! Read-only views of a saved analysis. Presentation limits never change the report.
 use serde_json::Value;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     ffi::OsString,
     fmt::Write as _,
     fs,
@@ -131,10 +131,88 @@ enum Rank {
     Bounded,
 }
 
-fn state(value: &Value) -> (Rank, String) {
-    let other = || (Rank::Unrecognized, "Unrecognized".to_owned());
+const CAUSE_MEANINGS: [(&str, &str); 19] = [
+    ("BudgetExceeded", "A count-based work limit ran out."),
+    (
+        "ContextUnsupported",
+        "The rule needs a context predicate the analyzer does not support.",
+    ),
+    (
+        "DepthCap",
+        "The byte scan or semantic nesting exceeded a depth limit.",
+    ),
+    (
+        "DynamicCall",
+        "A dynamic or computed call reaches the principal or a resource.",
+    ),
+    (
+        "FrontendPanic",
+        "The language frontend panicked while processing the file.",
+    ),
+    (
+        "InterproceduralNotSupported",
+        "The sink lies outside the entrypoint and requires unsupported cross-function analysis.",
+    ),
+    (
+        "JoinApproximation",
+        "Joining paths lost a fact without identifying a path where it is definitely missing.",
+    ),
+    (
+        "MayMutation",
+        "A call not modeled as pure may change a guarded value.",
+    ),
+    (
+        "OpaqueCall",
+        "A call whose behavior is opaque reaches the principal or a resource.",
+    ),
+    ("ParseError", "Parsing produced diagnostics or failed."),
+    (
+        "PromiseChain",
+        "A promise chain goes beyond direct await handling.",
+    ),
+    (
+        "SkippedFile",
+        "The obligation involves a file skipped during capture.",
+    ),
+    (
+        "Timeout",
+        "A deep analysis job exceeded its wall-clock limit.",
+    ),
+    (
+        "UnboundResource",
+        "The analyzer could not bind the sink's resource to a value.",
+    ),
+    (
+        "UnmodeledDecorator",
+        "The policy does not model an entrypoint decorator.",
+    ),
+    ("UnresolvedSql", "The SQL text is not a literal."),
+    (
+        "UnsupportedConstruct",
+        "A construct that lowering cannot handle reaches the obligation.",
+    ),
+    (
+        "UnsupportedResolution",
+        "The resolver cannot resolve the module within the snapshot.",
+    ),
+    (
+        "UnsupportedSql",
+        "The SQL extractor does not support the statement.",
+    ),
+];
+
+fn cause_meaning(name: &str) -> &'static str {
+    CAUSE_MEANINGS
+        .binary_search_by_key(&name, |(cause, _)| *cause)
+        .map_or("(unrecognized cause; no meaning recorded)", |i| {
+            CAUSE_MEANINGS[i].1
+        })
+}
+
+fn state(value: &Value) -> (Rank, String, Vec<&str>) {
+    let other = || (Rank::Unrecognized, "Unrecognized".to_owned(), Vec::new());
     if value == "Unresolved" {
-        return (Rank::Unresolved, "Unresolved".into());
+        return (Rank::Unresolved, "Unresolved".into(), Vec::new());
     }
     if value.as_object().is_none_or(|obj| obj.len() != 1) {
         return other();
@@ -148,19 +226,20 @@ fn state(value: &Value) -> (Rank, String) {
             "BoundedCheckCompleted" => Rank::Bounded,
             _ => return other(),
         };
-        return (rank, format!("Resolved:{class}"));
+        return (rank, format!("Resolved:{class}"), Vec::new());
     }
     if let Some(causes) = value["Unknown"].as_array() {
         let Some(names) = causes.iter().map(Value::as_str).collect::<Option<Vec<_>>>() else {
             return other();
         };
-        return (Rank::Unknown, format!("Unknown:{}", names.join("+")));
+        let label = format!("Unknown:{}", names.join("+"));
+        return (Rank::Unknown, label, names);
     }
     if value["Conflict"]
         .as_array()
         .is_some_and(|ids| ids.iter().all(Value::is_string))
     {
-        return (Rank::Conflict, "Conflict".into());
+        return (Rank::Conflict, "Conflict".into(), Vec::new());
     }
     other()
 }
@@ -178,6 +257,12 @@ struct Example<'a> {
     at: &'a str,
     id: &'a str,
     symbol: &'a str,
+}
+
+#[derive(Default)]
+struct Group<'a> {
+    causes: Vec<&'a str>,
+    examples: Vec<Example<'a>>,
 }
 
 fn render(doc: &Value, path: &Path, view: View<'_>) -> Result<String, String> {
@@ -207,9 +292,9 @@ fn render(doc: &Value, path: &Path, view: View<'_>) -> Result<String, String> {
         .filter(|function| function["coverage"] != "Complete")
         .count();
     let sites = array(&doc["unknowns"], "unknowns")?.len();
-    let mut groups = BTreeMap::<Key, Vec<Example>>::new();
+    let mut groups = BTreeMap::<Key, Group>::new();
     for row in rows {
-        let (rank, label) = state(&row["state"]);
+        let (rank, label, causes) = state(&row["state"]);
         let site = &row["site"];
         let key = Key {
             rank,
@@ -223,7 +308,9 @@ fn render(doc: &Value, path: &Path, view: View<'_>) -> Result<String, String> {
                 hint => Some(text(hint, "site.callee_hint")?),
             },
         };
-        groups.entry(key).or_default().push(Example {
+        let group = groups.entry(key).or_default();
+        group.causes.extend(causes);
+        group.examples.push(Example {
             at: text(&site["at"], "site.at")?,
             id: text(&row["id"], "id")?,
             symbol: text(
@@ -241,13 +328,13 @@ fn render(doc: &Value, path: &Path, view: View<'_>) -> Result<String, String> {
     sorted.sort_by(|(a, left), (b, right)| {
         a.rank
             .cmp(&b.rank)
-            .then_with(|| right.len().cmp(&left.len()))
+            .then_with(|| right.examples.len().cmp(&left.examples.len()))
             .then_with(|| a.cmp(b))
     });
     let mut out = String::new();
     let group_count = sorted.len();
     let (shown, hidden) = sorted.split_at_mut(limit.min(group_count));
-    for (index, (key, examples)) in shown.iter_mut().enumerate() {
+    for (index, (key, group)) in shown.iter_mut().enumerate() {
         writeln!(
             out,
             "{}. {} · {} · {} · {} obligation(s)",
@@ -255,22 +342,34 @@ fn render(doc: &Value, path: &Path, view: View<'_>) -> Result<String, String> {
             key.label,
             key.action,
             key.callee.unwrap_or("(no callee)"),
-            examples.len()
+            group.examples.len()
         )
         .unwrap();
-        examples.sort_unstable();
-        for example in examples.iter().take(3) {
+        group.examples.sort_unstable();
+        for example in group.examples.iter().take(3) {
             writeln!(out, "  {} in {}", example.at, example.symbol).unwrap();
         }
     }
     if !hidden.is_empty() {
-        let total: usize = hidden.iter().map(|(_, rows)| rows.len()).sum();
+        let total: usize = hidden.iter().map(|(_, group)| group.examples.len()).sum();
         let open: usize = hidden
             .iter()
             .filter(|(key, _)| key.rank < Rank::Established)
-            .map(|(_, rows)| rows.len())
+            .map(|(_, group)| group.examples.len())
             .sum();
         writeln!(out, "+ {} more group(s) with {total} obligation(s), {open} of them not passing; rerun with --max-groups {group_count} or read the JSON report", hidden.len()).unwrap();
+    }
+    let mut shown_causes = BTreeSet::new();
+    for (key, group) in shown.iter() {
+        if key.rank == Rank::Unknown {
+            shown_causes.extend(group.causes.iter().copied());
+        }
+    }
+    if !shown_causes.is_empty() {
+        out.push_str("unknown causes in the groups above:\n");
+        for cause in shown_causes {
+            writeln!(out, "  {cause}: {}", cause_meaning(cause)).unwrap();
+        }
     }
     if skipped + sinks + functions + incomplete + sites == 0 {
         out.push_str("coverage: no recorded gaps\n");
@@ -326,11 +425,13 @@ fn lookup_obligation<'a>(rows: &'a [Value], query: &str) -> Result<&'a Value, St
 
 fn explain(rows: &[Value], query: &str) -> Result<String, String> {
     let row = lookup_obligation(rows, query)?;
-    let mut out = format!(
-        "id: {}\nstate: {}\n",
-        row["id"].as_str().unwrap(),
-        state(&row["state"]).1
-    );
+    let (rank, label, causes) = state(&row["state"]);
+    let mut out = format!("id: {}\nstate: {label}\n", row["id"].as_str().unwrap());
+    if rank == Rank::Unknown {
+        for cause in causes {
+            writeln!(out, "cause: {cause}: {}", cause_meaning(cause)).unwrap();
+        }
+    }
     for name in ["requirement", "stable_requirement", "slice_root", "site"] {
         let value = row
             .get(name)
@@ -560,5 +661,51 @@ fn witness(
             json.push('\n');
             Ok(json)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cause_meanings_match_report_format_doc_and_enum() {
+        let doc = fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../docs/report-format.md"
+        ))
+        .unwrap();
+        let section = doc
+            .split_once("\n## Unknown causes\n")
+            .expect("missing ## Unknown causes section")
+            .1;
+        let section = section.split("\n## ").next().unwrap();
+        let parsed: Vec<(&str, &str)> = section
+            .lines()
+            .filter_map(|line| {
+                let rest = line.strip_prefix("| `")?;
+                let (name, rest) = rest.split_once("` |")?;
+                let meaning = rest.strip_suffix('|')?.trim();
+                Some((name, meaning))
+            })
+            .collect();
+        assert_eq!(parsed.len(), 19);
+        assert_eq!(parsed.as_slice(), CAUSE_MEANINGS.as_slice());
+
+        let mut enum_names: Vec<&str> = veryn_core::evidence::UnknownCause::ALL
+            .iter()
+            .map(|c| c.as_str())
+            .collect();
+        enum_names.sort_unstable();
+        let table_names: Vec<&str> = CAUSE_MEANINGS.iter().map(|(name, _)| *name).collect();
+        assert_eq!(table_names, enum_names);
+
+        for (name, meaning) in CAUSE_MEANINGS {
+            assert_eq!(cause_meaning(name), meaning);
+        }
+        assert_eq!(
+            cause_meaning("FutureCause"),
+            "(unrecognized cause; no meaning recorded)"
+        );
     }
 }
