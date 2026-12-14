@@ -373,6 +373,9 @@ pub struct Entrypoint {
     pub file: RepoPath,
     /// The function within the file.
     pub target: EntryTarget,
+    /// With [`EntryTarget::Symbol`] only: the one function with that qualified
+    /// symbol and this disambiguator (sibling closures share a symbol).
+    pub disambiguator: Option<u32>,
     /// The principal's role.
     pub principal: ParamRole,
     /// Context predicates the rule needs (unsupported in Phase A).
@@ -384,6 +387,7 @@ impl ToCanonical for Entrypoint {
         let Entrypoint {
             file,
             target,
+            disambiguator,
             principal,
             context,
         } = self;
@@ -393,6 +397,7 @@ impl ToCanonical for Entrypoint {
                 &EntryMatch {
                     file,
                     target: target.clone(),
+                    disambiguator: *disambiguator,
                 },
             );
             members.field("principal", principal);
@@ -405,6 +410,7 @@ impl ToCanonical for Entrypoint {
 struct EntryMatch<'a> {
     file: &'a RepoPath,
     target: EntryTarget,
+    disambiguator: Option<u32>,
 }
 
 impl ToCanonical for EntryMatch<'_> {
@@ -414,6 +420,10 @@ impl ToCanonical for EntryMatch<'_> {
             match &self.target {
                 EntryTarget::Export(name) => members.field("export", name),
                 EntryTarget::Symbol(name) => members.field("symbol", name),
+            }
+            // Written only when present, so policies without it keep their hash.
+            if let Some(disambiguator) = &self.disambiguator {
+                members.field("disambiguator", disambiguator);
             }
         })
     }
@@ -714,7 +724,10 @@ impl PolicyRule for Entrypoint {
     fn key(&self) -> String {
         match &self.target {
             EntryTarget::Export(name) => format!("{}:export={name}", self.file),
-            EntryTarget::Symbol(name) => format!("{}:symbol={name}", self.file),
+            EntryTarget::Symbol(name) => match self.disambiguator {
+                Some(at) => format!("{}:symbol={name}#{at}", self.file),
+                None => format!("{}:symbol={name}", self.file),
+            },
         }
     }
     fn context(&self) -> &BTreeSet<String> {
@@ -1150,6 +1163,7 @@ mod tests {
         let entrypoint = |target| Entrypoint {
             file: RepoPath::new("src/admin/ops.ts").unwrap_or_else(|error| panic!("{error}")),
             target,
+            disambiguator: None,
             principal: ParamRole {
                 index: 1,
                 field: Some("user".to_owned()),
