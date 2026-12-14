@@ -77,6 +77,7 @@ fn javascript_table_equals_admitted_set() {
         ("else_clause", Kind::Transparent, &[]),
         ("lexical_declaration", Kind::Transparent, &[]),
         ("variable_declaration", Kind::Transparent, &[]),
+        ("await_expression", Kind::Await, &[]),
         (
             "call_expression",
             Kind::Call,

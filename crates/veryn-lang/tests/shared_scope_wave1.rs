@@ -134,7 +134,12 @@ fn wave1_registry_stays_inactive() {
             // ten records from the two try and two loop functions leave the
             // list (was
             // (1006, 90, 46, 10)).
-            assert_eq!(counts, (1006, 92, 46, 0));
+            // JS-AWAIT: the two loader functions became async and await their
+            // record load, adding 8 operations (2 `async` and 3 `await`
+            // tokens, 3 await expressions) on their lines only. With every
+            // number masked, the lexical inventory, exports and export
+            // diagnostics are identical to before (was (1006, 92, 46, 0)).
+            assert_eq!(counts, (1014, 92, 46, 0));
         } else {
             // Receiver calls now include a member operation. Pin all remaining
             // diagnostics, including unsupported Ruby blocks, in source order.

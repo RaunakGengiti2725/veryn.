@@ -184,11 +184,6 @@ Generated from fixtures/conformance/matrix.tsv. Do not edit by hand.
 - wrong_principal: Failed. verdict Unknown, expected StaticCandidate
 - wrong_resource: Failed. verdict Unknown, expected StaticCandidate
 
-## tree-sitter/javascript
-
-- loader_equal: Failed. verdict StaticCandidate, expected EstablishedUnderModel
-- loader_other: Failed. paired controls not passed: loader_equal
-
 ## tree-sitter/kotlin
 
 - alias: NotRun. adapter not connected to the conformance harness
