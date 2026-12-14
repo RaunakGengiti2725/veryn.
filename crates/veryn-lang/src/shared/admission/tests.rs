@@ -1256,3 +1256,4 @@ fn wave1_rejected_families_stay_unsupported() {
         rejected(Ruby, src, node, pins);
     }
 }
+mod wave1;
