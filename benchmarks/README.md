@@ -14,7 +14,7 @@ veryn checks whether a change preserves authorization behavior against a policy 
 | P2 | Tokens per check | veryn uses no model. It consumes exactly 0 model tokens per check by design. This is not a measurement. | model tokens per check | harness: none yet |
 | P3 | Determinism | Compare output bytes across N runs with different worker counts and input orders. Report N and whether all outputs match. | runs and byte equality | Determinism soak: `crates/veryn-cli/benches/determinism.rs`. |
 | E1 | Detection quality | Score each external set under its own protocol. Keep the scores separate. | units from each protocol | harness: none yet |
-| P4 | Throughput and memory | Report files per second, peak resident memory and the time for the first run. | files per second, bytes and milliseconds | Cold timing harness: `crates/veryn-cli/benches/cold_baseline.rs`. See `docs/cold-baseline.md`. |
+| P4 | Throughput and memory | Report files per second, peak resident memory and the time for the first run. | files per second, bytes and milliseconds | `crates/veryn-cli/benches/perf.rs`. For the separate baseline, see `crates/veryn-cli/benches/cold_baseline.rs` and `docs/cold-baseline.md`. |
 | B1 | Language breadth | Count languages in each support tier using the generated matrix in the README. | languages per tier | harness: none yet |
 
 ## Tracks
@@ -48,6 +48,36 @@ Every published number names its machine, commit and date. Write one JSON object
 | `params` | object | Settings specific to the harness. |
 | `results` | array of objects | Observations in the format for this harness. |
 | `raw` | string or null | Path to the saved raw output relative to the run directory, or `null` if no path exists. |
+
+## Running the P4 harness
+
+From the repository root, run:
+
+```sh
+cargo bench -p veryn-cli --bench perf -- --runs 10 --warmup 1 --rss --raw samples.txt
+```
+
+The default input is the repository's `fixtures` directory. To choose other
+inputs, append directory paths. Cargo runs the harness in `crates/veryn-cli`;
+relative paths, including `samples.txt`, start there. Use a new raw file
+outside the inputs. It records each sample and the memory tool's stderr.
+Without `--raw`, the `raw` field is `null`.
+
+Each sample times a fresh `veryn analyze` process from launch to exit.
+The harness excludes the initial `--warmup` runs (default 1, range 0 to 10).
+It reports the first timed run separately and includes it in the repeat
+statistics over `--runs` samples (default 10, range 1 to 1000). There is
+no incremental analysis. Percentiles use nearest rank: sort the times and
+take the sample at one-based position `ceil(q * runs)`. Throughput divides
+the file count by the median time in seconds.
+
+`--rss` adds a separate, untimed run under `/usr/bin/time` on macOS or
+Linux. Missing memory readings are `null`. Each successful directory
+produces one JSON line with the CLI crate version. `deep` is true when
+the stats include deep analysis. The default `fixtures` root has no policy,
+so it measures discovery and syntax only (`deep: false`). A failed analysis or
+a change in file or function counts suppresses that directory's line.
+The harness continues with the remaining directories and exits with an error.
 
 ## Measured results
 
