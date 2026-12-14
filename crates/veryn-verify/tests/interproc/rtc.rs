@@ -229,7 +229,9 @@ const JS_POLICY: &str = policy!(
 );
 
 /// Test 13: summaries stay Python-only on the shared route, so the test-1
-/// shape in TSX and JavaScript keeps its pre-flag verdict there.
+/// shape in TSX and JavaScript keeps its pre-flag verdict there: the
+/// exported `run` binds in both grammars and the unsummarized `check` call is
+/// opaque.
 #[test]
 fn rtc_unsummarized_grammars_unchanged() {
     const BODY: &str = "import {requirePublisher} from './auth'; import {publish} from './store';\nfunction check(u, w) { requirePublisher(u, w); }\nexport function run(user, doc) { check(user, doc); publish(doc); }\n";
@@ -252,15 +254,11 @@ fn rtc_unsummarized_grammars_unchanged() {
     for (grammar, fixture) in &cases {
         let grammar = *grammar;
         let rows = shared_rows(fixture, grammar);
-        let cause = match grammar {
-            Grammar::Javascript => "InterproceduralNotSupported",
-            _ => "OpaqueCall",
-        };
         let expected = Row {
             entry: "run".to_owned(),
             sink: "publish#0".to_owned(),
             class: Class::Unknown,
-            causes: [cause.to_owned()].into(),
+            causes: ["OpaqueCall".to_owned()].into(),
         };
         assert_eq!(rows, vec![expected], "{grammar:?}");
     }

@@ -110,6 +110,11 @@ pub(super) fn production(g: Grammar, r: &Rule) -> bool {
             | (Go | Csharp, Parameters, "parameter_list")
             | (Java | Javascript | Php, Parameters, "formal_parameters")
             | (Ruby, Parameters, "method_parameters")
+            | (Javascript, Try, "try_statement")
+            | (Javascript, Handler, "catch_clause")
+            | (Javascript, Transparent, "finally_clause")
+            | (Javascript, Throw, "throw_statement")
+            | (Javascript, Loop, "for_in_statement")
     )
 }
 
@@ -164,6 +169,20 @@ pub(super) fn operands(g: Grammar, r: &Rule, hook: Option<&Hook>) -> Result<(), 
             ("alternative", Else, false),
         ],
         (Php, Kind::Transparent, "else_clause") => &[("body", Body, true)],
+        (Javascript, Kind::Try, "try_statement") => &[
+            ("body", Body, true),
+            ("handler", Handler, false),
+            ("finalizer", Finalizer, false),
+        ],
+        (Javascript, Kind::Handler, "catch_clause") => {
+            &[("parameter", Binding, false), ("body", Body, true)]
+        }
+        (Javascript, Kind::Transparent, "finally_clause") => &[("body", Body, true)],
+        (Javascript, Kind::Loop, "for_in_statement") => &[
+            ("left", Target, true),
+            ("right", Iterable, true),
+            ("body", Body, true),
+        ],
         // A Go parameter type is a static type and evaluates nothing.
         (Go, Kind::Transparent, "parameter_declaration") => {
             &[("name", Parameter, true), ("type", Other, true)]
@@ -193,7 +212,14 @@ pub(super) fn operands(g: Grammar, r: &Rule, hook: Option<&Hook>) -> Result<(), 
     if hook.map_or(&[][..], |h| h.positions) != positions {
         return Err("missing or unexpected position");
     }
-    if hook.is_some_and(|h| h.order != Order::Source || positions.is_empty()) {
+    // The only admitted non-Source order: a JavaScript for-in/for-of loop
+    // evaluates its iterable before it binds the target, as in the TS
+    // baseline. That production must carry exactly this hook.
+    if (g, r.kind, r.node) == (Javascript, Kind::Loop, "for_in_statement") {
+        if hook.is_none_or(|h| h.order != Order::IterableFirst) {
+            return Err("invalid operand order");
+        }
+    } else if hook.is_some_and(|h| h.order != Order::Source || positions.is_empty()) {
         return Err("invalid operand order");
     }
     Ok(())

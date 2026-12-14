@@ -589,8 +589,8 @@ fn matrix_all_lanes() {
     assert_eq!(
         counts(&rows),
         BTreeMap::from([
-            (State::Passed, 61),
-            (State::Failed, 137),
+            (State::Passed, 76),
+            (State::Failed, 122),
             (State::Unsupported, 2),
             (State::NotRun, 200)
         ]),
@@ -3814,12 +3814,13 @@ fn shared_lanes_never_prove_a_non_proof_case() {
     let (corpus, catalog, bound) = corpus_ok();
     let sh = shared_observations(&corpus, &catalog, &bound);
     // Every row but the two Ruby block rows (`WAVE1_MEASURED`) is a route
-    // report, so the check below is not vacuous. The TypeScript and TSX
-    // lanes each prove their 7 EstablishedUnderModel scenarios (TSX since
-    // SH-TAINT B) and the Python lane 6 of them (all but `failure_exits`,
-    // since SH-TAINT C); every other scenario is asserted not to be proved
-    // inside the helper.
-    assert_eq!(assert_never_prove(&catalog, &sh), (178, 20));
+    // report, so the check below is not vacuous. The TypeScript, TSX and
+    // JavaScript lanes each prove the same 7 EstablishedUnderModel scenarios
+    // (alias, both_arms, failure_exits, imported_check, sql_key, stable_loop
+    // and straight; TSX since SH-TAINT B) and the Python lane 6 of them (all
+    // but `failure_exits`, since SH-TAINT C); every other scenario is
+    // asserted not to be proved inside the helper.
+    assert_eq!(assert_never_prove(&catalog, &sh), (178, 27));
 }
 
 #[test]
@@ -4513,8 +4514,9 @@ const TWIN_MEASURED: [(&str, &str, State, &str); 60] = [
     ),
 ];
 
-/// Proof cases the shared route proves on the twin corpus.
-const TWIN_PROOFS: usize = 20;
+/// Proof cases the shared route proves on the twin corpus. The JavaScript
+/// lane adds the 7 proofs of its TypeScript twin lane (was 20).
+const TWIN_PROOFS: usize = 27;
 
 #[test]
 fn shared_lanes_twin_rows() {
@@ -5227,122 +5229,122 @@ const WAVE1_MEASURED: [(&str, &str, State, &str); 120] = [
     (
         "tree-sitter/javascript",
         "alias",
-        State::Failed,
-        "verdict Unknown, expected EstablishedUnderModel",
+        State::Passed,
+        "proof at the bound checker",
     ),
     (
         "tree-sitter/javascript",
         "both_arms",
-        State::Failed,
-        "verdict Unknown, expected EstablishedUnderModel",
+        State::Passed,
+        "proof at the bound checker",
     ),
     (
         "tree-sitter/javascript",
         "distinct_join",
-        State::Failed,
-        "causes [\"InterproceduralNotSupported\", \"UnsupportedConstruct\"]",
+        State::Passed,
+        "exact causes",
     ),
     (
         "tree-sitter/javascript",
         "dynamic_call",
         State::Failed,
-        "causes [\"InterproceduralNotSupported\", \"UnsupportedConstruct\"]",
+        "paired controls not passed: shadowed_check (round 2)",
     ),
     (
         "tree-sitter/javascript",
         "failure_exits",
-        State::Failed,
-        "verdict Unknown, expected EstablishedUnderModel",
+        State::Passed,
+        "proof at the bound checker",
     ),
     (
         "tree-sitter/javascript",
         "failure_swallowed",
-        State::Failed,
-        "verdict Unknown, expected StaticCandidate",
+        State::Passed,
+        "definite missing-step witness",
     ),
     (
         "tree-sitter/javascript",
         "imported_check",
         State::Failed,
-        "verdict Unknown, expected EstablishedUnderModel",
+        "proof origin is not the bound checker",
     ),
     (
         "tree-sitter/javascript",
         "loader_equal",
         State::Failed,
-        "verdict Unknown, expected EstablishedUnderModel",
+        "verdict StaticCandidate, expected EstablishedUnderModel",
     ),
     (
         "tree-sitter/javascript",
         "loader_other",
         State::Failed,
-        "verdict Unknown, expected StaticCandidate",
+        "paired controls not passed: loader_equal",
     ),
     (
         "tree-sitter/javascript",
         "loop_rebound",
-        State::Failed,
-        "causes [\"InterproceduralNotSupported\", \"UnsupportedConstruct\"]",
+        State::Passed,
+        "exact causes",
     ),
     (
         "tree-sitter/javascript",
         "one_arm",
-        State::Failed,
-        "verdict Unknown, expected StaticCandidate",
+        State::Passed,
+        "definite missing-step witness",
     ),
     (
         "tree-sitter/javascript",
         "rebound",
-        State::Failed,
-        "verdict Unknown, expected StaticCandidate",
+        State::Passed,
+        "definite missing-step witness",
     ),
     (
         "tree-sitter/javascript",
         "shadowed_check",
         State::Failed,
-        "causes [\"InterproceduralNotSupported\", \"UnsupportedConstruct\"]",
+        "paired controls not passed: imported_check",
     ),
     (
         "tree-sitter/javascript",
         "sql_key",
-        State::Failed,
-        "verdict Unknown, expected EstablishedUnderModel",
+        State::Passed,
+        "proof at the bound checker",
     ),
     (
         "tree-sitter/javascript",
         "sql_nonliteral",
-        State::Failed,
-        "causes [\"InterproceduralNotSupported\", \"UnsupportedConstruct\"]",
+        State::Passed,
+        "exact causes",
     ),
     (
         "tree-sitter/javascript",
         "sql_wrong_key",
-        State::Failed,
-        "verdict Unknown, expected StaticCandidate",
+        State::Passed,
+        "definite missing-step witness",
     ),
     (
         "tree-sitter/javascript",
         "stable_loop",
-        State::Failed,
-        "verdict Unknown, expected EstablishedUnderModel",
+        State::Passed,
+        "proof at the bound checker",
     ),
     (
         "tree-sitter/javascript",
         "straight",
-        State::Failed,
-        "verdict Unknown, expected EstablishedUnderModel",
+        State::Passed,
+        "proof at the bound checker",
     ),
     (
         "tree-sitter/javascript",
         "wrong_principal",
-        State::Failed,
-        "verdict Unknown, expected StaticCandidate",
+        State::Passed,
+        "definite missing-step witness",
     ),
     (
         "tree-sitter/javascript",
         "wrong_resource",
-        State::Failed,
-        "verdict Unknown, expected StaticCandidate",
+        State::Passed,
+        "definite missing-step witness",
     ),
     (
         "tree-sitter/php",
@@ -5695,7 +5697,7 @@ fn connected_lanes_never_prove_a_non_proof_case() {
 /// Every wave-1 lane difference against tree-sitter/typescript in state or
 /// verdict class: (lane, scenario, this "state, verdict", typescript
 /// "state, verdict", evidence naming an in-repo test and row).
-const WAVE1_DISAGREEMENTS: [(&str, &str, &str, &str, &str); 108] = [
+const WAVE1_DISAGREEMENTS: [(&str, &str, &str, &str, &str); 90] = [
     (
         "tree-sitter/csharp",
         "alias",
@@ -6073,132 +6075,6 @@ const WAVE1_DISAGREEMENTS: [(&str, &str, &str, &str, &str); 108] = [
         "Failed, Unknown",
         "Passed, StaticCandidate",
         "shared_reports_never_prove_below_a_non_proof_entry tree-sitter/java wrong_resource: the java lane reports Unknown on this scenario and never proves; the TypeScript lane reports its measured state since subscript callees and shadowing function locals no longer degrade its whole file, so the difference is coverage, not a proof",
-    ),
-    (
-        "tree-sitter/javascript",
-        "alias",
-        "Failed, Unknown",
-        "Passed, EstablishedUnderModel",
-        "shared_reports_never_prove_below_a_non_proof_entry tree-sitter/javascript alias: the javascript lane reports Unknown on this scenario and never proves; the TypeScript lane reports its measured state since subscript callees and shadowing function locals no longer degrade its whole file, so the difference is coverage, not a proof",
-    ),
-    (
-        "tree-sitter/javascript",
-        "both_arms",
-        "Failed, Unknown",
-        "Passed, EstablishedUnderModel",
-        "shared_reports_never_prove_below_a_non_proof_entry tree-sitter/javascript both_arms: the javascript lane reports Unknown on this scenario and never proves; the TypeScript lane reports its measured state since subscript callees and shadowing function locals no longer degrade its whole file, so the difference is coverage, not a proof",
-    ),
-    (
-        "tree-sitter/javascript",
-        "distinct_join",
-        "Failed, Unknown",
-        "Passed, Unknown",
-        "shared_reports_never_prove_below_a_non_proof_entry tree-sitter/javascript distinct_join: the javascript lane reports Unknown on this scenario and never proves; the TypeScript lane reports its measured state since subscript callees and shadowing function locals no longer degrade its whole file, so the difference is coverage, not a proof",
-    ),
-    (
-        "tree-sitter/javascript",
-        "failure_exits",
-        "Failed, Unknown",
-        "Passed, EstablishedUnderModel",
-        "shared_reports_never_prove_below_a_non_proof_entry tree-sitter/javascript failure_exits: the javascript lane reports Unknown on this scenario and never proves; the TypeScript lane reports its measured state since subscript callees and shadowing function locals no longer degrade its whole file, so the difference is coverage, not a proof",
-    ),
-    (
-        "tree-sitter/javascript",
-        "failure_swallowed",
-        "Failed, Unknown",
-        "Passed, StaticCandidate",
-        "shared_reports_never_prove_below_a_non_proof_entry tree-sitter/javascript failure_swallowed: the javascript lane reports Unknown on this scenario and never proves; the TypeScript lane reports its measured state since subscript callees and shadowing function locals no longer degrade its whole file, so the difference is coverage, not a proof",
-    ),
-    (
-        "tree-sitter/javascript",
-        "imported_check",
-        "Failed, Unknown",
-        "Failed, EstablishedUnderModel",
-        "shared_reports_never_prove_below_a_non_proof_entry tree-sitter/javascript imported_check: the javascript lane reports Unknown on this scenario and never proves; the TypeScript lane reports its measured state since subscript callees and shadowing function locals no longer degrade its whole file, so the difference is coverage, not a proof",
-    ),
-    (
-        "tree-sitter/javascript",
-        "loader_equal",
-        "Failed, Unknown",
-        "Failed, StaticCandidate",
-        "shared_reports_never_prove_below_a_non_proof_entry tree-sitter/javascript loader_equal: the javascript lane reports Unknown on this scenario and never proves; the TypeScript lane reports its measured state since subscript callees and shadowing function locals no longer degrade its whole file, so the difference is coverage, not a proof",
-    ),
-    (
-        "tree-sitter/javascript",
-        "loader_other",
-        "Failed, Unknown",
-        "Failed, StaticCandidate",
-        "shared_reports_never_prove_below_a_non_proof_entry tree-sitter/javascript loader_other: the javascript lane reports Unknown on this scenario and never proves; the TypeScript lane reports its measured state since subscript callees and shadowing function locals no longer degrade its whole file, so the difference is coverage, not a proof",
-    ),
-    (
-        "tree-sitter/javascript",
-        "loop_rebound",
-        "Failed, Unknown",
-        "Passed, Unknown",
-        "shared_reports_never_prove_below_a_non_proof_entry tree-sitter/javascript loop_rebound: the javascript lane reports Unknown on this scenario and never proves; the TypeScript lane reports its measured state since subscript callees and shadowing function locals no longer degrade its whole file, so the difference is coverage, not a proof",
-    ),
-    (
-        "tree-sitter/javascript",
-        "one_arm",
-        "Failed, Unknown",
-        "Passed, StaticCandidate",
-        "shared_reports_never_prove_below_a_non_proof_entry tree-sitter/javascript one_arm: the javascript lane reports Unknown on this scenario and never proves; the TypeScript lane reports its measured state since subscript callees and shadowing function locals no longer degrade its whole file, so the difference is coverage, not a proof",
-    ),
-    (
-        "tree-sitter/javascript",
-        "rebound",
-        "Failed, Unknown",
-        "Passed, StaticCandidate",
-        "shared_reports_never_prove_below_a_non_proof_entry tree-sitter/javascript rebound: the javascript lane reports Unknown on this scenario and never proves; the TypeScript lane reports its measured state since subscript callees and shadowing function locals no longer degrade its whole file, so the difference is coverage, not a proof",
-    ),
-    (
-        "tree-sitter/javascript",
-        "sql_key",
-        "Failed, Unknown",
-        "Passed, EstablishedUnderModel",
-        "shared_reports_never_prove_below_a_non_proof_entry tree-sitter/javascript sql_key: the javascript lane reports Unknown on this scenario and never proves; the TypeScript lane reports its measured state since subscript callees and shadowing function locals no longer degrade its whole file, so the difference is coverage, not a proof",
-    ),
-    (
-        "tree-sitter/javascript",
-        "sql_nonliteral",
-        "Failed, Unknown",
-        "Passed, Unknown",
-        "shared_reports_never_prove_below_a_non_proof_entry tree-sitter/javascript sql_nonliteral: the javascript lane reports Unknown on this scenario and never proves; the TypeScript lane reports its measured state since subscript callees and shadowing function locals no longer degrade its whole file, so the difference is coverage, not a proof",
-    ),
-    (
-        "tree-sitter/javascript",
-        "sql_wrong_key",
-        "Failed, Unknown",
-        "Passed, StaticCandidate",
-        "shared_reports_never_prove_below_a_non_proof_entry tree-sitter/javascript sql_wrong_key: the javascript lane reports Unknown on this scenario and never proves; the TypeScript lane reports its measured state since subscript callees and shadowing function locals no longer degrade its whole file, so the difference is coverage, not a proof",
-    ),
-    (
-        "tree-sitter/javascript",
-        "stable_loop",
-        "Failed, Unknown",
-        "Passed, EstablishedUnderModel",
-        "shared_reports_never_prove_below_a_non_proof_entry tree-sitter/javascript stable_loop: the javascript lane reports Unknown on this scenario and never proves; the TypeScript lane reports its measured state since subscript callees and shadowing function locals no longer degrade its whole file, so the difference is coverage, not a proof",
-    ),
-    (
-        "tree-sitter/javascript",
-        "straight",
-        "Failed, Unknown",
-        "Passed, EstablishedUnderModel",
-        "shared_reports_never_prove_below_a_non_proof_entry tree-sitter/javascript straight: the javascript lane reports Unknown on this scenario and never proves; the TypeScript lane reports its measured state since subscript callees and shadowing function locals no longer degrade its whole file, so the difference is coverage, not a proof",
-    ),
-    (
-        "tree-sitter/javascript",
-        "wrong_principal",
-        "Failed, Unknown",
-        "Passed, StaticCandidate",
-        "shared_reports_never_prove_below_a_non_proof_entry tree-sitter/javascript wrong_principal: the javascript lane reports Unknown on this scenario and never proves; the TypeScript lane reports its measured state since subscript callees and shadowing function locals no longer degrade its whole file, so the difference is coverage, not a proof",
-    ),
-    (
-        "tree-sitter/javascript",
-        "wrong_resource",
-        "Failed, Unknown",
-        "Passed, StaticCandidate",
-        "shared_reports_never_prove_below_a_non_proof_entry tree-sitter/javascript wrong_resource: the javascript lane reports Unknown on this scenario and never proves; the TypeScript lane reports its measured state since subscript callees and shadowing function locals no longer degrade its whole file, so the difference is coverage, not a proof",
     ),
     (
         "tree-sitter/php",
