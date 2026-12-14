@@ -50,6 +50,35 @@ struct Direct {
 }
 
 impl Tree<'_> {
+    // An identifier in a Python except-type position: the whole type of an
+    // `except` clause, a direct element of a tuple or parenthesized
+    // expression that is the whole type, or the type of `except T as name`.
+    // Such a name is read only by the exception-matching step: it cannot be
+    // passed to code in this file, aliased or written, so it cannot reach the
+    // guard's module object. Attribute, subscript and call types, any other
+    // nesting and `except*` are not matched and keep blocking.
+    fn except_type(&self, i: usize) -> bool {
+        let op = &self.ops[i];
+        let Some(p) = op.parent else {
+            return false;
+        };
+        if op.syntax != "identifier" {
+            return false;
+        }
+        let clause = |v: usize| {
+            self.ops[v].role == Role::ExceptionType
+                && self.ops[v].parent.is_some_and(|c| {
+                    self.ops[c].kind == Kind::Handler && self.ops[c].syntax == "except_clause"
+                })
+        };
+        match self.ops[p].syntax.as_str() {
+            "except_clause" => op.role == Role::ExceptionType && clause(i),
+            "tuple" | "parenthesized_expression" => clause(p),
+            "as_pattern" => op.role == Role::ExceptionType && clause(p),
+            _ => false,
+        }
+    }
+
     fn top_function(&self, i: usize) -> bool {
         let Some(p) = self.ops[i].parent else {
             return false;
@@ -373,7 +402,20 @@ impl Tree<'_> {
         // Reject escaping references as well as direct writes. This covers
         // member mutation through a helper or alias, including mutation
         // through another import of the same module in this file.
-        for r in &l.references {
+        // A name that is called anywhere in the file is a guard candidate and
+        // keeps blocking even as an except type.
+        let called: BTreeSet<&str> = l
+            .references
+            .iter()
+            .filter(|r| uses.contains_key(&r.operation))
+            .map(|r| &*r.key.name)
+            .collect();
+        let captures: BTreeMap<_, _> = l
+            .captures
+            .iter()
+            .map(|c| (c.reference, c.declaration))
+            .collect();
+        for (n, r) in l.references.iter().enumerate() {
             let name = &*r.key.name;
             if signatures.contains(&r.operation) {
                 if r.write {
@@ -388,6 +430,16 @@ impl Tree<'_> {
                 )
             {
                 return;
+            }
+            if py
+                && !r.write
+                && !called.contains(name)
+                && let Some(&d) = candidates.get(name)
+                && matches!(l.declarations[d].origin, Origin::Import { .. })
+                && r.binding.ok().or_else(|| captures.get(&n).copied()) == Some(d)
+                && self.except_type(r.operation)
+            {
+                continue;
             }
             if let Some(&d) = candidates.get(name)
                 && (r.write || !uses.contains_key(&r.operation))

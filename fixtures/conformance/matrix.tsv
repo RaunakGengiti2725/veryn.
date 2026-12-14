@@ -239,26 +239,26 @@ tree-sitter/php	stable_loop	Failed	verdict Unknown, expected EstablishedUnderMod
 tree-sitter/php	straight	Failed	verdict Unknown, expected EstablishedUnderModel
 tree-sitter/php	wrong_principal	Failed	verdict Unknown, expected StaticCandidate
 tree-sitter/php	wrong_resource	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/python	alias	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/python	both_arms	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/python	distinct_join	Failed	paired controls not passed: both_arms, one_arm
-tree-sitter/python	dynamic_call	Failed	paired controls not passed: straight, wrong_resource
+tree-sitter/python	alias	Passed	proof at the bound checker
+tree-sitter/python	both_arms	Passed	proof at the bound checker
+tree-sitter/python	distinct_join	Passed	exact causes
+tree-sitter/python	dynamic_call	Failed	paired controls not passed: shadowed_check (round 2)
 tree-sitter/python	failure_exits	Failed	verdict Unknown, expected EstablishedUnderModel
 tree-sitter/python	failure_swallowed	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/python	imported_check	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/python	loader_equal	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/python	loader_other	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/python	loop_rebound	Failed	paired controls not passed: rebound, stable_loop
-tree-sitter/python	one_arm	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/python	rebound	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/python	shadowed_check	Failed	paired controls not passed: imported_check, wrong_principal
-tree-sitter/python	sql_key	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/python	sql_nonliteral	Failed	causes ["UnsupportedConstruct"]
-tree-sitter/python	sql_wrong_key	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/python	stable_loop	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/python	straight	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/python	wrong_principal	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/python	wrong_resource	Failed	verdict Unknown, expected StaticCandidate
+tree-sitter/python	imported_check	Failed	proof origin is not the bound checker
+tree-sitter/python	loader_equal	Failed	verdict StaticCandidate, expected EstablishedUnderModel
+tree-sitter/python	loader_other	Failed	paired controls not passed: loader_equal
+tree-sitter/python	loop_rebound	Passed	exact causes
+tree-sitter/python	one_arm	Passed	definite missing-step witness
+tree-sitter/python	rebound	Passed	definite missing-step witness
+tree-sitter/python	shadowed_check	Failed	paired controls not passed: imported_check
+tree-sitter/python	sql_key	Passed	proof at the bound checker
+tree-sitter/python	sql_nonliteral	Passed	exact causes
+tree-sitter/python	sql_wrong_key	Passed	definite missing-step witness
+tree-sitter/python	stable_loop	Passed	proof at the bound checker
+tree-sitter/python	straight	Passed	proof at the bound checker
+tree-sitter/python	wrong_principal	Passed	definite missing-step witness
+tree-sitter/python	wrong_resource	Passed	definite missing-step witness
 tree-sitter/ruby	alias	Failed	verdict Unknown, expected EstablishedUnderModel
 tree-sitter/ruby	both_arms	Failed	verdict Unknown, expected EstablishedUnderModel
 tree-sitter/ruby	distinct_join	Failed	causes ["InterproceduralNotSupported", "UnsupportedConstruct"]
@@ -411,7 +411,7 @@ lane tree-sitter/javascript: Passed=15 Failed=5 Unsupported=0 NotRun=0
 lane tree-sitter/kotlin: Passed=0 Failed=0 Unsupported=0 NotRun=20
 lane tree-sitter/lua: Passed=0 Failed=0 Unsupported=0 NotRun=20
 lane tree-sitter/php: Passed=0 Failed=20 Unsupported=0 NotRun=0
-lane tree-sitter/python: Passed=0 Failed=20 Unsupported=0 NotRun=0
+lane tree-sitter/python: Passed=13 Failed=7 Unsupported=0 NotRun=0
 lane tree-sitter/ruby: Passed=0 Failed=18 Unsupported=2 NotRun=0
 lane tree-sitter/rust: Passed=0 Failed=0 Unsupported=0 NotRun=20
 lane tree-sitter/scala: Passed=0 Failed=0 Unsupported=0 NotRun=20
@@ -419,4 +419,4 @@ lane tree-sitter/swift: Passed=0 Failed=0 Unsupported=0 NotRun=20
 lane tree-sitter/tsx: Passed=15 Failed=5 Unsupported=0 NotRun=0
 lane tree-sitter/typescript: Passed=15 Failed=5 Unsupported=0 NotRun=0
 lane oxc/typescript: Passed=18 Failed=2 Unsupported=0 NotRun=0
-total 400: Passed=63 Failed=135 Unsupported=2 NotRun=200
+total 400: Passed=76 Failed=122 Unsupported=2 NotRun=200
