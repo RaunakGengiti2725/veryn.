@@ -346,7 +346,14 @@ fn shared_index_parity() {
         };
         let u = mapped(g, s);
         assert_eq!(u.index, index(g, &p, s.as_bytes()).unwrap());
-        if !SUPPORTED.contains(&g) && !WAVE1_ACTIVE.contains(&g) {
+        if g == Grammar::Kotlin {
+            // Kotlin is active with its legacy-admitted table (module, call,
+            // arguments, name, member), which maps a bare call completely.
+            assert_eq!(u.mapping_version, Some(shared::VERSION));
+            assert_eq!(u.mapping_version, adapter(g).map(|a| a.version));
+            assert!(u.complete && u.unsupported.is_empty(), "{u:?}");
+            assert_eq!(u.operations.len(), 6, "{u:?}");
+        } else if !SUPPORTED.contains(&g) && !WAVE1_ACTIVE.contains(&g) {
             assert_eq!(u.mapping_version, None);
             assert!(!u.complete && u.operations.is_empty());
             assert_eq!(u.unsupported[0].cause, UnknownCause::UnsupportedConstruct);
