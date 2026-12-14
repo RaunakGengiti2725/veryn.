@@ -275,7 +275,7 @@ impl Resource {
             _ => (call, arg),
         };
         let value = value_at(vn, Point::Instr(at), operand)?;
-        if array.is_some() && !supported_key(function, calls, vn, value) {
+        if matches!(self, Resource::SqlKey { .. }) && !supported_key(function, calls, vn, value) {
             return None;
         }
         let local = match operand {

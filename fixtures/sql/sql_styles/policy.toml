@@ -1,0 +1,80 @@
+schema_version = 0
+
+[[entrypoint]]
+match = { file = "src/main.ts", export = "dollarOk" }
+principal = "param:0"
+
+[[entrypoint]]
+match = { file = "src/main.ts", export = "dollarWrong" }
+principal = "param:0"
+
+[[entrypoint]]
+match = { file = "src/main.ts", export = "questionOk" }
+principal = "param:0"
+
+[[entrypoint]]
+match = { file = "src/main.ts", export = "questionWrong" }
+principal = "param:0"
+
+[[entrypoint]]
+match = { file = "src/main.ts", export = "colonName" }
+principal = "param:0"
+
+[[entrypoint]]
+match = { file = "src/main.ts", export = "percentS" }
+principal = "param:0"
+
+[[entrypoint]]
+match = { file = "src/main.ts", export = "percentNamed" }
+principal = "param:0"
+
+[[entrypoint]]
+match = { file = "src/main.ts", export = "moduloOk" }
+principal = "param:0"
+
+[[entrypoint]]
+match = { file = "src/main.ts", export = "moduloWrong" }
+principal = "param:0"
+
+[[entrypoint]]
+match = { file = "src/main.ts", export = "moduloKey" }
+principal = "param:0"
+
+[[guard]]
+callee = { import = "./auth", name = "admin" }
+kind = "throws"
+establishes = { pred = "Admin", args = ["arg:0", "arg:1"] }
+
+[[implies]]
+from = "Admin(p, r)"
+to = "Allowed(p, 'update', r)"
+
+[[sink]]
+callee = { import = "./db", name = "query" }
+sql_arg = 0
+params_arg = 1
+dialect = "postgres"
+
+[sink.tables.workspaces]
+key = "id"
+action_for = { UPDATE = "update", DELETE = "update", SELECT = "update" }
+
+[sink.tables.projects]
+key = "id"
+parent_key = "workspace_id"
+action_for = { INSERT = "update" }
+
+[[sink]]
+callee = { import = "./db", name = "queryLite" }
+sql_arg = 0
+params_arg = 1
+dialect = "sqlite"
+
+[sink.tables.workspaces]
+key = "id"
+action_for = { UPDATE = "update", DELETE = "update", SELECT = "update" }
+
+[sink.tables.projects]
+key = "id"
+parent_key = "workspace_id"
+action_for = { INSERT = "update" }
