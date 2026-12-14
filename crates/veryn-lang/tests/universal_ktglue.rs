@@ -134,6 +134,24 @@ fn check_pin(pin: &Pin) {
     .unwrap();
     let key = |name: &str| SemanticKey::new(path.clone(), name, 0).unwrap();
     let expected = SyntaxIndex {
+        suppressed_calls: match pin.name {
+            "init_val" => Some(("<module>", loc(21, 2, 12))),
+            "not" | "string" => Some(("<module>", loc(14, 2, 5))),
+            "src/a.swift" => Some(("f", loc(15, 2, 5))),
+            _ => None,
+        }
+        .into_iter()
+        .map(|(owner, location)| veryn_lang::universal::SuppressedCall {
+            cause: UnknownCause::ParseError,
+            call: Call {
+                key: SiteKey::new(key(owner), SiteKind::Call, "a", 0),
+                name: Some("a".into()),
+                qualifier: None,
+                span: location.offset..location.offset + 3,
+                location,
+            },
+        })
+        .collect(),
         grammar: pin.grammar,
         module: key("<module>"),
         complete: pin.complete,

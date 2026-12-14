@@ -5,6 +5,7 @@ use sqlparser::{
         FromTable, Ident, ObjectName, SetExpr, Statement, TableFactor, TableObject, TableWithJoins,
     },
     dialect::{PostgreSqlDialect, SQLiteDialect},
+    keywords::Keyword,
     parser::Parser,
     tokenizer::{Token, Tokenizer},
 };
@@ -22,6 +23,9 @@ pub fn parse(dialect: Dialect, text: &str) -> Result<Parsed, Error> {
     // The AST folds both = and == into Eq. Preserve the distinction for
     // extraction without losing the statement's target during parsing.
     let double_eq = tokens.iter().any(|t| t.token == Token::DoubleEq);
+    // The AST also drops a bare `LIMIT ALL`, which then reads like no LIMIT
+    // at all. Keep it unsupported by spotting the keyword pair here.
+    let limit_all = limit_all(&tokens);
     let markers = extract::Markers::new(dialect, &tokens);
     let statements = Parser::new(grammar)
         .with_tokens_with_locations(tokens)
@@ -69,7 +73,7 @@ pub fn parse(dialect: Dialect, text: &str) -> Result<Parsed, Error> {
     };
     let table = components(name)?;
     let slots = markers.as_ref().map_or(0, |m| m.slots);
-    let equalities = if double_eq {
+    let equalities = if double_eq || limit_all {
         Err(UnsupportedSql)
     } else {
         markers.and_then(|m| extract::equalities(statement, &table, alias, m))
@@ -129,4 +133,21 @@ pub(super) fn components(name: &ObjectName) -> Result<Vec<String>, Error> {
         .iter()
         .map(|part| ident(part.as_ident().ok_or(UnsupportedSql)?).map(str::to_owned))
         .collect()
+}
+
+/// Whether the tokens hold the keyword `LIMIT` directly followed (after
+/// whitespace and comments) by the keyword `ALL`.
+fn limit_all(tokens: &[sqlparser::tokenizer::TokenWithSpan]) -> bool {
+    let keyword = |t: &Token| match t {
+        Token::Word(w) => Some(w.keyword),
+        _ => None,
+    };
+    let words: Vec<_> = tokens
+        .iter()
+        .filter(|t| !matches!(t.token, Token::Whitespace(_)))
+        .map(|t| keyword(&t.token))
+        .collect();
+    words
+        .windows(2)
+        .any(|w| w == [Some(Keyword::LIMIT), Some(Keyword::ALL)])
 }
