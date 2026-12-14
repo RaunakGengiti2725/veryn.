@@ -1,0 +1,318 @@
+//! Read-only views of a saved analysis. Presentation limits never change the report.
+use serde_json::Value;
+use std::{
+    collections::BTreeMap,
+    ffi::OsString,
+    fmt::Write as _,
+    fs,
+    io::{self, Write},
+    path::Path,
+    process::ExitCode,
+};
+
+pub const USAGE: &str = "usage: veryn receipts <report.json> [--max-groups <n>]\nusage: veryn explain <report.json> <obligation-id-or-prefix>";
+
+enum View<'a> {
+    Groups(usize),
+    Explain(&'a str),
+}
+
+fn parse(args: &[OsString]) -> Option<(&Path, View<'_>)> {
+    let [command, path, rest @ ..] = args else {
+        return None;
+    };
+    if path.as_encoded_bytes().starts_with(b"-") {
+        return None;
+    }
+    let view = match (command.to_str()?, rest) {
+        ("receipts", []) => View::Groups(7),
+        ("receipts", [flag, n]) if flag == "--max-groups" => {
+            let limit = n.to_str()?.parse().ok()?;
+            if !(1..=50).contains(&limit) {
+                return None;
+            }
+            View::Groups(limit)
+        }
+        ("explain", [id]) if !id.as_encoded_bytes().starts_with(b"-") => {
+            View::Explain(id.to_str()?)
+        }
+        _ => return None,
+    };
+    Some((Path::new(path), view))
+}
+
+pub fn main(args: &[OsString]) -> ExitCode {
+    let Some((path, view)) = parse(args) else {
+        eprintln!("{USAGE}");
+        return ExitCode::from(64);
+    };
+    let result = fs::read(path)
+        .map_err(|e| format!("cannot read {}: {e}", path.display()))
+        .and_then(|bytes| {
+            serde_json::from_slice(&bytes).map_err(|e| format!("invalid report: {e}"))
+        })
+        .and_then(|doc| render(&doc, view))
+        .and_then(|text| {
+            io::stdout()
+                .lock()
+                .write_all(text.as_bytes())
+                .map_err(|e| e.to_string())
+        });
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("veryn: {error}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+fn invalid(field: &str) -> String {
+    format!("report is missing or has an invalid {field}")
+}
+
+fn text<'a>(value: &'a Value, field: &str) -> Result<&'a str, String> {
+    value.as_str().ok_or_else(|| invalid(field))
+}
+
+fn array<'a>(value: &'a Value, field: &str) -> Result<&'a [Value], String> {
+    value
+        .as_array()
+        .map(Vec::as_slice)
+        .ok_or_else(|| invalid(field))
+}
+
+// Rank is separate from the label: group size breaks ties between Unknown causes.
+#[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
+enum Rank {
+    Unrecognized,
+    Regression,
+    Violation,
+    Conflict,
+    Candidate,
+    Unknown,
+    Unresolved,
+    Established,
+    Bounded,
+}
+
+fn state(value: &Value) -> (Rank, String) {
+    let other = || (Rank::Unrecognized, "Unrecognized".to_owned());
+    if value == "Unresolved" {
+        return (Rank::Unresolved, "Unresolved".into());
+    }
+    if value.as_object().is_none_or(|obj| obj.len() != 1) {
+        return other();
+    }
+    if let Some(class) = value["Resolved"].as_str() {
+        let rank = match class {
+            "ReproducedRegression" => Rank::Regression,
+            "ReproducedViolation" => Rank::Violation,
+            "StaticCandidate" => Rank::Candidate,
+            "EstablishedUnderModel" => Rank::Established,
+            "BoundedCheckCompleted" => Rank::Bounded,
+            _ => return other(),
+        };
+        return (rank, format!("Resolved:{class}"));
+    }
+    if let Some(causes) = value["Unknown"].as_array() {
+        let Some(names) = causes.iter().map(Value::as_str).collect::<Option<Vec<_>>>() else {
+            return other();
+        };
+        return (Rank::Unknown, format!("Unknown:{}", names.join("+")));
+    }
+    if value["Conflict"]
+        .as_array()
+        .is_some_and(|ids| ids.iter().all(Value::is_string))
+    {
+        return (Rank::Conflict, "Conflict".into());
+    }
+    other()
+}
+
+#[derive(Eq, Ord, PartialEq, PartialOrd)]
+struct Key<'a> {
+    rank: Rank,
+    label: String,
+    action: &'a str,
+    callee: Option<&'a str>,
+}
+
+#[derive(Eq, Ord, PartialEq, PartialOrd)]
+struct Example<'a> {
+    at: &'a str,
+    id: &'a str,
+    symbol: &'a str,
+}
+
+fn render(doc: &Value, view: View<'_>) -> Result<String, String> {
+    let schema = &doc["schema"];
+    if schema != "veryn.analysis/0" {
+        let name = schema
+            .as_str()
+            .map_or_else(|| schema.to_string(), str::to_owned);
+        return Err(format!("unsupported report schema {name}"));
+    }
+    let rows = array(&doc["obligations"], "obligations")?;
+    let coverage = doc["coverage"]
+        .as_object()
+        .ok_or_else(|| invalid("coverage"))?;
+    let count = |name: &str| {
+        coverage
+            .get(name)
+            .and_then(Value::as_array)
+            .map(Vec::len)
+            .ok_or_else(|| invalid(&format!("coverage.{name}")))
+    };
+    let skipped = count("skipped_files")?;
+    let sinks = count("unmodeled_sinks")?;
+    let functions = count("unknown_functions")?;
+    let incomplete = array(&doc["functions"], "functions")?
+        .iter()
+        .filter(|function| function["coverage"] != "Complete")
+        .count();
+    let sites = array(&doc["unknowns"], "unknowns")?.len();
+    let mut groups = BTreeMap::<Key, Vec<Example>>::new();
+    for row in rows {
+        let (rank, label) = state(&row["state"]);
+        let site = &row["site"];
+        let key = Key {
+            rank,
+            label,
+            action: text(
+                &row["stable_requirement"]["action"],
+                "stable_requirement.action",
+            )?,
+            callee: match &site["callee_hint"] {
+                Value::Null => None,
+                hint => Some(text(hint, "site.callee_hint")?),
+            },
+        };
+        groups.entry(key).or_default().push(Example {
+            at: text(&site["at"], "site.at")?,
+            id: text(&row["id"], "id")?,
+            symbol: text(
+                &row["slice_root"]["qualified_symbol"],
+                "slice_root.qualified_symbol",
+            )?,
+        });
+    }
+    let limit = match view {
+        View::Explain(id) => return explain(rows, id),
+        View::Groups(n) => n,
+    };
+    let mut sorted: Vec<_> = groups.into_iter().collect();
+    sorted.sort_by(|(a, left), (b, right)| {
+        a.rank
+            .cmp(&b.rank)
+            .then_with(|| right.len().cmp(&left.len()))
+            .then_with(|| a.cmp(b))
+    });
+    let mut out = String::new();
+    let group_count = sorted.len();
+    let (shown, hidden) = sorted.split_at_mut(limit.min(group_count));
+    for (index, (key, examples)) in shown.iter_mut().enumerate() {
+        writeln!(
+            out,
+            "{}. {} · {} · {} · {} obligation(s)",
+            index + 1,
+            key.label,
+            key.action,
+            key.callee.unwrap_or("(no callee)"),
+            examples.len()
+        )
+        .unwrap();
+        examples.sort_unstable();
+        for example in examples.iter().take(3) {
+            writeln!(out, "  {} in {}", example.at, example.symbol).unwrap();
+        }
+    }
+    if !hidden.is_empty() {
+        let total: usize = hidden.iter().map(|(_, rows)| rows.len()).sum();
+        let open: usize = hidden
+            .iter()
+            .filter(|(key, _)| key.rank < Rank::Established)
+            .map(|(_, rows)| rows.len())
+            .sum();
+        writeln!(out, "+ {} more group(s) with {total} obligation(s), {open} of them not passing; rerun with --max-groups {group_count} or read the JSON report", hidden.len()).unwrap();
+    }
+    if skipped + sinks + functions + incomplete + sites == 0 {
+        out.push_str("coverage: no recorded gaps\n");
+    } else {
+        writeln!(out, "coverage: {skipped} skipped file(s), {sinks} unmodeled sink(s), {functions} unknown function(s), {incomplete} function(s) not complete, {sites} unknown site(s)").unwrap();
+    }
+    writeln!(
+        out,
+        "All {} obligations are in the JSON report.",
+        rows.len()
+    )
+    .unwrap();
+    Ok(out)
+}
+
+fn explain(rows: &[Value], query: &str) -> Result<String, String> {
+    let exact = rows.iter().any(|row| row["id"] == query);
+    let valid = query
+        .strip_prefix("b3:")
+        .is_some_and(|s| s.chars().count() >= 8);
+    let mut matches: Vec<_> = rows
+        .iter()
+        .filter(|row| {
+            let id = row["id"].as_str().unwrap();
+            if exact {
+                id == query
+            } else {
+                id.starts_with(query)
+            }
+        })
+        .collect();
+    if matches.len() != 1 || !(exact || valid) {
+        let reason = if !(exact || valid) {
+            "use at least eight characters after b3:"
+        } else if matches.is_empty() {
+            "no matching obligation"
+        } else {
+            "ambiguous obligation prefix"
+        };
+        if matches.is_empty() {
+            matches.extend(rows);
+        }
+        let mut ids: Vec<_> = matches
+            .iter()
+            .map(|row| row["id"].as_str().unwrap())
+            .collect();
+        ids.sort_unstable();
+        ids.truncate(10);
+        return Err(format!("{reason}; candidate ids: {}", ids.join(", ")));
+    }
+    let row = matches[0];
+    let mut out = format!(
+        "id: {}\nstate: {}\n",
+        row["id"].as_str().unwrap(),
+        state(&row["state"]).1
+    );
+    for name in ["requirement", "stable_requirement", "slice_root", "site"] {
+        let value = row
+            .get(name)
+            .filter(|v| v.is_object())
+            .ok_or_else(|| invalid(name))?;
+        writeln!(out, "{name}: {value}").unwrap();
+    }
+    for item in array(&row["evidence"], "evidence")? {
+        writeln!(
+            out,
+            "evidence: {} class: {} checker: {}",
+            text(&item["id"], "evidence.id")?,
+            text(&item["class"], "evidence.class")?,
+            text(&item["checker"], "evidence.checker")?
+        )
+        .unwrap();
+    }
+    writeln!(
+        out,
+        "taints: {}",
+        row.get("taints").ok_or_else(|| invalid("taints"))?
+    )
+    .unwrap();
+    Ok(out)
+}
