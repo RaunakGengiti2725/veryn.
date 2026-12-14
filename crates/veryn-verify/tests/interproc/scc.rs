@@ -157,7 +157,25 @@ fn scc_fixture4_goldens() {
                     unlifted(&["InterproceduralNotSupported", "UnsupportedConstruct"]),
                     "py v2"
                 ),
-                1 | 2 => assert_eq!(
+                // v1 has no recursion, so in TypeScript C's sink lifts
+                // through the chain run -> B -> C. The hand-inlined twin is
+                // `await requirePublisher(u, w); publish(w);`, which is EUM,
+                // and C's own row is dropped (B is its only caller).
+                1 if lang == "ts" => assert_eq!(
+                    rows,
+                    [Row {
+                        entry: "run".into(),
+                        sink: "publish#0".into(),
+                        class: Class::Established,
+                        causes: Default::default(),
+                    }],
+                    "ts v1"
+                ),
+                // Python: B calls C before C is defined, so that call is not
+                // a local call and nothing lifts. The row stays Unknown.
+                1 => assert_eq!(rows, unlifted(&["InterproceduralNotSupported"]), "py v1"),
+                // v2 is recursive through run, so nothing lifts.
+                2 => assert_eq!(
                     rows,
                     unlifted(&["InterproceduralNotSupported"]),
                     "{lang} v{version}"
