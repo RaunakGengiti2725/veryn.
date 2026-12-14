@@ -26,7 +26,7 @@ What would show it fails: The analyzer reports `EstablishedUnderModel` for an ob
 
 Evidence: `fixtures/ts/u_opaque_call`, `crates/veryn-verify/benches/soundness.rs`
 
-Result: PENDING(no-unsound-proof-from-modeled-constructs): Record the unsupported cases and their verdicts.
+Result: Measured on commit 2495796fa41d609445c0073bb724dfcefe5dd222, macos/aarch64, Rust 1.100.1, 2026-12-14 UTC. `cargo test -p veryn-cli --test fixtures_ts -- --nocapture` ran 11 tests with 0 failures, so each `expected.json` below is the analyzer output at that commit. The 22 fixture directories in `fixtures/ts` whose names start with u_ report 19 obligations: 0 EstablishedUnderModel, 0 StaticCandidate and 19 Unknown. Unknown causes: UnsupportedSql 7, UnresolvedSql 3, InterproceduralNotSupported 2, OpaqueCall 2, ContextUnsupported 1, DynamicCall 1, UnboundResource 1, UnmodeledDecorator 1, UnsupportedConstruct 1. `fixtures/ts/u_parse_error_fatal`, `fixtures/ts/u_parse_error_recovered` and `fixtures/ts/u_parse_error_semantic` each report zero obligations and one file-level ParseError. `cargo test -p veryn-verify --test conformance never_prove -- --nocapture` ran 4 tests with 0 failures, which check that no lane reports EstablishedUnderModel for a scenario whose expected verdict is not a proof, over 10 lanes. The soundness benchmark results file `benchmarks/results/2026-12-14T103314Z.jsonl` (commit b0ee0af) records 120 negative rows, of which 0 report EstablishedUnderModel.
 
 ## Determinism
 
