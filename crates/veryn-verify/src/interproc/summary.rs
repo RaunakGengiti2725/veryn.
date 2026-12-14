@@ -1,8 +1,8 @@
 //! Bottom-up summary computation.
 //!
 //! Each eligible helper is analyzed once, after every helper it calls, with
-//! the summaries of those callees in scope. Members of a recursive
-//! component get an Unknown summary.
+//! the summaries of those callees in scope. The members of a recursive
+//! component are summarized together by a bounded fixpoint ([`super::scc`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -12,8 +12,8 @@ use veryn_core::ir::{
     AllocKind, Callee, FunctionCoverage, FunctionIr, Instr, InstrRef, Operand, Point, Terminator,
 };
 
-use super::callgraph;
 use super::{BehaviorSummary, Coverage, FactTemplate, MayTemplate, OpaqueReach, Root, Summaries};
+use super::{callgraph, scc};
 use crate::bind::input::BindingInput;
 use crate::budget::{Budget, DEFAULT_MAX_FINALLY_CONTEXTS};
 use crate::perm::must::{self, Analysis};
@@ -26,14 +26,24 @@ use crate::vn::{ValueId, ValueKey, ValueNumbering};
 const MODULE_SYMBOL: &str = "<module>";
 
 /// Summaries for the calls of one file on the shared route.
-pub(crate) fn summarize_file(input: &BindingInput<'_>, policy: &Policy) -> Summaries {
+pub(crate) fn summarize_file(
+    input: &BindingInput<'_>,
+    policy: &Policy,
+    max_scc_iters: u32,
+) -> Summaries {
     let functions: Vec<&FunctionIr> = input.functions.values().filter_map(|f| f.ir).collect();
-    summarize(&functions, policy)
+    summarize(&functions, policy, max_scc_iters)
 }
 
 /// Summaries of the helpers among `functions` (all from one file), keyed
 /// by the `Callee::Local` name calls in that file use.
-pub(crate) fn summarize(functions: &[&FunctionIr], policy: &Policy) -> Summaries {
+/// `max_scc_iters` bounds the full fixpoint iterations of each recursive
+/// component.
+pub(crate) fn summarize(
+    functions: &[&FunctionIr],
+    policy: &Policy,
+    max_scc_iters: u32,
+) -> Summaries {
     let by_key: BTreeMap<&SemanticKey, &FunctionIr> =
         functions.iter().map(|f| (f.key(), *f)).collect();
     // A name declared more than once in a file (a duplicate or conditional
@@ -66,17 +76,14 @@ pub(crate) fn summarize(functions: &[&FunctionIr], policy: &Policy) -> Summaries
     let mut summaries = Summaries::default();
     for component in callgraph::components(&nodes, &edges) {
         if callgraph::is_recursive(&component, &edges) {
-            for key in component {
-                let summary = BehaviorSummary::unknown(
-                    key.clone(),
-                    BTreeSet::from([UnknownCause::InterproceduralNotSupported]),
-                );
-                summaries.insert(Callee::Local(key), summary);
+            let members: Vec<&FunctionIr> = component.iter().map(|key| by_key[key]).collect();
+            for summary in scc::fixpoint(&members, policy, &summaries, max_scc_iters) {
+                summaries.insert(Callee::Local(summary.key.clone()), summary);
             }
             continue;
         }
         for key in component {
-            let summary = summarize_one(by_key[&key], policy, &summaries);
+            let summary = scc::publish(summarize_one(by_key[&key], policy, &summaries));
             summaries.insert(Callee::Local(key), summary);
         }
     }
@@ -191,7 +198,14 @@ fn instantiate_nested(
     }
 }
 
-fn summarize_one(function: &FunctionIr, policy: &Policy, nested: &Summaries) -> BehaviorSummary {
+/// One helper's summary, with `nested` in scope for its calls. The result
+/// is `Vacuous` when no normal exit is reachable; callers publish it
+/// through [`scc::publish`].
+pub(super) fn summarize_one(
+    function: &FunctionIr,
+    policy: &Policy,
+    nested: &Summaries,
+) -> BehaviorSummary {
     let key = function.key().clone();
     let analysis = match must::with_principal(
         function,
@@ -471,6 +485,12 @@ fn describe(function: &FunctionIr, analysis: &Analysis, nested: &Summaries) -> B
             .params
             .extend(all_params(function).filter_map(|root| root.param()));
     }
+    // No reachable normal exit: the helper establishes every fact.
+    let coverage = if establishes.is_some() {
+        Coverage::Complete
+    } else {
+        Coverage::Vacuous
+    };
     let mut establishes_on_normal_exit = BTreeMap::new();
     for (fact, triggers) in establishes.unwrap_or_default() {
         match template(vn, &fact) {
@@ -484,7 +504,7 @@ fn describe(function: &FunctionIr, analysis: &Analysis, nested: &Summaries) -> B
     }
     BehaviorSummary {
         key: function.key().clone(),
-        coverage: Coverage::Complete,
+        coverage,
         unknown_causes,
         establishes_on_normal_exit,
         may_establish,
@@ -630,8 +650,8 @@ mod tests {
             b.terminate(bb, Terminator::Return(None));
             b.finish().unwrap()
         };
-        let forward = summarize(&[&a, &b], &policy);
-        let reverse = summarize(&[&b, &a], &policy);
+        let forward = summarize(&[&a, &b], &policy, super::super::DEFAULT_MAX_SCC_ITERS);
+        let reverse = summarize(&[&b, &a], &policy, super::super::DEFAULT_MAX_SCC_ITERS);
         assert_eq!(forward.iter().count(), 2);
         for function in [&a, &b] {
             let callee = Callee::Local(function.key().clone());
