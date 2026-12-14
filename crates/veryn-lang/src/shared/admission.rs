@@ -131,6 +131,7 @@ pub(super) fn production(g: Grammar, r: &Rule) -> bool {
             | (Javascript, Transparent, "finally_clause")
             | (Javascript, Throw, "throw_statement")
             | (Javascript, Loop, "for_in_statement")
+            | (Javascript, Await, "await_expression")
     )
 }
 

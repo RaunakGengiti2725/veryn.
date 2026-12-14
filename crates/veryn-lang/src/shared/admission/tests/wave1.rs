@@ -642,3 +642,28 @@ fn wave1_non_esm_import_origins_do_not_lower_yet() {
         assert!(callees(g, s).is_empty(), "{s}");
     }
 }
+
+// JavaScript `await` lowers as the TypeScript `await` does. The production is
+// admitted for JavaScript only, with exactly the Await kind and no fields.
+#[test]
+fn wave1_await_admitted_for_javascript_only() {
+    let rule = |kind| Rule {
+        node: "await_expression",
+        kind,
+        fields: &[],
+    };
+    for g in [Go, Java, Csharp, Javascript, Php, Ruby] {
+        assert_eq!(
+            admission::production(g, &rule(Kind::Await)),
+            g == Javascript,
+            "{g:?} await_expression"
+        );
+        assert!(!admission::production(g, &rule(Kind::Transparent)), "{g:?}");
+    }
+    let js = adapter(Javascript).expect("the JavaScript table is active");
+    assert_eq!(
+        js.rule("await_expression"),
+        Some(&rule(Kind::Await)),
+        "the JavaScript table maps await_expression to Await"
+    );
+}

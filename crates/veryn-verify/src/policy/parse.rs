@@ -825,8 +825,34 @@ fn sink<C>(entry: &Reader<'_>, read_callee: ReadCallee<C>) -> Result<SinkRule<C>
         if name.is_empty() {
             return Err(PolicyError::EmptyValue { at: table.at });
         }
-        table.only(&["key", "action_for", "parent_key"])?;
+        table.only(&["key", "action_for", "parent_key", "alternate_keys"])?;
         let key = table.text("key")?.to_owned();
+        let mut alternate_keys = Vec::new();
+        if let Some(value) = table.optional("alternate_keys") {
+            let at = table.path("alternate_keys");
+            let list = array(value, &at)?;
+            if list.is_empty() {
+                return Err(PolicyError::EmptyValue { at });
+            }
+            let mut seen = BTreeSet::from([key.to_ascii_lowercase()]);
+            for (index, item) in list.iter().enumerate() {
+                let at = element(&at, index);
+                let column = non_empty(item, &at)?;
+                if !is_sql_identifier(column) {
+                    return Err(PolicyError::InvalidName {
+                        at,
+                        value: column.to_owned(),
+                    });
+                }
+                if !seen.insert(column.to_ascii_lowercase()) {
+                    return Err(PolicyError::DuplicateEntry {
+                        at,
+                        value: column.to_owned(),
+                    });
+                }
+                alternate_keys.push(column.to_owned());
+            }
+        }
         let actions = table.table("action_for")?;
         if actions.table.is_empty() {
             return Err(PolicyError::EmptyValue { at: actions.at });
@@ -874,6 +900,7 @@ fn sink<C>(entry: &Reader<'_>, read_callee: ReadCallee<C>) -> Result<SinkRule<C>
                 key,
                 action_for,
                 parent_key,
+                alternate_keys,
             },
         );
     }

@@ -49,8 +49,8 @@ export function sqlKey(user, doc, status) {
   db.execute("UPDATE documents SET status = $1 WHERE id = $2", [status, doc.id]);
 }
 
-export function loaderEqual(user, docId, status) {
-  const doc = db.loadDocument(docId);
+export async function loaderEqual(user, docId, status) {
+  const doc = await db.loadDocument(docId);
   requirePublisher(user, doc);
   db.execute("UPDATE documents SET status = $1 WHERE id = $2", [status, docId]);
 }
@@ -100,9 +100,9 @@ export function sqlWrongKey(user, doc, status, targetId) {
   db.execute("UPDATE documents SET status = $1 WHERE id = $2", [status, targetId]);
 }
 
-export function loaderOther(user, docId, otherId, status) {
-  const doc = db.loadDocument(docId);
-  const other = db.loadDocument(otherId);
+export async function loaderOther(user, docId, otherId, status) {
+  const doc = await db.loadDocument(docId);
+  const other = await db.loadDocument(otherId);
   requirePublisher(user, doc);
   db.execute("UPDATE documents SET status = $1 WHERE id = $2", [status, other.id]);
 }

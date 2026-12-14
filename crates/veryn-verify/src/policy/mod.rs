@@ -30,7 +30,7 @@
 //! | `loader` | `callee`; `returns_row = { table, key_arg }`; `arity?`; `context?` |
 //! | `non_guard` | `callee`; `pure?` (default `false`); `context?` |
 //! | sink (explicit) | callee, action, resource, arity?, context? |
-//! | sink (SQL) | `callee`; `sql_arg`; `params_arg` or `params_from_arg`; `dialect`; `tables.<name> = { key, action_for, parent_key? }`; `arity?`; `context?` |
+//! | sink (SQL) | `callee`; `sql_arg`; `params_arg` or `params_from_arg`; `dialect`; `tables.<name> = { key, action_for, parent_key?, alternate_keys? }`; `arity?`; `context?` |
 //!
 //! A callee is `{ import, name, method? }`. Guard roles are `arg:N`, `arg:N.field`, and
 //! `ret`. An implication is one premise and one conclusion; terms are variables or
@@ -515,6 +515,7 @@ mod tests {
                     (StatementKind::Update, "update".to_owned()),
                 ]),
                 parent_key: None,
+                alternate_keys: Vec::new(),
             },
         )]);
         assert_eq!(sink.tables, expected_tables);
