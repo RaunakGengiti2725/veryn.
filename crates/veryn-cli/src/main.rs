@@ -155,7 +155,10 @@ fn analyze(
         }
     };
     if let Some(path) = options.stats_out {
-        std::fs::write(path, to_compact_document(&stats::from_report(&report)))?;
+        std::fs::write(
+            path,
+            to_compact_document(&stats::from_report(&report, options.root)),
+        )?;
     }
     Ok(document)
 }
