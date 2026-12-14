@@ -25,6 +25,18 @@ pub(super) struct Modules {
     pub(super) load: &'static str,
     /// The SQL method on `db`.
     pub(super) execute: &'static str,
+    /// The entrypoint match key, set per lane rather than guessed from the
+    /// grammar. `export` for TypeScript, TSX and Python, whose shared route
+    /// keeps an export table. `symbol` (the entry function's qualified
+    /// symbol, the documented `symbol` match form) for the wave-1 lanes: Go,
+    /// Java, C#, PHP and Ruby have no export table, so an `export` match
+    /// never gives the entry a role and every targeted entry stays Unknown
+    /// with InterproceduralNotSupported whatever the body does. JavaScript
+    /// binds the same function under either key (measured, D729); it uses
+    /// `symbol` with the other wave-1 lanes. The case entry names are already
+    /// the qualified symbols, which the harness compares with each
+    /// obligation's owner.
+    pub(super) entry_match: &'static str,
 }
 
 /// TypeScript and TSX case files: `import { requirePublisher } from "./auth"`
@@ -38,6 +50,7 @@ pub(super) const TYPESCRIPT: Modules = Modules {
     db: "db",
     load: "loadDocument",
     execute: "execute",
+    entry_match: "export",
 };
 
 /// Python case file: `from docflow.auth import require_publisher` and
@@ -51,6 +64,7 @@ pub(super) const PYTHON: Modules = Modules {
     db: "db",
     load: "load_document",
     execute: "execute",
+    entry_match: "export",
 };
 
 /// JavaScript case file: `import { requirePublisher } from "./auth.js"` and
@@ -64,6 +78,7 @@ pub(super) const JAVASCRIPT: Modules = Modules {
     db: "db",
     load: "loadDocument",
     execute: "execute",
+    entry_match: "symbol",
 };
 
 /// Go case file: `import "example.com/docflow/auth"` and
@@ -78,6 +93,7 @@ pub(super) const GO: Modules = Modules {
     db: "DB",
     load: "LoadDocument",
     execute: "Execute",
+    entry_match: "symbol",
 };
 
 /// Java case file: `import static com.example.docflow.auth.Access.requirePublisher;`
@@ -91,6 +107,7 @@ pub(super) const JAVA: Modules = Modules {
     db: "db",
     load: "loadDocument",
     execute: "execute",
+    entry_match: "symbol",
 };
 
 /// C# case file: `using static Docflow.Auth.Access;` and
@@ -105,6 +122,7 @@ pub(super) const CSHARP: Modules = Modules {
     db: "Db",
     load: "LoadDocument",
     execute: "Execute",
+    entry_match: "symbol",
 };
 
 /// PHP case file: `use function Docflow\Auth\require_publisher;`,
@@ -119,6 +137,7 @@ pub(super) const PHP: Modules = Modules {
     db: "Db",
     load: "loadDocument",
     execute: "execute",
+    entry_match: "symbol",
 };
 
 /// Ruby case file: `require "docflow/auth"` and `require "docflow/store"`.
@@ -133,6 +152,7 @@ pub(super) const RUBY: Modules = Modules {
     db: "DB",
     load: "load_document",
     execute: "execute",
+    entry_match: "symbol",
 };
 
 /// The policy for one entry under one shared model, or `None` for a model
@@ -147,10 +167,11 @@ pub(super) fn text(m: &Modules, file: &str, entry: &str, model: &str) -> Option<
         toml(m.publish),
         toml(m.db),
     );
+    let key = m.entry_match;
     let mut text = format!(
         r#"schema_version = 0
 [[entrypoint]]
-match = {{ file = "{file}", export = "{entry}" }}
+match = {{ file = "{file}", {key} = "{entry}" }}
 principal = "param:0"
 [[guard]]
 callee = {{ import = "{auth}", name = "{guard}" }}

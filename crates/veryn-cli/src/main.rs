@@ -8,6 +8,7 @@ mod init;
 mod links;
 mod project;
 mod receipts;
+mod review;
 mod sarif;
 mod stats;
 mod statusline;
@@ -187,6 +188,9 @@ fn main() -> ExitCode {
     if args.first().is_some_and(|command| command == "diff") {
         return diff::main(&args[1..]);
     }
+    if args.first().is_some_and(|command| command == "review") {
+        return review::main(&args[1..]);
+    }
     if args.first().is_some_and(|command| command == "view") {
         return view::main(&args[1..]);
     }
@@ -216,6 +220,7 @@ fn main() -> ExitCode {
             "usage: veryn analyze <dir> [--coverage] [--format <json|summary|gcc|sarif> [--pretty] [--threads <n>] [--stats-out <path>]]"
         );
         eprintln!("{}", diff::USAGE);
+        eprintln!("{}", review::USAGE);
         eprintln!("{}", view::USAGE);
         eprintln!("{}", comment::USAGE);
         eprintln!("{}", init::USAGE);

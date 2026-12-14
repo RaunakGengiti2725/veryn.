@@ -82,6 +82,26 @@ For new runs, use `--raw` for the S1 observations (`raw/<run>/s.txt`) and
 `--raw-s2` for S2 (`raw/<run>/s2.txt`). Without `--raw-s2`, the S2 line
 records `raw: null`. Earlier runs shared `s.txt` between both metrics.
 
+## Running the S1 and S2 harness
+
+From the repository root, create a temporary directory beside the checkout
+for the raw results, then run:
+
+```sh
+out=$(mktemp -d ../veryn-bench.XXXXXX) &&
+cargo bench -p veryn-verify --bench soundness -- --raw "../../$out/s.txt" --raw-s2 "../../$out/s2.txt"
+```
+
+On success the harness prints two lines, S1 for `fixtures/soundness` and S2
+for `fixtures/conformance`; it exits nonzero if either corpus has a false
+PASS, an unscored result, an `Unknown` without a cause or a mismatch with
+its committed matrix.
+
+The harness locates both corpora from the crate regardless of the working
+directory. Cargo runs it in `crates/veryn-verify`, so the two raw output
+paths must be distinct and relative to that directory. The `../../` prefix
+returns to the repository root before following `$out` outside the checkout.
+
 ## Running the P4 harness
 
 From the repository root, run:
