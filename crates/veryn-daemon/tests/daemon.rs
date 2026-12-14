@@ -11,6 +11,7 @@ use std::{
         net::{UnixListener, UnixStream},
     },
     path::Path,
+    sync::mpsc,
     thread,
     time::{Duration, Instant},
 };
@@ -213,6 +214,46 @@ fn a_shutdown_request_stops_the_daemon_and_every_thread_is_joined() {
     // `wait` returns only after the accept thread has joined every worker.
     waiter.join().unwrap();
     assert!(fs::symlink_metadata(&socket).is_err());
+}
+
+/// Runs `finish` on its own thread and fails if it has not returned in ten seconds.
+fn returns_promptly(finish: impl FnOnce() + Send + 'static) {
+    let (sender, receiver) = mpsc::channel();
+    thread::spawn(move || {
+        finish();
+        let _ = sender.send(());
+    });
+    receiver
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the daemon did not stop");
+}
+
+#[test]
+fn shutdown_does_not_need_the_socket_file() {
+    // By handle, with the file unlinked behind the daemon's back.
+    let temp = Temp::new();
+    let socket = temp.socket();
+    let daemon = serve(&socket, Config::default()).unwrap();
+    assert!(serves(&socket));
+    fs::remove_file(&socket).unwrap();
+    returns_promptly(move || daemon.shutdown());
+
+    // By request, on a connection opened before the unlink.
+    let daemon = serve(&socket, Config::default()).unwrap();
+    let mut stream = UnixStream::connect(&socket).unwrap();
+    stream.set_read_timeout(Some(TIMEOUT)).unwrap();
+    fs::remove_file(&socket).unwrap();
+    protocol::write_request(&mut stream, &Request::Shutdown).unwrap();
+    assert_eq!(
+        protocol::read_response(&mut stream).unwrap(),
+        Response::Ok(Vec::new())
+    );
+    returns_promptly(move || daemon.wait());
+
+    // By drop, with the whole directory gone.
+    let daemon = serve(&socket, Config::default()).unwrap();
+    fs::remove_dir_all(&temp.0).unwrap();
+    returns_promptly(move || drop(daemon));
 }
 
 #[test]
