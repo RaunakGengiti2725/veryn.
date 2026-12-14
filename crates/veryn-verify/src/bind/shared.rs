@@ -60,7 +60,13 @@ pub fn report(
     // Helper summaries apply on the Python route only.
     let summaries = match grammar {
         Grammar::Python => {
-            interproc::summarize_file(&input, policy, report.inputs.bounds.max_scc_iters)
+            let declared_async = interproc::summary::shared_declared_async(&lowered.bodies);
+            interproc::summarize_file(
+                &input,
+                &declared_async,
+                policy,
+                report.inputs.bounds.max_scc_iters,
+            )
         }
         _ => Summaries::default(),
     };

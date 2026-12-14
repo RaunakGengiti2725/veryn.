@@ -185,6 +185,7 @@ fn run_policy(
         let functions: Vec<_> = lowered.module.functions().iter().collect();
         let summaries = crate::interproc::summary::summarize(
             &functions,
+            &lowered.declared_async,
             policy,
             report.inputs.bounds.max_scc_iters,
         );
