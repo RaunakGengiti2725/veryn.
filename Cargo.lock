@@ -1361,6 +1361,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "veryn-contract"
+version = "0.0.0"
+dependencies = [
+ "blake3",
+ "serde",
+ "thiserror",
+ "toml",
+ "veryn-core",
+]
+
+[[package]]
 name = "veryn-core"
 version = "0.0.0"
 dependencies = [

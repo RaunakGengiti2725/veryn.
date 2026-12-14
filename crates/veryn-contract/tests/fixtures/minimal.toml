@@ -1,0 +1,8 @@
+schema = "veryn.contracts/0"
+
+[[contract]]
+id = "title"
+kind = "preserved"
+status = "candidate"
+statement = "Preserve the title."
+target = { action = "edit" }
