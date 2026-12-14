@@ -380,6 +380,74 @@ def sql_wrong_key(user, doc, status, target_id):
 }
 "
         }
+        (false, "block_shadow") => {
+            "export function blockShadow(user: User, doc: Document, hooks: Hooks): void {
+  {
+    const requirePublisher = hooks.lookup(\"publisher\");
+    requirePublisher(user, doc);
+    publish(doc);
+  }
+}
+"
+        }
+        (false, "typed_block_shadow") => {
+            "export function typedBlockShadow(user: User, doc: Document, hooks: Hooks): void {
+  {
+    const requirePublisher: (u: User, d: Document) => void = hooks.lookup(\"publisher\");
+    requirePublisher(user, doc);
+    publish(doc);
+  }
+}
+"
+        }
+        (false, "if_block_shadow") => {
+            "export function ifBlockShadow(user: User, doc: Document, hooks: Hooks, flag: boolean): void {
+  if (flag) {
+    const requirePublisher = hooks.lookup(\"publisher\");
+    requirePublisher(user, doc);
+    publish(doc);
+  }
+}
+"
+        }
+        (false, "unused_block_const") => {
+            "export function unusedBlockConst(user: User, doc: Document): void {
+  {
+    const requirePublisher = 1;
+  }
+  publish(doc);
+}
+"
+        }
+        (false, "catch_param_shadow") => {
+            "export function catchParamShadow(user: User, doc: Document): void {
+  try {
+    publish(doc);
+  } catch (requirePublisher) {
+  }
+}
+"
+        }
+        (false, "outside_call") => {
+            "export function outsideCall(user: User, doc: Document, hooks: Hooks): void {
+  {
+    const requirePublisher = hooks.lookup(\"publisher\");
+  }
+  requirePublisher(user, doc);
+  publish(doc);
+}
+"
+        }
+        (false, "module_block") => "{\n  const requirePublisher = 1;\n}\n",
+        (false, "block_function") => {
+            "export function blockFunction(user: User, doc: Document): void {
+  {
+    function requirePublisher(u: User, d: Document): void {}
+  }
+  publish(doc);
+}
+"
+        }
         _ => panic!("no {name} in {g:?}"),
     }
 }
@@ -911,4 +979,395 @@ fn except_as_guard_name_never_proves() {
     let out = except_run(&exits("Exception as require_publisher"), &["failure_exits"]);
     assert!(!out.proves("failure_exits"));
     assert_eq!(out.state("straight"), &PROOF);
+}
+
+// A block-scoped local in a function is confined to its top-level statement:
+// it never degrades a different function. Module-level blocks and block
+// functions keep their file-wide effect.
+const TS_ONLY: [Grammar; 2] = [Typescript, Tsx];
+
+fn assert_block_shadow(arm: &str) {
+    for g in TS_ONLY {
+        let out = file_with(g, &[arm]);
+        assert_eq!(out.state("straight"), &PROOF, "{g:?}");
+        let f = n(g, arm);
+        assert!(!out.proves(&f), "{g:?}");
+        assert_eq!(causes(&out, &f), vec![Cause::DynamicCall], "{g:?}");
+    }
+}
+
+#[test]
+fn block_shadow_keeps_other_functions() {
+    assert_block_shadow("block_shadow");
+}
+
+#[test]
+fn typed_block_shadow_keeps_other_functions() {
+    assert_block_shadow("typed_block_shadow");
+}
+
+#[test]
+fn if_block_shadow_keeps_other_functions() {
+    assert_block_shadow("if_block_shadow");
+}
+
+#[test]
+fn unused_block_const_keeps_other_functions() {
+    for g in TS_ONLY {
+        let out = file_with(g, &["unused_block_const"]);
+        assert_eq!(out.state("straight"), &PROOF, "{g:?}");
+        assert!(!out.proves("unusedBlockConst"), "{g:?}");
+        assert_eq!(out.state("unusedBlockConst"), &MISS, "{g:?}");
+    }
+}
+
+#[test]
+fn catch_param_shadow_keeps_other_functions() {
+    for g in TS_ONLY {
+        let out = file_with(g, &["catch_param_shadow"]);
+        assert_eq!(out.state("straight"), &PROOF, "{g:?}");
+        assert!(!out.proves("catchParamShadow"), "{g:?}");
+        assert_eq!(out.state("catchParamShadow"), &MISS, "{g:?}");
+    }
+}
+
+#[test]
+fn block_shadow_outside_call_stays_unproven() {
+    for g in TS_ONLY {
+        let out = file_with(g, &["outside_call"]);
+        assert_eq!(out.state("straight"), &PROOF, "{g:?}");
+        assert!(!out.proves("outsideCall"), "{g:?}");
+        assert_eq!(
+            causes(&out, "outsideCall"),
+            vec![Cause::UnsupportedConstruct],
+            "{g:?}"
+        );
+    }
+}
+
+#[test]
+fn module_block_shadow_stays_file_wide() {
+    for g in TS_ONLY {
+        let out = file_with(g, &["module_block"]);
+        assert!(!out.proves("straight"), "{g:?}");
+        assert_eq!(
+            causes(&out, "straight"),
+            vec![Cause::UnsupportedConstruct],
+            "{g:?}"
+        );
+    }
+}
+
+#[test]
+fn block_function_shadow_stays_file_wide() {
+    for g in TS_ONLY {
+        let out = file_with(g, &["block_function"]);
+        assert!(!out.proves("straight"), "{g:?}");
+        assert_eq!(
+            causes(&out, "straight"),
+            vec![Cause::UnsupportedConstruct],
+            "{g:?}"
+        );
+    }
+}
+
+const PY_BLOCK_SHADOW_C1: &str = "
+
+def shadowed_check_c1(user, doc, hooks):
+    if True:
+        require_publisher = hooks.lookup(\"publisher\")
+        require_publisher(user, doc)
+        publish(doc)
+";
+
+const PY_BLOCK_SHADOW_C2: &str = "
+
+def shadowed_check_c2(user, doc, hooks, flag):
+    if flag:
+        require_publisher = hooks.lookup(\"publisher\")
+        require_publisher(user, doc)
+        publish(doc)
+";
+
+const PY_GLOBAL_IN_BLOCK: &str = "
+
+def global_in_block(user, doc, hooks, flag):
+    if flag:
+        global require_publisher
+        require_publisher = hooks
+    publish(doc)
+";
+
+const PY_NONLOCAL_IN_BLOCK: &str = "
+
+def nonlocal_in_block(user, doc, hooks, flag):
+    require_publisher = hooks.lookup(\"publisher\")
+    if flag:
+        def inner():
+            nonlocal require_publisher
+            require_publisher = hooks
+        inner()
+    require_publisher(user, doc)
+    publish(doc)
+";
+
+const PY_BLOCK_DEF: &str = "
+
+def block_def(user, doc, flag):
+    if flag:
+        def require_publisher(u, d):
+            pass
+    publish(doc)
+";
+
+const PY_MODULE_BLOCK: &str = "
+
+if registry:
+    require_publisher = registry
+";
+
+const PY_NESTED_FUNCTION: &str = "
+
+def nested_shadow(user, doc, hooks, flag):
+    if flag:
+        require_publisher = hooks.lookup(\"publisher\")
+
+    def inner():
+        require_publisher(user, doc)
+        publish(doc)
+
+    inner()
+";
+
+const PY_AFTER_SUITE: &str = "
+
+def after_suite(user, doc, hooks, flag):
+    if flag:
+        require_publisher = hooks.lookup(\"publisher\")
+    require_publisher(user, doc)
+    publish(doc)
+";
+
+/// Six cascade triggers: a nested-suite assignment in one function.
+const NESTED_SUITE_TRIGGERS: [&str; 6] = [
+    PY_BLOCK_SHADOW_C1,
+    PY_BLOCK_SHADOW_C2,
+    "
+
+def loader_equal_c1(user, doc_id, status):
+    if True:
+        doc = db.load_document(doc_id)
+        require_publisher(user, doc)
+        db.execute(\"UPDATE documents SET status = $1 WHERE id = $2\", [status, doc_id])
+",
+    "
+
+def loader_equal_c2(user, doc_id, status, flag):
+    if flag:
+        doc = db.load_document(doc_id)
+        require_publisher(user, doc)
+        db.execute(\"UPDATE documents SET status = $1 WHERE id = $2\", [status, doc_id])
+",
+    "
+
+def loader_other_c1(user, doc_id, other_id, status):
+    if True:
+        doc = db.load_document(doc_id)
+        other = db.load_document(other_id)
+        require_publisher(user, doc)
+        db.execute(\"UPDATE documents SET status = $1 WHERE id = $2\", [status, other.id])
+",
+    "
+
+def loader_other_c2(user, doc_id, other_id, status, flag):
+    if flag:
+        doc = db.load_document(doc_id)
+        other = db.load_document(other_id)
+        require_publisher(user, doc)
+        db.execute(\"UPDATE documents SET status = $1 WHERE id = $2\", [status, other.id])
+",
+];
+
+const PY_CONFORMANCE: &str = include_str!("../../../fixtures/conformance/python/cases.py");
+
+fn py_defined(body: &str) -> Vec<&str> {
+    body.lines()
+        .filter_map(|l| l.strip_prefix("def "))
+        .map(|l| &l[..l.find('(').unwrap()])
+        .collect()
+}
+
+fn py_run(body: &str) -> Out {
+    let mut entries = vec!["straight"];
+    entries.extend(py_defined(body));
+    run(Python, &format!("{PY_HEAD}{body}"), &entries)
+}
+
+/// Asserts `function` is Unknown with exactly the given causes.
+fn py_unknown(out: &Out, function: &str, expected: &[Cause]) {
+    assert!(!out.proves(function), "{function}");
+    assert_eq!(causes(out, function), expected, "{function}");
+}
+
+#[test]
+fn python_block_shadow_keeps_other_functions() {
+    for (body, function) in [
+        (PY_BLOCK_SHADOW_C1, "shadowed_check_c1"),
+        (PY_BLOCK_SHADOW_C2, "shadowed_check_c2"),
+    ] {
+        let out = py_run(body);
+        assert_eq!(out.state("straight"), &PROOF, "{function}");
+        py_unknown(&out, function, &[Cause::UnsupportedConstruct]);
+    }
+}
+
+#[test]
+fn python_global_in_block_still_taints() {
+    let out = py_run(PY_GLOBAL_IN_BLOCK);
+    py_unknown(&out, "straight", &[Cause::UnsupportedConstruct]);
+}
+
+// Precision loss, recorded as a follow-up: a nonlocal statement keeps the
+// file-wide gap scan, so `straight` is not proved either.
+#[test]
+fn python_nonlocal_in_block_stays_unproven() {
+    let out = py_run(PY_NONLOCAL_IN_BLOCK);
+    py_unknown(&out, "nonlocal_in_block", &[Cause::UnsupportedConstruct]);
+    py_unknown(&out, "straight", &[Cause::UnsupportedConstruct]);
+}
+
+#[test]
+fn python_block_def_stays_file_wide() {
+    let out = py_run(PY_BLOCK_DEF);
+    py_unknown(&out, "block_def", &[Cause::UnsupportedConstruct]);
+    py_unknown(&out, "straight", &[Cause::UnsupportedConstruct]);
+}
+
+#[test]
+fn python_module_level_block_assignment_stays_file_wide() {
+    let out = py_run(PY_MODULE_BLOCK);
+    py_unknown(&out, "straight", &[Cause::UnsupportedConstruct]);
+}
+
+#[test]
+fn python_block_shadow_covers_nested_function() {
+    let out = py_run(PY_NESTED_FUNCTION);
+    assert_eq!(out.state("straight"), &PROOF);
+    py_unknown(
+        &out,
+        "nested_shadow::inner",
+        &[
+            Cause::InterproceduralNotSupported,
+            Cause::UnsupportedConstruct,
+        ],
+    );
+}
+
+#[test]
+fn python_block_shadow_covers_calls_after_the_suite() {
+    let out = py_run(PY_AFTER_SUITE);
+    assert_eq!(out.state("straight"), &PROOF);
+    py_unknown(&out, "after_suite", &[Cause::UnsupportedConstruct]);
+}
+
+fn conformance_with(trigger: &str) -> Out {
+    let mut entries = vec!["straight", "wrong_resource"];
+    entries.extend(py_defined(trigger));
+    run(Python, &format!("{PY_CONFORMANCE}{trigger}"), &entries)
+}
+
+// Each nested-suite shadow of the guard, appended alone to the conformance
+// file, leaves the unrelated functions at their verdicts.
+#[test]
+fn python_block_shadow_kill_test() {
+    let base = conformance_with("");
+    assert_eq!(base.state("straight"), &PROOF);
+    assert_eq!(base.state("wrong_resource"), &MISS);
+    for trigger in &NESTED_SUITE_TRIGGERS[..2] {
+        let out = conformance_with(trigger);
+        for function in ["straight", "wrong_resource"] {
+            assert_eq!(
+                out.state(function),
+                base.state(function),
+                "{function} with {:?}",
+                py_defined(trigger)
+            );
+        }
+        py_unknown(&out, py_defined(trigger)[0], &[Cause::UnsupportedConstruct]);
+    }
+}
+
+// Known gap, fail-closed: a nested-suite loader assignment reads the imported
+// `db`, a name declared outside its function, so the resolver gives the
+// assignment gap file reach and every function in the file stays Unknown.
+// Pinned so that a change is reviewed.
+#[test]
+fn python_nested_loader_assignment_stays_file_wide() {
+    for trigger in &NESTED_SUITE_TRIGGERS[2..] {
+        let out = conformance_with(trigger);
+        for function in ["straight", "wrong_resource", py_defined(trigger)[0]] {
+            py_unknown(&out, function, &[Cause::UnsupportedConstruct]);
+        }
+    }
+}
+
+const PY_BEFORE_SUITE: &str = "
+
+def before_suite(user, doc, hooks, flag):
+    require_publisher(user, doc)
+    publish(doc)
+    if flag:
+        require_publisher = hooks.lookup(\"publisher\")
+";
+
+const PY_NESTED_BEFORE_SUITE: &str = "
+
+def nested_before(user, doc, hooks, flag):
+    def inner():
+        require_publisher(user, doc)
+        publish(doc)
+
+    inner()
+    if flag:
+        require_publisher = hooks.lookup(\"publisher\")
+";
+
+// The assignment makes the name local to the whole function, so a call that
+// precedes the suite does not reach the imported guard either.
+#[test]
+fn python_block_shadow_covers_calls_before_the_suite() {
+    let out = py_run(PY_BEFORE_SUITE);
+    assert_eq!(out.state("straight"), &PROOF);
+    py_unknown(&out, "before_suite", &[Cause::UnsupportedConstruct]);
+    let out = py_run(PY_NESTED_BEFORE_SUITE);
+    assert_eq!(out.state("straight"), &PROOF);
+    py_unknown(
+        &out,
+        "nested_before::inner",
+        &[
+            Cause::InterproceduralNotSupported,
+            Cause::UnsupportedConstruct,
+        ],
+    );
+}
+
+const PY_SHADOW_IN_NESTED_DEF: &str = "
+
+def outer_call(user, doc, hooks, flag):
+    def inner(hooks, flag):
+        if flag:
+            require_publisher = hooks.lookup(\"publisher\")
+
+    inner(hooks, flag)
+    require_publisher(user, doc)
+    publish(doc)
+";
+
+// The whole top-level statement of the gap fails closed,
+// including the enclosing function of a nested def that holds the gap.
+#[test]
+fn python_block_shadow_covers_the_enclosing_function() {
+    let out = py_run(PY_SHADOW_IN_NESTED_DEF);
+    assert_eq!(out.state("straight"), &PROOF);
+    py_unknown(&out, "outer_call", &[Cause::UnsupportedConstruct]);
 }
