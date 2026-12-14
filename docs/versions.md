@@ -19,6 +19,7 @@ that file. `init` prints TOML. The other commands print JSON to standard output.
 | `2.1.0` | output | `veryn analyze $F --format sarif` | [SARIF](sarif.md), `version` in `veryn-cli/src/sarif.rs` |
 | `veryn.project_snapshot/1` | internal | `project_digest` hashes the project manifest | [Manifest fields](../crates/veryn-core/src/snapshot/project.rs) |
 | `veryn.resolver/0` | internal | `ResolutionSettings::digest` hashes resolver settings | [Resolver fields](../crates/veryn-lang/src/resolve/settings.rs) |
+| `veryn.contracts/0` | internal | `veryn_contract::parse` reads a change-contract file (no command yet) | [Contract parser](../crates/veryn-contract/src/parse.rs) |
 | `schema_version = 0` | output | `veryn init $F --print` | [Policy draft](init.md), integer required by the [policy parser](../crates/veryn-verify/src/policy/parse.rs) |
 | `1` | output | `veryn hooks init cursor --print` | [Cursor configuration](hooks.md), `version` in `veryn-cli/src/hook/config.rs` |
 

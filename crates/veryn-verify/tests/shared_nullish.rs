@@ -114,7 +114,9 @@ const NEVER_PROVES: [(&str, Want); 39] = [
     ("x?.y(k).z(requirePublisher(user, doc));", Candidate),
     ("x?.y!.z(requirePublisher(user, doc));", Candidate),
     ("x?.y!.z!.w(requirePublisher(user, doc));", Candidate),
-    ("x?.y[k].z(requirePublisher(user, doc));", Candidate),
+    // SH-TAINT B rule 5: the subscript receiver of the member call
+    // (`[k].z(...)`) is a lexical gap owned by `run`, so the sink is a gap.
+    ("x?.y[k].z(requirePublisher(user, doc));", Gap),
     ("x?.y[k](requirePublisher(user, doc));", Candidate),
     ("x?.[k](requirePublisher(user, doc));", Gap),
     ("x?.y<string>(requirePublisher(user, doc));", Candidate),

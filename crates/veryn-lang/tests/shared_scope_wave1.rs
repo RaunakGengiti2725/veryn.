@@ -250,6 +250,10 @@ format!("go()\n{}","x".repeat(262143)),
         "from lib import go\ndef f(go):\n go()\ngo()".into(),
         "from lib import go\ndef f():\n go()\n go=0\n go()\ngo()".into(),
     ];
+    // SH-TAINT B re-pinned 712d8733, ea4c2fdb, 37400a78, 60cd36dc, b0816ab1,
+    // 41fb63c6, 06beb908, 54713311, 4c746d31, 74480960 (old prefixes): a gap now records its reach (Owner or
+    // File), shown in the Gap Debug output, and a module-scope declaration
+    // of a function is no longer invalidated by a gap owned by that function.
     // SH-TAINT moved only the case-file digests (`cases`, `case_diag`) of
     // the three lanes: function-body subscript callees left the lexical
     // unsupported list, so `incomplete_at` moved later (TSX, Python) or
@@ -260,28 +264,28 @@ format!("go()\n{}","x".repeat(262143)),
             Typescript,
             &ts,
             cases!("typescript/cases.ts"),
-            "712d8733cd7099d4bad0bd590592ac50e1c1ec83617b7f14fccd72a7c67bb78f",
+            "064133b0e29520b60e7c6402e7ff25cc55fe2811114a20fb77fc63ce526cfd6a",
             "cb45d915eb0b5ad653665373cd7a786455e36bd7226320c5261ea87e809659c3",
-            "ea4c2fdbf5bc28dbc3d06a4c48c99d59170ceabfad6ee9172ddd089a052bb717",
+            "d06481e26f0a031919eed4c4daeb2d16eb5d2e71ba8449dce79b1aca64699a09",
             "f124ed644bf76721c5129f795f918b501d07c86bd4a7188dbd8e5e0fbd51e06a",
         ),
         (
             Tsx,
             &ts,
             cases!("tsx/cases.tsx"),
-            "37400a783ae7364a81dce40dc9dd819477d1315d78ba7a562a18c62bb8e3e2b4",
-            "41fb63c6197260879c69c072354146d76b397b0abe953091a0e5dbc853117abe",
-            "60cd36dcace04a1e2e06bd960c3aa87fae1d6be43381fbf02d05c02af4921f7e",
-            "b0816ab126933450168853f3584e5bac4987fb40fcf22fe5ac03b7fa0a9e487a",
+            "d616aa93c145e494a5717629a9cc3e8f7d166cb13c4403659c76c41c4f07d094",
+            "49bd8cf5938a0b4a9516ef32b870abee36dc38eb2e73d974678297db62e5fdee",
+            "8e6df725594b87b1dbed9ef1a0aaafdf8c0d7edc015a81114cb453cba993ad90",
+            "d01d2455097a86b05271061f261d5ef8d24821693cc1cb8f25d745d61b6040e3",
         ),
         (
             Python,
             &py,
             cases!("python/cases.py"),
-            "06beb90835be0aa1eb2b7cb4c08b10168cd685ba4a147c31fce834e247debf4a",
-            "7448096024c04fe5b0e0621593a9b482aa2fcf523781ef454bcf97e8c8c135a4",
-            "54713311092b6272057bdf93714c1fe3a1657b574f996cf889a652313e1ec623",
-            "4c746d31bec61d4e5f76464073d773cfd12f9cf08388c0da3988855d4f634d20",
+            "de5968bdc7be43675bf1a8cbd04b7d1d95a8a785d6785147df423e19ba5fbe0d",
+            "7d9a8b61a8b4bacccfc301d9380e509da9dc19fa9f588d4a8836fca096aa5226",
+            "2595543be6c87116d781e94f05c0c114dc1a4847ccd409980c8fbcbae95cd4de",
+            "b96f270926409afefff79f5554dd4090b5ba10a43f3fbee6aa8048ffceca6ea5",
         ),
     ] {
         let mut log = String::new();

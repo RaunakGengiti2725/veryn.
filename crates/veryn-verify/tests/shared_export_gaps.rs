@@ -144,24 +144,27 @@ fn export_gap_jsx_const_names_its_cause() {
         Tsx,
         &format!("{TS}export const draftBanner = <p className=\"x\">draft</p>;\n"),
     );
-    let mut records = vec![TS_BASE];
-    records.extend([28, 31, 44, 45, 50, 53].map(|c| (MODULE, Construct, 7, c)));
-    check(&report, &[(ENTRY, unknown(Construct))], &records);
+    // SH-TAINT B: the JSX element nodes under a module-scope declaration
+    // map as values, so the declaration makes no lexical gap, the export
+    // table stays complete and `straight` proves. Only the base record is
+    // left (formerly six `<module>` records at 7:28..53 and Unknown).
+    check(&report, &[(ENTRY, PROVED)], &[TS_BASE]);
 }
 
 #[test]
 fn export_gap_python_branch_assignment_names_its_cause() {
     let source = format!("{PY}def g(c,a,b):\n    if c:\n        target = a\n");
-    let first = (MODULE, Construct, 8, 9);
-    check(
-        &run(Python, &source),
-        &[(ENTRY, unknown(Construct))],
-        &[first],
-    );
+    // SH-TAINT B: a conditional assignment inside `g` is a gap owned by
+    // `g` (reach Owner), so its record names `g`, the export table stays
+    // complete and `straight` proves (formerly `<module>` and Unknown).
+    let first = ("g", Construct, 8, 9);
+    check(&run(Python, &source), &[(ENTRY, PROVED)], &[first]);
     check(
         &run(Python, &format!("{source}    else:\n        target = b\n")),
-        &[(ENTRY, unknown(Construct))],
-        &[first, (MODULE, Construct, 10, 9)],
+        &[(ENTRY, PROVED)],
+        // Rule 5 stops `g` at its first gap, so the second arm's assignment
+        // (10:9) is not reported separately.
+        &[first],
     );
 }
 
