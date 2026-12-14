@@ -42,7 +42,8 @@ fn release_workflow_triggers_and_permissions() {
         "    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')\n"
     ));
     assert!(publish.contains("\n    permissions:\n      contents: write\n"));
-    assert_eq!(text.matches("permissions:").count(), 2);
+    assert_eq!(text.matches("permissions:").count(), 3);
+    assert_eq!(text.matches("contents: read").count(), 2);
     assert_eq!(text.matches("contents: write").count(), 1);
 }
 

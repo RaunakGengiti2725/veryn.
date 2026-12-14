@@ -10,11 +10,18 @@ use std::{
     process::ExitCode,
 };
 
-pub const USAGE: &str = "usage: veryn receipts <report.json> [--max-groups <n>]\nusage: veryn explain <report.json> <obligation-id-or-prefix>";
+pub const USAGE: &str = "usage: veryn receipts <report.json> [--max-groups <n>]\nusage: veryn explain <report.json> <obligation-id-or-prefix>\nusage: veryn witness <report.json> <obligation-id-or-prefix> [--format text|json]";
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum WitnessFormat {
+    Text,
+    Json,
+}
 
 enum View<'a> {
     Groups(usize),
     Explain(&'a str),
+    Witness { id: &'a str, format: WitnessFormat },
 }
 
 fn parse(args: &[OsString]) -> Option<(&Path, View<'_>)> {
@@ -36,6 +43,34 @@ fn parse(args: &[OsString]) -> Option<(&Path, View<'_>)> {
         ("explain", [id]) if !id.as_encoded_bytes().starts_with(b"-") => {
             View::Explain(id.to_str()?)
         }
+        ("witness", [id]) if !id.as_encoded_bytes().starts_with(b"-") => View::Witness {
+            id: id.to_str()?,
+            format: WitnessFormat::Text,
+        },
+        ("witness", [id, flag, fmt])
+            if !id.as_encoded_bytes().starts_with(b"-") && flag == "--format" =>
+        {
+            let format = match fmt.to_str()? {
+                "text" => WitnessFormat::Text,
+                "json" => WitnessFormat::Json,
+                _ => return None,
+            };
+            View::Witness {
+                id: id.to_str()?,
+                format,
+            }
+        }
+        ("witness", [id, flag]) if !id.as_encoded_bytes().starts_with(b"-") => {
+            let format = match flag.to_str()? {
+                "--format=text" => WitnessFormat::Text,
+                "--format=json" => WitnessFormat::Json,
+                _ => return None,
+            };
+            View::Witness {
+                id: id.to_str()?,
+                format,
+            }
+        }
         _ => return None,
     };
     Some((Path::new(path), view))
@@ -51,7 +86,7 @@ pub fn main(args: &[OsString]) -> ExitCode {
         .and_then(|bytes| {
             serde_json::from_slice(&bytes).map_err(|e| format!("invalid report: {e}"))
         })
-        .and_then(|doc| render(&doc, view))
+        .and_then(|doc| render(&doc, path, view))
         .and_then(|text| {
             io::stdout()
                 .lock()
@@ -145,7 +180,7 @@ struct Example<'a> {
     symbol: &'a str,
 }
 
-fn render(doc: &Value, view: View<'_>) -> Result<String, String> {
+fn render(doc: &Value, path: &Path, view: View<'_>) -> Result<String, String> {
     let schema = &doc["schema"];
     if schema != "veryn.analysis/0" {
         let name = schema
@@ -199,6 +234,7 @@ fn render(doc: &Value, view: View<'_>) -> Result<String, String> {
     }
     let limit = match view {
         View::Explain(id) => return explain(rows, id),
+        View::Witness { id, format } => return witness(rows, path, id, format),
         View::Groups(n) => n,
     };
     let mut sorted: Vec<_> = groups.into_iter().collect();
@@ -250,7 +286,7 @@ fn render(doc: &Value, view: View<'_>) -> Result<String, String> {
     Ok(out)
 }
 
-fn explain(rows: &[Value], query: &str) -> Result<String, String> {
+fn lookup_obligation<'a>(rows: &'a [Value], query: &str) -> Result<&'a Value, String> {
     let exact = rows.iter().any(|row| row["id"] == query);
     let valid = query
         .strip_prefix("b3:")
@@ -285,7 +321,11 @@ fn explain(rows: &[Value], query: &str) -> Result<String, String> {
         ids.truncate(10);
         return Err(format!("{reason}; candidate ids: {}", ids.join(", ")));
     }
-    let row = matches[0];
+    Ok(matches[0])
+}
+
+fn explain(rows: &[Value], query: &str) -> Result<String, String> {
+    let row = lookup_obligation(rows, query)?;
     let mut out = format!(
         "id: {}\nstate: {}\n",
         row["id"].as_str().unwrap(),
@@ -315,4 +355,210 @@ fn explain(rows: &[Value], query: &str) -> Result<String, String> {
     )
     .unwrap();
     Ok(out)
+}
+
+fn bad_evidence(ev_id: &str, field: &str) -> String {
+    format!("evidence {ev_id} has invalid {field}")
+}
+
+fn witness(
+    rows: &[Value],
+    path: &Path,
+    query: &str,
+    format: WitnessFormat,
+) -> Result<String, String> {
+    let row = lookup_obligation(rows, query)?;
+    let obligation_id = row["id"].as_str().unwrap();
+    let evidence = array(&row["evidence"], "evidence")?;
+    let mut out = format!("id: {obligation_id}\nstate: {}\n", state(&row["state"]).1);
+    if evidence.is_empty() {
+        out.push_str("evidence: none recorded\n");
+    } else {
+        for item in evidence {
+            let obj = item.as_object().ok_or_else(|| invalid("evidence item"))?;
+            let ev_id = text(obj.get("id").unwrap_or(&Value::Null), "evidence.id")?;
+            let ev_class = text(obj.get("class").unwrap_or(&Value::Null), "evidence.class")?;
+            let ev_checker = text(
+                obj.get("checker").unwrap_or(&Value::Null),
+                "evidence.checker",
+            )?;
+            writeln!(
+                out,
+                "evidence: {ev_id} class: {ev_class} checker: {ev_checker}"
+            )
+            .unwrap();
+
+            out.push_str("path witness:\n");
+            match obj.get("path_witness") {
+                None | Some(Value::Null) => out.push_str("  none recorded\n"),
+                Some(Value::Object(pw)) => {
+                    let steps = pw
+                        .get("steps")
+                        .and_then(Value::as_array)
+                        .ok_or_else(|| bad_evidence(ev_id, "path_witness.steps"))?;
+                    if steps.is_empty() {
+                        out.push_str("  (entry to sink, no steps)\n");
+                    } else {
+                        for (index, step) in steps.iter().enumerate() {
+                            let step_obj = step
+                                .as_object()
+                                .ok_or_else(|| bad_evidence(ev_id, "path_witness.steps"))?;
+                            let at = step_obj
+                                .get("at")
+                                .and_then(Value::as_str)
+                                .ok_or_else(|| bad_evidence(ev_id, "path_witness.steps.at"))?;
+                            let note = step_obj
+                                .get("note")
+                                .and_then(Value::as_str)
+                                .ok_or_else(|| bad_evidence(ev_id, "path_witness.steps.note"))?;
+                            writeln!(out, "  {}. {at} {note}", index + 1).unwrap();
+                        }
+                    }
+                }
+                Some(_) => return Err(bad_evidence(ev_id, "path_witness")),
+            }
+
+            out.push_str("fact origins:\n");
+            match obj.get("fact_origins") {
+                None => out.push_str("  none recorded\n"),
+                Some(Value::Array(origins)) => {
+                    if origins.is_empty() {
+                        out.push_str("  none recorded\n");
+                    } else {
+                        for origin in origins {
+                            let origin_obj = origin
+                                .as_object()
+                                .ok_or_else(|| bad_evidence(ev_id, "fact_origins"))?;
+                            let at = origin_obj
+                                .get("at")
+                                .and_then(Value::as_str)
+                                .ok_or_else(|| bad_evidence(ev_id, "fact_origins.at"))?;
+                            let fact = origin_obj
+                                .get("fact")
+                                .and_then(Value::as_str)
+                                .ok_or_else(|| bad_evidence(ev_id, "fact_origins.fact"))?;
+                            if let Some(site) = origin_obj.get("site")
+                                && !site.is_object()
+                            {
+                                return Err(bad_evidence(ev_id, "fact_origins.site"));
+                            }
+                            writeln!(out, "  {at} {fact}").unwrap();
+                        }
+                    }
+                }
+                Some(_) => return Err(bad_evidence(ev_id, "fact_origins")),
+            }
+
+            out.push_str("near misses:\n");
+            match obj.get("near_misses") {
+                None => out.push_str("  none recorded\n"),
+                Some(Value::Array(misses)) => {
+                    if misses.is_empty() {
+                        out.push_str("  none recorded\n");
+                    } else {
+                        for miss in misses {
+                            let miss_obj = miss
+                                .as_object()
+                                .ok_or_else(|| bad_evidence(ev_id, "near_misses"))?;
+                            let at = miss_obj
+                                .get("at")
+                                .and_then(Value::as_str)
+                                .ok_or_else(|| bad_evidence(ev_id, "near_misses.at"))?;
+                            let covers = miss_obj
+                                .get("covers")
+                                .and_then(Value::as_str)
+                                .ok_or_else(|| bad_evidence(ev_id, "near_misses.covers"))?;
+                            let callee = match miss_obj.get("guard") {
+                                None => None,
+                                Some(Value::Object(guard)) => {
+                                    guard.get("callee_hint").and_then(Value::as_str)
+                                }
+                                Some(_) => return Err(bad_evidence(ev_id, "near_misses.guard")),
+                            };
+                            if let Some(callee) = callee {
+                                writeln!(out, "  {at} covers {covers} ({callee})").unwrap();
+                            } else {
+                                writeln!(out, "  {at} covers {covers}").unwrap();
+                            }
+                        }
+                    }
+                }
+                Some(_) => return Err(bad_evidence(ev_id, "near_misses")),
+            }
+
+            out.push_str("unknown causes:\n");
+            let causes = match obj.get("unknown_causes") {
+                None => Vec::new(),
+                Some(Value::Array(items)) => items
+                    .iter()
+                    .map(|c| {
+                        c.as_str()
+                            .ok_or_else(|| bad_evidence(ev_id, "unknown_causes"))
+                    })
+                    .collect::<Result<Vec<_>, _>>()?,
+                Some(_) => return Err(bad_evidence(ev_id, "unknown_causes")),
+            };
+            if ev_class == "Unknown" && causes.is_empty() {
+                return Err(format!(
+                    "evidence {ev_id} has class Unknown with empty unknown_causes"
+                ));
+            }
+            if causes.is_empty() {
+                out.push_str("  none recorded\n");
+            } else {
+                for cause in causes {
+                    writeln!(out, "  {cause}").unwrap();
+                }
+            }
+
+            out.push_str("reproduction:\n");
+            let extent = match obj.get("witness_extent") {
+                None | Some(Value::Null) => None,
+                Some(val @ Value::Object(map)) => {
+                    if !map.values().all(Value::is_u64) {
+                        return Err(bad_evidence(ev_id, "witness_extent"));
+                    }
+                    Some(val)
+                }
+                Some(_) => return Err(bad_evidence(ev_id, "witness_extent")),
+            };
+            let trace_len = match obj.get("witness_trace") {
+                None | Some(Value::Null) => None,
+                Some(Value::Array(entries)) => Some(entries.len()),
+                Some(_) => return Err(bad_evidence(ev_id, "witness_trace")),
+            };
+            if extent.is_none() && trace_len.is_none() {
+                out.push_str("  none recorded\n");
+            } else {
+                if let Some(ext) = extent {
+                    writeln!(out, "  witness_extent: {ext}").unwrap();
+                }
+                if let Some(n) = trace_len {
+                    writeln!(out, "  witness_trace: {n} entry(s)").unwrap();
+                }
+            }
+        }
+    }
+
+    let source_note = format!(
+        "{} (a report file; it is not checked against the current tree)",
+        path.display()
+    );
+    match format {
+        WitnessFormat::Text => {
+            writeln!(out, "source: {source_note}").unwrap();
+            Ok(out)
+        }
+        WitnessFormat::Json => {
+            let payload = serde_json::json!({
+                "obligation": obligation_id,
+                "state": row["state"].clone(),
+                "evidence": evidence.to_vec(),
+                "source_note": source_note,
+            });
+            let mut json = serde_json::to_string_pretty(&payload).map_err(|e| e.to_string())?;
+            json.push('\n');
+            Ok(json)
+        }
+    }
 }

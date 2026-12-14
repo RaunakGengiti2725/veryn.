@@ -45,3 +45,15 @@ manifests, review the diff and rerun the tests without the variable:
 VERYN_BLESS_NPM=1 cargo +1.100.1 test --offline --locked -p veryn-cli --test npm_packaging npm_packages_match_cargo_metadata
 git diff -- npm
 ```
+
+## Release staging
+
+The `npm-pack` job uploads five private tarballs as the `npm-packages`
+workflow artifact: the launcher and four platform packages. It does not
+publish them or attach them to the GitHub release.
+
+To stage the binaries locally, put all four release archives and their
+`.sha256` files in `dist/`. From the repository root, run
+`npm/stage.sh dist npm dev` for a non-tag build. For a tag build, replace
+`dev` with the tag name. The script checks each archive against its checksum
+before extracting `veryn` into the matching platform package's `bin/` directory.
