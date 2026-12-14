@@ -54,6 +54,7 @@ pub(super) fn production(g: Grammar, r: &Rule) -> bool {
             | (Ruby, Call, "call")
             | (Go | Java | Csharp | Ruby, Arguments, "argument_list")
             | (Javascript | Php, Arguments, "arguments")
+            | (Javascript, Arguments, "array")
             | (Go, Member, "selector_expression")
             | (Java, Member, "field_access")
             | (Csharp | Php, Member, "member_access_expression")
