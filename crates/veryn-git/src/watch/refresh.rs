@@ -568,6 +568,8 @@ impl Look<'_> {
         let mut dir = self.target.root.to_path_buf();
         let mut end = 0;
         for segment in rel.split('/').filter(|segment| !segment.is_empty()) {
+            // Every directory the walk passes must still hold its tracked items.
+            self.children_listed(rel.get(..end)?, &dir)?;
             end += segment.len() + usize::from(end > 0);
             let so_far = rel.get(..end)?;
             let next = dir.join(segment);

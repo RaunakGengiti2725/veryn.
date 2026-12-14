@@ -881,3 +881,15 @@ fn a_probe_for_a_neighbour_does_not_hide_the_probe_for_a_removed_directory() {
     assert_eq!(summary(&found.changes), ["-target"]);
     assert_fresh(&rig.watcher);
 }
+
+/// A tracked file is removed and a directory with another spelling of its name takes
+/// its place; the only event is for a file inside. The removed file is missing from
+/// the root's listing, which the walk passes on its way down.
+#[test]
+fn a_tracked_item_missing_from_a_directory_on_the_way_hands_over() {
+    let mut rig = Rig::trusted("onway", &[("dir", "a file\n"), ("b.py", "b = 1\n")]);
+    fs::remove_file(rig.root().join("dir")).unwrap();
+    rig.write("DIR/sub/c.ts", "c\n");
+    rig.changed("DIR/sub/c.ts");
+    assert_eq!(summary(&full(&mut rig).changes), ["+DIR/sub/c.ts", "-dir"]);
+}
