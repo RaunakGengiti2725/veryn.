@@ -366,3 +366,251 @@ fn sha256(input: &[u8]) -> String {
     }
     state.map(|x| format!("{x:08x}")).concat()
 }
+
+mod comparison {
+    use super::*;
+    use std::collections::BTreeSet;
+    use veryn_render::view3d::{Diff, diff, html_with_diff, model_with_diff};
+
+    fn document(entries: Value) -> Value {
+        json!({"schema":"veryn.diff/0","comparable":false,"complete":true,
+               "policy_changed":true,"entries":entries})
+    }
+
+    fn marks(entries: Value) -> Diff {
+        diff(document(entries).to_string().as_bytes()).unwrap()
+    }
+
+    #[test]
+    fn view3d_diff_marks_attention() {
+        let cases = [
+            ("a", "lost", None, true),
+            ("b", "new_unknown", None, true),
+            ("c", "removed", None, true),
+            ("d", "added", Some("StaticCandidate"), true),
+            ("e", "added", Some("EstablishedUnderModel"), false),
+            ("f", "gained", None, false),
+            ("g", "unchanged", None, false),
+            ("h", "added", None, true),
+        ];
+        let entries = cases.map(|(id,class,state,_)| {
+            json!({"id":id,"class":class,"head":state.map(|s| json!({"state":s}))})
+        });
+        let data = model_with_diff(&parsed(&sample()), None, Some(&marks(json!(entries))));
+        assert_eq!(
+            data["comparison"],
+            json!({"comparable":false,"complete":true,"policy_changed":true})
+        );
+        assert_eq!(data["unplaced"], json!([]));
+        for (id, class, _, attention) in cases {
+            let mut found = false;
+            for edge in data["edges"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|e| e["id"] == id)
+            {
+                assert_eq!(edge["diff"], class);
+                assert_eq!(edge["attention"], attention, "{id}");
+                found = true;
+            }
+            assert!(found, "{id}");
+        }
+    }
+
+    #[test]
+    fn view3d_diff_never_changes_class() {
+        let after = parsed(&sample()[5..7]);
+        let before = parsed(&[item("g", json!({"Resolved":"EstablishedUnderModel"}))]);
+        let diff = marks(
+            json!([{"id":"f","class":"gained","head":null},{"id":"g","class":"gained","head":null}]),
+        );
+        let plain = model(&after, Some(&before));
+        let mut marked = model_with_diff(&after, Some(&before), Some(&diff));
+        assert_eq!(marked["nodes"], plain["nodes"]);
+        for edge in marked["edges"].as_array_mut().unwrap() {
+            assert!(matches!(
+                edge["class"].as_str(),
+                Some("Unknown" | "Conflict")
+            ));
+            let fields = edge.as_object_mut().unwrap();
+            assert_eq!(fields.remove("diff"), Some(json!("gained")));
+            assert_eq!(fields.remove("attention"), Some(json!(false)));
+        }
+        assert_eq!(marked["edges"], plain["edges"]);
+    }
+
+    #[test]
+    fn view3d_diff_unplaced_is_complete() {
+        let after = parsed(&sample()[4..6]);
+        let entries = json!([{"id":"z","class":"lost","head":null},
+            {"id":"e","class":"removed","head":null},{"id":"a","class":"gained","head":null},
+            {"id":"e","class":"added","head":null}]);
+        let data = model_with_diff(&after, None, Some(&marks(entries.clone())));
+        let edges = data["edges"].as_array().unwrap();
+        assert_eq!(edges[0]["diff"], "added");
+        assert_eq!(edges[1]["diff"], "added");
+        assert_eq!(edges[2]["diff"], "");
+        assert_eq!(edges[2]["attention"], false);
+        assert_eq!(
+            data["unplaced"],
+            json!([{"id":"a","class":"gained","attention":false},
+            {"id":"e","class":"removed","attention":true},{"id":"z","class":"lost","attention":true}])
+        );
+        // Count each matched ID once, even when both a path and its advisory edge carry the mark.
+        let matched = edges
+            .iter()
+            .filter(|e| e["diff"] != "")
+            .map(|e| e["id"].as_str().unwrap())
+            .collect::<BTreeSet<_>>();
+        assert_eq!(
+            matched.len() + data["unplaced"].as_array().unwrap().len(),
+            entries.as_array().unwrap().len()
+        );
+    }
+
+    #[test]
+    fn view3d_diff_order_is_irrelevant() {
+        let after = parsed(&sample());
+        let mut entries = json!([{"id":"z","class":"removed","head":null},
+            {"id":"a","class":"added","head":null},{"id":"y","class":"lost","head":null},
+            {"id":"a","class":"added","head":{"state":"EstablishedUnderModel"}}]);
+        let page = html_with_diff(&after, None, Some(&marks(entries.clone())));
+        entries.as_array_mut().unwrap().reverse();
+        assert_eq!(page, html_with_diff(&after, None, Some(&marks(entries))));
+    }
+
+    #[test]
+    fn view3d_without_diff_matches_sw8a_model() {
+        let after = parsed(&[item("a", json!("Unresolved"))]);
+        let data = model_with_diff(&after, None, None);
+        assert_eq!(
+            data["edges"],
+            json!([{"beforeOnly":false,"change":"","class":"Unresolved","id":"a","label":"Unresolved","path":[0,1,2],"previous":null}])
+        );
+        assert_eq!(
+            data["nodes"],
+            json!([
+            {"kind":"Entrypoint","label":["a","example.ts"],"layer":0,"x":0.0,"y":1,"z":0.0},
+            {"kind":"No data","label":["no guard data in this report",""],"layer":1,"x":0.0,"y":0,"z":0.0},
+            {"kind":"Sink","label":["destination","a"],"layer":2,"x":0.0,"y":-1,"z":0.0}])
+        );
+        assert_eq!(data.get("comparison"), Some(&Value::Null));
+        assert_eq!(data["unplaced"], json!([]));
+        let before = parsed(&[item("a", json!({"Resolved":"EstablishedUnderModel"}))]);
+        let changed = model_with_diff(&after, Some(&before), None);
+        assert_eq!(changed["edges"][0]["previousClass"], "Established");
+        assert_eq!(changed["edges"][0]["class"], "Unresolved");
+        let added = model_with_diff(&after, Some(&parsed(&[])), None);
+        assert_eq!(added["edges"][0].get("previousClass"), Some(&Value::Null));
+    }
+
+    #[test]
+    fn view3d_diff_text_is_escaped() {
+        let alphabet = "<>&\"'\\/\u{2028}\u{2029}\u{e9}\u{6771}\u{1f30d}\n\0abc"
+            .chars()
+            .collect::<Vec<_>>();
+        let mut seed = 0x138b9a7bu32;
+        let after = parsed(&[item("placed", json!("Unresolved"))]);
+        for n in 0..2000 {
+            let text: String = (0..n % 73)
+                .map(|_| {
+                    seed ^= seed << 13;
+                    seed ^= seed >> 17;
+                    seed ^= seed << 5;
+                    alphabet[seed as usize % alphabet.len()]
+                })
+                .collect();
+            let diff = marks(
+                json!([{"id":text,"class":text,"head":null},{"id":"placed","class":text,"head":null}]),
+            );
+            let page = html_with_diff(&after, None, Some(&diff));
+            let tail = page
+                .split_once(r#"<script type="application/json" id="veryn-data">"#)
+                .unwrap()
+                .1;
+            assert_eq!(tail.matches("</script>").count(), 1);
+            let data = tail.split_once("</script>").unwrap().0;
+            assert!(!data.contains(['<', '>', '&', '\u{2028}', '\u{2029}']));
+            let decoded: Value = serde_json::from_str(data).unwrap();
+            assert_eq!(decoded, model_with_diff(&after, None, Some(&diff)));
+            assert_eq!(decoded["unplaced"][0]["id"], text);
+            assert_eq!(decoded["edges"][0]["diff"], text);
+        }
+    }
+
+    #[test]
+    fn view3d_diff_rejects_bad_documents() {
+        let valid = document(json!([{"id":"a","class":"added","head":null}]));
+        for (path, value) in [
+            ("/schema", json!("veryn.diff/1")),
+            ("/entries/0/id", json!(1)),
+            ("/complete", json!(0)),
+            ("/comparable", json!("true")),
+            ("/policy_changed", Value::Null),
+            ("/entries/0/class", json!(false)),
+            ("/entries/0/head", json!({"state":3})),
+            ("/entries/0/head", json!("Unknown")),
+            ("/entries", json!({})),
+        ] {
+            let mut bad = valid.clone();
+            *bad.pointer_mut(path).unwrap() = value;
+            assert!(diff(bad.to_string().as_bytes()).is_err(), "{path}");
+        }
+        let mut bad = valid;
+        bad["entries"][0].as_object_mut().unwrap().remove("head");
+        assert!(diff(bad.to_string().as_bytes()).is_err());
+        bad.as_object_mut().unwrap().remove("entries");
+        assert!(diff(bad.to_string().as_bytes()).is_err());
+    }
+
+    #[test]
+    fn view3d_toggle_only_with_before() {
+        let after = parsed(&sample());
+        let buttons = r#"<button id="show-after" aria-pressed="true">After</button><button id="show-before" aria-pressed="false">Before</button>"#;
+        let diff = marks(json!([]));
+        for marks in [None, Some(&diff)] {
+            let single = html_with_diff(&after, None, marks);
+            assert!(!single.contains("id=\"show-before\""));
+            assert!(!single.contains("id=\"show-after\""));
+            let page = html_with_diff(&after, Some(&after), marks);
+            assert!(page.contains(buttons));
+            for text in [
+                "shadowBlur",
+                "shadowColor",
+                "needs attention",
+                "An edge without a red mark is not shown to be protected; Unknown stays Unknown.",
+                "so marks may be missing.",
+                "diff entries have no edge in this map.",
+            ] {
+                assert!(page.contains(text), "{text}");
+            }
+        }
+    }
+
+    #[test]
+    fn view3d_diff_duplicate_id_prefers_attention() {
+        let after = parsed(&[item("X", json!("Unresolved"))]);
+        for classes in [["gained", "lost"], ["lost", "gained"]] {
+            let entries = classes.map(|class| json!({"id":"X","class":class,"head":null}));
+            let data = model_with_diff(&after, None, Some(&marks(json!(entries))));
+            let edges = data["edges"].as_array().unwrap();
+            assert_eq!(edges.len(), 1);
+            assert_eq!(edges[0]["id"], "X");
+            assert_eq!(edges[0]["diff"], "lost");
+            assert_eq!(edges[0]["attention"], true);
+            assert_eq!(
+                data["unplaced"],
+                json!([{"id":"X","class":"gained","attention":false}])
+            );
+            let matched = edges
+                .iter()
+                .map(|e| e["id"].as_str().unwrap())
+                .collect::<BTreeSet<_>>();
+            assert_eq!(
+                matched.len() + data["unplaced"].as_array().unwrap().len(),
+                2
+            );
+        }
+    }
+}
