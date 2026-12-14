@@ -14,6 +14,7 @@
 pub mod bind;
 pub mod budget;
 pub mod cold;
+pub mod interproc;
 pub mod perm;
 pub mod policy;
 pub mod resolution;

@@ -1022,6 +1022,31 @@ impl Solver<'_> {
         history: &mut History,
     ) -> Result<(), Error> {
         let vn = self.transfer.vn;
+        if let Instr::Call { callee, site, .. } = instr
+            && let CallClass::Summary(summary) = self.transfer.calls.classify(callee)
+        {
+            // A helper that may establish a fact on some path, or whose
+            // behavior is unknown, never yields a definitely-missing path
+            // through its call.
+            let causes: BTreeSet<UnknownCause> = if summary.is_unknown() {
+                summary.unknown_causes.clone()
+            } else if self.summary_may_cover(summary, at, instr) {
+                BTreeSet::from([UnknownCause::InterproceduralNotSupported])
+            } else {
+                summary.unknown_causes.clone()
+            };
+            for cause in causes {
+                history.record(
+                    &BTreeSet::from([None]),
+                    Taint {
+                        cause,
+                        at: self.cx.location(Point::Instr(at))?,
+                        site: Some(site.clone()),
+                        reached: BTreeSet::new(),
+                    },
+                );
+            }
+        }
         if events.clobbered.is_empty() {
             return Ok(());
         }
@@ -1064,8 +1089,12 @@ impl Solver<'_> {
                     CallClass::Opaque if matches!(callee, Callee::Dynamic(_)) => {
                         UnknownCause::DynamicCall
                     }
-                    CallClass::Opaque => UnknownCause::OpaqueCall,
-                    _ => return Ok(()),
+                    CallClass::Opaque | CallClass::Summary(_) => UnknownCause::OpaqueCall,
+                    CallClass::Guard(_)
+                    | CallClass::Loader(_)
+                    | CallClass::Sink(_)
+                    | CallClass::Explicit(_)
+                    | CallClass::NonGuard(_) => return Ok(()),
                 };
                 (cause, Some(site.clone()))
             }
@@ -1128,6 +1157,54 @@ impl Solver<'_> {
             );
         }
         Ok(())
+    }
+
+    /// Whether some path of the helper may establish the goal fact. A root
+    /// the caller cannot name matches any value.
+    fn summary_may_cover(
+        &self,
+        summary: &crate::interproc::BehaviorSummary,
+        at: InstrRef,
+        instr: &Instr,
+    ) -> bool {
+        use crate::interproc::Root;
+        use veryn_core::fact::PredicateKind;
+        let Instr::Call { args, .. } = instr else {
+            return true;
+        };
+        let vn = self.transfer.vn;
+        let value = |root: &Root| match root {
+            Root::Param(index) => args
+                .get(*index as usize)
+                .and_then(|operand| value_at(vn, Point::Instr(at), operand)),
+            Root::Field(..) | Root::Const(_) | Root::Literal(_) => None,
+        };
+        let matches = |args: &[Option<&Root>]| {
+            let [principal, action, resource] = args else {
+                return true;
+            };
+            let principal_ok = principal
+                .and_then(value)
+                .is_none_or(|id| id == self.goal.principal);
+            let action_ok = match action {
+                Some(Root::Literal(atom)) => atom == self.goal.action,
+                _ => true,
+            };
+            let resource_ok = resource
+                .and_then(value)
+                .is_none_or(|id| id == self.goal.resource || self.goal.candidates.contains(&id));
+            principal_ok && action_ok && resource_ok
+        };
+        summary
+            .may_establish
+            .iter()
+            .filter(|t| t.predicate == PredicateKind::Allowed)
+            .any(|t| matches(&t.args.iter().map(Option::as_ref).collect::<Vec<_>>()))
+            || summary
+                .establishes_on_normal_exit
+                .keys()
+                .filter(|t| t.predicate == PredicateKind::Allowed)
+                .any(|t| matches(&t.args.iter().map(Some).collect::<Vec<_>>()))
     }
 
     fn effects(
@@ -1603,7 +1680,7 @@ pub(super) fn solve(
         possible_resources: Inputs::default().resources(vn, goal),
         transfer: Transfer {
             vn,
-            calls: CallModel::new(cx.policy),
+            calls: CallModel::with_summaries(cx.policy, cx.summaries),
             closure: Closure::new(cx.policy),
         },
     };

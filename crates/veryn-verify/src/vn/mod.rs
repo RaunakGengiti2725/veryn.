@@ -57,6 +57,8 @@ mod tests;
 use std::collections::{BTreeMap, BTreeSet};
 
 use veryn_core::id::{SemanticKey, SiteKey};
+
+use crate::interproc::{BehaviorSummary, Root};
 use veryn_core::ir::{
     AllocKind, BlockId, Callee, ConstValue, Field, FunctionCoverage, FunctionIr, Instr, InstrRef,
     LocalId, LocalName, Operand, Point, Terminator,
@@ -143,6 +145,12 @@ pub trait CallModel {
     /// Repeated awaits of this call may expose the same object.
     fn returns_row(&self, _callee: &Callee) -> bool {
         false
+    }
+
+    /// The behavior summary of a summarized helper. `None`, the default,
+    /// keeps the call classified by [`CallModel::effect`] alone.
+    fn summary(&self, _callee: &Callee) -> Option<&BehaviorSummary> {
+        None
     }
 }
 
@@ -1297,7 +1305,15 @@ impl Run<'_> {
                     inputs.push(self.operand(state, arg));
                 }
                 let result = self.interner.intern(fresh);
-                if effect == CallEffect::Opaque {
+                let applied = match (callee, self.model.summary(callee)) {
+                    (Callee::Local(_) | Callee::Import { .. }, Some(summary)) => {
+                        self.apply_summary(state, at, summary, &inputs, &mut effects)
+                    }
+                    _ => None,
+                };
+                if let Some(result_escapes) = applied {
+                    escape_result = result_escapes;
+                } else if effect == CallEffect::Opaque {
                     effects.opaque_call = true;
                     for input in inputs {
                         self.escape(state, input, &mut effects.escaped);
@@ -1387,6 +1403,62 @@ impl Run<'_> {
             unwind = Some(Self::failure_state(state, columns));
         }
         (effects, unwind)
+    }
+
+    /// Applies a known summary at a call whose inputs are `args` (no
+    /// receiver or dynamic target). Returns whether the result escapes, or
+    /// `None` when the call must be treated as opaque: an Unknown summary,
+    /// a write or escape through a field root, or a proven-asynchronous
+    /// helper with any write or escape (its body may continue after the
+    /// caller resumes).
+    fn apply_summary(
+        &mut self,
+        state: &mut State,
+        at: InstrRef,
+        summary: &BehaviorSummary,
+        args: &[ValueId],
+        effects: &mut InstrValues,
+    ) -> Option<bool> {
+        if summary.is_unknown() {
+            return None;
+        }
+        let param = |root: &Root| match root {
+            Root::Param(index) => Some(*index as usize),
+            Root::Field(..) | Root::Const(_) | Root::Literal(_) => None,
+        };
+        let asynchronous = summary.awaits || summary.runs_to_completion == Some(false);
+        if asynchronous && (!summary.writes.is_empty() || !summary.escapes.is_empty()) {
+            return None;
+        }
+        if summary.writes.iter().any(|(root, _)| param(root).is_none())
+            || summary.escapes.iter().any(|root| param(root).is_none())
+        {
+            return None;
+        }
+        for (root, field) in &summary.writes {
+            // A missing argument is undefined; writing to it throws.
+            let Some(base) = param(root).and_then(|index| args.get(index)).copied() else {
+                continue;
+            };
+            for value in self.phi_connected(state, base) {
+                state
+                    .mem
+                    .entry(value)
+                    .or_default()
+                    .fields
+                    .insert(field.clone(), Epoch::Write(at));
+                effects.field_writes.insert((value, field.clone()));
+            }
+        }
+        for root in &summary.escapes {
+            if let Some(value) = param(root).and_then(|index| args.get(index)).copied() {
+                self.escape(state, value, &mut effects.escaped);
+            }
+        }
+        if summary.clobbers_escaped {
+            effects.clobbered = self.clobber(state, at);
+        }
+        Some(!summary.fresh_result)
     }
 
     /// The state a failed instruction hands to its handler: the whole state

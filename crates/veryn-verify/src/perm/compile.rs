@@ -18,6 +18,7 @@ use super::{
     FactKey, State, dm, must, verdict,
 };
 use crate::budget::Limits;
+use crate::interproc::{NO_SUMMARIES, Summaries};
 use crate::policy::{EntryTarget, Loader, ParamRole, Policy, PolicyRule};
 use crate::vn::{ValueId, ValueKey, ValueNumbering};
 
@@ -200,7 +201,13 @@ fn supported_key(
                 }
                 Instr::Call { callee, .. } => match field {
                     Some(name) if veryn_lang::ts::is_numeric_field(name.as_str()) => return false,
-                    None if matches!(calls.classify(callee), CallClass::Opaque) => return false,
+                    None if matches!(
+                        calls.classify(callee),
+                        CallClass::Opaque | CallClass::Summary(_)
+                    ) =>
+                    {
+                        return false;
+                    }
                     _ => {}
                 },
                 Instr::Alloc { .. } if field.is_some() => {}
@@ -360,6 +367,8 @@ pub(super) struct Context<'a> {
     pub sink: &'a Sink,
     pub locations: &'a Locations,
     pub inputs: ContentDigest,
+    /// Helper summaries for this function's file; empty on the public API.
+    pub summaries: &'a Summaries,
 }
 
 impl Context<'_> {
@@ -428,7 +437,7 @@ impl Context<'_> {
                 causes.insert(UnknownCause::ContextUnsupported);
             }
         }
-        let calls = CallModel::new(self.policy);
+        let calls = CallModel::with_summaries(self.policy, self.summaries);
         let class = match instr {
             Instr::Call { callee, .. } => calls.classify(callee),
             _ => CallClass::Opaque,
@@ -462,6 +471,7 @@ impl Context<'_> {
             projection,
             Some(&sink.resource),
             indexed.as_ref().map(|call| call.loader_spreads),
+            self.summaries,
         ) {
             Ok(analysis) => analysis,
             Err(cause) => return verdict::unknown(self, [cause]),
@@ -484,6 +494,7 @@ impl Context<'_> {
 
 /// The frontend binder has already resolved entrypoint identity and
 /// handled unsupported and conflicting entry rules.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn check_bound(
     function: &FunctionIr,
     policy: &Policy,
@@ -492,6 +503,7 @@ pub(crate) fn check_bound(
     inputs: ContentDigest,
     limits: Limits,
     indexed: IndexedCall<'_>,
+    summaries: &Summaries,
 ) -> Result<Evaluation, Error> {
     Context {
         function,
@@ -499,6 +511,7 @@ pub(crate) fn check_bound(
         sink,
         locations,
         inputs,
+        summaries,
     }
     .run(limits, false, Some(indexed))
 }
@@ -518,6 +531,7 @@ pub fn check(
         sink,
         locations,
         inputs,
+        summaries: &NO_SUMMARIES,
     }
     .run(limits, false, None)
 }
@@ -537,6 +551,7 @@ pub fn check_with_dm(
         sink,
         locations,
         inputs,
+        summaries: &NO_SUMMARIES,
     }
     .run(limits, true, None)
 }
@@ -626,6 +641,7 @@ mod finally_placeholder_tests {
                         loader_spreads: &BTreeMap::new(),
                         array: None,
                     },
+                    &NO_SUMMARIES,
                 )
                 .unwrap()
                 .task;

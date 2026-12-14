@@ -17,6 +17,7 @@ use super::loader::Loaders;
 use super::transfer::{CallModel, Flow, Projections, Transfer};
 use super::{Facts, OriginKey, State, Triggers};
 use crate::budget::{Budget, DEFAULT_MAX_FINALLY_CONTEXTS};
+use crate::interproc::{NO_SUMMARIES, Summaries};
 use crate::policy::{EntryTarget, ParamRole, Policy};
 use crate::vn::{self, ValueNumbering};
 
@@ -139,11 +140,12 @@ pub fn analyze(
         None,
         None,
         None,
+        &NO_SUMMARIES,
     )
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn with_principal(
+pub(crate) fn with_principal(
     function: &FunctionIr,
     policy: &Policy,
     mut budget: Budget,
@@ -152,8 +154,9 @@ pub(super) fn with_principal(
     projection: Option<vn::Projection>,
     resource: Option<&Resource>,
     spreads: Option<&LoaderSpreads<'_>>,
+    summaries: &Summaries,
 ) -> Result<Analysis, UnknownCause> {
-    let calls = CallModel::new(policy);
+    let calls = CallModel::with_summaries(policy, summaries);
     let point = projection.as_ref().map(|query| query.at);
     let (mut values, observed) =
         vn::number_with_projection(function, &calls, vn::Limits::default(), projection)

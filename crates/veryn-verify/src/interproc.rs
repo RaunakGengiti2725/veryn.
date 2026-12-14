@@ -1,0 +1,271 @@
+//! Behavior summaries for calls to helper functions lowered in the same run.
+//!
+//! A summary describes what calling a helper does for its caller, in terms
+//! of the caller's own argument values:
+//! - facts the helper establishes on every normal exit (an all-path meet);
+//! - fact templates the helper may establish on some path, which keep the
+//!   definite-missing analysis from calling such a path "missing";
+//! - the helper's heap effects (writes, escapes, clobbers) and whether its
+//!   result is fresh;
+//! - coverage: an Unknown summary is applied exactly like an opaque call and
+//!   adds its own causes.
+//!
+//! A summary is only ever applied when calling the name runs the summarized
+//! body during the call (see [`callgraph`]); every other call stays opaque.
+
+pub mod callgraph;
+pub mod summary;
+
+pub(crate) use summary::summarize_file;
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use veryn_core::evidence::UnknownCause;
+use veryn_core::fact::{MayEffectMask, PredicateKind};
+use veryn_core::id::SemanticKey;
+use veryn_core::ir::{Callee, ConstValue, Field};
+
+use crate::perm::Triggers;
+
+/// Bumped whenever the meaning of a summary changes.
+pub const SUMMARY_VERSION: u32 = 1;
+
+/// A helper value the caller can name at the call.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Root {
+    /// The value of parameter `i` at entry.
+    Param(u32),
+    /// The entry-epoch projection `base.field` of a nameable value.
+    Field(Box<Root>, Field),
+    /// A literal value.
+    Const(ConstValue),
+    /// A policy literal atom.
+    Literal(String),
+}
+
+impl Root {
+    /// The parameter this root depends on, if any.
+    pub fn param(&self) -> Option<u32> {
+        match self {
+            Self::Param(index) => Some(*index),
+            Self::Field(base, _) => base.param(),
+            Self::Const(_) | Self::Literal(_) => None,
+        }
+    }
+}
+
+/// A fact the helper establishes, in terms of its own parameters.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct FactTemplate {
+    pub predicate: PredicateKind,
+    pub args: Vec<Root>,
+}
+
+/// A fact the helper may establish. `None` matches any caller value.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct MayTemplate {
+    pub predicate: PredicateKind,
+    pub args: Vec<Option<Root>>,
+}
+
+/// Where an opaque, dynamic, unresolved or Unknown-summary call inside the
+/// helper may reach. Over-approximated: a parameter is listed if it, any
+/// projection of it, or any value derived from it may flow into such a
+/// call, into a nested summarized callee's reaching position, or escapes.
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct OpaqueReach {
+    pub params: BTreeSet<u32>,
+    /// Set whenever the helper contains any such call at all.
+    pub heap: bool,
+    /// Underlying causes, for attribution at the caller.
+    pub causes: BTreeSet<UnknownCause>,
+}
+
+/// Summary coverage.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Coverage {
+    Complete,
+    Unknown,
+}
+
+/// What one helper does for its caller.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BehaviorSummary {
+    pub key: SemanticKey,
+    pub coverage: Coverage,
+    /// Causes of an Unknown summary, or inherited from Unknown callees.
+    pub unknown_causes: BTreeSet<UnknownCause>,
+    /// Facts present on every normal exit. Empty when there is no normal exit.
+    pub establishes_on_normal_exit: BTreeMap<FactTemplate, Triggers>,
+    /// Facts some path may establish, including ones never delivered.
+    pub may_establish: BTreeSet<MayTemplate>,
+    pub opaque_reach: OpaqueReach,
+    /// Fields of caller-nameable values the helper may write.
+    pub writes: BTreeSet<(Root, Field)>,
+    /// Caller-nameable values the helper may retain or expose.
+    pub escapes: BTreeSet<Root>,
+    /// The helper may mutate state that is not one of its parameters.
+    pub clobbers_escaped: bool,
+    /// Every reachable return is a literal or a fresh, unescaped allocation.
+    pub fresh_result: bool,
+    pub may_effects: MayEffectMask,
+    /// Some reachable step can complete abnormally.
+    pub may_throw: bool,
+    /// The helper has a reachable await, so it is asynchronous.
+    pub awaits: bool,
+    /// Whether the body runs to completion during the call: `Some(true)`
+    /// for a proven synchronous function, `Some(false)` for a proven
+    /// asynchronous one, `None` when unknown.
+    pub runs_to_completion: Option<bool>,
+}
+
+impl BehaviorSummary {
+    /// The summary of a helper whose behavior cannot be described.
+    pub fn unknown(key: SemanticKey, causes: BTreeSet<UnknownCause>) -> Self {
+        Self {
+            key,
+            coverage: Coverage::Unknown,
+            unknown_causes: causes,
+            establishes_on_normal_exit: BTreeMap::new(),
+            may_establish: BTreeSet::new(),
+            opaque_reach: OpaqueReach {
+                params: BTreeSet::new(),
+                heap: true,
+                causes: BTreeSet::new(),
+            },
+            writes: BTreeSet::new(),
+            escapes: BTreeSet::new(),
+            clobbers_escaped: true,
+            fresh_result: false,
+            may_effects: MayEffectMask::OPAQUE_CALL,
+            may_throw: true,
+            awaits: false,
+            runs_to_completion: None,
+        }
+    }
+
+    pub fn is_unknown(&self) -> bool {
+        self.coverage == Coverage::Unknown
+    }
+
+    /// Applied at the call with no effect on caller values.
+    pub fn is_effect_free(&self) -> bool {
+        !self.is_unknown()
+            && self.writes.is_empty()
+            && self.escapes.is_empty()
+            && !self.clobbers_escaped
+            && self.fresh_result
+    }
+}
+
+/// Summaries that calls of one caller file may use, keyed by the callee
+/// exactly as that file's IR names it. Import callees are importer-relative,
+/// so one map serves one caller file only.
+#[derive(Clone, Debug, Default)]
+pub struct Summaries {
+    by_callee: BTreeMap<Callee, BehaviorSummary>,
+}
+
+/// The map used where no helper is ever summarized.
+pub static NO_SUMMARIES: Summaries = Summaries {
+    by_callee: BTreeMap::new(),
+};
+
+impl Summaries {
+    pub fn insert(&mut self, callee: Callee, summary: BehaviorSummary) {
+        self.by_callee.insert(callee, summary);
+    }
+
+    pub fn get(&self, callee: &Callee) -> Option<&BehaviorSummary> {
+        self.by_callee.get(callee)
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (&Callee, &BehaviorSummary)> {
+        self.by_callee.iter()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.by_callee.is_empty()
+    }
+}
+
+/// The summary status of every helper of one source file, keyed by
+/// qualified symbol: `Some(true)` for an Unknown summary, `Some(false)` for
+/// a usable one, `None` when the function gets no summary. Test support for
+/// checking that a case exercises the summary it means to. With
+/// `reached_only`, a summary that no call of the file names through
+/// `Callee::Local` counts as none.
+#[doc(hidden)]
+pub fn summary_census(
+    path: &veryn_core::id::RepoPath,
+    bytes: &[u8],
+    policy: &crate::policy::Policy,
+    reached_only: bool,
+) -> BTreeMap<String, Option<bool>> {
+    use veryn_lang::universal::Grammar;
+    let ts = path.as_str().ends_with(".ts") || path.as_str().ends_with(".js");
+    let called = |functions: &[&veryn_core::ir::FunctionIr]| -> BTreeSet<SemanticKey> {
+        let mut out = BTreeSet::new();
+        for function in functions {
+            for block in function.blocks() {
+                for instr in block.instrs() {
+                    if let veryn_core::ir::Instr::Call {
+                        callee: Callee::Local(key),
+                        ..
+                    } = instr
+                    {
+                        out.insert(key.clone());
+                    }
+                }
+            }
+        }
+        out
+    };
+    let (functions, summaries, reached): (Vec<String>, Summaries, BTreeSet<SemanticKey>) = if ts {
+        let model = crate::perm::transfer::CallModel::new(policy);
+        let files = [(path, bytes)];
+        let Some(Ok(lowered)) =
+            veryn_lang::ts::lower::batch(&files, |call| crate::bind::classify(&model, call))
+                .into_iter()
+                .next()
+        else {
+            return BTreeMap::new();
+        };
+        let functions: Vec<_> = lowered.module.functions().iter().collect();
+        let names = functions
+            .iter()
+            .map(|f| f.key().qualified_symbol().to_owned())
+            .collect();
+        (
+            names,
+            summary::summarize(&functions, policy),
+            called(&functions),
+        )
+    } else {
+        let Ok(lowered) = veryn_lang::shared::lower::lower(Grammar::Python, path, bytes) else {
+            return BTreeMap::new();
+        };
+        let input = crate::bind::input::BindingInput::from_shared(&lowered, bytes);
+        let names = input
+            .functions
+            .values()
+            .filter_map(|f| f.ir)
+            .map(|f| f.key().qualified_symbol().to_owned())
+            .collect();
+        let irs: Vec<_> = input.functions.values().filter_map(|f| f.ir).collect();
+        (names, summarize_file(&input, policy), called(&irs))
+    };
+    let mut out: BTreeMap<String, Option<bool>> =
+        functions.into_iter().map(|name| (name, None)).collect();
+    for (callee, summary) in summaries.iter() {
+        if let Callee::Local(key) = callee
+            && (!reached_only || reached.contains(key))
+        {
+            out.insert(
+                key.qualified_symbol().to_owned(),
+                Some(summary.is_unknown()),
+            );
+        }
+    }
+    out
+}
