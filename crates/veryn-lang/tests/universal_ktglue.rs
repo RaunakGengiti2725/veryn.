@@ -59,7 +59,14 @@ fn ktglue_accepted_over_reports() {
 }
 
 /// The shared route activates exactly these wave-1 grammars.
-const WAVE1_ACTIVE: [Grammar; 3] = [Grammar::Go, Grammar::Java, Grammar::Csharp];
+const WAVE1_ACTIVE: [Grammar; 6] = [
+    Grammar::Go,
+    Grammar::Java,
+    Grammar::Csharp,
+    Grammar::Javascript,
+    Grammar::Php,
+    Grammar::Ruby,
+];
 
 fn mapped(name: &str, grammar: Grammar, path: &RepoPath, src: &str) -> SyntaxIndex {
     let result =

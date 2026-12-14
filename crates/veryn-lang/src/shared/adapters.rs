@@ -5,6 +5,9 @@ use tree_sitter::Query;
 mod csharp;
 mod go;
 mod java;
+mod javascript;
+mod php;
+mod ruby;
 
 /// Static mapping format. A language module under `shared/adapters/<id>.rs`
 /// exports `pub(super) static ADAPTER: Adapter`. Only the engine registers it.
@@ -101,6 +104,9 @@ pub fn adapter(grammar: Grammar) -> Option<&'static Adapter> {
                 Grammar::Go => go::ADAPTER,
                 Grammar::Java => java::ADAPTER,
                 Grammar::Csharp => csharp::ADAPTER,
+                Grammar::Javascript => javascript::ADAPTER,
+                Grammar::Php => php::ADAPTER,
+                Grammar::Ruby => ruby::ADAPTER,
                 _ => return None,
             };
             if candidate.grammar != grammar || private_shape(&candidate) {

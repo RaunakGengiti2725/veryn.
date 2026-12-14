@@ -12,7 +12,7 @@ macro_rules! cases {
 }
 
 // The shared route activates exactly the grammars in WAVE1_ACTIVE.
-const WAVE1_ACTIVE: [veryn_lang::universal::Grammar; 3] = [Go, Java, Csharp];
+const WAVE1_ACTIVE: [veryn_lang::universal::Grammar; 6] = [Go, Java, Csharp, Javascript, Php, Ruby];
 
 #[test]
 fn wave1_registry_stays_inactive() {
@@ -25,37 +25,54 @@ fn wave1_registry_stays_inactive() {
         (Php, cases!("php/cases.php")),
         (Ruby, cases!("ruby/cases.rb")),
     ] {
-        if WAVE1_ACTIVE.contains(&g) {
+        let v = resolve(g, &path, b).unwrap();
+        if !WAVE1_ACTIVE.contains(&g) {
+            assert!(adapter(g).is_none());
+            assert!(
+                v.mapped.operations.is_empty()
+                    && v.lexical.declarations.is_empty()
+                    && v.lexical.calls.is_empty()
+            );
+            continue;
+        }
+        assert!(adapter(g).is_some());
+        let counts = (
+            v.mapped.operations.len(),
+            v.lexical.declarations.len(),
+            v.lexical.calls.len(),
+            v.lexical.unsupported.len(),
+        );
+        if matches!(g, Go | Java | Csharp) {
             // Measured on the merged base: (operations, declarations, calls,
             // lexical unsupported) for the grammar's cases file.
-            let counts = match g {
+            let pinned = match g {
                 Go => (1932, 1, 46, 568),
                 Java => (1320, 10, 52, 295),
                 Csharp => (1351, 1, 46, 313),
                 _ => unreachable!("{g:?}"),
             };
-            assert!(adapter(g).is_some());
-            let v = resolve(g, &path, b).unwrap();
             assert!(!v.mapped.operations.is_empty());
+            assert_eq!(counts, pinned, "{g:?}");
+        } else if g == Javascript {
+            assert!(!v.mapped.operations.is_empty());
+            assert_eq!(counts, (1006, 90, 46, 28));
+        } else {
+            // The PHP and Ruby case files hold shapes the tables do not admit
+            // (scoped and member calls, do blocks), so the whole file stays an
+            // honest root-level Unknown.
+            assert_eq!(counts, (0, 0, 0, 1));
+            assert!(!v.mapped.complete);
+            assert_eq!(v.mapped.unsupported.len(), 1);
+            let root = &v.mapped.unsupported[0];
             assert_eq!(
-                (
-                    v.mapped.operations.len(),
-                    v.lexical.declarations.len(),
-                    v.lexical.calls.len(),
-                    v.lexical.unsupported.len()
-                ),
-                counts,
-                "{g:?}"
+                root.cause,
+                veryn_core::evidence::UnknownCause::UnsupportedConstruct
             );
-            continue;
+            assert_eq!(
+                (root.syntax.as_str(), root.span.clone()),
+                ("program", 0..b.len())
+            );
         }
-        assert!(adapter(g).is_none());
-        let v = resolve(g, &path, b).unwrap();
-        assert!(
-            v.mapped.operations.is_empty()
-                && v.lexical.declarations.is_empty()
-                && v.lexical.calls.is_empty()
-        );
     }
 }
 
@@ -145,13 +162,15 @@ format!("go()\n{}","x".repeat(262143)),
         "from lib import go\ndef f(go):\n go()\ngo()".into(),
         "from lib import go\ndef f():\n go()\n go=0\n go()\ngo()".into(),
     ];
-    for (g, inputs, bytes, unit, cases) in [
+    for (g, inputs, bytes, unit, cases, diag, case_diag) in [
         (
             Typescript,
             &ts,
             cases!("typescript/cases.ts"),
             "712d8733cd7099d4bad0bd590592ac50e1c1ec83617b7f14fccd72a7c67bb78f",
             "4610e32bd133e0f22e574cd9ceae767f5a96c386e5a9a139682a79554acbfa72",
+            "ea4c2fdbf5bc28dbc3d06a4c48c99d59170ceabfad6ee9172ddd089a052bb717",
+            "8d6f6da453ca254ffc88130ffba0d65955a07a2b497b115c0f6f09f7c4992c23",
         ),
         (
             Tsx,
@@ -159,6 +178,8 @@ format!("go()\n{}","x".repeat(262143)),
             cases!("tsx/cases.tsx"),
             "37400a783ae7364a81dce40dc9dd819477d1315d78ba7a562a18c62bb8e3e2b4",
             "92de99f052c3c011c120fec4d34b810cee7f13c922f4f8dc239bd51e7393ef58",
+            "60cd36dcace04a1e2e06bd960c3aa87fae1d6be43381fbf02d05c02af4921f7e",
+            "004181f4935c04fa3ea9a8c08072c3210224385059b85815e9a244e18c8dfb31",
         ),
         (
             Python,
@@ -166,15 +187,35 @@ format!("go()\n{}","x".repeat(262143)),
             cases!("python/cases.py"),
             "06beb90835be0aa1eb2b7cb4c08b10168cd685ba4a147c31fce834e247debf4a",
             "61f9b279bf30062d2a481f08358808688552b5ccc452d98351846e2f79e7b6a6",
+            "54713311092b6272057bdf93714c1fe3a1657b574f996cf889a652313e1ec623",
+            "daa305d1c83bc7e1db2a3c6583edb27dc2c060a687d00c76291937b51271c871",
         ),
     ] {
         let mut log = String::new();
+        let mut diagnostics = String::new();
         for s in inputs {
             let inv = resolve(g, &RepoPath::new("src/a").unwrap(), s.as_bytes()).unwrap();
-            writeln!(log, "E2INV {g:?} {s:?} {inv:?}").unwrap();
+            writeln!(
+                log,
+                "E2INV {g:?} {s:?} Inventory {{ mapped: {:?}, lexical: {:?}, exports: {:?} }}",
+                inv.mapped, inv.lexical, inv.exports
+            )
+            .unwrap();
+            writeln!(
+                diagnostics,
+                "E2DIAG {g:?} {s:?} {:?}",
+                inv.export_diagnostics
+            )
+            .unwrap();
         }
         assert_eq!(sha256(log.as_bytes()), unit, "{g:?}");
         let v = resolve(g, &RepoPath::new("demo").unwrap(), bytes).unwrap();
+        assert_eq!(sha256(diagnostics.as_bytes()), diag, "{g:?}");
+        assert_eq!(
+            sha256(format!("{:?}", v.export_diagnostics).as_bytes()),
+            case_diag,
+            "{g:?}"
+        );
         assert_eq!(
             sha256(format!("{:?} {:?}", v.lexical, v.exports).as_bytes()),
             cases,

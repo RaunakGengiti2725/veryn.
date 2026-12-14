@@ -54,7 +54,8 @@ pub fn report(
         }
     };
     let model = CallModel::new(policy);
-    let input = BindingInput::from_shared(&lowered, bytes);
+    let mut input = BindingInput::from_shared(&lowered, bytes);
+    input.record_export_gaps(&lowered.inventory, policy, &mut report)?;
     functions(&lowered, &input, path, &mut report)?;
     let mut scopes = Scopes::new();
     collect_input(&input, policy, &model, digest, &mut report, &mut scopes)?;

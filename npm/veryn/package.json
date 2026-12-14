@@ -1,0 +1,15 @@
+{
+  "bin": {
+    "veryn": "bin/veryn.js"
+  },
+  "license": "MIT OR Apache-2.0",
+  "name": "veryn",
+  "optionalDependencies": {
+    "veryn-darwin-arm64": "0.0.0",
+    "veryn-darwin-x64": "0.0.0",
+    "veryn-linux-arm64-gnu": "0.0.0",
+    "veryn-linux-x64-gnu": "0.0.0"
+  },
+  "private": true,
+  "version": "0.0.0"
+}

@@ -360,18 +360,21 @@ fn go_baseline_digests_unchanged() {
     //   Python     35184765a147fbec1117eba19529562589123bec6fff2638ac739186c791a6fe
     // The pinned values below are the BLAKE3 of the same bytes, measured
     // before activation. Go is the one wave-1 file that hosts this test.
+    // The Inventory Debug output later gained `export_diagnostics`; with that
+    // field removed, these bytes still digest to the values measured before
+    // activation (10317b49..., 14d3f6fb..., 172956fe...).
     for (g, expected) in [
         (
             Grammar::Typescript,
-            "10317b49a25e51990d6b6d41b33e5e7d63c289e8597fc8bb5e7750a068399746",
+            "9bb313c89f3cc49fd815796818ac8619026883b4f147d4a7eb3fa267f70d5e46",
         ),
         (
             Grammar::Tsx,
-            "14d3f6fbf90e65858c1f3fa6c1cee7844ffc431a9d1ce24c9272190713f060f2",
+            "633f9f29eaae06389726645e84a35af93fa1eca781b37de1cdca41c051389132",
         ),
         (
             Grammar::Python,
-            "172956fe81728e4d1f3ce86d0092ec7cb18320c091b7d259f75809a0de654b6f",
+            "73eb75c58a2a9d1ad1fdb7a15b0b095bc1ac3480558cdc786873a6f2dc8b7b4d",
         ),
     ] {
         let pins = baseline_pins(g);

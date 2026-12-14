@@ -419,7 +419,7 @@ fn wave1_missing_required_operand_rejected() {
 }
 
 // The shared route activates exactly the grammars in WAVE1_ACTIVE, with the candidate tables.
-const WAVE1_ACTIVE: [Grammar; 3] = [Go, Java, Csharp];
+const WAVE1_ACTIVE: [Grammar; 6] = [Go, Java, Csharp, Javascript, Php, Ruby];
 
 #[test]
 fn wave1_inactive_until_tables() {
