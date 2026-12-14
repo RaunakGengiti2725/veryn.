@@ -217,11 +217,37 @@ fn wave1_java_on_demand_poisons() {
 }
 #[test]
 fn wave1_java_member_shadowing_is_dynamic() {
-    excluded(
-        Java,
-        "import static p.C.m; class T {void f(){other.m();}}",
-        "m",
-        Reason::Dynamic,
+    let src = "import static p.C.m; class T {void f(){other.m();}}";
+    let v = inventory(Java, src);
+    let l = &v.lexical;
+    assert_eq!(l.calls.len(), 1);
+    let call = &l.calls[0];
+    let r = &l.references[call.reference.unwrap()];
+    assert!(!r.write);
+    assert_eq!(&*r.key.name, "other");
+    let receiver = &v.mapped.operations[r.operation];
+    assert_eq!(receiver.role, Role::Receiver);
+    assert_eq!(&src[receiver.span.clone()], "other");
+    let property = call.property.unwrap();
+    let prop = &v.mapped.operations[property];
+    assert_eq!(prop.parent, receiver.parent);
+    assert_eq!(prop.role, Role::Property);
+    assert_eq!(&src[prop.span.clone()], "m");
+    assert!(l.references.iter().all(|r| r.operation != property));
+    assert!(call.target.is_err());
+    let u = lowered(Java, src);
+    assert!(
+        u.bodies
+            .iter()
+            .flat_map(|b| b.ir.blocks())
+            .flat_map(|b| b.instrs())
+            .all(|i| !matches!(
+                i,
+                Instr::Call {
+                    callee: Callee::Import { .. },
+                    ..
+                }
+            ))
     );
     for class in [
         "class T extends B {void f(){m();}}",

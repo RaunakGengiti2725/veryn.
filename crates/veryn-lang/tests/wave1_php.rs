@@ -186,6 +186,24 @@ fn php_table_equals_admitted_set() {
                 ("arguments", Role::Arguments, true),
             ],
         ),
+        (
+            "member_call_expression",
+            Kind::Call,
+            &[
+                ("object", Role::Receiver, true),
+                ("name", Role::Callee, true),
+                ("arguments", Role::Arguments, true),
+            ],
+        ),
+        (
+            "scoped_call_expression",
+            Kind::Call,
+            &[
+                ("scope", Role::Receiver, true),
+                ("name", Role::Callee, true),
+                ("arguments", Role::Arguments, true),
+            ],
+        ),
         ("arguments", Kind::Arguments, &[]),
         (
             "member_access_expression",
@@ -310,13 +328,9 @@ fn php_rejected_families_unsupported() {
         "<?php f();",
         &[(None, Some("$"), 6)],
     );
-    node_local_rejection(
-        "<?php A::f();",
-        "scoped_call_expression",
-        Some("f"),
-        None,
-        "<?php f();",
-        &[(None, Some("::"), 7)],
+    assert_eq!(
+        sequence(&mapped("<?php A::f();")),
+        "Module/Root Trivia/Statement Transparent/Statement Call/Value Member/Callee Name/Receiver Trivia/Token Name/Property Arguments/Arguments Trivia/Token Trivia/Token Trivia/Token"
     );
     for (src, node, pins) in [
         (
@@ -366,14 +380,9 @@ fn php_rejected_families_unsupported() {
 
 #[test]
 fn php_receiver_and_operand_gates() {
-    // $ws->save($x) is a member_call_expression, which stays unmapped.
-    node_local_rejection(
-        "<?php $ws->save($x);",
-        "member_call_expression",
-        Some("save"),
-        None,
-        "<?php f($x);",
-        &[(None, Some("$"), 6)],
+    assert_eq!(
+        sequence(&mapped("<?php $ws->save($x);")),
+        "Module/Root Trivia/Statement Transparent/Statement Call/Value Member/Callee Name/Receiver Unsupported/Token Name/Other Trivia/Token Name/Property Arguments/Arguments Trivia/Token Transparent/Argument Name/Value Unsupported/Token Name/Other Trivia/Token Trivia/Token"
     );
     no_calls_lowered("<?php sink($ws->save($x));");
 }

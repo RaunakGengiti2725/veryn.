@@ -683,7 +683,7 @@ fn e1c_php_receiver_split_twins_stay_unknown() {
         (Some(0), Some(18), Some("$"), 29),
     ];
     for (src, calls, gaps) in [
-        (db, vec![], db_pins),
+        (db, vec![Err(scope::Reason::Dynamic)], db_pins),
         (
             store,
             vec![Err(scope::Reason::Dynamic)],
@@ -840,7 +840,7 @@ fn e1c_nested_call_probes() {
             Php,
             "<?php $ws->save(sink($x));",
             "function_call_expression",
-            vec![(None, Some(5), Some("$"), 6)],
+            vec![(None, Some(6), Some("$"), 6)],
         ),
         (
             Php,
@@ -852,7 +852,7 @@ fn e1c_nested_call_probes() {
             Php,
             "<?php A::f(sink());",
             "function_call_expression",
-            vec![(None, Some(5), Some("::"), 7)],
+            vec![(None, Some(5), Some("name"), 6)],
         ),
         (
             Ruby,
@@ -947,7 +947,7 @@ fn e1c_node_local_rejection() {
             vec![None],
             vec![
                 (Some(0), Some(9), Some("$"), 17),
-                (Some(1), Some(33), Some("$"), 50),
+                (Some(1), Some(34), Some("$"), 50),
             ],
         ),
         (
@@ -968,8 +968,8 @@ fn e1c_node_local_rejection() {
             21,
             vec![None],
             vec![
-                (Some(0), Some(13), Some("::"), 22),
-                (Some(1), Some(27), Some("$"), 42),
+                (Some(0), Some(13), Some("name"), 21),
+                (Some(1), Some(28), Some("$"), 42),
             ],
         ),
         (
@@ -1003,17 +1003,28 @@ fn e1c_node_local_rejection() {
             .filter(|o| o.syntax == node)
             .map(|o| (o.kind, o.span.start))
             .collect();
-        assert_eq!(ops, [(Kind::Unsupported, at)], "{g:?} {src}");
+        let member =
+            g == Php && matches!(node, "member_call_expression" | "scoped_call_expression");
+        let expected = if member {
+            Kind::Call
+        } else {
+            Kind::Unsupported
+        };
+        assert_eq!(ops, [(expected, at)], "{g:?} {src}");
         let l = lowered(g, src);
         let at_node: Vec<_> = diagnostics(&l)
             .into_iter()
             .filter(|d| d.1 == node)
             .collect();
-        assert_eq!(
-            at_node,
-            [(UnknownCause::UnsupportedConstruct, node, at)],
-            "{g:?} {src}"
-        );
+        if member {
+            assert!(at_node.is_empty(), "{src}");
+        } else {
+            assert_eq!(
+                at_node,
+                [(UnknownCause::UnsupportedConstruct, node, at)],
+                "{g:?} {src}"
+            );
+        }
         assert_eq!(owners(&l), committed, "{g:?} {src}");
         assert_eq!(pins(&l), gaps, "{g:?} {src}");
     }
@@ -1124,16 +1135,13 @@ fn op(l: &lower::Lowered, i: usize) -> (Kind, &str, Role, usize) {
 #[test]
 fn e1c_dropped_operand_branch_paired() {
     // D492: the wave-1 branch in walk.rs `valid()` rejects a Call or Member
-    // child whose role is Role::Other. check() refuses a Ruby call rule that
-    // lists `receiver` at all, so both candidates below never reach the
-    // route; the walk is exercised directly as defense in depth.
-    for role in [Role::Other, Role::Receiver] {
-        assert_eq!(
-            adapters::check(ruby_receiver(role)),
-            Err("invalid or ambiguous field"),
-            "{role:?}"
-        );
-    }
+    // child whose role is Role::Other. For the Ruby receiver field, check()
+    // refuses only Role::Other. Walk that invalid rule directly as a control.
+    assert_eq!(
+        adapters::check(ruby_receiver(Role::Other)),
+        Err("invalid or ambiguous field")
+    );
+    assert_eq!(adapters::check(ruby_receiver(Role::Receiver)), Ok(()));
     // (a) Case (i): a listed field with Role::Other. The call is Unsupported
     // and located; nothing commits, so no call to a bare `save` exists.
     let l = walked(ruby_receiver(Role::Other), "ws = load\nws.save(x)\n");
@@ -1150,7 +1158,20 @@ fn e1c_dropped_operand_branch_paired() {
     // Control: with Role::Receiver the same call walks as a Call.
     let l = walked(ruby_receiver(Role::Receiver), "ws = load\nws.save(x)\n");
     assert_eq!(op(&l, 5), (Kind::Call, "call", Role::Statement, 10));
-    assert_eq!(op(&l, 6), (Kind::Name, "identifier", Role::Receiver, 10));
+    assert_eq!(
+        op(&l, 6),
+        (Kind::Member, "receiver_member", Role::Callee, 10)
+    );
+    assert_eq!(op(&l, 7), (Kind::Name, "identifier", Role::Receiver, 10));
+    assert_eq!(op(&l, 9), (Kind::Name, "identifier", Role::Property, 13));
+    let ops = &l.inventory.mapped.operations;
+    assert_eq!(ops[6].parent, Some(5));
+    let children: Vec<_> = ops
+        .iter()
+        .filter(|o| o.parent == Some(6) && o.kind != Kind::Trivia)
+        .map(|o| o.role)
+        .collect();
+    assert_eq!(children, [Role::Receiver, Role::Property]);
     assert!(diagnostics(&l).is_empty());
     // (b) Case (ii): a heredoc body after a trailing dot parses as a fieldless
     // named child of the outer call, between `receiver` and `method`. Even

@@ -70,7 +70,11 @@ pub(super) fn production(g: Grammar, r: &Rule) -> bool {
             | (Go | Javascript, Call, "call_expression")
             | (Java, Call, "method_invocation")
             | (Csharp, Call, "invocation_expression")
-            | (Php, Call, "function_call_expression")
+            | (
+                Php,
+                Call,
+                "function_call_expression" | "member_call_expression" | "scoped_call_expression"
+            )
             | (Ruby, Call, "call")
             | (Go | Java | Csharp | Ruby, Arguments, "argument_list")
             | (Javascript | Php, Arguments, "arguments")
@@ -115,11 +119,29 @@ pub(super) fn operands(g: Grammar, r: &Rule, hook: Option<&Hook>) -> Result<(), 
     use Role::*;
     let fields: &[Field] = match (g, r.kind, r.node) {
         (Javascript | Php, Kind::Not, _) => &[("argument", Value, true)],
+        (Php, Kind::Call, "member_call_expression") => &[
+            ("object", Receiver, true),
+            ("name", Callee, true),
+            ("arguments", Arguments, true),
+        ],
+        (Php, Kind::Call, "scoped_call_expression") => &[
+            ("scope", Receiver, true),
+            ("name", Callee, true),
+            ("arguments", Arguments, true),
+        ],
         (Go | Csharp | Javascript | Php, Kind::Call, _) => {
             &[("function", Callee, true), ("arguments", Arguments, true)]
         }
-        (Java, Kind::Call, _) => &[("name", Callee, true), ("arguments", Arguments, true)],
-        (Ruby, Kind::Call, _) => &[("method", Callee, true), ("arguments", Arguments, true)],
+        (Java, Kind::Call, _) => &[
+            ("object", Receiver, false),
+            ("name", Callee, true),
+            ("arguments", Arguments, true),
+        ],
+        (Ruby, Kind::Call, _) => &[
+            ("receiver", Receiver, false),
+            ("method", Callee, true),
+            ("arguments", Arguments, true),
+        ],
         (Go, Kind::Member, _) => &[("operand", Receiver, true), ("field", Property, true)],
         (Java, Kind::Member, _) => &[("object", Receiver, true), ("field", Property, true)],
         (Csharp, Kind::Member, _) => &[("expression", Receiver, true), ("name", Property, true)],

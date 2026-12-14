@@ -195,6 +195,31 @@ fn valid(
     children: &[Child<'_>],
     asynchronous: bool,
 ) -> bool {
+    // These grammars put the receiver directly on the call. Only a
+    // literal method name with an ordinary dispatch operator is a property.
+    if rule.kind == Kind::Call
+        && children
+            .iter()
+            .any(|c| role(Some(rule), hook, c) == Role::Receiver)
+    {
+        let (separator, name) = match (a.grammar, rule.node) {
+            (super::Grammar::Java, "method_invocation") | (super::Grammar::Ruby, "call") => {
+                (".", "identifier")
+            }
+            (super::Grammar::Php, "member_call_expression") => ("->", "name"),
+            (super::Grammar::Php, "scoped_call_expression") => ("::", "name"),
+            _ => return false,
+        };
+        if !children
+            .iter()
+            .any(|c| !c.node.is_named() && c.node.kind() == separator)
+            || !children
+                .iter()
+                .any(|c| role(Some(rule), hook, c) == Role::Callee && c.node.kind() == name)
+        {
+            return false;
+        }
+    }
     let slots = hook.map_or(&[][..], |h| h.positions);
     if (!slots.is_empty() || rule.kind == Kind::Call)
         && children
@@ -582,6 +607,7 @@ pub(super) fn collect_recording(
         .map(|(i, c)| ((c.span.start, c.span.end), i))
         .collect();
     let mut seen = BTreeSet::new();
+    let mut expected = count;
     let mut chains = OptionalChains::default();
     let mut operations: Vec<Operation> = Vec::with_capacity(count);
 
@@ -611,7 +637,7 @@ pub(super) fn collect_recording(
         inert,
     }) = stack.pop()
     {
-        if operations.len() >= count || !seen.insert(node.id()) {
+        if seen.len() >= count || !seen.insert(node.id()) {
             return Err(UnknownCause::UnsupportedConstruct);
         }
         let mut children = children(node);
@@ -724,6 +750,11 @@ pub(super) fn collect_recording(
             Kind::Trivia
         } else if !node.is_named() {
             match (parent.map(|p| operations[p].kind), node.kind()) {
+                (Some(Kind::Member), "->" | "::")
+                    if parent.is_some_and(|p| operations[p].syntax == "receiver_member") =>
+                {
+                    Kind::Trivia
+                }
                 (Some(Kind::Arguments), "[" | "]")
                     if parent.is_some_and(|p| {
                         matches!(operations[p].syntax.as_str(), "array" | "list")
@@ -758,6 +789,14 @@ pub(super) fn collect_recording(
                 | (Some(Kind::Conditional), "?") => Kind::Trivia,
                 _ => token(a.grammar, node),
             }
+        } else if incoming == Role::Receiver
+            && parent.is_some_and(|p| operations[p].syntax == "receiver_member")
+            && matches!(
+                (a.grammar, node.kind()),
+                (super::Grammar::Ruby, "constant") | (super::Grammar::Php, "relative_scope")
+            )
+        {
+            Kind::Name
         } else if let Some(rule) = rule.filter(|r| valid(a, r, hook, &children, asynchronous)) {
             if rule.kind == Kind::LogicalAssign {
                 logical_assign(&children, &mut chains).unwrap_or(Kind::Unsupported)
@@ -769,7 +808,15 @@ pub(super) fn collect_recording(
         } else {
             Kind::Unsupported
         };
-        if local
+        // A validated receiver call consumes its own identity. Other layouts
+        // retain the node-local diagnostic, including null-safe calls.
+        let admitted_receiver = kind == Kind::Call
+            && a.grammar == super::Grammar::Php
+            && matches!(
+                node.kind(),
+                "member_call_expression" | "scoped_call_expression"
+            );
+        if (local && !admitted_receiver)
             || (kind == Kind::Call) != call.is_some()
             || (kind == Kind::Function) != definition.is_some()
         {
@@ -797,11 +844,61 @@ pub(super) fn collect_recording(
             call,
         });
 
+        // Preserve every concrete syntax node and account for one extra
+        // operation per normalized call against the same mapping budget.
+        let member = if kind == Kind::Call
+            && children
+                .iter()
+                .any(|c| role(rule, hook, c) == Role::Receiver)
+        {
+            expected += 1;
+            if expected > MAX_MAPPING_NODES {
+                return Err(UnknownCause::BudgetExceeded);
+            }
+            let property = children
+                .iter()
+                .find(|c| role(rule, hook, c) == Role::Callee)
+                .ok_or(UnknownCause::UnsupportedConstruct)?;
+            let member = operations.len();
+            operations.push(Operation {
+                kind: Kind::Member,
+                syntax: "receiver_member".into(),
+                span: node.start_byte()..property.node.end_byte(),
+                location: location(node),
+                parent: Some(id),
+                role: Role::Callee,
+                owner,
+                call: None,
+            });
+            Some(member)
+        } else {
+            None
+        };
         for child in children.iter().rev() {
-            let incoming = if child.inert {
+            let mut incoming = if child.inert {
                 Role::Other
             } else {
                 role(rule, hook, child)
+            };
+            // Ruby attribute reads without arguments are outside the call
+            // layout. Preserve their original unmapped receiver role.
+            if kind == Kind::Unsupported
+                && a.grammar == super::Grammar::Ruby
+                && node.kind() == "call"
+                && incoming == Role::Receiver
+                && node.child_by_field_name("arguments").is_none()
+            {
+                incoming = Role::Other;
+            }
+            let child_parent = if let Some(m) =
+                member.filter(|&m| child.node.end_byte() <= operations[m].span.end)
+            {
+                if incoming == Role::Callee {
+                    incoming = Role::Property;
+                }
+                m
+            } else {
+                id
             };
             // A call's arguments and the arms of a ternary are values even
             // when their enclosing expression is used as a condition.
@@ -824,7 +921,7 @@ pub(super) fn collect_recording(
                     async_body
                 },
                 protected: kind == Kind::Try || (protected && kind != Kind::Function),
-                parent: Some(id),
+                parent: Some(child_parent),
                 incoming,
                 inert: child.inert,
                 outer: owner,
@@ -832,7 +929,11 @@ pub(super) fn collect_recording(
             });
         }
     }
-    if !calls.is_empty() || !definitions.is_empty() || operations.len() != count {
+    if !calls.is_empty()
+        || !definitions.is_empty()
+        || seen.len() != count
+        || operations.len() != expected
+    {
         return Err(UnknownCause::UnsupportedConstruct);
     }
     let order = operand_order(&operations, a);
