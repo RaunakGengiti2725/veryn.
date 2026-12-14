@@ -57,6 +57,22 @@ characters (`A-Z a-z 0-9 - . _ ~`) and `/` percent-encoded as uppercase `%XX`. F
 `src/a b.ts` becomes `src/a%20b.ts`, `a:b.ts` becomes `a%3Ab.ts` and `é.ts` becomes
 `%C3%A9.ts`.
 
+## Code flows and related locations
+
+Only `veryn.StaticCandidate`, `veryn.ReproducedViolation` and `veryn.ReproducedRegression`
+results carry `codeFlows` or `relatedLocations`.
+
+- `codeFlows` copies the recorded path witness steps from entry to the sink where the required
+  check is missing, in recorded order (`executionOrder` starting at 1).
+- `relatedLocations` copies the recorded near misses (checks that cover another resource),
+  de-duplicated in order (`id` starting at 1).
+
+Both restate evidence already recorded in the report and add no analysis or inference. Passing,
+`Unknown`, `Conflict` and `Unresolved` results never carry either key, so their absence is not
+a pass. Step notes, callees, covered resources and target resources are Rust Debug-quoted, and
+`[` and `]` are backslash-escaped for SARIF plain-text messages. Step and related locations
+follow the same `region.startLine` and `properties.utf8Column` rule as result locations.
+
 ## Run properties
 
 `runs[0].properties.veryn` holds what the gcc note lines say.
