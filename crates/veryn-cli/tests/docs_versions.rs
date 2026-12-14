@@ -46,6 +46,11 @@ fn run(example: &str) -> Vec<u8> {
     for arg in example.strip_prefix("veryn ").unwrap().split_whitespace() {
         match arg {
             "$F" => command.arg(FIXTURE),
+            "$DIFF" => {
+                let diff = stats.with_extension("diff.json");
+                fs::write(&diff, run("veryn diff $F $F --format json")).unwrap();
+                command.arg(diff)
+            }
             "$OUT" => command.arg(&stats),
             _ => command.arg(arg),
         };
@@ -83,6 +88,7 @@ fn docs_versions_schema_strings_match_output() {
         (DEEP, "schema"),
         (PROJECT, "schema"),
         ("veryn diff $F $F --format json", "schema"),
+        ("veryn review --for-agent $DIFF --format json", "schema"),
         ("veryn links fixtures/links/typescript", "schema"),
         ("veryn links --rpc fixtures/links-rpc/go", "schema"),
         ("veryn analyze $F --format json --stats-out $OUT", "schema"),

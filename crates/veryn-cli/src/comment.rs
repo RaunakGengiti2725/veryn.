@@ -378,7 +378,7 @@ fn sanitize_controls(raw: &str) -> String {
 /// Wraps untrusted report text in a Markdown inline code span whose backtick fence
 /// is strictly longer than any backtick run inside the sanitized value, padded with
 /// one space on each side when the value starts or ends with a backtick.
-fn code_span(raw: &str) -> String {
+pub(crate) fn code_span(raw: &str) -> String {
     let clean = sanitize_controls(raw);
     let mut max_run = 0usize;
     let mut current = 0usize;
