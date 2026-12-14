@@ -1,7 +1,7 @@
 //! Sink discovery and binding. The source index can retain sites
 //! absent from the CFG. Only an emitted, resolved call can justify a proof.
 
-mod input;
+pub(crate) mod input;
 pub mod shared;
 mod sql;
 
@@ -25,6 +25,7 @@ use input::{BindingInput, CallRecord, Coord, FunctionInput};
 
 use crate::{
     budget::Limits,
+    interproc::Summaries,
     perm::{
         compile::{self, Evaluation, Locations, Resource, Sink},
         transfer::{CallClass, CallModel},
@@ -154,15 +155,36 @@ struct Scope<'a> {
     points: Locations,
     calls: BTreeMap<&'a SiteKey, (InstrRef, &'a Callee, usize)>,
     loader_spreads: compile::LoaderSpreads<'a>,
+    summaries: &'a Summaries,
 }
 
 impl<'a> Scope<'a> {
+    /// A scope with no helper summaries, for unit tests of one file.
+    #[cfg(test)]
     fn new(
         input: &'a BindingInput<'a>,
         key: &SemanticKey,
         policy: &'a Policy,
         model: &CallModel<'a>,
         inputs: ContentDigest,
+    ) -> Result<Self, compile::Error> {
+        Self::with_summaries(
+            input,
+            key,
+            policy,
+            model,
+            inputs,
+            &crate::interproc::NO_SUMMARIES,
+        )
+    }
+
+    fn with_summaries(
+        input: &'a BindingInput<'a>,
+        key: &SemanticKey,
+        policy: &'a Policy,
+        model: &CallModel<'a>,
+        inputs: ContentDigest,
+        summaries: &'a Summaries,
     ) -> Result<Self, compile::Error> {
         let func = input
             .functions
@@ -231,6 +253,7 @@ impl<'a> Scope<'a> {
             points,
             calls,
             loader_spreads,
+            summaries,
         })
     }
 
@@ -303,6 +326,7 @@ impl<'a> Scope<'a> {
                 loader_spreads: &self.loader_spreads,
                 array,
             },
+            self.summaries,
         )
     }
 
@@ -337,6 +361,7 @@ pub(crate) fn collect(
     model: &CallModel<'_>,
     inputs: ContentDigest,
     report: &mut Report,
+    summaries: &Summaries,
 ) -> Result<(), compile::Error> {
     collect_input(
         &BindingInput::from_oxc(lowered),
@@ -345,6 +370,7 @@ pub(crate) fn collect(
         inputs,
         report,
         &mut BTreeMap::new(),
+        summaries,
     )
 }
 
@@ -357,12 +383,13 @@ fn scope<'s, 'a>(
     policy: &'a Policy,
     model: &CallModel<'a>,
     inputs: ContentDigest,
+    summaries: &'a Summaries,
 ) -> Result<&'s Scope<'a>, compile::Error> {
     Ok(match scopes.entry(key) {
         std::collections::btree_map::Entry::Occupied(e) => e.into_mut(),
-        std::collections::btree_map::Entry::Vacant(e) => {
-            e.insert(Scope::new(input, key, policy, model, inputs)?)
-        }
+        std::collections::btree_map::Entry::Vacant(e) => e.insert(Scope::with_summaries(
+            input, key, policy, model, inputs, summaries,
+        )?),
     })
 }
 
@@ -376,6 +403,7 @@ fn collect_input<'a>(
     inputs: ContentDigest,
     report: &mut Report,
     scopes: &mut Scopes<'a>,
+    summaries: &'a Summaries,
 ) -> Result<(), compile::Error> {
     for call in &input.calls {
         let Some(target) = call
@@ -390,7 +418,7 @@ fn collect_input<'a>(
             continue;
         }
         let key = call.site.function();
-        let scope = scope(scopes, input, key, policy, model, inputs)?;
+        let scope = scope(scopes, input, key, policy, model, inputs, summaries)?;
         let source = scope
             .func
             .sites

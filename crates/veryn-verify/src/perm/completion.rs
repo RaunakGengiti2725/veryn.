@@ -315,6 +315,7 @@ fn region_charges_only_prefixes_that_can_reach_the_observation() {
                 sink: &sink,
                 locations: &BTreeMap::new(),
                 inputs: ContentDigest::snapshot("calls"),
+                summaries: &crate::interproc::NO_SUMMARIES,
             };
             let resource = a.values.param(1).unwrap();
             let goal = Goal {
@@ -605,6 +606,7 @@ fn a_failed_field_write_is_never_a_definite_kill() {
             sink: &sink,
             locations: &BTreeMap::new(),
             inputs: ContentDigest::snapshot("marks"),
+            summaries: &crate::interproc::NO_SUMMARIES,
         };
         let resource = a.values.param(1).unwrap();
         let goal = Goal {

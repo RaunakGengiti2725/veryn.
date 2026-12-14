@@ -175,7 +175,11 @@ fn run_policy(
                 at: loc.map(|l| bind::location(path, l)).transpose()?,
             });
         }
-        bind::collect(&lowered, policy, &model, digest, &mut report)?;
+        // Summaries of this file's own helpers. Imported helpers stay
+        // opaque calls.
+        let functions: Vec<_> = lowered.module.functions().iter().collect();
+        let summaries = crate::interproc::summary::summarize(&functions, policy);
+        bind::collect(&lowered, policy, &model, digest, &mut report, &summaries)?;
         record(path, &lowered);
     }
     report.sort();

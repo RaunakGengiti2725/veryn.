@@ -1,0 +1,648 @@
+//! Bottom-up summary computation.
+//!
+//! Each eligible helper is analyzed once, after every helper it calls, with
+//! the summaries of those callees in scope. Members of a recursive
+//! component get an Unknown summary.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use veryn_core::evidence::UnknownCause;
+use veryn_core::id::SemanticKey;
+use veryn_core::ir::{
+    AllocKind, Callee, FunctionCoverage, FunctionIr, Instr, InstrRef, Operand, Point, Terminator,
+};
+
+use super::callgraph;
+use super::{BehaviorSummary, Coverage, FactTemplate, MayTemplate, OpaqueReach, Root, Summaries};
+use crate::bind::input::BindingInput;
+use crate::budget::{Budget, DEFAULT_MAX_FINALLY_CONTEXTS};
+use crate::perm::must::{self, Analysis};
+use crate::perm::transfer::{CallModel, value_at};
+use crate::perm::{Argument, FactKey, Triggers};
+use crate::policy::Policy;
+use crate::vn::{ValueId, ValueKey, ValueNumbering};
+
+/// The key lowering gives a module body.
+const MODULE_SYMBOL: &str = "<module>";
+
+/// Summaries for the calls of one file on the shared route.
+pub(crate) fn summarize_file(input: &BindingInput<'_>, policy: &Policy) -> Summaries {
+    let functions: Vec<&FunctionIr> = input.functions.values().filter_map(|f| f.ir).collect();
+    summarize(&functions, policy)
+}
+
+/// Summaries of the helpers among `functions` (all from one file), keyed
+/// by the `Callee::Local` name calls in that file use.
+pub(crate) fn summarize(functions: &[&FunctionIr], policy: &Policy) -> Summaries {
+    let by_key: BTreeMap<&SemanticKey, &FunctionIr> =
+        functions.iter().map(|f| (f.key(), *f)).collect();
+    // A name declared more than once in a file (a duplicate or conditional
+    // declaration) has no single definition a call can be bound to.
+    let mut declared: BTreeMap<&str, usize> = BTreeMap::new();
+    for key in by_key.keys() {
+        *declared.entry(key.qualified_symbol()).or_default() += 1;
+    }
+    let nodes: BTreeSet<SemanticKey> = by_key
+        .iter()
+        .filter(|(key, function)| declared[key.qualified_symbol()] == 1 && eligible(key, function))
+        .map(|(key, _)| (*key).clone())
+        .collect();
+    let mut edges: BTreeMap<SemanticKey, BTreeSet<SemanticKey>> = BTreeMap::new();
+    for key in &nodes {
+        let function = by_key[key];
+        for block in function.blocks() {
+            for instr in block.instrs() {
+                if let Instr::Call {
+                    callee: Callee::Local(target),
+                    ..
+                } = instr
+                    && nodes.contains(target)
+                {
+                    edges.entry(key.clone()).or_default().insert(target.clone());
+                }
+            }
+        }
+    }
+    let mut summaries = Summaries::default();
+    for component in callgraph::components(&nodes, &edges) {
+        if callgraph::is_recursive(&component, &edges) {
+            for key in component {
+                let summary = BehaviorSummary::unknown(
+                    key.clone(),
+                    BTreeSet::from([UnknownCause::InterproceduralNotSupported]),
+                );
+                summaries.insert(Callee::Local(key), summary);
+            }
+            continue;
+        }
+        for key in component {
+            let summary = summarize_one(by_key[&key], policy, &summaries);
+            summaries.insert(Callee::Local(key), summary);
+        }
+    }
+    summaries
+}
+
+/// A helper is a candidate only when it has complete IR and is not a
+/// module body. Language-level barriers (generators, decorated or rebound
+/// names, classes) keep such callees from ever being `Callee::Local` or
+/// make their IR partial; see the `summary_ineligible_*` tests.
+fn eligible(key: &SemanticKey, function: &FunctionIr) -> bool {
+    key.qualified_symbol() != MODULE_SYMBOL && function.coverage() == FunctionCoverage::Complete
+}
+
+/// The caller-nameable root of a helper value, if it has one.
+pub(crate) fn root_of(vn: &ValueNumbering, value: ValueId) -> Option<Root> {
+    match vn.value_key(value)? {
+        ValueKey::Param(index) => Some(Root::Param(*index)),
+        ValueKey::Const(value) => Some(Root::Const(value.clone())),
+        ValueKey::Proj {
+            base,
+            field,
+            epoch: crate::vn::Epoch::Entry,
+        } => {
+            let base = root_of(vn, *base)?;
+            match base {
+                Root::Param(_) | Root::Field(..) => {
+                    Some(Root::Field(Box::new(base), field.clone()))
+                }
+                Root::Const(_) | Root::Literal(_) => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+fn root_of_arg(vn: &ValueNumbering, arg: &Argument) -> Option<Root> {
+    match arg {
+        Argument::Value(value) => root_of(vn, *value),
+        Argument::Const(atom) => Some(Root::Literal(atom.clone())),
+    }
+}
+
+fn template(vn: &ValueNumbering, fact: &FactKey) -> Option<FactTemplate> {
+    let args = fact
+        .args
+        .iter()
+        .map(|arg| root_of_arg(vn, arg))
+        .collect::<Option<Vec<_>>>()?;
+    Some(FactTemplate {
+        predicate: fact.predicate.clone(),
+        args,
+    })
+}
+
+fn may_template(vn: &ValueNumbering, fact: &FactKey) -> MayTemplate {
+    MayTemplate {
+        predicate: fact.predicate.clone(),
+        args: fact.args.iter().map(|arg| root_of_arg(vn, arg)).collect(),
+    }
+}
+
+/// Whether a value is a fresh object this helper allocated.
+fn fresh_alloc(function: &FunctionIr, vn: &ValueNumbering, value: ValueId) -> bool {
+    matches!(
+        vn.value_key(value),
+        Some(ValueKey::Def(at)) if matches!(instr_at(function, *at), Some(Instr::Alloc { .. }))
+    )
+}
+
+/// Whether a value is a fresh result: an allocation or a call result. A
+/// call result that aliases caller state was an input of an opaque call,
+/// whose inputs escape on their own.
+fn fresh_def(function: &FunctionIr, vn: &ValueNumbering, value: ValueId) -> bool {
+    matches!(
+        vn.value_key(value),
+        Some(ValueKey::Def(at))
+            if matches!(instr_at(function, *at), Some(Instr::Alloc { .. } | Instr::Call { .. }))
+    )
+}
+
+fn instr_at(function: &FunctionIr, at: InstrRef) -> Option<&Instr> {
+    function.block(at.block)?.instrs().get(at.index as usize)
+}
+
+fn all_params(function: &FunctionIr) -> impl Iterator<Item = Root> + '_ {
+    (0..function.params().len()).map(|index| Root::Param(index as u32))
+}
+
+/// Maps a nested callee's template root to this helper's roots at the call.
+fn instantiate_nested(
+    vn: &ValueNumbering,
+    at: InstrRef,
+    args: &[Operand],
+    root: &Root,
+) -> Option<Root> {
+    match root {
+        Root::Param(index) => {
+            let value = value_at(vn, Point::Instr(at), args.get(*index as usize)?)?;
+            root_of(vn, value)
+        }
+        Root::Field(base, field) => {
+            let base = instantiate_nested(vn, at, args, base)?;
+            match base {
+                Root::Param(_) | Root::Field(..) => {
+                    Some(Root::Field(Box::new(base), field.clone()))
+                }
+                Root::Const(_) | Root::Literal(_) => None,
+            }
+        }
+        Root::Const(_) | Root::Literal(_) => Some(root.clone()),
+    }
+}
+
+fn summarize_one(function: &FunctionIr, policy: &Policy, nested: &Summaries) -> BehaviorSummary {
+    let key = function.key().clone();
+    let analysis = match must::with_principal(
+        function,
+        policy,
+        Budget::default(),
+        DEFAULT_MAX_FINALLY_CONTEXTS,
+        None,
+        None,
+        None,
+        None,
+        nested,
+    ) {
+        Ok(analysis) => analysis,
+        Err(cause) => return BehaviorSummary::unknown(key, BTreeSet::from([cause])),
+    };
+    // A rule that needs context the helper cannot supply leaves the
+    // helper's facts undecided.
+    let mut context = BTreeSet::new();
+    for block in function.block_ids() {
+        let instrs = function.block(block).map_or(0, |b| b.instrs().len());
+        let points = (0..instrs)
+            .map(|index| {
+                Point::Instr(InstrRef {
+                    block,
+                    index: index as u32,
+                })
+            })
+            .chain([Point::Terminator(block)]);
+        for point in points {
+            if analysis
+                .before(point)
+                .is_some_and(|state| !state.unsupported.is_empty())
+            {
+                context.insert(UnknownCause::ContextUnsupported);
+            }
+        }
+    }
+    if !context.is_empty() {
+        return BehaviorSummary::unknown(key, context);
+    }
+    let calls = CallModel::with_summaries(policy, nested);
+    let mut summary = describe(function, &analysis, nested);
+    summary.may_effects = calls.effects(function, analysis.values.cfg());
+    summary
+}
+
+fn describe(function: &FunctionIr, analysis: &Analysis, nested: &Summaries) -> BehaviorSummary {
+    let vn = &analysis.values;
+    let mut establishes: Option<BTreeMap<FactKey, Triggers>> = None;
+    let mut may_establish = BTreeSet::new();
+    let mut reach = OpaqueReach::default();
+    let mut reach_all_params = false;
+    let mut writes = BTreeSet::new();
+    let mut escapes = BTreeSet::new();
+    let mut escape_all_params = false;
+    let mut clobbers_escaped = false;
+    let mut fresh_result = true;
+    // The caller's value numbering cannot tie a returned alias to the
+    // argument it aliases, so a write through it would miss the facts on
+    // that argument.
+    let mut aliasing_result = false;
+    let mut may_throw = false;
+    let mut awaits = false;
+    let mut unknown_causes = BTreeSet::new();
+
+    for block in function.block_ids() {
+        let Some(body) = function.block(block) else {
+            continue;
+        };
+        for (index, instr) in body.instrs().iter().enumerate() {
+            let at = InstrRef {
+                block,
+                index: index as u32,
+            };
+            let Some(state) = analysis.before(Point::Instr(at)) else {
+                continue;
+            };
+            for fact in state.facts.keys() {
+                may_establish.insert(may_template(vn, fact));
+            }
+            may_throw |= instr.fallible();
+            let Some(events) = vn.instr(at) else {
+                continue;
+            };
+            awaits |= events.suspends;
+            for (value, field) in &events.field_writes {
+                if let Some(root) = root_of(vn, *value) {
+                    if root.param().is_some() {
+                        writes.insert((root, field.clone()));
+                    }
+                } else if fresh_alloc(function, vn, *value)
+                    || matches!(vn.value_key(*value), Some(ValueKey::Phi(..)))
+                {
+                    // A fresh object is invisible to the caller, and a phi's
+                    // connected inputs are listed on their own.
+                } else {
+                    clobbers_escaped = true;
+                }
+            }
+            for value in &events.escaped {
+                match root_of(vn, *value) {
+                    Some(root) if root.param().is_some() => {
+                        escapes.insert(root);
+                    }
+                    Some(_) => {}
+                    None if fresh_def(function, vn, *value)
+                        || matches!(vn.value_key(*value), Some(ValueKey::Phi(..))) => {}
+                    None => {
+                        escape_all_params = true;
+                        clobbers_escaped = true;
+                    }
+                }
+            }
+            match instr {
+                Instr::Call { callee, args, .. } => {
+                    let summary = match callee {
+                        Callee::Local(_) => nested.get(callee),
+                        _ => None,
+                    };
+                    match summary {
+                        Some(inner) if !inner.is_unknown() && !events.opaque_call => {
+                            clobbers_escaped |= inner.clobbers_escaped;
+                            for template in &inner.may_establish {
+                                may_establish.insert(MayTemplate {
+                                    predicate: template.predicate.clone(),
+                                    args: template
+                                        .args
+                                        .iter()
+                                        .map(|arg| {
+                                            arg.as_ref().and_then(|root| {
+                                                instantiate_nested(vn, at, args, root)
+                                            })
+                                        })
+                                        .collect(),
+                                });
+                            }
+                            if inner.opaque_reach.heap {
+                                reach.heap = true;
+                                reach
+                                    .causes
+                                    .extend(inner.opaque_reach.causes.iter().copied());
+                                reach.causes.extend(inner.unknown_causes.iter().copied());
+                            }
+                            for position in &inner.opaque_reach.params {
+                                let Some(operand) = args.get(*position as usize) else {
+                                    continue;
+                                };
+                                if !matches!(operand, Operand::Const(_)) {
+                                    reach_all_params = true;
+                                }
+                            }
+                            unknown_causes.extend(inner.unknown_causes.iter().copied());
+                        }
+                        _ if events.opaque_call => {
+                            clobbers_escaped = true;
+                            reach.heap = true;
+                            let cause = match (callee, summary) {
+                                (Callee::Dynamic(_), _) => UnknownCause::DynamicCall,
+                                (_, Some(inner)) => {
+                                    reach.causes.extend(inner.unknown_causes.iter().copied());
+                                    unknown_causes.extend(inner.unknown_causes.iter().copied());
+                                    UnknownCause::OpaqueCall
+                                }
+                                _ => UnknownCause::OpaqueCall,
+                            };
+                            reach.causes.insert(cause);
+                            let receiver = match callee {
+                                Callee::Opaque {
+                                    receiver: Some(receiver),
+                                    ..
+                                } => Some(receiver),
+                                Callee::Dynamic(target) => Some(target),
+                                _ => None,
+                            };
+                            if args
+                                .iter()
+                                .chain(receiver)
+                                .any(|operand| !matches!(operand, Operand::Const(_)))
+                            {
+                                reach_all_params = true;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                Instr::Unsupported { reason, .. } => {
+                    clobbers_escaped = true;
+                    reach.heap = true;
+                    reach.causes.insert(reason.unknown_cause());
+                    reach_all_params = true;
+                }
+                Instr::Alloc {
+                    kind: AllocKind::Closure { .. },
+                    ..
+                } => {}
+                _ => {}
+            }
+        }
+        let point = Point::Terminator(block);
+        let Some(state) = analysis.before(point) else {
+            continue;
+        };
+        for fact in state.facts.keys() {
+            may_establish.insert(may_template(vn, fact));
+        }
+        match body.terminator() {
+            Terminator::Return(value) => {
+                let mut exit: BTreeMap<FactKey, Triggers> = BTreeMap::new();
+                for (fact, origins) in &state.facts {
+                    let triggers = exit.entry(fact.clone()).or_default();
+                    for incoming in origins.values() {
+                        triggers.extend(incoming.iter().cloned());
+                    }
+                }
+                establishes = Some(match establishes {
+                    None => exit,
+                    Some(mut left) => {
+                        left.retain(|fact, triggers| match exit.get(fact) {
+                            Some(more) => {
+                                triggers.extend(more.iter().cloned());
+                                true
+                            }
+                            None => false,
+                        });
+                        left
+                    }
+                });
+                let returned = value
+                    .as_ref()
+                    .and_then(|operand| value_at(vn, point, operand));
+                match (value, returned) {
+                    (None, _) | (Some(Operand::Const(_)), _) => {}
+                    (Some(_), Some(id)) => {
+                        if let Some(root) = root_of(vn, id) {
+                            if !matches!(root, Root::Const(_)) {
+                                fresh_result = false;
+                                aliasing_result = true;
+                            }
+                            if root.param().is_some() {
+                                escapes.insert(root);
+                            }
+                        } else if !(fresh_alloc(function, vn, id)
+                            && !vn.is_escaped_at_exit(block, id))
+                        {
+                            fresh_result = false;
+                            if !fresh_def(function, vn, id) {
+                                escape_all_params = true;
+                                aliasing_result = true;
+                            }
+                        }
+                    }
+                    (Some(_), None) => {
+                        fresh_result = false;
+                        escape_all_params = true;
+                        aliasing_result = true;
+                    }
+                }
+            }
+            Terminator::Throw(_) | Terminator::Unknown(_) => may_throw = true,
+            _ => {}
+        }
+    }
+
+    if escape_all_params {
+        escapes.extend(all_params(function));
+    }
+    // Every escaped parameter is reachable from the escaped heap.
+    reach.params.extend(escapes.iter().filter_map(Root::param));
+    if aliasing_result {
+        return BehaviorSummary::unknown(
+            function.key().clone(),
+            BTreeSet::from([UnknownCause::InterproceduralNotSupported]),
+        );
+    }
+    if reach_all_params {
+        reach
+            .params
+            .extend(all_params(function).filter_map(|root| root.param()));
+    }
+    let mut establishes_on_normal_exit = BTreeMap::new();
+    for (fact, triggers) in establishes.unwrap_or_default() {
+        match template(vn, &fact) {
+            Some(template) => {
+                establishes_on_normal_exit.insert(template, triggers);
+            }
+            None => {
+                may_establish.insert(may_template(vn, &fact));
+            }
+        }
+    }
+    BehaviorSummary {
+        key: function.key().clone(),
+        coverage: Coverage::Complete,
+        unknown_causes,
+        establishes_on_normal_exit,
+        may_establish,
+        opaque_reach: reach,
+        writes,
+        escapes,
+        clobbers_escaped,
+        fresh_result,
+        may_effects: Default::default(),
+        may_throw,
+        awaits,
+        runs_to_completion: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use veryn_core::id::{RepoPath, SemanticKey, SiteKey, SiteKind};
+    use veryn_core::ir::{
+        Callee, ConstValue, Field, FunctionBuilder, FunctionIr, Instr, OpaqueReason, Operand,
+        Terminator, UnsupportedReason,
+    };
+
+    use super::{Summaries, summarize, summarize_one};
+    use crate::policy::{self, Policy};
+
+    fn policy() -> Policy {
+        policy::parse(concat!(
+            "schema_version = 0\n[[entrypoint]]\nmatch = { file = \"src/t.ts\", export = \"run\" }\n",
+            "principal = \"param:0\"\n[[guard]]\ncallee = { import = \"./auth\", name = \"requirePublisher\" }\n",
+            "kind = \"async_throws\"\nestablishes = { pred = \"Publisher\", args = [\"arg:0\", \"arg:1\"] }\n",
+            "[[sink]]\ncallee = { import = \"./store\", name = \"publish\" }\naction = \"publish\"\nresource = \"arg:0\"\n",
+        ))
+        .unwrap()
+    }
+
+    fn key(symbol: &str) -> SemanticKey {
+        SemanticKey::new(RepoPath::new("src/t.ts").unwrap(), symbol, 0).unwrap()
+    }
+
+    /// A one-block helper `h(w)` whose body is `step`, ending in `term`
+    /// (a `return` of the constant 1 when `term` is `None`).
+    fn helper(step: &str, term: Option<Terminator>) -> FunctionIr {
+        let k = key("h");
+        let mut b = FunctionBuilder::new(k.clone());
+        let w = b.param("w");
+        let t = b.temp();
+        let bb = b.entry();
+        match step {
+            "none" => {
+                b.push(
+                    bb,
+                    Instr::Assign {
+                        dst: t,
+                        src: Operand::Const(ConstValue::Num("1".to_owned())),
+                    },
+                );
+            }
+            "call" => {
+                b.push(
+                    bb,
+                    Instr::Call {
+                        dst: t,
+                        callee: Callee::Opaque {
+                            reason: OpaqueReason::UnresolvedGlobal,
+                            name: "f".to_owned(),
+                            receiver: None,
+                        },
+                        args: Vec::new(),
+                        site: SiteKey::new(k.clone(), SiteKind::Call, "f", 0),
+                    },
+                );
+            }
+            "read" => {
+                b.push(
+                    bb,
+                    Instr::FieldRead {
+                        dst: t,
+                        obj: Operand::Local(w),
+                        field: Field::new("x"),
+                    },
+                );
+            }
+            _ => unreachable!(),
+        }
+        b.terminate(
+            bb,
+            term.unwrap_or(Terminator::Return(Some(Operand::Local(t)))),
+        );
+        b.finish().unwrap()
+    }
+
+    /// `may_throw` is set by a call, a field access, a throw or an Unknown
+    /// terminator, and only a body with none of them clears it.
+    #[test]
+    fn summary_may_throw_field() {
+        let policy = policy();
+        let none = Summaries::default();
+        let cases = [
+            ("none", None, false),
+            ("call", None, true),
+            ("read", None, true),
+            (
+                "none",
+                Some(Terminator::Throw(Operand::Const(ConstValue::Num(
+                    "1".to_owned(),
+                )))),
+                true,
+            ),
+            (
+                "none",
+                Some(Terminator::Unknown(UnsupportedReason::ExceptionHandling)),
+                true,
+            ),
+        ];
+        for (step, term, expected) in cases {
+            let function = helper(step, term.clone());
+            let summary = summarize_one(&function, &policy, &none);
+            assert_eq!(summary.may_throw, expected, "{step} {term:?}");
+        }
+    }
+
+    /// One summary per eligible helper, and summarizing the same functions
+    /// in either order gives identical summaries.
+    #[test]
+    fn summaries_are_one_per_helper_and_order_independent() {
+        let policy = policy();
+        let a = helper("call", None);
+        let b = {
+            let k = key("g");
+            let mut b = FunctionBuilder::new(k);
+            let w = b.param("w");
+            let t = b.temp();
+            let bb = b.entry();
+            b.push(
+                bb,
+                Instr::FieldRead {
+                    dst: t,
+                    obj: Operand::Local(w),
+                    field: Field::new("y"),
+                },
+            );
+            b.terminate(bb, Terminator::Return(None));
+            b.finish().unwrap()
+        };
+        let forward = summarize(&[&a, &b], &policy);
+        let reverse = summarize(&[&b, &a], &policy);
+        assert_eq!(forward.iter().count(), 2);
+        for function in [&a, &b] {
+            let callee = Callee::Local(function.key().clone());
+            assert!(
+                forward.get(&callee).is_some_and(|s| !s.is_unknown()),
+                "{callee:?}"
+            );
+        }
+        assert_eq!(
+            forward.iter().collect::<Vec<_>>(),
+            reverse.iter().collect::<Vec<_>>()
+        );
+    }
+}
