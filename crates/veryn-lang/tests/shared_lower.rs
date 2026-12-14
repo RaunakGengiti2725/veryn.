@@ -26,7 +26,53 @@ fn unit(g: Grammar, ts: &str, py: &str) -> Lowered {
     let bytes = if g == Python { py } else { ts }.as_bytes();
     let path = RepoPath::new("src/demo").unwrap();
     let u = lower(g, &path, bytes).unwrap();
-    assert_eq!(u.inventory, scope::resolve(g, &path, bytes).unwrap());
+    // D722: lowering may re-key a call to the name of its import binding. The
+    // inventory must still equal the scope inventory, except that a re-keyed
+    // call keeps its function and kind, and its lowered site has an import
+    // callee whose selected name equals the new hint.
+    let mut expect = scope::resolve(g, &path, bytes).unwrap();
+    let (got, want) = (
+        &u.inventory.mapped.index.calls,
+        &mut expect.mapped.index.calls,
+    );
+    assert_eq!(got.len(), want.len());
+    for (i, (c, w)) in got.iter().zip(want.iter_mut()).enumerate() {
+        if c.key == w.key {
+            continue;
+        }
+        assert_eq!(c.key.function(), w.key.function(), "call {i}");
+        assert_eq!(c.key.kind(), w.key.kind(), "call {i}");
+        let callee = u.sites[i].and_then(|(b, at)| {
+            match u.bodies[b]
+                .ir
+                .block(at.block)?
+                .instrs()
+                .get(at.index as usize)
+            {
+                Some(Instr::Call { callee, .. }) => Some(callee),
+                _ => None,
+            }
+        });
+        let Some(Callee::Import {
+            imported_name,
+            member_path,
+            ..
+        }) = callee
+        else {
+            panic!(
+                "call {i} re-keyed to {:?} without an import callee: {callee:?}",
+                c.key
+            );
+        };
+        let name = member_path
+            .last()
+            .map_or(imported_name.as_str(), Field::as_str);
+        assert_eq!(c.key.callee_hint(), name, "call {i}");
+        w.key = c.key.clone();
+    }
+    let keys: std::collections::BTreeSet<_> = got.iter().map(|c| &c.key).collect();
+    assert_eq!(keys.len(), got.len(), "duplicate call keys after re-keying");
+    assert_eq!(u.inventory, expect);
     u
 }
 fn body(u: &Lowered, n: usize) -> &Body {

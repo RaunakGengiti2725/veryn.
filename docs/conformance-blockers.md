@@ -186,11 +186,8 @@ Generated from fixtures/conformance/matrix.tsv. Do not edit by hand.
 
 ## tree-sitter/javascript
 
-- dynamic_call: Failed. paired controls not passed: shadowed_check (round 2)
-- imported_check: Failed. proof origin is not the bound checker
 - loader_equal: Failed. verdict StaticCandidate, expected EstablishedUnderModel
 - loader_other: Failed. paired controls not passed: loader_equal
-- shadowed_check: Failed. paired controls not passed: imported_check
 
 ## tree-sitter/kotlin
 
@@ -263,13 +260,10 @@ Generated from fixtures/conformance/matrix.tsv. Do not edit by hand.
 
 ## tree-sitter/python
 
-- dynamic_call: Failed. paired controls not passed: shadowed_check (round 2)
 - failure_exits: Failed. verdict Unknown, expected EstablishedUnderModel
 - failure_swallowed: Failed. verdict Unknown, expected StaticCandidate
-- imported_check: Failed. proof origin is not the bound checker
 - loader_equal: Failed. verdict StaticCandidate, expected EstablishedUnderModel
 - loader_other: Failed. paired controls not passed: loader_equal
-- shadowed_check: Failed. paired controls not passed: imported_check
 
 ## tree-sitter/ruby
 
@@ -365,19 +359,13 @@ Generated from fixtures/conformance/matrix.tsv. Do not edit by hand.
 
 ## tree-sitter/tsx
 
-- dynamic_call: Failed. paired controls not passed: shadowed_check (round 2)
-- imported_check: Failed. proof origin is not the bound checker
 - loader_equal: Failed. verdict StaticCandidate, expected EstablishedUnderModel
 - loader_other: Failed. paired controls not passed: loader_equal
-- shadowed_check: Failed. paired controls not passed: imported_check
 
 ## tree-sitter/typescript
 
-- dynamic_call: Failed. paired controls not passed: shadowed_check (round 2)
-- imported_check: Failed. proof origin is not the bound checker
 - loader_equal: Failed. verdict StaticCandidate, expected EstablishedUnderModel
 - loader_other: Failed. paired controls not passed: loader_equal
-- shadowed_check: Failed. paired controls not passed: imported_check
 
 ## oxc/typescript
 

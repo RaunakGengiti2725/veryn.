@@ -589,8 +589,8 @@ fn matrix_all_lanes() {
     assert_eq!(
         counts(&rows),
         BTreeMap::from([
-            (State::Passed, 76),
-            (State::Failed, 122),
+            (State::Passed, 88),
+            (State::Failed, 110),
             (State::Unsupported, 2),
             (State::NotRun, 200)
         ]),
@@ -3412,8 +3412,8 @@ const SHARED_MEASURED: [(&str, &str, State, &str); 60] = [
     (
         "tree-sitter/python",
         "dynamic_call",
-        State::Failed,
-        "paired controls not passed: shadowed_check (round 2)",
+        State::Passed,
+        "exact causes",
     ),
     (
         "tree-sitter/python",
@@ -3430,8 +3430,8 @@ const SHARED_MEASURED: [(&str, &str, State, &str); 60] = [
     (
         "tree-sitter/python",
         "imported_check",
-        State::Failed,
-        "proof origin is not the bound checker",
+        State::Passed,
+        "proof at the bound checker",
     ),
     (
         "tree-sitter/python",
@@ -3466,8 +3466,8 @@ const SHARED_MEASURED: [(&str, &str, State, &str); 60] = [
     (
         "tree-sitter/python",
         "shadowed_check",
-        State::Failed,
-        "paired controls not passed: imported_check",
+        State::Passed,
+        "exact causes",
     ),
     (
         "tree-sitter/python",
@@ -3532,8 +3532,8 @@ const SHARED_MEASURED: [(&str, &str, State, &str); 60] = [
     (
         "tree-sitter/tsx",
         "dynamic_call",
-        State::Failed,
-        "paired controls not passed: shadowed_check (round 2)",
+        State::Passed,
+        "exact causes",
     ),
     (
         "tree-sitter/tsx",
@@ -3550,8 +3550,8 @@ const SHARED_MEASURED: [(&str, &str, State, &str); 60] = [
     (
         "tree-sitter/tsx",
         "imported_check",
-        State::Failed,
-        "proof origin is not the bound checker",
+        State::Passed,
+        "proof at the bound checker",
     ),
     (
         "tree-sitter/tsx",
@@ -3586,8 +3586,8 @@ const SHARED_MEASURED: [(&str, &str, State, &str); 60] = [
     (
         "tree-sitter/tsx",
         "shadowed_check",
-        State::Failed,
-        "paired controls not passed: imported_check",
+        State::Passed,
+        "exact causes",
     ),
     (
         "tree-sitter/tsx",
@@ -3652,8 +3652,8 @@ const SHARED_MEASURED: [(&str, &str, State, &str); 60] = [
     (
         "tree-sitter/typescript",
         "dynamic_call",
-        State::Failed,
-        "paired controls not passed: shadowed_check (round 2)",
+        State::Passed,
+        "exact causes",
     ),
     (
         "tree-sitter/typescript",
@@ -3670,8 +3670,8 @@ const SHARED_MEASURED: [(&str, &str, State, &str); 60] = [
     (
         "tree-sitter/typescript",
         "imported_check",
-        State::Failed,
-        "proof origin is not the bound checker",
+        State::Passed,
+        "proof at the bound checker",
     ),
     (
         "tree-sitter/typescript",
@@ -3706,8 +3706,8 @@ const SHARED_MEASURED: [(&str, &str, State, &str); 60] = [
     (
         "tree-sitter/typescript",
         "shadowed_check",
-        State::Failed,
-        "paired controls not passed: imported_check",
+        State::Passed,
+        "exact causes",
     ),
     (
         "tree-sitter/typescript",
@@ -3833,7 +3833,7 @@ fn shared_lanes_ignore_expectation_fields() {
 /// Every lane difference among the connected lanes on the reviewed corpus:
 /// (lane, other lane, scenario, this "state, verdict", other "state, verdict",
 /// evidence naming an in-repo test and row).
-const TREE_SITTER_DISAGREEMENTS: [(&str, &str, &str, &str, &str, &str); 5] = [
+const TREE_SITTER_DISAGREEMENTS: [(&str, &str, &str, &str, &str, &str); 2] = [
     (
         "tree-sitter/python",
         "tree-sitter/typescript",
@@ -3849,30 +3849,6 @@ const TREE_SITTER_DISAGREEMENTS: [(&str, &str, &str, &str, &str, &str); 5] = [
         "Failed, Unknown",
         "Passed, StaticCandidate",
         "shared_lanes_twin_triggers tree-sitter/python py-try-swallowed failure_swallowed: with every other twin edit applied, the Python try statement alone leaves failure_swallowed Unknown with exact causes [UnsupportedConstruct] (a gap confined to its own function, so straight proves); the shared route does not lower this Python try/except, while the TypeScript lane lowers its try/catch",
-    ),
-    (
-        "tree-sitter/typescript",
-        "oxc/typescript",
-        "dynamic_call",
-        "Failed, Unknown",
-        "Passed, Unknown",
-        "shared_lanes_twin_triggers tree-sitter/typescript ts-computed-call dynamic_call: the computed call alone gives every obligation in the file UnsupportedConstruct instead of the exact causes; route precision",
-    ),
-    (
-        "tree-sitter/typescript",
-        "oxc/typescript",
-        "imported_check",
-        "Failed, EstablishedUnderModel",
-        "Passed, EstablishedUnderModel",
-        "shared_lanes_twin_rows tree-sitter/typescript imported_check: the twin proves, but route precision: the shared FactOrigin names the local alias, not the resolved import",
-    ),
-    (
-        "tree-sitter/typescript",
-        "oxc/typescript",
-        "shadowed_check",
-        "Failed, Unknown",
-        "Passed, Unknown",
-        "shared_lanes_twin_triggers tree-sitter/typescript ts-shadow-local shadowed_check: with only the shadowing local left this row reports its own cause, DynamicCall; on the reviewed text the computed call and the shadowing local add file-wide causes",
     ),
 ];
 
@@ -4192,7 +4168,7 @@ const TWIN_MEASURED: [(&str, &str, State, &str); 60] = [
         "tree-sitter/python",
         "imported_check",
         State::Failed,
-        "proof origin is not the bound checker",
+        "paired controls not passed: shadowed_check (round 2)",
     ),
     (
         "tree-sitter/python",
@@ -4228,7 +4204,7 @@ const TWIN_MEASURED: [(&str, &str, State, &str); 60] = [
         "tree-sitter/python",
         "shadowed_check",
         State::Failed,
-        "paired controls not passed: dynamic_call, imported_check",
+        "paired controls not passed: dynamic_call",
     ),
     (
         "tree-sitter/python",
@@ -4312,7 +4288,7 @@ const TWIN_MEASURED: [(&str, &str, State, &str); 60] = [
         "tree-sitter/tsx",
         "imported_check",
         State::Failed,
-        "proof origin is not the bound checker",
+        "paired controls not passed: shadowed_check (round 2)",
     ),
     (
         "tree-sitter/tsx",
@@ -4348,7 +4324,7 @@ const TWIN_MEASURED: [(&str, &str, State, &str); 60] = [
         "tree-sitter/tsx",
         "shadowed_check",
         State::Failed,
-        "paired controls not passed: dynamic_call, imported_check",
+        "paired controls not passed: dynamic_call",
     ),
     (
         "tree-sitter/tsx",
@@ -4432,7 +4408,7 @@ const TWIN_MEASURED: [(&str, &str, State, &str); 60] = [
         "tree-sitter/typescript",
         "imported_check",
         State::Failed,
-        "proof origin is not the bound checker",
+        "paired controls not passed: shadowed_check (round 2)",
     ),
     (
         "tree-sitter/typescript",
@@ -4468,7 +4444,7 @@ const TWIN_MEASURED: [(&str, &str, State, &str); 60] = [
         "tree-sitter/typescript",
         "shadowed_check",
         State::Failed,
-        "paired controls not passed: dynamic_call, imported_check",
+        "paired controls not passed: dynamic_call",
     ),
     (
         "tree-sitter/typescript",
@@ -4641,8 +4617,8 @@ const TWIN_TRIGGERS: [Trigger; 19] = [
         "ts-computed-call",
         "tree-sitter/typescript",
         "dynamic_call",
-        State::Failed,
-        "paired controls not passed: shadowed_check (round 2)",
+        State::Passed,
+        "exact causes",
         "Unknown",
         &["DynamicCall"],
     ),
@@ -4660,7 +4636,7 @@ const TWIN_TRIGGERS: [Trigger; 19] = [
         "tree-sitter/typescript",
         "shadowed_check",
         State::Failed,
-        "paired controls not passed: dynamic_call, imported_check",
+        "paired controls not passed: dynamic_call",
         "Unknown",
         &["DynamicCall"],
     ),
@@ -4677,8 +4653,8 @@ const TWIN_TRIGGERS: [Trigger; 19] = [
         "tsx-computed-call",
         "tree-sitter/tsx",
         "dynamic_call",
-        State::Failed,
-        "paired controls not passed: shadowed_check (round 2)",
+        State::Passed,
+        "exact causes",
         "Unknown",
         &["DynamicCall"],
     ),
@@ -4696,7 +4672,7 @@ const TWIN_TRIGGERS: [Trigger; 19] = [
         "tree-sitter/tsx",
         "shadowed_check",
         State::Failed,
-        "paired controls not passed: dynamic_call, imported_check",
+        "paired controls not passed: dynamic_call",
         "Unknown",
         &["DynamicCall"],
     ),
@@ -4758,8 +4734,8 @@ const TWIN_TRIGGERS: [Trigger; 19] = [
         "py-computed-call",
         "tree-sitter/python",
         "dynamic_call",
-        State::Failed,
-        "paired controls not passed: shadowed_check (round 2)",
+        State::Passed,
+        "exact causes",
         "Unknown",
         &["DynamicCall"],
     ),
@@ -4777,7 +4753,7 @@ const TWIN_TRIGGERS: [Trigger; 19] = [
         "tree-sitter/python",
         "shadowed_check",
         State::Failed,
-        "paired controls not passed: dynamic_call, imported_check",
+        "paired controls not passed: dynamic_call",
         "Unknown",
         &["DynamicCall"],
     ),
@@ -5247,8 +5223,8 @@ const WAVE1_MEASURED: [(&str, &str, State, &str); 120] = [
     (
         "tree-sitter/javascript",
         "dynamic_call",
-        State::Failed,
-        "paired controls not passed: shadowed_check (round 2)",
+        State::Passed,
+        "exact causes",
     ),
     (
         "tree-sitter/javascript",
@@ -5265,8 +5241,8 @@ const WAVE1_MEASURED: [(&str, &str, State, &str); 120] = [
     (
         "tree-sitter/javascript",
         "imported_check",
-        State::Failed,
-        "proof origin is not the bound checker",
+        State::Passed,
+        "proof at the bound checker",
     ),
     (
         "tree-sitter/javascript",
@@ -5301,8 +5277,8 @@ const WAVE1_MEASURED: [(&str, &str, State, &str); 120] = [
     (
         "tree-sitter/javascript",
         "shadowed_check",
-        State::Failed,
-        "paired controls not passed: imported_check",
+        State::Passed,
+        "exact causes",
     ),
     (
         "tree-sitter/javascript",
@@ -5697,7 +5673,7 @@ fn connected_lanes_never_prove_a_non_proof_case() {
 /// Every wave-1 lane difference against tree-sitter/typescript in state or
 /// verdict class: (lane, scenario, this "state, verdict", typescript
 /// "state, verdict", evidence naming an in-repo test and row).
-const WAVE1_DISAGREEMENTS: [(&str, &str, &str, &str, &str); 90] = [
+const WAVE1_DISAGREEMENTS: [(&str, &str, &str, &str, &str); 100] = [
     (
         "tree-sitter/csharp",
         "alias",
@@ -5721,6 +5697,13 @@ const WAVE1_DISAGREEMENTS: [(&str, &str, &str, &str, &str); 90] = [
     ),
     (
         "tree-sitter/csharp",
+        "dynamic_call",
+        "Failed, Unknown",
+        "Passed, Unknown",
+        "shared_reports_never_prove_below_a_non_proof_entry tree-sitter/csharp dynamic_call: the csharp lane reports Unknown on this scenario and never proves; the TypeScript lane reports its measured state since an imported callee is matched by its imported name, so the difference is coverage, not a proof",
+    ),
+    (
+        "tree-sitter/csharp",
         "failure_exits",
         "Failed, Unknown",
         "Passed, EstablishedUnderModel",
@@ -5737,7 +5720,7 @@ const WAVE1_DISAGREEMENTS: [(&str, &str, &str, &str, &str); 90] = [
         "tree-sitter/csharp",
         "imported_check",
         "Failed, Unknown",
-        "Failed, EstablishedUnderModel",
+        "Passed, EstablishedUnderModel",
         "shared_reports_never_prove_below_a_non_proof_entry tree-sitter/csharp imported_check: the csharp lane reports Unknown on this scenario and never proves; the TypeScript lane reports its measured state since subscript callees and shadowing function locals no longer degrade its whole file, so the difference is coverage, not a proof",
     ),
     (
@@ -5774,6 +5757,13 @@ const WAVE1_DISAGREEMENTS: [(&str, &str, &str, &str, &str); 90] = [
         "Failed, Unknown",
         "Passed, StaticCandidate",
         "shared_reports_never_prove_below_a_non_proof_entry tree-sitter/csharp rebound: the csharp lane reports Unknown on this scenario and never proves; the TypeScript lane reports its measured state since subscript callees and shadowing function locals no longer degrade its whole file, so the difference is coverage, not a proof",
+    ),
+    (
+        "tree-sitter/csharp",
+        "shadowed_check",
+        "Failed, Unknown",
+        "Passed, Unknown",
+        "shared_reports_never_prove_below_a_non_proof_entry tree-sitter/csharp shadowed_check: the csharp lane reports Unknown on this scenario and never proves; the TypeScript lane reports its measured state since an imported callee is matched by its imported name, so the difference is coverage, not a proof",
     ),
     (
         "tree-sitter/csharp",
@@ -5847,6 +5837,13 @@ const WAVE1_DISAGREEMENTS: [(&str, &str, &str, &str, &str); 90] = [
     ),
     (
         "tree-sitter/go",
+        "dynamic_call",
+        "Failed, Unknown",
+        "Passed, Unknown",
+        "shared_reports_never_prove_below_a_non_proof_entry tree-sitter/go dynamic_call: the go lane reports Unknown on this scenario and never proves; the TypeScript lane reports its measured state since an imported callee is matched by its imported name, so the difference is coverage, not a proof",
+    ),
+    (
+        "tree-sitter/go",
         "failure_exits",
         "Failed, Unknown",
         "Passed, EstablishedUnderModel",
@@ -5863,7 +5860,7 @@ const WAVE1_DISAGREEMENTS: [(&str, &str, &str, &str, &str); 90] = [
         "tree-sitter/go",
         "imported_check",
         "Failed, Unknown",
-        "Failed, EstablishedUnderModel",
+        "Passed, EstablishedUnderModel",
         "shared_reports_never_prove_below_a_non_proof_entry tree-sitter/go imported_check: the go lane reports Unknown on this scenario and never proves; the TypeScript lane reports its measured state since subscript callees and shadowing function locals no longer degrade its whole file, so the difference is coverage, not a proof",
     ),
     (
@@ -5900,6 +5897,13 @@ const WAVE1_DISAGREEMENTS: [(&str, &str, &str, &str, &str); 90] = [
         "Failed, Unknown",
         "Passed, StaticCandidate",
         "shared_reports_never_prove_below_a_non_proof_entry tree-sitter/go rebound: the go lane reports Unknown on this scenario and never proves; the TypeScript lane reports its measured state since subscript callees and shadowing function locals no longer degrade its whole file, so the difference is coverage, not a proof",
+    ),
+    (
+        "tree-sitter/go",
+        "shadowed_check",
+        "Failed, Unknown",
+        "Passed, Unknown",
+        "shared_reports_never_prove_below_a_non_proof_entry tree-sitter/go shadowed_check: the go lane reports Unknown on this scenario and never proves; the TypeScript lane reports its measured state since an imported callee is matched by its imported name, so the difference is coverage, not a proof",
     ),
     (
         "tree-sitter/go",
@@ -5973,6 +5977,13 @@ const WAVE1_DISAGREEMENTS: [(&str, &str, &str, &str, &str); 90] = [
     ),
     (
         "tree-sitter/java",
+        "dynamic_call",
+        "Failed, Unknown",
+        "Passed, Unknown",
+        "shared_reports_never_prove_below_a_non_proof_entry tree-sitter/java dynamic_call: the java lane reports Unknown on this scenario and never proves; the TypeScript lane reports its measured state since an imported callee is matched by its imported name, so the difference is coverage, not a proof",
+    ),
+    (
+        "tree-sitter/java",
         "failure_exits",
         "Failed, Unknown",
         "Passed, EstablishedUnderModel",
@@ -5989,7 +6000,7 @@ const WAVE1_DISAGREEMENTS: [(&str, &str, &str, &str, &str); 90] = [
         "tree-sitter/java",
         "imported_check",
         "Failed, Unknown",
-        "Failed, EstablishedUnderModel",
+        "Passed, EstablishedUnderModel",
         "shared_reports_never_prove_below_a_non_proof_entry tree-sitter/java imported_check: the java lane reports Unknown on this scenario and never proves; the TypeScript lane reports its measured state since subscript callees and shadowing function locals no longer degrade its whole file, so the difference is coverage, not a proof",
     ),
     (
@@ -6026,6 +6037,13 @@ const WAVE1_DISAGREEMENTS: [(&str, &str, &str, &str, &str); 90] = [
         "Failed, Unknown",
         "Passed, StaticCandidate",
         "shared_reports_never_prove_below_a_non_proof_entry tree-sitter/java rebound: the java lane reports Unknown on this scenario and never proves; the TypeScript lane reports its measured state since subscript callees and shadowing function locals no longer degrade its whole file, so the difference is coverage, not a proof",
+    ),
+    (
+        "tree-sitter/java",
+        "shadowed_check",
+        "Failed, Unknown",
+        "Passed, Unknown",
+        "shared_reports_never_prove_below_a_non_proof_entry tree-sitter/java shadowed_check: the java lane reports Unknown on this scenario and never proves; the TypeScript lane reports its measured state since an imported callee is matched by its imported name, so the difference is coverage, not a proof",
     ),
     (
         "tree-sitter/java",
@@ -6099,6 +6117,13 @@ const WAVE1_DISAGREEMENTS: [(&str, &str, &str, &str, &str); 90] = [
     ),
     (
         "tree-sitter/php",
+        "dynamic_call",
+        "Failed, Unknown",
+        "Passed, Unknown",
+        "shared_reports_never_prove_below_a_non_proof_entry tree-sitter/php dynamic_call: the php lane reports Unknown on this scenario and never proves; the TypeScript lane reports its measured state since an imported callee is matched by its imported name, so the difference is coverage, not a proof",
+    ),
+    (
+        "tree-sitter/php",
         "failure_exits",
         "Failed, Unknown",
         "Passed, EstablishedUnderModel",
@@ -6115,7 +6140,7 @@ const WAVE1_DISAGREEMENTS: [(&str, &str, &str, &str, &str); 90] = [
         "tree-sitter/php",
         "imported_check",
         "Failed, Unknown",
-        "Failed, EstablishedUnderModel",
+        "Passed, EstablishedUnderModel",
         "shared_reports_never_prove_below_a_non_proof_entry tree-sitter/php imported_check: the php lane reports Unknown on this scenario and never proves; the TypeScript lane reports its measured state since subscript callees and shadowing function locals no longer degrade its whole file, so the difference is coverage, not a proof",
     ),
     (
@@ -6152,6 +6177,13 @@ const WAVE1_DISAGREEMENTS: [(&str, &str, &str, &str, &str); 90] = [
         "Failed, Unknown",
         "Passed, StaticCandidate",
         "shared_reports_never_prove_below_a_non_proof_entry tree-sitter/php rebound: the php lane reports Unknown on this scenario and never proves; the TypeScript lane reports its measured state since subscript callees and shadowing function locals no longer degrade its whole file, so the difference is coverage, not a proof",
+    ),
+    (
+        "tree-sitter/php",
+        "shadowed_check",
+        "Failed, Unknown",
+        "Passed, Unknown",
+        "shared_reports_never_prove_below_a_non_proof_entry tree-sitter/php shadowed_check: the php lane reports Unknown on this scenario and never proves; the TypeScript lane reports its measured state since an imported callee is matched by its imported name, so the difference is coverage, not a proof",
     ),
     (
         "tree-sitter/php",
@@ -6225,6 +6257,13 @@ const WAVE1_DISAGREEMENTS: [(&str, &str, &str, &str, &str); 90] = [
     ),
     (
         "tree-sitter/ruby",
+        "dynamic_call",
+        "Failed, Unknown",
+        "Passed, Unknown",
+        "shared_reports_never_prove_below_a_non_proof_entry tree-sitter/ruby dynamic_call: the ruby lane reports Unknown on this scenario and never proves; the TypeScript lane reports its measured state since an imported callee is matched by its imported name, so the difference is coverage, not a proof",
+    ),
+    (
+        "tree-sitter/ruby",
         "failure_exits",
         "Failed, Unknown",
         "Passed, EstablishedUnderModel",
@@ -6241,7 +6280,7 @@ const WAVE1_DISAGREEMENTS: [(&str, &str, &str, &str, &str); 90] = [
         "tree-sitter/ruby",
         "imported_check",
         "Failed, Unknown",
-        "Failed, EstablishedUnderModel",
+        "Passed, EstablishedUnderModel",
         "shared_reports_never_prove_below_a_non_proof_entry tree-sitter/ruby imported_check: the ruby lane reports Unknown on this scenario and never proves; the TypeScript lane reports its measured state since subscript callees and shadowing function locals no longer degrade its whole file, so the difference is coverage, not a proof",
     ),
     (
@@ -6278,6 +6317,13 @@ const WAVE1_DISAGREEMENTS: [(&str, &str, &str, &str, &str); 90] = [
         "Failed, Unknown",
         "Passed, StaticCandidate",
         "shared_reports_never_prove_below_a_non_proof_entry tree-sitter/ruby rebound: the ruby lane reports Unknown on this scenario and never proves; the TypeScript lane reports its measured state since subscript callees and shadowing function locals no longer degrade its whole file, so the difference is coverage, not a proof",
+    ),
+    (
+        "tree-sitter/ruby",
+        "shadowed_check",
+        "Failed, Unknown",
+        "Passed, Unknown",
+        "shared_reports_never_prove_below_a_non_proof_entry tree-sitter/ruby shadowed_check: the ruby lane reports Unknown on this scenario and never proves; the TypeScript lane reports its measured state since an imported callee is matched by its imported name, so the difference is coverage, not a proof",
     ),
     (
         "tree-sitter/ruby",
