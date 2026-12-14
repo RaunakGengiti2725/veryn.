@@ -74,6 +74,20 @@ fn binding(parsed: &sql::Parsed, target: &SinkTable) -> Result<(String, u32, boo
     Err(Cause::UnboundResource)
 }
 
+/// The SELECT action of the first joined table that is a policy table. A
+/// joined name matches a policy table exactly or by its last component, so a
+/// schema-qualified join of a policy table fails closed.
+fn joined_policy_action<'r>(parsed: &sql::Parsed, rule: &'r SqlSink) -> Option<&'r String> {
+    parsed.joined().iter().find_map(|joined| {
+        rule.tables.iter().find_map(|(name, table)| {
+            let same = *name == joined.join(".")
+                || name.rsplit('.').next() == joined.last().map(String::as_str);
+            same.then(|| table.action_for.get(&StatementKind::Select))
+                .flatten()
+        })
+    })
+}
+
 fn placeholder(slot: usize) -> Result<u32, Cause> {
     u32::try_from(slot)
         .ok()
@@ -176,6 +190,20 @@ impl Scope<'_> {
             }
         };
         let table = parsed.table().join(".");
+        // A joined policy table's rows are read without a bound key, so the
+        // site stays Unknown, even when the primary table is not a policy
+        // table (the obligation must not vanish).
+        if let Some(joined) = joined_policy_action(&parsed, rule) {
+            let action = rule
+                .tables
+                .get(&table)
+                .and_then(|target| target.action_for.get(&kind(&parsed)))
+                .unwrap_or(joined);
+            causes.insert(Cause::UnsupportedSql);
+            return self
+                .unknown(site, action.clone(), "sql-unbound".into(), causes)
+                .map(Some);
+        }
         let Some(target) = rule.tables.get(&table) else {
             return Ok(None);
         };
