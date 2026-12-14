@@ -5,18 +5,19 @@ mod common;
 
 use std::{
     fs,
-    io::{Read, Write},
+    io::{self, Read, Write},
     os::unix::{
         fs::{DirBuilderExt, FileTypeExt, PermissionsExt, symlink},
         net::{UnixListener, UnixStream},
     },
-    path::Path,
-    sync::mpsc,
-    thread,
+    path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
-use common::{CP01, TIMEOUT, Temp, analyze, request};
+use common::{
+    CP01, TIMEOUT, Temp, analyze,
+    live::{connect, in_background, request, returns_promptly, stop},
+};
 use veryn_daemon::{
     ClientError, Config, ErrorKind, Request, Response, ServeError,
     protocol::{self, MAX_REQUEST_BYTES},
@@ -31,14 +32,26 @@ fn serves(socket: &Path) -> bool {
     matches!(request(socket, analyze(CP01)), Response::Ok(document) if !document.is_empty())
 }
 
-/// Sends raw bytes, half-closes, and returns the daemon's one response. Reading on to
-/// end of stream shows the daemon closed the connection afterwards.
+/// Asserts the daemon has hung up: nothing more comes. When the daemon closes with
+/// input of ours still unread (a second pipelined request, say) macOS ends the stream
+/// and Linux resets it; both mean the same here.
+#[track_caller]
+fn assert_hung_up(stream: &mut UnixStream) {
+    match stream.read(&mut [0]) {
+        Ok(0) => {}
+        Err(error) if error.kind() == io::ErrorKind::ConnectionReset => {}
+        other => panic!("the daemon sent more, or the read failed: {other:?}"),
+    }
+}
+
+/// Sends raw bytes, half-closes, and returns the daemon's one response, having checked
+/// that the daemon closed the connection after it.
 fn raw(socket: &Path, bytes: &[u8]) -> Response {
     let mut stream = connect(socket);
     stream.write_all(bytes).unwrap();
     stream.shutdown(std::net::Shutdown::Write).unwrap();
     let response = protocol::read_response(&mut stream).unwrap();
-    assert_eq!(stream.read(&mut [0]).unwrap(), 0);
+    assert_hung_up(&mut stream);
     response
 }
 
@@ -99,7 +112,8 @@ fn malformed_frames_get_a_typed_error_and_the_daemon_keeps_serving() {
     // Truncated in the header, and in the payload.
     assert!(protocol_error(&socket, b"VRY").starts_with("i/o failure"));
     assert!(protocol_error(&socket, &frame(1, 1, 40, &[0; 10])).starts_with("i/o failure"));
-    // More input than the daemon will drain after refusing it.
+    // Far more input than a socket buffer holds, all of it drained after the refusal
+    // (the drain takes up to 1 MiB), so the answer is not lost to a reset.
     let mut flood = frame(7, 1, 0, &[]);
     flood.resize(MAX_REQUEST_BYTES as usize / 4, 0);
     assert_eq!(
@@ -120,7 +134,7 @@ fn malformed_frames_get_a_typed_error_and_the_daemon_keeps_serving() {
     );
 
     assert!(serves(&socket));
-    daemon.shutdown();
+    stop(daemon);
 }
 
 #[test]
@@ -148,22 +162,19 @@ fn clients_that_vanish_or_stall_do_not_hold_the_daemon() {
     // and is free again.
     let started = Instant::now();
     let mut silent = connect(&socket);
-    let response = protocol::read_response(&mut silent).unwrap();
-    assert!(matches!(
-        response,
+    assert_eq!(
+        protocol::read_response(&mut silent).unwrap(),
         Response::Err {
             kind: ErrorKind::Protocol,
-            ..
+            message: "timed out waiting for the request".to_owned(),
         }
-    ));
+    );
     assert!(started.elapsed() >= Duration::from_millis(200));
     assert!(serves(&socket));
 
     // A silent connection does not delay shutdown beyond the timeout either.
     let _silent = UnixStream::connect(&socket).unwrap();
-    let started = Instant::now();
-    daemon.shutdown();
-    assert!(started.elapsed() < Duration::from_secs(20));
+    stop(daemon);
     assert!(!socket.exists());
 }
 
@@ -186,14 +197,15 @@ fn the_socket_is_private_and_removed_on_shutdown() {
     assert_eq!(mode(&dir.join("d.sock.lock")), 0o600);
     assert!(serves(&socket));
 
-    daemon.shutdown();
+    stop(daemon);
     assert!(fs::symlink_metadata(&socket).is_err());
     assert!(matches!(
         veryn_daemon::request(&socket, &Request::Shutdown, TIMEOUT),
         Err(ClientError::Connect(_))
     ));
     // The path is free again, and dropping a daemon is a shutdown too.
-    drop(serve(&socket, Config::default()).unwrap());
+    let again = serve(&socket, Config::default()).unwrap();
+    returns_promptly(move || drop(again));
     assert!(fs::symlink_metadata(&socket).is_err());
 }
 
@@ -216,32 +228,6 @@ fn a_shutdown_request_ends_wait_and_removes_the_socket() {
         .recv_timeout(Duration::from_secs(10))
         .expect("wait did not return");
     assert!(fs::symlink_metadata(&socket).is_err());
-}
-
-/// Runs `finish` on its own thread; the receiver hears when it has returned. Joining
-/// through a channel keeps a daemon that never stops from hanging the test run.
-fn in_background(finish: impl FnOnce() + Send + 'static) -> mpsc::Receiver<()> {
-    let (sender, receiver) = mpsc::channel();
-    thread::spawn(move || {
-        finish();
-        let _ = sender.send(());
-    });
-    receiver
-}
-
-/// Fails if `finish` has not returned in ten seconds.
-fn returns_promptly(finish: impl FnOnce() + Send + 'static) {
-    in_background(finish)
-        .recv_timeout(Duration::from_secs(10))
-        .expect("the daemon did not stop");
-}
-
-/// A connection whose reads are bounded, so a daemon that never answers fails the
-/// test that asked instead of hanging the run.
-fn connect(socket: &Path) -> UnixStream {
-    let stream = UnixStream::connect(socket).unwrap();
-    stream.set_read_timeout(Some(TIMEOUT)).unwrap();
-    stream
 }
 
 #[test]
@@ -291,7 +277,7 @@ fn requests_in_one_byte_writes_and_pipelined_requests() {
         protocol::read_response(&mut stream).unwrap(),
         Response::Ok(expected.clone())
     );
-    assert_eq!(stream.read(&mut [0]).unwrap(), 0);
+    assert_hung_up(&mut stream);
 
     // One request per connection: the first of two is answered, then the connection
     // is closed. (`raw` reads on to the end of the stream.) A shutdown sent second is
@@ -302,7 +288,7 @@ fn requests_in_one_byte_writes_and_pipelined_requests() {
     protocol::write_request(&mut then_shutdown, &Request::Shutdown).unwrap();
     assert_eq!(raw(&socket, &then_shutdown), Response::Ok(expected));
     assert!(serves(&socket));
-    daemon.shutdown();
+    stop(daemon);
 }
 
 #[test]
@@ -319,9 +305,9 @@ fn a_daemon_whose_socket_file_is_gone_still_holds_the_path() {
         ));
         assert!(fs::symlink_metadata(&socket).is_err());
     }
-    daemon.shutdown();
+    stop(daemon);
     // The lock goes with the daemon.
-    serve(&socket, Config::default()).unwrap().shutdown();
+    stop(serve(&socket, Config::default()).unwrap());
 }
 
 #[test]
@@ -331,7 +317,7 @@ fn shutdown_leaves_a_socket_it_did_not_create() {
     let daemon = serve(&socket, Config::default()).unwrap();
     fs::remove_file(&socket).unwrap();
     let foreign = UnixListener::bind(&socket).unwrap();
-    daemon.shutdown();
+    stop(daemon);
     assert!(
         fs::symlink_metadata(&socket)
             .unwrap()
@@ -359,7 +345,7 @@ fn a_stale_socket_is_replaced() {
     let daemon = serve(&socket, Config::default()).unwrap();
     assert_eq!(mode(&socket), 0o600);
     assert!(serves(&socket));
-    daemon.shutdown();
+    stop(daemon);
 }
 
 #[test]
@@ -374,7 +360,7 @@ fn a_second_daemon_is_refused_and_the_first_is_unharmed() {
         ));
     }
     assert!(serves(&socket));
-    daemon.shutdown();
+    stop(daemon);
 
     // A live listener that holds no lock (its lock file was deleted, say) is detected
     // by connecting, as long as it accepts. One that refuses every probe, with a full
@@ -467,7 +453,7 @@ fn a_lock_path_that_is_not_a_regular_file_is_refused_and_never_followed() {
     fs::write(&lock, "").unwrap();
     let daemon = serve(&socket, Config::default()).unwrap();
     assert!(serves(&socket));
-    daemon.shutdown();
+    stop(daemon);
 }
 
 #[test]
@@ -493,14 +479,98 @@ fn a_directory_that_is_not_private_is_refused() {
         serve(&link.join("d.sock"), Config::default()),
         Err(ServeError::InsecureDirectory)
     ));
-    // Neither is a regular file.
-    let file = temp.0.join("file");
-    fs::write(&file, "").unwrap();
+    // Neither is a regular file, whatever its mode: 0600 has no group or other bits,
+    // so only its not being a directory refuses it.
+    for bits in [0o644, 0o600, 0o700] {
+        let file = temp.0.join(format!("file-{bits:o}"));
+        fs::write(&file, "").unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(bits)).unwrap();
+        assert!(matches!(
+            serve(&file.join("d.sock"), Config::default()),
+            Err(ServeError::InsecureDirectory)
+        ));
+    }
+    assert_eq!(fs::read_dir(&temp.0).unwrap().count(), 7);
+}
+
+/// A directory that is private, but to somebody else. The system has one: root's own
+/// 0700 directory. Its entry can be examined without being able to enter it.
+#[test]
+fn a_private_directory_owned_by_another_user_is_refused() {
+    use std::os::unix::fs::MetadataExt;
+    let temp = Temp::new();
+    let me = fs::metadata(&temp.0).unwrap().uid();
+    if me == 0 {
+        eprintln!("SKIPPED: running as root, which owns every candidate directory");
+        return;
+    }
+    let candidates = [
+        "/private/var/audit",
+        "/private/var/root",
+        "/var/root",
+        "/root",
+    ];
+    let foreign = candidates.iter().map(Path::new).find(|dir| {
+        fs::symlink_metadata(dir)
+            .is_ok_and(|meta| meta.is_dir() && meta.mode() & 0o077 == 0 && meta.uid() != me)
+    });
+    let Some(foreign) = foreign else {
+        eprintln!("SKIPPED: none of {candidates:?} is a 0700 directory of another user");
+        return;
+    };
+    // Its type and mode pass, so it is the owner that refuses it. Without that check
+    // the next step would fail differently, on opening the lock file.
     assert!(matches!(
-        serve(&file.join("d.sock"), Config::default()),
+        serve(&foreign.join("veryn-daemon-test.sock"), Config::default()),
         Err(ServeError::InsecureDirectory)
     ));
-    assert_eq!(fs::read_dir(&temp.0).unwrap().count(), 5);
+}
+
+/// The socket is removed at shutdown by its absolute name, fixed when the daemon
+/// started, so a later change of working directory cannot leave it behind.
+#[test]
+fn a_relative_socket_path_is_made_absolute_once() {
+    let temp = Temp::new();
+    // Up from the working directory to the root, then down to the temp directory.
+    let cwd = std::env::current_dir().unwrap();
+    let mut relative: PathBuf = cwd.ancestors().skip(1).map(|_| "..").collect();
+    relative.push(temp.socket().strip_prefix("/").unwrap());
+    assert!(relative.is_relative());
+    let daemon = match serve(&relative, Config::default()) {
+        Ok(daemon) => daemon,
+        // The detour makes the path longer; it may not fit a socket address here.
+        Err(ServeError::SocketPath(error)) => {
+            eprintln!("SKIPPED: {relative:?} does not fit a socket address ({error})");
+            return;
+        }
+        Err(other) => panic!("{other}"),
+    };
+    assert!(daemon.socket_path().is_absolute());
+    assert_eq!(
+        daemon.socket_path(),
+        std::path::absolute(&relative).unwrap()
+    );
+    // Clients connect by the name the daemon was given. The absolute one keeps the
+    // detour, which is fine for removing a file and too long for an address.
+    assert!(serves(&relative));
+    stop(daemon);
+    assert!(fs::symlink_metadata(temp.socket()).is_err());
+}
+
+/// The CLI refuses an empty root argument as usage; so does the daemon, and the
+/// client does not turn the empty path into its working directory on the way.
+#[test]
+fn an_empty_root_is_a_usage_error_through_the_client_too() {
+    let temp = Temp::new();
+    let daemon = serve(&temp.socket(), Config::default()).unwrap();
+    assert_eq!(
+        request(&temp.socket(), analyze("")),
+        Response::Err {
+            kind: ErrorKind::Usage,
+            message: "root must be an absolute path".to_owned(),
+        }
+    );
+    stop(daemon);
 }
 
 #[test]

@@ -8,169 +8,16 @@ use std::{
     env, fs,
     os::unix::fs::symlink,
     path::{Path, PathBuf},
-    process::{Command, Output, Stdio},
-    sync::OnceLock,
+    process::Command,
     thread,
 };
 
-use common::{CP01, Temp, analyze, request};
+use common::{
+    CP01, FIXTURES, Temp, analyze, assert_same, cli, cli_stdout, copy_tree,
+    live::{request, stop},
+    variants,
+};
 use veryn_daemon::{Analyze, Config, ErrorKind, Format, Response, serve};
-
-const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures");
-
-/// The `veryn` binary, built by the cargo that is running this test.
-///
-/// `CARGO_BIN_EXE_veryn` exists only for the package that owns the binary, and a
-/// binary-only package cannot be a dev-dependency. Asking cargo keeps the comparison
-/// honest: a binary found lying in the target directory could be stale, and under
-/// `-p veryn-daemon` nothing else builds it at all. It is offline and locked: every
-/// dependency was needed to compile this test.
-///
-/// The cost. This is a real build, not a no-op, even under `cargo test --workspace`:
-/// `-p veryn-cli` unifies features differently from a workspace test build, so cargo
-/// recompiles the dependencies whose features differ (about twenty crates and some
-/// tens of seconds, once per target directory and toolchain). It also replaces the
-/// `veryn` file in the target directory. Plain `cargo test` runs one test binary at a
-/// time, so nothing else is using that file then; a runner that runs packages
-/// concurrently (nextest) could catch veryn-cli's own tests mid-replacement.
-fn veryn() -> &'static Path {
-    static BIN: OnceLock<PathBuf> = OnceLock::new();
-    BIN.get_or_init(|| {
-        let cargo = env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
-        let mut build = Command::new(cargo);
-        build
-            .current_dir(env!("CARGO_MANIFEST_DIR"))
-            .args(["build", "--locked", "--offline", "--message-format=json"])
-            .args(["-p", "veryn-cli", "--bin", "veryn"])
-            .stderr(Stdio::inherit());
-        if !cfg!(debug_assertions) {
-            build.arg("--release");
-        }
-        let output = build.output().unwrap();
-        assert!(output.status.success(), "could not build the veryn binary");
-        let messages = String::from_utf8(output.stdout).unwrap();
-        let artifact = messages
-            .lines()
-            .find(|line| line.contains(r#""name":"veryn""#) && line.contains(r#""kind":["bin"]"#))
-            .expect("cargo reported no veryn binary");
-        let (_, rest) = artifact
-            .split_once(r#""executable":""#)
-            .expect("cargo's message names no executable");
-        PathBuf::from(json_string(rest))
-    })
-}
-
-/// Decodes a JSON string body up to its closing quote. A checkout path may hold a
-/// quote or a backslash, which cargo escapes.
-fn json_string(body: &str) -> String {
-    let mut text = String::new();
-    let mut chars = body.chars();
-    loop {
-        match chars
-            .next()
-            .expect("unterminated string in cargo's message")
-        {
-            '"' => return text,
-            '\\' => match chars
-                .next()
-                .expect("unterminated escape in cargo's message")
-            {
-                'b' => text.push('\u{8}'),
-                'f' => text.push('\u{c}'),
-                'n' => text.push('\n'),
-                'r' => text.push('\r'),
-                't' => text.push('\t'),
-                'u' => {
-                    let hex: String = chars.by_ref().take(4).collect();
-                    let unit = u32::from_str_radix(&hex, 16).expect("bad \\u escape");
-                    // A surrogate pair would need two escapes; cargo writes non-ASCII
-                    // characters raw, so one here is a path this helper cannot read.
-                    text.push(char::from_u32(unit).expect("surrogate escape in a path"));
-                }
-                literal @ ('"' | '\\' | '/') => text.push(literal),
-                other => panic!("unknown escape \\{other} in cargo's message"),
-            },
-            plain => text.push(plain),
-        }
-    }
-}
-
-#[test]
-fn cargo_message_paths_are_unescaped() {
-    assert_eq!(
-        json_string(r#"/plain/veryn","fresh":true}"#),
-        "/plain/veryn"
-    );
-    assert_eq!(
-        json_string(r#"/a \"b\" c\\d\/e\u0041\tf/veryn","fresh":true}"#),
-        "/a \"b\" c\\d/eA\tf/veryn"
-    );
-}
-
-fn cli(root: &Path, flags: &[&str]) -> Output {
-    Command::new(veryn())
-        .arg("analyze")
-        .arg(root)
-        .args(flags)
-        .output()
-        .unwrap()
-}
-
-fn cli_stdout(root: &Path, flags: &[&str]) -> Vec<u8> {
-    let output = cli(root, flags);
-    assert!(output.status.success(), "{root:?} {flags:?}: {output:?}");
-    assert!(!output.stdout.is_empty());
-    output.stdout
-}
-
-/// Every option combination the daemon accepts, with the CLI flags that mean the same.
-fn variants(root: &Path) -> Vec<(Analyze, Vec<&'static str>)> {
-    let mut variants = Vec::new();
-    for (format, pretty) in [(Format::Json, false), (Format::JsonPretty, true)] {
-        for coverage in [false, true] {
-            for (threads, count) in [(None, ""), (Some(1), "1"), (Some(3), "3")] {
-                let mut flags = vec!["--format", "json"];
-                if pretty {
-                    flags.push("--pretty");
-                }
-                if coverage {
-                    flags.push("--coverage");
-                }
-                if threads.is_some() {
-                    flags.extend(["--threads", count]);
-                }
-                let request = Analyze {
-                    root: root.to_owned(),
-                    format,
-                    coverage,
-                    threads,
-                };
-                variants.push((request, flags));
-            }
-        }
-    }
-    variants
-}
-
-/// Byte equality, reporting where the two part ways instead of dumping documents.
-#[track_caller]
-fn assert_same(daemon: &[u8], cli: &[u8], context: &str) {
-    if daemon == cli {
-        return;
-    }
-    let at = daemon.iter().zip(cli).take_while(|(a, b)| a == b).count();
-    let excerpt = |bytes: &[u8]| {
-        let (from, to) = (at.saturating_sub(60), bytes.len().min(at + 60));
-        String::from_utf8_lossy(&bytes[from..to]).into_owned()
-    };
-    panic!(
-        "daemon and CLI differ for {context} at byte {at} (lengths {} and {})\n daemon: {:?}\n    cli: {:?}",
-        daemon.len(),
-        cli.len(),
-        excerpt(daemon),
-        excerpt(cli)
-    );
-}
 
 fn assert_parity(socket: &Path, root: &Path) {
     for (analyze, flags) in variants(root) {
@@ -235,20 +82,7 @@ fn fixture_documents_match_the_cli_byte_for_byte() {
             );
         }
     }
-    daemon.shutdown();
-}
-
-fn copy_tree(from: &Path, to: &Path) {
-    fs::create_dir_all(to).unwrap();
-    for entry in fs::read_dir(from).unwrap() {
-        let entry = entry.unwrap();
-        let target = to.join(entry.file_name());
-        if entry.file_type().unwrap().is_dir() {
-            copy_tree(&entry.path(), &target);
-        } else {
-            fs::copy(entry.path(), target).unwrap();
-        }
-    }
+    stop(daemon);
 }
 
 /// The daemon holds nothing over from one request to the next: the same root, edited
@@ -303,7 +137,7 @@ fn a_request_after_an_edit_reflects_the_edit() {
     assert!(unpoliced != second);
     copy_tree(&before, &root);
     assert!(ask(Format::JsonPretty, &["--format", "json", "--pretty"]) == first);
-    daemon.shutdown();
+    stop(daemon);
 }
 
 #[test]
@@ -332,7 +166,7 @@ fn options_change_the_document_and_thread_counts_do_not() {
         assert_eq!(ask(Format::Json, false, Some(threads)), compact);
         assert_eq!(ask(Format::Json, true, Some(threads)), coverage);
     }
-    daemon.shutdown();
+    stop(daemon);
 }
 
 #[test]
@@ -349,7 +183,7 @@ fn a_directory_without_a_policy_gets_the_same_report_as_the_cli() {
     let empty = temp.0.join("empty");
     fs::create_dir(&empty).unwrap();
     assert_parity(&temp.socket(), &empty);
-    daemon.shutdown();
+    stop(daemon);
 }
 
 #[test]
@@ -404,7 +238,7 @@ fn failures_carry_the_cli_exit_code_and_message_and_no_document() {
     }
     assert_eq!(ErrorKind::Runtime as u8, 1);
     assert_eq!(ErrorKind::Usage as u8, 64);
-    daemon.shutdown();
+    stop(daemon);
 }
 
 /// A document far past any socket buffer: this repository's own `crates` directory,
@@ -433,7 +267,7 @@ fn a_large_document_matches_the_cli_byte_for_byte() {
         assert!(document.len() > 256 << 10, "{}", document.len());
         assert_same(&document, &cli_stdout(&root, flags), "the crates directory");
     }
-    daemon.shutdown();
+    stop(daemon);
 }
 
 #[test]
@@ -457,7 +291,7 @@ fn roots_reached_in_odd_ways_get_the_same_answer_as_the_cli() {
             Response::Ok(plain.clone())
         );
     }
-    daemon.shutdown();
+    stop(daemon);
 
     // A root that holds the daemon's own socket directory: the socket and the lock
     // file are part of the tree being captured.
@@ -465,7 +299,7 @@ fn roots_reached_in_odd_ways_get_the_same_answer_as_the_cli() {
     let inside = serve(&run.join("d.sock"), Config::default()).unwrap();
     assert_eq!(assert_same_outcome(&run.join("d.sock"), &project), 0);
     assert_eq!(assert_same_outcome(&run.join("d.sock"), &run), 0);
-    inside.shutdown();
+    stop(inside);
 }
 
 /// Nothing about where a tree lives reaches its document.
@@ -497,7 +331,7 @@ fn the_same_tree_at_two_locations_gets_the_same_bytes_and_no_absolute_path() {
         assert!(!text.contains(&marker));
         assert!(!text.contains("somewhere"));
     }
-    daemon.shutdown();
+    stop(daemon);
 }
 
 #[test]
@@ -530,7 +364,7 @@ fn concurrent_clients_all_get_the_cli_bytes() {
             });
         }
     });
-    daemon.shutdown();
+    stop(daemon);
 }
 
 #[test]
@@ -548,5 +382,5 @@ fn a_relative_root_is_resolved_by_the_client_against_its_own_directory() {
     };
     let expected = cli_stdout(Path::new(CP01), &["--format", "json"]);
     assert_same(&document, &expected, "a relative root");
-    daemon.shutdown();
+    stop(daemon);
 }

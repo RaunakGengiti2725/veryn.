@@ -4,9 +4,15 @@
 
 mod common;
 
-use std::fs;
+use std::{
+    fs, thread,
+    time::{Duration, Instant},
+};
 
-use common::{CP01, Temp, analyze, request};
+use common::{
+    CP01, TIMEOUT, Temp, analyze,
+    live::{request, stop},
+};
 use veryn_daemon::{Config, Response, serve};
 
 /// `/dev/fd` lists this process's open descriptors on macOS and Linux. Listing it
@@ -15,28 +21,45 @@ fn open_descriptors() -> usize {
     fs::read_dir("/dev/fd").unwrap().count()
 }
 
+/// A client has its answer before the worker that sent it has closed its end, so the
+/// count settles a moment after the last response. Waits for it to reach `expected`.
+#[track_caller]
+fn settles_at(expected: usize) {
+    let started = Instant::now();
+    loop {
+        let open = open_descriptors();
+        if open == expected {
+            return;
+        }
+        assert!(
+            started.elapsed() < TIMEOUT,
+            "{open} descriptors open, expected {expected}"
+        );
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
 #[test]
 fn hundreds_of_requests_leave_no_descriptor_open() {
     let temp = Temp::new();
+    // Counted before the daemon exists: the baseline has no connection in it at all.
+    let idle = open_descriptors();
     let daemon = serve(&temp.socket(), Config::default()).unwrap();
-    let round = |requests| {
-        for _ in 0..requests {
-            assert!(matches!(
-                request(&temp.socket(), analyze(CP01)),
-                Response::Ok(document) if !document.is_empty()
-            ));
-            // A failed analysis and a refused frame close their descriptors too.
-            assert!(matches!(
-                request(&temp.socket(), analyze(temp.0.join("missing"))),
-                Response::Err { .. }
-            ));
-        }
-        open_descriptors()
-    };
-    // Anything opened once and kept (thread-local handles, say) is opened by now.
-    let before = round(10);
-    assert_eq!(round(300), before);
-    daemon.shutdown();
-    // The daemon's own listener and lock are gone as well.
-    assert_eq!(open_descriptors(), before - 2);
+    // The listener and the lock file.
+    let serving = idle + 2;
+    settles_at(serving);
+    for _ in 0..300 {
+        assert!(matches!(
+            request(&temp.socket(), analyze(CP01)),
+            Response::Ok(document) if !document.is_empty()
+        ));
+        // A failed analysis closes its descriptors too.
+        assert!(matches!(
+            request(&temp.socket(), analyze(temp.0.join("missing"))),
+            Response::Err { .. }
+        ));
+    }
+    settles_at(serving);
+    stop(daemon);
+    settles_at(idle);
 }
