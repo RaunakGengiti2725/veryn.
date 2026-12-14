@@ -2,6 +2,10 @@ use super::{Grammar, Kind, Role, Rule, VERSION, admission, rules};
 use std::{collections::BTreeSet, sync::OnceLock};
 use tree_sitter::Query;
 
+mod javascript;
+mod php;
+mod ruby;
+
 /// Static mapping format. A language module under `shared/adapters/<id>.rs`
 /// exports `pub(super) static ADAPTER: Adapter`. Only the engine registers it.
 /// No callbacks. Optional hooks are data in that module or its hooks.rs.
@@ -94,6 +98,9 @@ pub fn adapter(grammar: Grammar) -> Option<&'static Adapter> {
                 Grammar::Typescript | Grammar::Tsx => baseline(TS)?,
                 Grammar::Python => baseline(PY)?,
                 // A language module adds one arm here, e.g. Grammar::Go => go::ADAPTER.
+                Grammar::Javascript => javascript::ADAPTER,
+                Grammar::Php => php::ADAPTER,
+                Grammar::Ruby => ruby::ADAPTER,
                 _ => return None,
             };
             if candidate.grammar != grammar || private_shape(&candidate) {

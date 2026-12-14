@@ -122,3 +122,47 @@ fn run(s: &Shared, corpus: &Corpus, b: &Bindings, case: &Case) -> Result<RouteRe
     shared::report(s.grammar, &path, text.as_bytes(), &parsed, inputs)
         .map_err(|e| format!("shared route error: {e}"))
 }
+
+#[test]
+fn shared_route_unknowns_are_located() {
+    use veryn_core::{evidence::UnknownCause, task::TaskState};
+    let (corpus, catalog, bound) = super::corpus_ok();
+    for s in &LANES {
+        let b = bound.iter().find(|b| b.grammar == s.lane.grammar).unwrap();
+        for id in catalog.sorted_ids() {
+            let c = b.case(id).unwrap();
+            let report = run(s, &corpus, b, c).unwrap();
+            // Another record with the same cause must not mask a missing location.
+            // This corpus has no operation-less table failures.
+            for unknown in &report.unknowns {
+                assert!(
+                    unknown.at.is_some(),
+                    "{} {id} missing location for {unknown:?}",
+                    s.lane.name()
+                );
+            }
+            for f in &report.obligations {
+                let name = f.task.obligation.site.function().qualified_symbol();
+                let TaskState::Unknown(causes) = &f.task.state else {
+                    continue;
+                };
+                for cause in causes.iter() {
+                    // Each case policy names only its own entry. No operation-less
+                    // table failures (module ParseError or FrontendPanic) occur here.
+                    if *cause == UnknownCause::InterproceduralNotSupported {
+                        assert_ne!(name, c.entry, "{} {id} targeted entry", s.lane.name());
+                    } else {
+                        assert!(
+                            report
+                                .unknowns
+                                .iter()
+                                .any(|u| u.cause == *cause && u.at.is_some()),
+                            "{} {id} {name} missing location for {cause:?}",
+                            s.lane.name()
+                        );
+                    }
+                }
+            }
+        }
+    }
+}

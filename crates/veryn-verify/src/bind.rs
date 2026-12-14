@@ -100,7 +100,12 @@ fn entry(policy: &Policy, input: &BindingInput<'_>, key: &SemanticKey) -> Entry 
         roles.insert(&rule.principal);
         result.causes.extend(rule.unsupported_cause());
     }
-    if key.qualified_symbol() == "<module>" || roles.is_empty() {
+    if roles.is_empty()
+        && key.qualified_symbol() != "<module>"
+        && let Some(causes) = input.export_causes.get(key).filter(|c| !c.is_empty())
+    {
+        result.causes.extend(causes);
+    } else if key.qualified_symbol() == "<module>" || roles.is_empty() {
         result
             .causes
             .insert(UnknownCause::InterproceduralNotSupported);

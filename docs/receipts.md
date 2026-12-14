@@ -1,0 +1,51 @@
+# Read a saved analysis
+
+Use `veryn receipts` to see which findings share a state, action and callee.
+Use `veryn explain` to inspect the evidence for one obligation. Both commands
+read a compact or pretty `veryn.analysis/0` JSON file. They neither rerun
+analysis nor change the report.
+
+From the repository root, try the workspace fixture:
+
+```sh
+veryn analyze fixtures/ts/cp01_workspace_family --format json > report.json
+veryn receipts report.json
+veryn explain report.json b3:0eff03c9
+```
+
+The first group points to `renameWrongResource`. The example ID selects a
+different obligation, `renameDynamic`, whose state is `Unknown:DynamicCall`.
+Find IDs in the report's `obligations` array. Supply a full ID or a unique
+prefix with at least eight characters after `b3:`. If the prefix matches
+several obligations, use more characters. The explanation includes the state,
+requirement, stable requirement, slice root, site, evidence IDs, classes,
+checkers and taints.
+
+## Read the group counts
+
+`veryn receipts report.json` shows up to seven groups and three example sites
+per group. Use `veryn receipts report.json --max-groups 20` to see more.
+The limit accepts integers from 1 through 50. For larger reports, read the
+JSON to see every obligation.
+
+Unrecognized states come first, followed by reproduced regressions, reproduced
+violations, conflicts, static candidates, unknowns and unresolved obligations.
+Only `EstablishedUnderModel` and `BoundedCheckCompleted` count as passing
+for this display. They come last. A bounded check covers only its stated
+bounds. Within a severity level, larger groups come first.
+
+The overflow line counts hidden groups, their obligations and how many of
+those obligations are not passing. Check the coverage line even when the
+report has zero obligations. Skipped files, unmodeled sinks, unknown
+functions, incomplete functions and unknown sites can leave work outside the
+groups. The `function(s) not complete` count includes every entry in
+`functions` whose coverage is not `Complete`, even if the entry has no
+coverage label. This count is separate from `coverage.unknown_functions`.
+
+## Exit codes
+
+- `0`: The command displayed the report or obligation. This does not mean
+  that all checks passed.
+- `2`: Check the file, report schema, required fields or obligation ID.
+  Project reports (`veryn.analysis/1`) are not supported.
+- `64`: Check the command arguments and `--max-groups` range.
