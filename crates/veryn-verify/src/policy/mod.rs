@@ -84,6 +84,7 @@ mod digest;
 pub mod model;
 mod parse;
 mod project;
+pub mod selectors;
 pub use project::{
     ProjectPolicy, SyntaxCallee, SyntaxGuard, SyntaxObservation, SyntaxSink, parse_project,
 };
