@@ -191,7 +191,13 @@ fn branch_one_arm() {
         )
         .clone();
         assert!(one_arm.near_misses.is_empty());
-        let r = case(g, &ONE_ARM_ELSE);
+        if g == Python {
+            // SH-TAINT B rule 5: the conditional assignment `marker = 1` is a
+            // lexical gap owned by `run`, so the sink is a gap. The gap-free
+            // twin below keeps the original witness assertions.
+            gap(&case(g, &ONE_ARM_ELSE));
+        }
+        let r = case(g, &ONE_ARM_ELSE_GAP_FREE);
         // The guard sits in the else block here, so the same class comes
         // from the other branch direction.
         let body = misses(
@@ -232,6 +238,13 @@ fn branch_distinct_join() {
     // (D126) in every grammar.
     for g in ALL {
         let r = case(g, &DISTINCT_JOIN);
+        if g == Python {
+            // SH-TAINT B rule 5: the conditional assignments to `target` are
+            // lexical gaps owned by `run`, so the sink is a gap with the same
+            // cause. Python has no gap-free form of this case.
+            gap(&r);
+            continue;
+        }
         never_proves(&r);
         let task = one(&r);
         assert_eq!(
@@ -247,6 +260,14 @@ fn branch_distinct_join() {
 fn branch_path_rebound() {
     for g in ALL {
         let r = case(g, &PATH_REBOUND);
+        if g == Python {
+            // SH-TAINT B rule 5: `doc = draft` inside the arm, and
+            // `target = draft` in REBOUND_THEN_GUARD, are lexical gaps owned
+            // by `run`, so both sinks are gaps. No gap-free Python form.
+            gap(&r);
+            gap(&case(g, &REBOUND_THEN_GUARD));
+            continue;
+        }
         never_proves(&r);
         // A non-proof. The witness has no step at the rebinding assignment
         // (`doc = draft`): it records the true branch decision at the
@@ -644,19 +665,41 @@ const PROOFS: [(&str, &str, &str); 4] = [
     ),
 ];
 
+/// Python probes whose conditional assignment (`doc = draft`, `user = ...`
+/// in an arm) is a lexical gap owned by `run`. SH-TAINT B rule 5 stops the
+/// function there, so the sink is a gap: never a proof, and no longer a
+/// candidate or a proof either. No gap-free Python form exists.
+const PY_RULE5_GAPS: [&str; 4] = [
+    "guard_then_rebind_in_arm",
+    "rebind_principal_before_guard_in_arm",
+    "guard_phi_principal_both_arms_rebound",
+    "rebind_principal_after_guard_in_arm",
+];
+
 /// The lead's branch probes over the same imports and the entry
 /// `run(user, doc, a, b, draft)`. Every non-proof shape is a static
 /// candidate, and every proof cites exactly its guard calls.
 #[test]
 fn branch_lead_probes() {
     for g in ALL {
+        for (name, ts, py) in NON_PROOFS.iter().chain(&PROOFS) {
+            if g == Python && PY_RULE5_GAPS.contains(name) {
+                gap(&source(g, &probe_source(g, ts, py)));
+            }
+        }
         for (name, ts, py) in NON_PROOFS {
+            if g == Python && PY_RULE5_GAPS.contains(&name) {
+                continue;
+            }
             let r = source(g, &probe_source(g, ts, py));
             never_proves(&r);
             assert_eq!(one(&r).state, MISS, "{name} {g:?}");
             assert!(evidence(one(&r)).fact_origins.is_empty(), "{name}");
         }
         for (name, ts, py) in PROOFS {
+            if g == Python && PY_RULE5_GAPS.contains(&name) {
+                continue;
+            }
             let r = source(g, &probe_source(g, ts, py));
             let all = guards(&r, g);
             assert!(!all.is_empty(), "{name}");

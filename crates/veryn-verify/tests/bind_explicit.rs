@@ -75,7 +75,11 @@ fn evidence(f: &Finding) -> &EvidenceBody {
 }
 
 fn unknown(f: &Finding, cause: Cause) {
-    assert_eq!(f.task.state, TaskState::Unknown(vec![cause]));
+    unknown_causes(f, vec![cause]);
+}
+
+fn unknown_causes(f: &Finding, causes: Vec<Cause>) {
+    assert_eq!(f.task.state, TaskState::Unknown(causes));
     let item = evidence(f);
     assert!(item.fact_origins.is_empty());
     assert!(item.path_witness.is_none());
@@ -704,6 +708,22 @@ fn projected_aliases_invalidate_symmetrically_without_creating_proofs() {
                         let code =
                             format!("const p={selection}; {call} {change} {again} save({access})");
                         let result = run(&code, role);
+                        // D724: a projection read from the heap may be the same
+                        // object as another parameter's projection, so a direct
+                        // field write through one bumps the other (VN-2 now
+                        // covers parameters and non-escaped locals, not
+                        // heap-read projections). An opaque call on the sibling
+                        // projection still does not clobber it.
+                        let heap_write =
+                            selection == "other" && !reguard && effect == "obj.id=other;";
+                        if heap_write {
+                            if role == "arg:0" {
+                                unknown(&result, Cause::UnsupportedConstruct);
+                            } else {
+                                assert_eq!(result.task.state, MISS, "{role} {code}");
+                            }
+                            continue;
+                        }
                         assert_eq!(result.task.state == PROOF, expected, "{role} {code}");
                         if !expected && effect.contains("touch") {
                             unknown(&result, Cause::OpaqueCall);
@@ -726,14 +746,17 @@ fn projected_aliases_survive_a_join_but_do_not_cross_siblings() {
         let code = format!("admin(user,ws.row.id); const p=flag ? ws : other; {op}; save(ws.row)");
         assert_ne!(run(&code, "arg:0.id").task.state, PROOF);
     }
-    for op in [
-        "other.row.id=flag",
-        "touch(other.row)",
-        "p.different.id=flag",
-        "touch(p.different)",
-    ] {
+    // An opaque call on a sibling projection does not clobber a projection
+    // that never escaped.
+    for op in ["touch(other.row)", "touch(p.different)"] {
         let code = format!("const p=flag ? ws : other; admin(user,ws.row.id); {op}; save(ws.row)");
         assert_eq!(run(&code, "arg:0.id").task.state, PROOF, "{code}");
+    }
+    // D724: a direct field write through a heap-read projection may reach
+    // any other heap-read projection, so it bumps the guarded one.
+    for op in ["other.row.id=flag", "p.different.id=flag"] {
+        let code = format!("const p=flag ? ws : other; admin(user,ws.row.id); {op}; save(ws.row)");
+        assert_eq!(run(&code, "arg:0.id").task.state, MISS, "{code}");
     }
 }
 
@@ -756,23 +779,34 @@ fn changing_the_epoch_does_not_prove_that_a_saved_row_is_distinct() {
     }
 }
 
+fn assert_unproven_candidate(f: &Finding) {
+    assert_eq!(f.task.state, MISS);
+    let item = evidence(f);
+    assert!(item.fact_origins.is_empty());
+    assert_eq!(
+        item.path_witness.as_ref().unwrap().steps.last().unwrap().at,
+        f.at
+    );
+    assert!(item.near_misses.is_empty());
+}
+
 #[test]
 fn optional_sink_discovery_cannot_authorize_a_call() {
     let text = format!("{HEADER}{SINK}");
-    for (import, call) in [
-        ("{save}", "save?.(w)"),
-        ("{save as persist}", "persist?.(w)"),
-        ("* as db", "db?.save(w)"),
-        ("* as db", "db.save?.(w)"),
-        ("* as db", "db?.['save'](w)"),
-        ("* as db", "db?.save?.(w)"),
-        ("* as db", "(db?.save)(w)"),
+    for (import, call, cause) in [
+        ("{save}", "save?.(w)", Cause::DynamicCall),
+        ("{save as persist}", "persist?.(w)", Cause::DynamicCall),
+        ("* as db", "db?.save(w)", Cause::OpaqueCall),
+        ("* as db", "db.save?.(w)", Cause::OpaqueCall),
+        ("* as db", "db?.['save'](w)", Cause::DynamicCall),
+        ("* as db", "db?.save?.(w)", Cause::OpaqueCall),
+        ("* as db", "(db?.save)(w)", Cause::DynamicCall),
     ] {
         let source = format!(
             "import {import} from './db'; import {{admin}} from './auth';export function run(u,w){{admin(u,w);\n  {call}}}"
         );
         let f = one(&text, &source);
-        unknown(&f, Cause::UnsupportedConstruct);
+        unknown_causes(&f, vec![cause, Cause::UnsupportedConstruct]);
         assert_eq!(f.at.to_string(), "a.ts:2:3");
         assert!(
             analyze(&text, &source.replace("./db", "./different"))
@@ -788,10 +822,14 @@ fn optional_sink_discovery_cannot_authorize_a_call() {
     ] {
         assert!(analyze(&text, source).obligations.is_empty());
     }
-    unknown(
-        &run("admin?.(user,ws); save(ws)", "arg:0"),
-        Cause::UnsupportedConstruct,
-    );
+    let save = run("admin?.(user,ws); save(ws)", "arg:0");
+    assert_unproven_candidate(&save);
+    assert_eq!(save.at.to_string(), "a.ts:3:19");
+    let steps = &evidence(&save).path_witness.as_ref().unwrap().steps;
+    // The true arm of the nullish test skips the optional call.
+    assert_eq!(steps.len(), 2);
+    assert_eq!(steps[0].at.to_string(), "a.ts:3:1");
+    assert_eq!(steps[0].note, "branch true");
     assert_eq!(run("admin(user,ws);save(ws)", "arg:0").task.state, PROOF);
 }
 
@@ -805,7 +843,11 @@ fn optional_call_retains_both_neighbors_and_their_locations() {
     let mut ids = std::collections::BTreeSet::new();
     let mut locations = Vec::new();
     for f in r.obligations {
-        unknown(&f, Cause::UnsupportedConstruct);
+        if f.at.column().get() == 10 {
+            unknown_causes(&f, vec![Cause::DynamicCall, Cause::UnsupportedConstruct]);
+        } else {
+            assert_unproven_candidate(&f);
+        }
         assert!(ids.insert(f.task.id));
         assert_eq!(f.at.line().get(), 3);
         locations.push(f.at.column().get());

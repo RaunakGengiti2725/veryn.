@@ -1,0 +1,633 @@
+//! `veryn comment <diff.json> [--out <path>]`: deterministic Markdown PR-comment
+//! renderer for a `veryn.diff/0` document.
+
+use serde_json::Value;
+use std::{
+    cmp::Reverse,
+    collections::BTreeMap,
+    ffi::OsString,
+    fs,
+    io::{self, Write},
+    path::Path,
+    process::ExitCode,
+};
+
+pub const USAGE: &str = "usage: veryn comment <diff.json> [--out <path>]";
+
+const SCHEMA: &str = "veryn.diff/0";
+const MARKER: &str = "<!-- veryn-comment v1 -->";
+const MARKER_BROKEN: &str = "<! -- veryn-comment v1 -->";
+const CLEAN_SENTENCE: &str =
+    "no lost protections and no new unknowns between these two cold analyses";
+const POLICY_CHANGED_SENTENCE: &str =
+    "policy changed: base and head were analyzed under different policies";
+const EUM: &str = "EstablishedUnderModel";
+const MAX_BYTES: usize = 60_000;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Class {
+    Removed,
+    Added,
+    Lost,
+    Gained,
+    NewUnknown,
+    Changed,
+    Unchanged,
+}
+
+const CLASSES: [Class; 7] = [
+    Class::Removed,
+    Class::Added,
+    Class::Lost,
+    Class::Gained,
+    Class::NewUnknown,
+    Class::Changed,
+    Class::Unchanged,
+];
+
+impl Class {
+    fn parse(name: &str) -> Option<Self> {
+        match name {
+            "removed" => Some(Self::Removed),
+            "added" => Some(Self::Added),
+            "lost" => Some(Self::Lost),
+            "gained" => Some(Self::Gained),
+            "new_unknown" => Some(Self::NewUnknown),
+            "changed" => Some(Self::Changed),
+            "unchanged" => Some(Self::Unchanged),
+            _ => None,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Removed => "removed",
+            Self::Added => "added",
+            Self::Lost => "lost",
+            Self::Gained => "gained",
+            Self::NewUnknown => "new_unknown",
+            Self::Changed => "changed",
+            Self::Unchanged => "unchanged",
+        }
+    }
+}
+
+struct StateDoc {
+    state: String,
+    causes: Vec<String>,
+    at: String,
+    missing: Vec<String>,
+}
+
+impl StateDoc {
+    fn established(&self) -> bool {
+        self.state == EUM
+    }
+
+    fn unknown(&self) -> bool {
+        self.state == "Unknown"
+    }
+
+    fn label(&self) -> String {
+        if self.unknown() {
+            format!("Unknown({})", self.causes.join(","))
+        } else {
+            self.state.clone()
+        }
+    }
+}
+
+struct RequirementDoc {
+    pred: String,
+    principal: Option<String>,
+    action: String,
+    resource: Option<String>,
+}
+
+struct EntryDoc {
+    class: Class,
+    id: String,
+    callee_hint: String,
+    requirement: RequirementDoc,
+    base: Option<StateDoc>,
+    head: Option<StateDoc>,
+}
+
+impl EntryDoc {
+    fn needs_attention(&self) -> bool {
+        match self.class {
+            Class::Removed | Class::Lost | Class::NewUnknown => true,
+            Class::Added => !self.head.as_ref().is_some_and(StateDoc::established),
+            Class::Gained | Class::Changed | Class::Unchanged => false,
+        }
+    }
+
+    fn site(&self) -> &str {
+        self.head
+            .as_ref()
+            .or(self.base.as_ref())
+            .map_or("?", |s| s.at.as_str())
+    }
+}
+
+struct DiffDoc {
+    comparison: String,
+    comparable: bool,
+    complete: bool,
+    policy_changed: bool,
+    policy_attention: bool,
+    attention: u64,
+    base_incomplete: Vec<String>,
+    head_incomplete: Vec<String>,
+    entries: Vec<EntryDoc>,
+}
+
+impl DiffDoc {
+    fn clean(&self) -> bool {
+        self.comparable
+            && self.complete
+            && !self.policy_attention
+            && !self.policy_changed
+            && self.attention == 0
+            && !self.entries.iter().any(EntryDoc::needs_attention)
+    }
+
+    fn count(&self, class: Class) -> usize {
+        self.entries.iter().filter(|e| e.class == class).count()
+    }
+}
+
+struct Options<'a> {
+    input: &'a Path,
+    out: Option<&'a Path>,
+}
+
+fn non_flag_path(arg: &OsString) -> Option<&Path> {
+    (!arg.is_empty() && !arg.as_encoded_bytes().starts_with(b"-")).then(|| Path::new(arg))
+}
+
+fn parse_args(args: &[OsString]) -> Option<Options<'_>> {
+    let [input, rest @ ..] = args else {
+        return None;
+    };
+    let input = non_flag_path(input)?;
+    let out = match rest {
+        [] => None,
+        [flag, path] if flag == "--out" => Some(non_flag_path(path)?),
+        _ => return None,
+    };
+    Some(Options { input, out })
+}
+
+/// Runs `veryn comment`. `args` excludes the leading `comment`.
+pub fn main(args: &[OsString]) -> ExitCode {
+    let Some(options) = parse_args(args) else {
+        eprintln!("{USAGE}");
+        return ExitCode::from(64);
+    };
+    let bytes = match fs::read(options.input) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            eprintln!("veryn: {}: {error}", options.input.display());
+            return ExitCode::from(65);
+        }
+    };
+    let doc = match parse_diff(&bytes) {
+        Ok(doc) => doc,
+        Err(error) => {
+            eprintln!("veryn: {}: {error}", options.input.display());
+            return ExitCode::from(65);
+        }
+    };
+    let rendered = render(&doc);
+    let write_result = match options.out {
+        Some(path) => fs::write(path, rendered.as_bytes()),
+        None => {
+            let mut stdout = io::stdout().lock();
+            stdout
+                .write_all(rendered.as_bytes())
+                .and_then(|()| stdout.flush())
+        }
+    };
+    if let Err(error) = write_result {
+        eprintln!("veryn: {error}");
+        return ExitCode::FAILURE;
+    }
+    ExitCode::SUCCESS
+}
+
+fn req_str<'a>(obj: &'a serde_json::Map<String, Value>, key: &str) -> Result<&'a str, String> {
+    obj.get(key)
+        .and_then(Value::as_str)
+        .ok_or_else(|| format!("missing or invalid string field `{key}`"))
+}
+
+fn req_bool(obj: &serde_json::Map<String, Value>, key: &str) -> Result<bool, String> {
+    obj.get(key)
+        .and_then(Value::as_bool)
+        .ok_or_else(|| format!("missing or invalid boolean field `{key}`"))
+}
+
+fn req_u64(obj: &serde_json::Map<String, Value>, key: &str) -> Result<u64, String> {
+    obj.get(key)
+        .and_then(Value::as_u64)
+        .ok_or_else(|| format!("missing or invalid integer field `{key}`"))
+}
+
+fn req_str_array(obj: &serde_json::Map<String, Value>, key: &str) -> Result<Vec<String>, String> {
+    let arr = obj
+        .get(key)
+        .and_then(Value::as_array)
+        .ok_or_else(|| format!("missing or invalid array field `{key}`"))?;
+    arr.iter()
+        .map(|v| {
+            v.as_str()
+                .map(str::to_owned)
+                .ok_or_else(|| format!("non-string item in `{key}`"))
+        })
+        .collect()
+}
+
+fn opt_str(obj: &serde_json::Map<String, Value>, key: &str) -> Result<Option<String>, String> {
+    match obj.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) => Ok(Some(s.clone())),
+        Some(_) => Err(format!("invalid optional string field `{key}`")),
+    }
+}
+
+fn parse_side_incomplete(
+    obj: &serde_json::Map<String, Value>,
+    key: &str,
+) -> Result<Vec<String>, String> {
+    let Some(side) = obj.get(key) else {
+        return Ok(Vec::new());
+    };
+    let side_obj = side
+        .as_object()
+        .ok_or_else(|| format!("invalid object field `{key}`"))?;
+    match side_obj.get("incomplete") {
+        None | Some(Value::Null) => Ok(Vec::new()),
+        Some(_) => req_str_array(side_obj, "incomplete"),
+    }
+}
+
+fn parse_state(value: &Value, key: &str) -> Result<Option<StateDoc>, String> {
+    match value {
+        Value::Null => Ok(None),
+        Value::Object(obj) => Ok(Some(StateDoc {
+            state: req_str(obj, "state")?.to_owned(),
+            causes: req_str_array(obj, "causes")?,
+            at: req_str(obj, "at")?.to_owned(),
+            missing: req_str_array(obj, "missing")?,
+        })),
+        _ => Err(format!("invalid state object `{key}`")),
+    }
+}
+
+fn parse_entry(value: &Value) -> Result<EntryDoc, String> {
+    let obj = value
+        .as_object()
+        .ok_or_else(|| "entry must be a JSON object".to_owned())?;
+    let class_str = req_str(obj, "class")?;
+    let class = Class::parse(class_str).ok_or_else(|| format!("unknown class `{class_str}`"))?;
+    let id = req_str(obj, "id")?.to_owned();
+    let callee_hint = req_str(obj, "callee_hint")?.to_owned();
+    let req_obj = obj
+        .get("requirement")
+        .and_then(Value::as_object)
+        .ok_or_else(|| "missing or invalid `requirement` object".to_owned())?;
+    let requirement = RequirementDoc {
+        pred: req_str(req_obj, "pred")?.to_owned(),
+        principal: opt_str(req_obj, "principal")?,
+        action: req_str(req_obj, "action")?.to_owned(),
+        resource: opt_str(req_obj, "resource")?,
+    };
+    let base = match obj.get("base") {
+        Some(v) => parse_state(v, "base")?,
+        None => None,
+    };
+    let head = match obj.get("head") {
+        Some(v) => parse_state(v, "head")?,
+        None => None,
+    };
+    Ok(EntryDoc {
+        class,
+        id,
+        callee_hint,
+        requirement,
+        base,
+        head,
+    })
+}
+
+fn parse_diff(bytes: &[u8]) -> Result<DiffDoc, String> {
+    let root: Value = serde_json::from_slice(bytes).map_err(|e| format!("invalid JSON: {e}"))?;
+    let obj = root
+        .as_object()
+        .ok_or_else(|| "top-level JSON value must be an object".to_owned())?;
+    let schema = req_str(obj, "schema")?;
+    if schema != SCHEMA {
+        return Err(format!("expected schema `{SCHEMA}`, got `{schema}`"));
+    }
+    let comparison = req_str(obj, "comparison")?.to_owned();
+    let comparable = req_bool(obj, "comparable")?;
+    let complete = req_bool(obj, "complete")?;
+    let policy_changed = req_bool(obj, "policy_changed")?;
+    let policy_attention = req_bool(obj, "policy_attention")?;
+    let attention = req_u64(obj, "attention")?;
+    let base_incomplete = parse_side_incomplete(obj, "base")?;
+    let head_incomplete = parse_side_incomplete(obj, "head")?;
+    let entries_arr = obj
+        .get("entries")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "missing or invalid array field `entries`".to_owned())?;
+    let entries = entries_arr
+        .iter()
+        .map(parse_entry)
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(DiffDoc {
+        comparison,
+        comparable,
+        complete,
+        policy_changed,
+        policy_attention,
+        attention,
+        base_incomplete,
+        head_incomplete,
+        entries,
+    })
+}
+
+/// Replaces C0 controls (including CR, LF, tab) and U+2028/U+2029 with a single space.
+fn sanitize_controls(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        if ch <= '\u{001F}' || matches!(ch, '\u{2028}' | '\u{2029}') {
+            out.push(' ');
+        } else {
+            out.push(ch);
+        }
+    }
+    while out.contains(MARKER) {
+        out = out.replace(MARKER, MARKER_BROKEN);
+    }
+    out
+}
+
+/// Wraps untrusted report text in a Markdown inline code span whose backtick fence
+/// is strictly longer than any backtick run inside the sanitized value, padded with
+/// one space on each side when the value starts or ends with a backtick.
+fn code_span(raw: &str) -> String {
+    let clean = sanitize_controls(raw);
+    let mut max_run = 0usize;
+    let mut current = 0usize;
+    for byte in clean.bytes() {
+        if byte == b'`' {
+            current += 1;
+            if current > max_run {
+                max_run = current;
+            }
+        } else {
+            current = 0;
+        }
+    }
+    let fence = "`".repeat(max_run + 1);
+    let pad = clean.starts_with('`')
+        || clean.ends_with('`')
+        || (clean.starts_with(' ') && clean.ends_with(' ') && clean.bytes().any(|b| b != b' '));
+    if pad {
+        format!("{fence} {clean} {fence}")
+    } else {
+        format!("{fence}{clean}{fence}")
+    }
+}
+
+fn site_path(at: &str) -> &str {
+    if let Some((before_col, col)) = at.rsplit_once(':')
+        && !col.is_empty()
+        && col.bytes().all(|b| b.is_ascii_digit())
+        && let Some((path, line)) = before_col.rsplit_once(':')
+        && !line.is_empty()
+        && line.bytes().all(|b| b.is_ascii_digit())
+    {
+        return path;
+    }
+    at
+}
+
+fn format_requirement(req: &RequirementDoc) -> String {
+    let mut parts = Vec::with_capacity(4);
+    parts.push(code_span(&req.pred));
+    if let Some(principal) = &req.principal {
+        parts.push(code_span(principal));
+    }
+    parts.push(code_span(&req.action));
+    if let Some(resource) = &req.resource {
+        parts.push(code_span(resource));
+    }
+    parts.join(" ")
+}
+
+fn format_entry_line(entry: &EntryDoc) -> String {
+    let base_state = entry
+        .base
+        .as_ref()
+        .map_or_else(|| "absent".to_owned(), |s| code_span(&s.label()));
+    let head_state = entry
+        .head
+        .as_ref()
+        .map_or_else(|| "absent".to_owned(), |s| code_span(&s.label()));
+    let mut line = format!(
+        "- `{}` {} {} ({}): {} -> {}",
+        entry.class.name(),
+        code_span(entry.site()),
+        code_span(&entry.callee_hint),
+        format_requirement(&entry.requirement),
+        base_state,
+        head_state,
+    );
+    if let Some(head) = &entry.head
+        && !head.missing.is_empty()
+    {
+        let missing: Vec<String> = head.missing.iter().map(|m| code_span(m)).collect();
+        line.push_str(" missing: ");
+        line.push_str(&missing.join("; "));
+    }
+    line.push_str(" (id: ");
+    line.push_str(&code_span(&entry.id));
+    line.push_str(")\n");
+    line
+}
+
+fn format_unknown_line(entry: &EntryDoc, head: &StateDoc) -> String {
+    format!(
+        "- {} {}: {} (class: `{}`, id: {})\n",
+        code_span(&head.at),
+        code_span(&entry.callee_hint),
+        code_span(&head.label()),
+        entry.class.name(),
+        code_span(&entry.id),
+    )
+}
+
+fn cut_line(remaining: usize) -> String {
+    format!("… and {remaining} more (see the full veryn diff JSON)\n")
+}
+
+fn section_min_bytes(sec_header: &str, items: &[String]) -> usize {
+    let min_body = if items.is_empty() {
+        "None.\n".len()
+    } else {
+        cut_line(items.len()).len()
+    };
+    sec_header.len() + min_body
+}
+
+fn render(doc: &DiffDoc) -> String {
+    let mut header = String::new();
+    header.push_str(MARKER);
+    header.push('\n');
+
+    if doc.clean() {
+        header.push_str("## veryn. diff: clean\n\n");
+        header.push_str(CLEAN_SENTENCE);
+        header.push('\n');
+    } else if !doc.comparable {
+        header.push_str("## veryn. diff: not comparable\n\n");
+        header.push_str("Comparison is not comparable; review the full diff JSON.\n");
+    } else if !doc.complete {
+        header.push_str("## veryn. diff: incomplete comparison\n\n");
+        header.push_str("Comparison is incomplete; review the full diff JSON.\n");
+    } else {
+        header.push_str("## veryn. diff: needs attention\n\n");
+        header.push_str("Change needs attention.\n");
+    }
+
+    if doc.policy_changed {
+        header.push_str("\n### Policy changed\n\n");
+        header.push_str(POLICY_CHANGED_SENTENCE);
+        header.push('\n');
+    }
+
+    let counts: Vec<String> = CLASSES
+        .iter()
+        .map(|&class| format!("{}={}", class.name(), doc.count(class)))
+        .collect();
+    header.push_str("\n### Counts\n\n");
+    header.push_str(&counts.join(", "));
+    header.push('\n');
+
+    if !doc.base_incomplete.is_empty() {
+        let reasons: Vec<String> = doc.base_incomplete.iter().map(|r| code_span(r)).collect();
+        header.push_str("Incomplete base: ");
+        header.push_str(&reasons.join(", "));
+        header.push('\n');
+    }
+    if !doc.head_incomplete.is_empty() {
+        let reasons: Vec<String> = doc.head_incomplete.iter().map(|r| code_span(r)).collect();
+        header.push_str("Incomplete head: ");
+        header.push_str(&reasons.join(", "));
+        header.push('\n');
+    }
+
+    header.push_str("\n### Needs attention\n\n");
+
+    let footer = format!("\n### Limits\n\n{}\n", code_span(&doc.comparison));
+
+    let attention_items: Vec<String> = doc
+        .entries
+        .iter()
+        .filter(|e| e.needs_attention())
+        .map(format_entry_line)
+        .collect();
+
+    let gained_items: Vec<String> = doc
+        .entries
+        .iter()
+        .filter(|e| e.class == Class::Gained)
+        .map(format_entry_line)
+        .collect();
+
+    let unknown_items: Vec<String> = doc
+        .entries
+        .iter()
+        .filter_map(|e| {
+            let head = e.head.as_ref()?;
+            head.unknown().then(|| format_unknown_line(e, head))
+        })
+        .collect();
+
+    let mut by_file: BTreeMap<String, usize> = BTreeMap::new();
+    for entry in doc.entries.iter().filter(|e| e.needs_attention()) {
+        *by_file
+            .entry(site_path(entry.site()).to_owned())
+            .or_insert(0) += 1;
+    }
+    let mut reading: Vec<(String, usize)> = by_file.into_iter().collect();
+    reading.sort_by(|a, b| (Reverse(a.1), &a.0).cmp(&(Reverse(b.1), &b.0)));
+    let reading_items: Vec<String> = reading
+        .into_iter()
+        .map(|(path, count)| {
+            let noun = if count == 1 { "item" } else { "items" };
+            format!("- {} ({count} attention {noun})\n", code_span(&path))
+        })
+        .collect();
+
+    let mut out = header;
+    let mut remaining = MAX_BYTES.saturating_sub(out.len() + footer.len());
+
+    let sections: [(&str, &[String]); 4] = [
+        ("", &attention_items),
+        ("\n### Gained\n\n", &gained_items),
+        ("\n### Open unknowns\n\n", &unknown_items),
+        ("\n### Reading order\n\n", &reading_items),
+    ];
+    let min_sizes: [usize; 4] = sections.map(|(h, items)| section_min_bytes(h, items));
+
+    for (sec_idx, (sec_header, items)) in sections.into_iter().enumerate() {
+        let reserve_after: usize = min_sizes[sec_idx + 1..].iter().sum();
+        let budget = remaining.saturating_sub(reserve_after);
+
+        if items.is_empty() {
+            let empty_body = "None.\n";
+            if sec_header.len() + empty_body.len() <= budget {
+                out.push_str(sec_header);
+                out.push_str(empty_body);
+                remaining -= sec_header.len() + empty_body.len();
+            }
+            continue;
+        }
+
+        let total = items.len();
+        let all_cut = cut_line(total);
+        if sec_header.len() + all_cut.len() > budget {
+            continue;
+        }
+        out.push_str(sec_header);
+        remaining -= sec_header.len();
+        let mut section_budget = budget - sec_header.len();
+
+        for (idx, item) in items.iter().enumerate() {
+            let left_after = total - (idx + 1);
+            let needed = if left_after == 0 {
+                item.len()
+            } else {
+                item.len() + cut_line(left_after).len()
+            };
+            if needed <= section_budget {
+                out.push_str(item);
+                remaining -= item.len();
+                section_budget -= item.len();
+            } else {
+                let note = cut_line(total - idx);
+                out.push_str(&note);
+                remaining = remaining.saturating_sub(note.len());
+                break;
+            }
+        }
+    }
+
+    out.push_str(&footer);
+    out
+}

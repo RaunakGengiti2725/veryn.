@@ -1,5 +1,6 @@
 use super::*;
 mod calls;
+mod chain;
 
 fn text<'a>(expr: &Expression<'a>) -> Option<&'a str> {
     match expr.get_inner_expression() {
@@ -18,6 +19,100 @@ fn literal_field(e: &Expression<'_>) -> Option<String> {
         Expression::BooleanLiteral(b) => Some(b.value.to_string()),
         Expression::NullLiteral(_) => Some("null".into()),
         _ => text(e).map(str::to_owned),
+    }
+}
+
+// Whether an initializer yields a value of its own rather than an alias of
+// another binding. An alias could carry an import or another capture behind
+// an opaque read and hide its calls from the index, so it fails closed. A
+// `require(...)` result is linked to the module it loads, so it is an alias
+// of an import and fails closed too (a dynamic `import(...)` is not a call).
+fn own_value(e: &Expression<'_>) -> bool {
+    use Expression as E;
+    let fresh = |e: &Expression<'_>| match e.get_inner_expression() {
+        E::CallExpression(c) => !matches!(
+            c.callee.get_inner_expression(),
+            E::Identifier(i) if i.name == "require"
+        ),
+        E::NewExpression(_) => true,
+        _ => false,
+    };
+    match e.get_inner_expression() {
+        E::CallExpression(_) | E::NewExpression(_) => fresh(e),
+        E::AwaitExpression(a) => fresh(&a.argument),
+        E::StringLiteral(_)
+        | E::NumericLiteral(_)
+        | E::BigIntLiteral(_)
+        | E::BooleanLiteral(_)
+        | E::NullLiteral(_)
+        | E::RegExpLiteral(_) => true,
+        E::TemplateLiteral(t) => t.expressions.is_empty(),
+        _ => false,
+    }
+}
+
+impl Index<'_, '_> {
+    // A read of a binding declared outside the function being lowered. Only
+    // a plain parameter or a plain `const` or `let` with its own value,
+    // declared before this function's text (so out of its temporal dead
+    // zone) and never written anywhere, by assignment or iteration, qualifies.
+    // Anything else keeps the rejection.
+    fn capture_readable(&self, symbol: SymbolId, i: &IdentifierReference<'_>) -> bool {
+        let nodes = self.sem.nodes();
+        let scopes = self.sem.scoping();
+        let Some(owner) = nodes
+            .ancestor_ids(i.node_id.get())
+            .find(|id| self.functions.contains_key(id))
+        else {
+            return false;
+        };
+        let region = nodes.kind(owner).span();
+        // A write anywhere, even outside this function, could store an
+        // import or another capture into the binding before this read.
+        if self.iteration_writes.contains(&symbol)
+            || scopes.get_resolved_references(symbol).any(|r| r.is_write())
+        {
+            return false;
+        }
+        // TypeScript merges a type alias or interface into a value symbol.
+        let mut values = scopes.symbol_declarations(symbol).filter(|&d| {
+            !matches!(
+                nodes.kind(d),
+                AstKind::TSTypeAliasDeclaration(_) | AstKind::TSInterfaceDeclaration(_)
+            )
+        });
+        let (Some(declaration), None) = (values.next(), values.next()) else {
+            return false;
+        };
+        let declared = match nodes.kind(declaration) {
+            AstKind::FormalParameter(p)
+                if p.initializer.is_none()
+                    && matches!(&p.pattern, BindingPattern::BindingIdentifier(b)
+                        if b.symbol_id.get() == Some(symbol)) =>
+            {
+                p.span
+            }
+            AstKind::VariableDeclarator(d) => {
+                let AstKind::VariableDeclaration(v) = nodes.parent_kind(declaration) else {
+                    return false;
+                };
+                let plain = matches!(&d.id, BindingPattern::BindingIdentifier(b)
+                    if b.symbol_id.get() == Some(symbol));
+                if !plain
+                    || v.declare
+                    || !matches!(
+                        v.kind,
+                        VariableDeclarationKind::Const | VariableDeclarationKind::Let
+                    )
+                    || !d.init.as_ref().is_some_and(own_value)
+                {
+                    return false;
+                }
+                d.span
+            }
+            _ => return false,
+        };
+        declared.end <= region.start
     }
 }
 
@@ -120,6 +215,11 @@ impl Context<'_, '_, '_> {
                         self.map
                             .captures
                             .push(self.index.location(scopes.symbol_span(id)));
+                        if self.index.capture_readable(id, i) {
+                            // Its value at this read is unknown here: a fresh
+                            // escaped result, equal to no other read.
+                            return self.unsupported(Reason::Expression, vec![], span);
+                        }
                         return Err(bad);
                     }
                 } else if matches!(i.name.as_str(), "eval" | "Function") {
@@ -154,6 +254,7 @@ impl Context<'_, '_, '_> {
                 }
             }
             E::AssignmentExpression(a) if a.operator.is_assign() => self.assignment(a),
+            E::LogicalExpression(l) if l.operator.is_coalesce() => self.nullish(l),
             E::LogicalExpression(_) | E::ConditionalExpression(_) => self.choice(e),
             E::UnaryExpression(u) if u.operator.is_not() => self.choice(e),
             E::FunctionExpression(f) => self.closure(f.node_id.get(), span, None),
@@ -177,19 +278,29 @@ impl Context<'_, '_, '_> {
             E::BinaryExpression(b) => {
                 let left = self.before(&b.left, span.end)?;
                 let right = self.expr(&b.right)?;
-                if b.operator.as_str() == "+" {
-                    self.non_literal(vec![left, right], span)
-                } else {
-                    self.unsupported(Reason::Expression, vec![left, right], span)
+                match b.operator.as_str() {
+                    "+" => self.non_literal(vec![left, right], span),
+                    // Keep evaluation and its effects, but the operation itself
+                    // does not pass either value to unknown code.
+                    "-" | "*" | "/" | "%" | "**" | "<" | ">" | "<=" | ">=" | "==" | "!="
+                    | "===" | "!==" | "&" | "|" | "^" | "<<" | ">>" | ">>>" => {
+                        self.unsupported(Reason::Expression, vec![], span)
+                    }
+                    _ => self.unsupported(Reason::Expression, vec![left, right], span),
                 }
             }
             E::UnaryExpression(u) if u.operator.is_delete() => Err(bad),
             E::UnaryExpression(u) => {
                 let arg = self.expr(&u.argument)?;
-                self.unsupported(Reason::Expression, vec![arg], span)
+                match u.operator.as_str() {
+                    "-" | "+" | "~" | "typeof" | "void" => {
+                        self.unsupported(Reason::Expression, vec![], span)
+                    }
+                    _ => self.unsupported(Reason::Expression, vec![arg], span),
+                }
             }
             E::YieldExpression(_) => Err((Reason::Generator, span)),
-            E::ChainExpression(_) => Err((Reason::ControlFlow, span)),
+            E::ChainExpression(c) => self.chain(c),
             _ => Err(bad),
         }
     }

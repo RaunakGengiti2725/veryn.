@@ -13,6 +13,7 @@ use veryn_core::ir::{
 use super::closure::Closure;
 use super::loader::Loaders;
 use super::{Argument, FactKey, Facts, State, Triggers, Unsupported};
+use crate::interproc::{BehaviorSummary, Summaries};
 use crate::policy::{
     ArgRole, CalleePattern, ExplicitSink, Guard, GuardKind, Loader, NonGuard, Policy, PolicyRule,
     SqlSink, StatementKind,
@@ -26,6 +27,8 @@ pub enum CallClass<'a> {
     Sink(&'a SqlSink),
     Explicit(&'a ExplicitSink),
     NonGuard(&'a NonGuard),
+    /// A helper lowered in this run, with its behavior summary.
+    Summary(&'a BehaviorSummary),
     Opaque,
 }
 
@@ -37,7 +40,7 @@ impl CallClass<'_> {
             Self::Explicit(rule) => rule.unsupported_cause().is_some(),
             Self::Sink(rule) => rule.unsupported_cause().is_some(),
             Self::NonGuard(rule) => rule.unsupported_cause().is_some(),
-            Self::Opaque => false,
+            Self::Summary(_) | Self::Opaque => false,
         }
     }
 
@@ -49,7 +52,13 @@ impl CallClass<'_> {
             // conservatively clobbers escaped values too.
             Self::NonGuard(rule) if !rule.pure => CallEffect::Opaque,
             Self::Opaque => CallEffect::Opaque,
-            _ => CallEffect::NoEffect,
+            Self::Summary(summary) if !summary.is_effect_free() => CallEffect::Opaque,
+            Self::Summary(_)
+            | Self::Guard(_)
+            | Self::Loader(_)
+            | Self::Sink(_)
+            | Self::Explicit(_)
+            | Self::NonGuard(_) => CallEffect::NoEffect,
         }
     }
 
@@ -69,6 +78,7 @@ impl CallClass<'_> {
                         }
                     }
                 }),
+            Self::Summary(summary) => summary.may_effects,
             Self::Explicit(_) | Self::NonGuard(_) | Self::Opaque => MayEffectMask::default(),
         };
         if self.effect() == CallEffect::Opaque {
@@ -110,13 +120,25 @@ impl<'a> CallModel<'a> {
         Self(rules)
     }
 
+    /// Policy rules always win over a helper summary.
+    pub fn with_summaries(policy: &'a Policy, summaries: &'a Summaries) -> Self {
+        let mut model = Self::new(policy);
+        for (callee, summary) in summaries.iter() {
+            model
+                .0
+                .entry(callee.clone())
+                .or_insert(CallClass::Summary(summary));
+        }
+        model
+    }
+
     pub fn classify(&self, callee: &Callee) -> CallClass<'a> {
         self.0.get(callee).copied().unwrap_or(CallClass::Opaque)
     }
 
     /// An independent summary over reachable calls. A SQL rule can describe
     /// multiple possible operations; no statement parsing is needed here.
-    pub(super) fn effects(&self, function: &FunctionIr, cfg: &vn::Cfg) -> MayEffectMask {
+    pub(crate) fn effects(&self, function: &FunctionIr, cfg: &vn::Cfg) -> MayEffectMask {
         cfg.rpo()
             .iter()
             .flat_map(|id| function.blocks()[id.index()].instrs())
@@ -136,6 +158,13 @@ impl vn::CallModel for CallModel<'_> {
 
     fn returns_row(&self, callee: &Callee) -> bool {
         matches!(self.classify(callee), CallClass::Loader(_))
+    }
+
+    fn summary(&self, callee: &Callee) -> Option<&BehaviorSummary> {
+        match self.classify(callee) {
+            CallClass::Summary(summary) => Some(summary),
+            _ => None,
+        }
     }
 }
 
@@ -496,8 +525,12 @@ impl Transfer<'_> {
             Instr::Call {
                 callee, args, site, ..
             } => {
-                let CallClass::Guard(guard) = self.calls.classify(callee) else {
-                    return;
+                let guard = match self.calls.classify(callee) {
+                    CallClass::Guard(guard) => guard,
+                    CallClass::Summary(summary) => {
+                        return self.summary_facts(flow, at, args, site, dst, summary, select);
+                    }
+                    _ => return,
                 };
                 let mut bound = Vec::new();
                 for role in &guard.establishes.args {
@@ -546,6 +579,105 @@ impl Transfer<'_> {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// Facts a summarized helper establishes on every normal exit, in the
+    /// caller's values. Field roots use the caller's current projections,
+    /// which the call's own effects have already invalidated where the
+    /// helper writes or clobbers them. A fact with any root the caller
+    /// cannot name is dropped.
+    #[allow(clippy::too_many_arguments)]
+    fn summary_facts(
+        &self,
+        flow: &mut Flow,
+        at: InstrRef,
+        args: &[Operand],
+        site: &SiteKey,
+        dst: ValueId,
+        summary: &BehaviorSummary,
+        select: impl Fn(ValueId) -> ValueId + Copy,
+    ) {
+        if summary.is_unknown() || summary.establishes_on_normal_exit.is_empty() {
+            return;
+        }
+        let synchronous = summary.runs_to_completion == Some(true);
+        let proven_async = summary.awaits || summary.runs_to_completion == Some(false);
+        let mut generated = Facts::new();
+        for (template, triggers) in &summary.establishes_on_normal_exit {
+            // A helper of unknown kind delivers at an await of its result,
+            // after a suspension the fact may not survive.
+            if !synchronous && !proven_async && triggers.contains(&InvalidationKind::Await) {
+                continue;
+            }
+            let Some(bound) = template
+                .args
+                .iter()
+                .map(|root| self.instantiate(flow, at, args, root))
+                .collect::<Option<Vec<_>>>()
+            else {
+                continue;
+            };
+            let bound = bound
+                .into_iter()
+                .map(|arg| match arg {
+                    Argument::Value(id) if !synchronous => Argument::Value(select(id)),
+                    other => other,
+                })
+                .collect();
+            generated.insert(
+                FactKey {
+                    predicate: template.predicate.clone(),
+                    args: bound,
+                },
+                BTreeMap::from([(super::OriginKey::Guard(site.clone()), triggers.clone())]),
+            );
+        }
+        if generated.is_empty() {
+            return;
+        }
+        if synchronous {
+            flow.establish(generated);
+        } else {
+            flow.pending.insert((dst, When::Await), generated);
+        }
+    }
+
+    fn instantiate(
+        &self,
+        flow: &Flow,
+        at: InstrRef,
+        args: &[Operand],
+        root: &crate::interproc::Root,
+    ) -> Option<Argument> {
+        use crate::interproc::Root;
+        match root {
+            Root::Literal(atom) => Some(Argument::Const(atom.clone())),
+            Root::Const(value) => self
+                .vn
+                .lookup(&ValueKey::Const(value.clone()))
+                .map(Argument::Value),
+            Root::Param(_) | Root::Field(..) => self
+                .instantiate_value(flow, at, args, root)
+                .map(Argument::Value),
+        }
+    }
+
+    fn instantiate_value(
+        &self,
+        flow: &Flow,
+        at: InstrRef,
+        args: &[Operand],
+        root: &crate::interproc::Root,
+    ) -> Option<ValueId> {
+        use crate::interproc::Root;
+        match root {
+            Root::Param(index) => value_at(self.vn, Point::Instr(at), args.get(*index as usize)?),
+            Root::Field(base, field) => {
+                let base = self.instantiate_value(flow, at, args, base)?;
+                flow.projections.get(&(base, field.clone())).copied()
+            }
+            Root::Const(_) | Root::Literal(_) => None,
         }
     }
 

@@ -32,6 +32,7 @@ const COMMON: &[Rule] = table! {
 };
 
 const TS: &[Rule] = table! {
+    "unary_expression" => Not ["argument": Value true],
     "try_statement" => Try ["body": Body true, "handler": Handler false, "finalizer": Finalizer false],
     "finally_clause" => Transparent ["body": Body true],
     "catch_clause" => Handler ["parameter": Binding false, "body": Body true],

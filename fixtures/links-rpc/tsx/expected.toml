@@ -1,0 +1,150 @@
+schema = "veryn.links-rpc-fixture/0"
+
+[[rpc_server]]
+service = "DocService"
+method = "GetDoc"
+at = "ambiguous.tsx:8:5"
+status = "static"
+cause = ""
+
+[[rpc_server]]
+service = "DocService"
+method = "GetDoc"
+at = "rpc.tsx:9:5"
+status = "static"
+cause = ""
+
+[[rpc_server]]
+service = "DocService"
+method = "ListDocs"
+at = "rpc.tsx:10:5"
+status = "static"
+cause = ""
+
+[[rpc_client]]
+service = "DocService"
+method = "GetDoc"
+at = "rpc.tsx:18:3"
+status = "static"
+cause = ""
+
+[[rpc_client]]
+service = "DocService"
+method = "ListDocs"
+at = "rpc.tsx:19:3"
+status = "static"
+cause = ""
+
+[[rpc_client]]
+service = "DocService"
+method = "DeleteDoc"
+at = "rpc.tsx:20:3"
+status = "static"
+cause = ""
+
+[[rpc_client]]
+service = "UserService"
+method = "GetDoc"
+at = "rpc.tsx:21:3"
+status = "static"
+cause = ""
+
+[[rpc_client]]
+service = "DocService"
+method = ""
+at = "rpc.tsx:22:3"
+status = "unknown"
+cause = "DynamicMethod"
+
+[[producer]]
+topic = "doc.created"
+at = "events.tsx:8:3"
+status = "static"
+cause = ""
+
+[[producer]]
+topic = "doc.archived"
+at = "events.tsx:9:3"
+status = "static"
+cause = ""
+
+[[producer]]
+topic = "doc.create"
+at = "events.tsx:10:3"
+status = "static"
+cause = ""
+
+[[producer]]
+topic = ""
+at = "events.tsx:11:3"
+status = "unknown"
+cause = "DynamicTopic"
+
+[[consumer]]
+topic = "doc.created"
+at = "events.tsx:15:3"
+status = "static"
+cause = ""
+
+[[consumer]]
+topic = "doc.created"
+at = "events.tsx:16:3"
+status = "static"
+cause = ""
+
+[[consumer]]
+topic = ""
+at = "events.tsx:17:3"
+status = "unknown"
+cause = "PatternTopic"
+
+[[link]]
+kind = "topic"
+from = "events.tsx:8:3"
+to = "events.tsx:15:3"
+key = "doc.created"
+status = "linked"
+
+[[link]]
+kind = "topic"
+from = "events.tsx:8:3"
+to = "events.tsx:16:3"
+key = "doc.created"
+status = "linked"
+
+[[link]]
+kind = "rpc"
+from = "rpc.tsx:18:3"
+to = "ambiguous.tsx:8:5"
+key = "DocService/GetDoc"
+status = "ambiguous"
+
+[[link]]
+kind = "rpc"
+from = "rpc.tsx:18:3"
+to = "rpc.tsx:9:5"
+key = "DocService/GetDoc"
+status = "ambiguous"
+
+[[link]]
+kind = "rpc"
+from = "rpc.tsx:19:3"
+to = "rpc.tsx:10:5"
+key = "DocService/ListDocs"
+status = "linked"
+
+[[unmatched]]
+kind = "topic"
+from = "events.tsx:9:3"
+
+[[unmatched]]
+kind = "topic"
+from = "events.tsx:10:3"
+
+[[unmatched]]
+kind = "rpc"
+from = "rpc.tsx:20:3"
+
+[[unmatched]]
+kind = "rpc"
+from = "rpc.tsx:21:3"

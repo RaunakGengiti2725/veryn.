@@ -159,7 +159,7 @@ fn matrix(snapshot: &Snapshot) -> Report {
     let bytes = to_compact_document(&reference);
     let digest = blake3::hash(bytes.as_bytes());
     let mut by_seed = BTreeMap::new();
-    for width in [1, 8] {
+    for width in [1, 2, 4, 10] {
         let driver = Driver::new(width).unwrap();
         let mut work = BTreeSet::new();
         let mut merges = BTreeSet::new();

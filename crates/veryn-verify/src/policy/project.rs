@@ -253,3 +253,91 @@ pub fn parse_project(text: &str) -> Result<ProjectPolicy, PolicyError> {
     policy.version = ContentDigest::policy(&policy);
     Ok(policy)
 }
+
+/// The executable policy for one grammar on the shared route. Only neutral
+/// rules for `grammar` that name a `module` bind, as the exact import pattern
+/// `module` plus `name`; a rule without `module` stays observational and never
+/// binds. No module is ever inferred from a spelling, a name or a path. SQL
+/// sinks carry over unchanged with their tables and parameter keys. Legacy
+/// guard, sink, loader and non-guard rules and every other grammar's rules are
+/// left out. The result is validated again on its own.
+impl ProjectPolicy {
+    /// See [`project_grammar`]. An associated function so the policy module's
+    /// export list stays unchanged.
+    pub fn project_grammar(text: &str, grammar: Grammar) -> Result<Policy, PolicyError> {
+        project_grammar(text, grammar)
+    }
+}
+
+fn project_grammar(text: &str, grammar: Grammar) -> Result<Policy, PolicyError> {
+    let doc = parse::project_document(text)?;
+    validate::check(&doc, |c| match c {
+        Callee::Legacy(pattern) => Key::Import(pattern.clone()),
+        Callee::Syntax(c) => Key::Syntax(c.grammar, c.name.clone()),
+    })?;
+    let qualified = |callee: Callee| match callee {
+        Callee::Syntax(SyntaxCallee {
+            grammar: g,
+            module: Some(import),
+            name,
+        }) if g == grammar => Some(CalleePattern {
+            import,
+            name,
+            method: None,
+        }),
+        _ => None,
+    };
+    let mut out = Document {
+        entrypoint: doc.entrypoint,
+        implies: doc.implies,
+        predicate: doc.predicate,
+        loader: Vec::new(),
+        non_guard: Vec::new(),
+        guard: Vec::new(),
+        sink: Vec::new(),
+    };
+    for Located { at, rule } in doc.guard {
+        let Guard {
+            callee,
+            kind,
+            establishes,
+            arity,
+            context,
+        } = rule;
+        if let Some(callee) = qualified(callee) {
+            out.guard.push(Located {
+                at,
+                rule: Guard {
+                    callee,
+                    kind,
+                    establishes,
+                    arity,
+                    context,
+                },
+            });
+        }
+    }
+    for Located { at, rule } in doc.sink {
+        let rule = match rule {
+            SinkRule::Sql(sql) => SinkRule::Sql(sql),
+            SinkRule::Explicit(ExplicitSink {
+                callee,
+                action,
+                resource,
+                arity,
+                context,
+            }) => match qualified(callee) {
+                Some(callee) => SinkRule::Explicit(ExplicitSink {
+                    callee,
+                    action,
+                    resource,
+                    arity,
+                    context,
+                }),
+                None => continue,
+            },
+        };
+        out.sink.push(Located { at, rule });
+    }
+    validate::validate(out)
+}

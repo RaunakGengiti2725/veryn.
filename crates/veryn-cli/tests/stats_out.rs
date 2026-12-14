@@ -8,6 +8,9 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+use veryn_core::{evidence::UnknownCause, id::RepoPath};
+use veryn_lang::{frontend::UastFrontend, prescan, ts::TypeScript};
+
 const MIXED: &str = "../../fixtures/universal/mixed";
 const F03: &str = "../../fixtures/ts/f03_alt_branch_join";
 const JSON: &[&str] = &["--coverage", "--format", "json"];
@@ -243,6 +246,9 @@ fn stdout_is_unchanged_by_stats_out() {
 }
 
 fn check_keys(v: &Value) {
+    if v.get("schema") == Some(&json!("veryn-stats/1")) {
+        assert!(v["measurements"].is_object());
+    }
     match v {
         Value::Object(map) => {
             for (key, child) in map {
@@ -386,4 +392,338 @@ fn stats_golden_f03() {
         run(F03, JSON).1,
         include_bytes!("data/stats/f03_alt_branch_join.json")
     );
+}
+
+fn copy_f03() -> PathBuf {
+    let dir = temp();
+    let root = Path::new(F03);
+    fs::copy(root.join("policy.toml"), dir.join("policy.toml")).unwrap();
+    fs::create_dir(dir.join("src")).unwrap();
+    for entry in fs::read_dir(root.join("src")).unwrap() {
+        let entry = entry.unwrap();
+        fs::copy(entry.path(), dir.join("src").join(entry.file_name())).unwrap();
+    }
+    dir
+}
+
+#[cfg(unix)]
+#[test]
+fn measurements_follow_a_symlinked_root() {
+    let root = copy_f03();
+    let link = temp().join("project");
+    std::os::unix::fs::symlink(&root, &link).unwrap();
+    let (_, direct) = reports(&root);
+    let (_, linked) = reports(&link);
+    assert_eq!(linked["measurements"], direct["measurements"]);
+    let depth = &linked["measurements"]["function_depth"]["typescript"];
+    assert_eq!(depth["files_measured"], 3);
+    assert_eq!(depth["not_measured"], json!({}));
+}
+
+#[test]
+fn measurements_present_and_complete() {
+    for root in [F03, MIXED] {
+        let (_, stats) = reports(root);
+        let measurements = &stats["measurements"];
+        assert_eq!(measurements["source"], "separate_pass");
+        assert_eq!(measurements["prescan"], expected_prescan(root));
+        let depth = &measurements["function_depth"]["typescript"];
+        partition(
+            &depth["histogram"],
+            &[
+                "0-7", "8-15", "16-23", "24-31", "32-39", "40-47", "48-55", "56-63", "64+",
+            ],
+            &depth["functions"],
+        );
+        assert_eq!(depth["over_cap"], depth["histogram"]["64+"]);
+        assert_eq!(
+            depth["files"],
+            depth["files_measured"].as_u64().unwrap()
+                + depth["files_not_measured"].as_u64().unwrap()
+        );
+        assert_eq!(
+            depth["files_not_measured"],
+            depth["not_measured"]
+                .as_object()
+                .unwrap()
+                .values()
+                .map(|count| count.as_u64().unwrap())
+                .sum::<u64>()
+        );
+        assert_eq!(
+            stats["discovery"]["languages"]["typescript"]["files"],
+            depth["files"].as_u64().unwrap() + depth["files_not_on_route"].as_u64().unwrap()
+        );
+    }
+    let (_, empty) = reports(temp());
+    assert_eq!(
+        empty["measurements"],
+        json!({
+            "source":"separate_pass", "prescan":{}, "function_depth":{}
+        })
+    );
+}
+
+const SCAN_LABELS: [&str; 8] = [
+    "0-15", "16-31", "32-63", "64-127", "128-255", "256-511", "512-1023", "1024+",
+];
+const SCAN_FIELDS: [&str; 3] = ["max_bracket_depth", "max_chain", "max_tokens"];
+
+fn expected_prescan(root: &str) -> Value {
+    let (mut expected, files, maxima, brackets, chains, tokens) = match root {
+        F03 => (
+            json!({}),
+            3,
+            [3, 44, 50],
+            [3, 0, 0, 0, 0, 0, 0, 0],
+            [1, 1, 1, 0, 0, 0, 0, 0],
+            [1, 1, 1, 0, 0, 0, 0, 0],
+        ),
+        MIXED => (
+            json!({
+                "csharp":"unmeasured","go":"unmeasured","java":"unmeasured",
+                "php":"unmeasured","python":"unmeasured","ruby":"unmeasured",
+                "unknown:unknown":"unmeasured"
+            }),
+            1,
+            [2, 29, 32],
+            [1, 0, 0, 0, 0, 0, 0, 0],
+            [0, 1, 0, 0, 0, 0, 0, 0],
+            [0, 0, 1, 0, 0, 0, 0, 0],
+        ),
+        _ => panic!("unexpected fixture {root}"),
+    };
+    let mut scan = json!({
+        "limits":{"max_bytes":2097152,"max_depth":1024,"max_tokens":2049},
+        "files":files, "files_measured":files, "files_not_measured":0,
+        "not_measured":{}, "rejected":{}
+    });
+    for ((field, max), bins) in SCAN_FIELDS
+        .into_iter()
+        .zip(maxima)
+        .zip([brackets, chains, tokens])
+    {
+        let histogram: BTreeMap<_, _> = SCAN_LABELS.into_iter().zip(bins).collect();
+        scan[field] = json!({"max":max,"histogram":histogram});
+    }
+    expected["typescript"] = scan;
+    expected
+}
+
+fn check_tree(root: &Path) {
+    for entry in fs::read_dir(root).unwrap() {
+        let entry = entry.unwrap();
+        let kind = entry.file_type().unwrap();
+        if kind.is_dir() {
+            check_tree(&entry.path());
+        } else if kind.is_file() {
+            let bytes = fs::read(entry.path()).unwrap();
+            assert_eq!(
+                prescan::measure(&bytes).rejection,
+                prescan::check(&bytes).err(),
+                "{:?}",
+                entry.path()
+            );
+        }
+    }
+}
+
+#[test]
+fn prescan_stats_agree_with_check() {
+    for root in ["../../fixtures/ts", "../../fixtures/universal"] {
+        let root = Path::new(root);
+        check_tree(root);
+        let (report, stats) = reports(root);
+        let mut rejected = BTreeMap::<_, u64>::new();
+        let mut skipped = BTreeMap::<_, u64>::new();
+        let mut maxima = [0; 3];
+        let mut total = 0;
+        for row in rows(&report["coverage"]["files"]) {
+            if row["language"] != "typescript" {
+                continue;
+            }
+            let path = row["path"].as_str().unwrap();
+            if !TypeScript.handles(&RepoPath::new(path).unwrap()) {
+                continue;
+            }
+            total += 1;
+            let bytes = fs::read(root.join(path)).unwrap();
+            if let Err(cause) = prescan::check(&bytes) {
+                if cause == UnknownCause::SkippedFile {
+                    *skipped.entry(cause.as_str()).or_default() += 1;
+                    continue;
+                }
+                *rejected.entry(cause.as_str()).or_default() += 1;
+            }
+            let m = prescan::measure(&bytes);
+            for (max, n) in maxima
+                .iter_mut()
+                .zip([m.max_bracket_depth, m.max_chain, m.max_tokens])
+            {
+                *max = (*max).max(n);
+            }
+        }
+        let scan = &stats["measurements"]["prescan"]["typescript"];
+        assert!(total > 0);
+        assert_eq!(scan["files"], total);
+        assert_eq!(scan["rejected"], json!(rejected));
+        assert_eq!(scan["not_measured"], json!(skipped));
+        for (field, max) in SCAN_FIELDS.into_iter().zip(maxima) {
+            assert_eq!(scan[field]["max"], max, "{field}");
+        }
+    }
+}
+
+#[test]
+fn prescan_stats_present_and_complete() {
+    let dir = temp();
+    for name in ["a.ts", "b.mts", "c.cts", "a.d.ts", "b.d.mts", "c.d.cts"] {
+        fs::write(dir.join(name), "").unwrap();
+    }
+    let (_, stats) = reports(dir);
+    let depth = &stats["measurements"]["function_depth"]["typescript"];
+    let scan = &stats["measurements"]["prescan"]["typescript"];
+    assert_eq!(depth["files_not_on_route"], 3);
+    assert_eq!(scan["files"], depth["files"]);
+    assert_eq!(scan["files_measured"], 3);
+    assert_eq!(
+        scan["files"],
+        scan["files_measured"].as_u64().unwrap() + scan["files_not_measured"].as_u64().unwrap()
+    );
+    assert_eq!(
+        scan["limits"],
+        json!({"max_bytes":prescan::MAX_BYTES,"max_depth":prescan::MAX_DEPTH,"max_tokens":prescan::MAX_TOKENS})
+    );
+    for field in SCAN_FIELDS {
+        partition(
+            &scan[field]["histogram"],
+            &SCAN_LABELS,
+            &scan["files_measured"],
+        );
+        assert_eq!(scan[field]["histogram"]["0-15"], 3);
+    }
+}
+
+#[test]
+fn prescan_rejection_counted() {
+    for (n, rejected) in [(1024, json!({})), (1025, json!({"DepthCap":1}))] {
+        let dir = temp();
+        fs::write(dir.join("open.ts"), "(".repeat(n)).unwrap();
+        let (_, stats) = reports(dir);
+        let scan = &stats["measurements"]["prescan"]["typescript"];
+        assert_eq!(scan["files_measured"], 1);
+        assert_eq!(scan["files_not_measured"], 0);
+        assert_eq!(scan["rejected"], rejected);
+        for (field, max) in SCAN_FIELDS.into_iter().zip([n, 1024, 1024]) {
+            assert_eq!(scan[field]["max"], max);
+            assert_eq!(scan[field]["histogram"]["1024+"], 1);
+        }
+    }
+    let dir = temp();
+    fs::write(dir.join("invalid.ts"), [0xff]).unwrap();
+    fs::write(dir.join("oversize.ts"), vec![b' '; prescan::MAX_BYTES + 1]).unwrap();
+    let (_, stats) = reports(dir);
+    let scan = &stats["measurements"]["prescan"]["typescript"];
+    assert_eq!(scan["not_measured"], json!({"SkippedFile":2}));
+    assert_eq!(scan["rejected"], json!({}));
+    assert_eq!(scan["files_not_measured"], 2);
+    assert_eq!(scan["files_measured"], 0);
+    for field in SCAN_FIELDS {
+        partition(&scan[field]["histogram"], &SCAN_LABELS, &json!(0));
+    }
+}
+
+#[test]
+fn prescan_unmeasured_languages_are_strings() {
+    let (_, stats) = reports(MIXED);
+    let languages = stats["discovery"]["languages"].as_object().unwrap();
+    let scans = stats["measurements"]["prescan"].as_object().unwrap();
+    assert!(languages.len() > 1);
+    assert!(languages.keys().eq(scans.keys()));
+    for name in languages.keys().filter(|name| *name != "typescript") {
+        assert_eq!(scans[name], "unmeasured", "{name}");
+    }
+}
+
+#[test]
+fn measurements_count_unmeasured_files_by_cause() {
+    let dir = copy_f03();
+    fs::write(dir.join("src/broken.ts"), "function {").unwrap();
+    fs::write(
+        dir.join("src/nest.ts"),
+        format!("{}1{}", "(".repeat(1025), ")".repeat(1025)),
+    )
+    .unwrap();
+    fs::write(dir.join("src/types.d.ts"), "declare function f(): void;").unwrap();
+    let (report, stats) = reports(dir);
+    for path in ["src/broken.ts", "src/nest.ts", "src/types.d.ts"] {
+        assert!(
+            rows(&report["coverage"]["files"])
+                .iter()
+                .any(|file| file["path"] == path && file["language"] == "typescript"),
+            "{path}"
+        );
+    }
+    let depth = &stats["measurements"]["function_depth"]["typescript"];
+    assert_eq!(depth["files_not_on_route"], 1);
+    assert_eq!(depth["files"], 5);
+    assert_eq!(depth["files_measured"], 3);
+    assert_eq!(depth["files_not_measured"], 2);
+    assert_eq!(depth["not_measured"], json!({"DepthCap":1,"ParseError":1}));
+}
+
+#[test]
+fn measurements_mark_unmeasured_languages() {
+    let (_, stats) = reports(MIXED);
+    let languages = stats["discovery"]["languages"].as_object().unwrap();
+    let depths = stats["measurements"]["function_depth"].as_object().unwrap();
+    assert!(languages.len() > 1);
+    assert!(languages.keys().eq(depths.keys()));
+    for name in languages.keys().filter(|name| *name != "typescript") {
+        assert_eq!(depths[name], "unmeasured", "{name}");
+    }
+}
+
+#[test]
+fn measurements_over_cap_counts_depth_cap_functions() {
+    let dir = copy_f03();
+    fs::write(
+        dir.join("src/deep.ts"),
+        format!(
+            "function deep(){{return {}1{};}}",
+            "(".repeat(63),
+            ")".repeat(63)
+        ),
+    )
+    .unwrap();
+    let (report, stats) = reports(dir);
+    let depth = &stats["measurements"]["function_depth"]["typescript"];
+    assert_eq!(depth["over_cap"], 1);
+    assert_eq!(depth["histogram"]["64+"], 1);
+    assert_eq!(depth["max"], 65);
+    let analysis = &report["analysis"];
+    let key = json!({"repo_path":"src/deep.ts","qualified_symbol":"deep","disambiguator":0});
+    assert!(rows(&analysis["coverage"]["unknown_functions"]).contains(&key));
+    assert!(
+        rows(&analysis["unknowns"])
+            .iter()
+            .any(|entry| entry["function"] == key && entry["cause"] == "DepthCap")
+    );
+}
+
+#[test]
+fn function_depth_cap_matches_report_bound() {
+    let (report, stats) = reports(F03);
+    let bound = &report["analysis"]["inputs"]["bounds"]["depth_cap"];
+    assert_eq!(bound, 64);
+    let depths = &stats["measurements"]["function_depth"];
+    assert!(depths["typescript"].is_object());
+    for depth in depths
+        .as_object()
+        .unwrap()
+        .values()
+        .filter(|v| v.is_object())
+    {
+        assert_eq!(&depth["cap"], bound);
+    }
 }

@@ -537,7 +537,7 @@ fn check_capture_entry(src: &str, name: &str, ordinal: u32, stable: bool, live: 
 #[test]
 fn label_patterns_distinguish_writes_from_reads_and_shadows() {
     for start in ["var run=()=>0;", "function run(){}"] {
-        let check = |body: &str, stable: bool, assignment: bool| {
+        let check = |body: &str, stable: bool, assignment: bool, expected_unknown: bool| {
             let src = format!("function f(x,o){{{start}{body}}}");
             let out = lower(&src);
             assert_eq!(out, lower(&src));
@@ -549,11 +549,12 @@ fn label_patterns_distinguish_writes_from_reads_and_shadows() {
                     .unwrap()
             };
             let outer = find("f");
-            assert!(
+            assert_eq!(
                 outer
                     .blocks()
                     .iter()
                     .any(|b| matches!(b.terminator(), Terminator::Unknown(_))),
+                expected_unknown,
                 "{src}"
             );
             let owner = find("f::g");
@@ -609,7 +610,7 @@ fn label_patterns_distinguish_writes_from_reads_and_shadows() {
                     format!("for(var {pat} in o){{}}L:{{{capture}}}"),
                     format!("for(var {pat}=o;x;)break;L:{{{capture}}}"),
                 ] {
-                    check(&body, stable, false);
+                    check(&body, stable, false, true);
                 }
             }
         }
@@ -618,11 +619,17 @@ fn label_patterns_distinguish_writes_from_reads_and_shadows() {
             "var {a=run}=o;",
             "var [a]=run;",
             "let {run}=o;",
+            "let {run=0}=o;",
             "const [run]=o;",
             "for(const {run} of o)break;",
             "for(let [run] in o)break;",
         ] {
-            check(&format!("if(x){{{stmt}}}L:{{{capture}}}"), true, false);
+            check(
+                &format!("if(x){{{stmt}}}L:{{{capture}}}"),
+                true,
+                false,
+                stmt != "let {run}=o;",
+            );
         }
         for stmt in [
             "if(x)({p:run}=o);",
@@ -630,9 +637,10 @@ fn label_patterns_distinguish_writes_from_reads_and_shadows() {
             "for({p:run} of o){}",
             "for([run] in o){}",
         ] {
-            check(&format!("{stmt}L:{{{capture}}}"), false, true);
+            check(&format!("{stmt}L:{{{capture}}}"), false, true, true);
             check(
                 &format!("{}L:{{{capture}}}", stmt.replace("run", "other")),
+                true,
                 true,
                 true,
             );

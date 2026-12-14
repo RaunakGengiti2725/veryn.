@@ -149,7 +149,14 @@ fn discovery_survives_unreachable_optional_and_computed_calls() {
         ] {
             let src = input(imports, member, &format!("admin(u,id);{prefix}\n  {sink}"));
             let f = one(&rules(), &src);
-            unknown(&f, cause);
+            unknown_causes(
+                &f,
+                if sink == "g.save?.(id)" {
+                    vec![Cause::OpaqueCall, Cause::UnsupportedConstruct]
+                } else {
+                    vec![cause]
+                },
+            );
             assert_eq!(f.at.to_string(), "a.ts:5:3");
             let site = &f.task.obligation.site;
             assert_eq!(site.callee_hint(), hint);

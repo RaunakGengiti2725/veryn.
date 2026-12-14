@@ -37,6 +37,47 @@ pub(super) const SOURCES: [(&str, &str); 19] = [
 /// the generated result matrix, checked against a fresh run by the harness.
 pub(super) const ROOT_FILES: [&str; 3] = ["README.md", "matrix.tsv", "scenarios.toml"];
 
+/// A corpus layout: its bound grammars with their source basenames, its root
+/// files and the reviewed context pin of each bound grammar.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Profile {
+    pub(super) sources: &'static [(&'static str, &'static str)],
+    pub(super) root_files: &'static [&'static str],
+    pub(super) pins: &'static [(&'static str, &'static str)],
+}
+
+/// The cross-language conformance corpus.
+pub(super) const CONFORMANCE: Profile = Profile {
+    sources: &SOURCES,
+    root_files: &ROOT_FILES,
+    pins: &CONTEXT_PINS,
+};
+
+/// The paired soundness corpus binds TSX and TypeScript.
+#[allow(dead_code)]
+pub(super) const S1_SOURCES: [(&str, &str); 2] = [("tsx", "cases.tsx"), ("typescript", "cases.ts")];
+
+/// Reviewed context pins of the soundness corpus, computed as for [`CONTEXT_PINS`].
+#[allow(dead_code)]
+pub(super) const S1_PINS: [(&str, &str); 2] = [
+    (
+        "tsx",
+        "8d0c317d8127036c2d02cf8b521a339a33a22be2b047e33638cf929255158f9e",
+    ),
+    (
+        "typescript",
+        "1d8067fc48a6d06032c717baf34ca4ab6925fddf12aa1513124eec1a24ecc92b",
+    ),
+];
+
+/// The paired soundness corpus.
+#[allow(dead_code)]
+pub(super) const S1: Profile = Profile {
+    sources: &S1_SOURCES,
+    root_files: &ROOT_FILES,
+    pins: &S1_PINS,
+};
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Case {
     pub(super) id: String,
@@ -109,8 +150,25 @@ pub(super) fn parse(
     source: &[u8],
     catalog: &Catalog,
 ) -> Result<Bindings, String> {
+    parse_with(&CONFORMANCE, grammar, text_in, source, catalog)
+}
+
+/// [`parse`] under a corpus profile: the source basename and the context pin
+/// come from `profile`.
+pub(super) fn parse_with(
+    profile: &Profile,
+    grammar: &str,
+    text_in: &str,
+    source: &[u8],
+    catalog: &Catalog,
+) -> Result<Bindings, String> {
     let at = |e: String| format!("{grammar}/bindings.toml: {e}");
-    let basename = source_name(grammar).ok_or_else(|| at("unbound grammar".into()))?;
+    let basename = profile
+        .sources
+        .iter()
+        .find(|(g, _)| *g == grammar)
+        .map(|(_, source)| *source)
+        .ok_or_else(|| at("unbound grammar".into()))?;
     let doc: Table = text_in
         .parse()
         .map_err(|e| at(format!("invalid TOML: {e}")))?;
@@ -190,7 +248,7 @@ pub(super) fn parse(
             return Err(at(format!("missing case {id}")));
         }
     }
-    check_file(grammar, &lines, &mut cases).map_err(at)?;
+    check_file(profile, grammar, &lines, &mut cases).map_err(at)?;
     Ok(Bindings {
         grammar: grammar.to_owned(),
         source: basename.to_owned(),
@@ -446,6 +504,7 @@ fn occurrences(lines: &Lines<'_>, needle: &str) -> Vec<(usize, usize)> {
 /// and the next bound entry. Last, the lexical context of every checked call
 /// (see [`check_context`]).
 fn check_file(
+    profile: &Profile,
     grammar: &str,
     lines: &Lines<'_>,
     cases: &mut BTreeMap<String, Case>,
@@ -549,7 +608,7 @@ fn check_file(
             ));
         }
     }
-    check_context(grammar, lines, &callees, cases)
+    check_context(profile, grammar, lines, &callees, cases)
 }
 
 // ---------------------------------------------------------------------------
@@ -1193,7 +1252,7 @@ pub(super) const CONTEXT_PINS: [(&str, &str); 19] = [
     ),
     (
         "python",
-        "2e1d1ce821f5e542c4cad744cb5cb7e96dd8f73857b4b57bee191435e7daa3cd",
+        "c61a85eff44f35038ba85c51b21941a1436b251a9334cb956abcc4d3cf4ae1d8",
     ),
     (
         "ruby",
@@ -1209,11 +1268,11 @@ pub(super) const CONTEXT_PINS: [(&str, &str); 19] = [
     ),
     (
         "tsx",
-        "1f119df38daa97f77f8b6bb872982b5896fa6c4e2d14c17437738dbdcdcfc012",
+        "07488c02a92b598209a5bce1b7051598e4ede8d229bd2889e8bc45e26354daed",
     ),
     (
         "typescript",
-        "5554d88614ee84a330f8341484e5b8444afb5b44a26bffdcd2a3ff6addd5f754",
+        "4941a0a998b58c738d7bc07dbd20b5574bacecfba4601feec439174cfb066a74",
     ),
 ];
 
@@ -1247,6 +1306,7 @@ pub(super) fn context_digest(lines: &Lines<'_>, forms: &BTreeSet<Form>) -> (usiz
 
 /// Terminals in reviewed line forms, then the reviewed context pin.
 fn check_context(
+    profile: &Profile,
     grammar: &str,
     lines: &Lines<'_>,
     callees: &BTreeSet<String>,
@@ -1272,7 +1332,8 @@ fn check_context(
         }
     }
     let (pinned, digest) = context_digest(lines, &forms);
-    let pin = CONTEXT_PINS
+    let pin = profile
+        .pins
         .iter()
         .find(|(g, _)| *g == grammar)
         .map(|(_, pin)| *pin);
@@ -1292,8 +1353,18 @@ pub(super) fn parse_corpus(
     corpus: &BTreeMap<String, Vec<u8>>,
     catalog: &Catalog,
 ) -> Result<Vec<Bindings>, String> {
-    let mut want: BTreeSet<String> = ROOT_FILES.iter().map(|f| (*f).to_owned()).collect();
-    for (grammar, source) in SOURCES {
+    parse_corpus_with(&CONFORMANCE, corpus, catalog)
+}
+
+/// [`parse_corpus`] under a corpus profile: its root files, bound grammars and
+/// context pins.
+pub(super) fn parse_corpus_with(
+    profile: &Profile,
+    corpus: &BTreeMap<String, Vec<u8>>,
+    catalog: &Catalog,
+) -> Result<Vec<Bindings>, String> {
+    let mut want: BTreeSet<String> = profile.root_files.iter().map(|f| (*f).to_owned()).collect();
+    for (grammar, source) in profile.sources {
         want.insert(format!("{grammar}/bindings.toml"));
         want.insert(format!("{grammar}/{source}"));
     }
@@ -1305,14 +1376,14 @@ pub(super) fn parse_corpus(
     if let Some(path) = want.iter().find(|p| !corpus.contains_key(*p)) {
         return Err(format!("missing path {path:?} in the corpus"));
     }
-    let mut out = Vec::with_capacity(SOURCES.len());
-    for (grammar, source) in SOURCES {
+    let mut out = Vec::with_capacity(profile.sources.len());
+    for (grammar, source) in profile.sources {
         let get = |name: String| corpus.get(&name).ok_or(format!("missing {name}"));
         let toml_bytes = get(format!("{grammar}/bindings.toml"))?;
         let toml_text = std::str::from_utf8(toml_bytes)
             .map_err(|e| format!("{grammar}/bindings.toml is not UTF-8: {e}"))?;
         let src = get(format!("{grammar}/{source}"))?;
-        out.push(parse(grammar, toml_text, src, catalog)?);
+        out.push(parse_with(profile, grammar, toml_text, src, catalog)?);
     }
     Ok(out)
 }

@@ -170,6 +170,7 @@ fn export_forms_stay_gapped() {
                     } else {
                         Unsupported
                     },
+                    reach: scope::Reach::File,
                 })
                 .collect();
             assert_eq!(u.inventory.lexical.unsupported, expected, "{form}");

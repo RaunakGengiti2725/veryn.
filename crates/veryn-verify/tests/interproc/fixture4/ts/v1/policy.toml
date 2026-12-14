@@ -1,0 +1,15 @@
+schema_version = 0
+[[entrypoint]]
+match = { file = "src/docflow.ts", export = "run" }
+principal = "param:0"
+[[guard]]
+callee = { import = "./auth", name = "requirePublisher" }
+kind = "async_throws"
+establishes = { pred = "Publisher", args = ["arg:0", "arg:1"] }
+[[implies]]
+from = "Publisher(p,r)"
+to = "Allowed(p,'publish',r)"
+[[sink]]
+callee = { import = "./store", name = "publish" }
+action = "publish"
+resource = "arg:0"

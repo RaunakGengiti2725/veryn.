@@ -1,0 +1,29 @@
+schema_version = 0
+
+[[entrypoint]]
+match = { file = "src/main.ts", export = "insertCaseDupWrongFirst" }
+principal = "param:0"
+
+[[entrypoint]]
+match = { file = "src/main.ts", export = "insertCaseDupGuardedFirst" }
+principal = "param:0"
+
+[[guard]]
+callee = { import = "./auth", name = "admin" }
+kind = "throws"
+establishes = { pred = "Admin", args = ["arg:0", "arg:1"] }
+
+[[implies]]
+from = "Admin(p, r)"
+to = "Allowed(p, 'update', r)"
+
+[[sink]]
+callee = { import = "./db", name = "query" }
+sql_arg = 0
+params_arg = 1
+dialect = "sqlite"
+
+[sink.tables.projects]
+key = "id"
+parent_key = "workspace_id"
+action_for = { INSERT = "update" }

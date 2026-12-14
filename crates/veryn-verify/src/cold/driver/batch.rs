@@ -34,6 +34,7 @@ fn resolve(
     observe: impl Fn(Phase, &RepoPath) + Sync,
 ) -> Result<ResolutionBatch, ResolutionError> {
     let policy = policy::parse(snapshot.policy().text())?;
+    let (policy, _) = policy::selectors::restrict(&policy, snapshot);
     let model = CallModel::new(&policy);
     // The graph owns the unclassified index and selects the bytes for each importer.
     let graph = ExportGraph::new(snapshot);
