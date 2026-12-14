@@ -24,14 +24,19 @@ pub enum ClientError {
 ///
 /// `timeout` bounds each wait on the socket, so it must exceed the longest analysis the
 /// caller is willing to wait for. A relative analysis root is resolved against this
-/// process's working directory first, because the daemon's is unrelated.
+/// process's working directory first, because the daemon's is unrelated; an empty
+/// one is sent as it is and comes back as a usage error.
 pub fn request(
     socket_path: &Path,
     request: &Request,
     timeout: Duration,
 ) -> Result<Response, ClientError> {
     let mut request = request.clone();
-    if let Request::Analyze(analyze) = &mut request {
+    // An empty root is no path at all. It goes as it is, and the daemon refuses it
+    // as the CLI refuses an empty argument: a usage error.
+    if let Request::Analyze(analyze) = &mut request
+        && !analyze.root.as_os_str().is_empty()
+    {
         analyze.root = std::path::absolute(&analyze.root).map_err(ClientError::Root)?;
     }
     let stream = UnixStream::connect(socket_path).map_err(ClientError::Connect)?;
@@ -71,6 +76,18 @@ mod tests {
     use super::*;
     use crate::protocol::ErrorKind;
 
+    /// `exchange` on its own thread, so that one that never returns fails this test
+    /// instead of hanging the run.
+    fn bounded(stream: UnixStream, timeout: Duration) -> Result<Response, ClientError> {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = sender.send(exchange(stream, &Request::Shutdown, timeout));
+        });
+        receiver
+            .recv_timeout(Duration::from_secs(20))
+            .expect("the exchange did not return")
+    }
+
     #[test]
     fn an_answer_sent_before_the_request_is_still_returned() {
         let busy = Response::Err {
@@ -80,19 +97,19 @@ mod tests {
         let (client, mut daemon) = UnixStream::pair().unwrap();
         protocol::write_response(&mut daemon, &busy).unwrap();
         drop(daemon);
-        let timeout = Duration::from_secs(30);
-        assert_eq!(exchange(client, &Request::Shutdown, timeout).unwrap(), busy);
+        let timeout = Duration::from_secs(5);
+        assert_eq!(bounded(client, timeout).unwrap(), busy);
 
         // With nothing waiting, the failure to send is what the caller sees.
         let (client, daemon) = UnixStream::pair().unwrap();
         drop(daemon);
         assert!(matches!(
-            exchange(client, &Request::Shutdown, timeout),
+            bounded(client, timeout),
             Err(ClientError::Frame(FrameError::Io(_)))
         ));
         let (client, _daemon) = UnixStream::pair().unwrap();
         assert!(matches!(
-            exchange(client, &Request::Shutdown, Duration::ZERO),
+            bounded(client, Duration::ZERO),
             Err(ClientError::Frame(FrameError::Io(_)))
         ));
     }

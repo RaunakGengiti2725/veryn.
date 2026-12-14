@@ -21,28 +21,50 @@ use crate::{
     socket::{Bound, ServeError},
 };
 
-/// Shortest and longest rest of the accept thread when no connection is waiting (or
-/// `accept` failed, on descriptor exhaustion, say). After every connection it takes
-/// all that are waiting and then rests the shortest time, doubling while nothing
-/// comes, so requests arriving one after another wait about a millisecond each and an
-/// idle daemon wakes fifty times a second. The longest rest is also the most a
-/// shutdown waits for the accept thread to notice it.
+/// How the accept thread rests when no connection is waiting (or `accept` failed, on
+/// descriptor exhaustion, say). While a request is being served, and for
+/// [`ACCEPT_LINGER`] after the last connection, it looks again every `ACCEPT_BUSY`.
+/// After that it is idle: the rest doubles up to `ACCEPT_IDLE`, fifty wake-ups a
+/// second. `ACCEPT_IDLE` is also the most a shutdown waits for this thread.
 ///
-/// What polling costs: connections that arrive during one rest wait in the listen
-/// backlog, which std fixes at 128 on macOS (the system maximum on Linux). A burst of
-/// more than that from idle is refused by the kernel with `ConnectionRefused`, before
-/// the daemon can answer "daemon is busy".
-const ACCEPT_POLL: (Duration, Duration) = (Duration::from_millis(1), Duration::from_millis(20));
-/// How long the accept thread will try to hand a refused peer its "daemon is busy".
+/// What polling costs, measured on an 8-core arm64 Mac (release build, 50 requests
+/// for a three-file project): one after another, 1.5 ms each, the same as a blocking
+/// accept; after 100 ms of quiet, 1.6 ms. A request arriving after more than
+/// `ACCEPT_LINGER` of quiet waits up to `ACCEPT_IDLE` more. While requests are in
+/// flight the thread makes about four thousand `accept` calls a second.
+///
+/// A burst. Connections that arrive during one rest wait in the listen backlog, which
+/// std fixes at 128 on macOS (the system maximum on Linux). The kernel refuses the
+/// rest with `ConnectionRefused` before the daemon can answer "daemon is busy". A
+/// blocking accept loop has the same limit for a large enough burst (300 at once was
+/// refused there too); polling makes the limit exact, where a blocking loop could
+/// often keep up with a burst of 129 to 256.
+const ACCEPT_BUSY: Duration = Duration::from_micros(250);
+const ACCEPT_IDLE: Duration = Duration::from_millis(20);
+const ACCEPT_LINGER: Duration = Duration::from_millis(500);
+/// How long a peer that is turned away unread (busy, or shutting down) is given to
+/// take its short answer. It fits the empty send buffer of a fresh socket.
 const BUSY_TIMEOUT: Duration = Duration::from_millis(20);
+/// The answer to a request that arrives too late.
+const STOPPING: &str = "daemon is shutting down";
 /// How long a refused peer gets to finish sending before the connection is closed.
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(1);
-/// First and longest pause while a peer's receive buffer is full. The pause doubles
-/// from one to the other and starts over after every write that makes progress, so a
-/// peer that reads promptly costs microseconds and one that does not costs no CPU.
+/// What a write does while the peer's receive buffer is full. A reader that keeps up
+/// empties the buffer within microseconds, so the writer first only yields, for up to
+/// `WRITE_YIELD`; sleeping there instead cost a 900 KB document 10 to 20 ms and made
+/// a gigabyte miss the default deadline. A reader that does not keep up gets pauses
+/// that double from the first to the second value of `WRITE_PAUSE`, so a stuck peer
+/// costs one `WRITE_YIELD` of CPU per write and nothing after.
+const WRITE_YIELD: Duration = Duration::from_micros(500);
 const WRITE_PAUSE: (Duration, Duration) = (Duration::from_micros(50), Duration::from_millis(5));
+/// The most worker threads, and the longest i/o timeout, a [`Config`] may ask for.
+/// Both are far beyond any sensible value; the point of a ceiling is that a deadline
+/// can always be computed and a worker list always allocated.
+pub const MAX_WORKERS: usize = 1024;
+pub const MAX_IO_TIMEOUT: Duration = Duration::from_secs(24 * 60 * 60);
 
-/// Limits of one daemon. None may be zero.
+/// Limits of one daemon. None may be zero, `workers` may not exceed [`MAX_WORKERS`],
+/// and `io_timeout` may not exceed [`MAX_IO_TIMEOUT`]; [`serve`] refuses the rest.
 #[derive(Clone, Debug)]
 pub struct Config {
     /// Threads that serve connections, and so the most analyses that run at once. Each
@@ -77,6 +99,8 @@ struct Shared {
     max_response: u32,
     stop: AtomicBool,
     pending: AtomicUsize,
+    /// How often the accept thread has rested. Read by a test that it does not spin.
+    rests: AtomicUsize,
 }
 
 /// A running daemon. Dropping it shuts it down.
@@ -86,19 +110,28 @@ pub struct Daemon {
 }
 
 impl Daemon {
+    /// The socket's path, made absolute when the daemon started (not otherwise
+    /// normalized). For a daemon started with a relative path this can be longer
+    /// than a socket address allows; clients then connect by the relative path.
     pub fn socket_path(&self) -> &Path {
         &self.shared.path
     }
 
-    /// Stops accepting, lets requests already being served finish, removes the socket,
-    /// and joins every thread. A request a worker has already taken is answered in
-    /// full. Connections still waiting for a worker are closed unanswered (the client
-    /// sees the stream end): no analysis starts after shutdown has begun.
+    /// Stops accepting, removes the socket, and joins every thread.
     ///
-    /// An analysis in flight cannot be cancelled, so this waits for the longest one,
-    /// plus at most [`Config::io_timeout`] for its response to be taken. Nothing else
-    /// can delay it: the stop is a flag the accept thread polls, so it does not depend
-    /// on the socket file still existing or on a connection getting through.
+    /// No analysis starts after shutdown has begun. An analysis already running is
+    /// finished and answered in full. A connection whose request has not been read in
+    /// full by then, or that is still waiting for a worker, is answered with a runtime
+    /// error, "daemon is shutting down". (A waiting connection is answered before its
+    /// request is read; on Linux that can reach the client as a reset instead.)
+    ///
+    /// How long this takes. An analysis in flight cannot be cancelled, so: the longest
+    /// one, plus at most [`Config::io_timeout`] for its response to be taken. A peer
+    /// that is still sending its request holds a worker for at most `io_timeout`, and
+    /// if what it sent is refused, for a drain of at most one second more (less when
+    /// `io_timeout` is shorter). Nothing else delays it: the stop is a flag the accept
+    /// thread polls, so it does not depend on the socket file still existing or on a
+    /// connection getting through.
     pub fn shutdown(self) {}
 
     /// Blocks until a client sends [`Request::Shutdown`], then finishes as
@@ -148,14 +181,21 @@ pub fn serve(socket_path: &Path, config: Config) -> Result<Daemon, ServeError> {
     )
 }
 
-/// [`serve`] with the analysis and the response cap replaced, for tests.
+/// `serve` with the analysis and the response cap replaced, for tests.
 fn serve_with(
     socket_path: &Path,
     config: Config,
     handler: Handler,
     max_response: u32,
 ) -> Result<Daemon, ServeError> {
-    if config.workers == 0 || config.max_pending == 0 || config.io_timeout.is_zero() {
+    // The ceilings keep every later computation total: a deadline is `now + timeout`,
+    // and the worker list is allocated up front. `max_pending` is only compared.
+    if config.workers == 0
+        || config.workers > MAX_WORKERS
+        || config.max_pending == 0
+        || config.io_timeout.is_zero()
+        || config.io_timeout > MAX_IO_TIMEOUT
+    {
         return Err(ServeError::Config);
     }
     let bound = Bound::bind(socket_path)?;
@@ -166,12 +206,13 @@ fn serve_with(
     bound.listener.set_nonblocking(true)?;
     let workers = config.workers;
     let shared = Arc::new(Shared {
-        path: socket_path.to_owned(),
+        path: bound.path().to_owned(),
         config,
         handler,
         max_response,
         stop: AtomicBool::new(false),
         pending: AtomicUsize::new(0),
+        rests: AtomicUsize::new(0),
     });
     let (sender, receiver) = mpsc::channel();
     let receiver = Arc::new(Mutex::new(receiver));
@@ -205,24 +246,34 @@ fn serve_with(
 }
 
 fn accept(bound: Bound, shared: &Shared, sender: Sender<UnixStream>, workers: Vec<JoinHandle<()>>) {
-    let mut rest = ACCEPT_POLL.0;
+    let mut rest = ACCEPT_BUSY;
+    let mut last = Instant::now();
     loop {
-        let accepted = bound.listener.accept();
+        // Read on every pass, with or without a connection: a steady stream of
+        // connections must not keep a shutdown waiting.
         if shared.stop.load(Ordering::SeqCst) {
             break;
         }
-        let Ok((stream, _)) = accepted else {
+        let Ok((stream, _)) = bound.listener.accept() else {
+            // Back off only once nothing is in flight and nothing has come for a
+            // while. Otherwise the next request, which usually follows the answer to
+            // this one, would wait out a long rest.
+            let quiet =
+                shared.pending.load(Ordering::SeqCst) == 0 && last.elapsed() > ACCEPT_LINGER;
+            rest = if quiet {
+                (rest * 2).min(ACCEPT_IDLE)
+            } else {
+                ACCEPT_BUSY
+            };
+            shared.rests.fetch_add(1, Ordering::Relaxed);
             thread::sleep(rest);
-            rest = (rest * 2).min(ACCEPT_POLL.1);
             continue;
         };
         // No rest between connections: everything waiting is taken before the next.
-        rest = ACCEPT_POLL.0;
-        // On the BSDs and macOS an accepted socket inherits the listener's
-        // non-blocking mode. Workers rely on blocking reads with a timeout.
-        if stream.set_nonblocking(false).is_err() {
-            continue;
-        }
+        // (On the BSDs and macOS the stream inherits the listener's non-blocking mode;
+        // `Timed` sets the mode it needs before every read and write.)
+        last = Instant::now();
+        rest = ACCEPT_BUSY;
         if shared.pending.fetch_add(1, Ordering::SeqCst) >= shared.config.max_pending {
             shared.pending.fetch_sub(1, Ordering::SeqCst);
             // A frame this small fits the empty send buffer of a fresh socket, so the
@@ -250,7 +301,9 @@ fn work(shared: &Shared, receiver: &Mutex<Receiver<UnixStream>>) {
         let Ok(stream) = next else {
             return;
         };
-        if !shared.stop.load(Ordering::SeqCst) {
+        if shared.stop.load(Ordering::SeqCst) {
+            respond(&stream, BUSY_TIMEOUT, ErrorKind::Runtime, STOPPING);
+        } else {
             serve_connection(shared, &stream);
         }
         shared.pending.fetch_sub(1, Ordering::SeqCst);
@@ -289,8 +342,18 @@ impl<'a> Timed<'a> {
 
 impl Read for Timed<'_> {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        self.stream.set_nonblocking(false)?;
-        self.stream.set_read_timeout(Some(self.remaining()?))?;
+        let left = self.remaining()?;
+        let blocking = self
+            .stream
+            .set_nonblocking(false)
+            .and_then(|()| self.stream.set_read_timeout(Some(left)));
+        if blocking.is_err() {
+            // macOS refuses socket options once the peer has hung up. Whatever the
+            // peer sent before leaving is still buffered, and a request that arrived
+            // whole must not be lost to that. Without a timeout the read must not
+            // block: it returns what is there, or the end of the stream.
+            self.stream.set_nonblocking(true)?;
+        }
         self.stream.read(buffer)
     }
 }
@@ -299,19 +362,38 @@ impl Write for Timed<'_> {
     fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
         self.stream.set_nonblocking(true)?;
         let mut pause = WRITE_PAUSE.0;
+        let mut blocked_since = None;
         loop {
             match self.stream.write(buffer) {
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
                 done => return done,
             }
-            thread::sleep(pause.min(self.remaining()?));
-            pause = (pause * 2).min(WRITE_PAUSE.1);
+            let left = self.remaining()?;
+            let blocked = blocked_since.get_or_insert_with(Instant::now).elapsed();
+            match blocked_wait(blocked, pause) {
+                None => thread::yield_now(),
+                Some(sleep) => {
+                    thread::sleep(sleep.min(left));
+                    pause = (pause * 2).min(WRITE_PAUSE.1);
+                }
+            }
         }
     }
 
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
     }
+}
+
+/// What a writer does next when the peer's buffer has been full for `blocked`: yield
+/// (`None`) while the peer may be about to read, then sleep for `pause`.
+fn blocked_wait(blocked: Duration, pause: Duration) -> Option<Duration> {
+    (blocked >= WRITE_YIELD).then_some(pause)
+}
+
+/// How long a peer whose request was refused is given to finish sending.
+fn drain_limit(io_timeout: Duration) -> Duration {
+    DRAIN_TIMEOUT.min(io_timeout)
 }
 
 fn respond(stream: &UnixStream, limit: Duration, kind: ErrorKind, message: &str) {
@@ -327,12 +409,25 @@ fn serve_connection(shared: &Shared, stream: &UnixStream) {
     let request = match protocol::read_request(&mut Timed::new(stream, limit)) {
         Ok(request) => request,
         Err(error) => {
-            respond(stream, limit, ErrorKind::Protocol, &error.to_string());
+            // The OS's own words for a timeout differ by platform ("os error 35" on
+            // macOS); the peer gets one stable text instead.
+            let message = match &error {
+                FrameError::Io(io)
+                    if matches!(
+                        io.kind(),
+                        io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
+                    ) =>
+                {
+                    "timed out waiting for the request".to_owned()
+                }
+                other => other.to_string(),
+            };
+            respond(stream, limit, ErrorKind::Protocol, &message);
             // Closing a socket that still has unread input can reset the connection
             // and discard the answer before the peer reads it. Finish our side, then
             // let the peer finish its own, within a bound on bytes and time.
             let _ = stream.shutdown(Shutdown::Write);
-            let drain = Timed::new(stream, DRAIN_TIMEOUT.min(limit));
+            let drain = Timed::new(stream, drain_limit(limit));
             let _ = io::copy(&mut drain.take(MAX_REQUEST_BYTES.into()), &mut io::sink());
             return;
         }
@@ -346,6 +441,11 @@ fn serve_connection(shared: &Shared, stream: &UnixStream) {
         }
         Request::Analyze(analyze) => analyze,
     };
+    // The request may have taken until after shutdown began to arrive in full.
+    if shared.stop.load(Ordering::SeqCst) {
+        respond(stream, limit, ErrorKind::Runtime, STOPPING);
+        return;
+    }
     // A resident process must outlive a request that panics. The handler shares
     // nothing with other requests, so there is no state a panic could leave broken.
     let response = match panic::catch_unwind(AssertUnwindSafe(|| (shared.handler)(&analyze))) {
@@ -375,11 +475,11 @@ fn serve_connection(shared: &Shared, stream: &UnixStream) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::protocol::Format;
+    use crate::{ClientError, protocol::Format};
     use std::{
         fs,
         os::unix::fs::DirBuilderExt,
-        sync::{Barrier, MutexGuard, PoisonError},
+        sync::{Barrier, MutexGuard, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard},
     };
 
     const TIMEOUT: Duration = Duration::from_secs(30);
@@ -389,6 +489,19 @@ mod tests {
     static GATE: Mutex<()> = Mutex::new(());
     /// How many `/gate` requests have reached the handler.
     static ENTERED: AtomicUsize = AtomicUsize::new(0);
+
+    /// Every test holds this for reading, except the one that times a large transfer
+    /// against a short deadline: it holds it for writing, and so runs with no other
+    /// test of this module competing for the cores.
+    static CORES: RwLock<()> = RwLock::new(());
+
+    fn shared_cores() -> RwLockReadGuard<'static, ()> {
+        CORES.read().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn all_cores() -> RwLockWriteGuard<'static, ()> {
+        CORES.write().unwrap_or_else(PoisonError::into_inner)
+    }
 
     /// A failed test must not poison the gate for the others.
     fn gate() -> MutexGuard<'static, ()> {
@@ -403,7 +516,7 @@ mod tests {
         stream
     }
 
-    fn eventually(what: &str, done: impl Fn() -> bool) {
+    fn eventually(what: &str, mut done: impl FnMut() -> bool) {
         let started = Instant::now();
         while !done() {
             assert!(
@@ -423,6 +536,13 @@ mod tests {
             ENTERED.load(Ordering::SeqCst) > before
         });
         stream
+    }
+
+    /// Shuts down, failing the test instead of hanging the run if that never ends.
+    fn stop(daemon: Daemon) {
+        in_background(move || daemon.shutdown())
+            .recv_timeout(TIMEOUT)
+            .expect("the daemon did not stop");
     }
 
     /// Runs `finish` on its own thread; the receiver hears when it has returned.
@@ -467,6 +587,9 @@ mod tests {
     }
 
     const BIG: usize = 8 << 20;
+    const HUGE: usize = 64 << 20;
+    /// How many `/count` requests have reached the handler.
+    static COUNTED: AtomicUsize = AtomicUsize::new(0);
 
     fn handler(request: &Analyze) -> Result<String, AnalyzeError> {
         match request.root.to_str() {
@@ -476,6 +599,10 @@ mod tests {
                 drop(gate());
             }
             Some("/big") => return Ok("x".repeat(BIG)),
+            Some("/huge") => return Ok("x".repeat(HUGE)),
+            Some("/count") => {
+                COUNTED.fetch_add(1, Ordering::SeqCst);
+            }
             _ => {}
         }
         Ok("done".to_owned())
@@ -487,6 +614,7 @@ mod tests {
 
     #[test]
     fn a_panicking_request_gets_a_runtime_error_and_the_daemon_keeps_serving() {
+        let _cores = shared_cores();
         let dir = Dir::new("panic");
         let path = dir.socket();
         let config = Config {
@@ -507,11 +635,12 @@ mod tests {
             crate::request(&path, &analyze("/fine"), TIMEOUT).unwrap(),
             done()
         );
-        daemon.shutdown();
+        stop(daemon);
     }
 
     #[test]
     fn connections_over_the_pending_limit_are_refused_and_the_slot_is_reused() {
+        let _cores = shared_cores();
         let dir = Dir::new("busy");
         let path = dir.socket();
         let config = Config {
@@ -541,11 +670,12 @@ mod tests {
             crate::request(&path, &analyze("/fine"), TIMEOUT).unwrap() == done()
         });
         assert!(retried);
-        daemon.shutdown();
+        stop(daemon);
     }
 
     #[test]
     fn a_zero_in_the_config_is_refused_before_anything_is_created() {
+        let _cores = shared_cores();
         let dir = Dir::new("config");
         for config in [
             Config {
@@ -571,6 +701,7 @@ mod tests {
 
     #[test]
     fn shutdown_answers_the_request_in_flight_and_closes_queued_ones_unanswered() {
+        let _cores = shared_cores();
         let dir = Dir::new("queued");
         let path = dir.socket();
         let config = Config {
@@ -594,17 +725,24 @@ mod tests {
         drop(gate);
 
         assert_eq!(protocol::read_response(&mut in_flight).unwrap(), done());
-        // No analysis starts once shutdown has begun: the queued connection is closed
-        // without a document, and without an answer of any kind.
-        assert!(matches!(
-            protocol::read_response(&mut queued),
-            Err(FrameError::Io(_))
-        ));
+        // No analysis starts once shutdown has begun: the queued connection is told
+        // so. It is answered before its request is read, which Linux may turn into a
+        // reset; either way it gets no document.
+        match protocol::read_response(&mut queued) {
+            Ok(Response::Err { kind, message }) => {
+                assert_eq!((kind, message.as_str()), (ErrorKind::Runtime, STOPPING));
+            }
+            Err(FrameError::Io(error)) => {
+                assert_eq!(error.kind(), io::ErrorKind::ConnectionReset);
+            }
+            other => panic!("{other:?}"),
+        }
         stopped.recv_timeout(TIMEOUT).unwrap();
     }
 
     #[test]
     fn wait_returns_only_after_every_worker_has_finished() {
+        let _cores = shared_cores();
         let dir = Dir::new("join");
         let path = dir.socket();
         let config = Config {
@@ -631,6 +769,7 @@ mod tests {
 
     #[test]
     fn a_document_over_the_response_cap_gets_a_typed_error_instead() {
+        let _cores = shared_cores();
         let dir = Dir::new("cap");
         let path = dir.socket();
         let daemon = serve_with(&path, Config::default(), handler, 4).unwrap();
@@ -646,7 +785,7 @@ mod tests {
                 message: format!("frame of {BIG} bytes exceeds the 4-byte limit"),
             }
         );
-        daemon.shutdown();
+        stop(daemon);
     }
 
     /// The accept thread polls. Whatever arrives while it rests must still be taken
@@ -654,6 +793,7 @@ mod tests {
     #[test]
     fn a_burst_within_the_backlog_is_answered_and_never_refused() {
         const CLIENTS: usize = 100;
+        let _cores = shared_cores();
         let dir = Dir::new("burst");
         let path = dir.socket();
         let config = Config {
@@ -667,7 +807,7 @@ mod tests {
             message: "daemon is busy".to_owned(),
         };
         // Let the accept thread reach its longest rest, then connect all at once.
-        thread::sleep(ACCEPT_POLL.1 * 8);
+        thread::sleep(ACCEPT_LINGER + ACCEPT_IDLE * 8);
         let start = Barrier::new(CLIENTS);
         let answers: Vec<_> = thread::scope(|scope| {
             let clients: Vec<_> = (0..CLIENTS)
@@ -703,13 +843,289 @@ mod tests {
                 done()
             );
         }
-        daemon.shutdown();
+        stop(daemon);
+    }
+
+    /// The write path must not pause its way through a large document: 64 MiB reach a
+    /// reader that keeps up well inside half a second (about 60 ms here, unoptimized).
+    /// A write path that sleeps on every full buffer needs longer than the deadline
+    /// every time. One transfer in a hundred is slowed past it by the machine, so the
+    /// claim is that a transfer can make the deadline, not that each one does.
+    #[test]
+    fn a_large_document_reaches_a_prompt_reader_whole() {
+        let _cores = all_cores();
+        let dir = Dir::new("huge");
+        let path = dir.socket();
+        let config = Config {
+            io_timeout: Duration::from_millis(500),
+            ..Config::default()
+        };
+        let daemon = serve_with(&path, config, handler, CAP).unwrap();
+        let whole = (0..10).any(|_| {
+            match crate::request(&path, &analyze("/huge"), TIMEOUT) {
+                Ok(Response::Ok(document)) => {
+                    assert_eq!(document.len(), HUGE);
+                    true
+                }
+                // Cut off at the deadline: the stream ends inside the frame.
+                Err(ClientError::Frame(FrameError::Io(_))) => false,
+                other => panic!("{other:?}"),
+            }
+        });
+        assert!(whole, "64 MiB never arrived within the deadline");
+        stop(daemon);
+    }
+
+    #[test]
+    fn a_request_from_a_peer_that_has_already_left_is_still_acted_on() {
+        let _cores = shared_cores();
+        let dir = Dir::new("left");
+        let path = dir.socket();
+        let daemon = serve_with(&path, Config::default(), handler, CAP).unwrap();
+        // macOS refuses to set a timeout on a socket whose peer is gone; the request
+        // it sent first is in the buffer all the same.
+        let mut stream = connect(&path);
+        protocol::write_request(&mut stream, &Request::Shutdown).unwrap();
+        drop(stream);
+        eventually("the daemon has stopped", || !path.exists());
+        in_background(move || daemon.wait())
+            .recv_timeout(TIMEOUT)
+            .unwrap();
+    }
+
+    #[test]
+    fn a_request_completed_after_shutdown_began_is_refused_without_analysis() {
+        let _cores = shared_cores();
+        let dir = Dir::new("late");
+        let path = dir.socket();
+        let daemon = serve_with(&path, Config::default(), handler, CAP).unwrap();
+        let mut bytes = Vec::new();
+        protocol::write_request(&mut bytes, &analyze("/count")).unwrap();
+        let (head, tail) = bytes.split_at(bytes.len() / 2);
+        let before = COUNTED.load(Ordering::SeqCst);
+
+        // A worker is reading this request when shutdown begins.
+        let mut stream = connect(&path);
+        stream.write_all(head).unwrap();
+        eventually("the connection is accepted", || {
+            daemon.shared.pending.load(Ordering::SeqCst) == 1
+        });
+        let stopped = in_background(move || daemon.shutdown());
+        eventually("shutdown has begun", || !path.exists());
+        stream.write_all(tail).unwrap();
+
+        assert_eq!(
+            protocol::read_response(&mut stream).unwrap(),
+            Response::Err {
+                kind: ErrorKind::Runtime,
+                message: "daemon is shutting down".to_owned(),
+            }
+        );
+        stopped.recv_timeout(TIMEOUT).unwrap();
+        assert_eq!(COUNTED.load(Ordering::SeqCst), before);
+    }
+
+    #[test]
+    fn config_values_that_would_overflow_are_refused() {
+        let _cores = shared_cores();
+        let dir = Dir::new("absurd");
+        for config in [
+            Config {
+                io_timeout: Duration::MAX,
+                ..Config::default()
+            },
+            Config {
+                io_timeout: MAX_IO_TIMEOUT + Duration::from_nanos(1),
+                ..Config::default()
+            },
+            Config {
+                workers: usize::MAX,
+                ..Config::default()
+            },
+            Config {
+                workers: MAX_WORKERS + 1,
+                ..Config::default()
+            },
+        ] {
+            assert!(matches!(
+                serve(&dir.socket(), config),
+                Err(ServeError::Config)
+            ));
+        }
+        assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 0);
+
+        // The largest values that are accepted work. (Not the most workers: a
+        // thousand threads is allowed, not something to start in a test.)
+        let config = Config {
+            max_pending: usize::MAX,
+            io_timeout: MAX_IO_TIMEOUT,
+            ..Config::default()
+        };
+        let daemon = serve_with(&dir.socket(), config, handler, CAP).unwrap();
+        assert_eq!(
+            crate::request(&dir.socket(), &analyze("/fine"), TIMEOUT).unwrap(),
+            done()
+        );
+        stop(daemon);
+    }
+
+    /// A header that promises more than is sent, written at once. The connection
+    /// stays open in both directions.
+    fn unfinished_request(path: &Path) -> UnixStream {
+        let mut stream = connect(path);
+        let mut header = b"VRYN".to_vec();
+        header.extend_from_slice(&protocol::VERSION.to_le_bytes());
+        header.push(1);
+        header.extend_from_slice(&1000_u32.to_le_bytes());
+        stream.write_all(&header).unwrap();
+        stream
+    }
+
+    /// How long after connecting the daemon hangs up on a peer that never finishes
+    /// its request and keeps its side open: the request deadline, then the drain.
+    fn hangs_up_after(io_timeout: Duration) -> Duration {
+        let dir = Dir::new(&format!("drain{}", io_timeout.as_millis()));
+        let path = dir.socket();
+        let config = Config {
+            io_timeout,
+            ..Config::default()
+        };
+        let daemon = serve_with(&path, config, handler, CAP).unwrap();
+        let started = Instant::now();
+        let mut stream = unfinished_request(&path);
+        assert!(matches!(
+            protocol::read_response(&mut stream).unwrap(),
+            Response::Err {
+                kind: ErrorKind::Protocol,
+                ..
+            }
+        ));
+        // The daemon's side of the stream is finished with the answer...
+        assert_eq!(stream.read(&mut [0]).unwrap(), 0);
+        // ...and it is gone altogether once writing to it fails.
+        eventually("the daemon hangs up", || {
+            thread::sleep(Duration::from_millis(5));
+            stream.write_all(&[0]).is_err()
+        });
+        let took = started.elapsed();
+        stop(daemon);
+        took
+    }
+
+    /// The drain after a refused request is the shorter of one second and the i/o
+    /// timeout, on top of the request deadline. The exact lengths are asserted on the
+    /// function, where no clock is involved; end to end only "not sooner" is, since
+    /// "not later" would fail on a loaded machine.
+    #[test]
+    fn a_refused_peer_is_drained_for_the_shorter_of_a_second_and_the_timeout() {
+        let _cores = shared_cores();
+        let ms = Duration::from_millis;
+        assert_eq!(drain_limit(ms(100)), ms(100));
+        assert_eq!(drain_limit(ms(999)), ms(999));
+        assert_eq!(drain_limit(ms(1000)), ms(1000));
+        assert_eq!(drain_limit(ms(3000)), ms(1000));
+        assert_eq!(drain_limit(MAX_IO_TIMEOUT), ms(1000));
+
+        // 100 ms for the request, 100 ms of drain.
+        let short = hangs_up_after(ms(100));
+        assert!(short >= ms(200), "{short:?}");
+        // 1.5 s for the request, 1 s of drain.
+        let long = hangs_up_after(ms(1500));
+        assert!(long >= ms(2500), "{long:?}");
+    }
+
+    #[test]
+    fn a_blocked_writer_yields_first_and_sleeps_after() {
+        let pause = Duration::from_micros(50);
+        assert_eq!(blocked_wait(Duration::ZERO, pause), None);
+        assert_eq!(
+            blocked_wait(WRITE_YIELD - Duration::from_nanos(1), pause),
+            None
+        );
+        assert_eq!(blocked_wait(WRITE_YIELD, pause), Some(pause));
+        assert_eq!(blocked_wait(Duration::from_secs(1), pause), Some(pause));
+    }
+
+    /// After an error answer the daemon finishes its side at once, so a client that
+    /// reads to the end of the stream is not kept for the length of the drain.
+    #[test]
+    fn an_error_answer_ends_the_stream_without_waiting_for_the_peer() {
+        let _cores = shared_cores();
+        let dir = Dir::new("halfclose");
+        let path = dir.socket();
+        let daemon = serve_with(&path, Config::default(), handler, CAP).unwrap();
+        let mut stream = connect(&path);
+        stream.write_all(b"GET / HTTP/1.1\r\n\r\n").unwrap();
+        assert!(matches!(
+            protocol::read_response(&mut stream).unwrap(),
+            Response::Err {
+                kind: ErrorKind::Protocol,
+                ..
+            }
+        ));
+        // The end of the stream comes while the daemon is still listening to us: it
+        // finished its own side, it did not hang up. (Hanging up is what ends the
+        // stream if that half-close is missing, and then this write fails. The daemon
+        // listens for a second, so only a machine stalled that long can blur the two.)
+        assert_eq!(stream.read(&mut [0]).unwrap(), 0);
+        stream.write_all(&[0]).unwrap();
+        stop(daemon);
+    }
+
+    #[test]
+    fn an_idle_accept_thread_rests_instead_of_spinning() {
+        let _cores = shared_cores();
+        let dir = Dir::new("idle");
+        let path = dir.socket();
+        let daemon = serve_with(&path, Config::default(), handler, CAP).unwrap();
+        // Past the linger and the back-off, the thread wakes fifty times a second.
+        thread::sleep(ACCEPT_LINGER + ACCEPT_IDLE * 10);
+        let before = daemon.shared.rests.load(Ordering::Relaxed);
+        let window = Duration::from_millis(500);
+        thread::sleep(window);
+        let rests = daemon.shared.rests.load(Ordering::Relaxed) - before;
+        // 25 at the idle rate; a thread that did not back off would make 2,000, and
+        // one that did not rest at all, millions. A loaded machine only lowers it.
+        assert!(rests <= 100, "{rests} rests in {window:?}");
+        // It still answers.
+        assert_eq!(
+            crate::request(&path, &analyze("/fine"), TIMEOUT).unwrap(),
+            done()
+        );
+        stop(daemon);
+    }
+
+    /// The stop flag is read on every pass of the accept loop, not only when no
+    /// connection is waiting: a stream of connections cannot keep a shutdown waiting.
+    #[test]
+    fn shutdown_returns_during_a_flood_of_connections() {
+        let _cores = shared_cores();
+        let dir = Dir::new("flood");
+        let path = dir.socket();
+        let daemon = serve_with(&path, Config::default(), handler, CAP).unwrap();
+        let flooding = AtomicBool::new(true);
+        thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    while flooding.load(Ordering::SeqCst) {
+                        drop(UnixStream::connect(&path));
+                    }
+                });
+            }
+            thread::sleep(Duration::from_millis(50));
+            let stopped = in_background(move || daemon.shutdown());
+            let outcome = stopped.recv_timeout(BOUND);
+            flooding.store(false, Ordering::SeqCst);
+            outcome.expect("shutdown did not return under a flood");
+        });
+        assert!(!path.exists());
     }
 
     const IO_TIMEOUT: Duration = Duration::from_millis(250);
-    /// Generous for a loaded machine, and far below what a slow peer would take if
-    /// only each read or write were timed: the peers below keep going for a minute.
-    const BOUND: Duration = Duration::from_secs(5);
+    /// Generous for a loaded two-core machine, and far below what a slow peer would
+    /// take if only each read or write were timed: the peers below keep going for a
+    /// minute.
+    const BOUND: Duration = Duration::from_secs(15);
     const STEP: Duration = Duration::from_millis(50);
 
     /// Promises a 1,000-byte request and sends it one byte per [`STEP`], always
@@ -769,6 +1185,7 @@ mod tests {
 
     #[test]
     fn a_trickling_writer_is_cut_off_at_the_deadline() {
+        let _cores = shared_cores();
         let dir = Dir::new("trickle");
         let path = dir.socket();
         let daemon = serve_with(&path, slow_config(), handler, CAP).unwrap();
@@ -781,14 +1198,15 @@ mod tests {
             done()
         );
         assert!(started.elapsed() < BOUND, "{:?}", started.elapsed());
-        // The trickler was told why, rather than served or left hanging.
-        assert!(matches!(
+        // The trickler was told why, rather than served or left hanging, and in
+        // words that do not depend on the platform.
+        assert_eq!(
             protocol::read_response(&mut stream).unwrap(),
             Response::Err {
                 kind: ErrorKind::Protocol,
-                ..
+                message: "timed out waiting for the request".to_owned(),
             }
-        ));
+        );
         peer.join().unwrap();
         assert!(started.elapsed() < BOUND, "{:?}", started.elapsed());
 
@@ -796,13 +1214,14 @@ mod tests {
         let (_stream, peer) = trickling_writer(&path);
         thread::sleep(STEP);
         let started = Instant::now();
-        daemon.shutdown();
+        stop(daemon);
         assert!(started.elapsed() < BOUND, "{:?}", started.elapsed());
         peer.join().unwrap();
     }
 
     #[test]
     fn a_slow_reader_is_cut_off_at_the_deadline() {
+        let _cores = shared_cores();
         let dir = Dir::new("slowread");
         let path = dir.socket();
         let daemon = serve_with(&path, slow_config(), handler, CAP).unwrap();
@@ -818,7 +1237,7 @@ mod tests {
         let (second_stop, second) = slow_reader(&path);
         thread::sleep(STEP);
         let started = Instant::now();
-        daemon.shutdown();
+        stop(daemon);
         assert!(started.elapsed() < BOUND, "{:?}", started.elapsed());
 
         // Both were hung up on part-way: the daemon is gone and neither connection

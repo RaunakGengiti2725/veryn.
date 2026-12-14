@@ -20,7 +20,7 @@ use crate::protocol::{Analyze, ErrorKind, Format};
 #[derive(Debug, thiserror::Error)]
 pub enum AnalyzeError {
     /// The daemon's working directory is unrelated to the client's, so a relative root
-    /// has no meaning here. [`crate::request`] resolves it before sending.
+    /// has no meaning here. The client's `request` resolves it before sending.
     #[error("root must be an absolute path")]
     RelativeRoot,
     /// The CLI rejects the same counts while parsing its arguments.
