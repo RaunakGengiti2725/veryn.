@@ -27,11 +27,11 @@ use crate::{
 /// After that it is idle: the rest doubles up to `ACCEPT_IDLE`, fifty wake-ups a
 /// second. `ACCEPT_IDLE` is also the most a shutdown waits for this thread.
 ///
-/// What polling costs, measured on an 8-core arm64 Mac (release build, 50 requests
-/// for a three-file project): one after another, 1.5 ms each, the same as a blocking
-/// accept; after 100 ms of quiet, 1.6 ms. A request arriving after more than
-/// `ACCEPT_LINGER` of quiet waits up to `ACCEPT_IDLE` more. While requests are in
-/// flight the thread makes about four thousand `accept` calls a second.
+/// What polling costs, measured on an 8-core arm64 Mac (release build, mean time of
+/// a request for a three-file project): one after another, 1.0 to 1.4 ms; with 100 ms
+/// of quiet before each, 2.0 to 3.6 ms; with a second of quiet before each, past the
+/// linger, 13 to 20 ms. While requests are in flight the thread makes about four
+/// thousand `accept` calls a second.
 ///
 /// A burst. Connections that arrive during one rest wait in the listen backlog, which
 /// std fixes at 128 on macOS (the system maximum on Linux). The kernel refuses the
