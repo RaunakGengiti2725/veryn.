@@ -708,6 +708,22 @@ fn projected_aliases_invalidate_symmetrically_without_creating_proofs() {
                         let code =
                             format!("const p={selection}; {call} {change} {again} save({access})");
                         let result = run(&code, role);
+                        // D724: a projection read from the heap may be the same
+                        // object as another parameter's projection, so a direct
+                        // field write through one bumps the other (VN-2 now
+                        // covers parameters and non-escaped locals, not
+                        // heap-read projections). An opaque call on the sibling
+                        // projection still does not clobber it.
+                        let heap_write =
+                            selection == "other" && !reguard && effect == "obj.id=other;";
+                        if heap_write {
+                            if role == "arg:0" {
+                                unknown(&result, Cause::UnsupportedConstruct);
+                            } else {
+                                assert_eq!(result.task.state, MISS, "{role} {code}");
+                            }
+                            continue;
+                        }
                         assert_eq!(result.task.state == PROOF, expected, "{role} {code}");
                         if !expected && effect.contains("touch") {
                             unknown(&result, Cause::OpaqueCall);
@@ -730,14 +746,17 @@ fn projected_aliases_survive_a_join_but_do_not_cross_siblings() {
         let code = format!("admin(user,ws.row.id); const p=flag ? ws : other; {op}; save(ws.row)");
         assert_ne!(run(&code, "arg:0.id").task.state, PROOF);
     }
-    for op in [
-        "other.row.id=flag",
-        "touch(other.row)",
-        "p.different.id=flag",
-        "touch(p.different)",
-    ] {
+    // An opaque call on a sibling projection does not clobber a projection
+    // that never escaped.
+    for op in ["touch(other.row)", "touch(p.different)"] {
         let code = format!("const p=flag ? ws : other; admin(user,ws.row.id); {op}; save(ws.row)");
         assert_eq!(run(&code, "arg:0.id").task.state, PROOF, "{code}");
+    }
+    // D724: a direct field write through a heap-read projection may reach
+    // any other heap-read projection, so it bumps the guarded one.
+    for op in ["other.row.id=flag", "p.different.id=flag"] {
+        let code = format!("const p=flag ? ws : other; admin(user,ws.row.id); {op}; save(ws.row)");
+        assert_eq!(run(&code, "arg:0.id").task.state, MISS, "{code}");
     }
 }
 
