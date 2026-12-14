@@ -129,8 +129,12 @@ enum Op {
     /// A socket: an entry that is neither a file, a directory nor a symlink.
     Socket(usize),
     /// Writes (0 to 4, under one of two spellings), removes (5, 6) or breaks (7) the
-    /// policy file, replaces it by a symlink (8) or gives it a second name (9).
+    /// policy file, replaces it by a symlink (8), gives it a second name (9), or
+    /// saves it as editors do (10): written under a temporary name and renamed over
+    /// the old file, with an event for the temporary name alone.
     Policy(usize),
+    /// Moves the root directory away and makes a new one at its path. No event.
+    SwapRoot,
     Hint(usize),
     /// An event for a stray path, with nothing behind it.
     Stray(usize),
@@ -155,8 +159,14 @@ fn op() -> impl Strategy<Value = Op> {
         3 => (path.clone(), path.clone()).prop_map(|(from, to)| Op::HardLink(from, to)),
         4 => (path.clone(), 0..CONTENTS.len()).prop_map(|(p, c)| Op::Overwrite(p, c)),
         1 => path.prop_map(Op::Socket),
-        3 => prop_oneof![8 => 0..8_usize, 1 => Just(8_usize), 1 => Just(9_usize)]
-            .prop_map(Op::Policy),
+        3 => prop_oneof![
+            8 => 0..8_usize,
+            1 => Just(8_usize),
+            1 => Just(9_usize),
+            2 => Just(10_usize)
+        ]
+        .prop_map(Op::Policy),
+        1 => Just(Op::SwapRoot),
         3 => (0..STRAY.len()).prop_map(Op::Hint),
         3 => (0..STRAY.len()).prop_map(Op::Stray),
         1 => Just(Op::Overflow),
@@ -359,6 +369,12 @@ fn apply(root: &Path, op: &Op) -> Vec<SourceEvent> {
                     remove(&path);
                     symlink("a.ts", &path).unwrap();
                 }
+                10 => {
+                    if !fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir()) {
+                        fs::write(root.join("pol.tmp"), "version = 10\n").unwrap();
+                        fs::rename(root.join("pol.tmp"), &path).unwrap();
+                    }
+                }
                 _ => {
                     let alias = root.join("alias.txt");
                     if kind_of_policy(&path) {
@@ -368,7 +384,12 @@ fn apply(root: &Path, op: &Op) -> Vec<SourceEvent> {
                 }
             }
             // A new name for the policy file is reported under that name.
-            touched.push(if kind == 9 { "alias.txt" } else { name }.to_owned());
+            let reported = match kind {
+                9 => "alias.txt",
+                10 => "pol.tmp",
+                _ => name,
+            };
+            touched.push(reported.to_owned());
         }
         _ => unreachable!("not a file operation: {op:?}"),
     }
@@ -454,6 +475,14 @@ struct History {
     watcher: Watcher,
     source: QueueSource,
     live: Live,
+    /// Whether a full capture has succeeded.
+    captured: bool,
+    /// Whether the root was swapped for another directory since the last successful
+    /// full capture, and whether a source started since then.
+    swapped: bool,
+    started_since_capture: bool,
+    /// How many times the root was swapped, to name the directories moved away.
+    swaps: usize,
     /// The time of the previous reconcile.
     last_time: Option<SystemTime>,
     /// Reconciles answered without a full capture since the last one.
@@ -491,7 +520,13 @@ impl History {
     fn reconcile(&mut self, now: SystemTime, rescan: bool) -> Result<(), TestCaseError> {
         self.watcher.poll(&mut self.source);
         let before = tracked(&self.watcher);
+        // A source that was live before the root became another directory has been
+        // watching the wrong one.
+        if self.swapped && self.captured && !self.started_since_capture && self.live == Live::Yes {
+            self.live = Live::Failed;
+        }
         let must_be_full = rescan
+            || self.swapped
             || self.live != Live::Yes
             || self.last_time.is_some_and(|last| now < last)
             || self.partial >= MAX_TRUSTED;
@@ -517,6 +552,9 @@ impl History {
         // The change set is the difference of the two states, by content.
         prop_assert_eq!(summary(&reconciled.changes), difference(&before, &after));
         if reconciled.scan == Scan::Full {
+            self.captured = true;
+            self.swapped = false;
+            self.started_since_capture = false;
             self.partial = 0;
             self.lost.clear();
             self.lost_everywhere = false;
@@ -579,6 +617,10 @@ fn run(ops: &[(Op, Delivery)], started: bool) -> Result<(), TestCaseError> {
         options,
         source: QueueSource::new(4096),
         live: Live::Never,
+        captured: false,
+        swapped: false,
+        started_since_capture: false,
+        swaps: 0,
         last_time: None,
         partial: 0,
         lost: BTreeSet::new(),
@@ -588,6 +630,7 @@ fn run(ops: &[(Op, Delivery)], started: bool) -> Result<(), TestCaseError> {
     if started {
         history.source.push(SourceEvent::Started);
         history.live = Live::Yes;
+        history.started_since_capture = true;
     }
     let times = times();
 
@@ -611,6 +654,15 @@ fn run(ops: &[(Op, Delivery)], started: bool) -> Result<(), TestCaseError> {
             Op::Start => {
                 history.source.push(SourceEvent::Started);
                 history.live = Live::Yes;
+                history.started_since_capture = true;
+            }
+            Op::SwapRoot => {
+                history.swaps += 1;
+                let moved = dir.path().join(format!("moved-{}", history.swaps));
+                fs::rename(&history.root, moved).unwrap();
+                fs::create_dir(&history.root).unwrap();
+                fs::write(history.root.join("a.ts"), "one\n").unwrap();
+                history.swapped = true;
             }
             file_operation => {
                 let mut events = apply(&history.root, file_operation);
