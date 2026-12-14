@@ -1,0 +1,87 @@
+"fixtures" warmup 1 61.8
+"fixtures" timed 2 55.2
+"fixtures" timed 3 73.5
+"fixtures" timed 4 70.7
+"fixtures" timed 5 76.0
+"fixtures" timed 6 78.0
+"fixtures" timed 7 76.2
+"fixtures" timed 8 76.9
+"fixtures" timed 9 70.4
+"fixtures" timed 10 59.8
+"fixtures" timed 11 59.7
+        0.06 real         0.05 user         0.04 sys
+            27918336  maximum resident set size
+                   0  average shared memory size
+                   0  average unshared data size
+                   0  average unshared stack size
+                2397  page reclaims
+                   0  page faults
+                   0  swaps
+                   0  block input operations
+                   0  block output operations
+                   0  messages sent
+                   0  messages received
+                   0  signals received
+                   0  voluntary context switches
+                1245  involuntary context switches
+           498642797  instructions retired
+           246697486  cycles elapsed
+             5620216  peak memory footprint
+"fixtures/ts/cp01_workspace_family" warmup 1 9.6
+"fixtures/ts/cp01_workspace_family" timed 2 10.1
+"fixtures/ts/cp01_workspace_family" timed 3 9.8
+"fixtures/ts/cp01_workspace_family" timed 4 10.0
+"fixtures/ts/cp01_workspace_family" timed 5 9.9
+"fixtures/ts/cp01_workspace_family" timed 6 10.5
+"fixtures/ts/cp01_workspace_family" timed 7 10.2
+"fixtures/ts/cp01_workspace_family" timed 8 10.5
+"fixtures/ts/cp01_workspace_family" timed 9 9.7
+"fixtures/ts/cp01_workspace_family" timed 10 9.6
+"fixtures/ts/cp01_workspace_family" timed 11 9.8
+        0.00 real         0.00 user         0.00 sys
+             9502720  maximum resident set size
+                   0  average shared memory size
+                   0  average unshared data size
+                   0  average unshared stack size
+                 830  page reclaims
+                   0  page faults
+                   0  swaps
+                   0  block input operations
+                   0  block output operations
+                   0  messages sent
+                   0  messages received
+                   0  signals received
+                   0  voluntary context switches
+                 183  involuntary context switches
+            49270376  instructions retired
+            24035297  cycles elapsed
+             3539448  peak memory footprint
+"crates" warmup 1 491.9
+"crates" timed 2 332.0
+"crates" timed 3 372.1
+"crates" timed 4 350.4
+"crates" timed 5 315.7
+"crates" timed 6 361.2
+"crates" timed 7 349.1
+"crates" timed 8 402.3
+"crates" timed 9 373.3
+"crates" timed 10 385.9
+"crates" timed 11 370.6
+        0.37 real         2.08 user         0.16 sys
+            73859072  maximum resident set size
+                   0  average shared memory size
+                   0  average unshared data size
+                   0  average unshared stack size
+                6430  page reclaims
+                   0  page faults
+                   0  swaps
+                   0  block input operations
+                   0  block output operations
+                   0  messages sent
+                   0  messages received
+                   0  signals received
+                   0  voluntary context switches
+               18921  involuntary context switches
+         13796931810  instructions retired
+          5529197537  cycles elapsed
+            66044480  peak memory footprint
