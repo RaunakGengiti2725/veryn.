@@ -899,8 +899,8 @@ fn e1c_node_local_rejection() {
     // D487: each of the eight constructs gives one node-local Unsupported and
     // rejects only the owner that contains it. Where the base commits an
     // owner (the PHP and Ruby roots, a Ruby sibling method), it still does.
-    // Java class bodies and C# local functions commit no owner before typed
-    // methods land, so those rows pin the measured gaps.
+    // Java typed methods now commit the module and sibling b independently.
+    // C# local functions still commit no owner.
     type Row = (Grammar, &'static str, &'static str, usize, Owners, Vec<Gap>);
     let cases: [Row; 8] = [
         (
@@ -908,24 +908,18 @@ fn e1c_node_local_rejection() {
             "class C { void a() { new A(); } void b() { } }",
             "object_creation_expression",
             21,
-            vec![],
-            vec![
-                (None, Some(6), Some("method_declaration"), 10),
-                (Some(0), Some(7), Some("void_type"), 10),
-                (Some(1), Some(24), Some("void_type"), 32),
-            ],
+            vec![None, Some(1)],
+            vec![(Some(0), Some(16), Some("new"), 21)],
         ),
         (
             Java,
             "class C { void a() { take(x -> x); } void b() { } }",
             "lambda_expression",
             26,
-            vec![],
+            vec![None, Some(2)],
             vec![
-                (None, Some(6), Some("method_declaration"), 10),
-                (Some(0), Some(7), Some("void_type"), 10),
+                (Some(0), Some(21), Some("->"), 28),
                 (Some(1), None, None, 26),
-                (Some(2), Some(27), Some("void_type"), 37),
             ],
         ),
         (

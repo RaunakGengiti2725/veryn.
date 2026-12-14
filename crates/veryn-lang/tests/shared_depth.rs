@@ -216,7 +216,19 @@ fn unadmitted(g: Grammar, outer: usize, inner: usize) {
         _ => unreachable!(),
     };
     let l = run(g, function(g, "outer", outer, &closure));
-    assert!(l.bodies.is_empty());
+    // Class admission commits the Java module while the method and
+    // the lambda remain gapped.
+    if g == Grammar::Java {
+        assert_eq!(l.bodies.len(), 1);
+        let module = &l.bodies[0];
+        assert_eq!(module.owner, None);
+        assert_eq!(module.ir.blocks().len(), 1);
+        let block = &module.ir.blocks()[0];
+        assert!(block.instrs().is_empty());
+        assert!(matches!(block.terminator(), Terminator::Return(None)));
+    } else {
+        assert!(l.bodies.is_empty());
+    }
     let mapped = &l.inventory.mapped;
     assert_eq!(
         mapped.operations.len(),
@@ -227,22 +239,16 @@ fn unadmitted(g: Grammar, outer: usize, inner: usize) {
     // Pinned precision defect, not intended semantics: the node-local Java
     // lambda is not yet an owner boundary for depth, so its edges are charged
     // to the enclosing method. Unknown either way.
-    let outer_cause = if g == Grammar::Java {
-        DepthCap
-    } else {
-        UnsupportedConstruct
-    };
-    assert_eq!(
-        gaps,
-        [
-            (None, UnsupportedConstruct),
-            (Some(0), outer_cause),
-            (Some(1), UnsupportedConstruct)
-        ]
-    );
     if g == Grammar::Java {
-        // No Java body commits, and every owner gaps.
-        assert!(l.bodies.is_empty(), "Java {outer} {inner}");
+        assert_eq!(gaps, [(Some(0), DepthCap), (Some(1), UnsupportedConstruct)]);
+        // Only the Java module body commits; every definition owner still gaps.
+        assert_eq!(l.bodies.len(), 1);
+        assert_eq!(l.bodies[0].owner, None);
+        assert_eq!(l.sites, [None]);
+        assert!(l.bodies[0].ir.blocks().iter().all(|b| {
+            b.instrs().iter().all(|i| !matches!(i, Instr::Call { .. }))
+                && matches!(b.terminator(), Terminator::Return(None))
+        }));
         let owners = mapped.index.definitions.len();
         for id in 0..owners {
             assert!(
@@ -251,6 +257,15 @@ fn unadmitted(g: Grammar, outer: usize, inner: usize) {
             );
         }
         assert_eq!(owners, 2, "Java {outer} {inner}");
+    } else {
+        assert_eq!(
+            gaps,
+            [
+                (None, UnsupportedConstruct),
+                (Some(0), UnsupportedConstruct),
+                (Some(1), UnsupportedConstruct)
+            ]
+        );
     }
     let owners: Vec<_> = mapped
         .index
