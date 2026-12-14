@@ -1,0 +1,22 @@
+[package]
+name = "veryn-daemon"
+description = "veryn. resident mode: a std-thread daemon on a local Unix socket that runs the cold analysis on request"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# The daemon speaks over a Unix domain socket, so the whole crate is `#![cfg(unix)]` and
+# its dependencies are attached for Unix targets only. Elsewhere the crate is empty and
+# cargo's unused-dependency lint stays quiet.
+# Pins live in the root [workspace.dependencies] (IMPLEMENTATION_PLAN.md §1.4, §19 A0).
+
+[target.'cfg(unix)'.dependencies]
+veryn-core.workspace = true
+veryn-store.workspace = true
+veryn-verify.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true
