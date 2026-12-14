@@ -16,6 +16,15 @@ use veryn_core::{
 };
 use veryn_lang::universal::Grammar::{Tsx, Typescript};
 
+/// Find an exported entry declaration, synchronous or `async` (the loader
+/// scenarios await their record load).
+fn entry_start(source: &str, entry: &str) -> usize {
+    ["export function", "export async function"]
+        .iter()
+        .find_map(|header| source.find(&format!("{header} {entry}(")))
+        .unwrap_or_else(|| panic!("no exported entry {entry}"))
+}
+
 fn compare(a: &Run, b: &Run) {
     assert!(a.entry.is_some() && b.entry.is_some());
     assert!(!a.outcomes.is_empty());
@@ -93,7 +102,7 @@ fn exports_equivalence() {
             let id = scenario["id"].as_str().unwrap();
             let case = cases.iter().find(|c| c["id"].as_str() == Some(id)).unwrap();
             let entry = case["entry"].as_str().unwrap();
-            let start = source.find(&format!("export function {entry}(")).unwrap();
+            let start = entry_start(source, entry);
             let body = &source[start..];
             let body = &body[..body.find("\n}").unwrap() + 2];
             let bare = body.strip_prefix("export ").unwrap();
@@ -297,7 +306,7 @@ fn export_forms_equivalence() {
             let id = scenario["id"].as_str().unwrap();
             let case = cases.iter().find(|c| c["id"].as_str() == Some(id)).unwrap();
             let entry = case["entry"].as_str().unwrap();
-            let start = source.find(&format!("export function {entry}(")).unwrap();
+            let start = entry_start(source, entry);
             let body = &source[start..];
             let body = &body[..body.find("\n}").unwrap() + 2];
             let bare = body.strip_prefix("export ").unwrap();

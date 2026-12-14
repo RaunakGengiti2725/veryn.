@@ -157,6 +157,8 @@ struct Family<'a> {
     id: &'a str,
     entry: &'a str,
     params: &'a str,
+    /// Whether the C0 function is `async` (an awaited loader body).
+    is_async: bool,
     body: Vec<&'a str>,
     /// Index of the sink line in `body`.
     sink: usize,
@@ -164,14 +166,24 @@ struct Family<'a> {
 
 fn family<'a>(src: &'a str, case: &'a Case) -> Family<'a> {
     let lines: Vec<&str> = src.lines().collect();
-    let head = format!("export function {}(", case.entry);
-    let defs: Vec<usize> = (0..lines.len())
-        .filter(|&i| lines[i].starts_with(&head) && lines[i].ends_with("): void {"))
-        .collect();
-    let [def] = defs[..] else {
+    let sync = (format!("export function {}(", case.entry), "): void {");
+    let awaited = (
+        format!("export async function {}(", case.entry),
+        "): Promise<void> {",
+    );
+    let mut defs: Vec<(usize, bool)> = Vec::new();
+    for (i, line) in lines.iter().enumerate() {
+        for ((head, tail), is_async) in [(&sync, false), (&awaited, true)] {
+            if line.starts_with(head.as_str()) && line.ends_with(tail) {
+                defs.push((i, is_async));
+            }
+        }
+    }
+    let [(def, is_async)] = defs[..] else {
         panic!("{}: {} definition lines", case.id, defs.len());
     };
-    let params = &lines[def][head.len()..lines[def].len() - "): void {".len()];
+    let (head, tail) = if is_async { &awaited } else { &sync };
+    let params = &lines[def][head.len()..lines[def].len() - tail.len()];
     let body: Vec<&str> = lines[def + 1..]
         .iter()
         .take_while(|l| **l != "}")
@@ -189,6 +201,7 @@ fn family<'a>(src: &'a str, case: &'a Case) -> Family<'a> {
         id: &case.id,
         entry: &case.entry,
         params,
+        is_async,
         body,
         sink,
     }
@@ -357,7 +370,11 @@ fn apply(fam: &Family<'_>, k: usize) -> Generated {
         _ => panic!("no context C{k} in this batch"),
     }
     let entry = format!("{}C{k}", fam.entry);
-    let mut block = vec![format!("export function {entry}({params}): void {{")];
+    let mut block = vec![if fam.is_async {
+        format!("export async function {entry}({params}): Promise<void> {{")
+    } else {
+        format!("export function {entry}({params}): void {{")
+    }];
     block.extend(body);
     block.push("}".to_owned());
     Generated {
@@ -433,7 +450,9 @@ fn generate(conf: &Conformance) -> Output {
     // cases.ts: the conformance header, then the blocks separated by one empty line.
     let mut out: Vec<String> = src
         .lines()
-        .take_while(|l| !l.starts_with("export function "))
+        .take_while(|l| {
+            !l.starts_with("export function ") && !l.starts_with("export async function ")
+        })
         .map(str::to_owned)
         .collect();
     let mut sink_lines = BTreeMap::new();
@@ -572,9 +591,12 @@ fn split_id(id: &str) -> (&str, usize) {
 /// definition line up to its first closing `}` line.
 fn entry_block<'a>(src: &'a str, entry: &str) -> (Vec<&'a str>, Vec<&'a str>) {
     let lines: Vec<&str> = src.lines().collect();
-    let head = format!("export function {entry}(");
+    let heads = [
+        format!("export function {entry}("),
+        format!("export async function {entry}("),
+    ];
     let defs: Vec<usize> = (0..lines.len())
-        .filter(|&i| lines[i].starts_with(&head))
+        .filter(|&i| heads.iter().any(|head| lines[i].starts_with(head.as_str())))
         .collect();
     let [def] = defs[..] else {
         panic!("{entry}: {} definition lines", defs.len());

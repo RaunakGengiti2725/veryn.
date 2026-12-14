@@ -17,7 +17,13 @@
 //!   different paths can't produce the same `Proj` for different contents.
 //! - A field write bumps the epoch of `(v, field)` for every `v` the written base may be
 //!   through phis, including matching projection paths rooted in overlapping inputs.
-//!   Only the written field is bumped. A clobber bumps every field of the clobbered
+//!   Only the written field is bumped. When the base may be a heap object (an escaped
+//!   value or a value read from a field, including a parameter's projection), the write
+//!   also bumps that field on every live escaped or heap-read value, since a stored
+//!   reference may be any of them. So distinct parameters and non-escaped locals are
+//!   assumed not to alias, but heap-read projections are not. This is asymmetric with
+//!   opaque calls: a call on a projection clobbers only escaped values, so it leaves a
+//!   sibling projection that never escaped unchanged. A clobber bumps every field of the clobbered
 //!   value. Possible overlap never makes two values interchangeable in a proof.
 //! - **Escape set** (§7.4): a value escapes when passed to an opaque call (as an argument,
 //!   receiver, or dynamic target), stored into a field, placed in an array, captured by a
@@ -1096,6 +1102,45 @@ impl Run<'_> {
         connected
     }
 
+    /// Bumps `(v, field)` for every `v` the written base may be. A base that
+    /// may be a heap object (an escaped value, or a reference read from the
+    /// heap) may also be any other heap object, so the write bumps the same
+    /// field on every live escaped or heap-read value as well (§7.4: a write
+    /// through an alias invalidates). Only the written field is bumped.
+    fn heap_write(
+        &self,
+        state: &mut State,
+        base: ValueId,
+        field: &Field,
+        at: InstrRef,
+        effects: &mut InstrValues,
+    ) {
+        let connected = self.phi_connected(state, base);
+        let heap: BTreeSet<ValueId> = self
+            .live_values(state)
+            .into_iter()
+            .filter(|&v| {
+                self.is_escaped(state, v)
+                    || matches!(self.interner.values[v.index()], ValueKey::Proj { .. })
+            })
+            .collect();
+        let reaches_heap = connected.iter().any(|v| heap.contains(v));
+        let written = if reaches_heap {
+            connected.union(&heap).copied().collect()
+        } else {
+            connected
+        };
+        for value in written {
+            state
+                .mem
+                .entry(value)
+                .or_default()
+                .fields
+                .insert(field.clone(), Epoch::Write(at));
+            effects.field_writes.insert((value, field.clone()));
+        }
+    }
+
     /// Bumps every field of every escaped value reachable from the state.
     fn clobber(&self, state: &mut State, at: InstrRef) -> BTreeSet<ValueId> {
         let escape = Escape {
@@ -1337,15 +1382,7 @@ impl Run<'_> {
             Instr::FieldWrite { obj, field, val } => {
                 let base = self.operand(state, obj);
                 let stored = self.operand(state, val);
-                for value in self.phi_connected(state, base) {
-                    state
-                        .mem
-                        .entry(value)
-                        .or_default()
-                        .fields
-                        .insert(field.clone(), Epoch::Write(at));
-                    effects.field_writes.insert((value, field.clone()));
-                }
+                self.heap_write(state, base, field, at, &mut effects);
                 self.escape(state, stored, &mut effects.escaped);
                 None
             }
@@ -1440,15 +1477,7 @@ impl Run<'_> {
             let Some(base) = param(root).and_then(|index| args.get(index)).copied() else {
                 continue;
             };
-            for value in self.phi_connected(state, base) {
-                state
-                    .mem
-                    .entry(value)
-                    .or_default()
-                    .fields
-                    .insert(field.clone(), Epoch::Write(at));
-                effects.field_writes.insert((value, field.clone()));
-            }
+            self.heap_write(state, base, field, at, effects);
         }
         for root in &summary.escapes {
             if let Some(value) = param(root).and_then(|index| args.get(index)).copied() {

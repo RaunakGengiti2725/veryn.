@@ -52,8 +52,8 @@ export function sqlKeyC0(user: User, doc: Document, status: string): void {
   db.execute("UPDATE documents SET status = $1 WHERE id = $2", [status, doc.id]);
 }
 
-export function loaderEqualC0(user: User, docId: string, status: string): void {
-  const doc: Document = db.loadDocument(docId);
+export async function loaderEqualC0(user: User, docId: string, status: string): Promise<void> {
+  const doc: Document = await db.loadDocument(docId);
   requirePublisher(user, doc);
   db.execute("UPDATE documents SET status = $1 WHERE id = $2", [status, docId]);
 }
@@ -103,9 +103,9 @@ export function sqlWrongKeyC0(user: User, doc: Document, status: string, targetI
   db.execute("UPDATE documents SET status = $1 WHERE id = $2", [status, targetId]);
 }
 
-export function loaderOtherC0(user: User, docId: string, otherId: string, status: string): void {
-  const doc: Document = db.loadDocument(docId);
-  const other: Document = db.loadDocument(otherId);
+export async function loaderOtherC0(user: User, docId: string, otherId: string, status: string): Promise<void> {
+  const doc: Document = await db.loadDocument(docId);
+  const other: Document = await db.loadDocument(otherId);
   requirePublisher(user, doc);
   db.execute("UPDATE documents SET status = $1 WHERE id = $2", [status, other.id]);
 }
@@ -198,9 +198,9 @@ export function sqlKeyC1(user: User, doc: Document, status: string): void {
   }
 }
 
-export function loaderEqualC1(user: User, docId: string, status: string): void {
+export async function loaderEqualC1(user: User, docId: string, status: string): Promise<void> {
   {
-    const doc: Document = db.loadDocument(docId);
+    const doc: Document = await db.loadDocument(docId);
     requirePublisher(user, doc);
     db.execute("UPDATE documents SET status = $1 WHERE id = $2", [status, docId]);
   }
@@ -265,10 +265,10 @@ export function sqlWrongKeyC1(user: User, doc: Document, status: string, targetI
   }
 }
 
-export function loaderOtherC1(user: User, docId: string, otherId: string, status: string): void {
+export async function loaderOtherC1(user: User, docId: string, otherId: string, status: string): Promise<void> {
   {
-    const doc: Document = db.loadDocument(docId);
-    const other: Document = db.loadDocument(otherId);
+    const doc: Document = await db.loadDocument(docId);
+    const other: Document = await db.loadDocument(otherId);
     requirePublisher(user, doc);
     db.execute("UPDATE documents SET status = $1 WHERE id = $2", [status, other.id]);
   }
@@ -370,9 +370,9 @@ export function sqlKeyC2(user: User, doc: Document, status: string, flag: boolea
   }
 }
 
-export function loaderEqualC2(user: User, docId: string, status: string, flag: boolean): void {
+export async function loaderEqualC2(user: User, docId: string, status: string, flag: boolean): Promise<void> {
   if (flag) {
-    const doc: Document = db.loadDocument(docId);
+    const doc: Document = await db.loadDocument(docId);
     requirePublisher(user, doc);
     db.execute("UPDATE documents SET status = $1 WHERE id = $2", [status, docId]);
   }
@@ -437,10 +437,10 @@ export function sqlWrongKeyC2(user: User, doc: Document, status: string, targetI
   }
 }
 
-export function loaderOtherC2(user: User, docId: string, otherId: string, status: string, flag: boolean): void {
+export async function loaderOtherC2(user: User, docId: string, otherId: string, status: string, flag: boolean): Promise<void> {
   if (flag) {
-    const doc: Document = db.loadDocument(docId);
-    const other: Document = db.loadDocument(otherId);
+    const doc: Document = await db.loadDocument(docId);
+    const other: Document = await db.loadDocument(otherId);
     requirePublisher(user, doc);
     db.execute("UPDATE documents SET status = $1 WHERE id = $2", [status, other.id]);
   }
@@ -549,11 +549,11 @@ export function sqlKeyC3(user: User, doc: Document, status: string, skip: boolea
   db.execute("UPDATE documents SET status = $1 WHERE id = $2", [status, doc.id]);
 }
 
-export function loaderEqualC3(user: User, docId: string, status: string, skip: boolean): void {
+export async function loaderEqualC3(user: User, docId: string, status: string, skip: boolean): Promise<void> {
   if (skip) {
     return;
   }
-  const doc: Document = db.loadDocument(docId);
+  const doc: Document = await db.loadDocument(docId);
   requirePublisher(user, doc);
   db.execute("UPDATE documents SET status = $1 WHERE id = $2", [status, docId]);
 }
@@ -624,12 +624,12 @@ export function sqlWrongKeyC3(user: User, doc: Document, status: string, targetI
   db.execute("UPDATE documents SET status = $1 WHERE id = $2", [status, targetId]);
 }
 
-export function loaderOtherC3(user: User, docId: string, otherId: string, status: string, skip: boolean): void {
+export async function loaderOtherC3(user: User, docId: string, otherId: string, status: string, skip: boolean): Promise<void> {
   if (skip) {
     return;
   }
-  const doc: Document = db.loadDocument(docId);
-  const other: Document = db.loadDocument(otherId);
+  const doc: Document = await db.loadDocument(docId);
+  const other: Document = await db.loadDocument(otherId);
   requirePublisher(user, doc);
   db.execute("UPDATE documents SET status = $1 WHERE id = $2", [status, other.id]);
 }
@@ -824,8 +824,8 @@ export function sqlKeyC5(user: User, doc: Document, status: string, channels: re
   }
 }
 
-export function loaderEqualC5(user: User, docId: string, status: string, channels: readonly string[]): void {
-  const doc: Document = db.loadDocument(docId);
+export async function loaderEqualC5(user: User, docId: string, status: string, channels: readonly string[]): Promise<void> {
+  const doc: Document = await db.loadDocument(docId);
   requirePublisher(user, doc);
   for (const _channel of channels) {
     db.execute("UPDATE documents SET status = $1 WHERE id = $2", [status, docId]);
@@ -881,9 +881,9 @@ export function sqlWrongKeyC5(user: User, doc: Document, status: string, targetI
   }
 }
 
-export function loaderOtherC5(user: User, docId: string, otherId: string, status: string, channels: readonly string[]): void {
-  const doc: Document = db.loadDocument(docId);
-  const other: Document = db.loadDocument(otherId);
+export async function loaderOtherC5(user: User, docId: string, otherId: string, status: string, channels: readonly string[]): Promise<void> {
+  const doc: Document = await db.loadDocument(docId);
+  const other: Document = await db.loadDocument(otherId);
   requirePublisher(user, doc);
   for (const _channel of channels) {
     db.execute("UPDATE documents SET status = $1 WHERE id = $2", [status, other.id]);
@@ -955,8 +955,8 @@ export function sqlKeyC6(user: User, doc: Document, status: string): void {
   db.execute("UPDATE documents SET status = $1 WHERE id = $2", [status, doc.id]);
 }
 
-export function loaderEqualC6(user: User, docId: string, status: string): void {
-  const doc: Document = db.loadDocument(docId);
+export async function loaderEqualC6(user: User, docId: string, status: string): Promise<void> {
+  const doc: Document = await db.loadDocument(docId);
   ensurePublisher(user, doc);
   db.execute("UPDATE documents SET status = $1 WHERE id = $2", [status, docId]);
 }
@@ -1006,9 +1006,9 @@ export function sqlWrongKeyC6(user: User, doc: Document, status: string, targetI
   db.execute("UPDATE documents SET status = $1 WHERE id = $2", [status, targetId]);
 }
 
-export function loaderOtherC6(user: User, docId: string, otherId: string, status: string): void {
-  const doc: Document = db.loadDocument(docId);
-  const other: Document = db.loadDocument(otherId);
+export async function loaderOtherC6(user: User, docId: string, otherId: string, status: string): Promise<void> {
+  const doc: Document = await db.loadDocument(docId);
+  const other: Document = await db.loadDocument(otherId);
   ensurePublisher(user, doc);
   db.execute("UPDATE documents SET status = $1 WHERE id = $2", [status, other.id]);
 }
@@ -1097,8 +1097,8 @@ export function sqlKeyC7(user: User, doc: Document, status: string, skip: boolea
   db.execute("UPDATE documents SET status = $1 WHERE id = $2", [status, doc.id]);
 }
 
-export function loaderEqualC7(user: User, docId: string, status: string, skip: boolean): void {
-  const doc: Document = db.loadDocument(docId);
+export async function loaderEqualC7(user: User, docId: string, status: string, skip: boolean): Promise<void> {
+  const doc: Document = await db.loadDocument(docId);
   requirePublisher(user, doc);
   if (skip) {
     return;
@@ -1172,9 +1172,9 @@ export function sqlWrongKeyC7(user: User, doc: Document, status: string, targetI
   db.execute("UPDATE documents SET status = $1 WHERE id = $2", [status, targetId]);
 }
 
-export function loaderOtherC7(user: User, docId: string, otherId: string, status: string, skip: boolean): void {
-  const doc: Document = db.loadDocument(docId);
-  const other: Document = db.loadDocument(otherId);
+export async function loaderOtherC7(user: User, docId: string, otherId: string, status: string, skip: boolean): Promise<void> {
+  const doc: Document = await db.loadDocument(docId);
+  const other: Document = await db.loadDocument(otherId);
   requirePublisher(user, doc);
   if (skip) {
     return;
@@ -1268,8 +1268,8 @@ export function sqlKeyC8(user: User, note: string, doc: Document, status: string
   db.execute("UPDATE documents SET status = $1 WHERE id = $2", [status, doc.id]);
 }
 
-export function loaderEqualC8(user: User, note: string, docId: string, status: string): void {
-  const doc: Document = db.loadDocument(docId);
+export async function loaderEqualC8(user: User, note: string, docId: string, status: string): Promise<void> {
+  const doc: Document = await db.loadDocument(docId);
   requirePublisher(user, doc);
   db.execute("UPDATE documents SET status = $1 WHERE id = $2", [status, docId]);
 }
@@ -1319,9 +1319,9 @@ export function sqlWrongKeyC8(user: User, note: string, doc: Document, status: s
   db.execute("UPDATE documents SET status = $1 WHERE id = $2", [status, targetId]);
 }
 
-export function loaderOtherC8(user: User, note: string, docId: string, otherId: string, status: string): void {
-  const doc: Document = db.loadDocument(docId);
-  const other: Document = db.loadDocument(otherId);
+export async function loaderOtherC8(user: User, note: string, docId: string, otherId: string, status: string): Promise<void> {
+  const doc: Document = await db.loadDocument(docId);
+  const other: Document = await db.loadDocument(otherId);
   requirePublisher(user, doc);
   db.execute("UPDATE documents SET status = $1 WHERE id = $2", [status, other.id]);
 }
