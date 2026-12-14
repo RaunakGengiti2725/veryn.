@@ -67,7 +67,8 @@ pub struct Sequenced {
 /// A stream of events about one root.
 pub trait ChangeSource {
     /// The oldest event not yet taken, or `None` when nothing is waiting. Must not
-    /// block.
+    /// wait for events; it may wait briefly on its own backend (the notify source
+    /// does on Linux, for a reply from the backend's thread).
     fn next_event(&mut self) -> Option<Sequenced>;
 
     /// The sequence number the source will give its next event, if it numbers its own
@@ -263,5 +264,9 @@ mod tests {
             drain(&mut source),
             [(0, changed("a")), (1, changed("b")), (2, changed("a"))]
         );
+        // Only a repeated `Changed` is dropped: every other event counts each time.
+        source.push(SourceEvent::Overflow);
+        source.push(SourceEvent::Overflow);
+        assert_eq!(source.len(), 2);
     }
 }

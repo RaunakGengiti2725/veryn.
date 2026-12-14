@@ -40,7 +40,10 @@
 //! - Network and virtual filesystems (NFS, SMB, FUSE, shared folders), for changes
 //!   made on the other side.
 //! - A backend thread that died (`notify` panics on a path that is not UTF-8 or a flag
-//!   it does not know): no more events, and no error.
+//!   it does not know): no more events, and no error. On Linux the next poll finds
+//!   it and reports `Failed`.
+//! - Linux: an error from adding the watch for a new directory, other than the watch
+//!   limit, is swallowed by `notify`; nothing below that directory is reported.
 //! - Windows: `notify` 8.2.2 has no rescan flag there and drops a watch silently on an
 //!   unknown error; kqueue (the BSDs) has no loss report; a platform `notify` has no
 //!   backend for is polled by it. On a platform without inode numbers every
@@ -120,9 +123,8 @@ pub struct NotifySource {
     root: Option<RootIdentity>,
     /// Stops the backend when dropped.
     backend: notify::RecommendedWatcher,
-    /// Whether a poll is taking events: the queue has not been found empty since the
-    /// last call that started one.
-    draining: bool,
+    /// Whether the backend's thread was found gone, and `Failed` queued for it.
+    dead: bool,
 }
 
 impl fmt::Debug for NotifySource {
@@ -195,7 +197,7 @@ impl NotifySource {
             queue,
             root: identity,
             backend,
-            draining: false,
+            dead: false,
         })
     }
 
@@ -212,19 +214,26 @@ impl NotifySource {
 
 impl ChangeSource for NotifySource {
     fn next_event(&mut self) -> Option<Sequenced> {
+        let event = lock(&self.queue).next_event();
+        if event.is_some() || !cfg!(target_os = "linux") || self.dead {
+            return event;
+        }
         // The inotify backend adds the watch for a new directory after it has handed
-        // over the event for it. A capture that follows this poll must not run before
-        // that watch exists, or a file made in between is never reported. A
-        // configuration round trip is answered by the backend's thread after the
-        // watches it owes, so one at the start of each poll is the barrier.
+        // over the event for it, at the end of its read loop. A capture that follows
+        // this poll must not run before that watch exists, or a file made in between
+        // is never reported. A configuration round trip is answered by the backend's
+        // thread after the watches it owes, so it is the barrier. It runs when the
+        // queue is found empty, and the queue is looked at again: a poll ends only on
+        // a queue that is empty right after a barrier, so every event it took was
+        // queued before a barrier.
         // shortcut: taken from reading notify 8.2.2, never run on Linux; confirm
         // with the Linux test in tests/watch/notify.rs when CI has run it.
-        if cfg!(target_os = "linux") && !self.draining {
-            let _ = self.backend.configure(config());
+        if self.backend.configure(config()).is_err() {
+            // The backend's thread is gone: no more events will come.
+            self.dead = true;
+            lock(&self.queue).push(SourceEvent::Failed);
         }
-        let event = lock(&self.queue).next_event();
-        self.draining = event.is_some();
-        event
+        lock(&self.queue).next_event()
     }
 
     fn next_sequence(&self) -> Option<u64> {
@@ -278,7 +287,9 @@ fn translate(result: notify::Result<notify::Event>) -> Vec<SourceEvent> {
 mod tests {
     use std::path::PathBuf;
 
-    use notify::event::{CreateKind, DataChange, Event, Flag, ModifyKind, RemoveKind};
+    use notify::event::{
+        CreateKind, DataChange, Event, Flag, MetadataKind, ModifyKind, RemoveKind,
+    };
 
     use super::*;
 
@@ -318,6 +329,13 @@ mod tests {
                     &["/r/a", "/r/b"],
                 ),
                 vec![changed("/r/a"), changed("/r/b")],
+            ),
+            (
+                event(
+                    K::Modify(ModifyKind::Metadata(MetadataKind::Any)),
+                    &["/r/a"],
+                ),
+                vec![changed("/r/a")],
             ),
             (
                 event(name(RenameMode::Both), &["/r/a", "/r/b"]),

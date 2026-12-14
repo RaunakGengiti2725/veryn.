@@ -88,7 +88,7 @@ fn watched(label: &str, capacity: usize) -> Option<(Dir, Watcher, NotifySource)>
             0
         };
         watcher.reconcile(later()).unwrap();
-        quiet >= 10
+        quiet >= 25
     });
     assert_eq!(watcher.reliability(), Reliability::Trusted);
     Some((dir, watcher, source))
@@ -142,7 +142,7 @@ fn started_is_queued_once_when_the_source_is_made() {
     let Some(mut source) = source(dir.path(), DEFAULT_QUEUE_EVENTS) else {
         return;
     };
-    assert!(!source.is_empty());
+    assert_ne!(source.len(), 0);
     assert!(source.watched_root().is_some());
     assert!(format!("{source:?}").starts_with("NotifySource"));
     let mut seen = Vec::new();
@@ -399,6 +399,20 @@ fn a_root_under_the_second_view_of_the_data_volume_gets_its_events() {
         watcher.pending().iter().any(|p| p.as_str() == "src/app.ts")
     });
     assert!(placed || !events_expected());
+}
+
+/// A directory that exists only in the second view of the data volume has no path
+/// FSEvents reports events under.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_root_only_in_the_second_view_of_the_data_volume_is_an_error() {
+    let only = Path::new("/System/Volumes/Data/mnt");
+    if !only.is_dir() {
+        eprintln!("SKIPPED a_root_only_in_the_second_view_...: no /System/Volumes/Data/mnt");
+        return;
+    }
+    let error = NotifySource::watch(only, 16).unwrap_err();
+    assert_eq!(error, NotifyError::UnwatchableRoot);
 }
 
 /// inotify adds the watch for a new directory after it has reported the directory.
