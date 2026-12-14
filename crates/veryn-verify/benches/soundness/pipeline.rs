@@ -24,8 +24,12 @@ const OXC: Lane = Lane {
 
 // Copied from tests/conformance.rs::load_corpus
 pub fn load_corpus() -> Corpus {
+    load_corpus_at(Path::new(CORPUS))
+}
+
+pub fn load_corpus_at(root: &Path) -> Corpus {
     let mut corpus = Corpus::new();
-    let mut stack = vec![Path::new(CORPUS).to_path_buf()];
+    let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
         for item in fs::read_dir(&dir).expect("read corpus directory") {
             let path = item.expect("corpus entry").path();
@@ -34,7 +38,7 @@ pub fn load_corpus() -> Corpus {
                 continue;
             }
             let rel = path
-                .strip_prefix(CORPUS)
+                .strip_prefix(root)
                 .expect("corpus-relative path")
                 .components()
                 .map(|c| c.as_os_str().to_str().expect("UTF-8 path").to_owned())
@@ -47,13 +51,21 @@ pub fn load_corpus() -> Corpus {
 }
 
 // Copied from tests/conformance.rs::check (without the catalog digest pin)
+#[allow(dead_code)] // Used by the integration tests that include this module.
 pub fn check(corpus: &Corpus) -> Result<(Catalog, Vec<Bindings>), String> {
+    check_with(&bindings::CONFORMANCE, corpus)
+}
+
+pub fn check_with(
+    profile: &bindings::Profile,
+    corpus: &Corpus,
+) -> Result<(Catalog, Vec<Bindings>), String> {
     let scenarios = corpus
         .get("scenarios.toml")
         .ok_or("missing path \"scenarios.toml\" in the corpus")?;
     let text = std::str::from_utf8(scenarios).map_err(|e| format!("scenarios.toml: {e}"))?;
     let catalog = catalog::parse(text)?;
-    let bound = bindings::parse_corpus(corpus, &catalog)?;
+    let bound = bindings::parse_corpus_with(profile, corpus, &catalog)?;
     Ok((catalog, bound))
 }
 
@@ -74,19 +86,22 @@ fn shared_lanes() -> Vec<Lane> {
     shared::LANES.iter().map(|s| s.lane).collect()
 }
 
-// Copied from tests/conformance.rs::measured
+// Unbound grammars retain their inventory NotRun rows, not raw negatives.
 fn measured(
     catalog: &Catalog,
     bound: &[Bindings],
     oxc: Vec<Observation>,
     shared: Vec<Observation>,
 ) -> Vec<Observation> {
-    let replaced = shared_lanes();
+    let replaced: Vec<Lane> = shared_lanes()
+        .into_iter()
+        .filter(|lane| bound.iter().any(|b| b.grammar == lane.grammar))
+        .collect();
     results::inventory(catalog, bound)
         .into_iter()
         .filter(|o| o.lane != OXC && !replaced.contains(&o.lane))
         .chain(oxc)
-        .chain(shared)
+        .chain(shared.into_iter().filter(|o| replaced.contains(&o.lane)))
         .collect()
 }
 
@@ -130,15 +145,49 @@ pub fn run_pipeline(
     matrix_bytes: &[u8],
     meta_template: &RunMeta,
 ) -> Result<PipelineOutput, PipelineError> {
-    let (catalog, bound) = check(corpus).map_err(PipelineError::Other)?;
+    run_pipeline_with(&bindings::CONFORMANCE, corpus, matrix_bytes, meta_template)
+}
+
+pub struct Measured {
+    pub catalog: Catalog,
+    #[allow(dead_code)] // The corpus tests inspect bindings; the benchmark scores rows.
+    pub bound: Vec<Bindings>,
+    pub observations: Vec<Observation>,
+    pub evaluated: Vec<results::Row>,
+    pub matrix: String,
+}
+
+pub fn measure_with(profile: &bindings::Profile, corpus: &Corpus) -> Result<Measured, String> {
+    let (catalog, bound) = check_with(profile, corpus)?;
     let oxc_obs = oxc_observations(corpus, &catalog, &bound);
     let shared_obs = shared_observations(corpus, &catalog, &bound);
     let observations = measured(&catalog, &bound, oxc_obs, shared_obs);
 
-    let evaluated =
-        results::evaluate(&catalog, &bound, &observations).map_err(PipelineError::Other)?;
-    let rendered = results::render(&evaluated);
-    if let Some(line) = first_disagreement_line(matrix_bytes, rendered.as_bytes()) {
+    let evaluated = results::evaluate(&catalog, &bound, &observations)?;
+    let matrix = results::render(&evaluated);
+    Ok(Measured {
+        catalog,
+        bound,
+        observations,
+        evaluated,
+        matrix,
+    })
+}
+
+pub fn run_pipeline_with(
+    profile: &bindings::Profile,
+    corpus: &Corpus,
+    matrix_bytes: &[u8],
+    meta_template: &RunMeta,
+) -> Result<PipelineOutput, PipelineError> {
+    let Measured {
+        catalog,
+        observations,
+        evaluated,
+        matrix,
+        ..
+    } = measure_with(profile, corpus).map_err(PipelineError::Other)?;
+    if let Some(line) = first_disagreement_line(matrix_bytes, matrix.as_bytes()) {
         return Err(PipelineError::MatrixDisagreement { line });
     }
 

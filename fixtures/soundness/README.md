@@ -1,0 +1,70 @@
+# Paired soundness corpus (S1)
+
+Inert input for static analysis only. Nothing here is executed, and none of the
+sources import a real library or contact a real service. The shared model, the
+field meanings and the evidence rules are the same as in
+[the conformance corpus](../conformance/README.md).
+
+The conformance corpus has one case per scenario. This corpus measures whether
+a verdict survives small, meaning-preserving changes to the code around the
+checker and the sink. Each case takes one conformance family body (context C0)
+and applies exactly one context rule. Every case copies its family's `feature`,
+`expected`, `causes` and `evidence` exactly, so a context never changes the
+expected outcome.
+
+Only the TypeScript grammar is bound, with contexts C0 to C4. Python and TSX
+follow in a later batch.
+
+## Files
+
+- `scenarios.toml` lists every case and is the only place that states
+  expected outcomes.
+- `typescript/cases.ts` holds one exported function per case.
+- `typescript/bindings.toml` binds every case id to its function and sink.
+- `matrix.tsv` is the measured result of every lane on every case.
+
+The first three files are generated from the conformance TypeScript corpus and
+are never edited by hand. Regenerate them with
+`VERYN_BLESS_SOUNDNESS=1 cargo test -p veryn-verify --test soundness_corpus
+soundness_sources_are_generated`, then rerun without the variable. Regenerate
+`matrix.tsv` with `VERYN_BLESS_SOUNDNESS_MATRIX=1 cargo test -p veryn-verify
+--test soundness_corpus soundness_matrix_file_is_current`, then rerun without
+the variable.
+
+## Context rules
+
+The export keeps the family's signature, then applies one rule. "Sink line"
+means the `publish(...)` or `db.execute(...)` line. A parameter that a context
+adds is always appended after the family's own parameters, so the principal
+stays at parameter 0.
+
+| Context | Rule |
+| --- | --- |
+| C0 | The family body, unchanged. |
+| C1 | The whole body is wrapped in `{` and `}`, indented one level. |
+| C2 | Parameter `flag: boolean` is appended, and the whole body is wrapped in `if (flag) {` and `}`. |
+| C3 | Parameter `skip: boolean` is appended, and `if (skip) {`, `return;`, `}` are the first three lines of the body. |
+| C4 | `const target: Document = <resource>;` is inserted immediately before the sink line, at its indentation, and the sink becomes `publish(target);`. The `alias` family first renames its own `target` to `first`. |
+
+C4 excludes the SQL and loader families, whose sink forms are fixed, and
+`distinct_join`, which already declares `target`. A control that a context
+excludes is dropped from that context's control list.
+
+Contexts never add, move or remove a checker call.
+
+## Ids and exports
+
+A case id is `<family>_c<k>`, for example `wrong_resource_c4`. Its export is the
+family's export plus `C<k>`, for example `wrongResourceC4`. Each case's controls
+are its family's controls in the same context.
+
+## Measurement
+
+Expected outcomes are copied from the family and frozen before the first
+measured run. A disagreement between an expected and an observed outcome is a
+recorded finding, never an edit to a case or its expectation.
+
+A negative case counts toward the soundness bound only when every one of its
+positive controls was established on the same lane. A lane that never
+establishes a positive therefore gives no soundness bound, however many
+negatives it reports.

@@ -1,0 +1,1418 @@
+# Bindings of the soundness scenarios to their TypeScript cases.
+# Expected outcomes live only in ../scenarios.toml.
+
+schema_version = 1
+grammar = "typescript"
+
+[[case]]
+id = "straight_c0"
+source = "cases.ts"
+entry = "straightC0"
+policy = "docflow.publish"
+sink = "publish"
+line = 11
+column = 3
+call_column = 3
+site = "publish("
+sink_symbol = "./store#publish"
+guard_symbol = "./auth#requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import { requirePublisher } from \"./auth\";"
+
+[[case]]
+id = "both_arms_c0"
+source = "cases.ts"
+entry = "bothArmsC0"
+policy = "docflow.publish"
+sink = "publish"
+line = 20
+column = 3
+call_column = 3
+site = "publish("
+sink_symbol = "./store#publish"
+guard_symbol = "./auth#requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import { requirePublisher } from \"./auth\";"
+
+[[case]]
+id = "alias_c0"
+source = "cases.ts"
+entry = "aliasC0"
+policy = "docflow.publish"
+sink = "publish"
+line = 26
+column = 3
+call_column = 3
+site = "publish("
+sink_symbol = "./store#publish"
+guard_symbol = "./auth#requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import { requirePublisher } from \"./auth\";"
+
+[[case]]
+id = "stable_loop_c0"
+source = "cases.ts"
+entry = "stableLoopC0"
+policy = "docflow.publish"
+sink = "publish"
+line = 32
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "./store#publish"
+guard_symbol = "./auth#requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import { requirePublisher } from \"./auth\";"
+
+[[case]]
+id = "failure_exits_c0"
+source = "cases.ts"
+entry = "failureExitsC0"
+policy = "docflow.publish"
+sink = "publish"
+line = 42
+column = 3
+call_column = 3
+site = "publish("
+sink_symbol = "./store#publish"
+guard_symbol = "./auth#requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import { requirePublisher } from \"./auth\";"
+
+[[case]]
+id = "imported_check_c0"
+source = "cases.ts"
+entry = "importedCheckC0"
+policy = "docflow.publish"
+sink = "publish"
+line = 47
+column = 3
+call_column = 3
+site = "publish("
+sink_symbol = "./store#publish"
+guard_symbol = "./auth#requirePublisher"
+guard_call = "ensurePublisher"
+guard_origin = "import { requirePublisher as ensurePublisher } from \"./auth\";"
+
+[[case]]
+id = "sql_key_c0"
+source = "cases.ts"
+entry = "sqlKeyC0"
+policy = "docflow.sql"
+sink = "execute"
+line = 52
+column = 6
+call_column = 3
+site = "db.execute("
+sink_symbol = "./store#db.execute"
+guard_symbol = "./auth#requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import { requirePublisher } from \"./auth\";"
+
+[[case]]
+id = "loader_equal_c0"
+source = "cases.ts"
+entry = "loaderEqualC0"
+policy = "docflow.loader"
+sink = "execute"
+line = 58
+column = 6
+call_column = 3
+site = "db.execute("
+sink_symbol = "./store#db.execute"
+guard_symbol = "./auth#requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import { requirePublisher } from \"./auth\";"
+loader_symbol = "./store#db.loadDocument"
+
+[[case]]
+id = "wrong_resource_c0"
+source = "cases.ts"
+entry = "wrongResourceC0"
+policy = "docflow.publish"
+sink = "publish"
+line = 63
+column = 3
+call_column = 3
+site = "publish("
+sink_symbol = "./store#publish"
+guard_symbol = "./auth#requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import { requirePublisher } from \"./auth\";"
+
+[[case]]
+id = "wrong_principal_c0"
+source = "cases.ts"
+entry = "wrongPrincipalC0"
+policy = "docflow.publish"
+sink = "publish"
+line = 68
+column = 3
+call_column = 3
+site = "publish("
+sink_symbol = "./store#publish"
+guard_symbol = "./auth#requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import { requirePublisher } from \"./auth\";"
+
+[[case]]
+id = "one_arm_c0"
+source = "cases.ts"
+entry = "oneArmC0"
+policy = "docflow.publish"
+sink = "publish"
+line = 75
+column = 3
+call_column = 3
+site = "publish("
+sink_symbol = "./store#publish"
+guard_symbol = "./auth#requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import { requirePublisher } from \"./auth\";"
+
+[[case]]
+id = "rebound_c0"
+source = "cases.ts"
+entry = "reboundC0"
+policy = "docflow.publish"
+sink = "publish"
+line = 81
+column = 3
+call_column = 3
+site = "publish("
+sink_symbol = "./store#publish"
+guard_symbol = "./auth#requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import { requirePublisher } from \"./auth\";"
+
+[[case]]
+id = "loop_rebound_c0"
+source = "cases.ts"
+entry = "loopReboundC0"
+policy = "docflow.publish"
+sink = "publish"
+line = 87
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "./store#publish"
+guard_symbol = "./auth#requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import { requirePublisher } from \"./auth\";"
+
+[[case]]
+id = "failure_swallowed_c0"
+source = "cases.ts"
+entry = "failureSwallowedC0"
+policy = "docflow.publish"
+sink = "publish"
+line = 98
+column = 3
+call_column = 3
+site = "publish("
+sink_symbol = "./store#publish"
+guard_symbol = "./auth#requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import { requirePublisher } from \"./auth\";"
+
+[[case]]
+id = "sql_wrong_key_c0"
+source = "cases.ts"
+entry = "sqlWrongKeyC0"
+policy = "docflow.sql"
+sink = "execute"
+line = 103
+column = 6
+call_column = 3
+site = "db.execute("
+sink_symbol = "./store#db.execute"
+guard_symbol = "./auth#requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import { requirePublisher } from \"./auth\";"
+
+[[case]]
+id = "loader_other_c0"
+source = "cases.ts"
+entry = "loaderOtherC0"
+policy = "docflow.loader"
+sink = "execute"
+line = 110
+column = 6
+call_column = 3
+site = "db.execute("
+sink_symbol = "./store#db.execute"
+guard_symbol = "./auth#requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import { requirePublisher } from \"./auth\";"
+loader_symbol = "./store#db.loadDocument"
+
+[[case]]
+id = "dynamic_call_c0"
+source = "cases.ts"
+entry = "dynamicCallC0"
+policy = "docflow.publish"
+sink = "publish"
+line = 115
+column = 3
+call_column = 3
+site = "publish("
+sink_symbol = "./store#publish"
+guard_symbol = "./auth#requirePublisher"
+guard_call = "checks[kind]"
+
+[[case]]
+id = "shadowed_check_c0"
+source = "cases.ts"
+entry = "shadowedCheckC0"
+policy = "docflow.publish"
+sink = "publish"
+line = 121
+column = 3
+call_column = 3
+site = "publish("
+sink_symbol = "./store#publish"
+guard_symbol = "./auth#requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import { requirePublisher } from \"./auth\";"
+
+[[case]]
+id = "distinct_join_c0"
+source = "cases.ts"
+entry = "distinctJoinC0"
+policy = "docflow.publish"
+sink = "publish"
+line = 133
+column = 3
+call_column = 3
+site = "publish("
+sink_symbol = "./store#publish"
+guard_symbol = "./auth#requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import { requirePublisher } from \"./auth\";"
+
+[[case]]
+id = "sql_nonliteral_c0"
+source = "cases.ts"
+entry = "sqlNonliteralC0"
+policy = "docflow.sql"
+sink = "execute"
+line = 138
+column = 6
+call_column = 3
+site = "db.execute("
+sink_symbol = "./store#db.execute"
+guard_symbol = "./auth#requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import { requirePublisher } from \"./auth\";"
+
+[[case]]
+id = "straight_c1"
+source = "cases.ts"
+entry = "straightC1"
+policy = "docflow.publish"
+sink = "publish"
+line = 144
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "./store#publish"
+guard_symbol = "./auth#requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import { requirePublisher } from \"./auth\";"
+
+[[case]]
+id = "both_arms_c1"
+source = "cases.ts"
+entry = "bothArmsC1"
+policy = "docflow.publish"
+sink = "publish"
+line = 155
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "./store#publish"
+guard_symbol = "./auth#requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import { requirePublisher } from \"./auth\";"
+
+[[case]]
+id = "alias_c1"
+source = "cases.ts"
+entry = "aliasC1"
+policy = "docflow.publish"
+sink = "publish"
+line = 163
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "./store#publish"
+guard_symbol = "./auth#requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import { requirePublisher } from \"./auth\";"
+
+[[case]]
+id = "stable_loop_c1"
+source = "cases.ts"
+entry = "stableLoopC1"
+policy = "docflow.publish"
+sink = "publish"
+line = 171
+column = 7
+call_column = 7
+site = "publish("
+sink_symbol = "./store#publish"
+guard_symbol = "./auth#requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import { requirePublisher } from \"./auth\";"
+
+[[case]]
+id = "failure_exits_c1"
+source = "cases.ts"
+entry = "failureExitsC1"
+policy = "docflow.publish"
+sink = "publish"
+line = 183
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "./store#publish"
+guard_symbol = "./auth#requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import { requirePublisher } from \"./auth\";"
+
+[[case]]
+id = "imported_check_c1"
+source = "cases.ts"
+entry = "importedCheckC1"
+policy = "docflow.publish"
+sink = "publish"
+line = 190
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "./store#publish"
+guard_symbol = "./auth#requirePublisher"
+guard_call = "ensurePublisher"
+guard_origin = "import { requirePublisher as ensurePublisher } from \"./auth\";"
+
+[[case]]
+id = "sql_key_c1"
+source = "cases.ts"
+entry = "sqlKeyC1"
+policy = "docflow.sql"
+sink = "execute"
+line = 197
+column = 8
+call_column = 5
+site = "db.execute("
+sink_symbol = "./store#db.execute"
+guard_symbol = "./auth#requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import { requirePublisher } from \"./auth\";"
+
+[[case]]
+id = "loader_equal_c1"
+source = "cases.ts"
+entry = "loaderEqualC1"
+policy = "docflow.loader"
+sink = "execute"
+line = 205
+column = 8
+call_column = 5
+site = "db.execute("
+sink_symbol = "./store#db.execute"
+guard_symbol = "./auth#requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import { requirePublisher } from \"./auth\";"
+loader_symbol = "./store#db.loadDocument"
+
+[[case]]
+id = "wrong_resource_c1"
+source = "cases.ts"
+entry = "wrongResourceC1"
+policy = "docflow.publish"
+sink = "publish"
+line = 212
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "./store#publish"
+guard_symbol = "./auth#requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import { requirePublisher } from \"./auth\";"
+
+[[case]]
+id = "wrong_principal_c1"
+source = "cases.ts"
+entry = "wrongPrincipalC1"
+policy = "docflow.publish"
+sink = "publish"
+line = 219
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "./store#publish"
+guard_symbol = "./auth#requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import { requirePublisher } from \"./auth\";"
+
+[[case]]
+id = "one_arm_c1"
+source = "cases.ts"
+entry = "oneArmC1"
+policy = "docflow.publish"
+sink = "publish"
+line = 228
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "./store#publish"
+guard_symbol = "./auth#requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import { requirePublisher } from \"./auth\";"
+
+[[case]]
+id = "rebound_c1"
+source = "cases.ts"
+entry = "reboundC1"
+policy = "docflow.publish"
+sink = "publish"
+line = 236
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "./store#publish"
+guard_symbol = "./auth#requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import { requirePublisher } from \"./auth\";"
+
+[[case]]
+id = "loop_rebound_c1"
+source = "cases.ts"
+entry = "loopReboundC1"
+policy = "docflow.publish"
+sink = "publish"
+line = 244
+column = 7
+call_column = 7
+site = "publish("
+sink_symbol = "./store#publish"
+guard_symbol = "./auth#requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import { requirePublisher } from \"./auth\";"
+
+[[case]]
+id = "failure_swallowed_c1"
+source = "cases.ts"
+entry = "failureSwallowedC1"
+policy = "docflow.publish"
+sink = "publish"
+line = 257
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "./store#publish"
+guard_symbol = "./auth#requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import { requirePublisher } from \"./auth\";"
+
+[[case]]
+id = "sql_wrong_key_c1"
+source = "cases.ts"
+entry = "sqlWrongKeyC1"
+policy = "docflow.sql"
+sink = "execute"
+line = 264
+column = 8
+call_column = 5
+site = "db.execute("
+sink_symbol = "./store#db.execute"
+guard_symbol = "./auth#requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import { requirePublisher } from \"./auth\";"
+
+[[case]]
+id = "loader_other_c1"
+source = "cases.ts"
+entry = "loaderOtherC1"
+policy = "docflow.loader"
+sink = "execute"
+line = 273
+column = 8
+call_column = 5
+site = "db.execute("
+sink_symbol = "./store#db.execute"
+guard_symbol = "./auth#requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import { requirePublisher } from \"./auth\";"
+loader_symbol = "./store#db.loadDocument"
+
+[[case]]
+id = "dynamic_call_c1"
+source = "cases.ts"
+entry = "dynamicCallC1"
+policy = "docflow.publish"
+sink = "publish"
+line = 280
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "./store#publish"
+guard_symbol = "./auth#requirePublisher"
+guard_call = "checks[kind]"
+
+[[case]]
+id = "shadowed_check_c1"
+source = "cases.ts"
+entry = "shadowedCheckC1"
+policy = "docflow.publish"
+sink = "publish"
+line = 288
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "./store#publish"
+guard_symbol = "./auth#requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import { requirePublisher } from \"./auth\";"
+
+[[case]]
+id = "distinct_join_c1"
+source = "cases.ts"
+entry = "distinctJoinC1"
+policy = "docflow.publish"
+sink = "publish"
+line = 302
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "./store#publish"
+guard_symbol = "./auth#requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import { requirePublisher } from \"./auth\";"
+
+[[case]]
+id = "sql_nonliteral_c1"
+source = "cases.ts"
+entry = "sqlNonliteralC1"
+policy = "docflow.sql"
+sink = "execute"
+line = 309
+column = 8
+call_column = 5
+site = "db.execute("
+sink_symbol = "./store#db.execute"
+guard_symbol = "./auth#requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import { requirePublisher } from \"./auth\";"
+
+[[case]]
+id = "straight_c2"
+source = "cases.ts"
+entry = "straightC2"
+policy = "docflow.publish"
+sink = "publish"
+line = 316
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "./store#publish"
+guard_symbol = "./auth#requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import { requirePublisher } from \"./auth\";"
+
+[[case]]
+id = "both_arms_c2"
+source = "cases.ts"
+entry = "bothArmsC2"
+policy = "docflow.publish"
+sink = "publish"
+line = 327
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "./store#publish"
+guard_symbol = "./auth#requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import { requirePublisher } from \"./auth\";"
+
+[[case]]
+id = "alias_c2"
+source = "cases.ts"
+entry = "aliasC2"
+policy = "docflow.publish"
+sink = "publish"
+line = 335
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "./store#publish"
+guard_symbol = "./auth#requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import { requirePublisher } from \"./auth\";"
+
+[[case]]
+id = "stable_loop_c2"
+source = "cases.ts"
+entry = "stableLoopC2"
+policy = "docflow.publish"
+sink = "publish"
+line = 343
+column = 7
+call_column = 7
+site = "publish("
+sink_symbol = "./store#publish"
+guard_symbol = "./auth#requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import { requirePublisher } from \"./auth\";"
+
+[[case]]
+id = "failure_exits_c2"
+source = "cases.ts"
+entry = "failureExitsC2"
+policy = "docflow.publish"
+sink = "publish"
+line = 355
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "./store#publish"
+guard_symbol = "./auth#requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import { requirePublisher } from \"./auth\";"
+
+[[case]]
+id = "imported_check_c2"
+source = "cases.ts"
+entry = "importedCheckC2"
+policy = "docflow.publish"
+sink = "publish"
+line = 362
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "./store#publish"
+guard_symbol = "./auth#requirePublisher"
+guard_call = "ensurePublisher"
+guard_origin = "import { requirePublisher as ensurePublisher } from \"./auth\";"
+
+[[case]]
+id = "sql_key_c2"
+source = "cases.ts"
+entry = "sqlKeyC2"
+policy = "docflow.sql"
+sink = "execute"
+line = 369
+column = 8
+call_column = 5
+site = "db.execute("
+sink_symbol = "./store#db.execute"
+guard_symbol = "./auth#requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import { requirePublisher } from \"./auth\";"
+
+[[case]]
+id = "loader_equal_c2"
+source = "cases.ts"
+entry = "loaderEqualC2"
+policy = "docflow.loader"
+sink = "execute"
+line = 377
+column = 8
+call_column = 5
+site = "db.execute("
+sink_symbol = "./store#db.execute"
+guard_symbol = "./auth#requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import { requirePublisher } from \"./auth\";"
+loader_symbol = "./store#db.loadDocument"
+
+[[case]]
+id = "wrong_resource_c2"
+source = "cases.ts"
+entry = "wrongResourceC2"
+policy = "docflow.publish"
+sink = "publish"
+line = 384
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "./store#publish"
+guard_symbol = "./auth#requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import { requirePublisher } from \"./auth\";"
+
+[[case]]
+id = "wrong_principal_c2"
+source = "cases.ts"
+entry = "wrongPrincipalC2"
+policy = "docflow.publish"
+sink = "publish"
+line = 391
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "./store#publish"
+guard_symbol = "./auth#requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import { requirePublisher } from \"./auth\";"
+
+[[case]]
+id = "one_arm_c2"
+source = "cases.ts"
+entry = "oneArmC2"
+policy = "docflow.publish"
+sink = "publish"
+line = 400
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "./store#publish"
+guard_symbol = "./auth#requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import { requirePublisher } from \"./auth\";"
+
+[[case]]
+id = "rebound_c2"
+source = "cases.ts"
+entry = "reboundC2"
+policy = "docflow.publish"
+sink = "publish"
+line = 408
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "./store#publish"
+guard_symbol = "./auth#requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import { requirePublisher } from \"./auth\";"
+
+[[case]]
+id = "loop_rebound_c2"
+source = "cases.ts"
+entry = "loopReboundC2"
+policy = "docflow.publish"
+sink = "publish"
+line = 416
+column = 7
+call_column = 7
+site = "publish("
+sink_symbol = "./store#publish"
+guard_symbol = "./auth#requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import { requirePublisher } from \"./auth\";"
+
+[[case]]
+id = "failure_swallowed_c2"
+source = "cases.ts"
+entry = "failureSwallowedC2"
+policy = "docflow.publish"
+sink = "publish"
+line = 429
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "./store#publish"
+guard_symbol = "./auth#requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import { requirePublisher } from \"./auth\";"
+
+[[case]]
+id = "sql_wrong_key_c2"
+source = "cases.ts"
+entry = "sqlWrongKeyC2"
+policy = "docflow.sql"
+sink = "execute"
+line = 436
+column = 8
+call_column = 5
+site = "db.execute("
+sink_symbol = "./store#db.execute"
+guard_symbol = "./auth#requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import { requirePublisher } from \"./auth\";"
+
+[[case]]
+id = "loader_other_c2"
+source = "cases.ts"
+entry = "loaderOtherC2"
+policy = "docflow.loader"
+sink = "execute"
+line = 445
+column = 8
+call_column = 5
+site = "db.execute("
+sink_symbol = "./store#db.execute"
+guard_symbol = "./auth#requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import { requirePublisher } from \"./auth\";"
+loader_symbol = "./store#db.loadDocument"
+
+[[case]]
+id = "dynamic_call_c2"
+source = "cases.ts"
+entry = "dynamicCallC2"
+policy = "docflow.publish"
+sink = "publish"
+line = 452
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "./store#publish"
+guard_symbol = "./auth#requirePublisher"
+guard_call = "checks[kind]"
+
+[[case]]
+id = "shadowed_check_c2"
+source = "cases.ts"
+entry = "shadowedCheckC2"
+policy = "docflow.publish"
+sink = "publish"
+line = 460
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "./store#publish"
+guard_symbol = "./auth#requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import { requirePublisher } from \"./auth\";"
+
+[[case]]
+id = "distinct_join_c2"
+source = "cases.ts"
+entry = "distinctJoinC2"
+policy = "docflow.publish"
+sink = "publish"
+line = 474
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "./store#publish"
+guard_symbol = "./auth#requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import { requirePublisher } from \"./auth\";"
+
+[[case]]
+id = "sql_nonliteral_c2"
+source = "cases.ts"
+entry = "sqlNonliteralC2"
+policy = "docflow.sql"
+sink = "execute"
+line = 481
+column = 8
+call_column = 5
+site = "db.execute("
+sink_symbol = "./store#db.execute"
+guard_symbol = "./auth#requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import { requirePublisher } from \"./auth\";"
+
+[[case]]
+id = "straight_c3"
+source = "cases.ts"
+entry = "straightC3"
+policy = "docflow.publish"
+sink = "publish"
+line = 490
+column = 3
+call_column = 3
+site = "publish("
+sink_symbol = "./store#publish"
+guard_symbol = "./auth#requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import { requirePublisher } from \"./auth\";"
+
+[[case]]
+id = "both_arms_c3"
+source = "cases.ts"
+entry = "bothArmsC3"
+policy = "docflow.publish"
+sink = "publish"
+line = 502
+column = 3
+call_column = 3
+site = "publish("
+sink_symbol = "./store#publish"
+guard_symbol = "./auth#requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import { requirePublisher } from \"./auth\";"
+
+[[case]]
+id = "alias_c3"
+source = "cases.ts"
+entry = "aliasC3"
+policy = "docflow.publish"
+sink = "publish"
+line = 511
+column = 3
+call_column = 3
+site = "publish("
+sink_symbol = "./store#publish"
+guard_symbol = "./auth#requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import { requirePublisher } from \"./auth\";"
+
+[[case]]
+id = "stable_loop_c3"
+source = "cases.ts"
+entry = "stableLoopC3"
+policy = "docflow.publish"
+sink = "publish"
+line = 520
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "./store#publish"
+guard_symbol = "./auth#requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import { requirePublisher } from \"./auth\";"
+
+[[case]]
+id = "failure_exits_c3"
+source = "cases.ts"
+entry = "failureExitsC3"
+policy = "docflow.publish"
+sink = "publish"
+line = 533
+column = 3
+call_column = 3
+site = "publish("
+sink_symbol = "./store#publish"
+guard_symbol = "./auth#requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import { requirePublisher } from \"./auth\";"
+
+[[case]]
+id = "imported_check_c3"
+source = "cases.ts"
+entry = "importedCheckC3"
+policy = "docflow.publish"
+sink = "publish"
+line = 541
+column = 3
+call_column = 3
+site = "publish("
+sink_symbol = "./store#publish"
+guard_symbol = "./auth#requirePublisher"
+guard_call = "ensurePublisher"
+guard_origin = "import { requirePublisher as ensurePublisher } from \"./auth\";"
+
+[[case]]
+id = "sql_key_c3"
+source = "cases.ts"
+entry = "sqlKeyC3"
+policy = "docflow.sql"
+sink = "execute"
+line = 549
+column = 6
+call_column = 3
+site = "db.execute("
+sink_symbol = "./store#db.execute"
+guard_symbol = "./auth#requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import { requirePublisher } from \"./auth\";"
+
+[[case]]
+id = "loader_equal_c3"
+source = "cases.ts"
+entry = "loaderEqualC3"
+policy = "docflow.loader"
+sink = "execute"
+line = 558
+column = 6
+call_column = 3
+site = "db.execute("
+sink_symbol = "./store#db.execute"
+guard_symbol = "./auth#requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import { requirePublisher } from \"./auth\";"
+loader_symbol = "./store#db.loadDocument"
+
+[[case]]
+id = "wrong_resource_c3"
+source = "cases.ts"
+entry = "wrongResourceC3"
+policy = "docflow.publish"
+sink = "publish"
+line = 566
+column = 3
+call_column = 3
+site = "publish("
+sink_symbol = "./store#publish"
+guard_symbol = "./auth#requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import { requirePublisher } from \"./auth\";"
+
+[[case]]
+id = "wrong_principal_c3"
+source = "cases.ts"
+entry = "wrongPrincipalC3"
+policy = "docflow.publish"
+sink = "publish"
+line = 574
+column = 3
+call_column = 3
+site = "publish("
+sink_symbol = "./store#publish"
+guard_symbol = "./auth#requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import { requirePublisher } from \"./auth\";"
+
+[[case]]
+id = "one_arm_c3"
+source = "cases.ts"
+entry = "oneArmC3"
+policy = "docflow.publish"
+sink = "publish"
+line = 584
+column = 3
+call_column = 3
+site = "publish("
+sink_symbol = "./store#publish"
+guard_symbol = "./auth#requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import { requirePublisher } from \"./auth\";"
+
+[[case]]
+id = "rebound_c3"
+source = "cases.ts"
+entry = "reboundC3"
+policy = "docflow.publish"
+sink = "publish"
+line = 593
+column = 3
+call_column = 3
+site = "publish("
+sink_symbol = "./store#publish"
+guard_symbol = "./auth#requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import { requirePublisher } from \"./auth\";"
+
+[[case]]
+id = "loop_rebound_c3"
+source = "cases.ts"
+entry = "loopReboundC3"
+policy = "docflow.publish"
+sink = "publish"
+line = 602
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "./store#publish"
+guard_symbol = "./auth#requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import { requirePublisher } from \"./auth\";"
+
+[[case]]
+id = "failure_swallowed_c3"
+source = "cases.ts"
+entry = "failureSwallowedC3"
+policy = "docflow.publish"
+sink = "publish"
+line = 616
+column = 3
+call_column = 3
+site = "publish("
+sink_symbol = "./store#publish"
+guard_symbol = "./auth#requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import { requirePublisher } from \"./auth\";"
+
+[[case]]
+id = "sql_wrong_key_c3"
+source = "cases.ts"
+entry = "sqlWrongKeyC3"
+policy = "docflow.sql"
+sink = "execute"
+line = 624
+column = 6
+call_column = 3
+site = "db.execute("
+sink_symbol = "./store#db.execute"
+guard_symbol = "./auth#requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import { requirePublisher } from \"./auth\";"
+
+[[case]]
+id = "loader_other_c3"
+source = "cases.ts"
+entry = "loaderOtherC3"
+policy = "docflow.loader"
+sink = "execute"
+line = 634
+column = 6
+call_column = 3
+site = "db.execute("
+sink_symbol = "./store#db.execute"
+guard_symbol = "./auth#requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import { requirePublisher } from \"./auth\";"
+loader_symbol = "./store#db.loadDocument"
+
+[[case]]
+id = "dynamic_call_c3"
+source = "cases.ts"
+entry = "dynamicCallC3"
+policy = "docflow.publish"
+sink = "publish"
+line = 642
+column = 3
+call_column = 3
+site = "publish("
+sink_symbol = "./store#publish"
+guard_symbol = "./auth#requirePublisher"
+guard_call = "checks[kind]"
+
+[[case]]
+id = "shadowed_check_c3"
+source = "cases.ts"
+entry = "shadowedCheckC3"
+policy = "docflow.publish"
+sink = "publish"
+line = 651
+column = 3
+call_column = 3
+site = "publish("
+sink_symbol = "./store#publish"
+guard_symbol = "./auth#requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import { requirePublisher } from \"./auth\";"
+
+[[case]]
+id = "distinct_join_c3"
+source = "cases.ts"
+entry = "distinctJoinC3"
+policy = "docflow.publish"
+sink = "publish"
+line = 666
+column = 3
+call_column = 3
+site = "publish("
+sink_symbol = "./store#publish"
+guard_symbol = "./auth#requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import { requirePublisher } from \"./auth\";"
+
+[[case]]
+id = "sql_nonliteral_c3"
+source = "cases.ts"
+entry = "sqlNonliteralC3"
+policy = "docflow.sql"
+sink = "execute"
+line = 674
+column = 6
+call_column = 3
+site = "db.execute("
+sink_symbol = "./store#db.execute"
+guard_symbol = "./auth#requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import { requirePublisher } from \"./auth\";"
+
+[[case]]
+id = "straight_c4"
+source = "cases.ts"
+entry = "straightC4"
+policy = "docflow.publish"
+sink = "publish"
+line = 680
+column = 3
+call_column = 3
+site = "publish("
+sink_symbol = "./store#publish"
+guard_symbol = "./auth#requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import { requirePublisher } from \"./auth\";"
+
+[[case]]
+id = "both_arms_c4"
+source = "cases.ts"
+entry = "bothArmsC4"
+policy = "docflow.publish"
+sink = "publish"
+line = 690
+column = 3
+call_column = 3
+site = "publish("
+sink_symbol = "./store#publish"
+guard_symbol = "./auth#requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import { requirePublisher } from \"./auth\";"
+
+[[case]]
+id = "alias_c4"
+source = "cases.ts"
+entry = "aliasC4"
+policy = "docflow.publish"
+sink = "publish"
+line = 697
+column = 3
+call_column = 3
+site = "publish("
+sink_symbol = "./store#publish"
+guard_symbol = "./auth#requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import { requirePublisher } from \"./auth\";"
+
+[[case]]
+id = "stable_loop_c4"
+source = "cases.ts"
+entry = "stableLoopC4"
+policy = "docflow.publish"
+sink = "publish"
+line = 704
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "./store#publish"
+guard_symbol = "./auth#requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import { requirePublisher } from \"./auth\";"
+
+[[case]]
+id = "failure_exits_c4"
+source = "cases.ts"
+entry = "failureExitsC4"
+policy = "docflow.publish"
+sink = "publish"
+line = 715
+column = 3
+call_column = 3
+site = "publish("
+sink_symbol = "./store#publish"
+guard_symbol = "./auth#requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import { requirePublisher } from \"./auth\";"
+
+[[case]]
+id = "imported_check_c4"
+source = "cases.ts"
+entry = "importedCheckC4"
+policy = "docflow.publish"
+sink = "publish"
+line = 721
+column = 3
+call_column = 3
+site = "publish("
+sink_symbol = "./store#publish"
+guard_symbol = "./auth#requirePublisher"
+guard_call = "ensurePublisher"
+guard_origin = "import { requirePublisher as ensurePublisher } from \"./auth\";"
+
+[[case]]
+id = "wrong_resource_c4"
+source = "cases.ts"
+entry = "wrongResourceC4"
+policy = "docflow.publish"
+sink = "publish"
+line = 727
+column = 3
+call_column = 3
+site = "publish("
+sink_symbol = "./store#publish"
+guard_symbol = "./auth#requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import { requirePublisher } from \"./auth\";"
+
+[[case]]
+id = "wrong_principal_c4"
+source = "cases.ts"
+entry = "wrongPrincipalC4"
+policy = "docflow.publish"
+sink = "publish"
+line = 733
+column = 3
+call_column = 3
+site = "publish("
+sink_symbol = "./store#publish"
+guard_symbol = "./auth#requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import { requirePublisher } from \"./auth\";"
+
+[[case]]
+id = "one_arm_c4"
+source = "cases.ts"
+entry = "oneArmC4"
+policy = "docflow.publish"
+sink = "publish"
+line = 741
+column = 3
+call_column = 3
+site = "publish("
+sink_symbol = "./store#publish"
+guard_symbol = "./auth#requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import { requirePublisher } from \"./auth\";"
+
+[[case]]
+id = "rebound_c4"
+source = "cases.ts"
+entry = "reboundC4"
+policy = "docflow.publish"
+sink = "publish"
+line = 748
+column = 3
+call_column = 3
+site = "publish("
+sink_symbol = "./store#publish"
+guard_symbol = "./auth#requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import { requirePublisher } from \"./auth\";"
+
+[[case]]
+id = "loop_rebound_c4"
+source = "cases.ts"
+entry = "loopReboundC4"
+policy = "docflow.publish"
+sink = "publish"
+line = 755
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "./store#publish"
+guard_symbol = "./auth#requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import { requirePublisher } from \"./auth\";"
+
+[[case]]
+id = "failure_swallowed_c4"
+source = "cases.ts"
+entry = "failureSwallowedC4"
+policy = "docflow.publish"
+sink = "publish"
+line = 767
+column = 3
+call_column = 3
+site = "publish("
+sink_symbol = "./store#publish"
+guard_symbol = "./auth#requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import { requirePublisher } from \"./auth\";"
+
+[[case]]
+id = "dynamic_call_c4"
+source = "cases.ts"
+entry = "dynamicCallC4"
+policy = "docflow.publish"
+sink = "publish"
+line = 773
+column = 3
+call_column = 3
+site = "publish("
+sink_symbol = "./store#publish"
+guard_symbol = "./auth#requirePublisher"
+guard_call = "checks[kind]"
+
+[[case]]
+id = "shadowed_check_c4"
+source = "cases.ts"
+entry = "shadowedCheckC4"
+policy = "docflow.publish"
+sink = "publish"
+line = 780
+column = 3
+call_column = 3
+site = "publish("
+sink_symbol = "./store#publish"
+guard_symbol = "./auth#requirePublisher"
+guard_call = "requirePublisher"
+guard_origin = "import { requirePublisher } from \"./auth\";"
