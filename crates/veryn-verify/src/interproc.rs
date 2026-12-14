@@ -302,7 +302,7 @@ fn file_summaries(
             .collect();
         (
             names,
-            summary::summarize(&functions, policy, max_scc_iters),
+            summary::summarize(&functions, &lowered.declared_async, policy, max_scc_iters),
             called(&functions),
         )
     } else {
@@ -319,7 +319,12 @@ fn file_summaries(
         let irs: Vec<_> = input.functions.values().filter_map(|f| f.ir).collect();
         (
             names,
-            summarize_file(&input, policy, max_scc_iters),
+            summarize_file(
+                &input,
+                &summary::shared_declared_async(&lowered.bodies),
+                policy,
+                max_scc_iters,
+            ),
             called(&irs),
         )
     })

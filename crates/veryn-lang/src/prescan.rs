@@ -6,6 +6,9 @@
 //! In TypeScript a brace after an arrow may also be an object return type.
 //! Semicolon-separated members are siblings there too. The closing brace
 //! restores the full cost through the opener, including the enclosing type.
+//! A regex after `)` can start a statement after a control head, including
+//! `for await` and `do ... while`. Outside such heads a slash after a call
+//! or grouped expression is division or a syntax error.
 
 use veryn_core::evidence::UnknownCause;
 
@@ -150,7 +153,11 @@ enum Suspension {
 }
 
 enum Frame {
-    Group(u8, Position),
+    Group {
+        end: u8,
+        after: Position,
+        division_after: bool,
+    },
     Block(List, BodyKind),
     Declaration,
     Template,
@@ -196,6 +203,7 @@ struct Boundaries {
     list: List,
     next: usize,
     previous: u8,
+    head_word: bool,
     operand: bool,
     jsx: bool,
     slash: Slash,
@@ -259,6 +267,7 @@ impl Boundaries {
             self.list.possible_type = false;
         }
         let pos = self.list.position;
+        let head_word = std::mem::take(&mut self.head_word);
         let operand = std::mem::take(&mut self.operand);
         if self.templates == 0
             && let Some((offset, kind)) = body_header(s, self.jsx, pos, operand)
@@ -267,7 +276,11 @@ impl Boundaries {
             // heads only the matching group closer can authorize a body.
             self.next += offset;
             if s[offset] == b'(' {
-                self.stack.push(Frame::Group(b')', Body(kind)));
+                self.stack.push(Frame::Group {
+                    end: b')',
+                    after: Body(kind),
+                    division_after: false,
+                });
                 self.list.position = Other;
                 self.next += 1;
                 self.previous = b'(';
@@ -325,6 +338,7 @@ impl Boundaries {
             }
             _ => Other,
         };
+        let mut division_after_close = false;
         match b {
             b';' if at_list => {
                 // A line break never ends the suspension. Even after `return`
@@ -344,8 +358,11 @@ impl Boundaries {
                     (b'(', Control) => Block,
                     _ => Other,
                 };
-                self.stack
-                    .push(Frame::Group(if b == b'(' { b')' } else { b']' }, after));
+                self.stack.push(Frame::Group {
+                    end: if b == b'(' { b')' } else { b']' },
+                    after,
+                    division_after: b == b'(' && !head_word,
+                });
             }
             b'=' if token == b"=>" => {
                 if !self.jsx || !self.list.possible_type {
@@ -384,14 +401,25 @@ impl Boundaries {
                 );
                 self.stack.push(Frame::Block(outer, kind));
             }
-            b'{' => self.stack.push(Frame::Group(b'}', Other)),
+            b'{' => self.stack.push(Frame::Group {
+                end: b'}',
+                after: Other,
+                division_after: false,
+            }),
             b'`' => len = self.template_part(s)?,
             b')' | b']' | b'}' => match self.stack.pop()? {
                 Frame::Template if b == b'}' => {
                     self.templates -= 1;
                     len = self.template_part(s)?;
                 }
-                Frame::Group(end, after) if b == end => self.list.position = after,
+                Frame::Group {
+                    end,
+                    after,
+                    division_after,
+                } if b == end => {
+                    self.list.position = after;
+                    division_after_close = division_after;
+                }
                 Frame::Declaration if b == b'}' => {
                     self.list.position = Other;
                     self.pending =
@@ -422,7 +450,15 @@ impl Boundaries {
         }
         self.operand = matches!(token, b"=" | b"(" | b"[" | b"," | b"=>" | b":" | b"?")
             || (matches!(token, b"return" | b"throw") && self.previous != b'.');
-        self.slash = self.slash.after(token, self.previous);
+        self.head_word = matches!(
+            token,
+            b"if" | b"while" | b"for" | b"with" | b"catch" | b"switch" | b"function" | b"await"
+        );
+        self.slash = if division_after_close && !self.jsx {
+            Slash::Division
+        } else {
+            self.slash.after(token, self.previous)
+        };
         self.previous = s[len - 1];
         self.next += len;
         Some(())

@@ -353,32 +353,32 @@ tree-sitter/tsx	one_arm	Failed	verdict Unknown, expected StaticCandidate
 tree-sitter/tsx	rebound	Failed	verdict Unknown, expected StaticCandidate
 tree-sitter/tsx	shadowed_check	Failed	causes ["UnsupportedConstruct"]
 tree-sitter/tsx	sql_key	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/tsx	sql_nonliteral	Failed	causes ["UnsupportedConstruct"]
+tree-sitter/tsx	sql_nonliteral	Failed	causes ["UnresolvedSql", "UnsupportedConstruct"]
 tree-sitter/tsx	sql_wrong_key	Failed	verdict Unknown, expected StaticCandidate
 tree-sitter/tsx	stable_loop	Failed	verdict Unknown, expected EstablishedUnderModel
 tree-sitter/tsx	straight	Failed	verdict Unknown, expected EstablishedUnderModel
 tree-sitter/tsx	wrong_principal	Failed	verdict Unknown, expected StaticCandidate
 tree-sitter/tsx	wrong_resource	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/typescript	alias	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/typescript	both_arms	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/typescript	distinct_join	Failed	paired controls not passed: both_arms, one_arm
-tree-sitter/typescript	dynamic_call	Failed	causes ["UnsupportedConstruct"]
-tree-sitter/typescript	failure_exits	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/typescript	failure_swallowed	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/typescript	imported_check	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/typescript	loader_equal	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/typescript	loader_other	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/typescript	loop_rebound	Failed	paired controls not passed: rebound, stable_loop
-tree-sitter/typescript	one_arm	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/typescript	rebound	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/typescript	shadowed_check	Failed	causes ["UnsupportedConstruct"]
-tree-sitter/typescript	sql_key	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/typescript	sql_nonliteral	Failed	causes ["UnsupportedConstruct"]
-tree-sitter/typescript	sql_wrong_key	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/typescript	stable_loop	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/typescript	straight	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/typescript	wrong_principal	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/typescript	wrong_resource	Failed	verdict Unknown, expected StaticCandidate
+tree-sitter/typescript	alias	Passed	proof at the bound checker
+tree-sitter/typescript	both_arms	Passed	proof at the bound checker
+tree-sitter/typescript	distinct_join	Passed	exact causes
+tree-sitter/typescript	dynamic_call	Failed	paired controls not passed: shadowed_check (round 2)
+tree-sitter/typescript	failure_exits	Passed	proof at the bound checker
+tree-sitter/typescript	failure_swallowed	Passed	definite missing-step witness
+tree-sitter/typescript	imported_check	Failed	proof origin is not the bound checker
+tree-sitter/typescript	loader_equal	Failed	verdict StaticCandidate, expected EstablishedUnderModel
+tree-sitter/typescript	loader_other	Failed	paired controls not passed: loader_equal
+tree-sitter/typescript	loop_rebound	Passed	exact causes
+tree-sitter/typescript	one_arm	Passed	definite missing-step witness
+tree-sitter/typescript	rebound	Passed	definite missing-step witness
+tree-sitter/typescript	shadowed_check	Failed	paired controls not passed: imported_check
+tree-sitter/typescript	sql_key	Passed	proof at the bound checker
+tree-sitter/typescript	sql_nonliteral	Passed	exact causes
+tree-sitter/typescript	sql_wrong_key	Passed	definite missing-step witness
+tree-sitter/typescript	stable_loop	Passed	proof at the bound checker
+tree-sitter/typescript	straight	Passed	proof at the bound checker
+tree-sitter/typescript	wrong_principal	Passed	definite missing-step witness
+tree-sitter/typescript	wrong_resource	Passed	definite missing-step witness
 oxc/typescript	alias	Passed	proof at the bound checker
 oxc/typescript	both_arms	Passed	proof at the bound checker
 oxc/typescript	distinct_join	Passed	exact causes
@@ -417,6 +417,6 @@ lane tree-sitter/rust: Passed=0 Failed=0 Unsupported=0 NotRun=20
 lane tree-sitter/scala: Passed=0 Failed=0 Unsupported=0 NotRun=20
 lane tree-sitter/swift: Passed=0 Failed=0 Unsupported=0 NotRun=20
 lane tree-sitter/tsx: Passed=0 Failed=20 Unsupported=0 NotRun=0
-lane tree-sitter/typescript: Passed=0 Failed=20 Unsupported=0 NotRun=0
+lane tree-sitter/typescript: Passed=15 Failed=5 Unsupported=0 NotRun=0
 lane oxc/typescript: Passed=18 Failed=2 Unsupported=0 NotRun=0
-total 400: Passed=18 Failed=180 Unsupported=2 NotRun=200
+total 400: Passed=33 Failed=165 Unsupported=2 NotRun=200
