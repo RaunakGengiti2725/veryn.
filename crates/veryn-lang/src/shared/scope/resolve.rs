@@ -97,6 +97,8 @@ struct Table {
     ready: Vec<usize>,
     declared_in: Vec<usize>,
     referenced_in: Vec<usize>,
+    // Parallel to scopes: owned by a definition inside an `Owner(F)` gap's F.
+    confined: Vec<bool>,
 }
 
 impl Table {
@@ -114,6 +116,7 @@ impl Table {
         self.out.unsupported.push(Gap {
             operation: Some(i),
             reason,
+            reach: Reach::File,
         });
     }
     fn declare(
@@ -225,6 +228,7 @@ impl Table {
             }
             self.out.references[r].binding = Ok(d);
         }
+        let file_gap = self.out.file_gap();
         for (d, &scope) in self.declared_in.iter().enumerate() {
             let name = &self.out.declarations[d].key.name;
             let shadows = self.lookup(self.out.scopes[scope].parent, name);
@@ -242,7 +246,7 @@ impl Table {
                 Some(Reason::Written)
             } else if group.captured {
                 Some(Reason::Captured)
-            } else if !self.out.unsupported.is_empty() {
+            } else if file_gap || self.confined.get(scope) == Some(&true) {
                 Some(Reason::Unsupported)
             } else {
                 None
@@ -280,6 +284,221 @@ impl Table {
         }
         Ok(())
     }
+}
+
+/// Tokens that keep a gap file-wide wherever they appear in its text.
+const MARKERS: &[&str] = &[
+    "global",
+    "nonlocal",
+    "this",
+    "arguments",
+    "super",
+    "module",
+    "exports",
+    "require",
+    "import",
+    "__import__",
+    "sys",
+    "__name__",
+    "builtins",
+    "__builtins__",
+    "__class__",
+    "eval",
+    "exec",
+    "with",
+];
+
+/// Identifier-shaped tokens: maximal runs of ASCII letters, digits, `_` and
+/// `$` that do not start with a digit.
+fn tokens(text: &[u8]) -> impl Iterator<Item = &str> {
+    text.split(|b| !(b.is_ascii_alphanumeric() || *b == b'_' || *b == b'$'))
+        .filter(|w| w.first().is_some_and(|b| !b.is_ascii_digit()))
+        .filter_map(|w| std::str::from_utf8(w).ok())
+}
+
+fn marker(token: &str) -> bool {
+    MARKERS.contains(&token)
+        || crate::shared::lower::PY_DYNAMIC
+            .iter()
+            .chain(crate::shared::lower::TS_DYNAMIC)
+            .any(|m| tokens(m.as_bytes()).any(|t| t == token))
+}
+
+/// Assigns each gap its reach. A gap is `Owner(F)` only when it sits in a
+/// plain function F (no method, no class ancestor), names no marker, F's
+/// subtree has no `global` or `nonlocal` statement, and every token in its
+/// text either is declared nowhere outside F or resolves inside F. A gap is
+/// `Value` only for an intrinsic JSX element with literal attributes and
+/// text. Everything else stays `File`.
+fn reach(t: &Tree<'_>, m: &MappedUnit, table: &mut Table, scopes: &[usize]) {
+    let defs = &m.index.definitions;
+    let mut def_op = vec![None; defs.len()];
+    let mut parent = vec![None; defs.len()];
+    for (i, o) in t.ops.iter().enumerate() {
+        if o.kind == Kind::Function
+            && let Some(d) = o.owner
+            && def_op[d].is_none()
+        {
+            def_op[d] = Some(i);
+            parent[d] = o.parent.and_then(|p| t.ops[p].owner);
+        }
+    }
+    let within = |d: Option<usize>, f: usize| {
+        let mut d = d;
+        for _ in 0..=defs.len() {
+            match d {
+                Some(x) if x == f => return true,
+                Some(x) => d = parent[x],
+                None => return false,
+            }
+        }
+        false
+    };
+    let def_of = |key: &SemanticKey| defs.iter().position(|d| d.key == *key);
+    let scope_def: Vec<Option<usize>> = table
+        .out
+        .scopes
+        .iter()
+        .map(|s| def_of(&s.key.owner))
+        .collect();
+    let plain = |f: usize| {
+        let Some(i) = def_op[f] else { return false };
+        let kind_ok = match t.grammar {
+            Grammar::Python => t.syntax(i) == "function_definition",
+            Grammar::Typescript | Grammar::Tsx => matches!(
+                t.syntax(i),
+                "function_declaration"
+                    | "function_expression"
+                    | "arrow_function"
+                    | "generator_function_declaration"
+                    | "generator_function"
+            ),
+            _ => false,
+        };
+        let mut a = t.ops[i].parent;
+        while let Some(p) = a {
+            if matches!(
+                t.syntax(p),
+                "class_declaration"
+                    | "abstract_class_declaration"
+                    | "class"
+                    | "class_definition"
+                    | "class_body"
+            ) {
+                return false;
+            }
+            a = t.ops[p].parent;
+        }
+        kind_ok
+    };
+    let scope_statement = |f: usize| {
+        t.ops.iter().any(|o| {
+            matches!(o.syntax.as_str(), "global_statement" | "nonlocal_statement")
+                && within(o.owner, f)
+        })
+    };
+    let mut reaches = vec![];
+    for g in &table.out.unsupported {
+        let owner = match (g.reason, g.operation) {
+            (Reason::Unsupported | Reason::Written, Some(i)) if i != 0 => t.ops[i].owner,
+            _ => None,
+        };
+        let confined = owner.filter(|&f| {
+            let i = g.operation.unwrap_or(0);
+            plain(f)
+                && !scope_statement(f)
+                && tokens(&t.source.as_bytes()[t.ops[i].span.clone()]).all(|tok| {
+                    if marker(tok) {
+                        return false;
+                    }
+                    let outside = table.out.declarations.iter().enumerate().any(|(d, decl)| {
+                        &*decl.key.name == tok && !within(scope_def[table.declared_in[d]], f)
+                    });
+                    !outside
+                        || table
+                            .lookup(Some(scopes[i]), tok)
+                            .is_some_and(|d| within(scope_def[table.declared_in[d]], f))
+                })
+        });
+        reaches.push(match confined {
+            Some(f) => Reach::Owner(f),
+            None if g.reason == Reason::Unsupported
+                && g.operation.is_some_and(|i| jsx_value(t, i)) =>
+            {
+                Reach::Value
+            }
+            None => Reach::File,
+        });
+    }
+    // A gap strictly inside an intrinsic JSX value is part of that value:
+    // `jsx_value` already admitted the element's whole subtree.
+    let values: Vec<usize> = table
+        .out
+        .unsupported
+        .iter()
+        .zip(&reaches)
+        .filter(|(_, r)| **r == Reach::Value)
+        .filter_map(|(g, _)| g.operation)
+        .collect();
+    for (g, r) in table.out.unsupported.iter().zip(reaches.iter_mut()) {
+        if *r == Reach::File
+            && g.reason == Reason::Unsupported
+            && let Some(j) = g.operation
+        {
+            let mut a = t.ops[j].parent;
+            while let Some(p) = a {
+                if values.contains(&p) {
+                    *r = Reach::Value;
+                    break;
+                }
+                a = t.ops[p].parent;
+            }
+        }
+    }
+    let mut confined = vec![false; table.out.scopes.len()];
+    for (g, r) in table.out.unsupported.iter_mut().zip(reaches) {
+        g.reach = r;
+        if let Reach::Owner(f) = r {
+            for (s, d) in scope_def.iter().enumerate() {
+                confined[s] |= within(*d, f);
+            }
+        }
+    }
+    table.confined = confined;
+}
+
+/// An intrinsic JSX element whose subtree holds only JSX structure, literal
+/// string attributes, text and punctuation.
+fn jsx_value(t: &Tree<'_>, i: usize) -> bool {
+    if !matches!(t.grammar, Grammar::Tsx)
+        || !matches!(t.syntax(i), "jsx_element" | "jsx_self_closing_element")
+    {
+        return false;
+    }
+    let mut stack = vec![i];
+    while let Some(j) = stack.pop() {
+        let ok = match t.syntax(j) {
+            "jsx_element"
+            | "jsx_self_closing_element"
+            | "jsx_opening_element"
+            | "jsx_closing_element"
+            | "jsx_attribute"
+            | "jsx_text"
+            | "string"
+            | "string_fragment"
+            | "property_identifier" => true,
+            "identifier" => {
+                let text = t.source.as_bytes()[t.ops[j].span.clone()].to_vec();
+                text.first().is_some_and(u8::is_ascii_lowercase) && !text.contains(&b'.')
+            }
+            s => !s.bytes().any(|b| b.is_ascii_alphanumeric() || b == b'_'),
+        };
+        if !ok {
+            return false;
+        }
+        stack.extend(&t.children[j]);
+    }
+    true
 }
 
 /// A subscript callee (or one of its brackets) inside a function body.
@@ -699,6 +918,7 @@ pub(super) fn collect(m: &MappedUnit, bytes: &[u8]) -> Result<Lexical, UnknownCa
             }
         }
     }
+    reach(&t, m, &mut table, &scopes);
     table.bind(&t, &directives)?;
     for (i, o) in t.ops.iter().enumerate() {
         if let Some(site) = o.call {

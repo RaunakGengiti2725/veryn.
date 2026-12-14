@@ -12,7 +12,7 @@ pub(super) struct Provenance {
     pub(super) computed: BTreeMap<usize, (usize, usize)>,
 }
 
-const PY_DYNAMIC: &[&str] = &[
+pub(in crate::shared) const PY_DYNAMIC: &[&str] = &[
     "eval",
     "exec",
     "globals",
@@ -27,7 +27,7 @@ const PY_DYNAMIC: &[&str] = &[
     "importlib",
     "__import__",
 ];
-const TS_DYNAMIC: &[&str] = &[
+pub(in crate::shared) const TS_DYNAMIC: &[&str] = &[
     "eval",
     "Function",
     "with",

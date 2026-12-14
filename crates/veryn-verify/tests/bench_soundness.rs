@@ -31,6 +31,7 @@ mod pipeline;
 #[allow(dead_code)]
 mod score;
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
@@ -38,8 +39,9 @@ use veryn_core::evidence::EvidenceClass;
 
 use pipeline::{CORPUS, PipelineError, load_corpus, run_pipeline};
 use score::{
-    ExpectedVerdict, MachineInfo, ObservedOutcome, RunMeta, ScoreRow, Z_95, escape_json_str,
-    format_rfc3339, render_s1_line, render_s2_line, score_rows, wilson,
+    ExpectedVerdict, MachineInfo, ObservedOutcome, RunMeta, ScoreRow, Z_95, credible_negatives,
+    escape_json_str, format_rfc3339, render_s1_line, render_s2_line, score_rows, score_rows_paired,
+    wilson,
 };
 
 #[allow(dead_code)]
@@ -470,6 +472,11 @@ fn soundness_line_keys_match_bm0() {
             "rate",
             "wilson_low",
             "wilson_high",
+            "credible_n",
+            "families",
+            "credible_rate",
+            "credible_wilson_low",
+            "credible_wilson_high",
         ]
     );
     assert_eq!(
@@ -498,6 +505,227 @@ fn json_string_escape() {
         escape_json_str("a\"b\\c\nd\u{0001}e"),
         "\"a\\\"b\\\\c\\nd\\u0001e\""
     );
+}
+
+fn reported(verdict: EvidenceClass) -> ObservedOutcome {
+    ObservedOutcome::Reported {
+        verdict,
+        causes: vec!["DynamicCall".into()],
+    }
+}
+
+fn positive(lane: &str, id: &str) -> ScoreRow {
+    row(
+        lane,
+        id,
+        ExpectedVerdict::EstablishedUnderModel,
+        reported(EvidenceClass::EstablishedUnderModel),
+        "Passed",
+    )
+}
+
+fn negative(lane: &str, id: &str) -> ScoreRow {
+    row(
+        lane,
+        id,
+        ExpectedVerdict::Unknown,
+        ObservedOutcome::Unsupported,
+        "Unsupported",
+    )
+}
+
+fn paired(ids: &[&str]) -> BTreeMap<String, Vec<String>> {
+    ids.iter()
+        .map(|id| (id.to_string(), vec!["pos".into()]))
+        .collect()
+}
+
+#[test]
+fn credible_needs_every_eum_control_eum_on_the_lane() {
+    let controls = BTreeMap::from([("neg".into(), vec!["pos1".into(), "pos2".into()])]);
+    let mut rows = [
+        negative("a", "neg"),
+        positive("a", "pos1"),
+        positive("a", "pos2"),
+    ];
+    assert_eq!(credible_negatives(&rows, &controls).len(), 1);
+    assert!(credible_negatives(&rows[..2], &controls).is_empty());
+    for observed in [
+        reported(EvidenceClass::Unknown),
+        ObservedOutcome::NotRun,
+        ObservedOutcome::Unsupported,
+    ] {
+        rows[2].observed = observed;
+        assert!(credible_negatives(&rows, &controls).is_empty());
+    }
+    rows[0].observed = ObservedOutcome::NotRun;
+    rows[2] = positive("a", "pos2");
+    assert!(credible_negatives(&rows, &controls).is_empty());
+}
+
+#[test]
+fn credible_excludes_eum_expected_rows() {
+    let rows = [positive("a", "pos"), positive("a", "ctl")];
+    let controls = BTreeMap::from([("pos".into(), vec!["ctl".into()])]);
+    assert!(credible_negatives(&rows, &controls).is_empty());
+    let lane = &score_rows_paired(&[], &rows, &controls, Z_95).s1[0];
+    assert_eq!((lane.n, lane.credible_n), (0, 0));
+}
+
+#[test]
+fn credible_control_must_pass_conformance() {
+    let controls = paired(&["neg"]);
+    for state in ["Passed", "Failed"] {
+        let mut rows = [negative("a", "neg"), positive("a", "pos")];
+        rows[1].conformance_state = state;
+        assert_eq!(
+            credible_negatives(&rows, &controls).len(),
+            usize::from(state == "Passed")
+        );
+        rows[0].observed = reported(EvidenceClass::EstablishedUnderModel);
+        rows[0].conformance_state = "Failed";
+        assert_eq!(credible_negatives(&rows, &controls).len(), 1);
+    }
+}
+
+#[test]
+fn credible_needs_an_eum_control() {
+    let mut control = negative("a", "pos");
+    control.expected = ExpectedVerdict::StaticCandidate;
+    let rows = [control, negative("a", "neg"), negative("a", "unpaired")];
+    assert!(credible_negatives(&rows, &paired(&["neg"])).is_empty());
+}
+
+#[test]
+fn false_pass_is_always_credible() {
+    let mut rows = [negative("a", "neg"), positive("a", "pos")];
+    rows[0].observed = reported(EvidenceClass::EstablishedUnderModel);
+    rows[1].observed = reported(EvidenceClass::Unknown);
+    let out = score_rows_paired(&[], &rows, &paired(&["neg"]), Z_95);
+    let lane = &out.s1[0];
+    assert_eq!(
+        (lane.credible_n, lane.false_passes, lane.credible_rate),
+        (1, Some(1), Some(1.0))
+    );
+    assert_eq!(out.exit_code, 1);
+}
+
+#[test]
+fn credible_controls_are_per_lane() {
+    let mut rows = [
+        negative("a", "neg"),
+        positive("a", "pos"),
+        negative("b", "neg"),
+        positive("b", "pos"),
+    ];
+    rows[3].observed = reported(EvidenceClass::Unknown);
+    let controls = paired(&["neg"]);
+    for slice in [&rows[..], &rows[..3]] {
+        assert_eq!(
+            credible_negatives(slice, &controls)
+                .into_iter()
+                .collect::<Vec<_>>(),
+            vec![("a".into(), "neg".into())]
+        );
+    }
+}
+
+#[test]
+fn credible_wilson_uses_credible_n() {
+    let mut rows = vec![positive("a", "pos")];
+    for lane in ["a", "b"] {
+        for id in ["first", "second", "third"] {
+            rows.push(negative(lane, id));
+        }
+    }
+    let out = score_rows_paired(&[], &rows, &paired(&["first", "second"]), Z_95);
+    let a = &out.s1[0];
+    let b = &out.s1[1];
+    assert_eq!((a.n, a.credible_n, b.n, b.credible_n), (3, 2, 3, 0));
+    assert_eq!(a.credible_wilson_high, wilson(0, 2, Z_95).map(|v| v.1));
+    assert_eq!(a.wilson_high, wilson(0, 3, Z_95).map(|v| v.1));
+    assert_eq!(
+        (b.rate, b.wilson_low, b.wilson_high),
+        (a.rate, a.wilson_low, a.wilson_high)
+    );
+    assert_eq!(
+        (
+            b.credible_rate,
+            b.credible_wilson_low,
+            b.credible_wilson_high
+        ),
+        (None, None, None)
+    );
+}
+
+#[test]
+fn families_strip_one_context_suffix() {
+    let ids = ["a_c1", "a_c12", "b", "c_c3", "d_cx"];
+    let mut rows = vec![positive("a", "pos")];
+    rows.extend(ids.map(|id| negative("a", id)));
+    let out = score_rows_paired(&[], &rows, &paired(&ids), Z_95);
+    assert_eq!((out.s1[0].credible_n, out.s1[0].families), (5, 4));
+    for id in ["a_c", "a_c1_c2", "a_cx"] {
+        let rows = [positive("a", "pos"), negative("a", "a"), negative("a", id)];
+        assert_eq!(
+            score_rows_paired(&[], &rows, &paired(&["a", id]), Z_95).s1[0].families,
+            2
+        );
+    }
+}
+
+#[test]
+fn all_row_has_no_pooled_credible_bound() {
+    let rows = [
+        positive("a", "pos"),
+        negative("a", "n_c1"),
+        negative("a", "other"),
+        positive("b", "pos"),
+        negative("b", "n_c2"),
+    ];
+    let out = score_rows_paired(&[], &rows, &paired(&["n_c1", "n_c2", "other"]), Z_95);
+    let all = out.s1.last().unwrap();
+    assert_eq!(all.lane, "all");
+    assert_eq!((all.credible_n, all.families), (3, 2));
+    assert_eq!(
+        (
+            all.credible_rate,
+            all.credible_wilson_low,
+            all.credible_wilson_high
+        ),
+        (None, None, None)
+    );
+}
+
+#[test]
+fn corpus_credible_n_is_not_vacuous() {
+    let matrix = fs::read(Path::new(CORPUS).join("matrix.tsv")).unwrap();
+    let out = run_pipeline(&load_corpus(), &matrix, &sample_meta()).unwrap();
+    for lane in &out.summary.s1 {
+        eprintln!("{} n={} credible_n={}", lane.lane, lane.n, lane.credible_n);
+        assert!(lane.credible_n <= lane.n);
+        if lane.lane != "all"
+            && !out.rows.iter().any(|r| {
+                r.lane == lane.lane
+                    && matches!(
+                        r.observed,
+                        ObservedOutcome::Reported {
+                            verdict: EvidenceClass::EstablishedUnderModel,
+                            ..
+                        }
+                    )
+            })
+        {
+            assert_eq!(lane.credible_n, 0);
+        }
+    }
+    let oxc = out
+        .summary
+        .s1
+        .iter()
+        .find(|s| s.lane == "oxc/typescript")
+        .unwrap();
+    assert!(oxc.credible_n >= 10);
 }
 
 #[test]

@@ -21,7 +21,8 @@ fn empty_walk(g: Grammar, src: &str) {
         v.lexical.unsupported,
         [scope::Gap {
             operation: None,
-            reason: Reason::Frontend(UnknownCause::UnsupportedConstruct)
+            reason: Reason::Frontend(UnknownCause::UnsupportedConstruct),
+            reach: scope::Reach::File,
         }],
         "{src}"
     );

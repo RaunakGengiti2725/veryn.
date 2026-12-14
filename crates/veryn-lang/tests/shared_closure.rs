@@ -601,7 +601,16 @@ fn closure_later_definition_stops() {
             } else {
                 ("function run(x,c){const f=", "()=>x", format!("; {ts}}}"))
             };
-            let u = unit(g, &format!("{prefix}{child}{suffix}"));
+            let src = format!("{prefix}{child}{suffix}");
+            let u = unit(g, &src);
+            if g == Python && py == "if c: x=2" {
+                // Rule 5: the conditional assignment is a lexical gap
+                // confined to run, so run and the nested f stop there.
+                let at = src.rfind("x=2").unwrap();
+                gap(&u, 0, at..at + 3);
+                gap(&u, 1, at..at + 3);
+                continue;
+            }
             stopped(
                 &u,
                 0,
@@ -660,6 +669,16 @@ fn closure_loop_later_write() {
             )
         };
         let u = unit(g, &format!("{prefix}{child}{suffix}"));
+        if g == Python {
+            // Rule 5: the assignment in the loop body is a lexical gap
+            // confined to run, so run and the lambda stop at it. Python
+            // has no gap-free form of it.
+            let at = prefix.rfind("f=").unwrap();
+            let end = prefix.len() + child.len();
+            gap(&u, 0, at..end);
+            gap(&u, 1, at..end);
+            continue;
+        }
         stopped(
             &u,
             0,

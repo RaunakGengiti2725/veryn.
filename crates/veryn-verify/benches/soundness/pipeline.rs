@@ -9,7 +9,7 @@ use super::oxc;
 use super::results::{self, Frontend, Lane, Observation, Outcome, State};
 use super::score::{
     ExpectedVerdict, ObservedOutcome, RunMeta, ScoreRow, ScoreSummary, first_disagreement_line,
-    render_raw_tsv, render_s1_line, render_s2_line, score_rows,
+    render_raw_tsv, render_s1_line, render_s2_line, score_rows_paired,
 };
 use super::shared;
 
@@ -193,7 +193,12 @@ pub fn run_pipeline(
     meta.scenarios = scenario_ids.len();
     meta.matrix_blake3 = matrix_blake3;
 
-    let summary = score_rows(&lane_names, &rows, meta.z);
+    let controls = catalog
+        .scenarios
+        .iter()
+        .map(|s| (s.id.clone(), s.controls.clone()))
+        .collect();
+    let summary = score_rows_paired(&lane_names, &rows, &controls, meta.z);
     let s1_line = render_s1_line(&meta, &summary.s1);
     let s2_line = render_s2_line(&meta, &summary.s2);
     let raw_tsv = render_raw_tsv(&rows);
