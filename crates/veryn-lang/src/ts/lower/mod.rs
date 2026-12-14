@@ -95,6 +95,8 @@ pub struct SourceMap {
 pub struct Lowered {
     pub module: ModuleIr,
     pub symbols: Symbols,
+    /// Async syntax for non-generator functions and arrows, excluding methods.
+    pub declared_async: BTreeMap<SemanticKey, bool>,
     pub locations: BTreeMap<SemanticKey, SourceMap>,
 }
 pub type Outcome = Result<Lowered, UnknownCause>;
@@ -315,6 +317,7 @@ fn lower_indexed(
     };
     let mut functions = symbols.functions.iter();
     let mut calls = symbols.calls.iter();
+    let mut declared_async = BTreeMap::new();
     let mut locations = BTreeMap::new();
     let nodes = sem.nodes();
     // Match the A7a traversal by node identity, not start byte (f()() shares one).
@@ -327,6 +330,22 @@ fn lower_indexed(
                     .ok_or(UnknownCause::UnsupportedConstruct)?
                     .key
                     .clone();
+                let asynchronous = match node.kind() {
+                    AstKind::Function(f)
+                        if !f.generator
+                            && !matches!(
+                                nodes.parent_kind(id),
+                                AstKind::MethodDefinition(_) | AstKind::ObjectMethodProperty(_)
+                            ) =>
+                    {
+                        Some(f.r#async)
+                    }
+                    AstKind::ArrowFunctionExpression(f) => Some(f.r#async),
+                    _ => None,
+                };
+                if let Some(value) = asynchronous {
+                    declared_async.insert(key.clone(), value);
+                }
                 index.functions.insert(id, key.clone());
                 locations.insert(
                     key,
@@ -471,6 +490,7 @@ fn lower_indexed(
     Ok(Lowered {
         module,
         symbols,
+        declared_async,
         locations,
     })
 }
