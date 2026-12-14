@@ -5,6 +5,11 @@ fn logical_assignment(kind: Kind) -> bool {
     matches!(kind, Kind::AndAssign | Kind::OrAssign | Kind::NullishAssign)
 }
 
+fn branch(cond: Operand, yes: BlockId, no: BlockId, inverted: bool) -> Terminator {
+    let (then_, else_) = if inverted { (no, yes) } else { (yes, no) };
+    Terminator::Branch { cond, then_, else_ }
+}
+
 // Continuations keep deeply nested expressions off the native stack.
 pub(super) enum Task {
     FinishTry(usize),
@@ -21,6 +26,7 @@ pub(super) enum Task {
     Split {
         node: usize,
         test: usize,
+        inverted: bool,
         alternatives: VecDeque<usize>,
     },
     Store {
@@ -36,7 +42,7 @@ pub(super) enum Task {
     },
     Join(usize),
     Header(usize),
-    Test(usize, BlockId),
+    Test(usize, BlockId, Option<(usize, bool)>),
     Tail(usize),
     Updated(usize),
     Restore(usize, Option<LocalId>),
@@ -127,6 +133,15 @@ impl<'a> State<'a> {
         let mut stack = vec![Visit(root)];
         if owner.is_some() {
             let body = t.one(root, Role::Body)?;
+            // An endless Ruby method (`def f(x) = x`) has an expression body,
+            // not a statement block. It is rejected at the method.
+            if t.inventory.mapped.index.grammar == Grammar::Ruby
+                && t.ops[root].syntax == "method"
+                && t.ops[body].kind != Kind::Block
+            {
+                *current = Some(root);
+                return Err(UNSUPPORTED);
+            }
             for &i in &t.children[body] {
                 if t.ops[i].syntax == "function_declaration" && t.ops[i].kind == Kind::Function {
                     *current = Some(i);
@@ -240,17 +255,23 @@ impl<'a> State<'a> {
                     let header = self.new_block();
                     self.end(t, node, self.block, Terminator::Goto(header))?;
                     self.start(header);
-                    stack.push(Test(node, header));
-                    if let Some(test) = t.parts(node, Role::Test).next() {
+                    let condition = t
+                        .parts(node, Role::Test)
+                        .next()
+                        .map(|i| t.condition(i))
+                        .transpose()?;
+                    stack.push(Test(node, header, condition));
+                    if let Some((test, _)) = condition {
                         stack.push(Visit(test));
                     }
                 }
-                Test(node, header) => {
+                Test(node, header, condition) => {
                     use veryn_core::ir::UnsupportedReason;
                     *current = Some(node);
                     let iterable = t.parts(node, Role::Iterable).next();
-                    let test = iterable
-                        .or_else(|| t.parts(node, Role::Test).next())
+                    let (test, inverted) = iterable
+                        .map(|i| (i, false))
+                        .or(condition)
                         .ok_or(UNSUPPORTED)?;
                     let value = self.take(test)?;
                     let cond = if iterable.is_some() {
@@ -260,12 +281,7 @@ impl<'a> State<'a> {
                     };
                     let then_ = self.new_block();
                     let else_ = self.new_block();
-                    self.end(
-                        t,
-                        test,
-                        self.block,
-                        Terminator::Branch { cond, then_, else_ },
-                    )?;
+                    self.end(t, test, self.block, branch(cond, then_, else_, inverted))?;
                     self.loops.push(LoopFrame {
                         depth: self.handlers.len(),
                         owner: self.cleanup.depth,
@@ -374,6 +390,7 @@ impl<'a> State<'a> {
                         stack.push(Split {
                             node: i,
                             test,
+                            inverted: false,
                             alternatives: VecDeque::new(),
                         });
                         stack.push(Visit(test));
@@ -422,9 +439,15 @@ impl<'a> State<'a> {
                                 Role::Left
                             },
                         )?;
+                        let (test, inverted) = if op.kind == Kind::Conditional {
+                            t.condition(test)?
+                        } else {
+                            (test, false)
+                        };
                         stack.push(Split {
                             node: i,
                             test,
+                            inverted,
                             alternatives: t.parts(i, Role::Else).collect(),
                         });
                         stack.push(Visit(test));
@@ -515,6 +538,7 @@ impl<'a> State<'a> {
                 Split {
                     node,
                     test,
+                    inverted,
                     mut alternatives,
                 } => {
                     *current = Some(node);
@@ -585,10 +609,11 @@ impl<'a> State<'a> {
                     }
                     if let Some(i) = no {
                         if t.ops[i].syntax == "elif_clause" {
-                            let test = t.one(i, Role::Test)?;
+                            let (test, inverted) = t.condition(t.one(i, Role::Test)?)?;
                             stack.push(Split {
                                 node: i,
                                 test,
+                                inverted,
                                 alternatives,
                             });
                             stack.push(Visit(test));
@@ -613,12 +638,7 @@ impl<'a> State<'a> {
                     } else {
                         cond
                     };
-                    self.end(
-                        t,
-                        test,
-                        self.block,
-                        Terminator::Branch { cond, then_, else_ },
-                    )?;
+                    self.end(t, test, self.block, branch(cond, then_, else_, inverted))?;
                     self.start(then_);
                 }
             }
@@ -631,6 +651,21 @@ impl<'a> State<'a> {
                 } else {
                     Some(self.take(body)?)
                 }
+            } else if matches!(
+                t.inventory.mapped.index.grammar,
+                Grammar::Java | Grammar::Csharp
+            ) && t.ops[root].syntax == "method_declaration"
+                && !t.children[root].iter().any(|&j| {
+                    matches!(t.ops[j].syntax.as_str(), "void_type" | "predefined_type")
+                        && t.text(j) == "void"
+                })
+            {
+                Some(self.opaque_binding(t, root)?)
+            } else if t.inventory.mapped.index.grammar == Grammar::Ruby
+                && t.ops[root].syntax == "method"
+            {
+                // A Ruby method returns its last expression. Never a silent nil.
+                Some(self.opaque_binding(t, root)?)
             } else {
                 None
             };
@@ -639,6 +674,7 @@ impl<'a> State<'a> {
         let ir = self.builder.finish().map_err(|_| UNSUPPORTED)?;
         Ok(Body {
             owner,
+            declared_async: owner.and_then(|i| t.declared_async.get(&i).copied()),
             ir,
             locations: self.locations,
         })
@@ -678,6 +714,37 @@ impl State<'_> {
 }
 
 impl Tree<'_> {
+    // Branch on the original operand, swapping destinations once per Not.
+    // Leave value-producing short circuits and protected Python expressions
+    // on their existing split/store/join path.
+    fn condition(&self, original: usize) -> Result<(usize, bool), UnknownCause> {
+        let mut test = original;
+        let mut inverted = false;
+        let mut negated = false;
+        loop {
+            let op = &self.ops[test];
+            if op.kind == Kind::Not {
+                inverted = !inverted;
+                negated = true;
+            } else if op.kind != Kind::Transparent || op.syntax != "parenthesized_expression" {
+                break;
+            }
+            test = self.one(test, Role::Value)?;
+        }
+        if !negated {
+            return Ok((original, false));
+        }
+        let mut parent = self.ops[original].parent;
+        while let Some(i) = parent {
+            match self.ops[i].kind {
+                Kind::Try => return Ok((original, false)),
+                Kind::Function => break,
+                _ => parent = self.ops[i].parent,
+            }
+        }
+        Ok((test, inverted))
+    }
+
     pub(super) fn loop_keyword(&self, i: usize) -> Option<&str> {
         if self.ops[i].syntax != "for_in_statement" {
             return None;

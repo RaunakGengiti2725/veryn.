@@ -1,0 +1,116 @@
+schema = "veryn.links-fixture/0"
+
+[[route]]
+method = "GET"
+path = "/docs/{}"
+at = "links.php:10:5"
+handler = ""
+status = "static"
+cause = ""
+
+[[route]]
+method = "POST"
+path = "/docs"
+at = "links.php:11:5"
+handler = ""
+status = "static"
+cause = ""
+
+[[route]]
+method = "GET"
+path = "/docs/new"
+at = "links.php:12:5"
+handler = ""
+status = "static"
+cause = ""
+
+[[route]]
+method = "GET"
+path = "/list"
+at = "links.php:14:9"
+handler = ""
+status = "unknown"
+cause = "UnresolvedMount"
+
+[[client]]
+method = "GET"
+path = "/docs/42"
+at = "links.php:20:5"
+status = "static"
+cause = ""
+
+[[client]]
+method = "POST"
+path = "/docs"
+at = "links.php:21:5"
+status = "static"
+cause = ""
+
+[[client]]
+method = "POST"
+path = "/docs/42"
+at = "links.php:22:5"
+status = "static"
+cause = ""
+
+[[client]]
+method = "GET"
+path = "/Docs/42"
+at = "links.php:23:5"
+status = "static"
+cause = ""
+
+[[client]]
+method = "GET"
+path = "/docs/new"
+at = "links.php:24:5"
+status = "static"
+cause = ""
+
+[[client]]
+method = "GET"
+path = ""
+at = "links.php:25:5"
+status = "unknown"
+cause = "DynamicPath"
+
+[[client]]
+method = ""
+path = "/docs"
+at = "links.php:26:5"
+status = "unknown"
+cause = "DynamicMethod"
+
+[[link]]
+client = "links.php:20:5"
+route = "links.php:10:5"
+method = "GET"
+path = "/docs/{}"
+status = "linked"
+
+[[link]]
+client = "links.php:21:5"
+route = "links.php:11:5"
+method = "POST"
+path = "/docs"
+status = "linked"
+
+[[link]]
+client = "links.php:24:5"
+route = "links.php:10:5"
+method = "GET"
+path = "/docs/{}"
+status = "ambiguous"
+
+[[link]]
+client = "links.php:24:5"
+route = "links.php:12:5"
+method = "GET"
+path = "/docs/new"
+status = "ambiguous"
+
+[[unmatched]]
+client = "links.php:22:5"
+
+[[unmatched]]
+client = "links.php:23:5"

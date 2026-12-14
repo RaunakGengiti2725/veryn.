@@ -274,9 +274,17 @@ fn handlers() -> Vec<Case> {
         "def f(Exception): pass",
         "def f():\n    global Exception",
     ] {
-        let mut case = Case::new(Python, TRY, None);
+        // Whatever the shadowing name holds, a failure of the check either
+        // matches and returns, or leaves the function unmatched or through a
+        // failing match, so publish runs only after the check returned.
+        let mut case = Case::new(Python, TRY, Some(PROVED));
         case.source = format!("{shadow}\n{}", case.source);
         cases.push(case);
+        // The swallow twin: the shadowing name can hold the real Exception
+        // class, so the handler may match and fall through to publish.
+        let mut twin = Case::new(Python, &TRY.replace("return", "pass"), Some(CANDIDATE));
+        twin.source = format!("{shadow}\n{}", twin.source);
+        cases.push(twin);
     }
     cases
 }

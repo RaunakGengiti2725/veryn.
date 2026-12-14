@@ -1,0 +1,235 @@
+//! The third view: promoted files on the shared route. Each promoted file runs
+//! once, in path order, after the universal index. Its observed neutral sinks
+//! join the shared findings on the exact site key. Any failure leaves a
+//! located Unknown for every observed sink; it never removes one.
+
+use super::{inventory::Inventory, promotion::Promotion};
+use crate::{
+    budget::Limits,
+    cold::{Error, IR_VERSION},
+    perm::{compile, verdict},
+    policy::{Policy, PolicyError, ProjectPolicy, selectors},
+    vn,
+};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    panic::{AssertUnwindSafe, catch_unwind},
+};
+use veryn_core::{
+    evidence::UnknownCause,
+    id::{ContentDigest, RepoPath, SiteKey},
+    report::{
+        Bounds, Inputs, Report,
+        project::{LocatedSinkUnknown, SharedFailure, SharedFile, SyntaxSink},
+    },
+    snapshot::ProjectSnapshot,
+    task::TaskState,
+};
+use veryn_lang::{prescan, universal::Grammar};
+
+/// The shared-route entry, replaceable only by tests.
+pub type Run = fn(Grammar, &RepoPath, &[u8], &Policy, Inputs) -> Result<Report, compile::Error>;
+
+/// Route identity recorded in each shared report's inputs.
+const ROUTE: &str = "shared-route/1";
+
+fn inputs(project: ContentDigest, grammar: Grammar, policy: &Policy) -> Result<Inputs, Error> {
+    let limits = Limits::default();
+    Ok(Inputs {
+        snapshot: project,
+        parser_ir_version: IR_VERSION,
+        resolver_config_hash: "none".into(),
+        package_resolution_hash: "none".into(),
+        framework_pack_versions: [
+            ROUTE.to_owned(),
+            format!("tree-sitter/{}", veryn_lang::universal::PARSER_VERSION),
+            format!("grammar/{}/{}", grammar.id(), grammar.version()),
+        ]
+        .into(),
+        policy_version: *policy.version(),
+        rule_versions: [verdict::checker_id()?].into(),
+        bounds: Bounds {
+            max_transfers_per_fn: limits.transfers.max_transfers_per_fn as u64,
+            max_dm_states: limits.max_dm_states as u64,
+            max_scc_iters: 64,
+            depth_cap: 64,
+            vn_max_rounds: vn::Limits::default().max_rounds,
+            prescan_max_bytes: prescan::MAX_BYTES as u64,
+            prescan_max_depth: prescan::MAX_DEPTH as u64,
+            prescan_max_tokens: prescan::MAX_TOKENS as u64,
+        },
+    })
+}
+
+/// Every observed sink, located, with one cause each.
+fn all_unknown(observed: Vec<SyntaxSink>, cause: UnknownCause) -> Vec<LocatedSinkUnknown> {
+    observed
+        .into_iter()
+        .map(|SyntaxSink(observation)| LocatedSinkUnknown {
+            observation,
+            causes: vec![cause],
+        })
+        .collect()
+}
+
+/// Runs every promoted file and moves its sinks out of the syntax view.
+pub(super) fn apply(
+    project: ContentDigest,
+    text: Option<&str>,
+    jobs: &BTreeMap<RepoPath, (Grammar, &[u8])>,
+    promotion: &Promotion<'_>,
+    inventory: &mut Inventory,
+    snapshot: &ProjectSnapshot,
+) -> Result<BTreeMap<RepoPath, SharedFile>, Error> {
+    let mut out = BTreeMap::new();
+    // Without a policy nothing is observed and nothing can bind.
+    let Some(text) = text else {
+        return Ok(out);
+    };
+    let mut policies = BTreeMap::new();
+    for (path, &(grammar, bytes)) in jobs {
+        if !promotion.contains(grammar) {
+            continue;
+        }
+        // Indexing failed before sink enumeration: keep the unpromoted row.
+        let Some(row) = inventory
+            .coverage
+            .files
+            .iter()
+            .position(|r| r.path.as_str() == path.as_str())
+        else {
+            continue;
+        };
+        // Only a file the index enumerated may run; any other status, known
+        // or future, keeps the unpromoted row.
+        if !matches!(inventory.coverage.files[row].status, "indexed" | "partial") {
+            continue;
+        }
+        let (observed, rest) = std::mem::take(&mut inventory.sinks)
+            .into_iter()
+            .partition(|s| s.0.at.path() == path);
+        inventory.sinks = rest;
+        let policy = policies
+            .entry(grammar)
+            .or_insert_with(|| restricted(ProjectPolicy::project_grammar(text, grammar), snapshot));
+        let file = match policy {
+            Err(_) => failed(grammar, observed, SharedFailure::Compile),
+            Ok(policy) => {
+                let inputs = inputs(project, grammar, policy)?;
+                let run = promotion.run;
+                match catch_unwind(AssertUnwindSafe(|| {
+                    run(grammar, path, bytes, policy, inputs)
+                })) {
+                    Err(_) => failed(grammar, observed, SharedFailure::Panic),
+                    Ok(Err(_)) => failed(grammar, observed, SharedFailure::Compile),
+                    Ok(Ok(report)) => joined(grammar, observed, report),
+                }
+            }
+        };
+        recount(inventory, row, &file);
+        out.insert(path.clone(), file);
+    }
+    Ok(out)
+}
+
+/// Relative selectors keep only the rules that denote one module, checked over
+/// every captured source of the project, as on the legacy route.
+fn restricted(
+    policy: Result<Policy, PolicyError>,
+    snapshot: &ProjectSnapshot,
+) -> Result<Policy, PolicyError> {
+    let policy = policy?;
+    Ok(match snapshot.policy() {
+        Some(source) => selectors::restrict_project(&policy, snapshot, source).0,
+        None => policy,
+    })
+}
+
+fn failed(grammar: Grammar, observed: Vec<SyntaxSink>, failure: SharedFailure) -> SharedFile {
+    let cause = match failure {
+        SharedFailure::Panic => UnknownCause::FrontendPanic,
+        SharedFailure::Compile => UnknownCause::UnsupportedResolution,
+    };
+    SharedFile {
+        grammar: grammar.id().into(),
+        report: None,
+        unmatched: all_unknown(observed, cause),
+        failure: Some(failure),
+    }
+}
+
+/// Join on the exact site key. A sink with no finding takes the causes the
+/// report locates at it, else its file-level causes, else
+/// `UnsupportedResolution`.
+fn joined(grammar: Grammar, observed: Vec<SyntaxSink>, report: Report) -> SharedFile {
+    let found = report
+        .obligations
+        .iter()
+        .map(|f| &f.task.obligation.site)
+        .collect::<BTreeSet<&SiteKey>>();
+    let file_causes = report
+        .unknowns
+        .iter()
+        .filter(|u| u.function.is_none())
+        .map(|u| u.cause)
+        .collect::<BTreeSet<_>>();
+    let unmatched = observed
+        .into_iter()
+        .filter(|s| !found.contains(&s.0.site))
+        .map(|SyntaxSink(observation)| {
+            // A cause located at this sink is the most specific one.
+            let here = report
+                .unknowns
+                .iter()
+                .filter(|u| u.at.as_ref() == Some(&observation.at))
+                .map(|u| u.cause)
+                .collect::<BTreeSet<_>>();
+            let causes = if !here.is_empty() {
+                here
+            } else if !file_causes.is_empty() {
+                file_causes.clone()
+            } else {
+                [UnknownCause::UnsupportedResolution].into()
+            };
+            LocatedSinkUnknown {
+                observation,
+                causes: causes.into_iter().collect(),
+            }
+        })
+        .collect();
+    SharedFile {
+        grammar: grammar.id().into(),
+        report: Some(report),
+        unmatched,
+        failure: None,
+    }
+}
+
+/// Sink sites are the distinct finding sites plus the unmatched sinks; a
+/// matched observation and its finding count once. As in the legacy view, a
+/// site is analyzed when some finding at it is resolved.
+fn recount(inventory: &mut Inventory, row: usize, file: &SharedFile) {
+    let mut sites = BTreeMap::<&SiteKey, bool>::new();
+    for f in file.report.iter().flat_map(|r| &r.obligations) {
+        let resolved = matches!(f.task.state, TaskState::Resolved(_));
+        *sites.entry(&f.task.obligation.site).or_default() |= resolved;
+    }
+    let total = (sites.len() + file.unmatched.len()) as u64;
+    let open = (sites.values().filter(|&&r| !r).count() + file.unmatched.len()) as u64;
+    let coverage = &mut inventory.coverage;
+    let r = &mut coverage.files[row];
+    let (old_total, old_open) = (r.sink_sites, r.unanalyzed_sink_sites);
+    r.sink_sites = total;
+    r.unanalyzed_sink_sites = open;
+    let language = r.language.clone();
+    coverage.sink_sites = coverage.sink_sites - old_total + total;
+    coverage.unanalyzed_sink_sites = coverage.unanalyzed_sink_sites - old_open + open;
+    if let Some(l) = coverage
+        .languages
+        .iter_mut()
+        .find(|l| l.language == language)
+    {
+        l.sink_sites = l.sink_sites - old_total + total;
+        l.unanalyzed_sink_sites = l.unanalyzed_sink_sites - old_open + open;
+    }
+}

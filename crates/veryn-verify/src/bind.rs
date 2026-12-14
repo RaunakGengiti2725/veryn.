@@ -1,10 +1,11 @@
 //! Sink discovery and binding. The source index can retain sites
 //! absent from the CFG. Only an emitted, resolved call can justify a proof.
 
-mod input;
+pub(crate) mod input;
 pub mod shared;
 mod sql;
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
 
@@ -25,6 +26,10 @@ use input::{BindingInput, CallRecord, Coord, FunctionInput};
 
 use crate::{
     budget::Limits,
+    interproc::{
+        Summaries,
+        lift::{self, HelperSink, Role},
+    },
     perm::{
         compile::{self, Evaluation, Locations, Resource, Sink},
         transfer::{CallClass, CallModel},
@@ -84,23 +89,34 @@ fn entry(policy: &Policy, input: &BindingInput<'_>, key: &SemanticKey) -> Entry 
     {
         match &rule.target {
             EntryTarget::Export(name) if input.exports.get(name.as_str()) == Some(&key) => {}
-            EntryTarget::Symbol(name) if name == key.qualified_symbol() => {
-                if input
-                    .function_keys
-                    .iter()
-                    .filter(|k| k.qualified_symbol() == name)
-                    .count()
-                    != 1
-                {
-                    result.causes.insert(UnknownCause::UnsupportedResolution);
+            EntryTarget::Symbol(name) if name == key.qualified_symbol() => match rule.disambiguator
+            {
+                // File, symbol and disambiguator name exactly one function.
+                Some(at) if at != key.disambiguator() => continue,
+                Some(_) => {}
+                None => {
+                    if input
+                        .function_keys
+                        .iter()
+                        .filter(|k| k.qualified_symbol() == name)
+                        .count()
+                        != 1
+                    {
+                        result.causes.insert(UnknownCause::UnsupportedResolution);
+                    }
                 }
-            }
+            },
             _ => continue,
         }
         roles.insert(&rule.principal);
         result.causes.extend(rule.unsupported_cause());
     }
-    if key.qualified_symbol() == "<module>" || roles.is_empty() {
+    if roles.is_empty()
+        && key.qualified_symbol() != "<module>"
+        && let Some(causes) = input.export_causes.get(key).filter(|c| !c.is_empty())
+    {
+        result.causes.extend(causes);
+    } else if key.qualified_symbol() == "<module>" || roles.is_empty() {
         result
             .causes
             .insert(UnknownCause::InterproceduralNotSupported);
@@ -140,6 +156,9 @@ fn callee_issue(
     Some(UnknownCause::OpaqueCall)
 }
 
+/// A helper sink captured in descriptor mode, with its array argument.
+type Captured = (Sink, Option<InstrRef>);
+
 struct Scope<'a> {
     policy: &'a Policy,
     inputs: ContentDigest,
@@ -149,15 +168,39 @@ struct Scope<'a> {
     points: Locations,
     calls: BTreeMap<&'a SiteKey, (InstrRef, &'a Callee, usize)>,
     loader_spreads: compile::LoaderSpreads<'a>,
+    summaries: &'a Summaries,
+    /// Descriptor mode for a helper's sink: [`Scope::check`] records the
+    /// sink instead of deciding it.
+    capture: Option<RefCell<Option<Captured>>>,
 }
 
 impl<'a> Scope<'a> {
+    /// A scope with no helper summaries, for unit tests of one file.
+    #[cfg(test)]
     fn new(
         input: &'a BindingInput<'a>,
         key: &SemanticKey,
         policy: &'a Policy,
         model: &CallModel<'a>,
         inputs: ContentDigest,
+    ) -> Result<Self, compile::Error> {
+        Self::with_summaries(
+            input,
+            key,
+            policy,
+            model,
+            inputs,
+            &crate::interproc::NO_SUMMARIES,
+        )
+    }
+
+    fn with_summaries(
+        input: &'a BindingInput<'a>,
+        key: &SemanticKey,
+        policy: &'a Policy,
+        model: &CallModel<'a>,
+        inputs: ContentDigest,
+        summaries: &'a Summaries,
     ) -> Result<Self, compile::Error> {
         let func = input
             .functions
@@ -226,6 +269,8 @@ impl<'a> Scope<'a> {
             points,
             calls,
             loader_spreads,
+            summaries,
+            capture: None,
         })
     }
 
@@ -287,6 +332,15 @@ impl<'a> Scope<'a> {
         sink: &Sink,
         array: Option<InstrRef>,
     ) -> Result<Evaluation, compile::Error> {
+        if let Some(capture) = &self.capture {
+            *capture.borrow_mut() = Some((sink.clone(), array));
+            return self.unknown(
+                &sink.site,
+                sink.action.clone(),
+                sink.resource.binding(),
+                BTreeSet::from([UnknownCause::InterproceduralNotSupported]),
+            );
+        }
         compile::check_bound(
             function,
             self.policy,
@@ -298,6 +352,7 @@ impl<'a> Scope<'a> {
                 loader_spreads: &self.loader_spreads,
                 array,
             },
+            self.summaries,
         )
     }
 
@@ -332,6 +387,8 @@ pub(crate) fn collect(
     model: &CallModel<'_>,
     inputs: ContentDigest,
     report: &mut Report,
+    summaries: &Summaries,
+    text: &[u8],
 ) -> Result<(), compile::Error> {
     collect_input(
         &BindingInput::from_oxc(lowered),
@@ -340,6 +397,8 @@ pub(crate) fn collect(
         inputs,
         report,
         &mut BTreeMap::new(),
+        summaries,
+        Some(text),
     )
 }
 
@@ -352,18 +411,31 @@ fn scope<'s, 'a>(
     policy: &'a Policy,
     model: &CallModel<'a>,
     inputs: ContentDigest,
+    summaries: &'a Summaries,
 ) -> Result<&'s Scope<'a>, compile::Error> {
     Ok(match scopes.entry(key) {
         std::collections::btree_map::Entry::Occupied(e) => e.into_mut(),
-        std::collections::btree_map::Entry::Vacant(e) => {
-            e.insert(Scope::new(input, key, policy, model, inputs)?)
-        }
+        std::collections::btree_map::Entry::Vacant(e) => e.insert(Scope::with_summaries(
+            input, key, policy, model, inputs, summaries,
+        )?),
     })
+}
+
+/// A function whose sinks are lifted to the entries that reach it: a
+/// top-level function with no entry rule and no other issue. A nested
+/// function may share captured state with its enclosing function, which a
+/// parameter-rooted summary does not model, so it is never a helper.
+fn plain_helper(key: &SemanticKey, entry: &Entry) -> bool {
+    entry.principal.is_none()
+        && entry.causes == BTreeSet::from([UnknownCause::InterproceduralNotSupported])
+        && key.qualified_symbol() != "<module>"
+        && !key.qualified_symbol().contains("::")
 }
 
 /// Every call whose trusted target is a sink yields exactly one finding or
 /// one unmodeled entry, whatever function owns it. An owner that is not an
 /// entry gets the entry causes instead of being skipped.
+#[allow(clippy::too_many_arguments)]
 fn collect_input<'a>(
     input: &'a BindingInput<'a>,
     policy: &'a Policy,
@@ -371,7 +443,11 @@ fn collect_input<'a>(
     inputs: ContentDigest,
     report: &mut Report,
     scopes: &mut Scopes<'a>,
+    summaries: &'a Summaries,
+    text: Option<&[u8]>,
 ) -> Result<(), compile::Error> {
+    let mut helpers: Vec<HelperSink> = Vec::new();
+    let mut pending: Vec<(Evaluation, Location)> = Vec::new();
     for call in &input.calls {
         let Some(target) = call
             .resolved
@@ -385,7 +461,7 @@ fn collect_input<'a>(
             continue;
         }
         let key = call.site.function();
-        let scope = scope(scopes, input, key, policy, model, inputs)?;
+        let scope = scope(scopes, input, key, policy, model, inputs, summaries)?;
         let source = scope
             .func
             .sites
@@ -404,9 +480,192 @@ fn collect_input<'a>(
             });
             continue;
         };
+        // A plain helper's sink is described again in descriptor mode, to
+        // be lifted to the entries that reach it.
+        let helper = scope.function.is_some() && plain_helper(key, &scope.entry);
+        if helper {
+            let mut descriptor =
+                Scope::with_summaries(input, key, policy, model, inputs, summaries)?;
+            descriptor.entry = Entry {
+                principal: Some(ParamRole {
+                    index: 0,
+                    field: None,
+                }),
+                causes: BTreeSet::new(),
+            };
+            descriptor.capture = Some(RefCell::new(None));
+            match class {
+                CallClass::Explicit(rule) => {
+                    descriptor.evaluate(call, rule)?;
+                }
+                CallClass::Sink(rule) => {
+                    descriptor.sql(call, rule)?;
+                }
+                _ => {}
+            }
+            if let Some((sink, array)) = descriptor.capture.and_then(RefCell::into_inner) {
+                helpers.push(HelperSink {
+                    key: key.clone(),
+                    sink,
+                    array,
+                });
+                pending.push((result, at));
+                continue;
+            }
+        }
+        push(report, result, at);
+    }
+    if helpers.is_empty() {
+        return Ok(());
+    }
+    let functions: BTreeMap<&SemanticKey, &FunctionIr> = input
+        .functions
+        .iter()
+        .filter_map(|(key, f)| Some((*key, f.ir?)))
+        .collect();
+    // Only a frontend that gives the file text and whose helpers cannot be
+    // reached by name from elsewhere may drop a helper-rooted row.
+    let droppable: BTreeSet<SemanticKey> = text
+        .map(|text| {
+            functions
+                .keys()
+                .copied()
+                .filter(|key| {
+                    lift::occurrences(text, key.qualified_symbol())
+                        == 1 + lift::direct_calls(&functions, key)
+                })
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default();
+    let exported: BTreeSet<&SemanticKey> = input.exports.values().copied().collect();
+    let referenced = lift::referenced(&functions);
+    let role = |key: &SemanticKey| {
+        let entry = entry(policy, input, key);
+        if entry.principal.is_some() {
+            Role::Entry
+        } else if plain_helper(key, &entry) {
+            Role::Helper
+        } else {
+            Role::Other
+        }
+    };
+    let plan = lift::plan(
+        &functions,
+        &droppable,
+        &helpers,
+        role,
+        &exported,
+        &referenced,
+        policy,
+        summaries,
+    );
+    for (index, (result, at)) in pending.into_iter().enumerate() {
+        if plan.keep.contains(&index) {
+            push(report, result, at);
+        }
+    }
+    let mut locations = Vec::new();
+    for row in &plan.rows {
+        let helper = &helpers[row.sink];
+        let at = report_location(input, &helper.sink.site)?;
+        let (&entry, _) = input
+            .functions
+            .get_key_value(&row.entry)
+            .ok_or(compile::Error::InvalidCoordinate)?;
+        let scope = scope(scopes, input, entry, policy, model, inputs, summaries)?;
+        let result = scope.lifted(row, &helper.sink)?;
+        locations.push((result, at));
+    }
+    for (result, at) in locations {
         push(report, result, at);
     }
     Ok(())
+}
+
+fn report_location(input: &BindingInput<'_>, site: &SiteKey) -> Result<Location, compile::Error> {
+    let key = site.function();
+    let func = input
+        .functions
+        .get(key)
+        .ok_or(compile::Error::InvalidCoordinate)?;
+    let source = func
+        .sites
+        .get(site)
+        .ok_or(compile::Error::InvalidCoordinate)?;
+    coord(key.repo_path(), *source)
+}
+
+impl Scope<'_> {
+    /// One lifted row of this entry. A row that cannot be decided is
+    /// Unknown with the entry's causes, the budget, or the lifting cause.
+    fn lifted(&self, row: &lift::Row, helper: &Sink) -> Result<Evaluation, compile::Error> {
+        let site = helper.site.clone().with_chain(row.chain.clone());
+        let resource = |lifted: &compile::Lifted| Resource::Argument {
+            index: lifted.index,
+            field: lifted.field.clone(),
+        };
+        if let (Some(function), Some(principal), Ok(lifted), false, true) = (
+            self.function,
+            &self.entry.principal,
+            &row.outcome,
+            row.budget_exceeded,
+            self.entry.causes.is_empty(),
+        ) {
+            let sink = Sink {
+                at: row.call,
+                site,
+                action: helper.action.clone(),
+                principal: principal.clone(),
+                resource: resource(lifted),
+            };
+            return compile::check_lifted(
+                function,
+                self.policy,
+                &sink,
+                &compile::LiftedCall {
+                    call_site: &row.call_site,
+                    lifted,
+                },
+                &self.points,
+                self.inputs,
+                compile::IndexedCall {
+                    loader_spreads: &self.loader_spreads,
+                    array: None,
+                },
+                self.summaries,
+            );
+        }
+        let causes = if row.budget_exceeded {
+            BTreeSet::from([UnknownCause::BudgetExceeded])
+        } else if !self.entry.causes.is_empty() {
+            self.entry.causes.clone()
+        } else {
+            match &row.outcome {
+                Err(cause) => BTreeSet::from([*cause]),
+                Ok(_) => BTreeSet::from([UnknownCause::UnsupportedConstruct]),
+            }
+        };
+        let binding = match &row.outcome {
+            Ok(lifted) => resource(lifted).binding(),
+            Err(_) => helper.resource.binding(),
+        };
+        let obligation = Obligation {
+            slice_root: row.entry.clone(),
+            site,
+            stable_requirement: StableRequirement {
+                pred: PredicateKind::Allowed,
+                action: helper.action.clone(),
+                principal_role: self
+                    .entry
+                    .principal
+                    .as_ref()
+                    .map_or_else(|| "<unbound>".into(), ToString::to_string),
+                resource_binding: binding,
+            },
+        };
+        verdict::indexed_unknown(obligation, *self.policy.version(), self.inputs, causes)
+    }
 }
 
 fn push(report: &mut Report, result: Evaluation, at: Location) {

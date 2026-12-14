@@ -105,6 +105,9 @@ fn erased(g: super::Grammar, parent: &str, c: &Child<'_>) -> bool {
             | ("function_definition", Some("return_type"), _) => simple_annotation(c.node),
             _ => false,
         },
+        // The package clause names the file's package and evaluates nothing.
+        // Its identifier is inert only here; import names stay visible.
+        super::Grammar::Go => parent == "package_clause",
         super::Grammar::Typescript | super::Grammar::Tsx => match k {
             "type_annotation"
             | "type_arguments"
@@ -192,6 +195,31 @@ fn valid(
     children: &[Child<'_>],
     asynchronous: bool,
 ) -> bool {
+    // These grammars put the receiver directly on the call. Only a
+    // literal method name with an ordinary dispatch operator is a property.
+    if rule.kind == Kind::Call
+        && children
+            .iter()
+            .any(|c| role(Some(rule), hook, c) == Role::Receiver)
+    {
+        let (separator, name) = match (a.grammar, rule.node) {
+            (super::Grammar::Java, "method_invocation") | (super::Grammar::Ruby, "call") => {
+                (".", "identifier")
+            }
+            (super::Grammar::Php, "member_call_expression") => ("->", "name"),
+            (super::Grammar::Php, "scoped_call_expression") => ("::", "name"),
+            _ => return false,
+        };
+        if !children
+            .iter()
+            .any(|c| !c.node.is_named() && c.node.kind() == separator)
+            || !children
+                .iter()
+                .any(|c| role(Some(rule), hook, c) == Role::Callee && c.node.kind() == name)
+        {
+            return false;
+        }
+    }
     let slots = hook.map_or(&[][..], |h| h.positions);
     if (!slots.is_empty() || rule.kind == Kind::Call)
         && children
@@ -225,6 +253,11 @@ fn valid(
             && !(a.grammar == super::Grammar::Python
                 && rule.node == "if_statement"
                 && field == "alternative")
+            // A Go parameter declaration may name several parameters of
+            // one type; each declares in source order.
+            && !(a.grammar == super::Grammar::Go
+                && rule.node == "parameter_declaration"
+                && field == "name")
         {
             return false;
         }
@@ -424,11 +457,22 @@ fn logical(children: &[Child<'_>]) -> Option<Kind> {
     }
 }
 
-fn token(n: Node<'_>) -> Kind {
-    match n.kind() {
-        "(" | ")" | "{" | "}" | "," | ";" | ":" | "." | "=" | "=>" | "function" | "def"
-        | "lambda" | "return" | "if" | "else" | "elif" | "for" | "of" | "in" | "while" | "let"
-        | "const" | "var" | "'" | "\"" => Kind::Trivia,
+fn token(g: super::Grammar, n: Node<'_>) -> Kind {
+    token_kind(g, n.kind())
+}
+
+// The shared list is grammar-agnostic. A keyword that is meaning-free only
+// in one grammar's admitted parents is Trivia for that grammar alone.
+pub(super) fn token_kind(g: super::Grammar, kind: &str) -> Kind {
+    match (g, kind) {
+        (
+            _,
+            "(" | ")" | "{" | "}" | "," | ";" | ":" | "." | "=" | "=>" | "function" | "def"
+            | "lambda" | "return" | "if" | "else" | "elif" | "for" | "of" | "in" | "while" | "let"
+            | "const" | "var" | "'" | "\"",
+        )
+        | (super::Grammar::Go, "func" | "package")
+        | (super::Grammar::Ruby, "end" | "then") => Kind::Trivia,
         _ => Kind::Unsupported,
     }
 }
@@ -510,6 +554,228 @@ fn unsupported_try(children: &[Child<'_>]) -> bool {
     })
 }
 
+// Class members are declarations, not expressions in the enclosing owner.
+// Only a body reached through a checked top-level header admits methods.
+fn method_shape(
+    source: Option<&[u8]>,
+    g: super::Grammar,
+    node: Node<'_>,
+    parent: Option<&Operation>,
+    children: &mut [Child<'_>],
+) -> Option<Kind> {
+    use super::Grammar::{Csharp, Java};
+    use super::admission::{method_container, method_modifier};
+    if !matches!(g, Java | Csharp) {
+        return None;
+    }
+    let p = parent?;
+    let syntax = node.kind();
+    let field = |name| node.child_by_field_name(name).map(|n| n.kind());
+    let modifier = |n: Node<'_>| {
+        let mut cursor = n.walk();
+        n.children(&mut cursor).all(|v| {
+            (!v.is_named() && method_modifier(g, syntax, v.kind()))
+                || (g == Java
+                    && syntax == "method_declaration"
+                    && v.kind() == "marker_annotation"
+                    && source.and_then(|s| s.get(v.byte_range())) == Some(b"@Override"))
+        })
+    };
+    if g == Java
+        && ((p.kind == Kind::Module
+            && matches!(syntax, "package_declaration" | "import_declaration"))
+            || (p.kind == Kind::Block
+                && matches!(
+                    p.syntax.as_str(),
+                    "import_declaration" | "scoped_identifier"
+                )
+                && syntax == "scoped_identifier"))
+    {
+        for c in children {
+            c.inert = syntax == "package_declaration"
+                || !matches!(c.node.kind(), "scoped_identifier" | "identifier");
+        }
+        return Some(Kind::Block);
+    }
+    if syntax == "class_declaration" && p.kind == Kind::Module {
+        if field("name") != Some("identifier")
+            || !field("body").is_some_and(|b| method_container(g, b))
+            || !children.iter().all(|c| match c.node.kind() {
+                "class" | "identifier" => true,
+                "superclass" | "super_interfaces" => g == Java,
+                "base_list" if g == Csharp => {
+                    let mut cursor = c.node.walk();
+                    c.node.named_children(&mut cursor).all(|entry| {
+                        matches!(
+                            entry.kind(),
+                            "identifier"
+                                | "qualified_name"
+                                | "generic_name"
+                                | "alias_qualified_name"
+                        )
+                    })
+                }
+                "modifiers" | "modifier" => modifier(c.node),
+                b => method_container(g, b),
+            })
+        {
+            return Some(Kind::Unsupported);
+        }
+        for c in children {
+            c.inert = c.field != Some("body");
+        }
+        return Some(Kind::Block);
+    }
+    if method_container(g, syntax) && p.syntax == "class_declaration" && p.kind == Kind::Block {
+        return Some(Kind::Block);
+    }
+    if syntax == "method_declaration" {
+        if !method_container(g, &p.syntax) || p.kind != Kind::Block {
+            return Some(Kind::Unsupported);
+        }
+        let result = if g == Java { "type" } else { "returns" };
+        if field("name") != Some("identifier")
+            || field(result).is_none()
+            || field("parameters").is_none()
+        {
+            return Some(Kind::Unsupported);
+        }
+        // Leave rejected children visible at their own source locations.
+        for c in children {
+            c.inert = c.field == Some(result)
+                || c.field == Some("name")
+                || (g == Java && c.node.kind() == "throws")
+                || (matches!(c.node.kind(), "modifiers" | "modifier") && modifier(c.node));
+        }
+        return Some(if field("body").is_some() {
+            Kind::Function
+        } else {
+            Kind::Unsupported
+        });
+    }
+    if p.syntax == "method_declaration"
+        && !matches!(syntax, "block" | "formal_parameters" | "parameter_list")
+    {
+        if g == Java && syntax == "modifiers" {
+            for c in children {
+                c.inert = method_modifier(g, &p.syntax, c.node.kind())
+                    || (c.node.kind() == "marker_annotation"
+                        && source.and_then(|s| s.get(c.node.byte_range())) == Some(b"@Override"));
+            }
+            return Some(Kind::Block);
+        }
+        for c in children {
+            c.inert = true;
+        }
+        return Some(Kind::Unsupported);
+    }
+    if p.syntax == "modifiers" && g == Java {
+        for c in children {
+            c.inert = true;
+        }
+        return Some(Kind::Unsupported);
+    }
+    if g == Java
+        && p.kind == Kind::Parameters
+        && matches!(syntax, "spread_parameter" | "receiver_parameter")
+    {
+        for c in children {
+            c.inert = true;
+        }
+        return Some(Kind::Unsupported);
+    }
+    if p.owner.is_some() {
+        if g == Csharp && syntax == "local_declaration_statement" && p.syntax == "block" {
+            return Some(
+                if matches!(children,[decl,semi] if decl.node.kind()=="variable_declaration" && semi.node.kind()==";")
+                {
+                    Kind::Block
+                } else {
+                    Kind::Unsupported
+                },
+            );
+        }
+        if matches!(
+            (g, syntax, p.syntax.as_str()),
+            (Java, "local_variable_declaration", "block")
+                | (
+                    Csharp,
+                    "variable_declaration",
+                    "local_declaration_statement"
+                )
+        ) {
+            if matches!(
+                field("type"),
+                None | Some("ref_type" | "pointer_type" | "scoped_type")
+            ) || children
+                .iter()
+                .filter(|c| c.node.kind() == "variable_declarator")
+                .count()
+                != 1
+                || children.iter().any(|c| {
+                    c.field != Some("type") && !matches!(c.node.kind(), "variable_declarator" | ";")
+                })
+            {
+                return Some(Kind::Unsupported);
+            }
+            for c in children {
+                c.inert = c.field == Some("type");
+            }
+            return Some(Kind::Block);
+        }
+        if syntax == "variable_declarator"
+            && p.kind == Kind::Block
+            && matches!(
+                p.syntax.as_str(),
+                "variable_declaration" | "local_variable_declaration"
+            )
+        {
+            return Some(
+                if field("name") == Some("identifier")
+                    && matches!(children,[name,eq,value] if name.field==Some("name") && eq.node.kind()=="=" && value.node.is_named() && !value.node.is_extra())
+                {
+                    Kind::Assign
+                } else {
+                    Kind::Unsupported
+                },
+            );
+        }
+        if p.kind == Kind::Return
+            && matches!(
+                (g, syntax),
+                (Java, "decimal_integer_literal") | (Csharp, "integer_literal")
+            )
+        {
+            return Some(Kind::Literal);
+        }
+    }
+    if matches!(
+        (g, syntax),
+        (Java, "formal_parameter") | (Csharp, "parameter")
+    ) && p.kind == Kind::Parameters
+        && p.owner.is_some()
+    {
+        if field("type").is_none()
+            || field("type") == Some("scoped_type")
+            || field("name") != Some("identifier")
+            || children.iter().any(|c| {
+                !matches!(c.field, Some("type" | "name"))
+                    && !(g == Java && c.node.kind() == "modifiers" && modifier(c.node))
+            })
+        {
+            for c in children {
+                c.inert = true;
+            }
+            return Some(Kind::Unsupported);
+        }
+        for c in children {
+            c.inert = c.field != Some("name");
+        }
+        return Some(Kind::Parameters);
+    }
+    None
+}
+
 struct Frame<'a> {
     node: Node<'a>,
     parent: Option<usize>,
@@ -519,6 +785,7 @@ struct Frame<'a> {
     inert: bool,
     async_body: bool,
     protected: bool,
+    condition: bool,
     rejected: bool,
 }
 
@@ -531,6 +798,16 @@ pub(super) fn collect_with(
     a: &Adapter,
     index: &SyntaxIndex,
     root: Node<'_>,
+) -> Result<Output, UnknownCause> {
+    collect_recording(a, index, root, &mut BTreeMap::new(), None)
+}
+
+pub(super) fn collect_recording(
+    a: &Adapter,
+    index: &SyntaxIndex,
+    root: Node<'_>,
+    declared_async: &mut BTreeMap<usize, bool>,
+    source: Option<&[u8]>,
 ) -> Result<Output, UnknownCause> {
     if a.grammar != index.grammar {
         return Err(UnknownCause::UnsupportedConstruct);
@@ -553,6 +830,7 @@ pub(super) fn collect_with(
         .map(|(i, c)| ((c.span.start, c.span.end), i))
         .collect();
     let mut seen = BTreeSet::new();
+    let mut expected = count;
     let mut chains = OptionalChains::default();
     let mut operations: Vec<Operation> = Vec::with_capacity(count);
 
@@ -564,6 +842,7 @@ pub(super) fn collect_with(
         outer: None,
         async_body: false,
         protected: false,
+        condition: false,
         rejected: false,
         recovery: false,
         inert: false,
@@ -576,11 +855,12 @@ pub(super) fn collect_with(
         recovery,
         async_body,
         protected,
+        condition,
         rejected,
         inert,
     }) = stack.pop()
     {
-        if operations.len() >= count || !seen.insert(node.id()) {
+        if seen.len() >= count || !seen.insert(node.id()) {
             return Err(UnknownCause::UnsupportedConstruct);
         }
         let mut children = children(node);
@@ -631,7 +911,21 @@ pub(super) fn collect_with(
                         })))
                 && (r.node != "as_pattern" || incoming == Role::ExceptionType)
                 && (r.node != "as_pattern_target" || incoming == Role::Binding)
-                && (protected || !matches!(r.kind, Kind::Subscript | Kind::Not))
+                && (protected || r.kind != Kind::Subscript)
+                && (r.kind != Kind::Not
+                    || match r.node {
+                        "not_operator" => protected || condition,
+                        _ => {
+                            !protected
+                                && condition
+                                && operator(&children) == Some("!")
+                                && children
+                                    .iter()
+                                    .filter(|c| c.node.is_named() && !c.node.is_extra())
+                                    .count()
+                                    == 1
+                        }
+                    })
                 && (async_body || r.kind != Kind::Await)
                 && !(async_body && r.kind == Kind::Function && r.node == "method_definition")
                 && (r.kind != Kind::LogicalAssign
@@ -639,7 +933,18 @@ pub(super) fn collect_with(
                 && (r.kind != Kind::ShortCircuit || logical(&children).is_some())
         });
         let hook = rule.and_then(|r| a.hook(r.node));
+        let typed = matches!(a.grammar, super::Grammar::Java | super::Grammar::Csharp);
+        // An erased type must never account for a runtime identity.
+        if typed
+            && inert
+            && (calls.contains_key(&span(node)) || definitions.contains_key(&span(node)))
+        {
+            return Err(UnknownCause::UnsupportedConstruct);
+        }
         let definition = match node.kind() {
+            "constructor_declaration" | "destructor_declaration" if typed => {
+                definitions.remove(&span(node))
+            }
             _ if rule.is_some_and(|r| r.kind == Kind::Function) => definitions.remove(&span(node)),
             "function_definition"
             | "function_declaration"
@@ -653,19 +958,48 @@ pub(super) fn collect_with(
             _ => None,
         };
         let asynchronous = definition.is_some() && async_declaration(node, &children);
+        if a.grammar == super::Grammar::Python
+            && node.kind() == "function_definition"
+            && let Some(i) = definition
+        {
+            declared_async.insert(i, asynchronous);
+        }
         let owner = definition.or(outer);
         let call = match node.kind() {
             _ if rule.is_some_and(|r| r.kind == Kind::Call) => calls.remove(&span(node)),
             "call" | "call_expression" | "new_expression" => calls.remove(&span(node)),
             _ => None,
         };
+        // A node-local construct stays Unsupported and rejects only its owner.
+        // Only the identities whose span equals the node's span are consumed.
+        let local = super::admission::node_local_fallback(a.grammar, node.kind())
+            || (a.grammar == super::Grammar::Java
+                && node.kind() == "block"
+                && parent.is_some_and(|p| operations[p].syntax == "class_body"));
+        if local {
+            calls.remove(&span(node));
+            definitions.remove(&span(node));
+        }
         let recovery = recovery || node.is_error() || node.is_missing();
         let mut kind = if recovery || node.has_error() {
             Kind::Unsupported
         } else if inert {
             Kind::Trivia
+        } else if let Some(shape) = method_shape(
+            source,
+            a.grammar,
+            node,
+            parent.map(|p| &operations[p]),
+            &mut children,
+        ) {
+            shape
         } else if !node.is_named() {
             match (parent.map(|p| operations[p].kind), node.kind()) {
+                (Some(Kind::Member), "->" | "::")
+                    if parent.is_some_and(|p| operations[p].syntax == "receiver_member") =>
+                {
+                    Kind::Trivia
+                }
                 (Some(Kind::Arguments), "[" | "]")
                     if parent.is_some_and(|p| {
                         matches!(operations[p].syntax.as_str(), "array" | "list")
@@ -689,7 +1023,7 @@ pub(super) fn collect_with(
                 | (Some(Kind::Throw), "throw" | "raise" | "from")
                 | (Some(Kind::Subscript), "[" | "]")
                 | (Some(Kind::Await), "await")
-                | (Some(Kind::Not), "not") => Kind::Trivia,
+                | (Some(Kind::Not), "not" | "!") => Kind::Trivia,
                 (
                     Some(Kind::AndAssign | Kind::OrAssign | Kind::NullishAssign),
                     "&&=" | "||=" | "??=",
@@ -698,8 +1032,16 @@ pub(super) fn collect_with(
                 | (Some(Kind::Break), "break")
                 | (Some(Kind::Continue), "continue")
                 | (Some(Kind::Conditional), "?") => Kind::Trivia,
-                _ => token(node),
+                _ => token(a.grammar, node),
             }
+        } else if incoming == Role::Receiver
+            && parent.is_some_and(|p| operations[p].syntax == "receiver_member")
+            && matches!(
+                (a.grammar, node.kind()),
+                (super::Grammar::Ruby, "constant") | (super::Grammar::Php, "relative_scope")
+            )
+        {
+            Kind::Name
         } else if let Some(rule) = rule.filter(|r| valid(a, r, hook, &children, asynchronous)) {
             if rule.kind == Kind::LogicalAssign {
                 logical_assign(&children, &mut chains).unwrap_or(Kind::Unsupported)
@@ -711,7 +1053,16 @@ pub(super) fn collect_with(
         } else {
             Kind::Unsupported
         };
-        if (kind == Kind::Call) != call.is_some()
+        // A validated receiver call consumes its own identity. Other layouts
+        // retain the node-local diagnostic, including null-safe calls.
+        let admitted_receiver = kind == Kind::Call
+            && a.grammar == super::Grammar::Php
+            && matches!(
+                node.kind(),
+                "member_call_expression" | "scoped_call_expression"
+            );
+        if (local && !admitted_receiver)
+            || (kind == Kind::Call) != call.is_some()
             || (kind == Kind::Function) != definition.is_some()
         {
             kind = Kind::Unsupported;
@@ -738,9 +1089,106 @@ pub(super) fn collect_with(
             call,
         });
 
+        // Preserve every concrete syntax node and account for one extra
+        // operation per normalized call against the same mapping budget.
+        let member = if kind == Kind::Call
+            && children
+                .iter()
+                .any(|c| role(rule, hook, c) == Role::Receiver)
+        {
+            expected += 1;
+            if expected > MAX_MAPPING_NODES {
+                return Err(UnknownCause::BudgetExceeded);
+            }
+            let property = children
+                .iter()
+                .find(|c| role(rule, hook, c) == Role::Callee)
+                .ok_or(UnknownCause::UnsupportedConstruct)?;
+            let member = operations.len();
+            operations.push(Operation {
+                kind: Kind::Member,
+                syntax: "receiver_member".into(),
+                span: node.start_byte()..property.node.end_byte(),
+                location: location(node),
+                parent: Some(id),
+                role: Role::Callee,
+                owner,
+                call: None,
+            });
+            Some(member)
+        } else {
+            None
+        };
         for child in children.iter().rev() {
+            let mut incoming = if child.inert {
+                Role::Other
+            } else {
+                role(rule, hook, child)
+            };
+            if matches!(a.grammar, super::Grammar::Java | super::Grammar::Csharp) {
+                if kind == Kind::Block
+                    && matches!(node.kind(), "import_declaration" | "scoped_identifier")
+                    && child.node.kind() == "identifier"
+                {
+                    incoming = Role::Name;
+                }
+                if kind == Kind::Block
+                    && super::admission::method_container(a.grammar, node.kind())
+                    && child.node.is_named()
+                {
+                    incoming = Role::Statement;
+                }
+                if kind == Kind::Assign
+                    && node.kind() == "variable_declarator"
+                    && child.node.is_named()
+                {
+                    incoming = if child.field == Some("name") {
+                        Role::Target
+                    } else {
+                        Role::Value
+                    };
+                }
+                if kind == Kind::Parameters
+                    && matches!(node.kind(), "parameter" | "formal_parameter")
+                    && child.field == Some("name")
+                {
+                    incoming = Role::Parameter;
+                }
+            }
+            // Ruby attribute reads without arguments are outside the call
+            // layout. Preserve their original unmapped receiver role.
+            if kind == Kind::Unsupported
+                && a.grammar == super::Grammar::Ruby
+                && node.kind() == "call"
+                && incoming == Role::Receiver
+                && node.child_by_field_name("arguments").is_none()
+            {
+                incoming = Role::Other;
+            }
+            let child_parent = if let Some(m) =
+                member.filter(|&m| child.node.end_byte() <= operations[m].span.end)
+            {
+                if incoming == Role::Callee {
+                    incoming = Role::Property;
+                }
+                m
+            } else {
+                id
+            };
+            // A call's arguments and the arms of a ternary are values even
+            // when their enclosing expression is used as a condition.
+            let child_condition = match kind {
+                Kind::Conditional | Kind::Loop => incoming == Role::Test,
+                Kind::And | Kind::Or => condition && matches!(incoming, Role::Left | Role::Right),
+                Kind::Not => condition && incoming == Role::Value,
+                Kind::Transparent if node.kind() == "parenthesized_expression" => {
+                    condition && incoming == Role::Value
+                }
+                _ => false,
+            };
             stack.push(Frame {
                 node: child.node,
+                condition: child_condition,
                 rejected,
                 async_body: if definition.is_some() {
                     kind == Kind::Function && asynchronous && child.field == Some("body")
@@ -748,19 +1196,19 @@ pub(super) fn collect_with(
                     async_body
                 },
                 protected: kind == Kind::Try || (protected && kind != Kind::Function),
-                parent: Some(id),
-                incoming: if child.inert {
-                    Role::Other
-                } else {
-                    role(rule, hook, child)
-                },
+                parent: Some(child_parent),
+                incoming,
                 inert: child.inert,
                 outer: owner,
                 recovery,
             });
         }
     }
-    if !calls.is_empty() || !definitions.is_empty() || operations.len() != count {
+    if !calls.is_empty()
+        || !definitions.is_empty()
+        || seen.len() != count
+        || operations.len() != expected
+    {
         return Err(UnknownCause::UnsupportedConstruct);
     }
     let order = operand_order(&operations, a);

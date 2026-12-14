@@ -58,6 +58,16 @@ fn ktglue_accepted_over_reports() {
     }
 }
 
+/// The shared route activates exactly these wave-1 grammars.
+const WAVE1_ACTIVE: [Grammar; 6] = [
+    Grammar::Go,
+    Grammar::Java,
+    Grammar::Csharp,
+    Grammar::Javascript,
+    Grammar::Php,
+    Grammar::Ruby,
+];
+
 fn mapped(name: &str, grammar: Grammar, path: &RepoPath, src: &str) -> SyntaxIndex {
     let result =
         index(grammar, path, src.as_bytes()).unwrap_or_else(|err| panic!("{name}: {err:?}"));
@@ -66,9 +76,17 @@ fn mapped(name: &str, grammar: Grammar, path: &RepoPath, src: &str) -> SyntaxInd
         .unwrap()
         .unwrap();
     assert_eq!(unit.index, result, "{src}");
-    // Kotlin and these control grammars have no shared mapping rules yet.
-    assert_eq!(unit.mapping_version, None, "{src}");
-    assert!(!unit.complete, "{src}");
+    // Kotlin has no shared mapping rules; activated wave-1 control grammars do.
+    if WAVE1_ACTIVE.contains(&grammar) {
+        // Activated wave-1 control grammars have shared mapping rules.
+        assert!(unit.mapping_version.is_some(), "{src}");
+        // Measured: the Java control declares a field, which stays unmapped.
+        assert!(!unit.complete, "{src}");
+    } else {
+        // Kotlin and the other control grammars have no shared mapping rules yet.
+        assert_eq!(unit.mapping_version, None, "{src}");
+        assert!(!unit.complete, "{src}");
+    }
     result
 }
 
@@ -116,6 +134,24 @@ fn check_pin(pin: &Pin) {
     .unwrap();
     let key = |name: &str| SemanticKey::new(path.clone(), name, 0).unwrap();
     let expected = SyntaxIndex {
+        suppressed_calls: match pin.name {
+            "init_val" => Some(("<module>", loc(21, 2, 12))),
+            "not" | "string" => Some(("<module>", loc(14, 2, 5))),
+            "src/a.swift" => Some(("f", loc(15, 2, 5))),
+            _ => None,
+        }
+        .into_iter()
+        .map(|(owner, location)| veryn_lang::universal::SuppressedCall {
+            cause: UnknownCause::ParseError,
+            call: Call {
+                key: SiteKey::new(key(owner), SiteKind::Call, "a", 0),
+                name: Some("a".into()),
+                qualifier: None,
+                span: location.offset..location.offset + 3,
+                location,
+            },
+        })
+        .collect(),
         grammar: pin.grammar,
         module: key("<module>"),
         complete: pin.complete,

@@ -12,9 +12,11 @@ mod branches;
 mod chain;
 mod cleanup;
 mod closures;
+mod depth;
 mod failures;
 use veryn_core::ir::PendingKind;
 mod provenance;
+pub(in crate::shared) use provenance::{PY_DYNAMIC, TS_DYNAMIC};
 
 /// In addition to the shared file, mapping, name and key budgets.
 pub const MAX_INSTRUCTIONS: usize = 1024;
@@ -42,6 +44,8 @@ pub struct Lowered {
 pub struct Body {
     /// Definition index, or None for the module.
     pub owner: Option<usize>,
+    /// Python def syntax only. This does not imply that calling executes the body.
+    pub declared_async: Option<bool>,
     pub ir: FunctionIr,
     pub locations: BTreeMap<Point, Source>,
 }
@@ -63,12 +67,31 @@ pub struct Gap {
 const UNSUPPORTED: UnknownCause = UnknownCause::UnsupportedConstruct;
 
 pub fn lower(grammar: Grammar, path: &RepoPath, bytes: &[u8]) -> Result<Lowered, UnknownCause> {
-    lower_with(scope::resolve(grammar, path, bytes)?, bytes)
+    // Keep declaration metadata local to lowering, outside the syntax inventory.
+    let mut flags = BTreeMap::new();
+    let mapped = crate::universal::with_index(&[(grammar, path, bytes)], |index, root| {
+        super::finish_with(index, root, |index, root| {
+            let adapter = super::adapter(index.grammar).ok_or(UNSUPPORTED)?;
+            super::walk::collect_recording(adapter, index, root, &mut flags, Some(bytes))
+        })
+    })
+    .pop()
+    .ok_or(UnknownCause::FrontendPanic)??;
+    lower_recorded(scope::resolve_mapped(mapped, bytes)?, bytes, flags)
 }
 
+#[cfg(test)]
 pub(super) fn lower_with(
     inventory: scope::Inventory,
     bytes: &[u8],
+) -> Result<Lowered, UnknownCause> {
+    lower_recorded(inventory, bytes, BTreeMap::new())
+}
+
+fn lower_recorded(
+    mut inventory: scope::Inventory,
+    bytes: &[u8],
+    declared_async: BTreeMap<usize, bool>,
 ) -> Result<Lowered, UnknownCause> {
     let grammar = inventory.mapped.index.grammar;
     let mapped = &inventory.mapped;
@@ -169,10 +192,12 @@ pub(super) fn lower_with(
                 })
         });
     let mut tree = Tree {
+        declared_async,
         builtin_exception,
         closures: closures::Plan::new(&inventory, source)?,
         chains: chain::Chains::new(ops, &children),
         proof: Default::default(),
+        keys: Vec::new(),
         unbound,
         ops,
         source,
@@ -180,6 +205,7 @@ pub(super) fn lower_with(
         inventory: &inventory,
     };
     tree.prove(&mut unsafe_names);
+    tree.keys = tree.import_keys()?;
     let displaced: BTreeSet<_> = mapped
         .unsupported
         .iter()
@@ -190,6 +216,40 @@ pub(super) fn lower_with(
     let mut literals = BTreeMap::new();
     let mut sites = vec![None; index.calls.len()];
     let mut gaps = vec![];
+    // A confined gap in F stops lowering of F and every definition nested
+    // in F, located at the gap; any other failure of the same owner wins.
+    let mut confined: BTreeMap<usize, usize> = BTreeMap::new();
+    {
+        let mut parent = vec![None; index.definitions.len()];
+        for op in ops {
+            if op.kind == Kind::Function
+                && let Some(d) = op.owner
+                && parent[d].is_none()
+            {
+                parent[d] = Some(op.parent.and_then(|p| ops[p].owner));
+            }
+        }
+        for gap in &inventory.lexical.unsupported {
+            if let (scope::Reach::Owner(f), Some(i)) = (gap.reach, gap.operation) {
+                for d in 0..index.definitions.len() {
+                    let mut x = Some(d);
+                    for _ in 0..=index.definitions.len() {
+                        match x {
+                            Some(y) if y == f => {
+                                confined
+                                    .entry(d)
+                                    .and_modify(|at| *at = (*at).min(i))
+                                    .or_insert(i);
+                                break;
+                            }
+                            Some(y) => x = parent[y].flatten(),
+                            None => break,
+                        }
+                    }
+                }
+            }
+        }
+    }
     for (n, group) in groups.iter().enumerate() {
         let owner = n.checked_sub(1);
         let mut current = group.last().copied();
@@ -198,6 +258,7 @@ pub(super) fn lower_with(
                 return Err(c);
             }
             let root = current.ok_or(UNSUPPORTED)?;
+            depth::check(ops, group, owner)?;
             if tree.closures.deferred.contains(&root) {
                 return Err(UNSUPPORTED);
             }
@@ -268,6 +329,12 @@ pub(super) fn lower_with(
                     || (!in_loop[i] && matches!(op.kind,Kind::Break|Kind::Continue))
                     || (op.syntax == "object" && uses_super[i])
                     || op.kind == Kind::Unsupported
+                    // A C# argument is admitted only in its plain form, one
+                    // child. `in` is a Trivia token, so a modifier or a
+                    // name_colon is caught here, at the argument itself.
+                    || (grammar == Grammar::Csharp
+                        && op.syntax == "argument"
+                        && tree.children[i].len() != 1)
                     || (op.kind == Kind::Nullish && !matches!(grammar, Grammar::Typescript|Grammar::Tsx))
                     || (op.kind == Kind::Return && owner.is_none())
                     || (op.kind == Kind::Assign
@@ -341,8 +408,36 @@ pub(super) fn lower_with(
             }
             Ok(body)
         });
+        // Rule 5 runs last, so a natural failure keeps its own location.
+        let result = result.and_then(|body| {
+            if let Some(&i) = owner.and_then(|d| confined.get(&d)) {
+                current = Some(i);
+                return Err(UNSUPPORTED);
+            }
+            Ok(body)
+        });
         if result.is_err() {
             current = current.map(|i| tree.gap_root(i));
+            // A rejected class member can contain unsupported children.
+            // Report the member itself even when a child ran first.
+            if matches!(grammar, Grammar::Java | Grammar::Csharp) {
+                let mut cursor = current;
+                while let Some(i) = cursor {
+                    let op = &ops[i];
+                    cursor = op.parent;
+                    if op.kind == Kind::Unsupported
+                        && op.role == Role::Statement
+                        && cursor.is_some_and(|p| {
+                            super::admission::method_container(grammar, &ops[p].syntax)
+                        })
+                        && (super::admission::node_local_fallback(grammar, &op.syntax)
+                            || op.syntax == "block")
+                    {
+                        current = Some(i);
+                        break;
+                    }
+                }
+            }
         }
         match result {
             Ok(body) => {
@@ -405,6 +500,10 @@ pub(super) fn lower_with(
         .map(|(i, _)| i)
         .collect();
     let optional_calls = tree.chains.optional_calls(ops, &sites);
+    let keys = std::mem::take(&mut tree.keys);
+    for (call, key) in inventory.mapped.index.calls.iter_mut().zip(keys) {
+        call.key = key;
+    }
     Ok(Lowered {
         inventory,
         bodies,
@@ -416,15 +515,35 @@ pub(super) fn lower_with(
     })
 }
 
+/// A Go `parameter_declaration` whose parent is the parameters list (role
+/// Parameters) of a function declaration, method declaration or function
+/// literal. A named result list has another role and is not admitted here.
+fn go_parameter(grammar: Grammar, ops: &[Operation], op: &Operation) -> bool {
+    let Some(list) = op.parent.and_then(|p| ops.get(p)) else {
+        return false;
+    };
+    grammar == Grammar::Go
+        && list.syntax == "parameter_list"
+        && list.role == Role::Parameters
+        && list.parent.and_then(|p| ops.get(p)).is_some_and(|f| {
+            matches!(
+                f.syntax.as_str(),
+                "function_declaration" | "method_declaration" | "func_literal"
+            )
+        })
+}
+
 fn slot(owner: Option<usize>) -> usize {
     owner.map_or(0, |d| d + 1)
 }
 
 struct Tree<'a> {
+    declared_async: BTreeMap<usize, bool>,
     builtin_exception: bool,
     closures: closures::Plan,
     chains: chain::Chains,
     proof: provenance::Provenance,
+    keys: Vec<veryn_core::id::SiteKey>,
     unbound: Vec<Option<usize>>,
     ops: &'a [Operation],
     source: &'a str,
@@ -588,6 +707,7 @@ impl<'a> State<'a> {
         self.end(t, i, self.block, Terminator::Unknown(reason))?;
         Ok(Body {
             owner,
+            declared_async: owner.and_then(|i| t.declared_async.get(&i).copied()),
             ir: self.builder.finish().map_err(|_| UNSUPPORTED)?,
             locations: self.locations,
         })
@@ -641,6 +761,20 @@ impl<'a> State<'a> {
             if t.ops[p].syntax == "variable_declarator" {
                 let declaration = t.ops[p].parent.ok_or(UNSUPPORTED)?;
                 let block = t.ops[declaration].parent.ok_or(UNSUPPORTED)?;
+                let csharp_local = t.inventory.mapped.index.grammar == Grammar::Csharp
+                    && t.ops[declaration].syntax == "variable_declaration"
+                    && t.ops[block].syntax == "local_declaration_statement";
+                // A C# local has a statement wrapper. Its scope belongs to
+                // the enclosing block, including when the block is nested.
+                let block = if csharp_local {
+                    let enclosing = t.ops[block].parent.ok_or(UNSUPPORTED)?;
+                    if t.ops[enclosing].kind != Kind::Block {
+                        return Err(UNSUPPORTED);
+                    }
+                    enclosing
+                } else {
+                    block
+                };
                 let for_var = t.ops[block].kind == Kind::Loop
                     && t.ops[declaration].role == Role::Initializer
                     && t.ops[declaration].syntax == "variable_declaration";
@@ -652,7 +786,7 @@ impl<'a> State<'a> {
                         .parent
                         .is_some_and(|q| t.ops[q].kind == Kind::Function)
                 {
-                    if t.ops[declaration].syntax == "variable_declaration" {
+                    if !csharp_local && t.ops[declaration].syntax == "variable_declaration" {
                         if t.gap_root(i) == i {
                             return Err(UNSUPPORTED);
                         }
@@ -746,6 +880,17 @@ impl<'a> State<'a> {
                 | "satisfies_expression"
                 | "non_null_expression"
                 | "parenthesized_expression" => self.take(t.one(i, Role::Value)?)?,
+                // C# plain argument only: exactly one child, the value. Any
+                // modifier token (ref, out, in) or name_colon keeps it unsupported.
+                "argument"
+                    if t.inventory.mapped.index.grammar == Grammar::Csharp
+                        && t.children[i].len() == 1 =>
+                {
+                    self.take(t.one(i, Role::Value)?)?
+                }
+                "global_statement" if t.inventory.mapped.index.grammar == Grammar::Csharp => {
+                    return Ok(None);
+                }
                 "optional_parameter"
                 | "default_parameter"
                 | "typed_parameter"
@@ -754,8 +899,38 @@ impl<'a> State<'a> {
                 | "expression_statement"
                 | "lexical_declaration"
                 | "variable_declaration" => return Ok(None),
+                // A Go parameter group declares only. Admitted only directly
+                // under the parameters list of a function, method or function
+                // literal; a named result list keeps its owner gap.
+                "parameter_declaration"
+                    if go_parameter(
+                        t.inventory.mapped.index.grammar,
+                        &t.inventory.mapped.operations,
+                        op,
+                    ) =>
+                {
+                    return Ok(None);
+                }
                 _ => return Err(UNSUPPORTED),
             },
+            Kind::Literal
+                if matches!(
+                    (t.inventory.mapped.index.grammar, op.syntax.as_str()),
+                    (Grammar::Java, "decimal_integer_literal")
+                        | (Grammar::Csharp, "integer_literal")
+                ) =>
+            {
+                let text = t.text(i);
+                if op.owner.is_none()
+                    || !op.parent.is_some_and(|p| t.ops[p].kind == Kind::Return)
+                    || text.is_empty()
+                    || (text.len() > 1 && text.starts_with('0'))
+                    || !text.bytes().all(|b| b.is_ascii_digit())
+                {
+                    return Err(UNSUPPORTED);
+                }
+                Operand::Const(ConstValue::Num(text.into()))
+            }
             Kind::Literal => Operand::Const(literal(&op.syntax, t.text(i))?),
             Kind::Name if t.proof.import_values.contains(&i) => self.opaque_binding(t, i)?,
             Kind::Name => {
@@ -914,7 +1089,22 @@ impl<'a> State<'a> {
         if t.proof.shadowed.contains(&i) {
             return Err(UNSUPPORTED);
         }
-        let callee = if let Some(target) = t.proof.targets.get(&i) {
+        let grammar = t.inventory.mapped.index.grammar;
+        let implicit = matches!(grammar, Grammar::Java | Grammar::Csharp)
+            && t.ops[i].owner.is_some()
+            && t.ops[c].kind == Kind::Name;
+        let callee = if implicit && self.locals.contains_key(t.text(c)) {
+            if grammar == Grammar::Java {
+                return Err(UNSUPPORTED);
+            }
+            Callee::Dynamic(self.take(c)?)
+        } else if implicit {
+            Callee::Opaque {
+                reason: OpaqueReason::MethodOnValue,
+                name: t.text(c).into(),
+                receiver: Some(self.opaque_binding(t, c)?),
+            }
+        } else if let Some(target) = t.proof.targets.get(&i) {
             target.clone()
         } else if t.proof.computed.contains_key(&c) {
             Callee::Dynamic(self.take(c)?)
@@ -927,6 +1117,11 @@ impl<'a> State<'a> {
                         name: field.as_str().into(),
                         receiver: Some(obj),
                     }
+                }
+                // A receiverless Ruby call names a method on self. It never
+                // calls a local or parameter of the same name.
+                Kind::Name if t.inventory.mapped.index.grammar == Grammar::Ruby => {
+                    return Err(UNSUPPORTED);
                 }
                 Kind::Name if !self.locals.contains_key(t.text(c)) => {
                     if t.unbound[i] != Some(c) {
@@ -946,9 +1141,7 @@ impl<'a> State<'a> {
             .parts(arguments, Role::Argument)
             .map(|j| self.take(j))
             .collect::<Result<Vec<_>, _>>()?;
-        let site = t.inventory.mapped.index.calls[t.ops[i].call.ok_or(UNSUPPORTED)?]
-            .key
-            .clone();
+        let site = t.keys[t.ops[i].call.ok_or(UNSUPPORTED)?].clone();
         let dst = self.builder.temp();
         self.emit(
             t,

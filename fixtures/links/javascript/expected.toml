@@ -1,0 +1,126 @@
+schema = "veryn.links-fixture/0"
+
+[[route]]
+method = "GET"
+path = "/docs/{}"
+at = "server.js:5:1"
+handler = "read"
+status = "static"
+cause = ""
+
+[[route]]
+method = "POST"
+path = "/docs"
+at = "server.js:6:1"
+handler = "create"
+status = "static"
+cause = ""
+
+[[route]]
+method = "GET"
+path = "/docs/new"
+at = "server.js:7:1"
+handler = "latest"
+status = "static"
+cause = ""
+
+[[route]]
+method = "GET"
+path = "/local"
+at = "server.js:8:1"
+handler = "local"
+status = "unknown"
+cause = "UnresolvedMount"
+
+[[client]]
+method = "GET"
+path = "/docs/{}"
+at = "client.js:5:1"
+status = "static"
+cause = ""
+
+[[client]]
+method = "POST"
+path = "/docs"
+at = "client.js:6:1"
+status = "static"
+cause = ""
+
+[[client]]
+method = "POST"
+path = "/docs/1"
+at = "client.js:7:1"
+status = "static"
+cause = ""
+
+[[client]]
+method = "GET"
+path = "/missing"
+at = "client.js:8:1"
+status = "static"
+cause = ""
+
+[[client]]
+method = "GET"
+path = "/docs/new"
+at = "client.js:9:1"
+status = "static"
+cause = ""
+
+[[client]]
+method = "GET"
+path = ""
+at = "client.js:10:1"
+status = "unknown"
+cause = "DynamicPath"
+
+[[client]]
+method = ""
+path = "/docs"
+at = "client.js:11:1"
+status = "unknown"
+cause = "DynamicMethod"
+
+[[client]]
+method = "GET"
+path = "/{}"
+at = "client.js:12:1"
+status = "static"
+cause = ""
+
+[[link]]
+client = "client.js:5:1"
+route = "server.js:5:1"
+method = "GET"
+path = "/docs/{}"
+status = "linked"
+
+[[link]]
+client = "client.js:6:1"
+route = "server.js:6:1"
+method = "POST"
+path = "/docs"
+status = "linked"
+
+[[link]]
+client = "client.js:9:1"
+route = "server.js:5:1"
+method = "GET"
+path = "/docs/{}"
+status = "ambiguous"
+
+[[link]]
+client = "client.js:9:1"
+route = "server.js:7:1"
+method = "GET"
+path = "/docs/new"
+status = "ambiguous"
+
+[[unmatched]]
+client = "client.js:7:1"
+
+[[unmatched]]
+client = "client.js:8:1"
+
+[[unmatched]]
+client = "client.js:12:1"

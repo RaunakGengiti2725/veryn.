@@ -264,6 +264,12 @@ fn lower_branch_rebind() {
             "function f(c,x){if(c){x=7;}else{x=x;}return x;}",
             "def f(c,x):\n if c: x=7\n else: x=x\n return x",
         );
+        if g == Python {
+            // Rule 5: the conditional assignment is a lexical gap confined to
+            // f, so f stops there. Python has no gap-free form of it.
+            stopped(&u, 0, (2, 8));
+            continue;
+        }
         assert_eq!(
             paths(diamond(g, &u, &[])),
             [(vec![], "7".into()), (vec![], "p1".into())]
@@ -321,15 +327,25 @@ fn lower_branch_definite_init() {
             "function f(c){let x;if(c){x=1;}else{x=2;}return x;}",
             "def f(c):\n if c: x=1\n else: x=2\n return x",
         );
-        assert_eq!(
-            paths(diamond(g, &u, &[])),
-            [(vec![], "1".into()), (vec![], "2".into())]
-        );
+        if g == Python {
+            // Rule 5: the conditional assignment stops f (no gap-free form).
+            stopped(&u, 0, (2, 8));
+        } else {
+            assert_eq!(
+                paths(diamond(g, &u, &[])),
+                [(vec![], "1".into()), (vec![], "2".into())]
+            );
+        }
         let u = unit(
             g,
             "function f(c){let x;if(c){return 1;}else{x=2;}return x;}",
             "def f(c):\n if c: return 1\n else: x=2\n return x",
         );
+        if g == Python {
+            // Rule 5: the conditional assignment stops f (no gap-free form).
+            stopped(&u, 0, (3, 8));
+            continue;
+        }
         let (a, b) = arms(g);
         let mut e: Vec<&[usize]> = vec![&[]; 4];
         let entry = [a, b];

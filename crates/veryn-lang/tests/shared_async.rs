@@ -513,27 +513,17 @@ fn await_overrides_return() {
             false,
         );
     }
-    for (a, w, offset) in [("", "", 45), ("async ", "await ", 51)] {
+    // A bound handler of the builtin name is not the catch-all builtin
+    // handler. The non-local type name gets the opaque token of a typed
+    // two-way match, so the body lowers exactly like a parameter type.
+    for (a, w) in [("", ""), ("async ", "await ")] {
         let s = format!(
             "{a}def run(c, d, f, v, xs, ys, doc, other, u):\n try:\n  try: return\n  finally: {w}g(u, d)\n except Exception as err: h()\n s(d)"
         );
         let u = unit(Python, &s);
-        let [gap] = u.gaps.as_slice() else {
-            panic!("{:?}", u.gaps)
-        };
-        assert_eq!(
-            (gap.owner, gap.cause),
-            (Some(0), UnknownCause::UnsupportedConstruct)
-        );
-        assert_eq!(
-            (gap.location.offset, gap.location.line, gap.location.column),
-            (offset, 2, 2)
-        );
-        assert_eq!(
-            u.inventory.mapped.operations[gap.operation.unwrap()].syntax,
-            "try_statement"
-        );
-        assert!(u.bodies.iter().all(|b| b.owner.is_none()));
+        assert!(u.gaps.is_empty(), "{:?}", u.gaps);
+        let f = &u.bodies.iter().find(|b| b.owner == Some(0)).unwrap().ir;
+        pending_return(f, !a.is_empty(), true, true);
     }
 }
 #[test]

@@ -14,9 +14,10 @@ use super::closure::Closure;
 use super::compile::{LoaderSpreads, Resource};
 use super::finally::{Finally, Frames};
 use super::loader::Loaders;
-use super::transfer::{CallModel, Flow, Projections, Transfer};
+use super::transfer::{CallClass, CallModel, Flow, Projections, Transfer};
 use super::{Facts, OriginKey, State, Triggers};
 use crate::budget::{Budget, DEFAULT_MAX_FINALLY_CONTEXTS};
+use crate::interproc::{Coverage, NO_SUMMARIES, Summaries};
 use crate::policy::{EntryTarget, ParamRole, Policy};
 use crate::vn::{self, ValueNumbering};
 
@@ -139,11 +140,12 @@ pub fn analyze(
         None,
         None,
         None,
+        &NO_SUMMARIES,
     )
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn with_principal(
+pub(crate) fn with_principal(
     function: &FunctionIr,
     policy: &Policy,
     mut budget: Budget,
@@ -152,8 +154,9 @@ pub(super) fn with_principal(
     projection: Option<vn::Projection>,
     resource: Option<&Resource>,
     spreads: Option<&LoaderSpreads<'_>>,
+    summaries: &Summaries,
 ) -> Result<Analysis, UnknownCause> {
-    let calls = CallModel::new(policy);
+    let calls = CallModel::with_summaries(policy, summaries);
     let point = projection.as_ref().map(|query| query.at);
     let (mut values, observed) =
         vn::number_with_projection(function, &calls, vn::Limits::default(), projection)
@@ -199,6 +202,10 @@ pub(super) fn with_principal(
         let mut flow = incoming.fold(first.clone(), intersect);
         let mut failures = Vec::new();
         let mut completion_failure = None;
+        // A call to a recursive helper's vacuous iterate (see
+        // `interproc::scc`) never returns normally: the rest of the block
+        // and its normal edges are unreachable.
+        let mut dead = false;
         for (index, instr) in body.instrs().iter().enumerate() {
             // The IR builder bounds the instruction count by u32::MAX.
             let at = InstrRef {
@@ -228,21 +235,38 @@ pub(super) fn with_principal(
             if let (Some(failed), Terminator::Completion { .. }) = (unstored, body.terminator()) {
                 completion_failure = Some(transfer.failure(failed, at, instr));
             }
+            if let veryn_core::ir::Instr::Call { callee, .. } = instr
+                && let CallClass::Summary(summary) = transfer.calls.classify(callee)
+                && summary.coverage == Coverage::Vacuous
+            {
+                dead = true;
+                break;
+            }
             if !split || matches!(body.terminator(), Terminator::Region { .. }) {
                 transfer.success(&mut flow, &loaders, at, instr);
             }
         }
-        before
-            .entry(Point::Terminator(block))
-            .or_default()
-            .insert(frames.clone(), flow.state.clone());
-        let mut edges = transfer.edges(block, body, &loaders, flow);
-        if let (Some(failed), Terminator::Completion { .. }) =
-            (completion_failure, body.terminator())
-        {
-            // `edges` orders the normal edge before the unwind edge.
-            edges[1].1 = failed;
-        }
+        let mut edges = if dead {
+            match (completion_failure, body.terminator()) {
+                // `edges` orders the normal edge before the unwind edge.
+                (Some(failed), Terminator::Completion { .. }) => {
+                    vec![transfer.edges(block, body, &loaders, failed).swap_remove(1)]
+                }
+                _ => Vec::new(),
+            }
+        } else {
+            before
+                .entry(Point::Terminator(block))
+                .or_default()
+                .insert(frames.clone(), flow.state.clone());
+            let mut edges = transfer.edges(block, body, &loaders, flow);
+            if let (Some(failed), Terminator::Completion { .. }) =
+                (completion_failure, body.terminator())
+            {
+                edges[1].1 = failed;
+            }
+            edges
+        };
         edges.extend(failures);
         let term = body.terminator();
         let mut correlated = Vec::with_capacity(edges.len());

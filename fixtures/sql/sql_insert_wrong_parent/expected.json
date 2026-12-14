@@ -1,0 +1,210 @@
+{
+  "schema": "veryn.analysis/0",
+  "analyzer": {
+    "name": "veryn-cold",
+    "version": "0.0.0",
+    "ir_version": 2,
+    "deps": {
+      "oxc": "0.162.0"
+    }
+  },
+  "inputs": {
+    "snapshot": "b3:fbb1c8ed567dcbd491e4253bfa0b33fa419fb309d70e0d1648db9a65698f89a6",
+    "parser_ir_version": 2,
+    "resolver_config_hash": "none",
+    "package_resolution_hash": "none",
+    "framework_pack_versions": [],
+    "policy_version": "b3:e3b0b47d9f0066864a237c21a9d2c412f927ea4a2c7ae7d00dd982f4f402f2d3",
+    "rule_versions": [
+      "perm-dataflow/0"
+    ],
+    "bounds": {
+      "max_transfers_per_fn": 100000,
+      "max_dm_states": 64,
+      "max_scc_iters": 64,
+      "depth_cap": 64,
+      "vn_max_rounds": 64,
+      "prescan_max_bytes": 2097152,
+      "prescan_max_depth": 1024,
+      "prescan_max_tokens": 2049
+    }
+  },
+  "obligations": [
+    {
+      "id": "b3:e33e6d4f69944cfe425213ef085ecb57f25873c895e39316249a5e92c23549bf",
+      "stable_requirement": {
+        "pred": "Allowed",
+        "action": "update",
+        "principal_role": "param:0",
+        "resource_binding": "sql-key:projects.workspace_id<-$1"
+      },
+      "requirement": {
+        "pred": "Allowed",
+        "principal": "u#0",
+        "action": "update",
+        "resource": "otherId#0",
+        "candidates": [
+          "otherId#0"
+        ]
+      },
+      "slice_root": {
+        "repo_path": "src/main.ts",
+        "qualified_symbol": "insertWrong",
+        "disambiguator": 0
+      },
+      "site": {
+        "kind": "sink",
+        "callee_hint": "query",
+        "ordinal": 0,
+        "at": "src/main.ts:6:9"
+      },
+      "state": {
+        "Resolved": "StaticCandidate"
+      },
+      "evidence": [
+        {
+          "id": "b3:6758bd7bfa17c950e47f3df666664f134de16eb13bf5d3dc449caa1f0872cafa",
+          "obligation": "b3:e33e6d4f69944cfe425213ef085ecb57f25873c895e39316249a5e92c23549bf",
+          "class": "StaticCandidate",
+          "checker": "perm-dataflow/0",
+          "inputs_digest": "b3:9ca1cc0efae8055ee723a42e0a668dc986cd18c8230deeb02c19d136f7bac47c",
+          "assumptions": [],
+          "assumption_checks": {},
+          "bounds": null,
+          "witness_extent": null,
+          "witness_trace": null,
+          "coverage": "None",
+          "fact_origins": [],
+          "path_witness": {
+            "steps": [
+              {
+                "at": "src/main.ts:6:9",
+                "note": "no derivation for otherId#0"
+              }
+            ]
+          },
+          "near_misses": [
+            {
+              "at": "src/main.ts:5:3",
+              "guard": {
+                "function": {
+                  "repo_path": "src/main.ts",
+                  "qualified_symbol": "insertWrong",
+                  "disambiguator": 0
+                },
+                "kind": "guard",
+                "callee_hint": "admin",
+                "ordinal": 0
+              },
+              "covers": "ws#0.id@0"
+            }
+          ],
+          "unknown_causes": []
+        }
+      ],
+      "taints": []
+    },
+    {
+      "id": "b3:dd57777aac8e5221c2e93f018e932fb9290bba6dba1fa0e1662f79e0361f2817",
+      "stable_requirement": {
+        "pred": "Allowed",
+        "action": "update",
+        "principal_role": "param:0",
+        "resource_binding": "sql-key:projects.workspace_id<-$2"
+      },
+      "requirement": {
+        "pred": "Allowed",
+        "principal": "u#0",
+        "action": "update",
+        "resource": "otherId#0",
+        "candidates": [
+          "otherId#0"
+        ]
+      },
+      "slice_root": {
+        "repo_path": "src/main.ts",
+        "qualified_symbol": "insertWrongReordered",
+        "disambiguator": 0
+      },
+      "site": {
+        "kind": "sink",
+        "callee_hint": "query",
+        "ordinal": 0,
+        "at": "src/main.ts:11:9"
+      },
+      "state": {
+        "Resolved": "StaticCandidate"
+      },
+      "evidence": [
+        {
+          "id": "b3:36e78c692cfd0b330e259ffa60bf3c968c645593221e98dfef9adf3ece7113a1",
+          "obligation": "b3:dd57777aac8e5221c2e93f018e932fb9290bba6dba1fa0e1662f79e0361f2817",
+          "class": "StaticCandidate",
+          "checker": "perm-dataflow/0",
+          "inputs_digest": "b3:9ca1cc0efae8055ee723a42e0a668dc986cd18c8230deeb02c19d136f7bac47c",
+          "assumptions": [],
+          "assumption_checks": {},
+          "bounds": null,
+          "witness_extent": null,
+          "witness_trace": null,
+          "coverage": "None",
+          "fact_origins": [],
+          "path_witness": {
+            "steps": [
+              {
+                "at": "src/main.ts:11:9",
+                "note": "no derivation for otherId#0"
+              }
+            ]
+          },
+          "near_misses": [
+            {
+              "at": "src/main.ts:10:3",
+              "guard": {
+                "function": {
+                  "repo_path": "src/main.ts",
+                  "qualified_symbol": "insertWrongReordered",
+                  "disambiguator": 0
+                },
+                "kind": "guard",
+                "callee_hint": "admin",
+                "ordinal": 0
+              },
+              "covers": "ws#0.id@0"
+            }
+          ],
+          "unknown_causes": []
+        }
+      ],
+      "taints": []
+    }
+  ],
+  "functions": [
+    {
+      "key": {
+        "repo_path": "src/main.ts",
+        "qualified_symbol": "insertWrong",
+        "disambiguator": 0
+      },
+      "coverage": "Complete"
+    },
+    {
+      "key": {
+        "repo_path": "src/main.ts",
+        "qualified_symbol": "insertWrongReordered",
+        "disambiguator": 0
+      },
+      "coverage": "Complete"
+    }
+  ],
+  "coverage": {
+    "files": [
+      "src/main.ts"
+    ],
+    "skipped_files": [],
+    "excluded_dirs": [],
+    "unmodeled_sinks": [],
+    "unknown_functions": []
+  },
+  "unknowns": []
+}

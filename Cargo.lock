@@ -1355,8 +1355,20 @@ dependencies = [
  "serde_json",
  "veryn-core",
  "veryn-lang",
+ "veryn-render",
  "veryn-store",
  "veryn-verify",
+]
+
+[[package]]
+name = "veryn-contract"
+version = "0.0.0"
+dependencies = [
+ "blake3",
+ "serde",
+ "thiserror",
+ "toml",
+ "veryn-core",
 ]
 
 [[package]]
@@ -1401,6 +1413,14 @@ dependencies = [
  "tree-sitter-swift",
  "tree-sitter-typescript",
  "veryn-core",
+]
+
+[[package]]
+name = "veryn-render"
+version = "0.0.0"
+dependencies = [
+ "blake3",
+ "serde_json",
 ]
 
 [[package]]

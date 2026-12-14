@@ -1,0 +1,97 @@
+name: Analyze with veryn
+description: Check a release archive and run veryn analyze on the checkout.
+inputs:
+  version:
+    description: Release tag, such as v0.1.0.
+    required: true
+  path:
+    description: Project directory to analyze.
+    default: .
+  format:
+    description: Output format (gcc, json or summary).
+    default: gcc
+  repository:
+    description: Repository that publishes the release archives.
+    default: RaunakGengiti2725/veryn
+runs:
+  using: composite
+  steps:
+    - name: version
+      shell: bash
+      env:
+        VERSION: ${{ inputs.version }}
+      run: |
+        set -euo pipefail
+        export LC_ALL=C
+        case "$VERSION" in
+          ''|latest|[!0-9A-Za-z]*|*[!0-9A-Za-z._-]*)
+            echo "veryn action: version must be a release tag such as v0.1.0" >&2
+            exit 2 ;;
+        esac
+    - name: format
+      shell: bash
+      env:
+        FORMAT: ${{ inputs.format }}
+      run: |
+        set -euo pipefail
+        case "$FORMAT" in
+          json|summary|gcc) ;;
+          *) echo "veryn action: format must be json, summary or gcc" >&2
+             exit 2 ;;
+        esac
+    - name: target
+      id: target
+      shell: bash
+      run: |
+        set -euo pipefail
+        case "$RUNNER_OS/$RUNNER_ARCH" in
+          Linux/X64) target=x86_64-unknown-linux-gnu ;;
+          Linux/ARM64) target=aarch64-unknown-linux-gnu ;;
+          macOS/ARM64) target=aarch64-apple-darwin ;;
+          macOS/X64) target=x86_64-apple-darwin ;;
+          *) echo "veryn action: unsupported runner $RUNNER_OS/$RUNNER_ARCH" >&2
+             exit 1 ;;
+        esac
+        echo "target=$target" >> "$GITHUB_OUTPUT"
+    - name: download
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        VERSION: ${{ inputs.version }}
+        REPOSITORY: ${{ inputs.repository }}
+        TARGET: ${{ steps.target.outputs.target }}
+      run: |
+        set -euo pipefail
+        mkdir "$RUNNER_TEMP/veryn"
+        gh release download "$VERSION" --repo "$REPOSITORY" --pattern "veryn-$VERSION-$TARGET.tar.gz" --pattern "veryn-$VERSION-$TARGET.tar.gz.sha256" --dir "$RUNNER_TEMP/veryn"
+    - name: verify
+      shell: bash
+      env:
+        VERSION: ${{ inputs.version }}
+        TARGET: ${{ steps.target.outputs.target }}
+      run: |
+        set -euo pipefail
+        cd "$RUNNER_TEMP/veryn"
+        checksum="veryn-$VERSION-$TARGET.tar.gz.sha256"
+        if [[ "$RUNNER_OS" == macOS ]]; then
+          shasum -a 256 -c "$checksum"
+        else
+          sha256sum -c "$checksum"
+        fi
+    - name: extract
+      shell: bash
+      env:
+        VERSION: ${{ inputs.version }}
+        TARGET: ${{ steps.target.outputs.target }}
+      run: |
+        set -euo pipefail
+        cd "$RUNNER_TEMP/veryn"
+        tar -xzf "veryn-$VERSION-$TARGET.tar.gz" veryn
+    - name: analyze
+      shell: bash
+      env:
+        INPUT_PATH: ${{ inputs.path }}
+        FORMAT: ${{ inputs.format }}
+      run: |
+        set -euo pipefail
+        "$RUNNER_TEMP/veryn/veryn" analyze "$INPUT_PATH" --format "$FORMAT"

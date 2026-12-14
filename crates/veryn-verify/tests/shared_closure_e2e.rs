@@ -54,7 +54,7 @@ fn child_case(code: &str, asynchronous: bool, positive: bool) {
     let expected = if positive {
         TaskState::Resolved(EstablishedUnderModel)
     } else {
-        TaskState::Unknown(vec![InterproceduralNotSupported, UnsupportedConstruct])
+        TaskState::Unknown(vec![InterproceduralNotSupported])
     };
     assert_eq!(ob.task.state, expected, "{code}");
     assert!(
@@ -320,11 +320,13 @@ fn reference(text: &str, config: String, expected: TaskState) {
         panic!("{text}")
     };
     assert_eq!(ob.task.state, expected, "{text}");
-    assert!(
+    assert_eq!(
         ob.task
             .ledger
             .evidence_log()
-            .all(|e| e.body().path_witness.is_none())
+            .any(|e| e.body().path_witness.is_some()),
+        expected == TaskState::Resolved(veryn_core::task::ResolvedClass::StaticCandidate),
+        "{text}"
     );
 }
 fn gap_at(r: &adapter::Run, span: std::ops::Range<usize>) {
@@ -702,7 +704,7 @@ fn child_obligations() {
         reference(
             &source(Typescript, ts),
             config(Typescript),
-            TaskState::Unknown(vec![InterproceduralNotSupported, UnsupportedConstruct]),
+            TaskState::Unknown(vec![InterproceduralNotSupported]),
         );
         for g in [Typescript, Tsx, Python] {
             let name = if g == Python { symbol } else { "run::f" };
@@ -869,17 +871,19 @@ fn shadow_outcome(r: &adapter::Run, symbol: &str, expected: Option<TaskState>) {
 
 #[test]
 fn checker_scopes() {
-    // Both nested and module function declarations are opaque on Oxc.
-    // The shared route stops before the call instead of trusting a local.
+    // On Oxc an empty nested or module function declaration is summarized:
+    // it establishes nothing, so the sink is unguarded (StaticCandidate,
+    // like its inlined twin). The shared route stops before the call
+    // instead of trusting a local.
     for (prefix, wait, kind) in [("", "", "throws"), ("async ", "await ", "async_throws")] {
         for (outer, cause) in [
-            ("function run(x){F}", UnsupportedConstruct),
+            ("function run(x){F}", DynamicCall),
             ("function run(){F let x=other;}", UnsupportedConstruct),
             ("function run(){F var x=other;}", UnsupportedConstruct),
             ("function run(){F function x(){}}", OpaqueCall),
             ("function run(){try{g()}catch(x){F}}", UnsupportedConstruct),
             ("function run(){{let x=other; F}}", UnsupportedConstruct),
-            ("function run(x){function mid(){F}}", UnsupportedConstruct),
+            ("function run(x){function mid(){F}}", DynamicCall),
             ("function x(){} function run(){F}", OpaqueCall),
         ]
         .into_iter()
@@ -910,10 +914,28 @@ fn checker_scopes() {
                     .replace("export = \"run\"", &format!("symbol = \"{symbol}\""))
                     .replace("throws", kind)
             };
-            let expected = cause.map_or(TaskState::Resolved(EstablishedUnderModel), |c| {
-                TaskState::Unknown(vec![c])
-            });
+            let expected = match cause {
+                Some(OpaqueCall) if outer.contains("function x(){}") => {
+                    TaskState::Resolved(veryn_core::task::ResolvedClass::StaticCandidate)
+                }
+                _ => cause.map_or(TaskState::Resolved(EstablishedUnderModel), |c| {
+                    TaskState::Unknown(vec![c])
+                }),
+            };
             reference(&text, config(Typescript), expected.clone());
+            if outer.contains("function x(){}") {
+                // The hand-inlined twin of the empty helper: the call is
+                // gone, the sink is unguarded, and the witness shows it.
+                let twin = format!(
+                    "{import}import {{publish}} from './store'; {}",
+                    outer.replace('F', &format!("const f={prefix}(u,d)=>{{publish(d);}};"))
+                );
+                reference(
+                    &twin,
+                    config(Typescript),
+                    TaskState::Resolved(veryn_core::task::ResolvedClass::StaticCandidate),
+                );
+            }
             for g in [Typescript, Tsx] {
                 let r = adapter::run(g, path(g), &text, &config(g));
                 shadow_outcome(
