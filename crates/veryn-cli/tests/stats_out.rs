@@ -470,13 +470,14 @@ const SCAN_LABELS: [&str; 8] = [
 const SCAN_FIELDS: [&str; 3] = ["max_bracket_depth", "max_chain", "max_tokens"];
 
 fn expected_prescan(root: &str) -> Value {
-    let (mut expected, files, maxima, brackets, tokens) = match root {
+    let (mut expected, files, maxima, brackets, chains, tokens) = match root {
         F03 => (
             json!({}),
             3,
-            [3, 68, 78],
+            [3, 44, 50],
             [3, 0, 0, 0, 0, 0, 0, 0],
-            [1, 1, 0, 1, 0, 0, 0, 0],
+            [1, 1, 1, 0, 0, 0, 0, 0],
+            [1, 1, 1, 0, 0, 0, 0, 0],
         ),
         MIXED => (
             json!({
@@ -485,8 +486,9 @@ fn expected_prescan(root: &str) -> Value {
                 "unknown:unknown":"unmeasured"
             }),
             1,
-            [2, 44, 49],
+            [2, 29, 32],
             [1, 0, 0, 0, 0, 0, 0, 0],
+            [0, 1, 0, 0, 0, 0, 0, 0],
             [0, 0, 1, 0, 0, 0, 0, 0],
         ),
         _ => panic!("unexpected fixture {root}"),
@@ -499,7 +501,7 @@ fn expected_prescan(root: &str) -> Value {
     for ((field, max), bins) in SCAN_FIELDS
         .into_iter()
         .zip(maxima)
-        .zip([brackets, tokens, tokens])
+        .zip([brackets, chains, tokens])
     {
         let histogram: BTreeMap<_, _> = SCAN_LABELS.into_iter().zip(bins).collect();
         scan[field] = json!({"max":max,"histogram":histogram});
