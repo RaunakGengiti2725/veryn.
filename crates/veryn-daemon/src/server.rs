@@ -701,13 +701,18 @@ mod tests {
         stop(daemon);
     }
 
-    /// After an error answer the daemon finishes its side but keeps listening, so the
-    /// answer is not lost to a reset: the stream ends, and a write still succeeds.
+    /// After an error answer the daemon finishes its side at once and keeps
+    /// listening, so the answer is not lost to a reset: the stream ends long before
+    /// the drain does, and a write still succeeds.
     #[test]
     fn an_error_answer_ends_the_stream_before_the_daemon_hangs_up() {
         let dir = Dir::new("halfclose");
         let path = dir.socket();
-        let daemon = start(&dir, Config::default());
+        let config = Config {
+            io_timeout: Duration::from_secs(120),
+            ..Config::default()
+        };
+        let daemon = start(&dir, config);
         let mut stream = connect(&path);
         stream.write_all(b"GET / HTTP/1.1\r\n\r\n").unwrap();
         assert!(matches!(
@@ -717,6 +722,8 @@ mod tests {
                 ..
             }
         ));
+        // Without the half-close the stream would end only with the drain, two
+        // minutes on; this read gives up after `TIMEOUT`.
         assert_eq!(stream.read(&mut [0]).unwrap(), 0);
         stream.write_all(&[0]).unwrap();
         drop(stream);
