@@ -362,3 +362,297 @@ fn explain_rejects_ambiguous_or_missing_prefix() {
     }
     run("explain", &save(&report(1).to_string()), &["b3:0000000"], 2);
 }
+
+#[test]
+fn witness_prints_path_witness_steps() {
+    let json = run(
+        "analyze",
+        &Path::new(TS).join("f03_twin"),
+        &["--format", "json"],
+        0,
+    );
+    let path = save(&json);
+    let id = "b3:272884bc6eb0701f2f730078e8b73c8b6639506ff3d8b86285a64e67cbfa6a0f";
+    let expected = format!(
+        "id: {id}
+state: Resolved:StaticCandidate
+evidence: b3:52ca632a936b8a388e30540fdaee72b8688f8a2ecc0cf55ec5067ff4c8c453c8 class: StaticCandidate checker: perm-dataflow/0
+path witness:
+  1. src/workspace.ts:7:7 branch false
+  2. src/workspace.ts:9:9 no derivation for ws#0.id@0
+fact origins:
+  none recorded
+near misses:
+  none recorded
+unknown causes:
+  none recorded
+reproduction:
+  none recorded
+source: {} (a report file; it is not checked against the current tree)
+",
+        path.display()
+    );
+    assert_eq!(run("witness", &path, &[id], 0), expected);
+    assert_eq!(run("witness", &path, &["b3:272884bc"], 0), expected);
+}
+
+#[test]
+fn witness_reports_absence_explicitly() {
+    let json = run(
+        "analyze",
+        &Path::new(TS).join("cp01_workspace_family"),
+        &["--format", "json"],
+        0,
+    );
+    let path = save(&json);
+    let out = run("witness", &path, &["b3:a745081c"], 0);
+    assert!(
+        out.contains("state: Resolved:EstablishedUnderModel\n"),
+        "{out}"
+    );
+    assert!(out.contains("path witness:\n  none recorded\n"), "{out}");
+    assert!(
+        out.contains(
+            "fact origins:\n  src/workspace.ts:8:11 ServiceWrite(user#0,ws#0)\n  src/workspace.ts:10:11 WorkspaceAdmin(user#0,ws#0)\n"
+        ),
+        "{out}"
+    );
+    assert!(!out.contains("fact origins:\n  none recorded\n"), "{out}");
+    assert!(out.contains("near misses:\n  none recorded\n"), "{out}");
+    assert!(out.contains("unknown causes:\n  none recorded\n"), "{out}");
+    assert!(out.contains("reproduction:\n  none recorded\n"), "{out}");
+
+    let nm_out = run("witness", &path, &["b3:83c2327d"], 0);
+    assert!(
+        nm_out.contains(
+            "near misses:\n  src/workspace.ts:19:9 covers ws#0 (requireWorkspaceAdmin)\n"
+        ),
+        "{nm_out}"
+    );
+
+    let mut empty_ev = report(1);
+    let empty_id = "b3:0000000000000000000000000000000000000000000000000000000000000000";
+    let empty_path = save(&empty_ev.to_string());
+    let empty_out = run("witness", &empty_path, &[empty_id], 0);
+    assert!(
+        empty_out.contains("evidence: none recorded\n"),
+        "{empty_out}"
+    );
+
+    empty_ev["obligations"][0]["evidence"] = json!([{
+        "id": "b3:ev0",
+        "class": "ReproducedViolation",
+        "checker": "replay/0",
+        "path_witness": {"steps": []},
+        "witness_extent": {"max_steps": 4},
+        "witness_trace": [{"function": "f"}, {"function": "g"}]
+    }]);
+    let repro_out = run("witness", &save(&empty_ev.to_string()), &[empty_id], 0);
+    assert!(
+        repro_out.contains("path witness:\n  (entry to sink, no steps)\n"),
+        "{repro_out}"
+    );
+    assert!(
+        repro_out.contains(
+            "reproduction:\n  witness_extent: {\"max_steps\":4}\n  witness_trace: 2 entry(s)\n"
+        ),
+        "{repro_out}"
+    );
+}
+
+#[test]
+fn witness_prints_unknown_causes() {
+    let json = run(
+        "analyze",
+        &Path::new(TS).join("cp01_workspace_family"),
+        &["--format", "json"],
+        0,
+    );
+    let path = save(&json);
+    let out = run("witness", &path, &["b3:0eff03c9"], 0);
+    assert!(out.contains("state: Unknown:DynamicCall\n"), "{out}");
+    assert!(out.contains("unknown causes:\n  DynamicCall\n"), "{out}");
+    assert!(!out.contains("unknown causes:\n  none recorded\n"), "{out}");
+}
+
+#[test]
+fn witness_json_copies_report_values() {
+    let json = run(
+        "analyze",
+        &Path::new(TS).join("f03_twin"),
+        &["--format", "json"],
+        0,
+    );
+    let report_doc: Value = serde_json::from_str(&json).unwrap();
+    let row = &report_doc["obligations"][0];
+    let id = row["id"].as_str().unwrap();
+    let path = save(&json);
+    let out = run("witness", &path, &[id, "--format", "json"], 0);
+    assert_eq!(out, run("witness", &path, &[id, "--format=json"], 0));
+    let parsed: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(parsed["obligation"], row["id"]);
+    assert_eq!(parsed["state"], row["state"]);
+    assert_eq!(parsed["evidence"], row["evidence"]);
+}
+
+#[test]
+fn witness_rejects_malformed_evidence() {
+    let base_json = run(
+        "analyze",
+        &Path::new(TS).join("f03_twin"),
+        &["--format", "json"],
+        0,
+    );
+    let base: Value = serde_json::from_str(&base_json).unwrap();
+    let id = base["obligations"][0]["id"].as_str().unwrap();
+    let ev_id = base["obligations"][0]["evidence"][0]["id"]
+        .as_str()
+        .unwrap();
+
+    // (a) Unknown item with empty or missing unknown_causes.
+    let mut empty_unknown = base.clone();
+    empty_unknown["obligations"][0]["evidence"][0]["class"] = json!("Unknown");
+    empty_unknown["obligations"][0]["evidence"][0]["unknown_causes"] = json!([]);
+    let empty_unknown_path = save(&empty_unknown.to_string());
+    for args in [&[id][..], &[id, "--format", "json"]] {
+        let err = run("witness", &empty_unknown_path, args, 2);
+        assert!(err.contains("unknown_causes"), "{err}");
+        assert!(err.contains(ev_id), "{err}");
+        assert!(!err.contains("none recorded"), "{err}");
+    }
+    let mut missing_unknown = empty_unknown;
+    missing_unknown["obligations"][0]["evidence"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("unknown_causes");
+    let err = run("witness", &save(&missing_unknown.to_string()), &[id], 2);
+    assert!(err.contains("unknown_causes"), "{err}");
+    assert!(err.contains(ev_id), "{err}");
+    assert!(!err.contains("none recorded"), "{err}");
+
+    // (b) Path witness step whose `at` is a number (123) instead of a string.
+    let mut bad_at = base.clone();
+    bad_at["obligations"][0]["evidence"][0]["path_witness"]["steps"][0]["at"] = json!(123);
+    let bad_at_path = save(&bad_at.to_string());
+    for args in [&[id][..], &[id, "--format", "json"]] {
+        let err = run("witness", &bad_at_path, args, 2);
+        assert!(err.contains("path_witness"), "{err}");
+        assert!(err.contains("at"), "{err}");
+        assert!(err.contains(ev_id), "{err}");
+        assert!(!err.contains("none recorded"), "{err}");
+    }
+
+    // (c) Unsupported report schema.
+    let project = run(
+        "analyze",
+        &Path::new(TS).join("../universal/mixed"),
+        &["--format", "json"],
+        0,
+    );
+    let err = run("witness", &save(&project), &[id], 2);
+    assert!(err.contains("veryn.analysis/1"), "{err}");
+    assert!(!err.contains("none recorded"), "{err}");
+
+    // (d) Synthetic reversed-step report from f03_twin: preserves report order (kills mW2).
+    let mut reversed = base.clone();
+    reversed["obligations"][0]["evidence"][0]["path_witness"]["steps"]
+        .as_array_mut()
+        .unwrap()
+        .reverse();
+    let rev_out = run("witness", &save(&reversed.to_string()), &[id], 0);
+    assert!(
+        rev_out.contains(
+            "path witness:\n  1. src/workspace.ts:9:9 no derivation for ws#0.id@0\n  2. src/workspace.ts:7:7 branch false\n"
+        ),
+        "{rev_out}"
+    );
+}
+
+#[test]
+fn witness_rejects_ambiguous_or_missing_prefix() {
+    let path = save(&report(12).to_string());
+    for id in ["b3:00000000", "b3:ffffffff", "b3:0000000"] {
+        let err = run("witness", &path, &[id], 2);
+        assert!(err.contains(&format!("b3:{:064x}", 0)));
+        assert!(!err.contains(&format!("b3:{:064x}", 10)));
+        assert_eq!(err.matches("b3:00000000").count(), 10);
+    }
+    run("witness", &save(&report(1).to_string()), &["b3:0000000"], 2);
+    let bad_fmt = run("witness", &path, &["b3:00000000", "--format", "xml"], 64);
+    assert!(bad_fmt.starts_with("usage:"), "{bad_fmt}");
+}
+
+#[test]
+fn witness_marks_report_source() {
+    let json = run(
+        "analyze",
+        &Path::new(TS).join("f03_twin"),
+        &["--format", "json"],
+        0,
+    );
+    let path = save(&json);
+    let id = "b3:272884bc";
+    let caveat = format!(
+        "{} (a report file; it is not checked against the current tree)",
+        path.display()
+    );
+    let text = run("witness", &path, &[id], 0);
+    assert!(
+        text.ends_with(&format!("source: {caveat}\n")),
+        "missing source line: {text}"
+    );
+    let json_out = run("witness", &path, &[id, "--format", "json"], 0);
+    let parsed: Value = serde_json::from_str(&json_out).unwrap();
+    assert_eq!(parsed["source_note"], json!(caveat));
+}
+
+#[test]
+fn witness_prints_every_evidence_item_in_order() {
+    let mut doc = report(1);
+    doc["obligations"][0]["evidence"] = json!([
+        {
+            "id": "b3:ev9",
+            "class": "StaticCandidate",
+            "checker": "perm-dataflow/0",
+            "unknown_causes": ["Timeout"]
+        },
+        {
+            "id": "b3:ev1",
+            "class": "Unknown",
+            "checker": "perm-dataflow/0",
+            "unknown_causes": ["DynamicCall"]
+        }
+    ]);
+    let path = save(&doc.to_string());
+    let id = format!("b3:{:064x}", 0);
+    let expected = format!(
+        "id: {id}
+state: Resolved:StaticCandidate
+evidence: b3:ev9 class: StaticCandidate checker: perm-dataflow/0
+path witness:
+  none recorded
+fact origins:
+  none recorded
+near misses:
+  none recorded
+unknown causes:
+  Timeout
+reproduction:
+  none recorded
+evidence: b3:ev1 class: Unknown checker: perm-dataflow/0
+path witness:
+  none recorded
+fact origins:
+  none recorded
+near misses:
+  none recorded
+unknown causes:
+  DynamicCall
+reproduction:
+  none recorded
+source: {} (a report file; it is not checked against the current tree)
+",
+        path.display()
+    );
+    assert_eq!(run("witness", &path, &[&id], 0), expected);
+}
