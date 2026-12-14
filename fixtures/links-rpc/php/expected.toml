@@ -1,0 +1,157 @@
+schema = "veryn.links-rpc-fixture/0"
+
+[[rpc_server]]
+service = "DocService"
+method = "GetDoc"
+at = "ambiguous.php:7:5"
+status = "static"
+cause = ""
+
+[[rpc_server]]
+service = "DocService"
+method = "GetDoc"
+at = "rpc.php:10:5"
+status = "static"
+cause = ""
+
+[[rpc_server]]
+service = "DocService"
+method = "ListDocs"
+at = "rpc.php:11:5"
+status = "static"
+cause = ""
+
+[[rpc_server]]
+service = "DocService"
+method = "DeleteDoc"
+at = "rpc.php:15:5"
+status = "unknown"
+cause = "UnresolvedRegistration"
+
+[[rpc_client]]
+service = "DocService"
+method = "GetDoc"
+at = "rpc.php:26:5"
+status = "static"
+cause = ""
+
+[[rpc_client]]
+service = "DocService"
+method = "ListDocs"
+at = "rpc.php:27:5"
+status = "static"
+cause = ""
+
+[[rpc_client]]
+service = "DocService"
+method = "DeleteDoc"
+at = "rpc.php:28:5"
+status = "static"
+cause = ""
+
+[[rpc_client]]
+service = "UserService"
+method = "GetDoc"
+at = "rpc.php:29:5"
+status = "static"
+cause = ""
+
+[[rpc_client]]
+service = "DocService"
+method = ""
+at = "rpc.php:30:5"
+status = "unknown"
+cause = "DynamicMethod"
+
+[[producer]]
+topic = "doc.created"
+at = "events.php:12:5"
+status = "static"
+cause = ""
+
+[[producer]]
+topic = "doc.archived"
+at = "events.php:13:5"
+status = "static"
+cause = ""
+
+[[producer]]
+topic = "doc.create"
+at = "events.php:14:5"
+status = "static"
+cause = ""
+
+[[producer]]
+topic = ""
+at = "events.php:15:5"
+status = "unknown"
+cause = "DynamicTopic"
+
+[[consumer]]
+topic = "doc.created"
+at = "events.php:19:5"
+status = "static"
+cause = ""
+
+[[consumer]]
+topic = "doc.created"
+at = "events.php:20:5"
+status = "static"
+cause = ""
+
+[[consumer]]
+topic = ""
+at = "events.php:21:5"
+status = "unknown"
+cause = "PatternTopic"
+
+[[link]]
+kind = "topic"
+from = "events.php:12:5"
+to = "events.php:19:5"
+key = "doc.created"
+status = "linked"
+
+[[link]]
+kind = "topic"
+from = "events.php:12:5"
+to = "events.php:20:5"
+key = "doc.created"
+status = "linked"
+
+[[link]]
+kind = "rpc"
+from = "rpc.php:26:5"
+to = "ambiguous.php:7:5"
+key = "DocService/GetDoc"
+status = "ambiguous"
+
+[[link]]
+kind = "rpc"
+from = "rpc.php:26:5"
+to = "rpc.php:10:5"
+key = "DocService/GetDoc"
+status = "ambiguous"
+
+[[link]]
+kind = "rpc"
+from = "rpc.php:27:5"
+to = "rpc.php:11:5"
+key = "DocService/ListDocs"
+status = "linked"
+
+[[unmatched]]
+kind = "topic"
+from = "events.php:13:5"
+
+[[unmatched]]
+kind = "topic"
+from = "events.php:14:5"
+
+[[unmatched]]
+kind = "rpc"
+from = "rpc.php:28:5"
+
+[[unmatched]]
+kind = "rpc"
+from = "rpc.php:29:5"

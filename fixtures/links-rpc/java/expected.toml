@@ -1,0 +1,150 @@
+schema = "veryn.links-rpc-fixture/0"
+
+[[rpc_server]]
+service = "DocService"
+method = "GetDoc"
+at = "Ambiguous.java:9:5"
+status = "static"
+cause = ""
+
+[[rpc_server]]
+service = "DocService"
+method = "GetDoc"
+at = "Rpc.java:12:5"
+status = "static"
+cause = ""
+
+[[rpc_server]]
+service = "DocService"
+method = "ListDocs"
+at = "Rpc.java:13:5"
+status = "static"
+cause = ""
+
+[[rpc_server]]
+service = "DocService"
+method = "DeleteDoc"
+at = "Rpc.java:17:5"
+status = "unknown"
+cause = "UnresolvedRegistration"
+
+[[rpc_client]]
+service = "DocService"
+method = "GetDoc"
+at = "Rpc.java:31:9"
+status = "static"
+cause = ""
+
+[[rpc_client]]
+service = "DocService"
+method = "ListDocs"
+at = "Rpc.java:32:9"
+status = "static"
+cause = ""
+
+[[rpc_client]]
+service = "DocService"
+method = "DeleteDoc"
+at = "Rpc.java:33:9"
+status = "static"
+cause = ""
+
+[[rpc_client]]
+service = "UserService"
+method = "GetDoc"
+at = "Rpc.java:34:9"
+status = "static"
+cause = ""
+
+[[producer]]
+topic = "doc.created"
+at = "Events.java:11:9"
+status = "static"
+cause = ""
+
+[[producer]]
+topic = "doc.archived"
+at = "Events.java:12:9"
+status = "static"
+cause = ""
+
+[[producer]]
+topic = "doc.create"
+at = "Events.java:13:9"
+status = "static"
+cause = ""
+
+[[producer]]
+topic = ""
+at = "Events.java:14:9"
+status = "unknown"
+cause = "DynamicTopic"
+
+[[consumer]]
+topic = "doc.created"
+at = "Events.java:18:5"
+status = "static"
+cause = ""
+
+[[consumer]]
+topic = "doc.created"
+at = "Events.java:21:5"
+status = "static"
+cause = ""
+
+[[consumer]]
+topic = ""
+at = "Events.java:24:5"
+status = "unknown"
+cause = "PatternTopic"
+
+[[link]]
+kind = "topic"
+from = "Events.java:11:9"
+to = "Events.java:18:5"
+key = "doc.created"
+status = "linked"
+
+[[link]]
+kind = "topic"
+from = "Events.java:11:9"
+to = "Events.java:21:5"
+key = "doc.created"
+status = "linked"
+
+[[link]]
+kind = "rpc"
+from = "Rpc.java:31:9"
+to = "Ambiguous.java:9:5"
+key = "DocService/GetDoc"
+status = "ambiguous"
+
+[[link]]
+kind = "rpc"
+from = "Rpc.java:31:9"
+to = "Rpc.java:12:5"
+key = "DocService/GetDoc"
+status = "ambiguous"
+
+[[link]]
+kind = "rpc"
+from = "Rpc.java:32:9"
+to = "Rpc.java:13:5"
+key = "DocService/ListDocs"
+status = "linked"
+
+[[unmatched]]
+kind = "topic"
+from = "Events.java:12:9"
+
+[[unmatched]]
+kind = "topic"
+from = "Events.java:13:9"
+
+[[unmatched]]
+kind = "rpc"
+from = "Rpc.java:33:9"
+
+[[unmatched]]
+kind = "rpc"
+from = "Rpc.java:34:9"
