@@ -578,13 +578,21 @@ fn entrypoint(entry: &Reader<'_>) -> Result<Entrypoint> {
     entry.only(&["match", "principal", "context"])?;
 
     let target = entry.table("match")?;
-    target.only(&["file", "export", "symbol"])?;
+    target.only(&["file", "export", "symbol", "disambiguator"])?;
     let file_text = target.text("file")?;
     let file = RepoPath::new(file_text).map_err(|reason| PolicyError::InvalidPath {
         at: target.path("file"),
         value: file_text.to_owned(),
         reason,
     })?;
+    let disambiguator = target.optional_index("disambiguator")?;
+    if disambiguator.is_some() && target.optional("export").is_some() {
+        // Only a symbol can be shared by sibling functions.
+        return Err(PolicyError::UnknownKey {
+            at: target.at.clone(),
+            key: "disambiguator".to_owned(),
+        });
+    }
     let target = match (target.optional("export"), target.optional("symbol")) {
         (Some(name), None) => EntryTarget::Export(non_empty(name, &target.path("export"))?.into()),
         (None, Some(name)) => EntryTarget::Symbol(non_empty(name, &target.path("symbol"))?.into()),
@@ -606,6 +614,7 @@ fn entrypoint(entry: &Reader<'_>) -> Result<Entrypoint> {
     Ok(Entrypoint {
         file,
         target,
+        disambiguator,
         principal,
         context: entry.context()?,
     })
