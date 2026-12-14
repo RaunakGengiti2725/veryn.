@@ -288,7 +288,11 @@ fn java_table_equals_admitted_set() {
         (
             "method_invocation",
             Kind::Call,
-            vec![("name", Callee, true), ("arguments", Arguments, true)],
+            vec![
+                ("object", Receiver, false),
+                ("name", Callee, true),
+                ("arguments", Arguments, true),
+            ],
         ),
         ("argument_list", Kind::Arguments, vec![]),
         (
@@ -412,15 +416,15 @@ fn java_rejected_families_unsupported() {
 
 #[test]
 fn java_receiver_and_operand_gates() {
-    for (src, pins) in [
-        ("ws.save(x);", "method_invocation@0..10"),
-        (
-            "ws.<T>save(x);",
-            "method_invocation@0..13 type_arguments@3..6 <@3..4 type_identifier@4..5 >@5..6",
-        ),
-    ] {
-        rejected(src, "method_invocation", pins);
-    }
+    assert_eq!(
+        sequence(&mapped("ws.save(x);")),
+        "Module/Root Transparent/Statement Call/Value Member/Callee Name/Receiver Trivia/Token Name/Property Arguments/Arguments Trivia/Token Name/Argument Trivia/Token Trivia/Token"
+    );
+    rejected(
+        "ws.<T>save(x);",
+        "method_invocation",
+        "method_invocation@0..13 type_arguments@3..6 <@3..4 type_identifier@4..5 >@5..6",
+    );
     for src in ["sink(new A());", "sink(ws.save(x));"] {
         let l = lowered(src);
         assert!(!l.gaps.is_empty(), "{src}");

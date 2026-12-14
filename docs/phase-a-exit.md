@@ -50,7 +50,7 @@ What would show it fails: The share of sink obligations marked `Unknown` in real
 
 Evidence: `docs/stats.md` describes the counts; the [evidence index](evidence.md) tracks the separate measurement on real handlers.
 
-Result: PENDING(unknown-rate-on-real-handlers): Record the total sink obligations, the Unknown share by cause and the comparison with the threshold.
+Result: Measured on commit bda711b113fe2b38873e61b36713a52117d83c09, macos/aarch64, Rust 1.100.1, 2026-12-14 UTC. `veryn analyze <repository> --coverage --format json` on one TypeScript HTTP API service (72 source files), with a policy written for that service and frozen before the first run, reported 94 sink obligations inside route handler closures: 83 Unknown (88.3 percent), 11 StaticCandidate and 0 EstablishedUnderModel, plus 79 obligations outside handler closures, all Unknown. That share is above the 40 percent threshold and above the 25 percent stretch target. 44 of the 83 list UnsupportedSql, and all 44 use SQL outside the Phase A subset, so the share cannot fall below 46.8 percent on this service until that subset grows. Counts by cause are in `docs/unknown-rate-real.md`.
 
 ## Language-neutral IR
 
@@ -73,14 +73,14 @@ Result: Measured on commit bda711b113fe2b38873e61b36713a52117d83c09, macos/aarch
 - Fixture matrix: `fixtures/conformance/matrix.tsv`
 - Determinism report: `docs/determinism.md`
 - Identity stability report: `docs/identity-churn.md`
-- Unknown rate on real handlers: PENDING(evidence-before-phase-b)
+- Unknown rate on real handlers: counts by cause on one TypeScript service, in `docs/unknown-rate-real.md`
 - Depth measurements on synthetic fixtures: `crates/veryn-verify/tests/shared_depth_e2e.rs`
 - Cold throughput baseline: `docs/cold-baseline.md`
 - IR version: `docs/versions.md`
 - Summary version: `docs/versions.md`
 - Report schema: `docs/report-format.md`
 - Per-version summary goldens for recursive functions: `crates/veryn-verify/tests/interproc/fixture4/golden`
-- Project risk register (kept outside this repository): PENDING(evidence-before-phase-b)
+- Project risk register (kept outside this repository): reviewed at the end of this phase on 2026-12-14, not published; see `docs/evidence.md`
 
 ## Launch bar
 

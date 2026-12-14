@@ -626,7 +626,6 @@ mod tests {
                 JAVA,
                 "obj.run(inner()); plain();",
                 &[
-                    Role::Receiver,
                     Role::Callee,
                     Role::Arguments,
                     Role::Callee,
@@ -663,6 +662,26 @@ mod tests {
                 .map(|op| op.role)
                 .collect();
             assert_eq!(roles, expected);
+            if a.grammar == Grammar::Java {
+                let members: Vec<_> = ops
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, op)| op.kind == Kind::Member)
+                    .collect();
+                assert_eq!(members.len(), 1);
+                let (id, member) = members[0];
+                assert_eq!(member.role, Role::Callee);
+                let call = member.parent.unwrap();
+                assert_eq!(ops[call].kind, Kind::Call);
+                let operands = |parent| {
+                    ops.iter()
+                        .filter(|o| o.parent == Some(parent) && o.role != Role::Token)
+                        .map(|o| o.role)
+                        .collect::<Vec<_>>()
+                };
+                assert_eq!(operands(call), [Role::Callee, Role::Arguments]);
+                assert_eq!(operands(id), [Role::Receiver, Role::Property]);
+            }
         }
     }
 
