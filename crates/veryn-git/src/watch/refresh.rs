@@ -1,31 +1,21 @@
-//! Reading the root: a full capture, or a look at single paths.
+//! Reading the root: a full capture ([`full`]), or a walk to single paths ([`paths`]).
 //!
-//! [`full`] is directory capture plus link texts, the same two reads git capture makes.
-//! [`paths`] repeats capture's rules for one non-directory entry at a time. It is never
-//! cleverer than capture: it answers only where what it reads proves that the result
-//! equals a fresh capture, and otherwise returns `None`, on which the caller runs
-//! [`full`]. What it requires before it answers:
+//! The walk is never cleverer than capture. It answers only what its reads prove
+//! equal to a fresh capture and otherwise returns `None`, on which the caller runs a
+//! full capture. It hands over when:
+//! - the root as given no longer resolves to the watcher's root, or the policy file
+//!   is gone, has appeared, or is not a regular file with one name;
+//! - a tracked item is missing from a directory on the way and is not pending;
+//! - a segment resolves without being listed under exactly its bytes (another case
+//!   or Unicode normal form), or a segment on the way is a symlink or a file;
+//! - the path is a directory, unless excluded and tracked as such; or lies below a
+//!   tracked non-directory; or below an excluded directory that is not tracked, or
+//!   is there another way to a listed file (a second hard link, a symlink into the
+//!   root);
+//! - the path is anything but a regular file with one name that is not the policy
+//!   file, or it cannot be read.
 //!
-//! - The root is still the real directory the watcher was made for, and the root the
-//!   caller gave still resolves to it.
-//! - The policy file, if one is tracked, is still a regular file with one name; if
-//!   none is tracked, none has appeared under any spelling.
-//! - Every directory above a pending path is a real directory whose name is, byte
-//!   for byte, in the listing of its parent. A name that resolves without being
-//!   listed is another spelling (case, Unicode normal form) or a way through a
-//!   symlink: the file meant is unknown.
-//! - Every tracked item directly in a directory that is looked into is still listed
-//!   there, or is itself pending. A deletion reported under another spelling leaves
-//!   exactly this trace.
-//! - A pending path that exists is not a directory (its subtree is unknown), is not
-//!   the policy file under another name (same device and inode), has no second hard
-//!   link (a write through the other name changes it without an event for this one),
-//!   and has no tracked non-directory above it.
-//! - A path below an excluded directory name is clean only if that directory is, by
-//!   the same exact-listing rule, a real directory already tracked as excluded.
-//!
-//! On a platform without inode numbers and link counts none of this can be shown, so
-//! there every reconcile is a full capture.
+//! On a platform without inode numbers every reconcile is a full capture.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, Metadata};
@@ -39,7 +29,7 @@ use veryn_core::snapshot::{CapturedPath, ProjectEntry, ProjectSnapshot, Route, S
 use veryn_store::capture::{self, CaptureError, ProjectOptions};
 
 use super::changes::ChangeSet;
-use crate::overlay::{LinkTarget, LinkTargets, MAX_LINK_TARGET_BYTES};
+use crate::overlay::LinkTargets;
 
 /// One capture of the root: the snapshot and the text of its symlinks.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -189,39 +179,8 @@ pub(super) fn policy_matches(target: &Target<'_>, tracked: &Tracked) -> bool {
 pub(super) fn full(target: &Target<'_>) -> Result<Tracked, CaptureError> {
     root_is_current(target)?;
     let snapshot = capture::project(target.root, target.policy, target.options)?;
-    let links = read_links(target.root, &snapshot);
+    let links = crate::capture::read_links(target.root, &snapshot);
     Ok(Tracked { snapshot, links })
-}
-
-/// The text of every symlink the snapshot lists, read as git capture reads it
-/// (`capture::read_links` of this crate): never followed, and no text for a link whose
-/// directory no longer resolves inside the root, that is gone, or whose text is too
-/// long.
-fn read_links(root: &Path, snapshot: &ProjectSnapshot) -> LinkTargets {
-    let mut links = LinkTargets::new();
-    for (path, entry) in snapshot.entries() {
-        if !matches!(entry, ProjectEntry::Symlink(_)) {
-            continue;
-        }
-        let link = root.join(path.as_str());
-        let inside = link
-            .parent()
-            .and_then(|parent| fs::canonicalize(parent).ok())
-            .is_some_and(|parent| parent.starts_with(root));
-        if !inside {
-            continue;
-        }
-        if let Some(target) = read_link(&link) {
-            links.insert(path.clone(), target);
-        }
-    }
-    links
-}
-
-fn read_link(link: &Path) -> Option<LinkTarget> {
-    let target = fs::read_link(link).ok()?;
-    let text = target.as_os_str().as_encoded_bytes();
-    (text.len() as u64 <= MAX_LINK_TARGET_BYTES).then(|| LinkTarget::new(text))
 }
 
 /// The entries of a full capture that the next reconcile must look at again without

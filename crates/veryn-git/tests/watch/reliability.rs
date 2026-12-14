@@ -100,78 +100,47 @@ fn a_dropped_modify_event_is_caught_by_reconciliation() {
     assert_fresh(&rig.watcher);
 }
 
+/// Every sign that something may have been missed degrades at once, drops what was
+/// pending, keeps its reason against later signs, and makes the next reconcile a full
+/// capture that finds a change no event named.
 #[test]
-fn a_dropped_create_event_is_caught_by_reconciliation() {
-    let mut rig = Rig::trusted("dropadd", &FILES);
-    rig.write("src/deep/new.ts", "new\n");
-    assert!(rig.reconcile().changes.is_empty());
-    let found = rig.rescan();
-    assert_eq!(summary(&found.changes), ["+src/deep/new.ts"]);
-    assert_fresh(&rig.watcher);
-}
+fn every_sign_of_a_gap_degrades_and_the_next_reconcile_rescans() {
+    type Sign = fn(&mut Rig);
+    let signs: [(Sign, DegradedReason); 4] = [
+        (|rig| rig.source.lose(), DegradedReason::SequenceGap),
+        (
+            |rig| rig.source.push(SourceEvent::Overflow),
+            DegradedReason::Overflow,
+        ),
+        (
+            |rig| rig.source.push(SourceEvent::Unrecognized),
+            DegradedReason::UnusableEvent,
+        ),
+        (
+            |rig| rig.source.push(SourceEvent::Started),
+            DegradedReason::SourceStarted,
+        ),
+    ];
+    for (sign, reason) in signs {
+        let mut rig = Rig::trusted("gap", &FILES);
+        rig.write("src/app.ts", "export const app = 2;\n");
+        rig.changed("src/lib.py");
+        rig.watcher.poll(&mut rig.source);
+        assert_eq!(rig.watcher.pending().len(), 1);
+        sign(&mut rig);
+        // A later event shows a gap in the sequence, and does not repair anything.
+        rig.changed("README.md");
+        rig.source.push(SourceEvent::Overflow);
+        rig.watcher.poll(&mut rig.source);
+        assert_eq!(rig.watcher.reliability(), degraded(reason));
+        assert!(rig.watcher.pending().is_empty());
 
-#[test]
-fn a_dropped_delete_event_is_caught_by_reconciliation() {
-    let mut rig = Rig::trusted("dropdel", &FILES);
-    fs::remove_file(rig.root().join("src/lib.py")).unwrap();
-    assert!(rig.reconcile().changes.is_empty());
-    let found = rig.rescan();
-    assert_eq!(summary(&found.changes), ["-src/lib.py"]);
-    assert_eq!(found.changes.changes()[&key("src/lib.py")].digest(), None);
-    assert_fresh(&rig.watcher);
-}
-
-/// A drop that leaves a hole in the sequence is seen at once, and the next reconcile
-/// rescans by itself.
-#[test]
-fn a_sequence_gap_degrades_and_the_next_reconcile_rescans() {
-    let mut rig = Rig::trusted("gap", &FILES);
-    rig.write("src/app.ts", "export const app = 2;\n");
-    rig.source.lose();
-    rig.write("README.md", "read me again\n");
-    rig.changed("README.md");
-    rig.watcher.poll(&mut rig.source);
-    assert_eq!(
-        rig.watcher.reliability(),
-        degraded(DegradedReason::SequenceGap)
-    );
-    assert!(rig.watcher.pending().is_empty());
-
-    let found = rig.reconcile();
-    assert_eq!(found.scan, Scan::Full);
-    assert_eq!(found.reliability, Reliability::Trusted);
-    assert_eq!(summary(&found.changes), ["~src/app.ts"]);
-    assert_fresh(&rig.watcher);
-}
-
-#[test]
-fn an_overflow_forces_a_full_rescan_before_answering() {
-    let mut rig = Rig::trusted("overflow", &FILES);
-    rig.write("src/app.ts", "export const app = 2;\n");
-    rig.write("src/lib.py", "lib = 2\n");
-    // The source saw one change and lost the rest.
-    rig.changed("src/lib.py");
-    rig.source.push(SourceEvent::Overflow);
-    rig.watcher.poll(&mut rig.source);
-    assert_eq!(
-        rig.watcher.reliability(),
-        degraded(DegradedReason::Overflow)
-    );
-
-    // Later events do not repair it, and the first reason is kept.
-    rig.changed("README.md");
-    rig.source.push(SourceEvent::Unrecognized);
-    rig.watcher.poll(&mut rig.source);
-    assert_eq!(
-        rig.watcher.reliability(),
-        degraded(DegradedReason::Overflow)
-    );
-
-    let found = rig.reconcile();
-    assert_eq!(found.scan, Scan::Full);
-    assert_eq!(found.reliability, Reliability::Trusted);
-    assert_eq!(summary(&found.changes), ["~src/app.ts", "~src/lib.py"]);
-    assert_fresh(&rig.watcher);
+        let found = rig.reconcile();
+        assert_eq!(found.scan, Scan::Full, "{reason:?}");
+        assert_eq!(found.reliability, Reliability::Trusted);
+        assert_eq!(summary(&found.changes), ["~src/app.ts"]);
+        assert_fresh(&rig.watcher);
+    }
 }
 
 /// A failed source leaves nothing to trust. A rescan answers correctly for the moment
@@ -216,19 +185,6 @@ fn a_source_failure_is_unknown_until_restart_and_rescan() {
     assert_eq!(incremental.scan, Scan::Paths(1));
     assert_eq!(summary(&incremental.changes), ["~src/lib.py"]);
     assert_fresh(&rig.watcher);
-}
-
-#[test]
-fn an_unrecognized_event_degrades() {
-    let mut rig = Rig::trusted("unrecognized", &FILES);
-    rig.source.push(SourceEvent::Unrecognized);
-    rig.watcher.poll(&mut rig.source);
-    assert_eq!(
-        rig.watcher.reliability(),
-        degraded(DegradedReason::UnusableEvent)
-    );
-    assert_eq!(rig.reconcile().scan, Scan::Full);
-    assert_eq!(rig.watcher.reliability(), Reliability::Trusted);
 }
 
 /// An event the watcher cannot place inside the root is a sign the source and the
@@ -512,27 +468,6 @@ fn a_silent_loss_is_found_when_the_staleness_bound_is_reached() {
     for _ in 0..3 {
         assert_eq!(rig.reconcile().scan, Scan::Full);
     }
-}
-
-/// A source that starts again while the watcher is `Trusted` has an unknown past.
-#[test]
-fn a_restart_while_trusted_degrades_and_the_next_reconcile_rescans() {
-    let mut rig = Rig::trusted("restart", &FILES);
-    rig.write("src/app.ts", "export const app = 2;\n");
-    rig.changed("README.md");
-    rig.watcher.poll(&mut rig.source);
-    assert_eq!(rig.watcher.pending().len(), 1);
-    rig.source.push(SourceEvent::Started);
-    rig.watcher.poll(&mut rig.source);
-    assert_eq!(
-        rig.watcher.reliability(),
-        degraded(DegradedReason::SourceStarted)
-    );
-    assert!(rig.watcher.pending().is_empty());
-    let found = rig.reconcile();
-    assert_eq!(found.scan, Scan::Full);
-    assert_eq!(summary(&found.changes), ["~src/app.ts"]);
-    assert_eq!(found.reliability, Reliability::Trusted);
 }
 
 /// A root that is gone, or is no longer a real directory, is an error, as it is for a

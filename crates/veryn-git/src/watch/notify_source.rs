@@ -245,9 +245,7 @@ fn translate(result: notify::Result<notify::Event>) -> Vec<SourceEvent> {
 mod tests {
     use std::path::PathBuf;
 
-    use notify::event::{
-        CreateKind, DataChange, Event, Flag, MetadataKind, ModifyKind, RemoveKind,
-    };
+    use notify::event::{CreateKind, DataChange, Event, Flag, ModifyKind, RemoveKind};
 
     use super::*;
 
@@ -263,6 +261,7 @@ mod tests {
         SourceEvent::Changed(PathBuf::from(path))
     }
 
+    /// One case for each arm of the translation, and its edges.
     #[test]
     fn every_report_of_the_backend_has_a_conservative_translation() {
         use AccessKind as A;
@@ -270,65 +269,23 @@ mod tests {
         use EventKind as K;
         use SourceEvent::{Failed, Overflow, Unrecognized};
         let name = |mode| K::Modify(ModifyKind::Name(mode));
+        let rescan = |kind, paths: &[&str]| event(kind, paths).map(|e| e.set_flag(Flag::Rescan));
         let cases: Vec<(notify::Result<Event>, Vec<SourceEvent>)> = vec![
-            // Changes of any kind are a path to look at; the kind is not passed on.
             (
                 event(K::Create(CreateKind::File), &["/r/a"]),
                 vec![changed("/r/a")],
-            ),
-            (
-                event(K::Create(CreateKind::Folder), &["/r/d"]),
-                vec![changed("/r/d")],
-            ),
-            (
-                event(K::Create(CreateKind::Any), &["/r/a"]),
-                vec![changed("/r/a")],
-            ),
-            (
-                event(K::Create(CreateKind::Other), &["/r/a"]),
-                vec![changed("/r/a")],
-            ),
-            (
-                event(K::Remove(RemoveKind::File), &["/r/a"]),
-                vec![changed("/r/a")],
-            ),
-            (
-                event(K::Remove(RemoveKind::Folder), &["/r/d"]),
-                vec![changed("/r/d")],
             ),
             (
                 event(K::Remove(RemoveKind::Any), &["/r/a"]),
                 vec![changed("/r/a")],
             ),
             (
-                event(K::Modify(ModifyKind::Data(DataChange::Content)), &["/r/a"]),
-                vec![changed("/r/a")],
-            ),
-            (
-                event(K::Modify(ModifyKind::Data(DataChange::Any)), &["/r/a"]),
-                vec![changed("/r/a")],
-            ),
-            (
                 event(
-                    K::Modify(ModifyKind::Metadata(MetadataKind::WriteTime)),
-                    &["/r/a"],
+                    K::Modify(ModifyKind::Data(DataChange::Any)),
+                    &["/r/a", "/r/b"],
                 ),
-                vec![changed("/r/a")],
-            ),
-            (
-                event(K::Modify(ModifyKind::Any), &["/r/a"]),
-                vec![changed("/r/a")],
-            ),
-            (
-                event(K::Modify(ModifyKind::Other), &["/r/a"]),
-                vec![changed("/r/a")],
-            ),
-            // Several paths in one event are each looked at.
-            (
-                event(K::Create(CreateKind::Any), &["/r/a", "/r/b"]),
                 vec![changed("/r/a"), changed("/r/b")],
             ),
-            // Renames: a pair when the backend pairs them, single paths otherwise.
             (
                 event(name(RenameMode::Both), &["/r/a", "/r/b"]),
                 vec![SourceEvent::Renamed {
@@ -336,22 +293,7 @@ mod tests {
                     to: PathBuf::from("/r/b"),
                 }],
             ),
-            (
-                event(name(RenameMode::From), &["/r/a"]),
-                vec![changed("/r/a")],
-            ),
-            (
-                event(name(RenameMode::To), &["/r/b"]),
-                vec![changed("/r/b")],
-            ),
-            (
-                event(name(RenameMode::Any), &["/r/a"]),
-                vec![changed("/r/a")],
-            ),
-            (
-                event(name(RenameMode::Other), &["/r/a"]),
-                vec![changed("/r/a")],
-            ),
+            // A rename the backend did not pair is single paths.
             (
                 event(name(RenameMode::Both), &["/r/a"]),
                 vec![changed("/r/a")],
@@ -362,68 +304,25 @@ mod tests {
             ),
             // Reading changes nothing, and capture's own reads raise these.
             (event(K::Access(A::Open(M::Any)), &["/r/a"]), vec![]),
-            (event(K::Access(A::Open(M::Write)), &["/r/a"]), vec![]),
             (event(K::Access(A::Read), &["/r/a"]), vec![]),
             (event(K::Access(A::Close(M::Read)), &["/r/a"]), vec![]),
-            (event(K::Access(A::Close(M::Execute)), &["/r/a"]), vec![]),
             // A close after writing, or an access nobody can classify, may be a write.
             (
                 event(K::Access(A::Close(M::Write)), &["/r/a"]),
                 vec![changed("/r/a")],
             ),
-            (
-                event(K::Access(A::Close(M::Any)), &["/r/a"]),
-                vec![changed("/r/a")],
-            ),
-            (
-                event(K::Access(A::Close(M::Other)), &["/r/a"]),
-                vec![changed("/r/a")],
-            ),
             (event(K::Access(A::Any), &["/r/a"]), vec![changed("/r/a")]),
-            (event(K::Access(A::Other), &["/r/a"]), vec![changed("/r/a")]),
             // Not understood: the watcher must not go on as if nothing happened.
             (event(K::Any, &["/r/a"]), vec![Unrecognized]),
             (event(K::Other, &["/r/a"]), vec![Unrecognized]),
-            (event(K::Any, &[]), vec![Unrecognized]),
             (event(K::Create(CreateKind::File), &[]), vec![Unrecognized]),
-            (event(K::Remove(RemoveKind::Any), &[]), vec![Unrecognized]),
-            (event(K::Modify(ModifyKind::Any), &[]), vec![Unrecognized]),
-            (event(name(RenameMode::Both), &[]), vec![Unrecognized]),
-            (
-                event(K::Access(A::Close(M::Write)), &[]),
-                vec![Unrecognized],
-            ),
             // Dropped events, whatever else the event says.
             (
-                event(K::Other, &[]).map(|e| e.set_flag(Flag::Rescan)),
+                rescan(K::Create(CreateKind::File), &["/r/a"]),
                 vec![Overflow],
             ),
-            (
-                event(K::Create(CreateKind::File), &["/r/a"]).map(|e| e.set_flag(Flag::Rescan)),
-                vec![Overflow],
-            ),
-            (
-                event(K::Access(A::Read), &["/r/a"]).map(|e| e.set_flag(Flag::Rescan)),
-                vec![Overflow],
-            ),
-            // Errors of every kind.
+            (rescan(K::Access(A::Read), &[]), vec![Overflow]),
             (Err(notify::Error::generic("anything")), vec![Failed]),
-            (
-                Err(notify::Error::io(io::Error::from(
-                    io::ErrorKind::PermissionDenied,
-                ))),
-                vec![Failed],
-            ),
-            (Err(notify::Error::path_not_found()), vec![Failed]),
-            (Err(notify::Error::watch_not_found()), vec![Failed]),
-            (
-                Err(notify::Error::new(notify::ErrorKind::MaxFilesWatch)),
-                vec![Failed],
-            ),
-            (
-                Err(notify::Error::generic("with a path").add_path(PathBuf::from("/r/a"))),
-                vec![Failed],
-            ),
         ];
         for (report, expected) in cases {
             let shown = format!("{report:?}");

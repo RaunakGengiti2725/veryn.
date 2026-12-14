@@ -127,20 +127,14 @@ fn a_policy_file_under_another_normal_form_replaced_by_a_symlink_is_an_error() {
 /// F2. A deletion reported under another spelling of the name. The name in the event
 /// is absent and was never tracked, which proves nothing about the entry that was.
 #[test]
-fn a_deletion_reported_under_another_case_removes_the_entry() {
-    let mut rig = Rig::trusted("f2case", &[("a.py", "a = 1\n"), ("b.py", "b = 1\n")]);
-    fs::remove_file(rig.root().join("a.py")).unwrap();
-    rig.changed("A.py");
-    assert_eq!(summary(&full(&mut rig).changes), ["-a.py"]);
-}
-
-#[test]
-fn a_deletion_reported_under_another_normal_form_removes_the_entry() {
-    let nfc = "\u{e9}.py";
-    let mut rig = Rig::trusted("f2form", &[(nfc, "e = 1\n"), ("b.py", "b = 1\n")]);
-    fs::remove_file(rig.root().join(nfc)).unwrap();
-    rig.changed("e\u{301}.py");
-    assert_eq!(summary(&full(&mut rig).changes), [format!("-{nfc}")]);
+fn a_deletion_reported_under_another_spelling_removes_the_entry() {
+    // Another case, and another Unicode normal form.
+    for (tracked, reported) in [("a.py", "A.py"), ("\u{e9}.py", "e\u{301}.py")] {
+        let mut rig = Rig::trusted("f2", &[(tracked, "a = 1\n"), ("b.py", "b = 1\n")]);
+        fs::remove_file(rig.root().join(tracked)).unwrap();
+        rig.changed(reported);
+        assert_eq!(summary(&full(&mut rig).changes), [format!("-{tracked}")]);
+    }
 }
 
 #[test]
@@ -277,6 +271,18 @@ fn a_hard_linked_file_is_never_answered_by_a_look_at_one_name() {
     assert_eq!(summary(&found.changes), ["~a.py", "-b.py"]);
     assert_fresh(&rig.watcher);
 
+    // N1. A second name that capture never opens: a write through it changes the
+    // source file, and the only event is for the name whose content does not matter.
+    fs::hard_link(rig.root().join("a.py"), rig.root().join("notes.txt")).unwrap();
+    rig.changed("notes.txt");
+    assert_eq!(summary(&full(&mut rig).changes), ["+notes.txt"]);
+    overwrite(&rig.root().join("notes.txt"), "a = 5\n");
+    rig.changed("notes.txt");
+    assert_eq!(summary(&full(&mut rig).changes), ["~a.py"]);
+    fs::remove_file(rig.root().join("notes.txt")).unwrap();
+    rig.changed("notes.txt");
+    rig.reconcile();
+
     // With one name left the file is an ordinary one again.
     rig.write("a.py", "a = 4\n");
     rig.changed("a.py");
@@ -354,48 +360,6 @@ fn a_racy_file_that_was_too_large_is_read_again() {
     assert_eq!(found.scan, Scan::Paths(1));
     assert_eq!(summary(&found.changes), ["~big.py"]);
     assert_eq!(rig.watcher.pending().len(), 1);
-}
-
-/// The root given to the watcher is a symlink that is later pointed elsewhere. A cold
-/// capture of the given path reads the new directory; the watcher must not go on
-/// answering for the old one.
-#[test]
-fn a_given_root_that_resolves_elsewhere_is_an_error() {
-    let rig = Rig::cold("repoint", &[("a.py", "a = 1\n")], WatchLimits::default());
-    let other = rig.beside("other");
-    crate::support::write(&other, "b.py", "b = 1\n");
-    let given = rig.beside("given");
-    symlink(rig.root(), &given).unwrap();
-    let mut watcher = Watcher::new(&given, policy(), options(), WatchLimits::default()).unwrap();
-    watcher.observe(veryn_git::watch::Sequenced {
-        sequence: 0,
-        event: SourceEvent::Started,
-    });
-    watcher.reconcile(later()).unwrap();
-    assert_eq!(watcher.reliability(), Reliability::Trusted);
-
-    fs::remove_file(&given).unwrap();
-    symlink(&other, &given).unwrap();
-    watcher.observe(veryn_git::watch::Sequenced {
-        sequence: 1,
-        event: SourceEvent::Changed("a.py".into()),
-    });
-    let expected = CaptureError::OutsideRoot {
-        path: crate::support::key(""),
-    };
-    assert_eq!(watcher.reconcile(later()), Err(expected.clone()));
-    assert_eq!(
-        watcher.reliability(),
-        Reliability::Unknown(UnknownReason::RescanFailed)
-    );
-    assert_eq!(watcher.rescan(later()), Err(expected));
-
-    // Pointed back, it is the watched directory again.
-    fs::remove_file(&given).unwrap();
-    symlink(rig.root(), &given).unwrap();
-    let found = watcher.reconcile(later()).unwrap();
-    assert_eq!(found.scan, Scan::Full);
-    assert!(found.changes.is_empty());
 }
 
 /// The policy file is replaced by a symlink and the only event is for another path.
@@ -477,21 +441,6 @@ fn overwrite(path: &Path, contents: &str) {
     std::io::Write::write_all(&mut file, contents.as_bytes()).unwrap();
 }
 
-/// N1. The second name of a source file is a file capture never opens. A write
-/// through that name changes the source file, and the only event is for the name
-/// whose content does not matter.
-#[test]
-fn a_second_name_that_is_never_opened_still_hands_over() {
-    let mut rig = Rig::trusted("n1", &[("a.py", "a = 1\n")]);
-    fs::hard_link(rig.root().join("a.py"), rig.root().join("notes.txt")).unwrap();
-    rig.changed("notes.txt");
-    assert_eq!(summary(&full(&mut rig).changes), ["+notes.txt"]);
-
-    overwrite(&rig.root().join("notes.txt"), "a = 2\n");
-    rig.changed("notes.txt");
-    assert_eq!(summary(&full(&mut rig).changes), ["~a.py"]);
-}
-
 /// N2. The second name lies inside an excluded directory. Capture lists nothing
 /// there, but a write there changes a file it does list.
 #[test]
@@ -565,8 +514,15 @@ fn a_given_root_repointed_with_nothing_pending_is_an_error() {
     let expected = CaptureError::OutsideRoot {
         path: crate::support::key(""),
     };
-    assert_eq!(watcher.reconcile(later()), Err(expected));
+    assert_eq!(watcher.reconcile(later()), Err(expected.clone()));
     assert_ne!(watcher.reliability(), Reliability::Trusted);
+    assert_eq!(watcher.rescan(later()), Err(expected));
+    // Pointed back, it is the watched directory again.
+    fs::remove_file(&given).unwrap();
+    symlink(rig.root(), &given).unwrap();
+    let found = watcher.reconcile(later()).unwrap();
+    assert_eq!(found.scan, Scan::Full);
+    assert!(found.changes.is_empty());
 }
 
 /// N5b. The root directory is moved away and another directory is made at its path,

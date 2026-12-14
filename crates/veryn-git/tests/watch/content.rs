@@ -602,39 +602,6 @@ fn another_spelling_of_a_path_never_becomes_an_entry() {
     }
 }
 
-/// The link texts a watcher tracks are those git capture reads for the same worktree.
-#[test]
-fn link_texts_equal_those_of_git_capture() {
-    let mut rig = Rig::trusted("gitlinks", &FILES);
-    let root = rig.root().to_path_buf();
-    symlink("src/app.ts", root.join("link.ts")).unwrap();
-    symlink("/nonexistent/target", root.join("dangling")).unwrap();
-    symlink("../README.md", root.join("src/up.md")).unwrap();
-    for rel in ["link.ts", "dangling", "src/up.md"] {
-        rig.changed(rel);
-    }
-    rig.reconcile();
-
-    let init = Command::new("git")
-        .current_dir(&root)
-        .args(["-c", "init.defaultBranch=main", "init", "-q"])
-        .env_clear()
-        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
-        .env("HOME", &root)
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .status()
-        .expect("the git binary is required by this test and could not be started");
-    assert!(init.success());
-    let git = veryn_git::project(&root, &policy(), &options()).unwrap();
-    assert_eq!(rig.watcher.link_targets(), Some(git.link_targets()));
-    assert_eq!(git.link_targets().len(), 3);
-    // The new `.git` is an excluded directory, found by a rescan.
-    assert_eq!(summary(&rig.rescan().changes), ["+.git"]);
-    assert_eq!(rig.watcher.snapshot(), Some(git.snapshot()));
-    assert_eq!(rig.watcher.link_targets(), Some(git.link_targets()));
-}
-
 /// A symlink has a timestamp too. One retargeted within the racy window is read again
 /// without an event, by the look at single paths as by the full capture.
 #[test]
