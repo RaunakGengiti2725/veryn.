@@ -12,8 +12,10 @@ and applies exactly one context rule. Every case copies its family's `feature`,
 `expected`, `causes` and `evidence` exactly, so a context never changes the
 expected outcome.
 
-Only the TypeScript grammar is bound, with contexts C0 to C8. Python and TSX
-follow in a later batch.
+The corpus binds TypeScript and TSX across contexts C0 to C8. Python follows
+in a later batch. The `tree-sitter/tsx` and `tree-sitter/typescript` lanes run
+byte-identical case bodies, so their credible negatives are not independent
+trials.
 
 ## Files
 
@@ -21,10 +23,14 @@ follow in a later batch.
   expected outcomes.
 - `typescript/cases.ts` holds one exported function per case.
 - `typescript/bindings.toml` binds every case id to its function and sink.
+- `tsx/cases.tsx` appends the inert JSX declaration from the conformance TSX
+  file to the generated TypeScript source.
+- `tsx/bindings.toml` copies the TypeScript bindings with a TSX header,
+  grammar and source filename.
 - `matrix.tsv` is the measured result of every lane on every case.
 
-The first three files are generated from the conformance TypeScript corpus and
-are never edited by hand. Regenerate them with
+The generator builds the first five files from the conformance corpus.
+Do not edit them by hand. Regenerate them with
 `VERYN_BLESS_SOUNDNESS=1 cargo test -p veryn-verify --test soundness_corpus
 soundness_sources_are_generated`, then rerun without the variable. Regenerate
 `matrix.tsv` with `VERYN_BLESS_SOUNDNESS_MATRIX=1 cargo test -p veryn-verify
