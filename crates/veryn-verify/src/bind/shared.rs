@@ -95,6 +95,7 @@ pub fn report(
         &mut scopes,
         &summaries,
     )?;
+    suppressed(&lowered, &input, policy, &mut report)?;
     located_binder_unknowns(path, &mut report);
     let operations = &lowered.inventory.mapped.operations;
     for &op in &lowered.unindexed {
@@ -347,6 +348,80 @@ fn potential<'a>(
             }),
         )?;
         let result = scope.unknown(&call.key, action, binding, causes)?;
+        push(report, result, at);
+    }
+    Ok(())
+}
+
+/// A suppressed site has no trusted instruction. Only the owner context and
+/// the observation itself contribute evidence, even when a guard is nearby.
+fn suppressed(
+    lowered: &lower::Lowered,
+    input: &BindingInput<'_>,
+    policy: &Policy,
+    report: &mut Report,
+) -> Result<(), compile::Error> {
+    use veryn_core::{
+        fact::PredicateKind,
+        ir::Terminator,
+        task::{Obligation, StableRequirement},
+    };
+    let mut owners = BTreeMap::new();
+    let digest = report.inputs.digest();
+    for observed in &lowered.inventory.mapped.index.suppressed_calls {
+        let call = &observed.call;
+        let Some(name) = call.name.as_deref() else {
+            continue;
+        };
+        let Some((action, resource_binding)) = call
+            .qualifier
+            .as_ref()
+            .and_then(|q| sink_at_path(policy, &format!("{q}.{name}")))
+            .or_else(|| sink_named(policy, name))
+        else {
+            continue;
+        };
+        let key = call.key.function();
+        let owner = owners.entry(key).or_insert_with(|| {
+            let mut owner = super::entry(policy, input, key);
+            let func = &input.functions[key];
+            if let Some(ir) = func.ir {
+                for block in ir.block_ids() {
+                    if let Terminator::Unknown(reason) = ir.blocks()[block.index()].terminator() {
+                        owner.causes.insert(reason.unknown_cause());
+                    }
+                }
+            } else if func.not_lowered.is_empty() {
+                owner.causes.insert(UnknownCause::UnsupportedConstruct);
+            } else {
+                owner.causes.extend(&func.not_lowered);
+            }
+            owner
+        });
+        let mut causes = owner.causes.clone();
+        causes.insert(observed.cause);
+        let obligation = Obligation {
+            slice_root: key.clone(),
+            site: call.key.clone(),
+            stable_requirement: StableRequirement {
+                pred: PredicateKind::Allowed,
+                action,
+                resource_binding,
+                principal_role: owner
+                    .principal
+                    .as_ref()
+                    .map_or_else(|| "<unbound>".into(), ToString::to_string),
+            },
+        };
+        let result =
+            crate::perm::verdict::indexed_unknown(obligation, *policy.version(), digest, causes)?;
+        let at = coord(
+            key.repo_path(),
+            Coord {
+                line: call.location.line,
+                column: call.location.column,
+            },
+        )?;
         push(report, result, at);
     }
     Ok(())

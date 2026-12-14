@@ -246,6 +246,36 @@ impl Inventory {
                         SyntaxObservation::Guard(_) => self.guards.push(observation),
                     }
                 }
+                // Suppressed sites are observations only. Never join a deep call or
+                // report a guard for syntax the parser could not establish.
+                for suppressed in index.suppressed_calls {
+                    let call = suppressed.call;
+                    if !matches!(
+                        policy.and_then(|p| p.observe(index.grammar, &call)),
+                        Some(SyntaxObservation::Sink(_))
+                    ) {
+                        continue;
+                    }
+                    let Some(callee) = call.name else { continue };
+                    let location = at(&repo, &call.location)?;
+                    let cause = suppressed.cause.as_str();
+                    row.causes.insert(cause);
+                    row.diagnostics.push(Diagnostic {
+                        cause,
+                        at: location.clone(),
+                    });
+                    sites.insert((call.span.start, call.span.end), true);
+                    self.sinks.push(SyntaxSink(Observation {
+                        language: index.grammar.id(),
+                        owner: call.key.function().clone(),
+                        site: call.key,
+                        at: location,
+                        callee,
+                        start: call.span.start as u64,
+                        end: call.span.end as u64,
+                        legacy_site: None,
+                    }));
+                }
                 if deep.is_some_and(|d| !d.calls.is_empty()) {
                     row.causes.insert("CallSpanGap");
                 }
