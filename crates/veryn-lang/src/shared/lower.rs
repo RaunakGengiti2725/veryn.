@@ -292,6 +292,12 @@ fn lower_recorded(
                     || (!in_loop[i] && matches!(op.kind,Kind::Break|Kind::Continue))
                     || (op.syntax == "object" && uses_super[i])
                     || op.kind == Kind::Unsupported
+                    // A C# argument is admitted only in its plain form, one
+                    // child. `in` is a Trivia token, so a modifier or a
+                    // name_colon is caught here, at the argument itself.
+                    || (grammar == Grammar::Csharp
+                        && op.syntax == "argument"
+                        && tree.children[i].len() != 1)
                     || (op.kind == Kind::Nullish && !matches!(grammar, Grammar::Typescript|Grammar::Tsx))
                     || (op.kind == Kind::Return && owner.is_none())
                     || (op.kind == Kind::Assign
@@ -438,6 +444,24 @@ fn lower_recorded(
         gaps,
         unindexed,
     })
+}
+
+/// A Go `parameter_declaration` whose parent is the parameters list (role
+/// Parameters) of a function declaration, method declaration or function
+/// literal. A named result list has another role and is not admitted here.
+fn go_parameter(grammar: Grammar, ops: &[Operation], op: &Operation) -> bool {
+    let Some(list) = op.parent.and_then(|p| ops.get(p)) else {
+        return false;
+    };
+    grammar == Grammar::Go
+        && list.syntax == "parameter_list"
+        && list.role == Role::Parameters
+        && list.parent.and_then(|p| ops.get(p)).is_some_and(|f| {
+            matches!(
+                f.syntax.as_str(),
+                "function_declaration" | "method_declaration" | "func_literal"
+            )
+        })
 }
 
 fn slot(owner: Option<usize>) -> usize {
@@ -772,6 +796,17 @@ impl<'a> State<'a> {
                 | "satisfies_expression"
                 | "non_null_expression"
                 | "parenthesized_expression" => self.take(t.one(i, Role::Value)?)?,
+                // C# plain argument only: exactly one child, the value. Any
+                // modifier token (ref, out, in) or name_colon keeps it unsupported.
+                "argument"
+                    if t.inventory.mapped.index.grammar == Grammar::Csharp
+                        && t.children[i].len() == 1 =>
+                {
+                    self.take(t.one(i, Role::Value)?)?
+                }
+                "global_statement" if t.inventory.mapped.index.grammar == Grammar::Csharp => {
+                    return Ok(None);
+                }
                 "optional_parameter"
                 | "default_parameter"
                 | "typed_parameter"
@@ -780,6 +815,18 @@ impl<'a> State<'a> {
                 | "expression_statement"
                 | "lexical_declaration"
                 | "variable_declaration" => return Ok(None),
+                // A Go parameter group declares only. Admitted only directly
+                // under the parameters list of a function, method or function
+                // literal; a named result list keeps its owner gap.
+                "parameter_declaration"
+                    if go_parameter(
+                        t.inventory.mapped.index.grammar,
+                        &t.inventory.mapped.operations,
+                        op,
+                    ) =>
+                {
+                    return Ok(None);
+                }
                 _ => return Err(UNSUPPORTED),
             },
             Kind::Literal => Operand::Const(literal(&op.syntax, t.text(i))?),
@@ -953,6 +1000,11 @@ impl<'a> State<'a> {
                         name: field.as_str().into(),
                         receiver: Some(obj),
                     }
+                }
+                // A receiverless Ruby call names a method on self. It never
+                // calls a local or parameter of the same name.
+                Kind::Name if t.inventory.mapped.index.grammar == Grammar::Ruby => {
+                    return Err(UNSUPPORTED);
                 }
                 Kind::Name if !self.locals.contains_key(t.text(c)) => {
                     if t.unbound[i] != Some(c) {

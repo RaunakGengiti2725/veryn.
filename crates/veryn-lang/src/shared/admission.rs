@@ -6,6 +6,24 @@ pub(super) fn wave(g: Grammar) -> bool {
     matches!(g, Go | Java | Csharp | Javascript | Php | Ruby)
 }
 
+/// Constructs that reject only the owner that contains them. The walker
+/// consumes the index identities whose span equals the node's span and keeps
+/// the node Unsupported; it never consumes by containment.
+pub(super) fn node_local_fallback(g: Grammar, kind: &str) -> bool {
+    matches!(
+        (g, kind),
+        (Java, "object_creation_expression" | "lambda_expression")
+            | (Csharp, "local_function_statement")
+            | (
+                Php,
+                "member_call_expression"
+                    | "nullsafe_member_call_expression"
+                    | "scoped_call_expression"
+            )
+            | (Ruby, "do_block" | "block")
+    )
+}
+
 pub(super) fn production(g: Grammar, r: &Rule) -> bool {
     use Kind::*;
     matches!(
@@ -28,6 +46,8 @@ pub(super) fn production(g: Grammar, r: &Rule) -> bool {
             | (Javascript | Php, Literal, "null")
             | (Php | Ruby, Literal, "integer")
             | (Go | Csharp | Javascript | Php | Ruby, Trivia, "comment")
+            | (Go, Trivia, "type_identifier" | "package_clause")
+            | (Go, Transparent, "parameter_declaration")
             | (Java, Trivia, "line_comment" | "block_comment")
             | (Javascript, Trivia, "string_fragment")
             | (Php, Trivia, "php_tag")
@@ -122,6 +142,10 @@ pub(super) fn operands(g: Grammar, r: &Rule, hook: Option<&Hook>) -> Result<(), 
             ("alternative", Else, false),
         ],
         (Php, Kind::Transparent, "else_clause") => &[("body", Body, true)],
+        // A Go parameter type is a static type and evaluates nothing.
+        (Go, Kind::Transparent, "parameter_declaration") => {
+            &[("name", Parameter, true), ("type", Other, true)]
+        }
         (_, Kind::Function, _) => &[
             ("name", Name, true),
             ("parameters", Parameters, true),
@@ -153,5 +177,7 @@ pub(super) fn operands(g: Grammar, r: &Rule, hook: Option<&Hook>) -> Result<(), 
     Ok(())
 }
 
+#[cfg(test)]
+mod body_tests;
 #[cfg(test)]
 mod tests;

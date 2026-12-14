@@ -133,6 +133,15 @@ impl<'a> State<'a> {
         let mut stack = vec![Visit(root)];
         if owner.is_some() {
             let body = t.one(root, Role::Body)?;
+            // An endless Ruby method (`def f(x) = x`) has an expression body,
+            // not a statement block. It is rejected at the method.
+            if t.inventory.mapped.index.grammar == Grammar::Ruby
+                && t.ops[root].syntax == "method"
+                && t.ops[body].kind != Kind::Block
+            {
+                *current = Some(root);
+                return Err(UNSUPPORTED);
+            }
             for &i in &t.children[body] {
                 if t.ops[i].syntax == "function_declaration" && t.ops[i].kind == Kind::Function {
                     *current = Some(i);
@@ -642,6 +651,11 @@ impl<'a> State<'a> {
                 } else {
                     Some(self.take(body)?)
                 }
+            } else if t.inventory.mapped.index.grammar == Grammar::Ruby
+                && t.ops[root].syntax == "method"
+            {
+                // A Ruby method returns its last expression. Never a silent nil.
+                Some(self.opaque_binding(t, root)?)
             } else {
                 None
             };

@@ -1,7 +1,7 @@
 use veryn_core::{
     evidence::UnknownCause::{self, DepthCap, UnsupportedConstruct},
     id::RepoPath,
-    ir::FunctionCoverage,
+    ir::{FunctionCoverage, Instr, Operand, Terminator, UnsupportedReason},
 };
 use veryn_lang::{
     shared::{
@@ -86,7 +86,7 @@ fn run(g: Grammar, text: String) -> Lowered {
     lower(g, &path, source.as_bytes()).unwrap()
 }
 
-fn state(l: &Lowered, id: usize) -> Result<(), UnknownCause> {
+fn state(l: &Lowered, id: usize) -> Result<FunctionCoverage, UnknownCause> {
     let bodies: Vec<_> = l
         .bodies
         .iter()
@@ -100,18 +100,63 @@ fn state(l: &Lowered, id: usize) -> Result<(), UnknownCause> {
         .map(|gap| gap.cause)
         .collect();
     match (&bodies[..], &gaps[..]) {
-        ([FunctionCoverage::Complete], []) => Ok(()),
+        ([coverage], []) => Ok(*coverage),
         ([], [cause]) => Err(*cause),
         _ => panic!("unexpected owner {id}: {bodies:?} {gaps:?}"),
     }
 }
 
-fn shallow(g: Grammar) -> Result<(), UnknownCause> {
+/// The state of an owner whose expression stays under the cap.
+fn shallow(g: Grammar, edges: usize) -> Result<FunctionCoverage, UnknownCause> {
     match g {
-        Grammar::Go | Grammar::Java | Grammar::Csharp | Grammar::Php | Grammar::Ruby => {
-            Err(UnsupportedConstruct)
-        }
-        _ => Ok(()),
+        Grammar::Go | Grammar::Java | Grammar::Csharp | Grammar::Php => Err(UnsupportedConstruct),
+        // A Ruby method commits, and its live end returns a fresh unknown
+        // value, so its coverage is Partial. The deep fixture nests receiverless
+        // `f(...)` calls, which stay unsupported.
+        Grammar::Ruby if edges == 0 => Ok(FunctionCoverage::Partial),
+        Grammar::Ruby => Err(UnsupportedConstruct),
+        _ => Ok(FunctionCoverage::Complete),
+    }
+}
+
+/// The owner's only body returns a fresh unknown value on its one live end.
+fn assert_unknown_return(l: &Lowered, id: usize) {
+    let bodies: Vec<_> = l.bodies.iter().filter(|b| b.owner == Some(id)).collect();
+    let [body] = bodies[..] else {
+        panic!("owner {id}: {} bodies", bodies.len())
+    };
+    let ends: Vec<_> = body
+        .ir
+        .blocks()
+        .iter()
+        .filter(|b| matches!(b.terminator(), Terminator::Return(_)))
+        .collect();
+    let [end] = ends[..] else {
+        panic!("{:?}", body.ir)
+    };
+    let Terminator::Return(Some(Operand::Local(v))) = end.terminator() else {
+        panic!("{:?}", body.ir)
+    };
+    let Some(Instr::Unsupported {
+        dst: Some(dst),
+        reason: UnsupportedReason::Expression,
+        operands,
+    }) = end.instrs().last()
+    else {
+        panic!("{:?}", body.ir)
+    };
+    assert_eq!(dst, v);
+    assert!(operands.is_empty());
+}
+
+/// Mapped operations in the closure fixture. Go and C# reject the whole unit;
+/// a Java lambda rejects only its owner, so the rest of the unit is mapped.
+fn closure_operations(g: Grammar, outer: usize, inner: usize) -> usize {
+    match (g, outer, inner) {
+        (Grammar::Java, 65, 0) | (Grammar::Java, 0, 65) => 232,
+        (Grammar::Java, 65, 64) => 415,
+        (Grammar::Java, _, _) => panic!("unmeasured Java closure {outer} {inner}"),
+        _ => 0,
     }
 }
 
@@ -138,7 +183,7 @@ fn shared_depth_boundary_per_grammar() {
                 if edges == 65 {
                     Err(DepthCap)
                 } else {
-                    shallow(g)
+                    shallow(g, edges)
                 },
                 "{g:?}"
             );
@@ -153,8 +198,12 @@ fn shared_depth_sibling_stays_complete() {
         let alone = run(g, sibling.clone());
         let both = run(g, function(g, "deep", 65, "") + &sibling);
         assert_eq!(state(&both, 0), Err(DepthCap), "{g:?}");
-        assert_eq!(state(&alone, 0), shallow(g), "{g:?}");
+        assert_eq!(state(&alone, 0), shallow(g, 0), "{g:?}");
         assert_eq!(state(&both, 1), state(&alone, 0), "{g:?}");
+        if g == Grammar::Ruby {
+            assert_unknown_return(&alone, 0);
+            assert_unknown_return(&both, 1);
+        }
     }
 }
 
@@ -169,12 +218,40 @@ fn unadmitted(g: Grammar, outer: usize, inner: usize) {
     let l = run(g, function(g, "outer", outer, &closure));
     assert!(l.bodies.is_empty());
     let mapped = &l.inventory.mapped;
-    assert!(mapped.operations.is_empty());
+    assert_eq!(
+        mapped.operations.len(),
+        closure_operations(g, outer, inner),
+        "{g:?} {outer} {inner}"
+    );
     let gaps: Vec<_> = l.gaps.iter().map(|gap| (gap.owner, gap.cause)).collect();
+    // Pinned precision defect, not intended semantics: the node-local Java
+    // lambda is not yet an owner boundary for depth, so its edges are charged
+    // to the enclosing method. Unknown either way.
+    let outer_cause = if g == Grammar::Java {
+        DepthCap
+    } else {
+        UnsupportedConstruct
+    };
     assert_eq!(
         gaps,
-        [None, Some(0), Some(1)].map(|id| (id, UnsupportedConstruct))
+        [
+            (None, UnsupportedConstruct),
+            (Some(0), outer_cause),
+            (Some(1), UnsupportedConstruct)
+        ]
     );
+    if g == Grammar::Java {
+        // No Java body commits, and every owner gaps.
+        assert!(l.bodies.is_empty(), "Java {outer} {inner}");
+        let owners = mapped.index.definitions.len();
+        for id in 0..owners {
+            assert!(
+                l.gaps.iter().any(|gap| gap.owner == Some(id)),
+                "Java owner {id} at {outer} {inner}"
+            );
+        }
+        assert_eq!(owners, 2, "Java {outer} {inner}");
+    }
     let owners: Vec<_> = mapped
         .index
         .calls
@@ -183,6 +260,12 @@ fn unadmitted(g: Grammar, outer: usize, inner: usize) {
         .map(|c| c.key.function())
         .collect();
     assert_eq!(owners, [&mapped.index.definitions[1].key]);
+    // No publish call commits a site: every owner gaps.
+    for (i, call) in mapped.index.calls.iter().enumerate() {
+        if call.name.as_deref() == Some("publish") {
+            assert_eq!(l.sites[i], None, "{g:?}");
+        }
+    }
     assert_eq!(owners[0].qualified_symbol(), "outer::<anon>");
 }
 
@@ -203,7 +286,7 @@ fn shared_depth_resets_at_nested_function() {
                     if edges == 65 {
                         Err(DepthCap)
                     } else {
-                        shallow(g)
+                        shallow(g, edges)
                     },
                     "{g:?} owner {id} at {edges}"
                 );

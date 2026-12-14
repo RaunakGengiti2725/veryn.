@@ -14,6 +14,76 @@ macro_rules! cases {
 // The shared route activates exactly the grammars in WAVE1_ACTIVE.
 const WAVE1_ACTIVE: [veryn_lang::universal::Grammar; 6] = [Go, Java, Csharp, Javascript, Php, Ruby];
 
+// The frontend diagnostics of the PHP and Ruby cases files, in order.
+const PHP_UNSUPPORTED: &str = "declare_statement declare declare_directive strict_types namespace_definition \
+    namespace namespace_name \\ namespace_use_declaration use namespace_use_clause \
+    qualified_name namespace_name \\ \\ namespace_use_declaration use namespace_use_clause \
+    qualified_name namespace_name \\ \\ namespace_use_declaration use namespace_use_clause \
+    qualified_name namespace_name \\ \\ namespace_use_declaration use namespace_use_clause \
+    qualified_name namespace_name \\ \\ as namespace_use_declaration use \
+    namespace_use_clause qualified_name namespace_name \\ \\ function_definition \
+    simple_parameter $ simple_parameter $ primitive_type $ $ $ function_definition \
+    simple_parameter $ simple_parameter $ simple_parameter primitive_type bool $ \
+    primitive_type $ $ $ $ $ $ function_definition simple_parameter $ simple_parameter $ \
+    primitive_type assignment_expression $ $ $ $ $ function_definition simple_parameter \
+    $ simple_parameter $ simple_parameter primitive_type array $ primitive_type $ $ \
+    foreach_statement foreach $ as $ $ function_definition simple_parameter $ \
+    simple_parameter $ primitive_type try_statement try $ $ catch_clause catch type_list \
+    named_type $ function_definition simple_parameter $ simple_parameter $ \
+    primitive_type $ $ $ function_definition simple_parameter $ simple_parameter $ \
+    simple_parameter primitive_type string $ primitive_type $ $ scoped_call_expression \
+    :: string string_content array_creation_expression [ array_element_initializer $ \
+    array_element_initializer $ -> ] function_definition simple_parameter $ \
+    simple_parameter primitive_type string $ simple_parameter primitive_type string $ \
+    primitive_type assignment_expression $ scoped_call_expression :: $ $ $ \
+    scoped_call_expression :: string string_content array_creation_expression [ \
+    array_element_initializer $ array_element_initializer $ ] function_definition \
+    simple_parameter $ simple_parameter $ simple_parameter $ primitive_type $ $ $ \
+    function_definition simple_parameter $ simple_parameter $ simple_parameter $ \
+    primitive_type $ $ $ function_definition simple_parameter $ simple_parameter $ \
+    simple_parameter primitive_type bool $ primitive_type $ $ $ $ function_definition \
+    simple_parameter $ simple_parameter $ simple_parameter $ primitive_type $ $ \
+    assignment_expression $ $ $ function_definition simple_parameter $ simple_parameter \
+    $ simple_parameter primitive_type array $ primitive_type $ $ foreach_statement \
+    foreach $ as $ $ assignment_expression $ $ function_definition simple_parameter $ \
+    simple_parameter $ primitive_type try_statement try $ $ catch_clause catch type_list \
+    named_type $ function_definition simple_parameter $ simple_parameter $ \
+    simple_parameter primitive_type string $ simple_parameter primitive_type string $ \
+    primitive_type $ $ scoped_call_expression :: string string_content \
+    array_creation_expression [ array_element_initializer $ array_element_initializer $ \
+    ] function_definition simple_parameter $ simple_parameter primitive_type string $ \
+    simple_parameter primitive_type string $ simple_parameter primitive_type string $ \
+    primitive_type assignment_expression $ scoped_call_expression :: $ \
+    assignment_expression $ scoped_call_expression :: $ $ $ scoped_call_expression :: \
+    string string_content array_creation_expression [ array_element_initializer $ \
+    array_element_initializer $ -> ] function_definition simple_parameter $ \
+    simple_parameter $ simple_parameter primitive_type array $ simple_parameter \
+    primitive_type string $ primitive_type subscript_expression $ [ $ ] $ $ $ \
+    function_definition simple_parameter $ simple_parameter $ simple_parameter $ \
+    primitive_type assignment_expression $ member_call_expression $ -> string \
+    string_content $ $ $ $ function_definition simple_parameter $ simple_parameter $ \
+    simple_parameter $ simple_parameter primitive_type bool $ primitive_type $ $ $ \
+    assignment_expression $ $ $ $ assignment_expression $ $ $ function_definition \
+    simple_parameter $ simple_parameter $ simple_parameter primitive_type string $ \
+    simple_parameter primitive_type string $ primitive_type $ $ scoped_call_expression \
+    :: $ array_creation_expression [ array_element_initializer $ \
+    array_element_initializer $ -> ]";
+const RUBY_UNSUPPORTED: &str = "call string string_content call string string_content module module constant module \
+    module constant constant call constant call constant call constant call do_block do \
+    block_parameters | | call constant begin begin rescue rescue exceptions \
+    scope_resolution constant :: constant call constant call scope_resolution constant \
+    :: constant call constant call scope_resolution constant :: constant string \
+    string_content array [ call ] call scope_resolution constant :: constant call \
+    scope_resolution constant :: constant string string_content array [ ] call constant \
+    call constant if_modifier call constant call constant call do_block do \
+    block_parameters | | call constant begin begin rescue rescue exceptions \
+    scope_resolution constant :: constant nil nil call constant call scope_resolution \
+    constant :: constant string string_content array [ ] call scope_resolution constant \
+    :: constant call scope_resolution constant :: constant call scope_resolution \
+    constant :: constant string string_content array [ call ] call constant call \
+    constant call simple_symbol call call constant call constant call scope_resolution \
+    constant :: constant array [ call ]";
+
 #[test]
 fn wave1_registry_stays_inactive() {
     let path = RepoPath::new("demo").unwrap();
@@ -46,7 +116,9 @@ fn wave1_registry_stays_inactive() {
             // Measured on the merged base: (operations, declarations, calls,
             // lexical unsupported) for the grammar's cases file.
             let pinned = match g {
-                Go => (1932, 1, 46, 568),
+                // Go parameters declare and the package clause, `func` and
+                // type identifiers no longer report (was (1932, 1, 46, 568)).
+                Go => (1932, 61, 46, 398),
                 Java => (1320, 10, 52, 295),
                 Csharp => (1351, 1, 46, 313),
                 _ => unreachable!("{g:?}"),
@@ -61,20 +133,32 @@ fn wave1_registry_stays_inactive() {
             // leave it too (13 before); every other count is unchanged.
             assert_eq!(counts, (1006, 90, 46, 10));
         } else {
-            // The PHP and Ruby case files hold shapes the tables do not admit
-            // (scoped and member calls, do blocks), so the whole file stays an
-            // honest root-level Unknown.
-            assert_eq!(counts, (0, 0, 0, 1));
+            // The node-local fallback makes PHP member and scoped calls and
+            // Ruby do blocks reject only the owner that contains them, so
+            // neither cases file is a root-level Unknown any more (it was
+            // (0, 0, 0, 1) with one `program` diagnostic). Pin the counts and
+            // every frontend diagnostic exactly, in order.
+            let (pinned, kinds) = match g {
+                Php => ((1518, 5, 37, 395), PHP_UNSUPPORTED),
+                Ruby => ((844, 87, 52, 154), RUBY_UNSUPPORTED),
+                _ => unreachable!("{g:?}"),
+            };
+            assert_eq!(counts, pinned, "{g:?}");
             assert!(!v.mapped.complete);
-            assert_eq!(v.mapped.unsupported.len(), 1);
-            let root = &v.mapped.unsupported[0];
-            assert_eq!(
-                root.cause,
-                veryn_core::evidence::UnknownCause::UnsupportedConstruct
+            assert!(
+                v.mapped
+                    .unsupported
+                    .iter()
+                    .all(|u| u.cause == veryn_core::evidence::UnknownCause::UnsupportedConstruct)
             );
             assert_eq!(
-                (root.syntax.as_str(), root.span.clone()),
-                ("program", 0..b.len())
+                v.mapped
+                    .unsupported
+                    .iter()
+                    .map(|u| u.syntax.as_str())
+                    .collect::<Vec<_>>(),
+                kinds.split(' ').collect::<Vec<_>>(),
+                "{g:?}"
             );
         }
     }
