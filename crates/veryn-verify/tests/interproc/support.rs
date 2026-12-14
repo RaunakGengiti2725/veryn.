@@ -167,18 +167,26 @@ fn shared_report(fixture: &Fixture, grammar: Grammar) -> Report {
 pub fn cold(fixture: &Fixture) -> Vec<Row> {
     match shared_python(fixture) {
         Some(report) => rows_of(&report),
-        None => rows_of(project_report(fixture, None).analysis().unwrap()),
+        None => {
+            let r = project_report(fixture, None);
+            assert!(
+                r.shared().is_empty(),
+                "shared route not counted by this scorer"
+            );
+            rows_of(r.analysis().unwrap())
+        }
     }
 }
 
 /// Rows under an explicit schedule (TypeScript fixtures; the shared route is
 /// single-file and sequential).
 pub fn cold_scheduled(fixture: &Fixture, threads: usize, seed: u64) -> Vec<Row> {
-    rows_of(
-        project_report(fixture, Some((threads, seed)))
-            .analysis()
-            .unwrap(),
-    )
+    let r = project_report(fixture, Some((threads, seed)));
+    assert!(
+        r.shared().is_empty(),
+        "shared route not counted by this scorer"
+    );
+    rows_of(r.analysis().unwrap())
 }
 
 pub fn report_bytes(fixture: &Fixture, schedule: Option<(usize, u64)>) -> Vec<u8> {
