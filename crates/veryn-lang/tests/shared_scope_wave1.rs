@@ -11,6 +11,9 @@ macro_rules! cases {
     };
 }
 
+// A-17T activates exactly the grammars in WAVE1_ACTIVE.
+const WAVE1_ACTIVE: [veryn_lang::universal::Grammar; 3] = [Javascript, Php, Ruby];
+
 #[test]
 fn wave1_registry_stays_inactive() {
     let path = RepoPath::new("demo").unwrap();
@@ -22,13 +25,43 @@ fn wave1_registry_stays_inactive() {
         (Php, cases!("php/cases.php")),
         (Ruby, cases!("ruby/cases.rb")),
     ] {
-        assert!(adapter(g).is_none());
         let v = resolve(g, &path, b).unwrap();
-        assert!(
-            v.mapped.operations.is_empty()
-                && v.lexical.declarations.is_empty()
-                && v.lexical.calls.is_empty()
+        if !WAVE1_ACTIVE.contains(&g) {
+            assert!(adapter(g).is_none());
+            assert!(
+                v.mapped.operations.is_empty()
+                    && v.lexical.declarations.is_empty()
+                    && v.lexical.calls.is_empty()
+            );
+            continue;
+        }
+        assert!(adapter(g).is_some());
+        let counts = (
+            v.mapped.operations.len(),
+            v.lexical.declarations.len(),
+            v.lexical.calls.len(),
+            v.lexical.unsupported.len(),
         );
+        if g == Javascript {
+            assert!(!v.mapped.operations.is_empty());
+            assert_eq!(counts, (1006, 90, 46, 28));
+        } else {
+            // The PHP and Ruby case files hold shapes the tables do not admit
+            // (scoped and member calls, do blocks), so the whole file stays an
+            // honest root-level Unknown.
+            assert_eq!(counts, (0, 0, 0, 1));
+            assert!(!v.mapped.complete);
+            assert_eq!(v.mapped.unsupported.len(), 1);
+            let root = &v.mapped.unsupported[0];
+            assert_eq!(
+                root.cause,
+                veryn_core::evidence::UnknownCause::UnsupportedConstruct
+            );
+            assert_eq!(
+                (root.syntax.as_str(), root.span.clone()),
+                ("program", 0..b.len())
+            );
+        }
     }
 }
 
