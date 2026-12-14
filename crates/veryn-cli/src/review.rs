@@ -289,6 +289,39 @@ impl ToCanonical for Recipe<'_> {
     }
 }
 
+struct BehaviorGroup {
+    action: String,
+    resource: Option<String>,
+    attention: u64,
+    total: u64,
+    counts: BTreeMap<String, u64>,
+}
+veryn_core::canonical_struct!(BehaviorGroup {
+    action,
+    resource,
+    attention,
+    total,
+    counts
+});
+
+impl BehaviorGroup {
+    fn markdown(&self) -> String {
+        let resource = self
+            .resource
+            .as_deref()
+            .map_or_else(|| "(no resource)".into(), span);
+        let counts = CLASSES
+            .into_iter()
+            .filter_map(|class| {
+                let count = self.counts[class];
+                (count > 0).then(|| format!("{class} {count}"))
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!("- {} on {resource}: {counts}", span(&self.action))
+    }
+}
+
 struct FileCount {
     path: String,
     count: u64,
@@ -296,6 +329,7 @@ struct FileCount {
 veryn_core::canonical_struct!(FileCount { path, count });
 
 struct Brief {
+    behavior_delta: Vec<BehaviorGroup>,
     comparison: String,
     comparable: bool,
     complete: bool,
@@ -319,9 +353,26 @@ impl Brief {
             .collect::<Option<Vec<_>>>()?;
         let mut counts: BTreeMap<_, _> = CLASSES.map(|c| (c.to_owned(), 0)).into();
         let mut paths = BTreeMap::new();
+        let mut groups = BTreeMap::new();
         let mut attention = 0;
         for entry in &entries {
             *counts.get_mut(&entry.class)? += 1;
+            if entry.class != "unchanged" {
+                let action = entry.requirement["action"].as_deref()?;
+                let resource = entry.requirement["resource"].as_deref();
+                let group = groups
+                    .entry((action, resource.is_none(), resource))
+                    .or_insert_with(|| BehaviorGroup {
+                        action: action.to_owned(),
+                        resource: resource.map(str::to_owned),
+                        attention: 0,
+                        total: 0,
+                        counts: CLASSES.map(|c| (c.to_owned(), 0)).into(),
+                    });
+                group.total += 1;
+                group.attention += u64::from(entry.attention());
+                *group.counts.get_mut(&entry.class)? += 1;
+            }
             let site = entry.head.as_ref().or(entry.base.as_ref())?;
             if entry.attention() {
                 attention += 1;
@@ -341,7 +392,11 @@ impl Brief {
             .map(|(path, count)| FileCount { path, count })
             .collect();
         files.sort_by_key(|file| Reverse(file.count));
+        let mut behavior_delta: Vec<_> = groups.into_values().collect();
+        // The stable sort preserves the map's lexical order within each tie.
+        behavior_delta.sort_by_key(|g| (Reverse(g.attention), Reverse(g.total)));
         Some(Self {
+            behavior_delta,
             comparison: doc["comparison"].as_str()?.into(),
             comparable: doc["comparable"].as_bool()?,
             complete: doc["complete"].as_bool()?,
@@ -404,11 +459,10 @@ impl Brief {
         ];
         // Reserve the headings and full omission lines before admitting any entry.
         let mut remaining = LIMIT.checked_sub(out.len())?;
-        for (title, n) in sections
-            .iter()
-            .map(|(t, v)| (*t, v.len()))
-            .chain([("Reading order", self.files.len())])
-        {
+        for (title, n) in sections.iter().map(|(t, v)| (*t, v.len())).chain([
+            ("Behavior delta", self.behavior_delta.len()),
+            ("Reading order", self.files.len()),
+        ]) {
             remaining = remaining.checked_sub(heading(title, n).len() + omission(n).len())?;
         }
         let mut section = |title: &str, n: usize, lines: &mut dyn Iterator<Item = String>| {
@@ -425,6 +479,11 @@ impl Brief {
             }
             out.push_str(&omission(n - shown));
         };
+        section(
+            "Behavior delta",
+            self.behavior_delta.len(),
+            &mut self.behavior_delta.iter().map(BehaviorGroup::markdown),
+        );
         for (title, entries) in sections {
             section(
                 title,
@@ -481,6 +540,7 @@ impl ToCanonical for Data<'_> {
         let recipes: Vec<_> = needs.iter().copied().map(Recipe).collect();
         out.object(|o| {
             o.field("comparison", &b.comparison);
+            o.field("behavior_delta", &List(&b.behavior_delta, b.max));
             o.field("needs_attention", &List(&needs, b.max));
             o.field("fix_recipes", &List(&recipes, b.max));
             o.field("gained", &List(&gained, b.max));

@@ -209,6 +209,9 @@ pub enum UnsupportedReason {
     ControlFlow,
     /// Any other expression the frontend doesn't lower.
     Expression,
+    /// A read of a binding captured from an enclosing function or the module that is never
+    /// written; it runs no code and writes no state. Operands: none.
+    CapturedRead,
 }
 
 impl UnsupportedReason {

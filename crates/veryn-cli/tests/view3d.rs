@@ -72,3 +72,66 @@ fn view_without_3d_is_unchanged() {
         assert_eq!(fs::read_to_string(out).unwrap(), expected);
     }
 }
+
+#[test]
+fn view_3d_with_diff_writes_html() {
+    let root = fixture().parent().unwrap().to_owned();
+    let result = Command::new(env!("CARGO_BIN_EXE_veryn"))
+        .arg("diff")
+        .arg(&root)
+        .arg(&root)
+        .args(["--format", "json"])
+        .output()
+        .unwrap();
+    assert!(matches!(result.status.code(), Some(0 | 3)), "{result:?}");
+    let path = output("diff.json");
+    fs::write(&path, result.stdout).unwrap();
+    let out = output("comparison.html");
+    run(&["--diff", path.to_str().unwrap(), "--3d"], &out, 0);
+    let page = fs::read_to_string(&out).unwrap();
+    let data = page
+        .split_once("id=\"veryn-data\">")
+        .unwrap()
+        .1
+        .split_once("</script>")
+        .unwrap()
+        .0;
+    let model: serde_json::Value = serde_json::from_str(data).unwrap();
+    assert!(model["comparison"]["complete"].is_boolean());
+    assert_eq!(model["unplaced"], serde_json::json!([]));
+    let edges = model["edges"].as_array().unwrap();
+    assert!(!edges.is_empty());
+    assert!(edges.iter().all(|edge| edge["diff"] == "unchanged"));
+    run(&["--diff", path.to_str().unwrap(), "--3d"], &out, 2);
+    assert_eq!(fs::read_to_string(out).unwrap(), page);
+}
+
+#[test]
+fn view_diff_requires_3d() {
+    let out = output("flat.html");
+    run(&["--diff", "missing.json"], &out, 64);
+    assert!(!out.exists());
+}
+
+#[test]
+fn view_3d_rejects_invalid_diff() {
+    let path = output("invalid.json");
+    let out = output("invalid.html");
+    for exists in [false, true] {
+        if exists {
+            fs::write(&path, br#"{"schema":"veryn.diff/1"}"#).unwrap();
+        }
+        let result = Command::new(env!("CARGO_BIN_EXE_veryn"))
+            .arg("view")
+            .arg(fixture())
+            .args(["--3d", "--diff"])
+            .arg(&path)
+            .arg("--out")
+            .arg(&out)
+            .output()
+            .unwrap();
+        assert_eq!(result.status.code(), Some(65));
+        assert!(String::from_utf8_lossy(&result.stderr).contains(path.to_str().unwrap()));
+        assert!(!out.exists());
+    }
+}
