@@ -116,7 +116,7 @@ What would show it fails: After setup, an edit triggers no check or the agent or
 
 Evidence: `docs/hooks.md`, `crates/veryn-cli/tests/hook_providers.rs` cover simulated events, not live integrations.
 
-Result: PENDING(in-the-agent-loop): Record setup and post-edit feedback for each agent separately from simulations.
+Result: Measured on commit d7e0fcae4f6147a54e8d50b28047663c319852cd, macos/aarch64, Rust 1.100.1, 2026-12-14 UTC. Setup: as documented in `docs/hooks.md`, `veryn hooks init <agent> --print` showed 2 events for Claude Code in `.claude/settings.json` (PreToolUse and PostToolUse), 2 for Cursor in `.cursor/hooks.json` (afterFileEdit and postToolUse) and 2 for Codex in `.codex/hooks.json` (PreToolUse and PostToolUse). Simulated events only (no live agent session): `hook_providers` ran 24 tests and `hook_contract` ran 23 tests with 0 failures. After removing the requireWorkspaceAdmin branch in `src/workspace.ts` of a scratch copy of `fixtures/ts/f03_alt_branch_join`, the post-edit hook printed `veryn. (advisory, not a review): coverage=complete Unknown=0 StaticCandidate=1@8:9 EstablishedUnderModel=0 "src/workspace.ts"` for Claude Code, Cursor and Codex. Each exited 0 in 0.01 seconds. Live integration with each agent is not measured at this commit.
 
 ### Demo on the front page
 
