@@ -17,7 +17,7 @@ use veryn_core::id::ContentDigest;
 const ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures");
 
 /// Every fixture directory under `fixtures/sql/`, in sorted order.
-const FIXTURES: [&str; 17] = [
+const FIXTURES: [&str; 19] = [
     "sql_delete_correct",
     "sql_delete_wrong",
     "sql_dialect_mismatch",
@@ -28,6 +28,8 @@ const FIXTURES: [&str; 17] = [
     "sql_insert_without_parent",
     "sql_insert_wrong_parent",
     "sql_mixed_styles",
+    "sql_select_altkey_guarded",
+    "sql_select_altkey_wrong_row",
     "sql_select_clauses_guarded",
     "sql_select_clauses_wrong_row",
     "sql_select_for_update",
@@ -145,6 +147,16 @@ fn sql_fixture_set_is_exact() {
             "{name}"
         );
     }
+}
+
+#[test]
+fn sql_select_altkey_guarded() {
+    expect("sql_select_altkey_guarded", &[(6, "lookup", PROOF)]);
+}
+
+#[test]
+fn sql_select_altkey_wrong_row() {
+    expect("sql_select_altkey_wrong_row", &[(6, "lookup", CANDIDATE)]);
 }
 
 // 1. DELETE.
