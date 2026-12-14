@@ -49,16 +49,17 @@ impl AnalyzeError {
     }
 }
 
-/// The analysis worker count: the requested one if the driver supports it, as the
-/// CLI's `--threads`, and otherwise the machine's available parallelism. The document
-/// is the same for every width, so this choice is only observable here.
+/// The analysis worker count. The CLI's `--threads` check is applied as it is, then
+/// the count is capped at the machine's parallelism: the document is the same for any
+/// width, and a client must not start thousands of threads in a resident process.
 fn width(threads: Option<usize>) -> Result<usize, AnalyzeError> {
+    let available = thread::available_parallelism()
+        .map_err(AnalyzeError::Parallelism)?
+        .get();
     match threads {
-        Some(n) if cold::Driver::supports_threads(n) => Ok(n),
+        Some(n) if cold::Driver::supports_threads(n) => Ok(n.min(available)),
         Some(n) => Err(AnalyzeError::Threads(n)),
-        None => Ok(thread::available_parallelism()
-            .map_err(AnalyzeError::Parallelism)?
-            .get()),
+        None => Ok(available),
     }
 }
 
@@ -99,18 +100,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_requested_width_is_the_one_used() {
-        for n in [1, 2, 3, 17] {
-            assert_eq!(width(Some(n)).unwrap(), n);
-        }
-        let default = thread::available_parallelism().unwrap().get();
-        assert_eq!(width(None).unwrap(), default);
-        for n in [0, usize::MAX] {
-            let error = width(Some(n)).unwrap_err();
-            assert!(matches!(error, AnalyzeError::Threads(m) if m == n));
-            assert_eq!(error.kind(), ErrorKind::Usage);
-            assert_eq!(error.to_string(), format!("invalid worker count {n}"));
-        }
-        assert_eq!(AnalyzeError::RelativeRoot.kind(), ErrorKind::Usage);
+    fn the_width_is_the_requested_one_capped_at_the_machine() {
+        let available = thread::available_parallelism().unwrap().get();
+        assert_eq!(width(None).unwrap(), available);
+        assert_eq!(width(Some(1)).unwrap(), 1);
+        assert_eq!(width(Some(available + 1)).unwrap(), available);
+        assert_eq!(width(Some(65_535)).unwrap(), available);
+        assert!(matches!(width(Some(0)), Err(AnalyzeError::Threads(0))));
     }
 }

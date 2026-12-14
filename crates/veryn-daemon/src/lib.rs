@@ -39,5 +39,5 @@ mod socket;
 
 pub use client::{ClientError, request};
 pub use protocol::{Analyze, ErrorKind, Format, Request, Response};
-pub use server::{Config, Daemon, MAX_IO_TIMEOUT, MAX_WORKERS, serve};
+pub use server::{Config, Daemon, serve};
 pub use socket::ServeError;

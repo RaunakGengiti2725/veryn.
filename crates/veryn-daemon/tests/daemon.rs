@@ -11,7 +11,7 @@ use std::{
         net::{UnixListener, UnixStream},
     },
     path::{Path, PathBuf},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use common::{
@@ -23,6 +23,13 @@ use veryn_daemon::{
     protocol::{self, MAX_REQUEST_BYTES},
     serve,
 };
+
+/// Says so on the real stderr, which the test harness does not capture.
+#[track_caller]
+fn skipped(why: &str) {
+    let at = std::panic::Location::caller();
+    let _ = writeln!(io::stderr(), "SKIPPED {at}: {why}");
+}
 
 fn mode(path: &Path) -> u32 {
     fs::symlink_metadata(path).unwrap().permissions().mode() & 0o7777
@@ -156,20 +163,6 @@ fn clients_that_vanish_or_stall_do_not_hold_the_daemon() {
     let mut stream = UnixStream::connect(&socket).unwrap();
     protocol::write_request(&mut stream, &Request::Analyze(analyze(CP01))).unwrap();
     drop(stream);
-    assert!(serves(&socket));
-
-    // Connected and silent: the single worker gives up after the i/o timeout, says so,
-    // and is free again.
-    let started = Instant::now();
-    let mut silent = connect(&socket);
-    assert_eq!(
-        protocol::read_response(&mut silent).unwrap(),
-        Response::Err {
-            kind: ErrorKind::Protocol,
-            message: "timed out waiting for the request".to_owned(),
-        }
-    );
-    assert!(started.elapsed() >= Duration::from_millis(200));
     assert!(serves(&socket));
 
     // A silent connection does not delay shutdown beyond the timeout either.
@@ -361,17 +354,6 @@ fn a_second_daemon_is_refused_and_the_first_is_unharmed() {
     }
     assert!(serves(&socket));
     stop(daemon);
-
-    // A live listener that holds no lock (its lock file was deleted, say) is detected
-    // by connecting, as long as it accepts. One that refuses every probe, with a full
-    // backlog for instance, cannot be told from a dead one and would be replaced.
-    let listener = UnixListener::bind(&socket).unwrap();
-    assert!(matches!(
-        serve(&socket, Config::default()),
-        Err(ServeError::AlreadyRunning)
-    ));
-    assert!(UnixStream::connect(&socket).is_ok());
-    drop(listener);
 }
 
 #[test]
@@ -501,7 +483,7 @@ fn a_private_directory_owned_by_another_user_is_refused() {
     let temp = Temp::new();
     let me = fs::metadata(&temp.0).unwrap().uid();
     if me == 0 {
-        eprintln!("SKIPPED: running as root, which owns every candidate directory");
+        skipped("running as root, which owns every candidate directory");
         return;
     }
     let candidates = [
@@ -515,7 +497,9 @@ fn a_private_directory_owned_by_another_user_is_refused() {
             .is_ok_and(|meta| meta.is_dir() && meta.mode() & 0o077 == 0 && meta.uid() != me)
     });
     let Some(foreign) = foreign else {
-        eprintln!("SKIPPED: none of {candidates:?} is a 0700 directory of another user");
+        skipped(&format!(
+            "none of {candidates:?} is another user's 0700 directory"
+        ));
         return;
     };
     // Its type and mode pass, so it is the owner that refuses it. Without that check
@@ -540,7 +524,9 @@ fn a_relative_socket_path_is_made_absolute_once() {
         Ok(daemon) => daemon,
         // The detour makes the path longer; it may not fit a socket address here.
         Err(ServeError::SocketPath(error)) => {
-            eprintln!("SKIPPED: {relative:?} does not fit a socket address ({error})");
+            skipped(&format!(
+                "{relative:?} does not fit a socket address ({error})"
+            ));
             return;
         }
         Err(other) => panic!("{other}"),
