@@ -43,8 +43,10 @@ not run analysis, does not run `veryn diff`, and makes no network requests.
 - **Untrusted text**: all values taken from the document are rendered as
   inline code spans with a backtick fence longer than any backtick run in the
   value, padded with one space when the value starts or ends with a backtick.
-  C0 control characters (including CR, LF, and tab), U+2028, and U+2029 are
-  replaced with a single space. Report text is never placed in a Markdown
+  Control characters (Unicode category Cc: C0 including CR, LF and tab, DEL,
+  and C1 including U+0085), U+2028, U+2029 and the bidirectional formatting
+  characters U+061C, U+200E, U+200F, U+202A to U+202E and U+2066 to U+2069
+  are replaced with a single space. Report text is never placed in a Markdown
   table.
 - **Size cap**: output is at most 60,000 bytes, valid UTF-8, cut only at line
   boundaries. A cut list ends with
