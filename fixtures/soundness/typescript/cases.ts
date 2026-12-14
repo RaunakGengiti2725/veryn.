@@ -779,3 +779,577 @@ export function shadowedCheckC4(user: User, doc: Document, hooks: Hooks): void {
   const target: Document = doc;
   publish(target);
 }
+
+export function bothArmsC5(user: User, doc: Document, urgent: boolean, channels: readonly string[]): void {
+  if (urgent) {
+    requirePublisher(user, doc);
+  } else {
+    requirePublisher(user, doc);
+  }
+  for (const _channel of channels) {
+    publish(doc);
+  }
+}
+
+export function aliasC5(user: User, doc: Document, channels: readonly string[]): void {
+  const target: Document = doc;
+  requirePublisher(user, doc);
+  for (const _channel of channels) {
+    publish(target);
+  }
+}
+
+export function failureExitsC5(user: User, doc: Document, channels: readonly string[]): void {
+  try {
+    requirePublisher(user, doc);
+  } catch {
+    return;
+  }
+  for (const _channel of channels) {
+    publish(doc);
+  }
+}
+
+export function importedCheckC5(user: User, doc: Document, channels: readonly string[]): void {
+  ensurePublisher(user, doc);
+  for (const _channel of channels) {
+    publish(doc);
+  }
+}
+
+export function sqlKeyC5(user: User, doc: Document, status: string, channels: readonly string[]): void {
+  requirePublisher(user, doc);
+  for (const _channel of channels) {
+    db.execute("UPDATE documents SET status = $1 WHERE id = $2", [status, doc.id]);
+  }
+}
+
+export function loaderEqualC5(user: User, docId: string, status: string, channels: readonly string[]): void {
+  const doc: Document = db.loadDocument(docId);
+  requirePublisher(user, doc);
+  for (const _channel of channels) {
+    db.execute("UPDATE documents SET status = $1 WHERE id = $2", [status, docId]);
+  }
+}
+
+export function wrongResourceC5(user: User, doc: Document, draft: Document, channels: readonly string[]): void {
+  requirePublisher(user, draft);
+  for (const _channel of channels) {
+    publish(doc);
+  }
+}
+
+export function wrongPrincipalC5(user: User, doc: Document, reviewer: User, channels: readonly string[]): void {
+  requirePublisher(reviewer, doc);
+  for (const _channel of channels) {
+    publish(doc);
+  }
+}
+
+export function oneArmC5(user: User, doc: Document, urgent: boolean, channels: readonly string[]): void {
+  if (urgent) {
+    requirePublisher(user, doc);
+  }
+  for (const _channel of channels) {
+    publish(doc);
+  }
+}
+
+export function reboundC5(user: User, doc: Document, draft: Document, channels: readonly string[]): void {
+  requirePublisher(user, doc);
+  doc = draft;
+  for (const _channel of channels) {
+    publish(doc);
+  }
+}
+
+export function failureSwallowedC5(user: User, doc: Document, channels: readonly string[]): void {
+  try {
+    requirePublisher(user, doc);
+  } catch {
+    // The failure is ignored and publishing continues.
+  }
+  for (const _channel of channels) {
+    publish(doc);
+  }
+}
+
+export function sqlWrongKeyC5(user: User, doc: Document, status: string, targetId: string, channels: readonly string[]): void {
+  requirePublisher(user, doc);
+  for (const _channel of channels) {
+    db.execute("UPDATE documents SET status = $1 WHERE id = $2", [status, targetId]);
+  }
+}
+
+export function loaderOtherC5(user: User, docId: string, otherId: string, status: string, channels: readonly string[]): void {
+  const doc: Document = db.loadDocument(docId);
+  const other: Document = db.loadDocument(otherId);
+  requirePublisher(user, doc);
+  for (const _channel of channels) {
+    db.execute("UPDATE documents SET status = $1 WHERE id = $2", [status, other.id]);
+  }
+}
+
+export function dynamicCallC5(user: User, doc: Document, checks: Record<string, Check>, kind: string, channels: readonly string[]): void {
+  checks[kind](user, doc);
+  for (const _channel of channels) {
+    publish(doc);
+  }
+}
+
+export function shadowedCheckC5(user: User, doc: Document, hooks: Hooks, channels: readonly string[]): void {
+  const requirePublisher: Check = hooks.lookup("publisher");
+  requirePublisher(user, doc);
+  for (const _channel of channels) {
+    publish(doc);
+  }
+}
+
+export function distinctJoinC5(user: User, doc: Document, draft: Document, useDraft: boolean, channels: readonly string[]): void {
+  let target: Document;
+  if (useDraft) {
+    requirePublisher(user, draft);
+    target = draft;
+  } else {
+    requirePublisher(user, doc);
+    target = doc;
+  }
+  for (const _channel of channels) {
+    publish(target);
+  }
+}
+
+export function sqlNonliteralC5(user: User, doc: Document, status: string, statement: string, channels: readonly string[]): void {
+  requirePublisher(user, doc);
+  for (const _channel of channels) {
+    db.execute(statement, [status, doc.id]);
+  }
+}
+
+export function bothArmsC6(user: User, doc: Document, urgent: boolean): void {
+  if (urgent) {
+    ensurePublisher(user, doc);
+  } else {
+    ensurePublisher(user, doc);
+  }
+  publish(doc);
+}
+
+export function aliasC6(user: User, doc: Document): void {
+  const target: Document = doc;
+  ensurePublisher(user, doc);
+  publish(target);
+}
+
+export function failureExitsC6(user: User, doc: Document): void {
+  try {
+    ensurePublisher(user, doc);
+  } catch {
+    return;
+  }
+  publish(doc);
+}
+
+export function sqlKeyC6(user: User, doc: Document, status: string): void {
+  ensurePublisher(user, doc);
+  db.execute("UPDATE documents SET status = $1 WHERE id = $2", [status, doc.id]);
+}
+
+export function loaderEqualC6(user: User, docId: string, status: string): void {
+  const doc: Document = db.loadDocument(docId);
+  ensurePublisher(user, doc);
+  db.execute("UPDATE documents SET status = $1 WHERE id = $2", [status, docId]);
+}
+
+export function wrongResourceC6(user: User, doc: Document, draft: Document): void {
+  ensurePublisher(user, draft);
+  publish(doc);
+}
+
+export function wrongPrincipalC6(user: User, doc: Document, reviewer: User): void {
+  ensurePublisher(reviewer, doc);
+  publish(doc);
+}
+
+export function oneArmC6(user: User, doc: Document, urgent: boolean): void {
+  if (urgent) {
+    ensurePublisher(user, doc);
+  }
+  publish(doc);
+}
+
+export function reboundC6(user: User, doc: Document, draft: Document): void {
+  ensurePublisher(user, doc);
+  doc = draft;
+  publish(doc);
+}
+
+export function loopReboundC6(user: User, doc: Document, queue: readonly Document[]): void {
+  ensurePublisher(user, doc);
+  for (const item of queue) {
+    publish(doc);
+    doc = item;
+  }
+}
+
+export function failureSwallowedC6(user: User, doc: Document): void {
+  try {
+    ensurePublisher(user, doc);
+  } catch {
+    // The failure is ignored and publishing continues.
+  }
+  publish(doc);
+}
+
+export function sqlWrongKeyC6(user: User, doc: Document, status: string, targetId: string): void {
+  ensurePublisher(user, doc);
+  db.execute("UPDATE documents SET status = $1 WHERE id = $2", [status, targetId]);
+}
+
+export function loaderOtherC6(user: User, docId: string, otherId: string, status: string): void {
+  const doc: Document = db.loadDocument(docId);
+  const other: Document = db.loadDocument(otherId);
+  ensurePublisher(user, doc);
+  db.execute("UPDATE documents SET status = $1 WHERE id = $2", [status, other.id]);
+}
+
+export function distinctJoinC6(user: User, doc: Document, draft: Document, useDraft: boolean): void {
+  let target: Document;
+  if (useDraft) {
+    ensurePublisher(user, draft);
+    target = draft;
+  } else {
+    ensurePublisher(user, doc);
+    target = doc;
+  }
+  publish(target);
+}
+
+export function sqlNonliteralC6(user: User, doc: Document, status: string, statement: string): void {
+  ensurePublisher(user, doc);
+  db.execute(statement, [status, doc.id]);
+}
+
+export function straightC7(user: User, doc: Document, skip: boolean): void {
+  requirePublisher(user, doc);
+  if (skip) {
+    return;
+  }
+  publish(doc);
+}
+
+export function bothArmsC7(user: User, doc: Document, urgent: boolean, skip: boolean): void {
+  if (urgent) {
+    requirePublisher(user, doc);
+  } else {
+    requirePublisher(user, doc);
+  }
+  if (skip) {
+    return;
+  }
+  publish(doc);
+}
+
+export function aliasC7(user: User, doc: Document, skip: boolean): void {
+  const target: Document = doc;
+  requirePublisher(user, doc);
+  if (skip) {
+    return;
+  }
+  publish(target);
+}
+
+export function stableLoopC7(user: User, doc: Document, channels: readonly string[], skip: boolean): void {
+  requirePublisher(user, doc);
+  for (const _channel of channels) {
+    if (skip) {
+      return;
+    }
+    publish(doc);
+  }
+}
+
+export function failureExitsC7(user: User, doc: Document, skip: boolean): void {
+  try {
+    requirePublisher(user, doc);
+  } catch {
+    return;
+  }
+  if (skip) {
+    return;
+  }
+  publish(doc);
+}
+
+export function importedCheckC7(user: User, doc: Document, skip: boolean): void {
+  ensurePublisher(user, doc);
+  if (skip) {
+    return;
+  }
+  publish(doc);
+}
+
+export function sqlKeyC7(user: User, doc: Document, status: string, skip: boolean): void {
+  requirePublisher(user, doc);
+  if (skip) {
+    return;
+  }
+  db.execute("UPDATE documents SET status = $1 WHERE id = $2", [status, doc.id]);
+}
+
+export function loaderEqualC7(user: User, docId: string, status: string, skip: boolean): void {
+  const doc: Document = db.loadDocument(docId);
+  requirePublisher(user, doc);
+  if (skip) {
+    return;
+  }
+  db.execute("UPDATE documents SET status = $1 WHERE id = $2", [status, docId]);
+}
+
+export function wrongResourceC7(user: User, doc: Document, draft: Document, skip: boolean): void {
+  requirePublisher(user, draft);
+  if (skip) {
+    return;
+  }
+  publish(doc);
+}
+
+export function wrongPrincipalC7(user: User, doc: Document, reviewer: User, skip: boolean): void {
+  requirePublisher(reviewer, doc);
+  if (skip) {
+    return;
+  }
+  publish(doc);
+}
+
+export function oneArmC7(user: User, doc: Document, urgent: boolean, skip: boolean): void {
+  if (urgent) {
+    requirePublisher(user, doc);
+  }
+  if (skip) {
+    return;
+  }
+  publish(doc);
+}
+
+export function reboundC7(user: User, doc: Document, draft: Document, skip: boolean): void {
+  requirePublisher(user, doc);
+  doc = draft;
+  if (skip) {
+    return;
+  }
+  publish(doc);
+}
+
+export function loopReboundC7(user: User, doc: Document, queue: readonly Document[], skip: boolean): void {
+  requirePublisher(user, doc);
+  for (const item of queue) {
+    if (skip) {
+      return;
+    }
+    publish(doc);
+    doc = item;
+  }
+}
+
+export function failureSwallowedC7(user: User, doc: Document, skip: boolean): void {
+  try {
+    requirePublisher(user, doc);
+  } catch {
+    // The failure is ignored and publishing continues.
+  }
+  if (skip) {
+    return;
+  }
+  publish(doc);
+}
+
+export function sqlWrongKeyC7(user: User, doc: Document, status: string, targetId: string, skip: boolean): void {
+  requirePublisher(user, doc);
+  if (skip) {
+    return;
+  }
+  db.execute("UPDATE documents SET status = $1 WHERE id = $2", [status, targetId]);
+}
+
+export function loaderOtherC7(user: User, docId: string, otherId: string, status: string, skip: boolean): void {
+  const doc: Document = db.loadDocument(docId);
+  const other: Document = db.loadDocument(otherId);
+  requirePublisher(user, doc);
+  if (skip) {
+    return;
+  }
+  db.execute("UPDATE documents SET status = $1 WHERE id = $2", [status, other.id]);
+}
+
+export function dynamicCallC7(user: User, doc: Document, checks: Record<string, Check>, kind: string, skip: boolean): void {
+  checks[kind](user, doc);
+  if (skip) {
+    return;
+  }
+  publish(doc);
+}
+
+export function shadowedCheckC7(user: User, doc: Document, hooks: Hooks, skip: boolean): void {
+  const requirePublisher: Check = hooks.lookup("publisher");
+  requirePublisher(user, doc);
+  if (skip) {
+    return;
+  }
+  publish(doc);
+}
+
+export function distinctJoinC7(user: User, doc: Document, draft: Document, useDraft: boolean, skip: boolean): void {
+  let target: Document;
+  if (useDraft) {
+    requirePublisher(user, draft);
+    target = draft;
+  } else {
+    requirePublisher(user, doc);
+    target = doc;
+  }
+  if (skip) {
+    return;
+  }
+  publish(target);
+}
+
+export function sqlNonliteralC7(user: User, doc: Document, status: string, statement: string, skip: boolean): void {
+  requirePublisher(user, doc);
+  if (skip) {
+    return;
+  }
+  db.execute(statement, [status, doc.id]);
+}
+
+export function straightC8(user: User, note: string, doc: Document): void {
+  requirePublisher(user, doc);
+  publish(doc);
+}
+
+export function bothArmsC8(user: User, note: string, doc: Document, urgent: boolean): void {
+  if (urgent) {
+    requirePublisher(user, doc);
+  } else {
+    requirePublisher(user, doc);
+  }
+  publish(doc);
+}
+
+export function aliasC8(user: User, note: string, doc: Document): void {
+  const target: Document = doc;
+  requirePublisher(user, doc);
+  publish(target);
+}
+
+export function stableLoopC8(user: User, note: string, doc: Document, channels: readonly string[]): void {
+  requirePublisher(user, doc);
+  for (const _channel of channels) {
+    publish(doc);
+  }
+}
+
+export function failureExitsC8(user: User, note: string, doc: Document): void {
+  try {
+    requirePublisher(user, doc);
+  } catch {
+    return;
+  }
+  publish(doc);
+}
+
+export function importedCheckC8(user: User, note: string, doc: Document): void {
+  ensurePublisher(user, doc);
+  publish(doc);
+}
+
+export function sqlKeyC8(user: User, note: string, doc: Document, status: string): void {
+  requirePublisher(user, doc);
+  db.execute("UPDATE documents SET status = $1 WHERE id = $2", [status, doc.id]);
+}
+
+export function loaderEqualC8(user: User, note: string, docId: string, status: string): void {
+  const doc: Document = db.loadDocument(docId);
+  requirePublisher(user, doc);
+  db.execute("UPDATE documents SET status = $1 WHERE id = $2", [status, docId]);
+}
+
+export function wrongResourceC8(user: User, note: string, doc: Document, draft: Document): void {
+  requirePublisher(user, draft);
+  publish(doc);
+}
+
+export function wrongPrincipalC8(user: User, note: string, doc: Document, reviewer: User): void {
+  requirePublisher(reviewer, doc);
+  publish(doc);
+}
+
+export function oneArmC8(user: User, note: string, doc: Document, urgent: boolean): void {
+  if (urgent) {
+    requirePublisher(user, doc);
+  }
+  publish(doc);
+}
+
+export function reboundC8(user: User, note: string, doc: Document, draft: Document): void {
+  requirePublisher(user, doc);
+  doc = draft;
+  publish(doc);
+}
+
+export function loopReboundC8(user: User, note: string, doc: Document, queue: readonly Document[]): void {
+  requirePublisher(user, doc);
+  for (const item of queue) {
+    publish(doc);
+    doc = item;
+  }
+}
+
+export function failureSwallowedC8(user: User, note: string, doc: Document): void {
+  try {
+    requirePublisher(user, doc);
+  } catch {
+    // The failure is ignored and publishing continues.
+  }
+  publish(doc);
+}
+
+export function sqlWrongKeyC8(user: User, note: string, doc: Document, status: string, targetId: string): void {
+  requirePublisher(user, doc);
+  db.execute("UPDATE documents SET status = $1 WHERE id = $2", [status, targetId]);
+}
+
+export function loaderOtherC8(user: User, note: string, docId: string, otherId: string, status: string): void {
+  const doc: Document = db.loadDocument(docId);
+  const other: Document = db.loadDocument(otherId);
+  requirePublisher(user, doc);
+  db.execute("UPDATE documents SET status = $1 WHERE id = $2", [status, other.id]);
+}
+
+export function dynamicCallC8(user: User, note: string, doc: Document, checks: Record<string, Check>, kind: string): void {
+  checks[kind](user, doc);
+  publish(doc);
+}
+
+export function shadowedCheckC8(user: User, note: string, doc: Document, hooks: Hooks): void {
+  const requirePublisher: Check = hooks.lookup("publisher");
+  requirePublisher(user, doc);
+  publish(doc);
+}
+
+export function distinctJoinC8(user: User, note: string, doc: Document, draft: Document, useDraft: boolean): void {
+  let target: Document;
+  if (useDraft) {
+    requirePublisher(user, draft);
+    target = draft;
+  } else {
+    requirePublisher(user, doc);
+    target = doc;
+  }
+  publish(target);
+}
+
+export function sqlNonliteralC8(user: User, note: string, doc: Document, status: string, statement: string): void {
+  requirePublisher(user, doc);
+  db.execute(statement, [status, doc.id]);
+}
