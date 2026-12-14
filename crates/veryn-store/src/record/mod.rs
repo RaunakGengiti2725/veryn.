@@ -38,7 +38,10 @@
 //!
 //! [`Store::get`] adds the file-level checks. The record path and its shard directory
 //! must be a real file in a real directory: a symlink, a directory, or a special file is
-//! [`Lookup::Invalid`] and is not opened, so the store never reads outside its root. The
+//! [`Lookup::Invalid`] and is not opened. That check narrows what the store will open;
+//! it is not the guarantee (see "Who is trusted"). The guarantee is that bytes are
+//! returned only if they verify as a record for the requested key and the running
+//! analyzer version, wherever they came from. The
 //! file's size is checked against the store's limit before a byte is read, and the read
 //! itself is bounded, so a hostile file cannot make the store allocate more than the
 //! limit. Bytes are read once into memory through `File`; nothing is memory-mapped.
@@ -68,6 +71,14 @@
 //!
 //! # Layout
 //!
+//! The root path is resolved once, when the store is opened. A root that does not
+//! exist is created, with its parents. A root that is a symlink to a directory is
+//! followed. A root that is a file, or a symlink to one, is
+//! [`StoreError::RootNotDirectory`]; a symlink to nothing is [`StoreError::Root`],
+//! because the store does not create a directory at the far end of a link. A root that
+//! has become read-only still opens and serves reads if its lock file and `tmp/`
+//! already exist; writes then fail only where a new directory is needed.
+//!
 //! Under the store root: `LOCK`, the lock file; `tmp/`, in-flight temp files; and one
 //! directory per two-hex-digit prefix holding the records whose key starts with it,
 //! each named by the key's 64 hex digits. The store creates, reads, and deletes nothing
@@ -77,8 +88,16 @@
 //!
 //! [`Store::put`] writes a uniquely named temp file in `tmp/`, flushes it, renames it
 //! over the record path, and flushes the record's directory. `tmp/` is inside the root,
-//! so it is on the same file system and the rename is atomic: a reader or a crash sees
-//! the old record or the new one. Keeping temp files in one directory, instead of
+//! so it is on the same file system and the rename is atomic: a concurrent reader sees
+//! the old record or the new one, and tests check that under racing writers.
+//!
+//! The write order is designed to give the same across a crash: the old record or the
+//! new one, never a torn one. For a key with no record yet there is a third outcome,
+//! no record at all plus a stray temp file, which the next cleanup removes. No test
+//! crashes a process or cuts power, and removing a flush changes nothing a test can
+//! observe, so the flush steps are verified by review, not by a test.
+//!
+//! Keeping temp files in one directory, instead of
 //! beside each record, means cleanup looks at a single directory that only the store
 //! writes to, however many records exist.
 //!
@@ -150,7 +169,7 @@
 //! rule does not rule redb out.
 //!
 //! Cost: one new crate, `MIT OR Apache-2.0` (allowed), whose only non-optional
-//! dependency is `libc` on Linux and Apple targets (already in the lockfile). Its
+//! dependency is `libc` on Linux, Apple, and WASI targets (already in the lockfile). Its
 //! declared minimum Rust is 1.90, under our 1.98 floor. It is about 43,000 lines with
 //! `unsafe` blocks (hand-written locks, SIMD hashing, raw `fcntl`), in a workspace
 //! whose own code forbids `unsafe`.

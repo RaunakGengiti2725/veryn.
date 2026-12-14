@@ -71,7 +71,9 @@ pub enum InvalidReason {
     /// The record file could not be opened or read.
     #[error("record cannot be read: {0}")]
     Unreadable(std::io::ErrorKind),
-    /// The file is larger than any record the store would write. It was not read.
+    /// The file is larger than any record the store would write. Nothing from it is
+    /// used. A file over the limit when it is opened is not read at all; one that grows
+    /// past the limit while being read is read only up to the limit plus one byte.
     #[error("record file is larger than the store's limit")]
     TooLarge,
     /// The file ends inside the header.

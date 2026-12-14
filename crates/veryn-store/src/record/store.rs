@@ -234,7 +234,10 @@ impl Store {
     ///
     /// The bytes go to a new temp file in the store's temp directory, are flushed to
     /// disk, and are renamed over the record path; then the record's directory is
-    /// flushed. A reader or a crash sees the old record or the new one, never a mixture.
+    /// flushed. A concurrent reader sees the old record or the new one, never a
+    /// mixture, and tests check that. The same order is meant to give the same result
+    /// across a crash, but no test crashes the process or the machine, so the flush
+    /// steps are verified by review only; see the module docs.
     pub fn put(&self, key: &ContentDigest, payload: &[u8]) -> Result<(), StoreError> {
         let len = payload.len() as u64;
         if len > self.max_payload_bytes {
@@ -513,8 +516,8 @@ fn sync_dir(dir: &Path) -> Result<(), StoreError> {
         .map_err(|error| StoreError::SyncDir(error.kind()))
 }
 
-/// Directories cannot be opened for flushing on this platform; the rename itself is
-/// the durability point.
+/// Directories cannot be opened for flushing on this platform, so no directory is
+/// flushed and no durability across power loss is claimed here.
 #[cfg(not(unix))]
 fn sync_dir(_dir: &Path) -> Result<(), StoreError> {
     Ok(())

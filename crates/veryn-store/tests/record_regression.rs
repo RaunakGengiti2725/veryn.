@@ -275,6 +275,7 @@ fn a_read_only_root_without_a_lock_file_is_a_lock_error() {
     let dir = TempDir::new("ro-root-open");
     let _guard = ModeGuard::set(dir.path(), 0o500);
     if ignores_permissions(dir.path()) {
+        eprintln!("SKIPPED a permission test: this user ignores file modes");
         return;
     }
     assert_eq!(
@@ -289,6 +290,7 @@ fn a_read_only_root_cannot_take_a_new_shard() {
     let store = open(dir.path());
     let _guard = ModeGuard::set(dir.path(), 0o500);
     if ignores_permissions(dir.path()) {
+        eprintln!("SKIPPED a permission test: this user ignores file modes");
         return;
     }
     assert_eq!(
@@ -305,6 +307,7 @@ fn a_read_only_temp_directory_cannot_take_a_temp_file() {
     store.put(&key("k"), b"old").unwrap();
     let _guard = ModeGuard::set(&dir.path().join("tmp"), 0o500);
     if ignores_permissions(&dir.path().join("tmp")) {
+        eprintln!("SKIPPED a permission test: this user ignores file modes");
         return;
     }
     assert_eq!(
@@ -324,6 +327,7 @@ fn a_failed_cache_write_still_returns_the_computed_payload() {
     fs::write(store.record_path(&key("k")), b"corrupt").unwrap();
     let _guard = ModeGuard::set(&dir.path().join("tmp"), 0o500);
     if ignores_permissions(&dir.path().join("tmp")) {
+        eprintln!("SKIPPED a permission test: this user ignores file modes");
         return;
     }
     let (payload, stored) = store.get_or_rebuild(&key("k"), || b"computed".to_vec());
@@ -416,5 +420,69 @@ fn another_process_holding_the_store_open_suppresses_cleanup_until_it_dies() {
     assert!(
         !stale.exists(),
         "cleanup did not run after the other process died"
+    );
+}
+
+/// Root shapes. A root that is a symlink to a directory is followed: the path is
+/// resolved once, when the store is opened.
+#[test]
+fn a_root_that_is_a_symlink_to_a_directory_is_followed() {
+    let dir = TempDir::new("root-symlink");
+    let real = dir.path().join("real");
+    fs::create_dir(&real).unwrap();
+    let link = dir.path().join("link");
+    symlink(&real, &link).unwrap();
+
+    let store = open(&link);
+    store.put(&key("k"), b"value").unwrap();
+    assert_eq!(store.get(&key("k")), Lookup::Hit(b"value".to_vec()));
+    assert!(
+        store
+            .record_path(&key("k"))
+            .starts_with(real.canonicalize().unwrap())
+    );
+    drop(store);
+    assert_eq!(open(&real).get(&key("k")), Lookup::Hit(b"value".to_vec()));
+}
+
+/// A root that is a symlink to nothing is refused: the store does not create a
+/// directory at the far end of a link.
+#[test]
+fn a_root_that_is_a_dangling_symlink_is_a_root_error() {
+    let dir = TempDir::new("root-dangling");
+    let target = dir.path().join("missing");
+    let link = dir.path().join("link");
+    symlink(&target, &link).unwrap();
+    assert_eq!(
+        Store::open(&link, version()).err(),
+        Some(StoreError::Root(io::ErrorKind::AlreadyExists))
+    );
+    assert!(!target.exists());
+}
+
+/// A root that became read-only after the store was set up still opens and serves
+/// reads; a write that needs a new shard directory fails with a typed error.
+#[test]
+fn a_read_only_root_that_was_set_up_before_opens_and_serves_reads() {
+    let dir = TempDir::new("root-readonly");
+    open(dir.path()).put(&key("k"), b"value").unwrap();
+    let _guard = ModeGuard::set(dir.path(), 0o500);
+    if ignores_permissions(dir.path()) {
+        eprintln!("SKIPPED a permission test: this user ignores file modes");
+        return;
+    }
+    let store = open(dir.path());
+    assert_eq!(store.get(&key("k")), Lookup::Hit(b"value".to_vec()));
+    // An existing shard and the temp directory are still writable.
+    store.put(&key("k"), b"replaced").unwrap();
+    assert_eq!(store.get(&key("k")), Lookup::Hit(b"replaced".to_vec()));
+    // A key in a shard that does not exist yet cannot be written.
+    let new_shard_key = (0..=255_u8)
+        .map(|n| key(&format!("probe {n}")))
+        .find(|candidate| !store.record_path(candidate).parent().unwrap().exists())
+        .unwrap();
+    assert_eq!(
+        store.put(&new_shard_key, b"x"),
+        Err(StoreError::CreateShard(io::ErrorKind::PermissionDenied))
     );
 }

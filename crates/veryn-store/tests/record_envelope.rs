@@ -2,8 +2,11 @@
 //! detected, with no file system involved.
 
 use proptest::prelude::*;
+use proptest::test_runner::RngSeed;
 use veryn_core::id::ContentDigest;
-use veryn_store::record::{AnalyzerVersion, InvalidReason, MAGIC, SCHEMA, decode, encode};
+use veryn_store::record::{
+    AnalyzerVersion, InvalidReason, MAGIC, MAX_ANALYZER_VERSION_BYTES, SCHEMA, decode, encode,
+};
 
 const VERSION: &[u8] = b"veryn 0.0.0 test";
 
@@ -235,13 +238,46 @@ fn a_record_for_another_key_is_rejected() {
     assert_eq!(check(&bytes), Err(InvalidReason::KeyMismatch));
 }
 
+#[test]
+fn the_analyzer_version_limit_is_255_bytes() {
+    assert_eq!(MAX_ANALYZER_VERSION_BYTES, 255);
+    assert!(AnalyzerVersion::new(&[b'v'; 255]).is_ok());
+    assert!(AnalyzerVersion::new(&[b'v'; 256]).is_err());
+}
+
+// A fixed seed makes every run explore the same cases, and no failure file is written
+// into the source tree.
 proptest! {
+    #![proptest_config(ProptestConfig {
+        cases: 256,
+        rng_seed: RngSeed::Fixed(0xb2_5709),
+        failure_persistence: None,
+        ..ProptestConfig::default()
+    })]
+
     #[test]
     fn arbitrary_bytes_never_panic_and_only_decode_as_an_exact_encoding(
         bytes in proptest::collection::vec(any::<u8>(), 0..300),
     ) {
         if let Ok(payload) = check(&bytes) {
             prop_assert_eq!(record(payload), bytes);
+        }
+    }
+
+    /// Random bytes almost never get past the magic. A valid record cut at a random
+    /// point and continued with random bytes reaches every later check.
+    #[test]
+    fn a_valid_prefix_followed_by_arbitrary_bytes_only_decodes_as_an_exact_encoding(
+        payload in proptest::collection::vec(any::<u8>(), 0..64),
+        cut in any::<proptest::sample::Index>(),
+        tail in proptest::collection::vec(any::<u8>(), 0..80),
+    ) {
+        let original = record(&payload);
+        let mut bytes = original[..cut.index(original.len() + 1)].to_vec();
+        bytes.extend_from_slice(&tail);
+        match check(&bytes) {
+            Ok(decoded) => prop_assert_eq!(record(decoded), bytes),
+            Err(_) => prop_assert_ne!(bytes, original),
         }
     }
 
@@ -270,4 +306,33 @@ proptest! {
             Err(_) => prop_assert_ne!(bytes, original),
         }
     }
+}
+
+/// The cut-and-continue shape used above really does reach the checks behind the
+/// magic: over every cut of one record, each kind of envelope failure appears.
+#[test]
+fn cutting_a_record_and_refilling_it_reaches_every_check() {
+    let original = record(b"payload bytes");
+    let mut seen = std::collections::BTreeSet::new();
+    for cut in 0..=original.len() {
+        for fill in [0x00_u8, 0x5a, 0xff] {
+            let mut bytes = original[..cut].to_vec();
+            bytes.resize(original.len(), fill);
+            let name = match check(&bytes) {
+                Ok(_) => "ok",
+                Err(InvalidReason::WrongMagic) => "magic",
+                Err(InvalidReason::SchemaSkew { .. }) => "schema",
+                Err(InvalidReason::AnalyzerVersionSkew) => "version",
+                Err(InvalidReason::KeyMismatch) => "key",
+                Err(InvalidReason::LengthMismatch { .. }) => "length",
+                Err(InvalidReason::PayloadDigestMismatch) => "digest",
+                Err(other) => panic!("unexpected reason {other:?}"),
+            };
+            seen.insert(name);
+        }
+    }
+    let expected = [
+        "digest", "key", "length", "magic", "ok", "schema", "version",
+    ];
+    assert_eq!(seen.into_iter().collect::<Vec<_>>(), expected);
 }

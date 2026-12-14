@@ -264,7 +264,7 @@ fn a_payload_over_the_limit_is_refused_on_write() {
 }
 
 #[test]
-fn a_file_over_the_limit_is_invalid_and_not_read() {
+fn a_file_over_the_limit_is_invalid() {
     let dir = TempDir::new("toolarge-get");
     open(dir.path()).put(&key("k"), b"12345").unwrap();
     let small = open(dir.path()).with_max_payload_bytes(4);
@@ -304,7 +304,8 @@ fn plant_temp_file(store: &Store, key: &ContentDigest) -> PathBuf {
 fn a_leftover_temp_file_breaks_neither_reads_nor_writes() {
     let dir = TempDir::new("leftover");
     let store = open(dir.path());
-    // Its name is the first one this process's writers would try.
+    // Named like a temp file. Whether a writer would pick this exact name depends on
+    // how many writes the process has done; `record_temp_names.rs` covers collisions.
     let temp = plant_temp_file(&store, &key("k"));
     assert_eq!(store.get(&key("k")), Lookup::Miss);
     store.put(&key("k"), b"value").unwrap();
@@ -409,6 +410,20 @@ fn a_missing_root_is_created_with_its_parents() {
     let store = Store::open(&root, version("v")).unwrap();
     store.put(&key("k"), b"v").unwrap();
     assert_eq!(store.get(&key("k")), Lookup::Hit(b"v".to_vec()));
+}
+
+#[test]
+fn the_record_path_of_a_known_key_is_pinned() {
+    let dir = TempDir::new("path-golden");
+    let store = open(dir.path());
+    let path = store.record_path(&ContentDigest::from_bytes([0xaa; 32]));
+    let relative = path
+        .strip_prefix(dir.path().canonicalize().unwrap())
+        .unwrap();
+    assert_eq!(
+        relative,
+        Path::new("aa").join("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+    );
 }
 
 /// Two stores on one root with different analyzer versions share record paths: each

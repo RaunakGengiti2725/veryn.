@@ -3,8 +3,14 @@
 //!
 //! Each test works in its own new directory under the system temp directory and
 //! removes it when done.
+//!
+//! The whole file is Unix-only because most fixtures need symlinks, sockets, FIFOs, or
+//! file modes, and the shared helpers use them. The damage and concurrency cases here
+//! are portable in themselves; the portable store behavior is covered without this
+//! gate in `record_store.rs` and `record_envelope.rs`.
 #![cfg(unix)]
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::io;
 use std::os::unix::fs::{PermissionsExt, symlink};
@@ -13,6 +19,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use proptest::prelude::*;
+use proptest::test_runner::RngSeed;
 use veryn_core::id::ContentDigest;
 use veryn_store::record::{AnalyzerVersion, InvalidReason, Lookup, Store, StoreError, encode};
 
@@ -41,6 +48,24 @@ impl TempDir {
 impl Drop for TempDir {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Sets a path's mode for the life of the guard, then restores it so the test
+/// directory can be removed.
+struct ModeGuard(PathBuf, u32);
+
+impl ModeGuard {
+    fn set(path: &Path, new_mode: u32) -> Self {
+        let old = fs::symlink_metadata(path).unwrap().permissions().mode() & 0o777;
+        fs::set_permissions(path, fs::Permissions::from_mode(new_mode)).unwrap();
+        Self(path.to_path_buf(), old)
+    }
+}
+
+impl Drop for ModeGuard {
+    fn drop(&mut self) {
+        let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(self.1));
     }
 }
 
@@ -327,6 +352,7 @@ fn an_unreadable_record_is_invalid() {
     let lookup = store.get(&key("k"));
     // Root can read a mode-000 file; then the record is simply a hit.
     if lookup == Lookup::Hit(b"secret".to_vec()) {
+        eprintln!("SKIPPED an_unreadable_record_is_invalid: this user ignores file modes");
         return;
     }
     assert_eq!(
@@ -437,21 +463,22 @@ fn readers_never_see_an_invalid_record_while_writers_replace_it() {
     store.put(&key("k"), &payload(0)).unwrap();
     let done = AtomicBool::new(false);
 
-    let reads = std::thread::scope(|scope| {
+    let distinct = std::thread::scope(|scope| {
         let readers: Vec<_> = (0..4)
             .map(|_| {
                 scope.spawn(|| {
-                    let mut reads = 0_u64;
+                    // Which writers' payloads this reader saw.
+                    let mut seen = BTreeSet::new();
                     while !done.load(Ordering::Relaxed) {
                         match reading_store.get(&key("k")) {
                             Lookup::Hit(found) => {
-                                assert!((0..WRITERS).any(|writer| found == payload(writer)));
+                                let writer = (0..WRITERS).find(|&writer| found == payload(writer));
+                                seen.insert(writer.expect("a reader saw bytes nobody wrote"));
                             }
                             other => panic!("a reader saw {other:?} during a write"),
                         }
-                        reads += 1;
                     }
-                    reads
+                    seen
                 })
             })
             .collect();
@@ -465,16 +492,40 @@ fn readers_never_see_an_invalid_record_while_writers_replace_it() {
                 })
             })
             .collect();
-        for writer in writers {
-            writer.join().unwrap();
-        }
+        // Stop the readers before looking at any result: a writer that panicked must
+        // fail the test, not leave the readers spinning forever.
+        let written: Vec<_> = writers.into_iter().map(|writer| writer.join()).collect();
         done.store(true, Ordering::Relaxed);
-        readers
-            .into_iter()
-            .map(|reader| reader.join().unwrap())
-            .sum::<u64>()
+        let seen: Vec<_> = readers.into_iter().map(|reader| reader.join()).collect();
+        for result in written {
+            result.unwrap();
+        }
+        let mut all = BTreeSet::new();
+        for result in seen {
+            all.extend(result.unwrap());
+        }
+        all
     });
-    assert!(reads > 0);
+    // The readers really did read across replacements: more than one payload was seen.
+    assert!(distinct.len() >= 2, "readers saw only {distinct:?}");
+}
+
+#[test]
+fn an_unreadable_shard_directory_is_invalid_never_a_miss() {
+    let dir = TempDir::new("shard-unreadable");
+    let store = open(dir.path());
+    store.put(&key("k"), b"value").unwrap();
+    let shard = store.record_path(&key("k")).parent().unwrap().to_path_buf();
+    let _guard = ModeGuard::set(&shard, 0o000);
+    let lookup = store.get(&key("k"));
+    if lookup == Lookup::Hit(b"value".to_vec()) {
+        eprintln!("SKIPPED an_unreadable_shard_directory: this user ignores file modes");
+        return;
+    }
+    assert_eq!(
+        lookup,
+        Lookup::Invalid(InvalidReason::Unreadable(io::ErrorKind::PermissionDenied))
+    );
 }
 
 #[test]
@@ -501,7 +552,12 @@ fn concurrent_writers_of_different_keys_all_land() {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(128))]
+    #![proptest_config(ProptestConfig {
+        cases: 256,
+        rng_seed: RngSeed::Fixed(0xb2_5709),
+        failure_persistence: None,
+        ..ProptestConfig::default()
+    })]
 
     #[test]
     fn a_randomly_mutated_record_file_is_never_a_hit_with_other_bytes(
