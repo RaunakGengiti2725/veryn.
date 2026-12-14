@@ -755,6 +755,156 @@ fn matrix_disagreement_refuses_to_score() {
 }
 
 #[test]
+fn bench_s1_line_names_soundness_corpus() {
+    let output = bench(None, None);
+    for (line, name, root) in [
+        (&output.s1_line, "fixtures/soundness", SOUNDNESS),
+        (&output.s2_line, "fixtures/conformance", CORPUS),
+    ] {
+        let hash = blake3::hash(&fs::read(Path::new(root).join("matrix.tsv")).unwrap());
+        assert!(line.contains(&format!(r#""corpus":"{name}""#)));
+        assert!(line.contains(&format!(r#""matrix_blake3":"{}""#, hash.to_hex())));
+    }
+    for (s1, s2, label) in [
+        (CORPUS, CORPUS, "fixtures/soundness"),
+        (SOUNDNESS, SOUNDNESS, "fixtures/conformance"),
+    ] {
+        let err = pipeline::run_bench(Path::new(s1), Path::new(s2), &sample_meta(), None, None)
+            .unwrap_err();
+        assert!(err.starts_with(label), "{err}");
+    }
+}
+
+const SOUNDNESS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/soundness");
+
+fn bench(raw: Option<&str>, raw_s2: Option<&str>) -> pipeline::BenchOutput {
+    pipeline::run_bench(
+        Path::new(SOUNDNESS),
+        Path::new(CORPUS),
+        &sample_meta(),
+        raw.map(str::to_owned),
+        raw_s2.map(str::to_owned),
+    )
+    .unwrap()
+}
+
+fn single_corpus(root: &str, profile: &bindings::Profile) -> pipeline::PipelineOutput {
+    let corpus = pipeline::load_corpus_at(Path::new(root));
+    let matrix = fs::read(Path::new(root).join("matrix.tsv")).unwrap();
+    pipeline::run_pipeline_with(profile, &corpus, &matrix, &sample_meta()).unwrap()
+}
+
+#[test]
+fn bench_s1_counts_come_from_soundness() {
+    let bound = |name: &str| {
+        name == "oxc/typescript"
+            || name
+                .strip_prefix("tree-sitter/")
+                .is_some_and(|grammar| bindings::S1.sources.iter().any(|(g, _)| *g == grammar))
+    };
+    let output = bench(None, None);
+    let s1 = single_corpus(SOUNDNESS, &bindings::S1);
+    let s2 = single_corpus(CORPUS, &bindings::CONFORMANCE);
+    assert_eq!(s1.summary.s1.len(), results::lanes().len() + 1);
+    for lane in results::lanes() {
+        let name = lane.name();
+        let row = s1.summary.s1.iter().find(|r| r.lane == name).unwrap();
+        if name == "oxc/typescript" {
+            assert!(row.n > 0);
+        } else if !bound(&name) {
+            assert_eq!(row.n, 0, "{name}");
+        }
+    }
+    let all = s1.summary.s1.last().unwrap();
+    assert_eq!(all.lane, "all");
+    assert!(
+        output
+            .s1_line
+            .contains(&format!(r#""lane":"all","n":{},"#, all.n))
+    );
+    assert!(
+        output
+            .s1_line
+            .split_once(r#""lane":"all""#)
+            .unwrap()
+            .1
+            .contains(&format!(r#""credible_n":{},"#, all.credible_n))
+    );
+    let mut meta = sample_meta();
+    meta.corpus = "fixtures/soundness".into();
+    meta.scenarios = s1.scenarios;
+    meta.lanes = s1.lanes;
+    meta.matrix_blake3 = blake3::hash(&fs::read(Path::new(SOUNDNESS).join("matrix.tsv")).unwrap())
+        .to_hex()
+        .to_string();
+    assert_eq!(output.s1_line, render_s1_line(&meta, &s1.summary.s1));
+    assert_eq!(output.s2_line, s2.s2_line);
+    assert!(
+        s2.summary
+            .s2
+            .iter()
+            .any(|r| r.ran > 0 && r.lane != "all" && !bound(&r.lane))
+    );
+}
+
+#[test]
+fn bench_hard_zero_covers_both_corpora() {
+    let baseline = bench(None, None);
+    assert_eq!(baseline.exit_code, 0);
+    assert!(baseline.offending.is_empty());
+    let clean = single_corpus(CORPUS, &bindings::CONFORMANCE);
+    let mut failed = clean.clone();
+    failed.exit_code = 1;
+    failed.summary.offending.push("false pass".into());
+    for (first, second, expected) in [
+        (
+            failed.clone(),
+            clean.clone(),
+            vec!["fixtures/soundness: false pass"],
+        ),
+        (
+            clean.clone(),
+            failed.clone(),
+            vec!["fixtures/conformance: false pass"],
+        ),
+        (
+            failed.clone(),
+            failed,
+            vec![
+                "fixtures/soundness: false pass",
+                "fixtures/conformance: false pass",
+            ],
+        ),
+        (clean.clone(), clean, vec![]),
+    ] {
+        let combined = pipeline::BenchOutput::combine(first, second);
+        assert_eq!(combined.exit_code, i32::from(!expected.is_empty()));
+        assert_eq!(combined.offending, expected);
+    }
+}
+
+#[test]
+fn bench_raw_flags_name_their_corpus() {
+    let first = bench(Some("a.txt"), None);
+    assert!(first.s1_line.ends_with(r#""raw":"a.txt"}"#));
+    assert!(first.s2_line.ends_with(r#""raw":null}"#));
+    let both = bench(Some("a.txt"), Some("b.txt"));
+    assert_eq!(both.s1_line, first.s1_line);
+    assert!(both.s2_line.ends_with(r#""raw":"b.txt"}"#));
+    assert_ne!(both.s1_raw_tsv, both.s2_raw_tsv);
+    for (tsv, run) in [
+        (both.s1_raw_tsv, single_corpus(SOUNDNESS, &bindings::S1)),
+        (
+            both.s2_raw_tsv,
+            single_corpus(CORPUS, &bindings::CONFORMANCE),
+        ),
+    ] {
+        assert_eq!(tsv.lines().count(), run.rows.len() + 1);
+        assert_eq!(tsv, run.raw_tsv);
+    }
+}
+
+#[test]
 fn corpus_has_no_false_pass() {
     let corpus = load_corpus();
     let matrix_bytes = fs::read(Path::new(CORPUS).join("matrix.tsv")).expect("read matrix.tsv");
