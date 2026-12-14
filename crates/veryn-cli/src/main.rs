@@ -12,6 +12,10 @@ mod statusline;
 mod summary;
 mod view;
 
+#[cfg(test)]
+#[path = "../tests/support/shared_fixture.rs"]
+mod shared_fixture;
+
 use std::{
     env,
     ffi::{OsStr, OsString},
@@ -159,7 +163,7 @@ fn analyze(
     if let Some(path) = options.stats_out {
         std::fs::write(
             path,
-            to_compact_document(&stats::from_report(&report, options.root)),
+            to_compact_document(&stats::from_report(&report, options.root)?),
         )?;
     }
     Ok(document)
