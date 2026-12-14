@@ -1522,7 +1522,8 @@ fn async_table_integrity() {
     {
         same.remove(&name);
     }
-    assert_eq!(same.len(), 75 - 3 - 0 - 9);
+    // 75 labels minus 3 Oxc Candidate rows minus 9 Oxc Unknown rows; no row is Oxc Proves (asserted above).
+    assert_eq!(same.len(), 75 - 3 - 9);
     assert_eq!(with_ox(Ox::Same), same);
 
     // (g) The guard kinds.
