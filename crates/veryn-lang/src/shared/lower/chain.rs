@@ -42,6 +42,15 @@ impl Chains {
         ops: &[Operation],
         sites: &[Option<(usize, InstrRef)>],
     ) -> BTreeSet<usize> {
+        self.linked_calls(ops)
+            .into_iter()
+            .filter(|&site| sites[site].is_some())
+            .collect()
+    }
+
+    /// Original call indices with an optional link on the call itself or
+    /// along its callee, whether or not a site was kept.
+    pub fn linked_calls(&self, ops: &[Operation]) -> BTreeSet<usize> {
         let mut calls = BTreeSet::new();
         if self.tests.is_empty() {
             return calls;
@@ -56,9 +65,7 @@ impl Chains {
             if !linked[i] {
                 continue;
             }
-            if let Some(site) = op.call
-                && sites[site].is_some()
-            {
+            if let Some(site) = op.call {
                 calls.insert(site);
             }
             if let Some(p) = op.parent
