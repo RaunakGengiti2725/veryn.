@@ -124,10 +124,27 @@ impl Markers {
     }
 }
 
+/// A table joined onto a SELECT's primary table. Its columns are readable,
+/// but never a key, and its `ON` condition never binds.
+pub(super) struct Joined<'a> {
+    pub table: Vec<String>,
+    pub alias: Option<&'a str>,
+    pub on: &'a Expr,
+}
+
 struct Scope<'a> {
     table: &'a [String],
     alias: Option<&'a str>,
+    joined: &'a [Joined<'a>],
     markers: Markers,
+}
+
+/// Whether `prefix` names a relation with this table and alias.
+fn sees(table: &[String], alias: Option<&str>, prefix: &[String]) -> bool {
+    match alias {
+        Some(alias) => prefix == [alias],
+        None => prefix == table || (prefix.len() == 1 && prefix.last() == table.last()),
+    }
 }
 
 enum Operand<'a> {
@@ -145,29 +162,42 @@ fn inner(mut e: &Expr) -> &Expr {
 
 impl Scope<'_> {
     fn visible(&self, prefix: &[String]) -> bool {
-        match self.alias {
-            Some(alias) => prefix == [alias],
-            None => {
-                prefix == self.table || (prefix.len() == 1 && prefix.last() == self.table.last())
-            }
-        }
+        sees(self.table, self.alias, prefix)
+    }
+
+    /// Whether `prefix` names a joined relation.
+    fn joined_visible(&self, prefix: &[String]) -> bool {
+        self.joined.iter().any(|j| sees(&j.table, j.alias, prefix))
     }
 
     // Only a bare column and a bare marker can form the binding. Other
     // supported expressions still need validation, including their markers.
     fn operand<'a>(&mut self, e: &'a Expr) -> Result<Operand<'a>, Error> {
         match inner(e) {
-            Expr::Identifier(id) => return Ok(Operand::Column(ident(id)?)),
+            // Under a join a bare column can resolve to either side, so it is
+            // readable but never a key.
+            Expr::Identifier(id) => {
+                let column = ident(id)?;
+                if !self.joined.is_empty() {
+                    return Ok(Operand::Other);
+                }
+                return Ok(Operand::Column(column));
+            }
             Expr::CompoundIdentifier(ids) => {
                 let (id, prefix) = ids.split_last().ok_or(UnsupportedSql)?;
                 let parts = prefix
                     .iter()
                     .map(|i| ident(i).map(str::to_owned))
                     .collect::<Result<Vec<_>, _>>()?;
-                if !self.visible(&parts) {
-                    return Err(UnsupportedSql);
+                let column = ident(id)?;
+                if self.visible(&parts) {
+                    return Ok(Operand::Column(column));
                 }
-                return Ok(Operand::Column(ident(id)?));
+                // A joined table's column is readable but never a key.
+                if self.joined_visible(&parts) {
+                    return Ok(Operand::Other);
+                }
+                return Err(UnsupportedSql);
             }
             Expr::Value(v) => {
                 if let Value::Placeholder(text) = &v.value {
@@ -501,11 +531,13 @@ pub(super) fn equalities(
     statement: &Statement,
     table: &[String],
     alias: Option<&str>,
+    joined: &[Joined<'_>],
     markers: Markers,
 ) -> Result<Vec<(String, Option<usize>)>, Error> {
     let mut scope = Scope {
         table,
         alias,
+        joined,
         markers,
     };
     let selection = match statement {
@@ -576,6 +608,26 @@ pub(super) fn equalities(
                 return Err(UnsupportedSql);
             }
             scope.projection(&s.projection)?;
+            // `ON` conditions are validated and their markers consumed, but
+            // they never yield a binding, for any join kind.
+            for join in joined {
+                let mut pending = vec![join.on];
+                while let Some(expr) = pending.pop() {
+                    match inner(expr) {
+                        Expr::BinaryOp {
+                            left,
+                            op: Op::And,
+                            right,
+                        } => {
+                            pending.push(right);
+                            pending.push(left);
+                        }
+                        other => {
+                            scope.operand(other)?;
+                        }
+                    }
+                }
+            }
             scope.order_by(q.order_by.as_ref())?;
             scope.limit(q.limit_clause.as_ref())?;
             &s.selection
