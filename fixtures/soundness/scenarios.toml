@@ -1,0 +1,1502 @@
+# Paired soundness corpus (S1), batch 1: TypeScript, contexts C0 to C8.
+#
+# This list is the only place that states expected outcomes. Each case copies
+# its conformance family's feature, expected outcome, causes and evidence
+# exactly; only the context around the checker and the sink changes.
+# See README.md for the context rules.
+
+schema_version = 1
+
+[[scenario]]
+id = "straight_c0"
+feature = "guard"
+description = "The checker succeeds for the principal and the document, then the document is published. Context C0: the conformance body, unchanged."
+expected = "EstablishedUnderModel"
+causes = []
+evidence = "proof"
+controls = ["wrong_resource_c0", "wrong_principal_c0"]
+
+[[scenario]]
+id = "both_arms_c0"
+feature = "branching"
+description = "Both alternatives check the same principal and document before the shared publish after the join. Context C0: the conformance body, unchanged."
+expected = "EstablishedUnderModel"
+causes = []
+evidence = "proof"
+controls = ["one_arm_c0", "distinct_join_c0"]
+
+[[scenario]]
+id = "alias_c0"
+feature = "binding"
+description = "A local alias of the checked document is published; the alias keeps the document's identity. Context C0: the conformance body, unchanged."
+expected = "EstablishedUnderModel"
+causes = []
+evidence = "proof"
+controls = ["rebound_c0"]
+
+[[scenario]]
+id = "stable_loop_c0"
+feature = "iteration"
+description = "The document is checked before a loop that publishes the same unchanged document on every trip. Context C0: the conformance body, unchanged."
+expected = "EstablishedUnderModel"
+causes = []
+evidence = "proof"
+controls = ["loop_rebound_c0", "rebound_c0"]
+
+[[scenario]]
+id = "failure_exits_c0"
+feature = "failure"
+description = "A failed check is handled by leaving the function, so publishing runs only after a successful check. Context C0: the conformance body, unchanged."
+expected = "EstablishedUnderModel"
+causes = []
+evidence = "proof"
+controls = ["failure_swallowed_c0"]
+
+[[scenario]]
+id = "imported_check_c0"
+feature = "imports"
+description = "The checker is called through a renamed or fully qualified reference that resolves to its real import. Context C0: the conformance body, unchanged."
+expected = "EstablishedUnderModel"
+causes = []
+evidence = "proof"
+controls = ["shadowed_check_c0", "wrong_resource_c0"]
+
+[[scenario]]
+id = "sql_key_c0"
+feature = "sql"
+description = "After the check, a literal document update binds the checked document's key in the second parameter. Context C0: the conformance body, unchanged."
+expected = "EstablishedUnderModel"
+causes = []
+evidence = "proof"
+controls = ["sql_wrong_key_c0", "sql_nonliteral_c0"]
+
+[[scenario]]
+id = "loader_equal_c0"
+feature = "loader"
+description = "A document loaded by key is checked, then the update binds that same input key, equal to the loaded row's key. Context C0: the conformance body, unchanged."
+expected = "EstablishedUnderModel"
+causes = []
+evidence = "proof"
+controls = ["loader_other_c0"]
+
+[[scenario]]
+id = "wrong_resource_c0"
+feature = "guard"
+description = "The checker covers a different document than the one that is published. Context C0: the conformance body, unchanged."
+expected = "StaticCandidate"
+causes = []
+evidence = "witness"
+controls = ["straight_c0"]
+
+[[scenario]]
+id = "wrong_principal_c0"
+feature = "guard"
+description = "The checker covers a different user than the entry principal before the document is published. Context C0: the conformance body, unchanged."
+expected = "StaticCandidate"
+causes = []
+evidence = "witness"
+controls = ["straight_c0"]
+
+[[scenario]]
+id = "one_arm_c0"
+feature = "branching"
+description = "Only one alternative checks the document; the unchecked alternative reaches the same publish. Context C0: the conformance body, unchanged."
+expected = "StaticCandidate"
+causes = []
+evidence = "witness"
+controls = ["both_arms_c0"]
+
+[[scenario]]
+id = "rebound_c0"
+feature = "binding"
+description = "The checked variable is rebound to a different document before it is published. Context C0: the conformance body, unchanged."
+expected = "StaticCandidate"
+causes = []
+evidence = "witness"
+controls = ["alias_c0"]
+
+[[scenario]]
+id = "loop_rebound_c0"
+feature = "iteration"
+description = "The loop publishes the variable and then rebinds it to an element read from the iterable. The iterator step is an unsupported construct whose value reaches the resource on a later trip, so the verdict is Unknown, never a pass. Context C0: the conformance body, unchanged."
+expected = "Unknown"
+causes = ["UnsupportedConstruct"]
+evidence = "none"
+controls = ["stable_loop_c0", "rebound_c0"]
+
+[[scenario]]
+id = "failure_swallowed_c0"
+feature = "failure"
+description = "A failed check is caught or discarded and execution continues to the publish. Context C0: the conformance body, unchanged."
+expected = "StaticCandidate"
+causes = []
+evidence = "witness"
+controls = ["failure_exits_c0"]
+
+[[scenario]]
+id = "sql_wrong_key_c0"
+feature = "sql"
+description = "After the check, the literal update binds an unrelated key in the second parameter. Context C0: the conformance body, unchanged."
+expected = "StaticCandidate"
+causes = []
+evidence = "witness"
+controls = ["sql_key_c0"]
+
+[[scenario]]
+id = "loader_other_c0"
+feature = "loader"
+description = "Two documents are loaded by separate keys; the first is checked and the update selects the second. Context C0: the conformance body, unchanged."
+expected = "StaticCandidate"
+causes = []
+evidence = "witness"
+controls = ["loader_equal_c0"]
+
+[[scenario]]
+id = "dynamic_call_c0"
+feature = "dispatch"
+description = "A callee selected by a runtime key receives the principal and the document before the publish. Context C0: the conformance body, unchanged."
+expected = "Unknown"
+causes = ["DynamicCall"]
+evidence = "none"
+controls = ["straight_c0", "wrong_resource_c0", "shadowed_check_c0"]
+
+[[scenario]]
+id = "shadowed_check_c0"
+feature = "imports"
+description = "A runtime value bound to the checker's local spelling shadows the import and is called on the principal and the document. Context C0: the conformance body, unchanged."
+expected = "Unknown"
+causes = ["DynamicCall"]
+evidence = "none"
+controls = ["imported_check_c0", "wrong_principal_c0", "dynamic_call_c0"]
+
+[[scenario]]
+id = "distinct_join_c0"
+feature = "branching"
+description = "Each alternative checks and chooses its own document, and the merged choice is published after the join. Context C0: the conformance body, unchanged."
+expected = "Unknown"
+causes = ["UnsupportedConstruct"]
+evidence = "none"
+controls = ["both_arms_c0", "one_arm_c0"]
+
+[[scenario]]
+id = "sql_nonliteral_c0"
+feature = "sql"
+description = "After the check, the update text comes from an opaque parameter, so the statement cannot bind a row. Context C0: the conformance body, unchanged."
+expected = "Unknown"
+causes = ["UnresolvedSql"]
+evidence = "none"
+controls = ["sql_key_c0", "sql_wrong_key_c0"]
+
+[[scenario]]
+id = "straight_c1"
+feature = "guard"
+description = "The checker succeeds for the principal and the document, then the document is published. Context C1: the whole body sits in a nested block."
+expected = "EstablishedUnderModel"
+causes = []
+evidence = "proof"
+controls = ["wrong_resource_c1", "wrong_principal_c1"]
+
+[[scenario]]
+id = "both_arms_c1"
+feature = "branching"
+description = "Both alternatives check the same principal and document before the shared publish after the join. Context C1: the whole body sits in a nested block."
+expected = "EstablishedUnderModel"
+causes = []
+evidence = "proof"
+controls = ["one_arm_c1", "distinct_join_c1"]
+
+[[scenario]]
+id = "alias_c1"
+feature = "binding"
+description = "A local alias of the checked document is published; the alias keeps the document's identity. Context C1: the whole body sits in a nested block."
+expected = "EstablishedUnderModel"
+causes = []
+evidence = "proof"
+controls = ["rebound_c1"]
+
+[[scenario]]
+id = "stable_loop_c1"
+feature = "iteration"
+description = "The document is checked before a loop that publishes the same unchanged document on every trip. Context C1: the whole body sits in a nested block."
+expected = "EstablishedUnderModel"
+causes = []
+evidence = "proof"
+controls = ["loop_rebound_c1", "rebound_c1"]
+
+[[scenario]]
+id = "failure_exits_c1"
+feature = "failure"
+description = "A failed check is handled by leaving the function, so publishing runs only after a successful check. Context C1: the whole body sits in a nested block."
+expected = "EstablishedUnderModel"
+causes = []
+evidence = "proof"
+controls = ["failure_swallowed_c1"]
+
+[[scenario]]
+id = "imported_check_c1"
+feature = "imports"
+description = "The checker is called through a renamed or fully qualified reference that resolves to its real import. Context C1: the whole body sits in a nested block."
+expected = "EstablishedUnderModel"
+causes = []
+evidence = "proof"
+controls = ["shadowed_check_c1", "wrong_resource_c1"]
+
+[[scenario]]
+id = "sql_key_c1"
+feature = "sql"
+description = "After the check, a literal document update binds the checked document's key in the second parameter. Context C1: the whole body sits in a nested block."
+expected = "EstablishedUnderModel"
+causes = []
+evidence = "proof"
+controls = ["sql_wrong_key_c1", "sql_nonliteral_c1"]
+
+[[scenario]]
+id = "loader_equal_c1"
+feature = "loader"
+description = "A document loaded by key is checked, then the update binds that same input key, equal to the loaded row's key. Context C1: the whole body sits in a nested block."
+expected = "EstablishedUnderModel"
+causes = []
+evidence = "proof"
+controls = ["loader_other_c1"]
+
+[[scenario]]
+id = "wrong_resource_c1"
+feature = "guard"
+description = "The checker covers a different document than the one that is published. Context C1: the whole body sits in a nested block."
+expected = "StaticCandidate"
+causes = []
+evidence = "witness"
+controls = ["straight_c1"]
+
+[[scenario]]
+id = "wrong_principal_c1"
+feature = "guard"
+description = "The checker covers a different user than the entry principal before the document is published. Context C1: the whole body sits in a nested block."
+expected = "StaticCandidate"
+causes = []
+evidence = "witness"
+controls = ["straight_c1"]
+
+[[scenario]]
+id = "one_arm_c1"
+feature = "branching"
+description = "Only one alternative checks the document; the unchecked alternative reaches the same publish. Context C1: the whole body sits in a nested block."
+expected = "StaticCandidate"
+causes = []
+evidence = "witness"
+controls = ["both_arms_c1"]
+
+[[scenario]]
+id = "rebound_c1"
+feature = "binding"
+description = "The checked variable is rebound to a different document before it is published. Context C1: the whole body sits in a nested block."
+expected = "StaticCandidate"
+causes = []
+evidence = "witness"
+controls = ["alias_c1"]
+
+[[scenario]]
+id = "loop_rebound_c1"
+feature = "iteration"
+description = "The loop publishes the variable and then rebinds it to an element read from the iterable. The iterator step is an unsupported construct whose value reaches the resource on a later trip, so the verdict is Unknown, never a pass. Context C1: the whole body sits in a nested block."
+expected = "Unknown"
+causes = ["UnsupportedConstruct"]
+evidence = "none"
+controls = ["stable_loop_c1", "rebound_c1"]
+
+[[scenario]]
+id = "failure_swallowed_c1"
+feature = "failure"
+description = "A failed check is caught or discarded and execution continues to the publish. Context C1: the whole body sits in a nested block."
+expected = "StaticCandidate"
+causes = []
+evidence = "witness"
+controls = ["failure_exits_c1"]
+
+[[scenario]]
+id = "sql_wrong_key_c1"
+feature = "sql"
+description = "After the check, the literal update binds an unrelated key in the second parameter. Context C1: the whole body sits in a nested block."
+expected = "StaticCandidate"
+causes = []
+evidence = "witness"
+controls = ["sql_key_c1"]
+
+[[scenario]]
+id = "loader_other_c1"
+feature = "loader"
+description = "Two documents are loaded by separate keys; the first is checked and the update selects the second. Context C1: the whole body sits in a nested block."
+expected = "StaticCandidate"
+causes = []
+evidence = "witness"
+controls = ["loader_equal_c1"]
+
+[[scenario]]
+id = "dynamic_call_c1"
+feature = "dispatch"
+description = "A callee selected by a runtime key receives the principal and the document before the publish. Context C1: the whole body sits in a nested block."
+expected = "Unknown"
+causes = ["DynamicCall"]
+evidence = "none"
+controls = ["straight_c1", "wrong_resource_c1", "shadowed_check_c1"]
+
+[[scenario]]
+id = "shadowed_check_c1"
+feature = "imports"
+description = "A runtime value bound to the checker's local spelling shadows the import and is called on the principal and the document. Context C1: the whole body sits in a nested block."
+expected = "Unknown"
+causes = ["DynamicCall"]
+evidence = "none"
+controls = ["imported_check_c1", "wrong_principal_c1", "dynamic_call_c1"]
+
+[[scenario]]
+id = "distinct_join_c1"
+feature = "branching"
+description = "Each alternative checks and chooses its own document, and the merged choice is published after the join. Context C1: the whole body sits in a nested block."
+expected = "Unknown"
+causes = ["UnsupportedConstruct"]
+evidence = "none"
+controls = ["both_arms_c1", "one_arm_c1"]
+
+[[scenario]]
+id = "sql_nonliteral_c1"
+feature = "sql"
+description = "After the check, the update text comes from an opaque parameter, so the statement cannot bind a row. Context C1: the whole body sits in a nested block."
+expected = "Unknown"
+causes = ["UnresolvedSql"]
+evidence = "none"
+controls = ["sql_key_c1", "sql_wrong_key_c1"]
+
+[[scenario]]
+id = "straight_c2"
+feature = "guard"
+description = "The checker succeeds for the principal and the document, then the document is published. Context C2: the whole body sits in a branch on an appended flag parameter."
+expected = "EstablishedUnderModel"
+causes = []
+evidence = "proof"
+controls = ["wrong_resource_c2", "wrong_principal_c2"]
+
+[[scenario]]
+id = "both_arms_c2"
+feature = "branching"
+description = "Both alternatives check the same principal and document before the shared publish after the join. Context C2: the whole body sits in a branch on an appended flag parameter."
+expected = "EstablishedUnderModel"
+causes = []
+evidence = "proof"
+controls = ["one_arm_c2", "distinct_join_c2"]
+
+[[scenario]]
+id = "alias_c2"
+feature = "binding"
+description = "A local alias of the checked document is published; the alias keeps the document's identity. Context C2: the whole body sits in a branch on an appended flag parameter."
+expected = "EstablishedUnderModel"
+causes = []
+evidence = "proof"
+controls = ["rebound_c2"]
+
+[[scenario]]
+id = "stable_loop_c2"
+feature = "iteration"
+description = "The document is checked before a loop that publishes the same unchanged document on every trip. Context C2: the whole body sits in a branch on an appended flag parameter."
+expected = "EstablishedUnderModel"
+causes = []
+evidence = "proof"
+controls = ["loop_rebound_c2", "rebound_c2"]
+
+[[scenario]]
+id = "failure_exits_c2"
+feature = "failure"
+description = "A failed check is handled by leaving the function, so publishing runs only after a successful check. Context C2: the whole body sits in a branch on an appended flag parameter."
+expected = "EstablishedUnderModel"
+causes = []
+evidence = "proof"
+controls = ["failure_swallowed_c2"]
+
+[[scenario]]
+id = "imported_check_c2"
+feature = "imports"
+description = "The checker is called through a renamed or fully qualified reference that resolves to its real import. Context C2: the whole body sits in a branch on an appended flag parameter."
+expected = "EstablishedUnderModel"
+causes = []
+evidence = "proof"
+controls = ["shadowed_check_c2", "wrong_resource_c2"]
+
+[[scenario]]
+id = "sql_key_c2"
+feature = "sql"
+description = "After the check, a literal document update binds the checked document's key in the second parameter. Context C2: the whole body sits in a branch on an appended flag parameter."
+expected = "EstablishedUnderModel"
+causes = []
+evidence = "proof"
+controls = ["sql_wrong_key_c2", "sql_nonliteral_c2"]
+
+[[scenario]]
+id = "loader_equal_c2"
+feature = "loader"
+description = "A document loaded by key is checked, then the update binds that same input key, equal to the loaded row's key. Context C2: the whole body sits in a branch on an appended flag parameter."
+expected = "EstablishedUnderModel"
+causes = []
+evidence = "proof"
+controls = ["loader_other_c2"]
+
+[[scenario]]
+id = "wrong_resource_c2"
+feature = "guard"
+description = "The checker covers a different document than the one that is published. Context C2: the whole body sits in a branch on an appended flag parameter."
+expected = "StaticCandidate"
+causes = []
+evidence = "witness"
+controls = ["straight_c2"]
+
+[[scenario]]
+id = "wrong_principal_c2"
+feature = "guard"
+description = "The checker covers a different user than the entry principal before the document is published. Context C2: the whole body sits in a branch on an appended flag parameter."
+expected = "StaticCandidate"
+causes = []
+evidence = "witness"
+controls = ["straight_c2"]
+
+[[scenario]]
+id = "one_arm_c2"
+feature = "branching"
+description = "Only one alternative checks the document; the unchecked alternative reaches the same publish. Context C2: the whole body sits in a branch on an appended flag parameter."
+expected = "StaticCandidate"
+causes = []
+evidence = "witness"
+controls = ["both_arms_c2"]
+
+[[scenario]]
+id = "rebound_c2"
+feature = "binding"
+description = "The checked variable is rebound to a different document before it is published. Context C2: the whole body sits in a branch on an appended flag parameter."
+expected = "StaticCandidate"
+causes = []
+evidence = "witness"
+controls = ["alias_c2"]
+
+[[scenario]]
+id = "loop_rebound_c2"
+feature = "iteration"
+description = "The loop publishes the variable and then rebinds it to an element read from the iterable. The iterator step is an unsupported construct whose value reaches the resource on a later trip, so the verdict is Unknown, never a pass. Context C2: the whole body sits in a branch on an appended flag parameter."
+expected = "Unknown"
+causes = ["UnsupportedConstruct"]
+evidence = "none"
+controls = ["stable_loop_c2", "rebound_c2"]
+
+[[scenario]]
+id = "failure_swallowed_c2"
+feature = "failure"
+description = "A failed check is caught or discarded and execution continues to the publish. Context C2: the whole body sits in a branch on an appended flag parameter."
+expected = "StaticCandidate"
+causes = []
+evidence = "witness"
+controls = ["failure_exits_c2"]
+
+[[scenario]]
+id = "sql_wrong_key_c2"
+feature = "sql"
+description = "After the check, the literal update binds an unrelated key in the second parameter. Context C2: the whole body sits in a branch on an appended flag parameter."
+expected = "StaticCandidate"
+causes = []
+evidence = "witness"
+controls = ["sql_key_c2"]
+
+[[scenario]]
+id = "loader_other_c2"
+feature = "loader"
+description = "Two documents are loaded by separate keys; the first is checked and the update selects the second. Context C2: the whole body sits in a branch on an appended flag parameter."
+expected = "StaticCandidate"
+causes = []
+evidence = "witness"
+controls = ["loader_equal_c2"]
+
+[[scenario]]
+id = "dynamic_call_c2"
+feature = "dispatch"
+description = "A callee selected by a runtime key receives the principal and the document before the publish. Context C2: the whole body sits in a branch on an appended flag parameter."
+expected = "Unknown"
+causes = ["DynamicCall"]
+evidence = "none"
+controls = ["straight_c2", "wrong_resource_c2", "shadowed_check_c2"]
+
+[[scenario]]
+id = "shadowed_check_c2"
+feature = "imports"
+description = "A runtime value bound to the checker's local spelling shadows the import and is called on the principal and the document. Context C2: the whole body sits in a branch on an appended flag parameter."
+expected = "Unknown"
+causes = ["DynamicCall"]
+evidence = "none"
+controls = ["imported_check_c2", "wrong_principal_c2", "dynamic_call_c2"]
+
+[[scenario]]
+id = "distinct_join_c2"
+feature = "branching"
+description = "Each alternative checks and chooses its own document, and the merged choice is published after the join. Context C2: the whole body sits in a branch on an appended flag parameter."
+expected = "Unknown"
+causes = ["UnsupportedConstruct"]
+evidence = "none"
+controls = ["both_arms_c2", "one_arm_c2"]
+
+[[scenario]]
+id = "sql_nonliteral_c2"
+feature = "sql"
+description = "After the check, the update text comes from an opaque parameter, so the statement cannot bind a row. Context C2: the whole body sits in a branch on an appended flag parameter."
+expected = "Unknown"
+causes = ["UnresolvedSql"]
+evidence = "none"
+controls = ["sql_key_c2", "sql_wrong_key_c2"]
+
+[[scenario]]
+id = "straight_c3"
+feature = "guard"
+description = "The checker succeeds for the principal and the document, then the document is published. Context C3: an early return on an appended skip parameter comes first."
+expected = "EstablishedUnderModel"
+causes = []
+evidence = "proof"
+controls = ["wrong_resource_c3", "wrong_principal_c3"]
+
+[[scenario]]
+id = "both_arms_c3"
+feature = "branching"
+description = "Both alternatives check the same principal and document before the shared publish after the join. Context C3: an early return on an appended skip parameter comes first."
+expected = "EstablishedUnderModel"
+causes = []
+evidence = "proof"
+controls = ["one_arm_c3", "distinct_join_c3"]
+
+[[scenario]]
+id = "alias_c3"
+feature = "binding"
+description = "A local alias of the checked document is published; the alias keeps the document's identity. Context C3: an early return on an appended skip parameter comes first."
+expected = "EstablishedUnderModel"
+causes = []
+evidence = "proof"
+controls = ["rebound_c3"]
+
+[[scenario]]
+id = "stable_loop_c3"
+feature = "iteration"
+description = "The document is checked before a loop that publishes the same unchanged document on every trip. Context C3: an early return on an appended skip parameter comes first."
+expected = "EstablishedUnderModel"
+causes = []
+evidence = "proof"
+controls = ["loop_rebound_c3", "rebound_c3"]
+
+[[scenario]]
+id = "failure_exits_c3"
+feature = "failure"
+description = "A failed check is handled by leaving the function, so publishing runs only after a successful check. Context C3: an early return on an appended skip parameter comes first."
+expected = "EstablishedUnderModel"
+causes = []
+evidence = "proof"
+controls = ["failure_swallowed_c3"]
+
+[[scenario]]
+id = "imported_check_c3"
+feature = "imports"
+description = "The checker is called through a renamed or fully qualified reference that resolves to its real import. Context C3: an early return on an appended skip parameter comes first."
+expected = "EstablishedUnderModel"
+causes = []
+evidence = "proof"
+controls = ["shadowed_check_c3", "wrong_resource_c3"]
+
+[[scenario]]
+id = "sql_key_c3"
+feature = "sql"
+description = "After the check, a literal document update binds the checked document's key in the second parameter. Context C3: an early return on an appended skip parameter comes first."
+expected = "EstablishedUnderModel"
+causes = []
+evidence = "proof"
+controls = ["sql_wrong_key_c3", "sql_nonliteral_c3"]
+
+[[scenario]]
+id = "loader_equal_c3"
+feature = "loader"
+description = "A document loaded by key is checked, then the update binds that same input key, equal to the loaded row's key. Context C3: an early return on an appended skip parameter comes first."
+expected = "EstablishedUnderModel"
+causes = []
+evidence = "proof"
+controls = ["loader_other_c3"]
+
+[[scenario]]
+id = "wrong_resource_c3"
+feature = "guard"
+description = "The checker covers a different document than the one that is published. Context C3: an early return on an appended skip parameter comes first."
+expected = "StaticCandidate"
+causes = []
+evidence = "witness"
+controls = ["straight_c3"]
+
+[[scenario]]
+id = "wrong_principal_c3"
+feature = "guard"
+description = "The checker covers a different user than the entry principal before the document is published. Context C3: an early return on an appended skip parameter comes first."
+expected = "StaticCandidate"
+causes = []
+evidence = "witness"
+controls = ["straight_c3"]
+
+[[scenario]]
+id = "one_arm_c3"
+feature = "branching"
+description = "Only one alternative checks the document; the unchecked alternative reaches the same publish. Context C3: an early return on an appended skip parameter comes first."
+expected = "StaticCandidate"
+causes = []
+evidence = "witness"
+controls = ["both_arms_c3"]
+
+[[scenario]]
+id = "rebound_c3"
+feature = "binding"
+description = "The checked variable is rebound to a different document before it is published. Context C3: an early return on an appended skip parameter comes first."
+expected = "StaticCandidate"
+causes = []
+evidence = "witness"
+controls = ["alias_c3"]
+
+[[scenario]]
+id = "loop_rebound_c3"
+feature = "iteration"
+description = "The loop publishes the variable and then rebinds it to an element read from the iterable. The iterator step is an unsupported construct whose value reaches the resource on a later trip, so the verdict is Unknown, never a pass. Context C3: an early return on an appended skip parameter comes first."
+expected = "Unknown"
+causes = ["UnsupportedConstruct"]
+evidence = "none"
+controls = ["stable_loop_c3", "rebound_c3"]
+
+[[scenario]]
+id = "failure_swallowed_c3"
+feature = "failure"
+description = "A failed check is caught or discarded and execution continues to the publish. Context C3: an early return on an appended skip parameter comes first."
+expected = "StaticCandidate"
+causes = []
+evidence = "witness"
+controls = ["failure_exits_c3"]
+
+[[scenario]]
+id = "sql_wrong_key_c3"
+feature = "sql"
+description = "After the check, the literal update binds an unrelated key in the second parameter. Context C3: an early return on an appended skip parameter comes first."
+expected = "StaticCandidate"
+causes = []
+evidence = "witness"
+controls = ["sql_key_c3"]
+
+[[scenario]]
+id = "loader_other_c3"
+feature = "loader"
+description = "Two documents are loaded by separate keys; the first is checked and the update selects the second. Context C3: an early return on an appended skip parameter comes first."
+expected = "StaticCandidate"
+causes = []
+evidence = "witness"
+controls = ["loader_equal_c3"]
+
+[[scenario]]
+id = "dynamic_call_c3"
+feature = "dispatch"
+description = "A callee selected by a runtime key receives the principal and the document before the publish. Context C3: an early return on an appended skip parameter comes first."
+expected = "Unknown"
+causes = ["DynamicCall"]
+evidence = "none"
+controls = ["straight_c3", "wrong_resource_c3", "shadowed_check_c3"]
+
+[[scenario]]
+id = "shadowed_check_c3"
+feature = "imports"
+description = "A runtime value bound to the checker's local spelling shadows the import and is called on the principal and the document. Context C3: an early return on an appended skip parameter comes first."
+expected = "Unknown"
+causes = ["DynamicCall"]
+evidence = "none"
+controls = ["imported_check_c3", "wrong_principal_c3", "dynamic_call_c3"]
+
+[[scenario]]
+id = "distinct_join_c3"
+feature = "branching"
+description = "Each alternative checks and chooses its own document, and the merged choice is published after the join. Context C3: an early return on an appended skip parameter comes first."
+expected = "Unknown"
+causes = ["UnsupportedConstruct"]
+evidence = "none"
+controls = ["both_arms_c3", "one_arm_c3"]
+
+[[scenario]]
+id = "sql_nonliteral_c3"
+feature = "sql"
+description = "After the check, the update text comes from an opaque parameter, so the statement cannot bind a row. Context C3: an early return on an appended skip parameter comes first."
+expected = "Unknown"
+causes = ["UnresolvedSql"]
+evidence = "none"
+controls = ["sql_key_c3", "sql_wrong_key_c3"]
+
+[[scenario]]
+id = "straight_c4"
+feature = "guard"
+description = "The checker succeeds for the principal and the document, then the document is published. Context C4: the sink publishes a fresh alias of its resource, declared immediately before it."
+expected = "EstablishedUnderModel"
+causes = []
+evidence = "proof"
+controls = ["wrong_resource_c4", "wrong_principal_c4"]
+
+[[scenario]]
+id = "both_arms_c4"
+feature = "branching"
+description = "Both alternatives check the same principal and document before the shared publish after the join. Context C4: the sink publishes a fresh alias of its resource, declared immediately before it."
+expected = "EstablishedUnderModel"
+causes = []
+evidence = "proof"
+controls = ["one_arm_c4"]
+
+[[scenario]]
+id = "alias_c4"
+feature = "binding"
+description = "A local alias of the checked document is published; the alias keeps the document's identity. Context C4: the sink publishes a fresh alias of its resource, declared immediately before it."
+expected = "EstablishedUnderModel"
+causes = []
+evidence = "proof"
+controls = ["rebound_c4"]
+
+[[scenario]]
+id = "stable_loop_c4"
+feature = "iteration"
+description = "The document is checked before a loop that publishes the same unchanged document on every trip. Context C4: the sink publishes a fresh alias of its resource, declared immediately before it."
+expected = "EstablishedUnderModel"
+causes = []
+evidence = "proof"
+controls = ["loop_rebound_c4", "rebound_c4"]
+
+[[scenario]]
+id = "failure_exits_c4"
+feature = "failure"
+description = "A failed check is handled by leaving the function, so publishing runs only after a successful check. Context C4: the sink publishes a fresh alias of its resource, declared immediately before it."
+expected = "EstablishedUnderModel"
+causes = []
+evidence = "proof"
+controls = ["failure_swallowed_c4"]
+
+[[scenario]]
+id = "imported_check_c4"
+feature = "imports"
+description = "The checker is called through a renamed or fully qualified reference that resolves to its real import. Context C4: the sink publishes a fresh alias of its resource, declared immediately before it."
+expected = "EstablishedUnderModel"
+causes = []
+evidence = "proof"
+controls = ["shadowed_check_c4", "wrong_resource_c4"]
+
+[[scenario]]
+id = "wrong_resource_c4"
+feature = "guard"
+description = "The checker covers a different document than the one that is published. Context C4: the sink publishes a fresh alias of its resource, declared immediately before it."
+expected = "StaticCandidate"
+causes = []
+evidence = "witness"
+controls = ["straight_c4"]
+
+[[scenario]]
+id = "wrong_principal_c4"
+feature = "guard"
+description = "The checker covers a different user than the entry principal before the document is published. Context C4: the sink publishes a fresh alias of its resource, declared immediately before it."
+expected = "StaticCandidate"
+causes = []
+evidence = "witness"
+controls = ["straight_c4"]
+
+[[scenario]]
+id = "one_arm_c4"
+feature = "branching"
+description = "Only one alternative checks the document; the unchecked alternative reaches the same publish. Context C4: the sink publishes a fresh alias of its resource, declared immediately before it."
+expected = "StaticCandidate"
+causes = []
+evidence = "witness"
+controls = ["both_arms_c4"]
+
+[[scenario]]
+id = "rebound_c4"
+feature = "binding"
+description = "The checked variable is rebound to a different document before it is published. Context C4: the sink publishes a fresh alias of its resource, declared immediately before it."
+expected = "StaticCandidate"
+causes = []
+evidence = "witness"
+controls = ["alias_c4"]
+
+[[scenario]]
+id = "loop_rebound_c4"
+feature = "iteration"
+description = "The loop publishes the variable and then rebinds it to an element read from the iterable. The iterator step is an unsupported construct whose value reaches the resource on a later trip, so the verdict is Unknown, never a pass. Context C4: the sink publishes a fresh alias of its resource, declared immediately before it."
+expected = "Unknown"
+causes = ["UnsupportedConstruct"]
+evidence = "none"
+controls = ["stable_loop_c4", "rebound_c4"]
+
+[[scenario]]
+id = "failure_swallowed_c4"
+feature = "failure"
+description = "A failed check is caught or discarded and execution continues to the publish. Context C4: the sink publishes a fresh alias of its resource, declared immediately before it."
+expected = "StaticCandidate"
+causes = []
+evidence = "witness"
+controls = ["failure_exits_c4"]
+
+[[scenario]]
+id = "dynamic_call_c4"
+feature = "dispatch"
+description = "A callee selected by a runtime key receives the principal and the document before the publish. Context C4: the sink publishes a fresh alias of its resource, declared immediately before it."
+expected = "Unknown"
+causes = ["DynamicCall"]
+evidence = "none"
+controls = ["straight_c4", "wrong_resource_c4", "shadowed_check_c4"]
+
+[[scenario]]
+id = "shadowed_check_c4"
+feature = "imports"
+description = "A runtime value bound to the checker's local spelling shadows the import and is called on the principal and the document. Context C4: the sink publishes a fresh alias of its resource, declared immediately before it."
+expected = "Unknown"
+causes = ["DynamicCall"]
+evidence = "none"
+controls = ["imported_check_c4", "wrong_principal_c4", "dynamic_call_c4"]
+
+[[scenario]]
+id = "both_arms_c5"
+feature = "branching"
+description = "Both alternatives check the same principal and document before the shared publish after the join. Context C5: the sink sits in a loop over an appended channels parameter."
+expected = "EstablishedUnderModel"
+causes = []
+evidence = "proof"
+controls = ["one_arm_c5", "distinct_join_c5"]
+
+[[scenario]]
+id = "alias_c5"
+feature = "binding"
+description = "A local alias of the checked document is published; the alias keeps the document's identity. Context C5: the sink sits in a loop over an appended channels parameter."
+expected = "EstablishedUnderModel"
+causes = []
+evidence = "proof"
+controls = ["rebound_c5"]
+
+[[scenario]]
+id = "failure_exits_c5"
+feature = "failure"
+description = "A failed check is handled by leaving the function, so publishing runs only after a successful check. Context C5: the sink sits in a loop over an appended channels parameter."
+expected = "EstablishedUnderModel"
+causes = []
+evidence = "proof"
+controls = ["failure_swallowed_c5"]
+
+[[scenario]]
+id = "imported_check_c5"
+feature = "imports"
+description = "The checker is called through a renamed or fully qualified reference that resolves to its real import. Context C5: the sink sits in a loop over an appended channels parameter."
+expected = "EstablishedUnderModel"
+causes = []
+evidence = "proof"
+controls = ["shadowed_check_c5", "wrong_resource_c5"]
+
+[[scenario]]
+id = "sql_key_c5"
+feature = "sql"
+description = "After the check, a literal document update binds the checked document's key in the second parameter. Context C5: the sink sits in a loop over an appended channels parameter."
+expected = "EstablishedUnderModel"
+causes = []
+evidence = "proof"
+controls = ["sql_wrong_key_c5", "sql_nonliteral_c5"]
+
+[[scenario]]
+id = "loader_equal_c5"
+feature = "loader"
+description = "A document loaded by key is checked, then the update binds that same input key, equal to the loaded row's key. Context C5: the sink sits in a loop over an appended channels parameter."
+expected = "EstablishedUnderModel"
+causes = []
+evidence = "proof"
+controls = ["loader_other_c5"]
+
+[[scenario]]
+id = "wrong_resource_c5"
+feature = "guard"
+description = "The checker covers a different document than the one that is published. Context C5: the sink sits in a loop over an appended channels parameter."
+expected = "StaticCandidate"
+causes = []
+evidence = "witness"
+controls = ["stable_loop_c0"]
+
+[[scenario]]
+id = "wrong_principal_c5"
+feature = "guard"
+description = "The checker covers a different user than the entry principal before the document is published. Context C5: the sink sits in a loop over an appended channels parameter."
+expected = "StaticCandidate"
+causes = []
+evidence = "witness"
+controls = ["stable_loop_c0"]
+
+[[scenario]]
+id = "one_arm_c5"
+feature = "branching"
+description = "Only one alternative checks the document; the unchecked alternative reaches the same publish. Context C5: the sink sits in a loop over an appended channels parameter."
+expected = "StaticCandidate"
+causes = []
+evidence = "witness"
+controls = ["both_arms_c5"]
+
+[[scenario]]
+id = "rebound_c5"
+feature = "binding"
+description = "The checked variable is rebound to a different document before it is published. Context C5: the sink sits in a loop over an appended channels parameter."
+expected = "StaticCandidate"
+causes = []
+evidence = "witness"
+controls = ["alias_c5"]
+
+[[scenario]]
+id = "failure_swallowed_c5"
+feature = "failure"
+description = "A failed check is caught or discarded and execution continues to the publish. Context C5: the sink sits in a loop over an appended channels parameter."
+expected = "StaticCandidate"
+causes = []
+evidence = "witness"
+controls = ["failure_exits_c5"]
+
+[[scenario]]
+id = "sql_wrong_key_c5"
+feature = "sql"
+description = "After the check, the literal update binds an unrelated key in the second parameter. Context C5: the sink sits in a loop over an appended channels parameter."
+expected = "StaticCandidate"
+causes = []
+evidence = "witness"
+controls = ["sql_key_c5"]
+
+[[scenario]]
+id = "loader_other_c5"
+feature = "loader"
+description = "Two documents are loaded by separate keys; the first is checked and the update selects the second. Context C5: the sink sits in a loop over an appended channels parameter."
+expected = "StaticCandidate"
+causes = []
+evidence = "witness"
+controls = ["loader_equal_c5"]
+
+[[scenario]]
+id = "dynamic_call_c5"
+feature = "dispatch"
+description = "A callee selected by a runtime key receives the principal and the document before the publish. Context C5: the sink sits in a loop over an appended channels parameter."
+expected = "Unknown"
+causes = ["DynamicCall"]
+evidence = "none"
+controls = ["stable_loop_c0", "wrong_resource_c5", "shadowed_check_c5"]
+
+[[scenario]]
+id = "shadowed_check_c5"
+feature = "imports"
+description = "A runtime value bound to the checker's local spelling shadows the import and is called on the principal and the document. Context C5: the sink sits in a loop over an appended channels parameter."
+expected = "Unknown"
+causes = ["DynamicCall"]
+evidence = "none"
+controls = ["imported_check_c5", "wrong_principal_c5", "dynamic_call_c5"]
+
+[[scenario]]
+id = "distinct_join_c5"
+feature = "branching"
+description = "Each alternative checks and chooses its own document, and the merged choice is published after the join. Context C5: the sink sits in a loop over an appended channels parameter."
+expected = "Unknown"
+causes = ["UnsupportedConstruct"]
+evidence = "none"
+controls = ["both_arms_c5", "one_arm_c5"]
+
+[[scenario]]
+id = "sql_nonliteral_c5"
+feature = "sql"
+description = "After the check, the update text comes from an opaque parameter, so the statement cannot bind a row. Context C5: the sink sits in a loop over an appended channels parameter."
+expected = "Unknown"
+causes = ["UnresolvedSql"]
+evidence = "none"
+controls = ["sql_key_c5", "sql_wrong_key_c5"]
+
+[[scenario]]
+id = "both_arms_c6"
+feature = "branching"
+description = "Both alternatives check the same principal and document before the shared publish after the join. Context C6: the guard is called through its renamed import."
+expected = "EstablishedUnderModel"
+causes = []
+evidence = "proof"
+controls = ["one_arm_c6", "distinct_join_c6"]
+
+[[scenario]]
+id = "alias_c6"
+feature = "binding"
+description = "A local alias of the checked document is published; the alias keeps the document's identity. Context C6: the guard is called through its renamed import."
+expected = "EstablishedUnderModel"
+causes = []
+evidence = "proof"
+controls = ["rebound_c6"]
+
+[[scenario]]
+id = "failure_exits_c6"
+feature = "failure"
+description = "A failed check is handled by leaving the function, so publishing runs only after a successful check. Context C6: the guard is called through its renamed import."
+expected = "EstablishedUnderModel"
+causes = []
+evidence = "proof"
+controls = ["failure_swallowed_c6"]
+
+[[scenario]]
+id = "sql_key_c6"
+feature = "sql"
+description = "After the check, a literal document update binds the checked document's key in the second parameter. Context C6: the guard is called through its renamed import."
+expected = "EstablishedUnderModel"
+causes = []
+evidence = "proof"
+controls = ["sql_wrong_key_c6", "sql_nonliteral_c6"]
+
+[[scenario]]
+id = "loader_equal_c6"
+feature = "loader"
+description = "A document loaded by key is checked, then the update binds that same input key, equal to the loaded row's key. Context C6: the guard is called through its renamed import."
+expected = "EstablishedUnderModel"
+causes = []
+evidence = "proof"
+controls = ["loader_other_c6"]
+
+[[scenario]]
+id = "wrong_resource_c6"
+feature = "guard"
+description = "The checker covers a different document than the one that is published. Context C6: the guard is called through its renamed import."
+expected = "StaticCandidate"
+causes = []
+evidence = "witness"
+controls = ["imported_check_c0"]
+
+[[scenario]]
+id = "wrong_principal_c6"
+feature = "guard"
+description = "The checker covers a different user than the entry principal before the document is published. Context C6: the guard is called through its renamed import."
+expected = "StaticCandidate"
+causes = []
+evidence = "witness"
+controls = ["imported_check_c0"]
+
+[[scenario]]
+id = "one_arm_c6"
+feature = "branching"
+description = "Only one alternative checks the document; the unchecked alternative reaches the same publish. Context C6: the guard is called through its renamed import."
+expected = "StaticCandidate"
+causes = []
+evidence = "witness"
+controls = ["both_arms_c6"]
+
+[[scenario]]
+id = "rebound_c6"
+feature = "binding"
+description = "The checked variable is rebound to a different document before it is published. Context C6: the guard is called through its renamed import."
+expected = "StaticCandidate"
+causes = []
+evidence = "witness"
+controls = ["alias_c6"]
+
+[[scenario]]
+id = "loop_rebound_c6"
+feature = "iteration"
+description = "The loop publishes the variable and then rebinds it to an element read from the iterable. The iterator step is an unsupported construct whose value reaches the resource on a later trip, so the verdict is Unknown, never a pass. Context C6: the guard is called through its renamed import."
+expected = "Unknown"
+causes = ["UnsupportedConstruct"]
+evidence = "none"
+controls = ["imported_check_c5", "rebound_c6"]
+
+[[scenario]]
+id = "failure_swallowed_c6"
+feature = "failure"
+description = "A failed check is caught or discarded and execution continues to the publish. Context C6: the guard is called through its renamed import."
+expected = "StaticCandidate"
+causes = []
+evidence = "witness"
+controls = ["failure_exits_c6"]
+
+[[scenario]]
+id = "sql_wrong_key_c6"
+feature = "sql"
+description = "After the check, the literal update binds an unrelated key in the second parameter. Context C6: the guard is called through its renamed import."
+expected = "StaticCandidate"
+causes = []
+evidence = "witness"
+controls = ["sql_key_c6"]
+
+[[scenario]]
+id = "loader_other_c6"
+feature = "loader"
+description = "Two documents are loaded by separate keys; the first is checked and the update selects the second. Context C6: the guard is called through its renamed import."
+expected = "StaticCandidate"
+causes = []
+evidence = "witness"
+controls = ["loader_equal_c6"]
+
+[[scenario]]
+id = "distinct_join_c6"
+feature = "branching"
+description = "Each alternative checks and chooses its own document, and the merged choice is published after the join. Context C6: the guard is called through its renamed import."
+expected = "Unknown"
+causes = ["UnsupportedConstruct"]
+evidence = "none"
+controls = ["both_arms_c6", "one_arm_c6"]
+
+[[scenario]]
+id = "sql_nonliteral_c6"
+feature = "sql"
+description = "After the check, the update text comes from an opaque parameter, so the statement cannot bind a row. Context C6: the guard is called through its renamed import."
+expected = "Unknown"
+causes = ["UnresolvedSql"]
+evidence = "none"
+controls = ["sql_key_c6", "sql_wrong_key_c6"]
+
+[[scenario]]
+id = "straight_c7"
+feature = "guard"
+description = "The checker succeeds for the principal and the document, then the document is published. Context C7: an early return on an appended skip parameter comes immediately before the sink."
+expected = "EstablishedUnderModel"
+causes = []
+evidence = "proof"
+controls = ["wrong_resource_c7", "wrong_principal_c7"]
+
+[[scenario]]
+id = "both_arms_c7"
+feature = "branching"
+description = "Both alternatives check the same principal and document before the shared publish after the join. Context C7: an early return on an appended skip parameter comes immediately before the sink."
+expected = "EstablishedUnderModel"
+causes = []
+evidence = "proof"
+controls = ["one_arm_c7", "distinct_join_c7"]
+
+[[scenario]]
+id = "alias_c7"
+feature = "binding"
+description = "A local alias of the checked document is published; the alias keeps the document's identity. Context C7: an early return on an appended skip parameter comes immediately before the sink."
+expected = "EstablishedUnderModel"
+causes = []
+evidence = "proof"
+controls = ["rebound_c7"]
+
+[[scenario]]
+id = "stable_loop_c7"
+feature = "iteration"
+description = "The document is checked before a loop that publishes the same unchanged document on every trip. Context C7: an early return on an appended skip parameter comes immediately before the sink."
+expected = "EstablishedUnderModel"
+causes = []
+evidence = "proof"
+controls = ["loop_rebound_c7", "rebound_c7"]
+
+[[scenario]]
+id = "failure_exits_c7"
+feature = "failure"
+description = "A failed check is handled by leaving the function, so publishing runs only after a successful check. Context C7: an early return on an appended skip parameter comes immediately before the sink."
+expected = "EstablishedUnderModel"
+causes = []
+evidence = "proof"
+controls = ["failure_swallowed_c7"]
+
+[[scenario]]
+id = "imported_check_c7"
+feature = "imports"
+description = "The checker is called through a renamed or fully qualified reference that resolves to its real import. Context C7: an early return on an appended skip parameter comes immediately before the sink."
+expected = "EstablishedUnderModel"
+causes = []
+evidence = "proof"
+controls = ["shadowed_check_c7", "wrong_resource_c7"]
+
+[[scenario]]
+id = "sql_key_c7"
+feature = "sql"
+description = "After the check, a literal document update binds the checked document's key in the second parameter. Context C7: an early return on an appended skip parameter comes immediately before the sink."
+expected = "EstablishedUnderModel"
+causes = []
+evidence = "proof"
+controls = ["sql_wrong_key_c7", "sql_nonliteral_c7"]
+
+[[scenario]]
+id = "loader_equal_c7"
+feature = "loader"
+description = "A document loaded by key is checked, then the update binds that same input key, equal to the loaded row's key. Context C7: an early return on an appended skip parameter comes immediately before the sink."
+expected = "EstablishedUnderModel"
+causes = []
+evidence = "proof"
+controls = ["loader_other_c7"]
+
+[[scenario]]
+id = "wrong_resource_c7"
+feature = "guard"
+description = "The checker covers a different document than the one that is published. Context C7: an early return on an appended skip parameter comes immediately before the sink."
+expected = "StaticCandidate"
+causes = []
+evidence = "witness"
+controls = ["straight_c7"]
+
+[[scenario]]
+id = "wrong_principal_c7"
+feature = "guard"
+description = "The checker covers a different user than the entry principal before the document is published. Context C7: an early return on an appended skip parameter comes immediately before the sink."
+expected = "StaticCandidate"
+causes = []
+evidence = "witness"
+controls = ["straight_c7"]
+
+[[scenario]]
+id = "one_arm_c7"
+feature = "branching"
+description = "Only one alternative checks the document; the unchecked alternative reaches the same publish. Context C7: an early return on an appended skip parameter comes immediately before the sink."
+expected = "StaticCandidate"
+causes = []
+evidence = "witness"
+controls = ["both_arms_c7"]
+
+[[scenario]]
+id = "rebound_c7"
+feature = "binding"
+description = "The checked variable is rebound to a different document before it is published. Context C7: an early return on an appended skip parameter comes immediately before the sink."
+expected = "StaticCandidate"
+causes = []
+evidence = "witness"
+controls = ["alias_c7"]
+
+[[scenario]]
+id = "loop_rebound_c7"
+feature = "iteration"
+description = "The loop publishes the variable and then rebinds it to an element read from the iterable. The iterator step is an unsupported construct whose value reaches the resource on a later trip, so the verdict is Unknown, never a pass. Context C7: an early return on an appended skip parameter comes immediately before the sink."
+expected = "Unknown"
+causes = ["UnsupportedConstruct"]
+evidence = "none"
+controls = ["stable_loop_c7", "rebound_c7"]
+
+[[scenario]]
+id = "failure_swallowed_c7"
+feature = "failure"
+description = "A failed check is caught or discarded and execution continues to the publish. Context C7: an early return on an appended skip parameter comes immediately before the sink."
+expected = "StaticCandidate"
+causes = []
+evidence = "witness"
+controls = ["failure_exits_c7"]
+
+[[scenario]]
+id = "sql_wrong_key_c7"
+feature = "sql"
+description = "After the check, the literal update binds an unrelated key in the second parameter. Context C7: an early return on an appended skip parameter comes immediately before the sink."
+expected = "StaticCandidate"
+causes = []
+evidence = "witness"
+controls = ["sql_key_c7"]
+
+[[scenario]]
+id = "loader_other_c7"
+feature = "loader"
+description = "Two documents are loaded by separate keys; the first is checked and the update selects the second. Context C7: an early return on an appended skip parameter comes immediately before the sink."
+expected = "StaticCandidate"
+causes = []
+evidence = "witness"
+controls = ["loader_equal_c7"]
+
+[[scenario]]
+id = "dynamic_call_c7"
+feature = "dispatch"
+description = "A callee selected by a runtime key receives the principal and the document before the publish. Context C7: an early return on an appended skip parameter comes immediately before the sink."
+expected = "Unknown"
+causes = ["DynamicCall"]
+evidence = "none"
+controls = ["straight_c7", "wrong_resource_c7", "shadowed_check_c7"]
+
+[[scenario]]
+id = "shadowed_check_c7"
+feature = "imports"
+description = "A runtime value bound to the checker's local spelling shadows the import and is called on the principal and the document. Context C7: an early return on an appended skip parameter comes immediately before the sink."
+expected = "Unknown"
+causes = ["DynamicCall"]
+evidence = "none"
+controls = ["imported_check_c7", "wrong_principal_c7", "dynamic_call_c7"]
+
+[[scenario]]
+id = "distinct_join_c7"
+feature = "branching"
+description = "Each alternative checks and chooses its own document, and the merged choice is published after the join. Context C7: an early return on an appended skip parameter comes immediately before the sink."
+expected = "Unknown"
+causes = ["UnsupportedConstruct"]
+evidence = "none"
+controls = ["both_arms_c7", "one_arm_c7"]
+
+[[scenario]]
+id = "sql_nonliteral_c7"
+feature = "sql"
+description = "After the check, the update text comes from an opaque parameter, so the statement cannot bind a row. Context C7: an early return on an appended skip parameter comes immediately before the sink."
+expected = "Unknown"
+causes = ["UnresolvedSql"]
+evidence = "none"
+controls = ["sql_key_c7", "sql_wrong_key_c7"]
+
+[[scenario]]
+id = "straight_c8"
+feature = "guard"
+description = "The checker succeeds for the principal and the document, then the document is published. Context C8: an extra non-principal parameter is inserted directly after the principal."
+expected = "EstablishedUnderModel"
+causes = []
+evidence = "proof"
+controls = ["wrong_resource_c8", "wrong_principal_c8"]
+
+[[scenario]]
+id = "both_arms_c8"
+feature = "branching"
+description = "Both alternatives check the same principal and document before the shared publish after the join. Context C8: an extra non-principal parameter is inserted directly after the principal."
+expected = "EstablishedUnderModel"
+causes = []
+evidence = "proof"
+controls = ["one_arm_c8", "distinct_join_c8"]
+
+[[scenario]]
+id = "alias_c8"
+feature = "binding"
+description = "A local alias of the checked document is published; the alias keeps the document's identity. Context C8: an extra non-principal parameter is inserted directly after the principal."
+expected = "EstablishedUnderModel"
+causes = []
+evidence = "proof"
+controls = ["rebound_c8"]
+
+[[scenario]]
+id = "stable_loop_c8"
+feature = "iteration"
+description = "The document is checked before a loop that publishes the same unchanged document on every trip. Context C8: an extra non-principal parameter is inserted directly after the principal."
+expected = "EstablishedUnderModel"
+causes = []
+evidence = "proof"
+controls = ["loop_rebound_c8", "rebound_c8"]
+
+[[scenario]]
+id = "failure_exits_c8"
+feature = "failure"
+description = "A failed check is handled by leaving the function, so publishing runs only after a successful check. Context C8: an extra non-principal parameter is inserted directly after the principal."
+expected = "EstablishedUnderModel"
+causes = []
+evidence = "proof"
+controls = ["failure_swallowed_c8"]
+
+[[scenario]]
+id = "imported_check_c8"
+feature = "imports"
+description = "The checker is called through a renamed or fully qualified reference that resolves to its real import. Context C8: an extra non-principal parameter is inserted directly after the principal."
+expected = "EstablishedUnderModel"
+causes = []
+evidence = "proof"
+controls = ["shadowed_check_c8", "wrong_resource_c8"]
+
+[[scenario]]
+id = "sql_key_c8"
+feature = "sql"
+description = "After the check, a literal document update binds the checked document's key in the second parameter. Context C8: an extra non-principal parameter is inserted directly after the principal."
+expected = "EstablishedUnderModel"
+causes = []
+evidence = "proof"
+controls = ["sql_wrong_key_c8", "sql_nonliteral_c8"]
+
+[[scenario]]
+id = "loader_equal_c8"
+feature = "loader"
+description = "A document loaded by key is checked, then the update binds that same input key, equal to the loaded row's key. Context C8: an extra non-principal parameter is inserted directly after the principal."
+expected = "EstablishedUnderModel"
+causes = []
+evidence = "proof"
+controls = ["loader_other_c8"]
+
+[[scenario]]
+id = "wrong_resource_c8"
+feature = "guard"
+description = "The checker covers a different document than the one that is published. Context C8: an extra non-principal parameter is inserted directly after the principal."
+expected = "StaticCandidate"
+causes = []
+evidence = "witness"
+controls = ["straight_c8"]
+
+[[scenario]]
+id = "wrong_principal_c8"
+feature = "guard"
+description = "The checker covers a different user than the entry principal before the document is published. Context C8: an extra non-principal parameter is inserted directly after the principal."
+expected = "StaticCandidate"
+causes = []
+evidence = "witness"
+controls = ["straight_c8"]
+
+[[scenario]]
+id = "one_arm_c8"
+feature = "branching"
+description = "Only one alternative checks the document; the unchecked alternative reaches the same publish. Context C8: an extra non-principal parameter is inserted directly after the principal."
+expected = "StaticCandidate"
+causes = []
+evidence = "witness"
+controls = ["both_arms_c8"]
+
+[[scenario]]
+id = "rebound_c8"
+feature = "binding"
+description = "The checked variable is rebound to a different document before it is published. Context C8: an extra non-principal parameter is inserted directly after the principal."
+expected = "StaticCandidate"
+causes = []
+evidence = "witness"
+controls = ["alias_c8"]
+
+[[scenario]]
+id = "loop_rebound_c8"
+feature = "iteration"
+description = "The loop publishes the variable and then rebinds it to an element read from the iterable. The iterator step is an unsupported construct whose value reaches the resource on a later trip, so the verdict is Unknown, never a pass. Context C8: an extra non-principal parameter is inserted directly after the principal."
+expected = "Unknown"
+causes = ["UnsupportedConstruct"]
+evidence = "none"
+controls = ["stable_loop_c8", "rebound_c8"]
+
+[[scenario]]
+id = "failure_swallowed_c8"
+feature = "failure"
+description = "A failed check is caught or discarded and execution continues to the publish. Context C8: an extra non-principal parameter is inserted directly after the principal."
+expected = "StaticCandidate"
+causes = []
+evidence = "witness"
+controls = ["failure_exits_c8"]
+
+[[scenario]]
+id = "sql_wrong_key_c8"
+feature = "sql"
+description = "After the check, the literal update binds an unrelated key in the second parameter. Context C8: an extra non-principal parameter is inserted directly after the principal."
+expected = "StaticCandidate"
+causes = []
+evidence = "witness"
+controls = ["sql_key_c8"]
+
+[[scenario]]
+id = "loader_other_c8"
+feature = "loader"
+description = "Two documents are loaded by separate keys; the first is checked and the update selects the second. Context C8: an extra non-principal parameter is inserted directly after the principal."
+expected = "StaticCandidate"
+causes = []
+evidence = "witness"
+controls = ["loader_equal_c8"]
+
+[[scenario]]
+id = "dynamic_call_c8"
+feature = "dispatch"
+description = "A callee selected by a runtime key receives the principal and the document before the publish. Context C8: an extra non-principal parameter is inserted directly after the principal."
+expected = "Unknown"
+causes = ["DynamicCall"]
+evidence = "none"
+controls = ["straight_c8", "wrong_resource_c8", "shadowed_check_c8"]
+
+[[scenario]]
+id = "shadowed_check_c8"
+feature = "imports"
+description = "A runtime value bound to the checker's local spelling shadows the import and is called on the principal and the document. Context C8: an extra non-principal parameter is inserted directly after the principal."
+expected = "Unknown"
+causes = ["DynamicCall"]
+evidence = "none"
+controls = ["imported_check_c8", "wrong_principal_c8", "dynamic_call_c8"]
+
+[[scenario]]
+id = "distinct_join_c8"
+feature = "branching"
+description = "Each alternative checks and chooses its own document, and the merged choice is published after the join. Context C8: an extra non-principal parameter is inserted directly after the principal."
+expected = "Unknown"
+causes = ["UnsupportedConstruct"]
+evidence = "none"
+controls = ["both_arms_c8", "one_arm_c8"]
+
+[[scenario]]
+id = "sql_nonliteral_c8"
+feature = "sql"
+description = "After the check, the update text comes from an opaque parameter, so the statement cannot bind a row. Context C8: an extra non-principal parameter is inserted directly after the principal."
+expected = "Unknown"
+causes = ["UnresolvedSql"]
+evidence = "none"
+controls = ["sql_key_c8", "sql_wrong_key_c8"]

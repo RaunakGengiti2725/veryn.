@@ -1,12 +1,22 @@
 //! Offline, single-directory analysis. Only a complete report goes to stdout.
 
+mod comment;
 mod diff;
 mod gcc;
 mod hook;
 mod init;
+mod links;
 mod project;
+mod receipts;
+mod sarif;
 mod stats;
+mod statusline;
 mod summary;
+mod view;
+
+#[cfg(test)]
+#[path = "../tests/support/shared_fixture.rs"]
+mod shared_fixture;
 
 use std::{
     env,
@@ -29,6 +39,7 @@ enum Format {
     Json { pretty: bool },
     Summary,
     Gcc,
+    Sarif { pretty: bool },
 }
 
 struct Options<'a> {
@@ -71,6 +82,7 @@ fn parse(args: &[OsString]) -> Option<Options<'_>> {
         }
         [flag, rest @ ..] if flag == "--format=gcc" => ("gcc", rest),
         [flag, rest @ ..] if flag == "--format=json" => ("json", rest),
+        [flag, rest @ ..] if flag == "--format=sarif" => ("sarif", rest),
         _ => return None,
     };
     let (mut pretty, mut threads, mut seed) = (false, None, None);
@@ -102,6 +114,7 @@ fn parse(args: &[OsString]) -> Option<Options<'_>> {
         "json" => Format::Json { pretty },
         "summary" => Format::Summary,
         "gcc" if !pretty => Format::Gcc,
+        "sarif" => Format::Sarif { pretty },
         _ => return None,
     };
     Some(Options {
@@ -138,6 +151,7 @@ fn analyze(
             Format::Json { pretty: false } => to_compact_document(inner),
             Format::Summary => summary::render(inner),
             Format::Gcc => gcc::render(inner),
+            Format::Sarif { pretty } => sarif::render(inner, pretty),
         }
     } else {
         match options.format {
@@ -145,10 +159,14 @@ fn analyze(
             Format::Json { pretty: false } => to_compact_document(&report),
             Format::Summary => project::render(&report, false),
             Format::Gcc => project::render(&report, true),
+            Format::Sarif { pretty } => sarif::render_project(&report, pretty),
         }
     };
     if let Some(path) = options.stats_out {
-        std::fs::write(path, to_compact_document(&stats::from_report(&report)))?;
+        std::fs::write(
+            path,
+            to_compact_document(&stats::from_report(&report, options.root)?),
+        )?;
     }
     Ok(document)
 }
@@ -163,8 +181,17 @@ fn write_report(options: Options<'_>) -> Result<(), Box<dyn std::error::Error>> 
 
 fn main() -> ExitCode {
     let args: Vec<_> = env::args_os().skip(1).collect();
+    if args.first().is_some_and(|command| command == "links") {
+        return links::main(&args[1..]);
+    }
     if args.first().is_some_and(|command| command == "diff") {
         return diff::main(&args[1..]);
+    }
+    if args.first().is_some_and(|command| command == "view") {
+        return view::main(&args[1..]);
+    }
+    if args.first().is_some_and(|command| command == "comment") {
+        return comment::main(&args[1..]);
     }
     if matches!(
         args.first().and_then(|a| a.to_str()),
@@ -175,12 +202,26 @@ fn main() -> ExitCode {
     if args.first().is_some_and(|c| c == "init") {
         return init::main(&args[1..]);
     }
+    if matches!(
+        args.first().and_then(|arg| arg.to_str()),
+        Some("receipts" | "explain" | "witness")
+    ) {
+        return receipts::main(&args);
+    }
+    if args.first().is_some_and(|c| c == "statusline") {
+        return statusline::main(&args[1..]);
+    }
     let Some(options) = parse(&args) else {
         eprintln!(
-            "usage: veryn analyze <dir> [--coverage] [--format <json|summary|gcc> [--pretty] [--threads <n>] [--stats-out <path>]]"
+            "usage: veryn analyze <dir> [--coverage] [--format <json|summary|gcc|sarif> [--pretty] [--threads <n>] [--stats-out <path>]]"
         );
         eprintln!("{}", diff::USAGE);
+        eprintln!("{}", view::USAGE);
+        eprintln!("{}", comment::USAGE);
         eprintln!("{}", init::USAGE);
+        eprintln!("{}", links::USAGE);
+        eprintln!("{}", receipts::USAGE);
+        eprintln!("{}", statusline::USAGE);
         return ExitCode::from(64);
     };
     match write_report(options) {

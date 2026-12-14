@@ -29,6 +29,19 @@ impl Context<'_, '_, '_> {
                 receiver: Some(value),
             };
         }
+        self.finish_call(call, callee, args, span, target, direct_eval)
+    }
+
+    // Optional calls evaluate and test the callee before entering this path.
+    pub(super) fn finish_call(
+        &mut self,
+        call: &Call,
+        mut callee: Callee,
+        args: &[Argument<'_>],
+        span: Span,
+        target: Option<LocalId>,
+        direct_eval: bool,
+    ) -> Build<Operand> {
         let mut values = Vec::new();
         // Keep pending literals local to this call. Nested calls can finish even
         // when a later argument prevents the enclosing call from being emitted.
@@ -98,7 +111,7 @@ impl Context<'_, '_, '_> {
         Ok(Operand::Local(dst))
     }
 
-    fn callee(&mut self, call: &Call, e: &Expression<'_>, end: u32) -> Build<Callee> {
+    pub(super) fn callee(&mut self, call: &Call, e: &Expression<'_>, end: u32) -> Build<Callee> {
         use Expression as E;
         // Even a literal bracket along a static path remains conservative
         // until computed invocation support. The index retains possible sinks.

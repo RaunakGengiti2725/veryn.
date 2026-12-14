@@ -1,0 +1,15 @@
+{
+  "cpu": [
+    "arm64"
+  ],
+  "files": [
+    "bin/veryn"
+  ],
+  "license": "MIT OR Apache-2.0",
+  "name": "veryn-linux-arm64-gnu",
+  "os": [
+    "linux"
+  ],
+  "private": true,
+  "version": "0.0.0"
+}

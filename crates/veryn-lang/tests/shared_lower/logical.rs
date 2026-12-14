@@ -503,24 +503,27 @@ fn logical_gaps() {
 }
 #[test]
 fn logical_arith_identical() {
+    // SH-TAINT B re-pinned aee39993, c053c219, 8090323a, f3295b15 (old prefixes): a gap now records its reach (Owner or
+    // File), shown in the Gap Debug output, and a module-scope declaration
+    // of a function is no longer invalidated by a gap owned by that function.
     // Frozen lexical inventory, gaps and sites for syntax with no rule.
     for g in ALL {
         for (s, expected) in [
             (
                 "function f(x,v){x += v;}",
-                "b3:aee3999313058c6ed812ae9c3805a9ac31173c1e7a96acfdd2d3f5d522194253",
+                "b3:6beab0772d16e177b75f37758db3af18bde91b7ae6afdb43913207acf65d2495",
             ),
             (
                 "function f(a,k,v){a[k] ??= v;}",
-                "b3:c053c21925958e147aec4aab65320fc45aa9374e6f92098db799282e498b157c",
+                "b3:10456a21c499925c71d54d2062bcf8c952e7d8ac879d126fdf9b65f7ec020e68",
             ),
             (
                 "function f(a,k,v){a?.b ??= v;}",
-                "b3:8090323a690cce770bbb2e2c580e6d23e1e06cf66e56c80c6132597e9943cdc9",
+                "b3:c85683524594f0c77d960c5f73c56200b3cb5a5ea953c75e60b951a5a2075176",
             ),
             (
                 "def f(x):\n x += 1",
-                "b3:f3295b15d2feceb7a26aa4149e60c17439397f1cdae2e36b3d22c235908bb642",
+                "b3:183574aab000d555d420f13630bf969b9c3e09b0756876de5969ba134a088932",
             ),
         ] {
             if s.starts_with("def") != (g == Python) {

@@ -1,6 +1,6 @@
 use super::{
     Call, Definition, Diagnostic, Grammar, Location, MAX_DEPTH, MAX_KEY_BYTES, MAX_NODES, Outcome,
-    SyntaxIndex,
+    SuppressedCall, SyntaxIndex,
     syntax::{self, Role, text},
 };
 use std::{
@@ -87,6 +87,7 @@ pub(super) fn collect(g: Grammar, path: &RepoPath, s: &str, root: Node<'_>) -> O
         module,
         definitions: vec![],
         calls: vec![],
+        suppressed_calls: vec![],
         diagnostics: vec![],
         complete: !root.has_error(),
     };
@@ -114,8 +115,8 @@ pub(super) fn collect(g: Grammar, path: &RepoPath, s: &str, root: Node<'_>) -> O
     }
     // Frames hold indices, so descent never clones a chain of owner keys.
     let mut reported_parse_error = false;
-    let mut stack = vec![(root, 0, None::<usize>, false)];
-    while let Some((n, depth, mut owner, mut broken)) = stack.pop() {
+    let mut stack = vec![(root, 0, None::<usize>, None, false)];
+    while let Some((n, depth, mut owner, mut suppression, excluded)) = stack.pop() {
         if depth > MAX_DEPTH {
             return Err(UnknownCause::DepthCap);
         }
@@ -126,7 +127,7 @@ pub(super) fn collect(g: Grammar, path: &RepoPath, s: &str, root: Node<'_>) -> O
                 location: location(n),
             });
             result.complete = false;
-            broken = true;
+            suppression = Some(UnknownCause::ParseError);
         }
         let region_start = opener(g, n.kind())
             && regions
@@ -166,28 +167,72 @@ pub(super) fn collect(g: Grammar, path: &RepoPath, s: &str, root: Node<'_>) -> O
         } else if g == Grammar::Rust {
             conditional = syntax::conditional_attribute(n, s);
         }
-        if !broken && n.is_named() && !heads.contains(&n.id()) {
+        if !excluded && n.is_named() && !heads.contains(&n.id()) {
             let role = if conditional {
                 Role::Unsupported
             } else {
                 syntax::role(g, n, s)
             };
+            if matches!(role, Role::Definition(_))
+                && g == Grammar::Elixir
+                && n.kind() == "call"
+                && let Some(h) = syntax::elixir_head(n)
+            {
+                heads.insert(h.id());
+            }
+            let parse_error = n.has_error() || suppression == Some(UnknownCause::ParseError);
+            if let Some((token, qualifier)) = syntax::ambiguous_target(g, n, s)
+                && !hidden(token)
+            {
+                let cause = if parse_error {
+                    UnknownCause::ParseError
+                } else {
+                    UnknownCause::UnsupportedConstruct
+                };
+                pending.push((
+                    Some(cause),
+                    token.start_byte(),
+                    n.start_byte(),
+                    owner,
+                    n,
+                    token,
+                    Some(token),
+                    qualifier,
+                ));
+            }
             match role {
+                Role::Call(callee) => {
+                    let (token, qualifier) = syntax::target(n, callee, s);
+                    let at = token.unwrap_or(callee);
+                    let cause = if parse_error {
+                        Some(UnknownCause::ParseError)
+                    } else {
+                        suppression
+                    };
+                    if !hidden(at) && (cause.is_none() || token.is_some()) {
+                        pending.push((
+                            cause,
+                            at.start_byte(),
+                            n.start_byte(),
+                            owner,
+                            n,
+                            at,
+                            token,
+                            qualifier,
+                        ));
+                    }
+                }
+                _ if suppression.is_some() => {}
                 role @ (Role::Unsupported | Role::Ambiguous) if !hidden(n) => {
                     result.complete = false;
                     result.diagnostics.push(Diagnostic {
                         cause: UnknownCause::UnsupportedConstruct,
                         location: location(n),
                     });
-                    broken = matches!(role, Role::Unsupported);
+                    suppression = matches!(role, Role::Unsupported)
+                        .then_some(UnknownCause::UnsupportedConstruct);
                 }
                 Role::Definition(token) if !hidden(token.unwrap_or(n)) => {
-                    if g == Grammar::Elixir
-                        && n.kind() == "call"
-                        && let Some(h) = syntax::elixir_head(n)
-                    {
-                        heads.insert(h.id());
-                    }
                     let label = token.map_or("<anon>", |t| text(t, s));
                     let parent = owner.map(|i| result.definitions[i].key.qualified_symbol());
                     charge(
@@ -209,21 +254,6 @@ pub(super) fn collect(g: Grammar, path: &RepoPath, s: &str, root: Node<'_>) -> O
                         span: n.byte_range(),
                     });
                 }
-                Role::Call(callee) if !n.has_error() => {
-                    let (token, qualifier) = syntax::target(n, callee, s);
-                    let at = token.unwrap_or(callee);
-                    if !hidden(at) {
-                        pending.push((
-                            at.start_byte(),
-                            n.start_byte(),
-                            owner,
-                            n,
-                            at,
-                            token,
-                            qualifier,
-                        ));
-                    }
-                }
                 _ => {}
             }
         }
@@ -232,8 +262,13 @@ pub(super) fn collect(g: Grammar, path: &RepoPath, s: &str, root: Node<'_>) -> O
         let mut skip_next = false;
         let mut skip_rest = false;
         for child in n.children(&mut cursor) {
-            let mut suppressed = broken || skip_rest;
-            if g == Grammar::Rust && !suppressed && child.is_named() && !child.is_extra() {
+            let mut skip = excluded || skip_rest;
+            if g == Grammar::Rust
+                && !skip
+                && suppression.is_none()
+                && child.is_named()
+                && !child.is_extra()
+            {
                 // Outer attributes precede their subject, possibly separated
                 // by other attributes. Inner attributes cover the container.
                 if syntax::conditional_attribute(child, s) {
@@ -241,11 +276,11 @@ pub(super) fn collect(g: Grammar, path: &RepoPath, s: &str, root: Node<'_>) -> O
                         || matches!(n.kind(), "match_arm" | "field_initializer");
                     skip_next = true;
                 } else if child.kind() != "attribute_item" {
-                    suppressed = skip_next;
+                    skip = skip_next;
                     skip_next = false;
                 }
             }
-            stack.push((child, depth + 1, owner, suppressed));
+            stack.push((child, depth + 1, owner, suppression, skip));
         }
         stack[start..].reverse();
     }
@@ -262,9 +297,10 @@ pub(super) fn collect(g: Grammar, path: &RepoPath, s: &str, root: Node<'_>) -> O
     }
     // Chained invocations are encountered outside-in, but occurrence ordinals
     // follow the physical callee tokens.
-    pending.sort_by_key(|item| (item.0, item.1));
+    // Allocate ordinary ordinals first, including when a suppressed name precedes them.
+    pending.sort_by_key(|item| (item.0.is_some(), item.1, item.2));
     let mut ordinals = BTreeMap::new();
-    for (_, _, owner, n, at, token, qualifier) in pending {
+    for (cause, _, _, owner, n, at, token, qualifier) in pending {
         let key = owner.map_or(&result.module, |i| &result.definitions[i].key);
         let name = token.map(|t| text(t, s));
         let hint = name.unwrap_or("<dynamic>");
@@ -277,13 +313,18 @@ pub(super) fn collect(g: Grammar, path: &RepoPath, s: &str, root: Node<'_>) -> O
                 + qualifier.map_or(0, str::len),
         )?;
         let ordinal = ordinals.entry((owner, hint)).or_insert(0);
-        result.calls.push(Call {
+        let call = Call {
             key: SiteKey::new(key.clone(), SiteKind::Call, hint, *ordinal),
             name: name.map(str::to_owned),
             qualifier: qualifier.map(str::to_owned),
             location: location(at),
             span: n.byte_range(),
-        });
+        };
+        if let Some(cause) = cause {
+            result.suppressed_calls.push(SuppressedCall { call, cause });
+        } else {
+            result.calls.push(call);
+        }
         *ordinal += 1;
     }
     Ok(result)

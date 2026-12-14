@@ -35,6 +35,9 @@ const CANDIDATES: &[Adapter] = &[
             "return_statement" => Return,
             "function_declaration" => Function ["name": Name true, "parameters": Parameters true, "body": Body true],
             "parameter_list" => Parameters,
+            "parameter_declaration" => Transparent ["name": Parameter true, "type": Other true],
+            "type_identifier" => Trivia,
+            "package_clause" => Trivia,
         },
         hooks: &[Hook {
             node: "expression_list",
@@ -55,7 +58,7 @@ const CANDIDATES: &[Adapter] = &[
             "block_comment" => Trivia,
             "expression_statement" => Transparent,
             "parenthesized_expression" => Transparent,
-            "method_invocation" => Call ["name": Callee true, "arguments": Arguments true],
+            "method_invocation" => Call ["object": Receiver false, "name": Callee true, "arguments": Arguments true],
             "argument_list" => Arguments,
             "field_access" => Member ["object": Receiver true, "field": Property true],
             "assignment_expression" => Assign ["left": Target true, "right": Value true],
@@ -123,6 +126,7 @@ const CANDIDATES: &[Adapter] = &[
             "variable_declaration" => Transparent,
             "call_expression" => Call ["function": Callee true, "arguments": Arguments true],
             "arguments" => Arguments,
+            "array" => Arguments,
             "member_expression" => Member ["object": Receiver true, "property": Property true],
             "assignment_expression" => Assign ["left": Target true, "right": Value true],
             "variable_declarator" => Assign ["name": Target true, "value": Value false],
@@ -130,12 +134,25 @@ const CANDIDATES: &[Adapter] = &[
             "return_statement" => Return,
             "function_declaration" => Function ["name": Name true, "parameters": Parameters true, "body": Body true],
             "formal_parameters" => Parameters,
+            "unary_expression" => Not ["argument": Value true],
+            "try_statement" => Try ["body": Body true, "handler": Handler false, "finalizer": Finalizer false],
+            "catch_clause" => Handler ["parameter": Binding false, "body": Body true],
+            "finally_clause" => Transparent ["body": Body true],
+            "throw_statement" => Throw,
+            "for_in_statement" => Loop ["left": Target true, "right": Iterable true, "body": Body true],
         },
-        hooks: &[Hook {
-            node: "else_clause",
-            positions: &[(0, Role::Body)],
-            order: Order::Source,
-        }],
+        hooks: &[
+            Hook {
+                node: "else_clause",
+                positions: &[(0, Role::Body)],
+                order: Order::Source,
+            },
+            Hook {
+                node: "for_in_statement",
+                positions: &[],
+                order: Order::IterableFirst,
+            },
+        ],
     },
     Adapter {
         grammar: Php,
@@ -154,6 +171,8 @@ const CANDIDATES: &[Adapter] = &[
             "argument" => Transparent,
             "else_clause" => Transparent ["body": Body true],
             "function_call_expression" => Call ["function": Callee true, "arguments": Arguments true],
+            "member_call_expression" => Call ["object": Receiver true, "name": Callee true, "arguments": Arguments true],
+            "scoped_call_expression" => Call ["scope": Receiver true, "name": Callee true, "arguments": Arguments true],
             "arguments" => Arguments,
             "member_access_expression" => Member ["object": Receiver true, "name": Property true],
             "assignment_expression" => Assign ["left": Target true, "right": Value true],
@@ -161,6 +180,7 @@ const CANDIDATES: &[Adapter] = &[
             "return_statement" => Return,
             "function_definition" => Function ["name": Name true, "parameters": Parameters true, "body": Body true],
             "formal_parameters" => Parameters,
+            "unary_op_expression" => Not ["argument": Value true],
         },
         hooks: &[Hook {
             node: "argument",
@@ -181,7 +201,7 @@ const CANDIDATES: &[Adapter] = &[
             "true" => Literal,
             "false" => Literal,
             "comment" => Trivia,
-            "call" => Call ["method": Callee true, "arguments": Arguments true],
+            "call" => Call ["receiver": Receiver false, "method": Callee true, "arguments": Arguments true],
             "argument_list" => Arguments,
             "assignment" => Assign ["left": Target true, "right": Value true],
             "if" => Conditional ["condition": Test true, "consequence": Then true, "alternative": Else false],
@@ -253,22 +273,16 @@ fn wave1_cross_grammar_productions_rejected() {
         (
             Javascript,
             &[
-                "array",
                 "arrow_function",
                 "augmented_assignment_expression",
                 "await_expression",
                 "binary_expression",
                 "break_statement",
-                "catch_clause",
                 "continue_statement",
-                "finally_clause",
-                "for_in_statement",
                 "for_statement",
                 "function_expression",
                 "method_definition",
                 "ternary_expression",
-                "throw_statement",
-                "try_statement",
                 "while_statement",
             ],
         ),
@@ -338,9 +352,99 @@ fn wave1_cross_grammar_productions_rejected() {
             );
         }
     }
-    assert_eq!(count, 80);
+    // The JavaScript try, catch, finally, throw and for-in/for-of
+    // productions are admitted (79 before).
+    assert_eq!(count, 74);
 }
-fn candidate(g: Grammar) -> &'static Adapter {
+
+/// `IterableFirst` is admitted for exactly one wave-1 production: the
+/// JavaScript `for_in_statement` loop, which must carry it. Any other grammar
+/// or JavaScript node with that order is rejected by the order check itself.
+#[test]
+fn admission_rejects_iterable_first_hook_elsewhere() {
+    use super::operands;
+    let hook = |node, order| Hook {
+        node,
+        positions: &[],
+        order,
+    };
+    let rule = |node, kind| Rule {
+        node,
+        kind,
+        fields: &[],
+    };
+    for (g, node, kind) in [
+        (Go, "for_statement", Kind::Loop),
+        (Java, "enhanced_for_statement", Kind::Loop),
+        (Csharp, "foreach_statement", Kind::Loop),
+        (Php, "foreach_statement", Kind::Loop),
+        (Ruby, "for", Kind::Loop),
+        (Javascript, "for_statement", Kind::Loop),
+        (Javascript, "while_statement", Kind::Loop),
+        (Javascript, "for_in_statement", Kind::Block),
+        (Javascript, "statement_block", Kind::Block),
+    ] {
+        let h = hook(node, Order::IterableFirst);
+        assert_eq!(
+            operands(g, &rule(node, kind), Some(&h)),
+            Err("invalid operand order"),
+            "{g:?} {node} {kind:?}"
+        );
+    }
+    let fields: &[Field] = &[
+        ("left", Role::Target, true),
+        ("right", Role::Iterable, true),
+        ("body", Role::Body, true),
+    ];
+    let js = Rule {
+        node: "for_in_statement",
+        kind: Kind::Loop,
+        fields,
+    };
+    let order = |h: Option<&Hook>| operands(Javascript, &js, h);
+    assert_eq!(
+        order(Some(&hook("for_in_statement", Order::IterableFirst))),
+        Ok(())
+    );
+    for o in [Order::Source, Order::ChainedValueFirst] {
+        assert_eq!(
+            order(Some(&hook("for_in_statement", o))),
+            Err("invalid operand order"),
+            "{o:?}"
+        );
+    }
+    // The loop must carry the hook: Source order would bind the target first.
+    assert_eq!(order(None), Err("invalid operand order"));
+    let positioned = Hook {
+        node: "for_in_statement",
+        positions: &[(0, Role::Body)],
+        order: Order::IterableFirst,
+    };
+    assert_eq!(
+        order(Some(&positioned)),
+        Err("missing or unexpected position")
+    );
+    // The same fields under another grammar are not an admitted layout.
+    for g in [Go, Java, Csharp, Php, Ruby] {
+        assert_eq!(
+            operands(
+                g,
+                &js,
+                Some(&hook("for_in_statement", Order::IterableFirst))
+            ),
+            Err("invalid or ambiguous field"),
+            "{g:?}"
+        );
+    }
+    // The published JavaScript table carries exactly that hook.
+    let a = adapter(Javascript).unwrap();
+    assert_eq!(
+        a.hook("for_in_statement"),
+        Some(&hook("for_in_statement", Order::IterableFirst))
+    );
+    assert_eq!(a.rule("for_in_statement").map(|r| r.fields), Some(fields));
+}
+pub(super) fn candidate(g: Grammar) -> &'static Adapter {
     CANDIDATES
         .iter()
         .find(|a| a.grammar == g)
@@ -386,7 +490,7 @@ fn wave1_wrong_field_role_rejected() {
     invalid(
         |r| {
             let mut fields = r.fields.to_vec();
-            fields[0].1 = if r.kind == Kind::Call {
+            fields[0].1 = if fields[0].1 == Role::Callee {
                 Role::Receiver
             } else {
                 Role::Callee
@@ -418,11 +522,19 @@ fn wave1_missing_required_operand_rejected() {
     invalid(|r| r.fields = &r.fields[1..], "missing required operand");
 }
 
+// The shared route activates exactly the grammars in WAVE1_ACTIVE, with the candidate tables.
+const WAVE1_ACTIVE: [Grammar; 6] = [Go, Java, Csharp, Javascript, Php, Ruby];
+
 #[test]
 fn wave1_inactive_until_tables() {
     for a in CANDIDATES {
-        assert_eq!(adapter(a.grammar), None);
-        assert_eq!(validate_adapter(a), Err("unmapped grammar"));
+        if WAVE1_ACTIVE.contains(&a.grammar) {
+            assert_eq!(adapter(a.grammar), Some(a));
+            assert_eq!(validate_adapter(a), Ok(()));
+        } else {
+            assert_eq!(adapter(a.grammar), None);
+            assert_eq!(validate_adapter(a), Err("unmapped grammar"));
+        }
     }
 }
 
@@ -451,16 +563,24 @@ fn baseline_admission_unchanged() {
         }
     }
 }
-fn mapped(g: Grammar, source: &str) -> MappedUnit {
+pub(super) fn mapped(g: Grammar, source: &str) -> MappedUnit {
     let path = RepoPath::new("demo").unwrap();
     universal::with_index(&[(g, &path, source.as_bytes())], |idx, root| {
-        finish_with(idx, root, |i, r| walk::collect_with(candidate(g), i, r))
+        finish_with(idx, root, |i, r| {
+            walk::collect_recording(
+                candidate(g),
+                i,
+                r,
+                &mut Default::default(),
+                Some(source.as_bytes()),
+            )
+        })
     })
     .pop()
     .unwrap()
     .unwrap()
 }
-fn lowered(g: Grammar, source: &str) -> lower::Lowered {
+pub(super) fn lowered(g: Grammar, source: &str) -> lower::Lowered {
     let bytes = source.as_bytes();
     lower::lower_with(
         scope::resolve_mapped(mapped(g, source), bytes).unwrap(),
@@ -469,13 +589,15 @@ fn lowered(g: Grammar, source: &str) -> lower::Lowered {
     .unwrap()
 }
 
-fn guards(g: Grammar, member: bool) -> [String; 3] {
+pub(super) fn guards(g: Grammar, member: bool) -> [String; 3] {
     let value = if member && g != Ruby { "ws.id" } else { "ws" };
     match g {
         Go => [
-            format!("package p\nfunc f(){{if check(user,ws) {{sink({value})}}}}"),
-            format!("package p\nfunc f(){{if check(user,ws) {{return}};sink({value})}}"),
-            format!("package p\nfunc f(){{if check(user,ws) {{sink({value})}} else {{return}}}}"),
+            format!("package p\nfunc f(user,ws T){{if check(user,ws) {{sink({value})}}}}"),
+            format!("package p\nfunc f(user,ws T){{if check(user,ws) {{return}};sink({value})}}"),
+            format!(
+                "package p\nfunc f(user,ws T){{if check(user,ws) {{sink({value})}} else {{return}}}}"
+            ),
         ],
         Ruby => [
             "sink(ws)\nend",
@@ -521,7 +643,7 @@ fn wave1_guarded_sink_walk_kinds() {
     for (g, prefix, tails) in [
         (
             Go,
-            "Module/Root Unsupported/Statement Unsupported/Token Unsupported/Other Function/Statement Unsupported/Token Name/Name Parameters/Parameters T T Block/Body T Block/Statement Conditional/Statement T Call/Test Name/Callee Arguments/Arguments T Name/Argument T Name/Argument T Block/Then T Block/Statement",
+            "Module/Root Trivia/Statement Trivia/Other Trivia/Other Function/Statement T Name/Name Parameters/Parameters T Transparent/Parameter Name/Parameter T Name/Parameter Trivia/Other T Block/Body T Block/Statement Conditional/Statement T Call/Test Name/Callee Arguments/Arguments T Name/Argument T Name/Argument T Block/Then T Block/Statement",
             [
                 "Transparent/Statement Call/Value Name/Callee Arguments/Arguments T Member/Argument Name/Receiver T Name/Property T T T",
                 "Return/Statement T T T Transparent/Statement Call/Value Name/Callee Arguments/Arguments T Member/Argument Name/Receiver T Name/Property T T",
@@ -530,7 +652,7 @@ fn wave1_guarded_sink_walk_kinds() {
         ),
         (
             Java,
-            "Module/Root Unsupported/Statement Unsupported/Token Name/Other Unsupported/Other T Unsupported/Other Unsupported/Other Name/Name Parameters/Parameters T T Block/Body T Conditional/Statement T Transparent/Test T Call/Value Name/Callee Arguments/Arguments T Name/Argument T Name/Argument T T Block/Then T",
+            "Module/Root Block/Statement Trivia/Other Trivia/Other Block/Other T Function/Statement Trivia/Other Trivia/Other Parameters/Parameters T T Block/Body T Conditional/Statement T Transparent/Test T Call/Value Name/Callee Arguments/Arguments T Name/Argument T Name/Argument T T Block/Then T",
             [
                 "Transparent/Statement Call/Value Name/Callee Arguments/Arguments T Member/Argument Name/Receiver T Name/Property T T T T T",
                 "Return/Statement T T T Transparent/Statement Call/Value Name/Callee Arguments/Arguments T Member/Argument Name/Receiver T Name/Property T T T T",
@@ -539,7 +661,7 @@ fn wave1_guarded_sink_walk_kinds() {
         ),
         (
             Csharp,
-            "Module/Root Unsupported/Statement Unsupported/Token Name/Other Unsupported/Other T Unsupported/Other Unsupported/Other Name/Name Parameters/Parameters T T Block/Body T Conditional/Statement T T Call/Test Name/Callee Arguments/Arguments T Transparent/Argument Name/Value T Transparent/Argument Name/Value T T Block/Then T",
+            "Module/Root Block/Statement Trivia/Other Trivia/Other Block/Other T Function/Statement Trivia/Other Trivia/Other Parameters/Parameters T T Block/Body T Conditional/Statement T T Call/Test Name/Callee Arguments/Arguments T Transparent/Argument Name/Value T Transparent/Argument Name/Value T T Block/Then T",
             [
                 "Transparent/Statement Call/Value Name/Callee Arguments/Arguments T Transparent/Argument Member/Value Name/Receiver T Name/Property T T T T T",
                 "Return/Statement T T T Transparent/Statement Call/Value Name/Callee Arguments/Arguments T Transparent/Argument Member/Value Name/Receiver T Name/Property T T T T",
@@ -568,9 +690,9 @@ fn wave1_guarded_sink_walk_kinds() {
             Ruby,
             "Module/Root Function/Statement T Name/Name Parameters/Parameters T Name/Parameter T Name/Parameter T Block/Body Conditional/Statement T Call/Test Name/Callee Arguments/Arguments T Name/Argument T Name/Argument T Block/Then",
             [
-                "Call/Statement Name/Callee Arguments/Arguments T Name/Argument T Unsupported/Token Unsupported/Token",
-                "Return/Statement T Unsupported/Token Call/Statement Name/Callee Arguments/Arguments T Name/Argument T Unsupported/Token",
-                "Call/Statement Name/Callee Arguments/Arguments T Name/Argument T Block/Else T Return/Statement T Unsupported/Token Unsupported/Token",
+                "Call/Statement Name/Callee Arguments/Arguments T Name/Argument T T T",
+                "Return/Statement T T Call/Statement Name/Callee Arguments/Arguments T Name/Argument T T",
+                "Call/Statement Name/Callee Arguments/Arguments T Name/Argument T Block/Else T Return/Statement T T T",
             ],
         ),
     ] {
@@ -626,10 +748,12 @@ fn wave1_guarded_sink_walk_kinds() {
             .any(|o| o.parent == Some(ret) && o.role == Role::Value && o.kind == Kind::Arguments)
     );
     assert!(ruby.bodies.iter().all(|b| b.owner.is_none()));
-    assert_eq!(gap_pins(&ruby), [(Some(0), 13, "end")]);
+    // `end` is Ruby Trivia now; a Ruby return value is an argument list,
+    // which lowering still rejects at the return.
+    assert_eq!(gap_pins(&ruby), [(Some(0), 9, "return")]);
 }
 
-fn gap_pins(l: &lower::Lowered) -> Vec<(Option<usize>, usize, &str)> {
+pub(super) fn gap_pins(l: &lower::Lowered) -> Vec<(Option<usize>, usize, &str)> {
     l.gaps
         .iter()
         .map(|gap| {
@@ -642,7 +766,7 @@ fn gap_pins(l: &lower::Lowered) -> Vec<(Option<usize>, usize, &str)> {
         .collect()
 }
 
-fn assert_branch(l: &lower::Lowered, form: usize) {
+pub(super) fn assert_branch(l: &lower::Lowered, form: usize) {
     assert!(l.gaps.is_empty());
     let [Some((body, check)), Some((other, sink))] = l.sites.as_slice() else {
         panic!("{:?}", l.sites)
@@ -688,20 +812,22 @@ fn wave1_guard_branch_lowered() {
     for a in CANDIDATES {
         let g = a.grammar;
         for (form, src) in guards(g, false).iter().enumerate() {
+            let typed;
+            let src = if matches!(g, Java | Csharp) {
+                typed = src.replace("void f()", "void f(T user,T ws)");
+                &typed
+            } else {
+                src
+            };
             let l = lowered(g, src);
             let expected: &[(Option<usize>, usize, &str)] = match g {
-                Javascript => {
+                Javascript | Go | Java | Csharp => {
                     assert_branch(&l, form);
                     continue;
                 }
-                Go => &[(None, 2, "package"), (Some(0), 5, "func")],
-                Java => &[(None, 6, "method_declaration"), (Some(0), 7, "void_type")],
-                Csharp => &[
-                    (None, 6, "method_declaration"),
-                    (Some(0), 7, "predefined_type"),
-                ],
                 Php => &[(Some(0), 20, "$")],
-                Ruby => &[(Some(0), [28, 24, 32][form], "end")],
+                // A receiverless Ruby call is a method on self: scope Dynamic.
+                Ruby => &[(Some(0), 13, "call")],
                 _ => unreachable!(),
             };
             assert_eq!(gap_pins(&l), expected, "{src}");
@@ -740,60 +866,51 @@ fn wave1_collision_gates() {
     );
 }
 
-// These unmapped productions leave an identity in the index. The walk
-// must reject the entire unit instead of dropping the outstanding identity.
-fn root_rejection(
+// These productions leave an identity in the index. They are node-local
+// (D487): the walk consumes only the identity whose span equals the node's
+// span, keeps the node Unsupported with one diagnostic at the node, and
+// rejects only the owner that contains it, never the whole unit.
+#[allow(clippy::too_many_arguments)]
+fn node_local_rejection(
     g: Grammar,
     src: &str,
     node: &str,
     call: Option<&str>,
     definition: Option<(Range<usize>, usize)>,
     control: &str,
+    gaps: &[(Option<usize>, Option<&str>, usize)],
 ) {
     let path = RepoPath::new("demo").unwrap();
     let bytes = src.as_bytes();
     let m = universal::with_index(&[(g, &path, bytes)], |index, root| {
-        let mut cursor = root.walk();
-        assert!(cursor.goto_first_child());
-        loop {
-            if cursor.node().kind() == node {
-                break;
-            }
-            if cursor.goto_first_child() {
-                continue;
-            }
-            while !cursor.goto_next_sibling() {
-                assert!(cursor.goto_parent(), "{src} {node}");
-            }
-        }
-        assert_eq!(
-            walk::collect_with(candidate(g), &index, root),
-            Err(UnknownCause::UnsupportedConstruct)
-        );
         finish_with(index, root, |i, r| walk::collect_with(candidate(g), i, r))
     })
     .pop()
     .unwrap()
     .unwrap();
-    assert!(!m.complete && m.operations.is_empty() && m.operand_order.is_empty());
-    let root = if g == Csharp {
-        "compilation_unit"
-    } else {
-        "program"
-    };
-    let location = |offset| Location {
-        offset,
-        line: 1,
-        column: offset + 1,
-    };
+    assert_eq!(m.operations[0].kind, Kind::Module, "{src}");
+    let at: Vec<_> = m.operations.iter().filter(|op| op.syntax == node).collect();
+    assert_eq!(at.len(), 1, "{src}");
+    let op = at[0];
+    assert_eq!((op.kind, op.call), (Kind::Unsupported, None), "{src}");
+    assert!(
+        !m.operations
+            .iter()
+            .any(|o| o.span == op.span && matches!(o.kind, Kind::Call | Kind::Function)),
+        "{src}"
+    );
     assert_eq!(
-        m.unsupported,
-        [Unsupported {
-            syntax: root.into(),
-            span: 0..src.len(),
-            location: location(0),
-            cause: UnknownCause::UnsupportedConstruct
-        }]
+        m.unsupported
+            .iter()
+            .filter(|u| u.syntax == node)
+            .map(|u| (u.cause, u.location.clone(), u.span.clone()))
+            .collect::<Vec<_>>(),
+        [(
+            UnknownCause::UnsupportedConstruct,
+            op.location.clone(),
+            op.span.clone()
+        )],
+        "{src}"
     );
     assert!(m.index.complete);
     assert_eq!(
@@ -813,22 +930,22 @@ fn root_rejection(
         definition.iter().map(|d| &d.0).collect::<Vec<_>>()
     );
     let l = lower::lower_with(scope::resolve_mapped(m, bytes).unwrap(), bytes).unwrap();
-    assert!(l.bodies.is_empty());
-    assert_eq!(l.sites, vec![None; usize::from(call.is_some())]);
-    let mut gaps = vec![(None, location(0))];
-    if let Some((_, offset)) = definition {
-        gaps.push((Some(0), location(offset)));
-    }
+    assert!(l.bodies.is_empty(), "{src}");
     assert_eq!(
         l.gaps
             .iter()
             .map(|gap| {
                 assert_eq!(gap.cause, UnknownCause::UnsupportedConstruct);
-                assert_eq!(gap.operation, None);
-                (gap.owner, gap.location.clone())
+                (
+                    gap.owner,
+                    gap.operation
+                        .map(|i| l.inventory.mapped.operations[i].syntax.as_str()),
+                    gap.location.offset,
+                )
             })
             .collect::<Vec<_>>(),
-        gaps
+        gaps,
+        "{src}"
     );
     let ok = mapped(g, control);
     assert_eq!(ok.operations[0].kind, Kind::Module);
@@ -881,41 +998,38 @@ fn rejected(g: Grammar, src: &str, node: &str, expected: &str) {
 }
 #[test]
 fn wave1_receiver_calls_never_drop_receiver() {
-    root_rejection(
-        Php,
-        "<?php $ws->save($x);",
-        "member_call_expression",
-        Some("save"),
-        None,
-        "<?php f($x);",
+    assert_eq!(
+        sequence(&mapped(Php, "<?php $ws->save($x);")),
+        "Module/Root Trivia/Statement Transparent/Statement Call/Value Member/Callee Name/Receiver Unsupported/Token Name/Other Trivia/Token Name/Property Arguments/Arguments Trivia/Token Transparent/Argument Name/Value Unsupported/Token Name/Other Trivia/Token Trivia/Token"
+    );
+    assert_eq!(
+        sequence(&mapped(Java, "ws.save(x);")),
+        "Module/Root Transparent/Statement Call/Value Member/Callee Name/Receiver Trivia/Token Name/Property Arguments/Arguments Trivia/Token Name/Argument Trivia/Token Trivia/Token"
+    );
+    assert_eq!(
+        sequence(&mapped(Ruby, "ws.save(x)")),
+        "Module/Root Call/Statement Member/Callee Name/Receiver Trivia/Token Name/Property Arguments/Arguments Trivia/Token Name/Argument Trivia/Token"
     );
     for (g, src, node, pins) in [
-        (
-            Java,
-            "ws.save(x);",
-            "method_invocation",
-            "method_invocation@0..10",
-        ),
         (
             Java,
             "ws.<T>save(x);",
             "method_invocation",
             "method_invocation@0..13 type_arguments@3..6 <@3..4 type_identifier@4..5 >@5..6",
         ),
-        (Ruby, "ws.save(x)", "call", "call@0..10"),
         (Ruby, "ws&.save(x)", "call", "call@0..11 &.@2..4"),
         (Ruby, "ws.id", "call", "call@0..5"),
         (
             Go,
             "package p\nfunc f(){f[int](x)}",
             "type_conversion_expression",
-            "package_clause@0..9 package@0..7 package_identifier@8..9 func@10..14 type_conversion_expression@19..28 generic_type@19..25 type_identifier@19..20 type_arguments@20..25 [@20..21 type_elem@21..24 type_identifier@21..24 ]@24..25",
+            "type_conversion_expression@19..28 generic_type@19..25 type_arguments@20..25 [@20..21 type_elem@21..24 ]@24..25",
         ),
         (
             Go,
             "package p\nfunc f(){f[int,string](x,y)}",
             "call_expression",
-            "package_clause@0..9 package@0..7 package_identifier@8..9 func@10..14 call_expression@19..37 type_arguments@20..32 [@20..21 type_elem@21..24 type_identifier@21..24 type_elem@25..31 type_identifier@25..31 ]@31..32",
+            "call_expression@19..37 type_arguments@20..32 [@20..21 type_elem@21..24 type_elem@25..31 ]@31..32",
         ),
     ] {
         rejected(g, src, node, pins);
@@ -950,100 +1064,101 @@ fn wave1_rejected_families_stay_unsupported() {
             fields: &[],
         }
     ));
-    root_rejection(
+    node_local_rejection(
         Java,
         "new A();",
         "object_creation_expression",
         Some("A"),
         None,
         "f(x);",
+        &[(None, Some("new"), 0)],
     );
-    root_rejection(
+    node_local_rejection(
         Java,
         "take(x -> x);",
         "lambda_expression",
         Some("take"),
         Some((5..11, 5)),
         "take(f(x));",
+        &[(None, Some("->"), 7), (Some(0), None, 5)],
     );
-    root_rejection(
+    node_local_rejection(
         Csharp,
         "void f() {}",
         "local_function_statement",
         None,
         Some((0..11, 5)),
         "f(x);",
+        &[(None, Some("predefined_type"), 0), (Some(0), None, 5)],
     );
-    root_rejection(
+    node_local_rejection(
         Php,
         "<?php $x?->f();",
         "nullsafe_member_call_expression",
         Some("f"),
         None,
         "<?php f();",
+        &[(None, Some("$"), 6)],
     );
-    root_rejection(
-        Php,
-        "<?php A::f();",
-        "scoped_call_expression",
-        Some("f"),
-        None,
-        "<?php f();",
+    assert_eq!(
+        sequence(&mapped(Php, "<?php A::f();")),
+        "Module/Root Trivia/Statement Transparent/Statement Call/Value Member/Callee Name/Receiver Trivia/Token Name/Property Arguments/Arguments Trivia/Token Trivia/Token Trivia/Token"
     );
-    root_rejection(
+    node_local_rejection(
         Ruby,
         "f do x end",
         "do_block",
         Some("f"),
         Some((2..10, 2)),
         "f(x)",
+        &[(None, Some("do"), 2), (Some(0), None, 2)],
     );
-    root_rejection(Ruby, "f { x }", "block", Some("f"), Some((2..7, 2)), "f(x)");
+    node_local_rejection(
+        Ruby,
+        "f { x }",
+        "block",
+        Some("f"),
+        Some((2..7, 2)),
+        "f(x)",
+        &[(None, Some("block_body"), 4), (Some(0), None, 2)],
+    );
     for (body, node, pins) in [
         (
             "defer f()",
             "defer_statement",
-            "package_clause@0..9 package@0..7 package_identifier@8..9 func@10..14 defer_statement@19..28 defer@19..24",
+            "defer_statement@19..28 defer@19..24",
         ),
-        (
-            "go f()",
-            "go_statement",
-            "package_clause@0..9 package@0..7 package_identifier@8..9 func@10..14 go_statement@19..25 go@19..21",
-        ),
+        ("go f()", "go_statement", "go_statement@19..25 go@19..21"),
         (
             "if x:=a; x {}",
             "if_statement",
-            "package_clause@0..9 package@0..7 package_identifier@8..9 func@10..14 if_statement@19..32 short_var_declaration@22..26 :=@23..25",
+            "if_statement@19..32 short_var_declaration@22..26 :=@23..25",
         ),
         (
             "x,y:=a,b",
             "short_var_declaration",
-            "package_clause@0..9 package@0..7 package_identifier@8..9 func@10..14 short_var_declaration@19..27 expression_list@19..22 :=@22..24 expression_list@24..27",
+            "short_var_declaration@19..27 expression_list@19..22 :=@22..24 expression_list@24..27",
         ),
         (
             "select {}",
             "select_statement",
-            "package_clause@0..9 package@0..7 package_identifier@8..9 func@10..14 select_statement@19..28 select@19..25",
+            "select_statement@19..28 select@19..25",
         ),
         (
             "switch x {}",
             "expression_switch_statement",
-            "package_clause@0..9 package@0..7 package_identifier@8..9 func@10..14 expression_switch_statement@19..30 switch@19..25",
+            "expression_switch_statement@19..30 switch@19..25",
         ),
         (
             "switch x.(type) {}",
             "type_switch_statement",
-            "package_clause@0..9 package@0..7 package_identifier@8..9 func@10..14 type_switch_statement@19..37 switch@19..25 type@29..33",
+            "type_switch_statement@19..37 switch@19..25 type@29..33",
         ),
-        (
-            "return a,b",
-            "expression_list",
-            "package_clause@0..9 package@0..7 package_identifier@8..9 func@10..14 expression_list@26..29",
-        ),
+        ("return a,b", "expression_list", "expression_list@26..29"),
         (
             "if !check(user,ws) {return}",
             "unary_expression",
-            "package_clause@0..9 package@0..7 package_identifier@8..9 func@10..14 unary_expression@22..37 !@22..23",
+            "unary_expression@22..37 !@22..23",
         ),
     ] {
         rejected(Go, &format!("package p\nfunc f(){{{body}}}"), node, pins);
@@ -1155,9 +1270,9 @@ fn wave1_rejected_families_stay_unsupported() {
             "member_expression@0..4 optional_chain@1..3",
         ),
         (
-            "if(!check(user,ws)){return;}",
+            "if(-check(user,ws)){return;}",
             "unary_expression",
-            "unary_expression@3..18 !@3..4",
+            "unary_expression@3..18 -@3..4",
         ),
     ] {
         rejected(Javascript, src, node, pins);
@@ -1199,31 +1314,27 @@ fn wave1_rejected_families_stay_unsupported() {
             "assignment_expression@6..20 list_literal@6..17 list@6..10 $@11..12 $@14..15 $@18..19",
         ),
         (
-            "if(!check($user,$ws)){return;}",
+            "if(-check($user,$ws)){return;}",
             "unary_op_expression",
-            "unary_op_expression@9..26 !@9..10 $@16..17 $@22..23",
+            "unary_op_expression@9..26 -@9..10 $@16..17 $@22..23",
         ),
     ] {
         rejected(Php, &format!("<?php {src}"), node, pins);
     }
     for (src, node, pins) in [
-        ("begin x end", "begin", "begin@0..11 begin@0..5 end@8..11"),
+        ("begin x end", "begin", "begin@0..11 begin@0..5"),
         (
             "begin x; rescue; y end",
             "rescue",
-            "begin@0..22 begin@0..5 rescue@9..18 rescue@9..15 end@19..22",
+            "begin@0..22 begin@0..5 rescue@9..18 rescue@9..15",
         ),
         (
             "begin x; ensure; y end",
             "ensure",
-            "begin@0..22 begin@0..5 ensure@9..18 ensure@9..15 empty_statement@15..16 end@19..22",
+            "begin@0..22 begin@0..5 ensure@9..18 ensure@9..15 empty_statement@15..16",
         ),
         ("yield x", "yield", "yield@0..7 yield@0..5"),
-        (
-            "unless x then y end",
-            "unless",
-            "unless@0..19 unless@0..6 then@9..13 end@16..19",
-        ),
+        ("unless x then y end", "unless", "unless@0..19 unless@0..6"),
         ("x if y", "if_modifier", "if_modifier@0..6"),
         (
             "x unless y",
@@ -1245,14 +1356,15 @@ fn wave1_rejected_families_stay_unsupported() {
         (
             "if not check(user,ws) then return end",
             "unary",
-            "unary@3..21 not@3..6 then@22..26 end@34..37",
+            "unary@3..21 not@3..6",
         ),
         (
             "if !check(user,ws) then return end",
             "unary",
-            "unary@3..18 !@3..4 then@19..23 end@31..34",
+            "unary@3..18 !@3..4",
         ),
     ] {
         rejected(Ruby, src, node, pins);
     }
 }
+mod wave1;

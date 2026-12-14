@@ -14,6 +14,7 @@ use veryn_lang::{shared::lower, universal::Grammar};
 
 use super::{BindingInput, CallRecord, Coord, Scopes, collect_input, coord, push, scope};
 use crate::{
+    interproc::{self, Summaries},
     perm::{
         compile,
         transfer::{CallClass, CallModel},
@@ -53,11 +54,36 @@ pub fn report(
             return Ok(report);
         }
     };
-    let model = CallModel::new(policy);
-    let input = BindingInput::from_shared(&lowered, bytes);
+    let mut input = BindingInput::from_shared(&lowered, bytes);
+    input.record_export_gaps(&lowered.inventory, policy, &mut report)?;
     functions(&lowered, &input, path, &mut report)?;
+    // Helper summaries apply on the Python route only.
+    let summaries = match grammar {
+        Grammar::Python => {
+            let declared_async = interproc::summary::shared_declared_async(&lowered.bodies);
+            interproc::summarize_file(
+                &input,
+                &declared_async,
+                policy,
+                report.inputs.bounds.max_scc_iters,
+            )
+        }
+        _ => Summaries::default(),
+    };
+    let model = CallModel::with_summaries(policy, &summaries);
     let mut scopes = Scopes::new();
-    collect_input(&input, policy, &model, digest, &mut report, &mut scopes)?;
+    collect_input(
+        &input,
+        policy,
+        &model,
+        digest,
+        &mut report,
+        &mut scopes,
+        &summaries,
+        // Python module functions are module attributes, reachable by name
+        // from any importer, so a helper-rooted row is always kept.
+        None,
+    )?;
     potential(
         grammar,
         &lowered,
@@ -67,7 +93,10 @@ pub fn report(
         digest,
         &mut report,
         &mut scopes,
+        &summaries,
     )?;
+    suppressed(&lowered, &input, policy, &mut report)?;
+    located_binder_unknowns(path, &mut report);
     let operations = &lowered.inventory.mapped.operations;
     for &op in &lowered.unindexed {
         let at = operations.get(op).map(|op| Coord {
@@ -83,6 +112,35 @@ pub fn report(
     }
     report.sort();
     Ok(report)
+}
+
+/// Causes the sink binder derives from the call's own arguments. Only these
+/// get a record located at the finding: a finding-located record for any
+/// other cause (a lowering gap, a depth cap) would hide a missing gap location.
+const BINDER_CAUSES: [UnknownCause; 3] = [
+    UnknownCause::UnresolvedSql,
+    UnknownCause::UnsupportedSql,
+    UnknownCause::UnboundResource,
+];
+
+/// One located unknown record per binder cause of each Unknown finding, at the
+/// finding's own site. Reporting only: no task state or coverage changes.
+fn located_binder_unknowns(path: &RepoPath, report: &mut Report) {
+    let mut records = Vec::new();
+    for finding in &report.obligations {
+        let veryn_core::task::TaskState::Unknown(causes) = &finding.task.state else {
+            continue;
+        };
+        for cause in causes.iter().filter(|c| BINDER_CAUSES.contains(c)) {
+            records.push(Unknown {
+                path: path.clone(),
+                cause: *cause,
+                function: Some(finding.task.obligation.site.function().clone()),
+                at: Some(finding.at.clone()),
+            });
+        }
+    }
+    report.unknowns.extend(records);
 }
 
 /// Function coverage and unsupported points, as the TypeScript route reports
@@ -241,6 +299,7 @@ fn potential<'a>(
     digest: veryn_core::id::ContentDigest,
     report: &mut Report,
     scopes: &mut Scopes<'a>,
+    summaries: &'a Summaries,
 ) -> Result<(), compile::Error> {
     let records: BTreeMap<&SiteKey, &CallRecord<'_>> =
         input.calls.iter().map(|r| (r.site, r)).collect();
@@ -262,7 +321,7 @@ fn potential<'a>(
             None => None,
         };
         let key = call.key.function();
-        let scope = scope(scopes, input, key, policy, model, digest)?;
+        let scope = scope(scopes, input, key, policy, model, digest, summaries)?;
         let cause = match (record, alias) {
             (None, _) => UnknownCause::UnsupportedConstruct,
             (Some(_), Some(rule)) => {
@@ -289,6 +348,80 @@ fn potential<'a>(
             }),
         )?;
         let result = scope.unknown(&call.key, action, binding, causes)?;
+        push(report, result, at);
+    }
+    Ok(())
+}
+
+/// A suppressed site has no trusted instruction. Only the owner context and
+/// the observation itself contribute evidence, even when a guard is nearby.
+fn suppressed(
+    lowered: &lower::Lowered,
+    input: &BindingInput<'_>,
+    policy: &Policy,
+    report: &mut Report,
+) -> Result<(), compile::Error> {
+    use veryn_core::{
+        fact::PredicateKind,
+        ir::Terminator,
+        task::{Obligation, StableRequirement},
+    };
+    let mut owners = BTreeMap::new();
+    let digest = report.inputs.digest();
+    for observed in &lowered.inventory.mapped.index.suppressed_calls {
+        let call = &observed.call;
+        let Some(name) = call.name.as_deref() else {
+            continue;
+        };
+        let Some((action, resource_binding)) = call
+            .qualifier
+            .as_ref()
+            .and_then(|q| sink_at_path(policy, &format!("{q}.{name}")))
+            .or_else(|| sink_named(policy, name))
+        else {
+            continue;
+        };
+        let key = call.key.function();
+        let owner = owners.entry(key).or_insert_with(|| {
+            let mut owner = super::entry(policy, input, key);
+            let func = &input.functions[key];
+            if let Some(ir) = func.ir {
+                for block in ir.block_ids() {
+                    if let Terminator::Unknown(reason) = ir.blocks()[block.index()].terminator() {
+                        owner.causes.insert(reason.unknown_cause());
+                    }
+                }
+            } else if func.not_lowered.is_empty() {
+                owner.causes.insert(UnknownCause::UnsupportedConstruct);
+            } else {
+                owner.causes.extend(&func.not_lowered);
+            }
+            owner
+        });
+        let mut causes = owner.causes.clone();
+        causes.insert(observed.cause);
+        let obligation = Obligation {
+            slice_root: key.clone(),
+            site: call.key.clone(),
+            stable_requirement: StableRequirement {
+                pred: PredicateKind::Allowed,
+                action,
+                resource_binding,
+                principal_role: owner
+                    .principal
+                    .as_ref()
+                    .map_or_else(|| "<unbound>".into(), ToString::to_string),
+            },
+        };
+        let result =
+            crate::perm::verdict::indexed_unknown(obligation, *policy.version(), digest, causes)?;
+        let at = coord(
+            key.repo_path(),
+            Coord {
+                line: call.location.line,
+                column: call.location.column,
+            },
+        )?;
         push(report, result, at);
     }
     Ok(())

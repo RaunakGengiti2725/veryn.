@@ -2,6 +2,13 @@ use super::{Grammar, Kind, Role, Rule, VERSION, admission, rules};
 use std::{collections::BTreeSet, sync::OnceLock};
 use tree_sitter::Query;
 
+mod csharp;
+mod go;
+mod java;
+mod javascript;
+mod php;
+mod ruby;
+
 /// Static mapping format. A language module under `shared/adapters/<id>.rs`
 /// exports `pub(super) static ADAPTER: Adapter`. Only the engine registers it.
 /// No callbacks. Optional hooks are data in that module or its hooks.rs.
@@ -94,6 +101,12 @@ pub fn adapter(grammar: Grammar) -> Option<&'static Adapter> {
                 Grammar::Typescript | Grammar::Tsx => baseline(TS)?,
                 Grammar::Python => baseline(PY)?,
                 // A language module adds one arm here, e.g. Grammar::Go => go::ADAPTER.
+                Grammar::Go => go::ADAPTER,
+                Grammar::Java => java::ADAPTER,
+                Grammar::Csharp => csharp::ADAPTER,
+                Grammar::Javascript => javascript::ADAPTER,
+                Grammar::Php => php::ADAPTER,
+                Grammar::Ruby => ruby::ADAPTER,
                 _ => return None,
             };
             if candidate.grammar != grammar || private_shape(&candidate) {
@@ -143,6 +156,7 @@ pub(super) fn production_allowed(grammar: Grammar, rule: &Rule) -> bool {
         | (Subscript, "subscript")
         | (Await, "await")
         | (Not, "not_operator") => py,
+        (Not, "unary_expression") => ts,
         (Module, "program") => ts,
         (Module, "module") | (Block, "block") => py,
         (Module, "source_file") => grammar == Kotlin,
@@ -482,6 +496,9 @@ mod tests {
         }
     }
 
+    // The shared route activates exactly these wave-1 grammars.
+    const WAVE1_ACTIVE: [Grammar; 3] = [Grammar::Go, Grammar::Java, Grammar::Csharp];
+
     pub(super) const JAVA: Adapter = Adapter {
         grammar: Grammar::Java,
         version: VERSION,
@@ -609,7 +626,6 @@ mod tests {
                 JAVA,
                 "obj.run(inner()); plain();",
                 &[
-                    Role::Receiver,
                     Role::Callee,
                     Role::Arguments,
                     Role::Callee,
@@ -621,7 +637,13 @@ mod tests {
             (KOTLIN, "plain()", &[Role::Callee, Role::Arguments]),
         ] {
             check(&a).unwrap();
-            assert!(adapter(a.grammar).is_none());
+            if WAVE1_ACTIVE.contains(&a.grammar) {
+                // The private shape is never the published adapter.
+                assert_ne!(adapter(a.grammar), Some(&a));
+                assert!(private_shape(&a));
+            } else {
+                assert!(adapter(a.grammar).is_none());
+            }
             let p = RepoPath::new("demo").unwrap();
             let files = [(a.grammar, &p, bytes.as_bytes())];
             let results =
@@ -640,6 +662,26 @@ mod tests {
                 .map(|op| op.role)
                 .collect();
             assert_eq!(roles, expected);
+            if a.grammar == Grammar::Java {
+                let members: Vec<_> = ops
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, op)| op.kind == Kind::Member)
+                    .collect();
+                assert_eq!(members.len(), 1);
+                let (id, member) = members[0];
+                assert_eq!(member.role, Role::Callee);
+                let call = member.parent.unwrap();
+                assert_eq!(ops[call].kind, Kind::Call);
+                let operands = |parent| {
+                    ops.iter()
+                        .filter(|o| o.parent == Some(parent) && o.role != Role::Token)
+                        .map(|o| o.role)
+                        .collect::<Vec<_>>()
+                };
+                assert_eq!(operands(call), [Role::Callee, Role::Arguments]);
+                assert_eq!(operands(id), [Role::Receiver, Role::Property]);
+            }
         }
     }
 

@@ -12,7 +12,7 @@ pub(super) struct Provenance {
     pub(super) computed: BTreeMap<usize, (usize, usize)>,
 }
 
-const PY_DYNAMIC: &[&str] = &[
+pub(in crate::shared) const PY_DYNAMIC: &[&str] = &[
     "eval",
     "exec",
     "globals",
@@ -27,7 +27,7 @@ const PY_DYNAMIC: &[&str] = &[
     "importlib",
     "__import__",
 ];
-const TS_DYNAMIC: &[&str] = &[
+pub(in crate::shared) const TS_DYNAMIC: &[&str] = &[
     "eval",
     "Function",
     "with",
@@ -50,6 +50,35 @@ struct Direct {
 }
 
 impl Tree<'_> {
+    // An identifier in a Python except-type position: the whole type of an
+    // `except` clause, a direct element of a tuple or parenthesized
+    // expression that is the whole type, or the type of `except T as name`.
+    // Such a name is read only by the exception-matching step: it cannot be
+    // passed to code in this file, aliased or written, so it cannot reach the
+    // guard's module object. Attribute, subscript and call types, any other
+    // nesting and `except*` are not matched and keep blocking.
+    fn except_type(&self, i: usize) -> bool {
+        let op = &self.ops[i];
+        let Some(p) = op.parent else {
+            return false;
+        };
+        if op.syntax != "identifier" {
+            return false;
+        }
+        let clause = |v: usize| {
+            self.ops[v].role == Role::ExceptionType
+                && self.ops[v].parent.is_some_and(|c| {
+                    self.ops[c].kind == Kind::Handler && self.ops[c].syntax == "except_clause"
+                })
+        };
+        match self.ops[p].syntax.as_str() {
+            "except_clause" => op.role == Role::ExceptionType && clause(i),
+            "tuple" | "parenthesized_expression" => clause(p),
+            "as_pattern" => op.role == Role::ExceptionType && clause(p),
+            _ => false,
+        }
+    }
+
     fn top_function(&self, i: usize) -> bool {
         let Some(p) = self.ops[i].parent else {
             return false;
@@ -58,6 +87,75 @@ impl Tree<'_> {
             self.ops[i].syntax.as_str(),
             "function_declaration" | "function_definition"
         ) && (p == 0 || scope::exports::function(self.ops, &self.children, p) == Some(i))
+    }
+
+    // The top-level statement containing operation `i`: the ancestor whose
+    // parent is the module root. The root itself maps to itself.
+    fn top_statement(&self, i: usize) -> usize {
+        let mut i = i;
+        while let Some(p) = self.ops[i].parent {
+            if p == 0 {
+                break;
+            }
+            i = p;
+        }
+        i
+    }
+
+    // Whether operation `i` lies in the body of definition `f`, directly or
+    // through a nested definition.
+    fn within_owner(&self, i: usize, f: usize) -> bool {
+        let mut x = Some(i);
+        while let Some(j) = x {
+            if self.ops[j].owner == Some(f) {
+                return true;
+            }
+            x = self.ops[j].parent;
+        }
+        false
+    }
+
+    // A Python gap that is a plain assignment to one identifier, inside a
+    // function (not directly in a class body), with no other gap in its
+    // span and no global or nonlocal statement for that name in the file.
+    fn function_local_assignment(&self, i: usize, rebound: &BTreeSet<String>) -> bool {
+        if self.ops[i].syntax != "assignment"
+            || self.children[i]
+                .iter()
+                .any(|&j| self.ops[j].syntax == "assignment")
+        {
+            return false;
+        }
+        let Some(&target) = self.children[i]
+            .iter()
+            .find(|&&j| self.ops[j].role == Role::Target)
+        else {
+            return false;
+        };
+        if self.ops[target].syntax != "identifier" || rebound.contains(self.text(target)) {
+            return false;
+        }
+        let span = &self.ops[i].span;
+        let nested = self.inventory.lexical.unsupported.iter().any(|g| {
+            g.operation.is_none_or(|k| {
+                k != i && {
+                    let s = &self.ops[k].span;
+                    s.start >= span.start && s.end <= span.end
+                }
+            })
+        });
+        if nested {
+            return false;
+        }
+        let mut p = self.ops[i].parent;
+        while let Some(q) = p {
+            match self.ops[q].syntax.as_str() {
+                "function_definition" => return true,
+                "class_definition" => return false,
+                _ => p = self.ops[q].parent,
+            }
+        }
+        false
     }
 
     // Admit only a single index expression, and only as a call target
@@ -201,11 +299,16 @@ impl Tree<'_> {
         }
         let uses = self.direct_calls(&mut benign);
         let mut counts = BTreeMap::new();
+        // Declarations that can bind a reference outside one function.
+        let mut module_counts = BTreeMap::new();
         let mut conditional = BTreeSet::new();
         let mut candidates = BTreeMap::new();
         let mut blocked = BTreeSet::new();
         let mut modules = BTreeSet::new();
         let mut iteration_bindings = BTreeSet::new();
+        // Top-level statements that declare a block-scoped function local,
+        // with the local's name.
+        let mut confined = BTreeSet::new();
         for (id, d) in l.declarations.iter().enumerate() {
             if self.ops[d.operation].role == Role::Target
                 && let Some(p) = self.ops[d.operation].parent
@@ -223,6 +326,20 @@ impl Tree<'_> {
             }
             let name = &*d.key.name;
             *counts.entry(name).or_insert(0usize) += 1;
+            // A parameter or plain local in a function's own top scope binds
+            // only there: lexical lookup already resolved every reference to
+            // it, and a write to the module binding is a resolver write or gap
+            // instead. A block-scoped local in a function (a block const, a
+            // catch parameter) is confined to its top-level statement, where
+            // a same-name call stays a gap; module-level blocks and block
+            // functions stay file-wide.
+            let function_local = d.key.scope.owner != l.scopes[0].key.owner
+                && matches!(d.origin, Origin::Parameter | Origin::Local | Origin::Var);
+            if function_local && d.key.scope.block != 0 {
+                confined.insert((self.top_statement(d.operation), name));
+            } else if !function_local || d.key.scope.block != 0 {
+                *module_counts.entry(name).or_insert(0usize) += 1;
+            }
             if d.key.scope != l.scopes[0].key {
                 if d.key.scope.owner == l.scopes[0].key.owner
                     && matches!(d.origin, Origin::Callable(_))
@@ -242,9 +359,14 @@ impl Tree<'_> {
             }
             candidates.entry(name).or_insert(id);
         }
+        let captures: BTreeMap<_, _> = l
+            .captures
+            .iter()
+            .map(|c| (c.reference, c.declaration))
+            .collect();
         // A local read supplies an operand, never evidence for the outer
         // target. The uniqueness check below still excludes both declarations.
-        for r in &l.references {
+        for (n, r) in l.references.iter().enumerate() {
             let Some(direct) = uses.get(&r.operation) else {
                 continue;
             };
@@ -256,6 +378,15 @@ impl Tree<'_> {
             let Some(&outer) = candidates.get(name) else {
                 continue;
             };
+            // Inside the statement that declares a block-scoped local of this
+            // name, only a call bound to another declaration can avoid a gap.
+            if confined.contains(&(self.top_statement(r.operation), name)) {
+                let bound = r.binding.ok().or_else(|| captures.get(&n).copied());
+                if !bound.is_some_and(|id| id != outer) {
+                    self.proof.shadowed.insert(direct.call);
+                    continue;
+                }
+            }
             if counts[name] <= 1 {
                 continue;
             }
@@ -299,6 +430,22 @@ impl Tree<'_> {
         let markers = if py { PY_DYNAMIC } else { TS_DYNAMIC };
         let mut remaining = 64 * scope::MAX_NAME_BYTES;
         let mut end = 0;
+        // Names that a global or nonlocal statement rebinds outside the
+        // function that assigns them.
+        let rebound: BTreeSet<String> = if py {
+            self.ops
+                .iter()
+                .enumerate()
+                .filter(|(_, o)| {
+                    matches!(o.syntax.as_str(), "global_statement" | "nonlocal_statement")
+                })
+                .flat_map(|(i, _)| self.children[i].iter())
+                .filter(|&&j| self.ops[j].syntax == "identifier")
+                .map(|&j| self.text(j).to_owned())
+                .collect()
+        } else {
+            BTreeSet::new()
+        };
         for gap in &l.unsupported {
             let Some(i) = gap.operation else { return };
             if gap.reason != Reason::Unsupported {
@@ -322,10 +469,30 @@ impl Tree<'_> {
             if op.span.end <= end {
                 continue;
             }
-            end = op.span.end;
             if markers.iter().any(|s| text.contains(s)) {
                 return;
             }
+            if py && self.function_local_assignment(i, &rebound) {
+                // A plain Python assignment in a function binds a local of
+                // that function only. Every direct call in its top-level
+                // statement, nested functions included, stays a gap. Calls in
+                // the confined owner already stop at this gap, which keeps
+                // their location.
+                let top = self.top_statement(i);
+                let owner = match gap.reach {
+                    scope::Reach::Owner(f) => Some(f),
+                    _ => None,
+                };
+                for (&r, direct) in &uses {
+                    if self.top_statement(r) == top
+                        && !owner.is_some_and(|f| self.within_owner(r, f))
+                    {
+                        self.proof.shadowed.insert(direct.call);
+                    }
+                }
+                continue;
+            }
+            end = op.span.end;
             for (&name, &id) in &candidates {
                 let Some(left) = remaining.checked_sub(text.len()) else {
                     return;
@@ -359,7 +526,15 @@ impl Tree<'_> {
         // Reject escaping references as well as direct writes. This covers
         // member mutation through a helper or alias, including mutation
         // through another import of the same module in this file.
-        for r in &l.references {
+        // A name that is called anywhere in the file is a guard candidate and
+        // keeps blocking even as an except type.
+        let called: BTreeSet<&str> = l
+            .references
+            .iter()
+            .filter(|r| uses.contains_key(&r.operation))
+            .map(|r| &*r.key.name)
+            .collect();
+        for (n, r) in l.references.iter().enumerate() {
             let name = &*r.key.name;
             if signatures.contains(&r.operation) {
                 if r.write {
@@ -375,6 +550,16 @@ impl Tree<'_> {
             {
                 return;
             }
+            if py
+                && !r.write
+                && !called.contains(name)
+                && let Some(&d) = candidates.get(name)
+                && matches!(l.declarations[d].origin, Origin::Import { .. })
+                && r.binding.ok().or_else(|| captures.get(&n).copied()) == Some(d)
+                && self.except_type(r.operation)
+            {
+                continue;
+            }
             if let Some(&d) = candidates.get(name)
                 && (r.write || !uses.contains_key(&r.operation))
             {
@@ -387,7 +572,7 @@ impl Tree<'_> {
         let mut accepted = BTreeSet::new();
         for (&name, &id) in &candidates {
             let d = &l.declarations[id];
-            if counts[name] != 1 || blocked.contains(name) {
+            if module_counts.get(name) != Some(&1) || blocked.contains(name) {
                 continue;
             }
             if let Origin::Import { module, .. } = &d.origin {
@@ -527,5 +712,65 @@ impl Tree<'_> {
             self.proof.targets.insert(i, target);
             self.proof.skip.insert(c);
         }
+    }
+}
+
+impl Tree<'_> {
+    // A call through an accepted import target is named by the imported
+    // binding (the called member, else the imported name), so a local alias
+    // does not change its site identity. Optional calls are never trusted
+    // targets and keep their token. Occurrence ordinals are recounted in
+    // physical order within every function whose names change.
+    pub(super) fn import_keys(&self) -> Result<Vec<veryn_core::id::SiteKey>, UnknownCause> {
+        use veryn_core::id::SiteKey;
+        let calls = &self.inventory.mapped.index.calls;
+        let mut keys: Vec<SiteKey> = calls.iter().map(|c| c.key.clone()).collect();
+        let optional = self.chains.linked_calls(self.ops);
+        let mut renamed = BTreeMap::new();
+        let mut remaining = scope::MAX_NAME_BYTES;
+        for (&i, target) in &self.proof.targets {
+            let Callee::Import {
+                imported_name,
+                member_path,
+                ..
+            } = target
+            else {
+                continue;
+            };
+            let Some(c) = self.ops[i].call else { continue };
+            if self.proof.shadowed.contains(&i) || optional.contains(&c) {
+                continue;
+            }
+            let hint = member_path.last().map_or(&**imported_name, |f| f.as_str());
+            if hint == keys[c].callee_hint() {
+                continue;
+            }
+            remaining = remaining.checked_sub(hint.len()).ok_or(UNSUPPORTED)?;
+            renamed.insert(c, hint);
+        }
+        if renamed.is_empty() {
+            return Ok(keys);
+        }
+        let touched: BTreeSet<_> = renamed
+            .keys()
+            .map(|&c| keys[c].function().clone())
+            .collect();
+        let mut ordinals: BTreeMap<(_, String), u32> = BTreeMap::new();
+        for (c, key) in keys.iter_mut().enumerate() {
+            if !touched.contains(key.function()) {
+                continue;
+            }
+            let hint = renamed
+                .get(&c)
+                .copied()
+                .unwrap_or(key.callee_hint())
+                .to_owned();
+            let ordinal = ordinals
+                .entry((key.function().clone(), hint.clone()))
+                .or_insert(0);
+            *key = SiteKey::new(key.function().clone(), key.kind(), &hint, *ordinal);
+            *ordinal += 1;
+        }
+        Ok(keys)
     }
 }

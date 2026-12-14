@@ -1,0 +1,150 @@
+schema = "veryn.links-rpc-fixture/0"
+
+[[rpc_server]]
+service = "DocService"
+method = "GetDoc"
+at = "ambiguous.js:8:5"
+status = "static"
+cause = ""
+
+[[rpc_server]]
+service = "DocService"
+method = "GetDoc"
+at = "rpc.js:9:5"
+status = "static"
+cause = ""
+
+[[rpc_server]]
+service = "DocService"
+method = "ListDocs"
+at = "rpc.js:10:5"
+status = "static"
+cause = ""
+
+[[rpc_client]]
+service = "DocService"
+method = "GetDoc"
+at = "rpc.js:18:3"
+status = "static"
+cause = ""
+
+[[rpc_client]]
+service = "DocService"
+method = "ListDocs"
+at = "rpc.js:19:3"
+status = "static"
+cause = ""
+
+[[rpc_client]]
+service = "DocService"
+method = "DeleteDoc"
+at = "rpc.js:20:3"
+status = "static"
+cause = ""
+
+[[rpc_client]]
+service = "UserService"
+method = "GetDoc"
+at = "rpc.js:21:3"
+status = "static"
+cause = ""
+
+[[rpc_client]]
+service = "DocService"
+method = ""
+at = "rpc.js:22:3"
+status = "unknown"
+cause = "DynamicMethod"
+
+[[producer]]
+topic = "doc.created"
+at = "events.js:8:3"
+status = "static"
+cause = ""
+
+[[producer]]
+topic = "doc.archived"
+at = "events.js:9:3"
+status = "static"
+cause = ""
+
+[[producer]]
+topic = "doc.create"
+at = "events.js:10:3"
+status = "static"
+cause = ""
+
+[[producer]]
+topic = ""
+at = "events.js:11:3"
+status = "unknown"
+cause = "DynamicTopic"
+
+[[consumer]]
+topic = "doc.created"
+at = "events.js:15:3"
+status = "static"
+cause = ""
+
+[[consumer]]
+topic = "doc.created"
+at = "events.js:16:3"
+status = "static"
+cause = ""
+
+[[consumer]]
+topic = ""
+at = "events.js:17:3"
+status = "unknown"
+cause = "PatternTopic"
+
+[[link]]
+kind = "topic"
+from = "events.js:8:3"
+to = "events.js:15:3"
+key = "doc.created"
+status = "linked"
+
+[[link]]
+kind = "topic"
+from = "events.js:8:3"
+to = "events.js:16:3"
+key = "doc.created"
+status = "linked"
+
+[[link]]
+kind = "rpc"
+from = "rpc.js:18:3"
+to = "ambiguous.js:8:5"
+key = "DocService/GetDoc"
+status = "ambiguous"
+
+[[link]]
+kind = "rpc"
+from = "rpc.js:18:3"
+to = "rpc.js:9:5"
+key = "DocService/GetDoc"
+status = "ambiguous"
+
+[[link]]
+kind = "rpc"
+from = "rpc.js:19:3"
+to = "rpc.js:10:5"
+key = "DocService/ListDocs"
+status = "linked"
+
+[[unmatched]]
+kind = "topic"
+from = "events.js:9:3"
+
+[[unmatched]]
+kind = "topic"
+from = "events.js:10:3"
+
+[[unmatched]]
+kind = "rpc"
+from = "rpc.js:20:3"
+
+[[unmatched]]
+kind = "rpc"
+from = "rpc.js:21:3"

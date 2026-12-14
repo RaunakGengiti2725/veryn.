@@ -11,8 +11,8 @@ scenario changes one semantic detail of that workflow. Every frontend must reach
 the same outcome for it.
 
 This directory holds data only. A test-side harness checks its structure (see
-[Harness](#harness)). Nothing here claims that any frontend currently reaches
-the expected outcomes.
+[Harness](#harness)). What each frontend currently reaches is measured, not
+claimed: `matrix.tsv` is the generated record of every lane and scenario.
 
 ## Files
 
@@ -294,8 +294,9 @@ checks it. It never executes or parses the sources as a language.
   `Passed` only while every one of its controls in that lane is still `Passed`.
   A missing row is an error, never a pass.
 
-No frontend is connected to the harness yet. Every row is `NotRun`, and no lane
-has a measured result. All 19 registry grammars now bind cases; their
+Ten lanes are connected to the harness and measured: the Oxc TypeScript route,
+and the shared tree-sitter route for TypeScript, TSX, Python, Go, Java, C#,
+JavaScript, PHP and Ruby. All 19 registry grammars bind cases; the other ten
 tree-sitter lanes stay visible as `NotRun` because no adapter is connected.
 Syntax-level
 ownership and call shape are still to be checked against the integrated parser. The

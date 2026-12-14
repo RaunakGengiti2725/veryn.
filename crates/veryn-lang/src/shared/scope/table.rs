@@ -2,8 +2,8 @@
 //! resolver sees or the dynamic spellings below. Writes from other files
 //! and self-imports are outside the model, as for import resolution.
 use super::super::Operation;
-use super::{Arc, Grammar, Lexical, MappedUnit, Origin, UnknownCause, exports};
-use std::collections::{BTreeMap, BTreeSet};
+use super::{Arc, Grammar, Lexical, MappedUnit, Origin, Reason, UnknownCause, exports};
+use std::collections::BTreeMap;
 
 /// Public runtime names. The default empty, incomplete table means unknown.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -36,6 +36,24 @@ pub enum ExportGap {
     Written,
 }
 
+/// Diagnostic provenance only. Never evidence of a resolved binding.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct ExportDiagnostics {
+    pub sources: BTreeMap<Arc<str>, ExportSource>,
+    /// One operation explaining an incomplete table, even without public names.
+    /// Lexical gaps retain their full list in the inventory.
+    pub incomplete_at: Option<usize>,
+    /// No table could be constructed, so no export operation is available.
+    pub failure: Option<UnknownCause>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ExportSource {
+    pub local: Option<Arc<str>>,
+    /// Index in mapped operations. Incomplete tables use lexical gaps instead.
+    pub operation: Option<usize>,
+}
+
 #[derive(Clone, Copy)]
 enum Source<'a> {
     Local(&'a str),
@@ -45,16 +63,20 @@ enum Source<'a> {
 
 #[derive(Default)]
 struct Names<'a> {
-    entries: BTreeMap<&'a str, Source<'a>>,
+    entries: BTreeMap<&'a str, (Source<'a>, usize)>,
     star: bool,
 }
 
 impl<'a> Names<'a> {
-    fn add(&mut self, public: &'a str, source: Source<'a>) {
+    fn add(&mut self, operation: usize, public: &'a str, source: Source<'a>) {
         self.entries
             .entry(public)
-            .and_modify(|e| *e = Source::Conflict)
-            .or_insert(source);
+            .and_modify(|e| {
+                if !matches!(e.0, Source::Conflict) {
+                    *e = (Source::Conflict, operation);
+                }
+            })
+            .or_insert((source, operation));
     }
 }
 
@@ -84,13 +106,17 @@ impl<'a> Syntax<'a> {
             && (kind(f), kind(star), kind(id)) == ("function", "*", "identifier")
         {
             let name = self.name(id);
-            names.add(name, Source::Local(name));
+            names.add(p, name, Source::Local(name));
             return Some(());
         }
         let form = form?;
         let local = |names: &mut Names<'a>, i| {
             let name = self.name(i);
-            names.add(if default { "default" } else { name }, Source::Local(name));
+            names.add(
+                p,
+                if default { "default" } else { name },
+                Source::Local(name),
+            );
         };
         if let exports::Form::Keep(d) = form {
             match kind(d) {
@@ -134,7 +160,7 @@ impl<'a> Syntax<'a> {
         match kind(c) {
             "type" => (),
             "*" => names.star = true,
-            "namespace_export" => names.add(self.name(self.children[c][2]), Source::Forward),
+            "namespace_export" => names.add(p, self.name(self.children[c][2]), Source::Forward),
             "export_clause" => {
                 let from = parts.iter().any(|&i| kind(i) == "from");
                 for &s in &self.children[c] {
@@ -147,6 +173,7 @@ impl<'a> Syntax<'a> {
                     }
                     let public = self.name(*tokens.last()?);
                     names.add(
+                        p,
                         public,
                         if from {
                             Source::Forward
@@ -166,18 +193,18 @@ struct Bindings<'a> {
     lexical: &'a Lexical,
     ops: &'a [Operation],
     module: BTreeMap<&'a str, Vec<usize>>,
-    writes: BTreeSet<&'a str>,
+    writes: BTreeMap<&'a str, usize>,
     python: bool,
-    dynamic: bool,
+    dynamic: Option<usize>,
 }
 
 impl Bindings<'_> {
     fn classify(&self, source: Source<'_>) -> Result<usize, ExportGap> {
         use ExportGap::*;
-        if !self.lexical.unsupported.is_empty() {
+        if self.lexical.file_gap() {
             return Err(Incomplete);
         }
-        if self.dynamic {
+        if self.dynamic.is_some() {
             return Err(Dynamic);
         }
         let name = match source {
@@ -219,10 +246,42 @@ impl Bindings<'_> {
         if decl.invalid.is_some() {
             return Err(Invalid);
         }
-        if self.writes.contains(name) {
+        if self.writes.contains_key(name) {
             return Err(Written);
         }
         Ok(d)
+    }
+}
+
+impl Bindings<'_> {
+    fn diagnostic(&self, source: Source<'_>, statement: usize, entry: &Exported) -> ExportSource {
+        let local = match source {
+            Source::Local(name) => Some(name),
+            Source::Forward | Source::Conflict => None,
+        };
+        let declarations = local.and_then(|name| self.module.get(name));
+        let operation = match entry {
+            Exported::Opaque(ExportGap::Incomplete) => None,
+            Exported::Opaque(ExportGap::Dynamic) => self.dynamic,
+            Exported::Opaque(ExportGap::Redeclared) => declarations
+                .and_then(|group| group.get(1).or_else(|| group.first()))
+                .map(|&d| self.lexical.declarations[d].operation),
+            Exported::Opaque(ExportGap::Invalid)
+                if declarations.is_some_and(|group| {
+                    self.lexical.declarations[group[0]].invalid == Some(Reason::Written)
+                }) =>
+            {
+                local.and_then(|name| self.writes.get(name).copied())
+            }
+            Exported::Opaque(ExportGap::Written) => {
+                local.and_then(|name| self.writes.get(name).copied())
+            }
+            _ => Some(statement),
+        };
+        ExportSource {
+            local: local.map(Arc::from),
+            operation,
+        }
     }
 }
 
@@ -231,13 +290,23 @@ pub(super) fn build(
     mapped: &MappedUnit,
     lexical: &Lexical,
     bytes: &[u8],
-) -> Result<ExportTable, UnknownCause> {
+) -> Result<(ExportTable, ExportDiagnostics), UnknownCause> {
     let python = grammar == Grammar::Python;
     if !matches!(
         grammar,
-        Grammar::Python | Grammar::Typescript | Grammar::Tsx
+        Grammar::Python | Grammar::Typescript | Grammar::Tsx | Grammar::Javascript
     ) {
-        return Ok(ExportTable::default());
+        // This grammar has no export model. The module itself is unsupported.
+        if mapped.operations.is_empty() {
+            return Err(UnknownCause::ParseError);
+        }
+        return Ok((
+            ExportTable::default(),
+            ExportDiagnostics {
+                incomplete_at: Some(0),
+                ..Default::default()
+            },
+        ));
     }
     let root = &lexical
         .scopes
@@ -252,7 +321,7 @@ pub(super) fn build(
         text: std::str::from_utf8(bytes).map_err(|_| UnknownCause::ParseError)?,
     };
     let mut names = Names::default();
-    let mut dynamic = false;
+    let mut dynamic = None;
     for (i, o) in ops.iter().enumerate() {
         if let Some(p) = o.parent
             && o.syntax != "comment"
@@ -285,10 +354,10 @@ pub(super) fn build(
                 | "exports"
                 | "module"
         ) {
-            dynamic = true;
+            dynamic.get_or_insert(i);
         }
     }
-    let mut parsed = true;
+    let mut unparsed = None;
     for &p in &tree.children[0] {
         if python
             && ops[p].syntax == "import_from_statement"
@@ -297,14 +366,14 @@ pub(super) fn build(
                 .any(|&i| ops[i].syntax == "wildcard_import")
         {
             names.star = true;
+            dynamic = Some(dynamic.map_or(p, |i| i.min(p)));
         } else if !python
             && ops[p].syntax == "export_statement"
             && tree.statement(p, &mut names).is_none()
         {
-            parsed = false;
+            unparsed.get_or_insert(p);
         }
     }
-    dynamic |= python && names.star;
     let mut module = BTreeMap::<&str, Vec<usize>>::new();
     for (i, d) in lexical.declarations.iter().enumerate() {
         if d.key.scope == *root {
@@ -312,11 +381,15 @@ pub(super) fn build(
         }
     }
     if python {
-        for &name in module.keys() {
-            names.add(name, Source::Local(name));
+        for (&name, group) in &module {
+            names.add(
+                lexical.declarations[group[0]].operation,
+                name,
+                Source::Local(name),
+            );
         }
     }
-    let mut writes = BTreeSet::new();
+    let mut writes = BTreeMap::new();
     for r in &lexical.references {
         if r.write
             && !r.binding.is_ok_and(|i| {
@@ -324,7 +397,7 @@ pub(super) fn build(
                     || lexical.declarations[i].key.name != r.key.name
             })
         {
-            writes.insert(r.key.name.as_ref());
+            writes.entry(r.key.name.as_ref()).or_insert(r.operation);
         }
     }
     let bindings = Bindings {
@@ -335,18 +408,30 @@ pub(super) fn build(
         python,
         dynamic,
     };
-    Ok(ExportTable {
+    let mut diagnostics = ExportDiagnostics {
+        incomplete_at: lexical
+            .unsupported
+            .iter()
+            .filter(|gap| gap.reach == super::Reach::File)
+            .find_map(|gap| gap.operation)
+            .or(dynamic)
+            .or(unparsed),
+        ..Default::default()
+    };
+    let mut table = ExportTable {
         star: names.star,
-        complete: lexical.unsupported.is_empty() && !dynamic && parsed,
-        names: names
-            .entries
-            .into_iter()
-            .map(|(public, source)| {
-                let entry = bindings
-                    .classify(source)
-                    .map_or_else(Exported::Opaque, Exported::Definition);
-                (Arc::from(public), entry)
-            })
-            .collect(),
-    })
+        complete: !lexical.file_gap() && dynamic.is_none() && unparsed.is_none(),
+        names: BTreeMap::new(),
+    };
+    for (public, (source, statement)) in names.entries {
+        let entry = bindings
+            .classify(source)
+            .map_or_else(Exported::Opaque, Exported::Definition);
+        let name: Arc<str> = public.into();
+        diagnostics
+            .sources
+            .insert(name.clone(), bindings.diagnostic(source, statement, &entry));
+        table.names.insert(name, entry);
+    }
+    Ok((table, diagnostics))
 }

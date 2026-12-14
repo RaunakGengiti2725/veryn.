@@ -182,9 +182,11 @@ fn sql_direct_loader_partner_and_wrong_row_witnesses() {
             "Admin(u#0,id#0)"
         );
         let reverse = call("admin(u,row.id);", "id", PROOF);
+        // The loaded row whose current key projection is MUST-equal to the
+        // sink key is a candidate too.
         assert_eq!(
             reverse.task.requirement.candidates,
-            ["id#0".into(), "row#0.id@0".into()].into()
+            ["id#0".into(), "row#0".into(), "row#0.id@0".into()].into()
         );
         for (key, label, candidates) in [
             (
@@ -572,10 +574,30 @@ fn sql_positions_are_independent_and_trailing_spread_cannot_authorize() {
 }
 
 #[test]
+fn sql_lowered_optional_call_binds_from_text_and_stays_unknown() {
+    // A lowered optional call retains the literal SQL even when the call may be skipped.
+    let f = one(
+        RULES,
+        &format!("query?.(\"{UPDATE}\",[id])"),
+        TaskState::Unknown(vec![Cause::DynamicCall, Cause::UnsupportedConstruct]),
+    );
+    assert_eq!(f.at.to_string(), "app.ts:3:1");
+    assert_eq!(f.task.obligation.stable_requirement.action, "update");
+    assert_eq!(f.task.obligation.stable_requirement.resource_binding, SLOT);
+    assert!(f.task.requirement.candidates.is_empty());
+
+    let r = analyze(RULES, r#"query?.("SELECT * FROM other",[id])"#);
+    assert!(r.obligations.is_empty());
+    assert_eq!(r.coverage.unmodeled_sinks.len(), 1);
+    let site = r.coverage.unmodeled_sinks.first().unwrap();
+    assert_eq!(site.at.to_string(), "app.ts:3:1");
+    assert_eq!(site.site.callee_hint(), "<dynamic>");
+}
+
+#[test]
 fn sql_indexed_only_calls_have_locations_without_invented_roles() {
     for stmt in [UPDATE, "SELECT * FROM other"] {
         for body in [
-            format!("query?.(\"{stmt}\",[id])"),
             format!("query(\"{stmt}\",[,id])"),
             format!("try {{}} catch {{}} finally {{}}\nquery(\"{stmt}\",[id])"),
         ] {

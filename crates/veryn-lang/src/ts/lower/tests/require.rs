@@ -50,9 +50,10 @@ fn same_start_and_optional_chains_keep_the_inner_site() {
             .iter()
             .flat_map(|f| f.blocks())
             .flat_map(|b| b.instrs())
-            .any(|i| matches!(i,Instr::Call{site:k,..} if k==site));
-        assert_eq!(emitted, location.start != 30);
-        assert_eq!(map.literals.contains_key(site), direct && emitted);
+            .filter(|i| matches!(i,Instr::Call{site:k,..} if k==site))
+            .count();
+        assert_eq!(emitted, 1);
+        assert_eq!(map.literals.contains_key(site), direct);
     }
     let sites =
         requests("require?.('x'); require('x')?.p; require?.('x')(); (require as any)?.('x')");

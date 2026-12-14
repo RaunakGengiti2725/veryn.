@@ -405,7 +405,8 @@ fn invariant(g: Grammar, path: &str, src: &[u8]) {
     let ops = &u.mapped.operations;
     for (public, entry) in &u.exports.names {
         let Definition(d) = *entry else { continue };
-        assert!(l.unsupported.is_empty());
+        // A complete table admits confined (function or value) gaps only.
+        assert!(!l.file_gap());
         let local = u.mapped.index.definitions[d].key.qualified_symbol();
         let roots: Vec<_> = l.scopes.iter().filter(|s| s.parent.is_none()).collect();
         assert_eq!(roots.len(), 1);
