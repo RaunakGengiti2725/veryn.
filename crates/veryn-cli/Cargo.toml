@@ -15,6 +15,10 @@ path = "src/main.rs"
 name = "cold_baseline"
 harness = false
 
+[[bench]]
+name = "perf"
+harness = false
+
 # Dependencies are attached by the milestone that first uses them; cargo 1.100's
 # `cargo::unused_dependencies` lint flags any declared but unused dependency.
 # Pins live in the root [workspace.dependencies] (IMPLEMENTATION_PLAN.md §1.4, §19 A0).

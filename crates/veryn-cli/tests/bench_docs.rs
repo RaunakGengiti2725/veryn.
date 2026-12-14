@@ -49,6 +49,7 @@ fn benchmarks_doc_has_sections_in_order() {
             "Tracks",
             "Rules",
             "Results format",
+            "Running the P4 harness",
             "Measured results",
             "Limits",
         ]
