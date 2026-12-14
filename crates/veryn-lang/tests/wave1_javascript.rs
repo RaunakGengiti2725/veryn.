@@ -124,6 +124,11 @@ fn javascript_table_equals_admitted_set() {
             ],
         ),
         ("formal_parameters", Kind::Parameters, &[]),
+        (
+            "unary_expression",
+            Kind::Not,
+            &[("argument", Role::Value, true)],
+        ),
     ];
     let a = adapter(G).unwrap();
     let rows = a
@@ -270,9 +275,9 @@ fn javascript_rejected_families_unsupported() {
             "member_expression@0..4 optional_chain@1..3",
         ),
         (
-            "if(!check(user,ws)){return;}",
+            "if(-check(user,ws)){return;}",
             "unary_expression",
-            "unary_expression@3..18 !@3..4",
+            "unary_expression@3..18 -@3..4",
         ),
     ] {
         rejected(src, node, pins);
@@ -374,4 +379,38 @@ fn javascript_fieldless_operand_unsupported() {
             records,
         );
     }
+}
+
+#[test]
+fn javascript_negated_condition() {
+    let m = mapped("if(!check(user,ws)){return;}");
+    let op = m
+        .operations
+        .iter()
+        .find(|o| o.syntax == "unary_expression")
+        .unwrap();
+    assert_eq!((op.kind, op.span.clone()), (Kind::Not, 3..18));
+    assert!(m.unsupported.is_empty());
+    let l = lowered("function f(user,ws){if(!check(user,ws)){return;}sink(ws);}");
+    assert!(l.gaps.is_empty(), "{:?}", l.gaps);
+    let [Some((body, check)), Some((other, sink))] = l.sites.as_slice() else {
+        panic!("{:?}", l.sites)
+    };
+    assert_eq!(body, other);
+    let ir = &l.bodies[*body].ir;
+    let entry = ir.block(ir.entry()).unwrap();
+    assert_eq!(check.block, ir.entry());
+    let dst = entry.instrs()[check.index as usize].dst().unwrap();
+    let Terminator::Branch { cond, then_, else_ } = entry.terminator() else {
+        panic!("{ir:?}")
+    };
+    assert_eq!(*cond, Operand::Local(dst));
+    assert_eq!(
+        ir.block(*then_).unwrap().terminator(),
+        &Terminator::Goto(sink.block)
+    );
+    assert_eq!(
+        ir.block(*else_).unwrap().terminator(),
+        &Terminator::Return(None)
+    );
 }

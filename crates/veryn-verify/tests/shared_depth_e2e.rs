@@ -1,0 +1,268 @@
+use veryn_core::{
+    evidence::UnknownCause::{
+        DepthCap, InterproceduralNotSupported, SkippedFile, UnsupportedConstruct,
+    },
+    id::RepoPath,
+    report::{Finding, Report},
+    snapshot::{FileEntry, Language, PolicySource, Snapshot},
+    task::{
+        ResolvedClass::{EstablishedUnderModel, StaticCandidate},
+        TaskState,
+    },
+};
+use veryn_lang::{
+    shared::adapter,
+    universal::{Grammar, REGISTRY},
+};
+use veryn_verify::{bind::shared, cold, policy};
+
+// A new Language variant or a switch to shared lowering must break this
+// tripwire. Add a cold DepthCap assertion for that grammar at that point.
+fn routes(language: Language) -> &'static [Grammar] {
+    match language {
+        Language::Python => &[Grammar::Python],
+        Language::TypeScript => &[Grammar::Typescript, Grammar::Tsx],
+        Language::JavaScript => &[Grammar::Javascript],
+    }
+}
+
+fn language(g: Grammar) -> Option<Language> {
+    let mut matches = [Language::Python, Language::TypeScript, Language::JavaScript]
+        .into_iter()
+        .filter(|&l| routes(l).contains(&g));
+    let first = matches.next();
+    assert!(matches.next().is_none());
+    first
+}
+
+fn path_for(g: Grammar) -> RepoPath {
+    RepoPath::new(&format!("case.{}", g.extensions()[0])).unwrap()
+}
+
+fn reports(g: Grammar, pairs: Option<usize>) -> (Report, Option<Report>) {
+    let n = pairs.unwrap_or_default();
+    let x = format!("{}x{}", "(".repeat(n), ")".repeat(n));
+    let (header, deep, sibling) = match g {
+        Grammar::Python => (
+            "from db import publish\n",
+            format!("def deep(x):\n    publish(x)\n    return {x}\n"),
+            "def shallow(x):\n    publish(x)\n",
+        ),
+        Grammar::Typescript | Grammar::Tsx | Grammar::Javascript => (
+            "import {publish} from 'db';\n",
+            format!("export function deep(x) {{ publish(x); return {x}; }}\n"),
+            "export function shallow(x) { publish(x); }\n",
+        ),
+        Grammar::Go => (
+            "package p\n",
+            format!("func deep() {{ publish(x); return {x} }}\n"),
+            "func shallow() { publish(x) }\n",
+        ),
+        Grammar::Java => (
+            "class C {\n",
+            format!("Object deep() {{ publish(x); return {x}; }}\n"),
+            "void shallow() { publish(x); }\n}\n",
+        ),
+        Grammar::Csharp => (
+            "class C {\n",
+            format!("object deep() {{ publish(x); return {x}; }}\n"),
+            "void shallow() { publish(x); }\n}\n",
+        ),
+        Grammar::Php => (
+            "<?php\n",
+            format!(
+                "function deep() {{ publish($x); return {}$x{}; }}\n",
+                "(".repeat(n),
+                ")".repeat(n)
+            ),
+            "function shallow() { publish($x); }\n",
+        ),
+        Grammar::Ruby => (
+            "",
+            format!(
+                "def deep(x)\n publish(x)\n y = {}x{}\nend\n",
+                "f(".repeat(n),
+                ")".repeat(n)
+            ),
+            "def shallow(x)\n publish(x)\nend\n",
+        ),
+        _ => panic!("no depth fixture for {g:?}"),
+    };
+    let source = format!(
+        "{header}{}{sibling}",
+        if pairs.is_some() { &deep } else { "" }
+    );
+    let path = path_for(g);
+    let rules = format!(
+        r#"schema_version = 0
+[[entrypoint]]
+match = {{ file = "{}", export = "deep" }}
+principal = "param:0"
+[[sink]]
+callee = {{ import = "db", name = "publish" }}
+action = "update"
+resource = "arg:0"
+"#,
+        path.as_str()
+    );
+    let language = language(g);
+    let snapshot = Snapshot::new(
+        language
+            .map(|l| (path.clone(), FileEntry::new(source.as_str(), l)))
+            .into_iter()
+            .collect(),
+        Default::default(),
+        Default::default(),
+        PolicySource::new(RepoPath::new("policy.toml").unwrap(), rules.as_str()),
+    );
+    let cold = cold::analyze(&snapshot).unwrap();
+    assert!(
+        cold.obligations
+            .iter()
+            .all(|f| f.task.state != TaskState::Resolved(EstablishedUnderModel))
+    );
+    let report = shared::report(
+        g,
+        &path,
+        source.as_bytes(),
+        &policy::parse(&rules).unwrap(),
+        cold.inputs.clone(),
+    )
+    .unwrap();
+    (report, language.map(|_| cold))
+}
+
+fn has_depth_cap(report: &Report) -> bool {
+    report.unknowns.iter().any(|u| u.cause == DepthCap)
+        || report.obligations.iter().any(|f| {
+            matches!(&f.task.state, TaskState::Unknown(c) if c.contains(&DepthCap))
+                || f.taints.iter().any(|t| t.cause == DepthCap)
+        })
+}
+
+fn sink<'a>(report: &'a Report, name: &str) -> &'a Finding {
+    let mut matches = report.obligations.iter().filter(|f| {
+        let site = &f.task.obligation.site;
+        site.function().qualified_symbol() == name && site.callee_hint() == "publish"
+    });
+    let finding = matches
+        .next()
+        .unwrap_or_else(|| panic!("missing publish in {name}"));
+    assert!(matches.next().is_none());
+    finding
+}
+
+#[test]
+fn shared_depth_sink_in_over_cap_function_is_unknown_in_report() {
+    let active: Vec<_> = REGISTRY
+        .iter()
+        .copied()
+        .filter(|&g| adapter(g).is_some())
+        .collect();
+    for g in [Grammar::Python, Grammar::Typescript, Grammar::Tsx] {
+        assert!(active.contains(&g));
+    }
+    const NO_COLD_ROUTE: [Grammar; 5] = [
+        Grammar::Go,
+        Grammar::Java,
+        Grammar::Csharp,
+        Grammar::Php,
+        Grammar::Ruby,
+    ];
+    let mut cases = Vec::new();
+    for &g in &active {
+        assert_ne!(language(g).is_some(), NO_COLD_ROUTE.contains(&g), "{g:?}");
+        let n = match g {
+            Grammar::Go => 60,
+            Grammar::Php => 61,
+            Grammar::Ruby => 31,
+            _ => 62,
+        };
+        let (report, cold) = reports(g, Some(n));
+        cases.push((g, report, cold));
+    }
+    let states: Vec<_> = cases
+        .iter()
+        .map(|(g, r, _)| (*g, sink(r, "deep").task.state.clone()))
+        .collect();
+    assert_eq!(
+        states,
+        active
+            .iter()
+            .map(|&g| {
+                let causes = match g {
+                    Grammar::Python | Grammar::Typescript | Grammar::Tsx => {
+                        vec![DepthCap, UnsupportedConstruct]
+                    }
+                    // C#: deep is not bound as an export; potential finds publish without a lowered site.
+                    Grammar::Csharp
+                    // Go: the export does not bind and the indexed publish lacks a lowered site.
+                    | Grammar::Go
+                    // Java: no matching export and no lowered site for the indexed publish.
+                    | Grammar::Java
+                    // JS: the export does not bind; the cap removes the otherwise lowered publish.
+                    | Grammar::Javascript
+                    // PHP: no matching export and no lowered site for the indexed publish.
+                    | Grammar::Php
+                    // Ruby: the export does not bind and the indexed publish lacks a lowered site.
+                    | Grammar::Ruby => {
+                        vec![DepthCap, InterproceduralNotSupported, UnsupportedConstruct]
+                    }
+                    _ => panic!("no depth fixture for {g:?}"),
+                };
+                (g, TaskState::Unknown(causes))
+            })
+            .collect::<Vec<_>>()
+    );
+    for (g, report, cold) in cases {
+        let deep = sink(&report, "deep");
+        assert_eq!(
+            deep.at.line().get(),
+            if g == Grammar::Python { 3 } else { 2 }
+        );
+        assert_ne!(deep.task.state, TaskState::Resolved(EstablishedUnderModel));
+        let owner = deep.task.obligation.site.function();
+        assert!(
+            report
+                .unknowns
+                .iter()
+                .any(|u| u.function.as_ref() == Some(owner) && u.cause == DepthCap)
+        );
+        let (alone, _) = reports(g, None);
+        assert_eq!(
+            sink(&report, "shallow").task.state,
+            sink(&alone, "shallow").task.state,
+            "{g:?}"
+        );
+
+        // This tripwire must fail when cold starts using shared lowering.
+        // That change must assert DepthCap on the cold sink instead.
+        let Some(cold) = cold else { continue };
+        match g {
+            Grammar::Python | Grammar::Tsx | Grammar::Javascript => {
+                assert!(
+                    cold.unknowns
+                        .iter()
+                        .any(|u| u.path == path_for(g) && u.cause == SkippedFile)
+                )
+            }
+            Grammar::Typescript => {
+                // Check Oxc's cause set without pinning its prescan boundary.
+                let (_, within) = reports(g, Some(30));
+                let within = within.unwrap();
+                assert!(!has_depth_cap(&within));
+                assert_eq!(
+                    sink(&within, "deep").task.state,
+                    TaskState::Resolved(StaticCandidate)
+                );
+                assert!(cold.unknowns.iter().all(|u| u.cause != SkippedFile));
+                let deep = sink(&cold, "deep");
+                if has_depth_cap(&cold) {
+                    assert_eq!(deep.task.state, TaskState::Unknown(vec![DepthCap]));
+                }
+            }
+            _ => panic!("no depth fixture for {g:?}"),
+        }
+    }
+    assert_eq!(states.len(), active.len());
+}

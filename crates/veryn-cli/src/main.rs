@@ -5,9 +5,11 @@ mod gcc;
 mod hook;
 mod init;
 mod project;
+mod receipts;
 mod sarif;
 mod stats;
 mod summary;
+mod view;
 
 use std::{
     env,
@@ -154,7 +156,10 @@ fn analyze(
         }
     };
     if let Some(path) = options.stats_out {
-        std::fs::write(path, to_compact_document(&stats::from_report(&report)))?;
+        std::fs::write(
+            path,
+            to_compact_document(&stats::from_report(&report, options.root)),
+        )?;
     }
     Ok(document)
 }
@@ -172,6 +177,9 @@ fn main() -> ExitCode {
     if args.first().is_some_and(|command| command == "diff") {
         return diff::main(&args[1..]);
     }
+    if args.first().is_some_and(|command| command == "view") {
+        return view::main(&args[1..]);
+    }
     if matches!(
         args.first().and_then(|a| a.to_str()),
         Some("hook" | "hooks")
@@ -181,12 +189,20 @@ fn main() -> ExitCode {
     if args.first().is_some_and(|c| c == "init") {
         return init::main(&args[1..]);
     }
+    if matches!(
+        args.first().and_then(|arg| arg.to_str()),
+        Some("receipts" | "explain")
+    ) {
+        return receipts::main(&args);
+    }
     let Some(options) = parse(&args) else {
         eprintln!(
             "usage: veryn analyze <dir> [--coverage] [--format <json|summary|gcc|sarif> [--pretty] [--threads <n>] [--stats-out <path>]]"
         );
         eprintln!("{}", diff::USAGE);
+        eprintln!("{}", view::USAGE);
         eprintln!("{}", init::USAGE);
+        eprintln!("{}", receipts::USAGE);
         return ExitCode::from(64);
     };
     match write_report(options) {

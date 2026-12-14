@@ -1,4 +1,5 @@
 //! TypeScript indexing and lowering without policy dependencies.
+pub mod depth;
 mod keys;
 pub mod lower;
 mod parse;

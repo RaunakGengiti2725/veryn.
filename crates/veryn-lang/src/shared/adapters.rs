@@ -150,6 +150,7 @@ pub(super) fn production_allowed(grammar: Grammar, rule: &Rule) -> bool {
         | (Subscript, "subscript")
         | (Await, "await")
         | (Not, "not_operator") => py,
+        (Not, "unary_expression") => ts,
         (Module, "program") => ts,
         (Module, "module") | (Block, "block") => py,
         (Module, "source_file") => grammar == Kotlin,
