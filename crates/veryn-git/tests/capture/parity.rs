@@ -23,6 +23,12 @@ fn git_capture(root: &Path) -> GitCapture {
 fn mixed_tree(root: &Path) {
     write(root, "policy.toml", "[policy]\nversion = 1\n");
     write(root, "src/app.ts", "export const app = 1;\n");
+    // Large enough to span many pipe and zlib buffers, with no repeating period.
+    let large: String = (0..4000)
+        .map(|n: u32| format!("export const v{n} = {};\n", n.wrapping_mul(2_654_435_761)))
+        .collect();
+    assert!(large.len() > 100 * 1024);
+    write(root, "src/generated/large.ts", large);
     write(root, "src/api/users.ts", "export function users() {}\n");
     write(
         root,

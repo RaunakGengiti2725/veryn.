@@ -1,7 +1,7 @@
 //! The overlay between `HEAD` and the worktree.
 
 use std::fs::{self, File};
-use std::os::unix::fs::symlink;
+use std::os::unix::fs::{MetadataExt, symlink};
 use std::path::Path;
 
 use veryn_core::snapshot::{ProjectEntry, Route};
@@ -111,6 +111,8 @@ fn a_change_with_identical_stat_data_is_captured() {
     let after = fs::metadata(&path).unwrap();
     assert_eq!(after.len(), before.len());
     assert_eq!(after.modified().unwrap(), before.modified().unwrap());
+    assert_eq!(after.ino(), before.ino());
+    assert_eq!(after.dev(), before.dev());
 
     let captured = checked(&root);
     assert_eq!(text(&captured, "src/app.ts"), "export const app = 7;\n");
@@ -167,7 +169,8 @@ fn an_untracked_file_is_included_as_a_replacement() {
 /// Renaming `lib.ts` to `LIB.ts` changes nothing but case. On a case-insensitive
 /// filesystem both names open the same file and git's index still says `lib.ts`;
 /// capture lists the name the directory holds, so the answer is the same on every
-/// filesystem.
+/// filesystem. Only a case-insensitive filesystem makes this hard: on a
+/// case-sensitive one it is an ordinary rename.
 #[test]
 fn a_case_only_rename_is_a_tombstone_and_a_replacement() {
     let sandbox = Sandbox::new("case");
@@ -355,4 +358,63 @@ fn files_left_out_by_a_sparse_checkout_are_tombstones() {
         text(&captured, "docs/guide.ts"),
         "export const guide = 1;\n"
     );
+}
+
+/// The same rename made with `git mv`, which also renames the index entry.
+#[test]
+fn a_case_only_rename_with_git_mv() {
+    let sandbox = Sandbox::new("case-mv");
+    let root = repository(&sandbox);
+    sandbox.git(&root, &["mv", "src/lib.ts", "src/LIB.ts"]);
+    let captured = checked(&root);
+    assert_eq!(tombstones(&captured), ["src/lib.ts"]);
+    assert_eq!(replaced(&captured), ["src/LIB.ts"]);
+    sandbox.git(&root, &["commit", "-q", "-m", "rename"]);
+    let captured = checked(&root);
+    assert!(captured.overlay().is_empty(), "{:?}", captured.overlay());
+    assert!(captured.base().entries().contains_key(&key("src/LIB.ts")));
+    assert!(!captured.base().entries().contains_key(&key("src/lib.ts")));
+}
+
+/// A tree holding both `a.ts` and `A.ts`. A case-sensitive disk holds both and the
+/// checkout is clean. A case-insensitive disk can hold one name, so the other is a
+/// tombstone, and the survivor is a replacement when it ended up with the other
+/// file's content. Either way the base lists both and the snapshot is the disk.
+#[test]
+fn two_tree_entries_that_differ_only_in_case() {
+    let sandbox = Sandbox::new("case-pair");
+    let root = sandbox.init("r");
+    write(&root, "CaseProbe", "");
+    let folds = root.join("caseprobe").exists();
+    fs::remove_file(root.join("CaseProbe")).unwrap();
+
+    let blob = |contents: &[u8]| {
+        let output = sandbox.git_with_input(&root, &["hash-object", "-w", "--stdin"], contents);
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    };
+    let lower = blob(b"export const lower = 1;\n");
+    let upper = blob(b"export const upper = 1;\n");
+    let records = format!("100644 blob {upper}\tA.ts\0100644 blob {lower}\ta.ts\0");
+    let tree = sandbox.git_with_input(&root, &["mktree", "-z"], records.as_bytes());
+    let tree = String::from_utf8(tree.stdout).unwrap();
+    let commit = sandbox.git(&root, &["commit-tree", tree.trim(), "-m", "pair"]);
+    sandbox.git(&root, &["update-ref", "refs/heads/main", commit.trim()]);
+    let _ = sandbox.git_with_input(&root, &["reset", "-q", "--hard"], b"");
+
+    let captured = checked(&root);
+    let base = captured.base().entries();
+    assert!(base.contains_key(&key("a.ts")) && base.contains_key(&key("A.ts")));
+    let on_disk: Vec<_> = ["A.ts", "a.ts"]
+        .into_iter()
+        .filter(|name| captured.snapshot().entries().contains_key(&key(name)))
+        .collect();
+    if folds {
+        assert_eq!(on_disk.len(), 1, "{on_disk:?}");
+        let gone = if on_disk == ["A.ts"] { "a.ts" } else { "A.ts" };
+        assert_eq!(tombstones(&captured), [gone]);
+        assert!(replaced(&captured).iter().all(|path| *path == on_disk[0]));
+    } else {
+        assert_eq!(on_disk, ["A.ts", "a.ts"]);
+        assert!(captured.overlay().is_empty(), "{:?}", captured.overlay());
+    }
 }

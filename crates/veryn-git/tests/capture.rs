@@ -1,6 +1,8 @@
 //! Tests against real repositories built with the `git` binary.
 #![cfg(unix)]
 
+#[path = "capture/behaviour.rs"]
+mod behaviour;
 #[path = "capture/confinement.rs"]
 mod confinement;
 #[path = "capture/hostile.rs"]

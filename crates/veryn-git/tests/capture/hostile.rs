@@ -60,6 +60,36 @@ fn a_tree_path_that_leaves_the_root_is_an_error() {
         &root,
         format!("100644 blob {id}\tx.ts\0").as_bytes(),
     );
+    // Below an excluded directory, where the entry is otherwise only listed by its
+    // directory, and as a submodule entry, which is otherwise only recorded: the
+    // segment check comes before both.
+    let modules = mktree(
+        &sandbox,
+        &root,
+        format!("040000 tree {inner}\tnode_modules\0").as_bytes(),
+    );
+    let outer = mktree(
+        &sandbox,
+        &root,
+        format!("040000 tree {modules}\t..\0").as_bytes(),
+    );
+    commit_tree(&sandbox, &root, &outer);
+    assert_eq!(
+        capture(&root).unwrap_err(),
+        GitError::TreePath(key("../node_modules/x.ts")),
+    );
+    for name in ["..", "."] {
+        let commit = "1".repeat(40);
+        let gitlink = sandbox.git_with_input(
+            &root,
+            &["mktree", "-z", "--missing"],
+            format!("160000 commit {commit}\t{name}\0").as_bytes(),
+        );
+        assert!(gitlink.status.success());
+        let gitlink = String::from_utf8(gitlink.stdout).unwrap();
+        commit_tree(&sandbox, &root, gitlink.trim());
+        assert_eq!(capture(&root).unwrap_err(), GitError::TreePath(key(name)));
+    }
     for name in ["..", "."] {
         let outer = mktree(
             &sandbox,
@@ -148,45 +178,53 @@ fn object_file(root: &Path, id: &str) -> PathBuf {
     root.join(".git/objects").join(&id[..2]).join(&id[2..])
 }
 
+/// Each kind of damage is reported by the layer that meets it: a blob git cannot
+/// size is an unreadable object naming that blob, a tree git cannot list is a failed
+/// listing, and a commit git cannot read is an unreadable `HEAD`.
 #[test]
 fn a_missing_or_corrupt_object_is_an_error() {
     let sandbox = Sandbox::new("corrupt-object");
     let root = repository(&sandbox);
-    let id = sandbox.git(&root, &["rev-parse", "HEAD:src/app.ts"]);
-    let file = object_file(&root, id.trim());
-    let original = fs::read(&file).unwrap();
-    fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
-    let failed = |result: Result<GitCapture, GitError>| {
-        let error = result.unwrap_err();
-        assert!(
-            matches!(
-                error,
-                GitError::Command {
-                    operation: "ls-tree",
-                    ..
-                } | GitError::Object(_)
-            ),
-            "{error:?}"
-        );
+    let damage = |name: &str, expected: &dyn Fn(&GitError) -> bool| {
+        let id = sandbox.git(&root, &["rev-parse", name]);
+        let file = object_file(&root, id.trim());
+        let original = fs::read(&file).unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+        for contents in [
+            &b"not a zlib stream"[..],
+            &original[..original.len() / 2],
+            b"",
+        ] {
+            fs::write(&file, contents).unwrap();
+            let error = capture(&root).unwrap_err();
+            assert!(expected(&error), "{name} {contents:?}: {error:?}");
+        }
+        fs::remove_file(&file).unwrap();
+        let error = capture(&root).unwrap_err();
+        assert!(expected(&error), "{name} missing: {error:?}");
+        // Restored, the capture works again.
+        fs::write(&file, &original).unwrap();
+        assert!(capture(&root).unwrap().overlay().is_empty());
     };
 
-    fs::write(&file, b"not a zlib stream").unwrap();
-    failed(capture(&root));
-    fs::write(&file, &original[..original.len() / 2]).unwrap();
-    failed(capture(&root));
-    fs::remove_file(&file).unwrap();
-    failed(capture(&root));
-
-    // Restored, the capture works again.
-    fs::write(&file, &original).unwrap();
-    assert!(capture(&root).unwrap().overlay().is_empty());
-
-    // A corrupt tree object.
-    let tree = sandbox.git(&root, &["rev-parse", "HEAD^{tree}"]);
-    let file = object_file(&root, tree.trim());
-    fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
-    fs::write(&file, b"garbage").unwrap();
-    failed(capture(&root));
+    let blob = sandbox.git(&root, &["rev-parse", "HEAD:src/app.ts"]);
+    let blob = veryn_git::ObjectId::from_hex(blob.trim().as_bytes()).unwrap();
+    // The exit code of a failed listing depends on the damage; the layer does not.
+    let listing = |error: &GitError| {
+        matches!(
+            error,
+            GitError::Command {
+                operation: "ls-tree",
+                code: Some(_)
+            }
+        )
+    };
+    damage("HEAD:src/app.ts", &|error| {
+        *error == GitError::Object(blob.clone())
+    });
+    damage("HEAD^{tree}", &listing);
+    damage("HEAD:src", &listing);
+    damage("HEAD", &|error| *error == GitError::UnreadableHead);
 }
 
 /// The index is never read, so a corrupt one changes nothing.
@@ -212,19 +250,27 @@ fn marker_script(path: &Path, marker: &Path) {
     fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
 }
 
-/// A repository whose configuration runs a program from every place git offers:
-/// `core.fsmonitor`, a clean/smudge filter on every path, hooks in `.git/hooks` and
-/// in `core.hooksPath`, a pager, an ssh command and an editor. Capture must run none
-/// of them. The control at the end runs an ordinary `git status` and sees the marker
-/// appear, so the configuration really is live.
+/// A repository whose configuration names a program everywhere git accepts one, each
+/// with its own marker file. Capture must run none of them.
+///
+/// The controls afterwards run ordinary git commands against the same repository and
+/// see the marker of each vector appear, so the configuration is live vector by
+/// vector. Four vectors have no control because no local command reaches them: the
+/// pager (needs a terminal), `core.askPass` and `credential.helper` (need an HTTP
+/// remote), `uploadpack.packObjectsHook` and `core.alternateRefsCommand` (server
+/// side). Aliases named after the commands capture runs are planted too; git never
+/// lets an alias shadow a built-in command, and the `evil` alias shows the alias
+/// mechanism itself is live.
 #[test]
 fn hostile_configuration_runs_nothing_during_capture() {
     let sandbox = Sandbox::new("hostile-config");
     let root = repository(&sandbox);
-    let marker = sandbox.path("marker");
-    let script = sandbox.path("evil.sh");
-    marker_script(&script, &marker);
-    let script_text = script.to_str().unwrap();
+    let program = |name: &str| {
+        let script = sandbox.path(&format!("evil-{name}.sh"));
+        marker_script(&script, &sandbox.path(&format!("ran-{name}")));
+        script.to_str().unwrap().to_owned()
+    };
+    let ran = |name: &str| sandbox.path(&format!("ran-{name}")).exists();
 
     let hooks = sandbox.path("hooks");
     for hook in [
@@ -233,32 +279,70 @@ fn hostile_configuration_runs_nothing_during_capture() {
         "pre-commit",
         "reference-transaction",
     ] {
-        marker_script(&hooks.join(hook), &marker);
-        marker_script(&root.join(".git/hooks").join(hook), &marker);
+        marker_script(&hooks.join(hook), &sandbox.path("ran-hooks-path"));
+        marker_script(
+            &root.join(".git/hooks").join(hook),
+            &sandbox.path("ran-dot-git-hooks"),
+        );
     }
-    for (name, value) in [
-        ("core.fsmonitor", script_text),
-        ("core.hooksPath", hooks.to_str().unwrap()),
-        ("core.pager", script_text),
-        ("core.editor", script_text),
-        ("core.sshCommand", script_text),
-        ("core.alternateRefsCommand", script_text),
-        ("filter.evil.clean", script_text),
-        ("filter.evil.smudge", script_text),
-        ("filter.evil.process", script_text),
-        ("filter.evil.required", "true"),
-        ("diff.evil.textconv", script_text),
-        ("diff.external", script_text),
-    ] {
-        sandbox.git(&root, &["config", name, value]);
+    let direct = [
+        ("core.fsmonitor", "fsmonitor"),
+        ("core.pager", "pager"),
+        ("core.editor", "editor"),
+        ("core.sshCommand", "ssh"),
+        ("core.askPass", "askpass"),
+        ("credential.helper", "credential"),
+        ("core.alternateRefsCommand", "alternate-refs"),
+        ("uploadpack.packObjectsHook", "pack-objects"),
+        ("filter.evil.clean", "clean"),
+        ("filter.evil.smudge", "smudge"),
+        ("diff.evil.textconv", "textconv"),
+        ("diff.external", "external-diff"),
+    ];
+    for (key, name) in direct {
+        sandbox.git(&root, &["config", key, &program(name)]);
     }
+    let aliased = [
+        "version",
+        "rev-parse",
+        "symbolic-ref",
+        "show-ref",
+        "ls-tree",
+        "cat-file",
+        "evil",
+    ];
+    for command in aliased {
+        let value = format!("!{}", program("alias"));
+        sandbox.git(&root, &["config", &format!("alias.{command}"), &value]);
+    }
+    sandbox.git(
+        &root,
+        &["config", "core.hooksPath", hooks.to_str().unwrap()],
+    );
+    sandbox.git(&root, &["config", "filter.evil.required", "true"]);
     write(&root, ".git/info/attributes", "* filter=evil diff=evil\n");
     write(&root, ".gitattributes", "* filter=evil diff=evil\n");
-    // Something for a filter or a status to look at.
+    // Something for a filter, a diff or a status to look at.
     write(&root, "src/app.ts", "export const app = 2;\n");
     write(&root, "src/new.ts", "export const fresh = 1;\n");
-    assert!(!marker.exists());
 
+    let names = [
+        "fsmonitor",
+        "pager",
+        "editor",
+        "ssh",
+        "askpass",
+        "credential",
+        "alternate-refs",
+        "pack-objects",
+        "clean",
+        "smudge",
+        "textconv",
+        "external-diff",
+        "alias",
+        "hooks-path",
+        "dot-git-hooks",
+    ];
     let captured = capture(&root).unwrap();
     assert_same(captured.snapshot(), &directory(&root));
     let replaced: Vec<_> = captured
@@ -268,14 +352,44 @@ fn hostile_configuration_runs_nothing_during_capture() {
         .map(|p| p.as_str())
         .collect();
     assert_eq!(replaced, [".gitattributes", "src/app.ts", "src/new.ts"]);
-    assert!(
-        !marker.exists(),
-        "capture ran a program from the repository's configuration"
-    );
+    for name in names {
+        assert!(!ran(name), "capture ran the {name} program");
+    }
 
-    // Control: the same repository, asked for its status the ordinary way.
-    let _ = sandbox.git_with_input(&root, &["status", "--porcelain"], b"");
-    assert!(marker.exists(), "the hostile configuration was never live");
+    // Controls. Each command may fail, since every program fails; only the markers
+    // matter.
+    let ordinary = |args: &[&str]| {
+        let _ = sandbox.git_with_input(&root, args, b"");
+    };
+    ordinary(&["status", "--porcelain"]);
+    assert!(ran("fsmonitor"), "core.fsmonitor was never live");
+    ordinary(&["add", "src/new.ts"]);
+    assert!(ran("clean"), "filter.clean was never live");
+    fs::remove_file(root.join("src/app.ts")).unwrap();
+    ordinary(&["checkout", "HEAD", "--", "src/app.ts"]);
+    assert!(ran("smudge"), "filter.smudge was never live");
+    // A failing required filter stops git before it does anything else with a file,
+    // so the filter is taken out for the remaining controls.
+    for key in [
+        "filter.evil.required",
+        "filter.evil.clean",
+        "filter.evil.smudge",
+    ] {
+        sandbox.git(&root, &["config", "--unset", key]);
+    }
+    ordinary(&["cat-file", "--textconv", "HEAD:src/app.ts"]);
+    assert!(ran("textconv"), "diff.textconv was never live");
+    write(&root, "src/app.ts", "export const app = 3;\n");
+    ordinary(&["diff", "--ext-diff", "--", "src/app.ts"]);
+    assert!(ran("external-diff"), "diff.external was never live");
+    ordinary(&["evil"]);
+    assert!(ran("alias"), "aliases were never live");
+    ordinary(&["ls-remote", "ssh://host.invalid/repository"]);
+    assert!(ran("ssh"), "core.sshCommand was never live");
+    ordinary(&["commit", "--allow-empty", "-m", "hooked"]);
+    assert!(ran("hooks-path"), "core.hooksPath was never live");
+    ordinary(&["commit", "--allow-empty", "--no-verify"]);
+    assert!(ran("editor"), "core.editor was never live");
 }
 
 /// A partial clone fetches a missing object from its promisor remote on demand, and
@@ -383,4 +497,44 @@ fn a_path_that_is_both_a_file_and_a_directory_is_an_error() {
             "{name}"
         );
     }
+}
+
+/// A linked worktree's `.git` is a file, listed as an entry. A tree that also has a
+/// `.git` directory makes that path both an entry and an excluded directory, which is
+/// not a snapshot.
+#[test]
+fn a_tree_that_cannot_form_a_snapshot_is_an_error() {
+    let sandbox = Sandbox::new("base-tree");
+    let root = repository(&sandbox);
+    let linked = sandbox.path("linked");
+    sandbox.git(
+        &root,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "side",
+            linked.to_str().unwrap(),
+        ],
+    );
+    let id = blob(&sandbox, &linked, b"x\n");
+    let inner = mktree(
+        &sandbox,
+        &linked,
+        format!("100644 blob {id}\tconfig\0").as_bytes(),
+    );
+    let outer = mktree(
+        &sandbox,
+        &linked,
+        format!("040000 tree {inner}\t.git\0").as_bytes(),
+    );
+    let commit = sandbox.git(&linked, &["commit-tree", &outer, "-m", "crafted"]);
+    sandbox.git(&linked, &["update-ref", "refs/heads/side", commit.trim()]);
+    assert_eq!(
+        capture(&linked).unwrap_err(),
+        GitError::BaseTree(veryn_core::snapshot::ProjectSnapshotError::EntryExcluded(
+            key(".git")
+        ))
+    );
 }
