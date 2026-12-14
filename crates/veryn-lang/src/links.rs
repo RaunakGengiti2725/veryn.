@@ -1,7 +1,13 @@
 //! Source-level HTTP references. These observations do not imply reachability.
 mod bindings;
+mod csharp;
 mod extract;
+mod go;
+mod java;
 mod paths;
+mod php;
+mod ruby;
+mod wave1;
 
 use crate::universal::{self, Grammar, SourceKind};
 use std::collections::BTreeMap;
@@ -99,7 +105,15 @@ pub fn scan(files: &[(&RepoPath, &[u8])]) -> Report {
         if let SourceKind::Grammar(g) = universal::classify(path) {
             if matches!(
                 g,
-                Grammar::Typescript | Grammar::Tsx | Grammar::Javascript | Grammar::Python
+                Grammar::Typescript
+                    | Grammar::Tsx
+                    | Grammar::Javascript
+                    | Grammar::Python
+                    | Grammar::Go
+                    | Grammar::Java
+                    | Grammar::Csharp
+                    | Grammar::Php
+                    | Grammar::Ruby
             ) {
                 inputs.push((g, path, bytes));
             } else {
@@ -116,12 +130,16 @@ pub fn scan(files: &[(&RepoPath, &[u8])]) -> Report {
         if root.has_error() {
             return None;
         }
-        Some(extract::collect(
-            root,
-            path.as_str(),
-            std::str::from_utf8(bytes).ok()?,
-            index.grammar,
-        ))
+        let source = std::str::from_utf8(bytes).ok()?;
+        let file = wave1::File::new(root, path.as_str(), source);
+        Some(match index.grammar {
+            Grammar::Go => go::collect(file),
+            Grammar::Java => java::collect(file),
+            Grammar::Csharp => csharp::collect(file),
+            Grammar::Php => php::collect(file),
+            Grammar::Ruby => ruby::collect(file),
+            _ => extract::collect(root, path.as_str(), source, index.grammar),
+        })
     });
     let mut report = Report {
         schema: "veryn.links/0",
@@ -166,7 +184,9 @@ impl Report {
                     && r.path
                         .split('/')
                         .zip(c.path.split('/'))
-                        .all(|(route, client)| route == "{}" || route == client)
+                        .all(|(route, client)| {
+                            (route == "{}" && !client.is_empty()) || route == client
+                        })
                 {
                     self.link.push(Link {
                         client: c.at.clone(),
