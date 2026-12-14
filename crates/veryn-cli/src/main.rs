@@ -192,7 +192,7 @@ fn main() -> ExitCode {
     }
     if matches!(
         args.first().and_then(|arg| arg.to_str()),
-        Some("receipts" | "explain")
+        Some("receipts" | "explain" | "witness")
     ) {
         return receipts::main(&args);
     }
