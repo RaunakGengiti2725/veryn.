@@ -84,6 +84,7 @@ fn docs_versions_schema_strings_match_output() {
         (PROJECT, "schema"),
         ("veryn diff $F $F --format json", "schema"),
         ("veryn links fixtures/links/typescript", "schema"),
+        ("veryn links --rpc fixtures/links-rpc/go", "schema"),
         ("veryn analyze $F --format json --stats-out $OUT", "schema"),
         ("veryn analyze $F --format sarif", "version"),
         ("veryn hooks init cursor --print", "version"),

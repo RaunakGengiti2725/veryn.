@@ -107,3 +107,54 @@ not a route. The scanner reports declared paths without applying configuration
 prefixes such as a Laravel route service provider's `/api` for `routes/api.php`,
 a Spring servlet context path, ASP.NET `UsePathBase` or a Go mux mount in
 another file. Other source languages count toward `coverage.not_scanned`.
+
+## Match RPC calls and topics
+
+Put `--rpc` before the directory to match gRPC calls and Kafka topics
+instead of HTTP paths. For example:
+
+```sh
+veryn links --rpc fixtures/links-rpc/go
+```
+
+In this example, two servers implement `DocService/GetDoc`. Both matches
+are `ambiguous` because the source does not tell us which server handles
+the call. Two consumers subscribe to `doc.created`. Both matches are
+`linked` because a message can have multiple destinations.
+
+The `veryn.links-rpc/0` document has six arrays:
+
+- `rpc_server` and `rpc_client` give `service`, `method`, `at`, `status`
+  and `cause`. Matching uses the service name and the PascalCase method
+  name, without the proto package. C# clients drop the `Async` suffix.
+- `producer` and `consumer` give `topic`, `at`, `status` and `cause`.
+  Topic names must match exactly, including case.
+- `link` gives `kind`, `from`, `to`, `key` and `status` for each candidate.
+  The key is `Service/Method` or a topic name. `from` points to the call
+  or producer and `to` points to the server or consumer.
+- `unmatched` gives `kind` and `from` for each static call or producer
+  with no static match among the scanned files.
+
+An `unknown` record with the same key, such as a server whose registration
+the scanner could not find, may still represent a server or consumer that
+handles the call or topic, but the client or producer remains `unmatched`.
+
+Arrays sort by `at` or `from`: file first, then numeric line and byte
+column. Ties between links sort by `to`. An `unknown` record never appears
+in `link` or `unmatched`. Its `cause` identifies a method chosen at runtime
+(`DynamicMethod`), a missing server registration (`UnresolvedRegistration`),
+a nonliteral topic (`DynamicTopic`) or a subscription pattern (`PatternTopic`).
+
+The scanner looks for these source forms:
+
+- **Go:** generated functions such as `RegisterDocServiceServer` and `NewDocServiceClient`; Sarama `SendMessage` and `ConsumePartition`.
+- **Java:** gRPC implementation bases, `addService` and generated stubs; Spring `KafkaTemplate.send` and `@KafkaListener`.
+- **C#:** service base overrides, `MapGrpcService` and generated clients; Confluent.Kafka `ProduceAsync` and `Subscribe`.
+- **Python:** generated servicers, registration helpers and stubs; kafka-python `send`, `KafkaConsumer` and `subscribe`.
+- **TypeScript, TSX and JavaScript:** grpc-js `addService` and generated clients; KafkaJS `send` and `subscribe`.
+- **PHP:** service interfaces, `registerService` and generated clients; php-rdkafka `newTopic`, `produce` and `subscribe`.
+- **Ruby:** service subclasses, `handle` and generated stubs; rdkafka `produce` and `subscribe`.
+
+Check `coverage.not_scanned` for other source languages, declaration files,
+unreadable files and parse failures. The command does not contact services
+or brokers, expand subscription patterns or change the analysis report.
