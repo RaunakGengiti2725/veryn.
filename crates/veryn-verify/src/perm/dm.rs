@@ -712,7 +712,12 @@ impl Path {
 
     fn invalidate(&mut self, vn: &ValueNumbering, events: &InstrValues, history: &mut History) {
         let inputs = &self.inputs;
-        let remove = |facts: &mut Facts| {
+        // Pending promises have no suspension lifetime yet, but mutation still applies.
+        let mutation = events.suspends.then(|| InstrValues {
+            suspends: false,
+            ..events.clone()
+        });
+        let remove = |facts: &mut Facts, events: &InstrValues| {
             facts.retain(|fact, origins| {
                 origins.retain(|_, triggers| {
                     if events.field_writes.is_empty() {
@@ -729,16 +734,30 @@ impl Path {
         // Possible mutation is not evidence that a live proof is absent.
         // It can, however, make a deferred result unsafe to establish later.
         if events.clobbered.is_empty() {
-            remove(&mut self.live);
-            remove(&mut self.other);
+            remove(&mut self.live, events);
+            remove(&mut self.other, events);
+        } else if events.suspends {
+            // Time passed even when mutation is only possible.
+            let suspension = InstrValues {
+                suspends: true,
+                ..Default::default()
+            };
+            remove(&mut self.live, &suspension);
+            remove(&mut self.other, &suspension);
         }
         self.pending.retain(|key, facts| {
+            // A deferred result carries a note, never a permission (see establish).
             if !events.clobbered.is_empty() && history.deferred.contains_key(key) {
                 return true;
             }
-            if !events.suspends || key.1 == When::Truthy {
-                remove(facts);
-            }
+            remove(
+                facts,
+                if key.1 == When::Truthy {
+                    events
+                } else {
+                    mutation.as_ref().unwrap_or(events)
+                },
+            );
             !facts.is_empty()
         });
     }
@@ -1050,12 +1069,33 @@ impl Solver<'_> {
                 };
                 (cause, Some(site.clone()))
             }
+            Instr::Await { .. } => (UnknownCause::DynamicCall, None),
             Instr::Unsupported { reason, .. } => (reason.unknown_cause(), None),
             _ => return Ok(()),
         };
         let reached = reached(vn, events, self.goal);
         if !reached.is_empty() {
-            let scopes = path.inputs.scopes(vn, self.goal, |id| {
+            // An await can invoke an unknown thenable. Attribute only a mutation
+            // loss on this scope, never expiration by the await trigger alone.
+            let mutation = events.suspends.then(|| InstrValues {
+                suspends: false,
+                ..events.clone()
+            });
+            let mut scopes = path.inputs.scopes(vn, self.goal, |id| {
+                if let Some(mutation) = &mutation {
+                    let lost = |facts: &Facts| {
+                        facts.iter().any(|(fact, origins)| {
+                            path.inputs.covered(fact, self.goal) == Some(id)
+                                && origins.values().any(|t| killed(vn, mutation, fact, t))
+                        })
+                    };
+                    return (reached.contains(&self.goal.principal)
+                        || affected(vn, events, id, &InvalidationKind::AliasMutation))
+                        && (lost(&path.live)
+                            || path.pending.iter().any(|(key, facts)| {
+                                !history.deferred.contains_key(key) && lost(facts)
+                            }));
+                }
                 if requires_live {
                     path.live.iter().any(|(fact, origins)| {
                         path.inputs.covered(fact, self.goal) == Some(id)
@@ -1066,6 +1106,14 @@ impl Solver<'_> {
                         || affected(vn, events, id, &InvalidationKind::AliasMutation)
                 }
             });
+            if events.suspends {
+                scopes.retain(|scope| {
+                    !history
+                        .active
+                        .iter()
+                        .any(|(active, _)| active.is_none() || active == scope)
+                });
+            }
             history.record(
                 &scopes,
                 Taint {
