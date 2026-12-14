@@ -227,13 +227,13 @@ fn a_new_excluded_directory_known_only_by_an_event_below_it_is_listed() {
     rig.changed("src/node_modules/pkg/i.ts");
     assert_eq!(summary(&full(&mut rig).changes), ["+src/node_modules"]);
 
-    // Once it is tracked, a flood of events below it is one probe and no capture.
+    // Once it is tracked, events below it cost one `stat` each and no capture.
     for n in 0..500 {
         rig.changed(&format!("target/debug/deps/{n}.o"));
     }
     rig.changed("src/node_modules/pkg/i.ts");
     let quiet = rig.reconcile();
-    assert_eq!(quiet.scan, Scan::Paths(2));
+    assert_eq!(quiet.scan, Scan::Paths(501));
     assert!(quiet.changes.is_empty());
     assert_eq!(quiet.reliability, Reliability::Trusted);
 
@@ -591,4 +591,125 @@ fn a_racy_entry_that_is_not_a_regular_file_is_looked_at_again() {
     let found = rig.watcher.reconcile(now).unwrap();
     assert_eq!(found.scan, Scan::Paths(1));
     assert_eq!(summary(&found.changes), ["~s.py"]);
+}
+
+/// Rewrites a file in place, through whatever names it has.
+fn overwrite(path: &Path, contents: &str) {
+    let mut options = fs::File::options();
+    let mut file = options.write(true).truncate(true).open(path).unwrap();
+    std::io::Write::write_all(&mut file, contents.as_bytes()).unwrap();
+}
+
+/// N1. The second name of a source file is a file capture never opens. A write
+/// through that name changes the source file, and the only event is for the name
+/// whose content does not matter.
+#[test]
+fn a_second_name_that_is_never_opened_still_hands_over() {
+    let mut rig = Rig::trusted("n1", &[("a.py", "a = 1\n")]);
+    fs::hard_link(rig.root().join("a.py"), rig.root().join("notes.txt")).unwrap();
+    rig.changed("notes.txt");
+    assert_eq!(summary(&full(&mut rig).changes), ["+notes.txt"]);
+
+    overwrite(&rig.root().join("notes.txt"), "a = 2\n");
+    rig.changed("notes.txt");
+    assert_eq!(summary(&full(&mut rig).changes), ["~a.py"]);
+}
+
+/// N2. The second name lies inside an excluded directory. Capture lists nothing
+/// there, but a write there changes a file it does list.
+#[test]
+fn a_second_name_below_an_excluded_directory_still_hands_over() {
+    let files = [("a.py", "a = 1\n"), ("target/keep.bin", "built\n")];
+    let mut rig = Rig::trusted("n2", &files);
+    fs::hard_link(rig.root().join("a.py"), rig.root().join("target/b.bin")).unwrap();
+    rig.changed("target/b.bin");
+    assert!(full(&mut rig).changes.is_empty());
+
+    overwrite(&rig.root().join("target/b.bin"), "a = 2\n");
+    rig.changed("target/b.bin");
+    assert_eq!(summary(&full(&mut rig).changes), ["~a.py"]);
+
+    // Files with one name below an excluded directory still cost no capture, once
+    // the linked file is gone.
+    fs::remove_file(rig.root().join("target/b.bin")).unwrap();
+    rig.changed("target/b.bin");
+    rig.reconcile();
+    rig.write("target/keep.bin", "rebuilt\n");
+    rig.changed("target/keep.bin");
+    rig.changed("target/new.bin");
+    let quiet = rig.reconcile();
+    assert_eq!(quiet.scan, Scan::Paths(2));
+    assert!(quiet.changes.is_empty());
+}
+
+/// N4. The policy file is replaced by a rename over it, as editors save, and the
+/// only event is for the temporary name. The policy is a different file now.
+#[test]
+fn a_policy_file_replaced_by_rename_is_noticed_without_its_event() {
+    let files = [("policy.toml", "version = 1\n"), ("a.py", "a = 1\n")];
+    let mut rig = Rig::trusted("n4", &files);
+    rig.write("pol.tmp", "version = 2\n");
+    fs::rename(rig.root().join("pol.tmp"), rig.root().join("policy.toml")).unwrap();
+    rig.changed("pol.tmp");
+    assert_eq!(summary(&full(&mut rig).changes), ["~policy.toml"]);
+
+    // With no event at all, and nothing pending.
+    rig.write("pol.tmp", "version = 3\n");
+    fs::rename(rig.root().join("pol.tmp"), rig.root().join("policy.toml")).unwrap();
+    assert_eq!(summary(&full(&mut rig).changes), ["~policy.toml"]);
+    // Removed, and created, likewise.
+    fs::remove_file(rig.root().join("policy.toml")).unwrap();
+    assert_eq!(summary(&full(&mut rig).changes), ["-policy.toml"]);
+    rig.write("policy.toml", "version = 4\n");
+    assert_eq!(summary(&full(&mut rig).changes), ["+policy.toml"]);
+    // Left alone, it costs no capture.
+    assert_eq!(rig.reconcile().scan, Scan::Paths(0));
+}
+
+/// N5a. The root was given as a symlink, which is pointed elsewhere while nothing is
+/// pending. The watcher must not answer for the old directory without a look.
+#[test]
+fn a_given_root_repointed_with_nothing_pending_is_an_error() {
+    let rig = Rig::cold("n5a", &[("a.py", "a = 1\n")], WatchLimits::default());
+    let other = rig.beside("other");
+    crate::support::write(&other, "b.py", "b = 1\n");
+    let given = rig.beside("given");
+    symlink(rig.root(), &given).unwrap();
+    let mut watcher = Watcher::new(&given, policy(), options(), WatchLimits::default()).unwrap();
+    watcher.observe(veryn_git::watch::Sequenced {
+        sequence: 0,
+        event: SourceEvent::Started,
+    });
+    watcher.reconcile(later()).unwrap();
+    assert_eq!(watcher.reconcile(later()).unwrap().scan, Scan::Paths(0));
+
+    fs::remove_file(&given).unwrap();
+    symlink(&other, &given).unwrap();
+    let expected = CaptureError::OutsideRoot {
+        path: crate::support::key(""),
+    };
+    assert_eq!(watcher.reconcile(later()), Err(expected));
+    assert_ne!(watcher.reliability(), Reliability::Trusted);
+}
+
+/// N5b. The root directory is moved away and another directory is made at its path,
+/// with nothing pending. The path is the same; the directory is not. A cold capture
+/// reads the new one, and the source, which watches the old one, is of no use.
+#[test]
+fn a_root_swapped_for_another_directory_is_captured_anew() {
+    let mut rig = Rig::trusted("n5b", &[("a.py", "a = 1\n")]);
+    let root = rig.root().to_path_buf();
+    fs::rename(&root, rig.beside("moved")).unwrap();
+    crate::support::write(&root, "b.py", "b = 1\n");
+
+    let found = rig.reconcile();
+    assert_eq!(found.scan, Scan::Full);
+    assert_eq!(summary(&found.changes), ["-a.py", "+b.py"]);
+    assert_fresh(&rig.watcher);
+    let unwatched = Reliability::Unknown(UnknownReason::SourceFailed);
+    assert_eq!(found.reliability, unwatched);
+    // A source started on the new directory makes it trusted again.
+    rig.source.push(SourceEvent::Started);
+    assert_eq!(rig.reconcile().reliability, Reliability::Trusted);
+    assert_eq!(rig.reconcile().scan, Scan::Paths(0));
 }

@@ -58,8 +58,8 @@ pub(super) struct Target<'a> {
     pub(super) options: &'a ProjectOptions,
 }
 
-/// What the next reconcile looks at: paths named by events and hints, and excluded
-/// directories below which something was reported.
+/// What the next reconcile looks at: paths named by events and hints, and paths
+/// reported below a directory with an excluded name.
 pub(super) struct Pending<'a> {
     pub(super) paths: &'a BTreeSet<RepoPath>,
     pub(super) probes: &'a BTreeSet<RepoPath>,
@@ -126,6 +126,29 @@ fn root_is_current(target: &Target<'_>) -> Result<(), CaptureError> {
         });
     }
     Ok(())
+}
+
+/// What must stay the same file between two full captures for an answer from single
+/// paths to mean anything: the root directory and the policy file, each by device and
+/// inode. `None` for one that is absent, cannot be examined, or on a platform without
+/// inode numbers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(super) struct Anchors {
+    /// The directory the given root leads to, followed through symlinks.
+    pub(super) root: Option<(u64, u64)>,
+    /// What is at the policy path, not followed.
+    pub(super) policy: Option<(u64, u64)>,
+}
+
+/// Reads the anchors as they are now: two `stat` calls.
+pub(super) fn anchors(target: &Target<'_>) -> Anchors {
+    let policy_at = target.root.join(target.policy.as_str());
+    Anchors {
+        root: fs::metadata(target.given).ok().and_then(|m| identity(&m)),
+        policy: fs::symlink_metadata(policy_at)
+            .ok()
+            .and_then(|m| identity(&m)),
+    }
 }
 
 /// A cold capture of the root.
@@ -257,14 +280,26 @@ pub(super) fn paths(
     let mut cleared: BTreeSet<Vec<u8>> = BTreeSet::new();
     let mut found = Vec::new();
     let mut racy = BTreeSet::new();
+    let excluded_names = &target.options.excluded_dir_names;
+    let mut probed: BTreeSet<&str> = BTreeSet::new();
     for probe in pending.probes {
-        match look.excluded(probe)? {
-            Seen::Absent { clear } => {
-                cleared.insert(clear);
+        // The watcher files a path here only if it has such a directory above it.
+        let dir = excluded_prefix(probe.as_str(), excluded_names)?;
+        if probed.insert(dir) {
+            match look.excluded(dir)? {
+                Seen::Absent { clear } => {
+                    cleared.insert(clear);
+                }
+                Seen::Unchanged => {}
+                // A probe never yields an entry.
+                Seen::Entry { .. } => return None,
             }
-            Seen::Unchanged => {}
-            // A probe never yields an entry.
-            Seen::Entry { .. } => return None,
+        }
+        // Capture lists nothing below an excluded directory, but a file there may be
+        // a second name of a file it does list.
+        let below = fs::symlink_metadata(target.root.join(probe.as_str()));
+        if below.is_ok_and(|meta| meta.file_type().is_file() && has_other_names(&meta)) {
+            return None;
         }
     }
     for path in pending.paths {
@@ -407,6 +442,11 @@ impl Look<'_> {
                 racy: self.clock.racy(meta.modified()),
             });
         }
+        // A second name: a write through this one changes a file listed under the
+        // other, whatever this name's own route is.
+        if file_type.is_file() && has_other_names(&meta) {
+            return None;
+        }
         let Route::Grammar(grammar) = route else {
             return Some(Seen::Entry {
                 entry: ProjectEntry::NotOpened(route),
@@ -414,9 +454,6 @@ impl Look<'_> {
                 racy: false,
             });
         };
-        if file_type.is_file() && has_other_names(&meta) {
-            return None;
-        }
         // An entry that was not captured can become one by a write within the same
         // timestamp tick, so it is as racy as a captured one.
         let racy = self.clock.racy(meta.modified());
@@ -449,11 +486,10 @@ impl Look<'_> {
         })
     }
 
-    /// A probe: something was reported below the excluded directory name `path`. It
-    /// is clean only if `path` is a real directory, listed under exactly that name,
+    /// A probe: something was reported below the excluded directory name `text`. It
+    /// is clean only if `text` is a real directory, listed under exactly that name,
     /// that is already tracked as excluded. If nothing is there, nothing is listed.
-    fn excluded(&mut self, path: &RepoPath) -> Option<Seen> {
-        let text = path.as_str();
+    fn excluded(&mut self, text: &str) -> Option<Seen> {
         let (parent, name) = text.rsplit_once('/').unwrap_or(("", text));
         let dir = match self.reach(parent)? {
             Reached::Dir(dir) => dir,
@@ -550,7 +586,15 @@ impl Look<'_> {
                 rel => format!("{rel}/{child}"),
             };
             RepoPath::new(&path).is_ok_and(|path| {
-                self.pending.paths.contains(&path) || self.pending.probes.contains(&path)
+                // Pending itself, or an excluded directory with a probe below it.
+                let below = format!("{}/", path.as_str());
+                self.pending.paths.contains(&path)
+                    || self
+                        .pending
+                        .probes
+                        .range(&path..)
+                        .next()
+                        .is_some_and(|probe| probe.as_str().starts_with(&below))
             })
         };
         children
@@ -568,6 +612,21 @@ impl Look<'_> {
         }
         self.listings.get(dir)
     }
+}
+
+/// The directory with an excluded name that is nearest the root among those above
+/// `path`: `a/target` for `a/target/b/node_modules/c`. `None` when no segment before
+/// the last has an excluded name.
+pub(super) fn excluded_prefix<'a>(path: &'a str, excluded: &BTreeSet<String>) -> Option<&'a str> {
+    let (above, _) = path.rsplit_once('/')?;
+    let mut end = 0;
+    for segment in above.split('/') {
+        end += segment.len() + usize::from(end > 0);
+        if excluded.contains(segment) {
+            return path.get(..end);
+        }
+    }
+    None
 }
 
 /// The names in `dir` as raw bytes, or `None` when it cannot be listed.

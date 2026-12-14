@@ -386,9 +386,9 @@ fn excluded_directories_produce_no_changes() {
             .contains(&key("node_modules"))
     );
 
-    // Events below an excluded name, at any depth, stand for the excluded directory:
-    // one probe each, however many there are. A tracked excluded directory, and a
-    // name where nothing is, need no capture.
+    // Events below an excluded name, at any depth, are probes: the excluded directory
+    // is checked once, and each path only for being a second name of a listed file.
+    // A tracked excluded directory, and a name where nothing is, need no capture.
     rig.write("node_modules/pkg/index.ts", "changed\n");
     rig.write("node_modules/other/new.ts", "new\n");
     for rel in [
@@ -402,10 +402,18 @@ fn excluded_directories_produce_no_changes() {
     rig.watcher.poll(&mut rig.source);
     assert!(rig.watcher.pending().is_empty());
     let probes: Vec<_> = rig.watcher.probes().iter().map(|p| p.as_str()).collect();
-    assert_eq!(probes, [".git", "node_modules"]);
+    assert_eq!(
+        probes,
+        [
+            ".git/index",
+            "node_modules/other",
+            "node_modules/other/new.ts",
+            "node_modules/pkg/index.ts"
+        ]
+    );
     assert_eq!(rig.watcher.reliability(), Reliability::Trusted);
     let quiet = rig.reconcile();
-    assert_eq!(quiet.scan, Scan::Paths(2));
+    assert_eq!(quiet.scan, Scan::Paths(4));
     assert!(quiet.changes.is_empty());
     assert!(rig.watcher.probes().is_empty());
 

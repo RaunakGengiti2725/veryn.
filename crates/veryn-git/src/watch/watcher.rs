@@ -90,8 +90,8 @@ enum Located {
     /// A path capture may list.
     Inside(RepoPath),
     /// Below a directory with an excluded name: capture lists nothing there if that
-    /// directory is a real one. Holds the path of that directory, which is checked at
-    /// the next reconcile.
+    /// directory is a real one. The next reconcile checks that it is, and that the
+    /// path is not a second name of a file capture does list.
     Below(RepoPath),
     Rejected(PathRejected),
 }
@@ -130,9 +130,15 @@ pub struct Watcher {
     next_sequence: Option<u64>,
     /// Paths to look at in the next reconcile. Used only while `Trusted`.
     pending: BTreeSet<RepoPath>,
-    /// Directories with an excluded name below which something was reported. Used
-    /// only while `Trusted`, and counted against the same limit as `pending`.
+    /// Paths reported below a directory with an excluded name. Used only while
+    /// `Trusted`, and counted against the same limit as `pending`.
     probes: BTreeSet<RepoPath>,
+    /// The root directory and the policy file as they were just before the last
+    /// full capture.
+    anchors: refresh::Anchors,
+    /// Whether a source has started since the last full capture. Such a source was
+    /// started on the root as it is now.
+    started_since_capture: bool,
     /// Whether the last full capture failed.
     rescan_failed: bool,
     /// Reconciles answered without a full capture since the last one.
@@ -168,6 +174,8 @@ impl Watcher {
             next_sequence: None,
             pending: BTreeSet::new(),
             probes: BTreeSet::new(),
+            anchors: refresh::Anchors::default(),
+            started_since_capture: false,
             rescan_failed: false,
             partial_reconciles: 0,
             last_now: None,
@@ -200,8 +208,9 @@ impl Watcher {
         &self.pending
     }
 
-    /// Directories with an excluded name below which something was reported. The
-    /// next reconcile checks that each is still a real directory tracked as excluded.
+    /// Paths reported below a directory with an excluded name. The next reconcile
+    /// checks that each such directory is still a real one tracked as excluded, and
+    /// that no path is a second name of a file outside it.
     pub fn probes(&self) -> &BTreeSet<RepoPath> {
         &self.probes
     }
@@ -218,6 +227,7 @@ impl Watcher {
         match event {
             SourceEvent::Started => {
                 self.source = Source::Live;
+                self.started_since_capture = true;
                 self.distrust(if self.rescan_failed {
                     Reliability::Unknown(UnknownReason::RescanFailed)
                 } else if self.reconciled {
@@ -305,8 +315,15 @@ impl Watcher {
         if self.partial_reconciles >= self.limits.max_trusted_reconciles {
             self.degrade(DegradedReason::StalenessBound);
         }
+        let anchors = self.check_root();
         let before = self.reliability;
         if before != Reliability::Trusted {
+            return self.full(clock, before);
+        }
+        // The policy file was replaced, removed or created since the last capture.
+        // Capture reads it by its own rules, and an event for it may never come (a
+        // save by rename is reported under the temporary name).
+        if anchors.policy != self.anchors.policy {
             return self.full(clock, before);
         }
         self.partial_reconciles = self.partial_reconciles.saturating_add(1);
@@ -343,7 +360,29 @@ impl Watcher {
     /// answer of a cold run, for callers that cannot rest on event delivery.
     pub fn rescan(&mut self, now: SystemTime) -> Result<Reconciled, CaptureError> {
         let clock = self.clock(now);
+        self.check_root();
         self.full(clock, self.reliability)
+    }
+
+    /// Reads the anchors and compares the root with the one of the last full capture.
+    /// Another directory at the root's path means a source that started before the
+    /// change has been watching a directory that is no longer the root: it counts as
+    /// failed until it starts again.
+    fn check_root(&mut self) -> refresh::Anchors {
+        let anchors = refresh::anchors(&self.target());
+        let moved = self.reconciled && anchors.root != self.anchors.root;
+        if moved && !self.started_since_capture {
+            if self.source == Source::Live {
+                self.source = Source::Failed;
+            }
+            if matches!(
+                self.reliability,
+                Reliability::Trusted | Reliability::Degraded(_)
+            ) {
+                self.distrust(Reliability::Unknown(UnknownReason::SourceFailed));
+            }
+        }
+        anchors
     }
 
     /// Records the time of a reconciliation. A time before the previous one means the
@@ -371,6 +410,9 @@ impl Watcher {
     fn full(&mut self, clock: Clock, before: Reliability) -> Result<Reconciled, CaptureError> {
         self.pending.clear();
         self.probes.clear();
+        // Read before the capture: a replacement during it then shows as a difference
+        // at the next reconcile.
+        let anchors = refresh::anchors(&self.target());
         let tracked = match refresh::full(&self.target()) {
             Ok(tracked) => tracked,
             Err(error) => {
@@ -380,6 +422,8 @@ impl Watcher {
             }
         };
         self.rescan_failed = false;
+        self.started_since_capture = false;
+        self.anchors = anchors;
         let changes = ChangeSet::between(&self.tracked, &tracked);
         self.tracked = tracked;
         self.reconciled = true;
@@ -473,17 +517,9 @@ impl Watcher {
         // A segment before the last with an excluded name: if it is a real directory,
         // capture lists it and nothing below it. Whether it is one cannot be told from
         // the text (it may be a symlink, or another spelling of an ordinary directory),
-        // so the path stands for that directory and the next reconcile checks it.
-        let text = path.as_str();
-        let mut end = 0;
-        let segments: Vec<&str> = text.split('/').collect();
-        for segment in segments.iter().take(segments.len().saturating_sub(1)) {
-            end += segment.len() + usize::from(end > 0);
-            if self.options.excluded_dir_names.contains(*segment)
-                && let Some(Ok(excluded)) = text.get(..end).map(RepoPath::new)
-            {
-                return Located::Below(excluded);
-            }
+        // so the next reconcile checks that directory, and the path itself.
+        if refresh::excluded_prefix(path.as_str(), &self.options.excluded_dir_names).is_some() {
+            return Located::Below(path);
         }
         Located::Inside(path)
     }

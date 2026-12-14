@@ -85,17 +85,19 @@
 //! never opened, size cap, root boundary). It is never cleverer than capture: it
 //! answers only where what it reads proves the answer equal to a fresh capture, and
 //! otherwise the same call becomes a full capture. It hands over when
-//! - the root is no longer the real directory the watcher was made for, or the root
-//!   as it was given no longer resolves to it (a full capture then fails);
-//! - the policy file is gone, has appeared, is no longer a regular file with one
-//!   name, or a pending path is that file under another name;
+//! - the root as it was given no longer resolves to the path the watcher was made for
+//!   (a full capture then fails), or the directory there is another one than at the
+//!   last full capture (a source that started before that counts as failed);
+//! - the policy file is another file than at the last full capture (replaced by a
+//!   rename, removed, created), is no longer a regular file with one name, or a
+//!   pending path is that file under another name;
 //! - a directory above a pending path is a symlink, a file, or is not listed in its
 //!   parent under exactly the bytes of its name (another case or Unicode normal form
 //!   on a filesystem that folds them);
 //! - a tracked item is missing from a directory the look reads and is not pending
 //!   itself, which is the trace of a deletion reported under another spelling;
 //! - a pending path is a directory now (its subtree is unknown), lies below a path
-//!   tracked as a non-directory, or is a grammar-route file with a second hard link;
+//!   tracked as a non-directory, or is a regular file with a second hard link;
 //! - anything it needs to read fails with an error other than plain absence.
 //!
 //! A path that was a directory and is now a file or gone needs no hand-over:
@@ -103,20 +105,30 @@
 //!
 //! A path below a directory with an excluded name is not dropped on its text alone,
 //! since capture excludes only a real directory listed under exactly that name. Such
-//! a path stands for the directory with the excluded name (one probe, however many
-//! events arrive below it). The probe is clean if that directory is real and already
-//! tracked as excluded, or if nothing is there and nothing was; otherwise the
-//! reconcile is a full capture.
+//! a path is kept as a probe. A probe is clean if the directory with the excluded
+//! name is real and already tracked as excluded, or if nothing is there and nothing
+//! was, and if the path itself is not a regular file with a second hard link, which
+//! may be another name of a listed file (one `stat` per reported path). Otherwise the
+//! reconcile is a full capture. Probes count against the pending cap, so a burst of
+//! events below an excluded directory, such as a package install, costs one full
+//! capture.
 //!
 //! # Costs worth knowing
 //!
-//! - A grammar-route file with more than one hard link can change through a name
-//!   that raises no event for the name that is tracked. After every full capture
-//!   such files stay pending, and a pending one makes the reconcile a full capture.
-//!   So while a tree holds hard-linked source files outside excluded directories,
-//!   every reconcile is a full capture. A second name outside the root, or one
-//!   that is made and removed between two reconciles without an event for either
-//!   tracked name, is found by the next full capture and not before.
+//! - A file with more than one hard link can change through a name that raises no
+//!   event for the name that is tracked. So a pending regular file with a second
+//!   name always makes the reconcile a full capture, whatever its route, and so does
+//!   a path reported below an excluded directory that is such a file. After every
+//!   full capture, files whose content is listed and that have a second name stay
+//!   pending. While a tree holds a hard-linked source file, every reconcile is
+//!   therefore a full capture. What remains unseen until the next full capture
+//!   (the staleness bound limits how long): a write through a name outside the root
+//!   to a file that got its second name after the last full capture; and a second
+//!   name made below an excluded directory, or anywhere, whose own event never
+//!   arrives.
+//! - Every reconcile, also one with nothing pending, makes two `stat` calls: one for
+//!   the root and one for the policy file. Another directory at the root's path, or
+//!   another file at the policy path, makes it a full capture.
 //! - A file whose timestamp lies in the future never leaves the racy window, so it
 //!   is read again by every reconcile. More racy files than may be pending (a fresh
 //!   checkout scanned at once, or many files stamped in the future) make the state

@@ -48,7 +48,8 @@ pub trait ChangeSource {
     /// The sequence number the source will give its next event, if it numbers its own
     /// events. A watcher that has taken every waiting event compares this with the
     /// number it expects, which shows a loss that no later event has revealed yet.
-    /// `None` when the source cannot say.
+    /// `None` when the source cannot say: a lost final event is then found only when
+    /// the staleness bound forces a full capture.
     fn next_sequence(&self) -> Option<u64>;
 }
 

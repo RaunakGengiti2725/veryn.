@@ -630,10 +630,15 @@ fn a_root_that_is_gone_or_replaced_is_an_error_not_a_removal() {
         for (rel, contents) in FILES {
             rig.write(rel, contents);
         }
+        // The directory at the root's path is a new one: the source that watched the
+        // old one counts as failed until a source starts on this one.
         let recovered = rig.reconcile();
         assert_eq!(recovered.scan, Scan::Full);
         assert!(recovered.changes.is_empty());
-        assert_eq!(recovered.reliability, Reliability::Trusted);
+        let unwatched = Reliability::Unknown(UnknownReason::SourceFailed);
+        assert_eq!(recovered.reliability, unwatched);
+        rig.source.push(SourceEvent::Started);
+        assert_eq!(rig.reconcile().reliability, Reliability::Trusted);
     }
     // The other tree was never written through the symlink's place.
     assert_eq!(fs::read_dir(other.join("src")).unwrap().count(), 1);
