@@ -89,17 +89,23 @@ fn entry(policy: &Policy, input: &BindingInput<'_>, key: &SemanticKey) -> Entry 
     {
         match &rule.target {
             EntryTarget::Export(name) if input.exports.get(name.as_str()) == Some(&key) => {}
-            EntryTarget::Symbol(name) if name == key.qualified_symbol() => {
-                if input
-                    .function_keys
-                    .iter()
-                    .filter(|k| k.qualified_symbol() == name)
-                    .count()
-                    != 1
-                {
-                    result.causes.insert(UnknownCause::UnsupportedResolution);
+            EntryTarget::Symbol(name) if name == key.qualified_symbol() => match rule.disambiguator
+            {
+                // File, symbol and disambiguator name exactly one function.
+                Some(at) if at != key.disambiguator() => continue,
+                Some(_) => {}
+                None => {
+                    if input
+                        .function_keys
+                        .iter()
+                        .filter(|k| k.qualified_symbol() == name)
+                        .count()
+                        != 1
+                    {
+                        result.causes.insert(UnknownCause::UnsupportedResolution);
+                    }
                 }
-            }
+            },
             _ => continue,
         }
         roles.insert(&rule.principal);

@@ -18,8 +18,8 @@ different obligation, `renameDynamic`, whose state is `Unknown:DynamicCall`.
 Find IDs in the report's `obligations` array. Supply a full ID or a unique
 prefix with at least eight characters after `b3:`. If the prefix matches
 several obligations, use more characters. The explanation includes the state,
-requirement, stable requirement, slice root, site, evidence IDs, classes,
-checkers and taints.
+one `cause:` line with the meaning of each Unknown cause, requirement, stable
+requirement, slice root, site, evidence IDs, classes, checkers and taints.
 
 ## Read the group counts
 
@@ -41,6 +41,25 @@ functions, incomplete functions and unknown sites can leave work outside the
 groups. The `function(s) not complete` count includes every entry in
 `functions` whose coverage is not `Complete`, even if the entry has no
 coverage label. This count is separate from `coverage.unknown_functions`.
+
+After the groups, `unknown causes in the groups above:` lists each Unknown
+cause of a shown group once, in byte order, with its meaning from
+[report-format.md](report-format.md#unknown-causes). Causes of hidden groups
+are not listed. A cause that this version of veryn does not recognize is still
+listed, marked `(unrecognized cause; no meaning recorded)`.
+
+## Inspect witness detail
+
+Use `veryn witness <report.json> <obligation-id-or-prefix> [--format text|json]`
+to print the per-evidence witness fields for one obligation: path witness steps
+(numbered in report order from entry to sink), fact origins, near misses,
+unknown causes and reproduction metadata. Absent or empty fields print
+`none recorded`, except that an `Unknown` evidence item with empty or missing
+`unknown_causes` is rejected as a malformed report. Use `--format json` to
+retrieve the obligation's `state` and `evidence` values copied verbatim from
+the report file alongside a `source_note`. Exit `0` means the lookup succeeded,
+even on an `EstablishedUnderModel` obligation; it is not a pass signal from
+this command.
 
 ## Exit codes
 

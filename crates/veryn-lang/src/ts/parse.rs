@@ -56,7 +56,8 @@ fn checked<T>(
     bytes: &[u8],
     parse: impl FnOnce(&str, u32) -> Result<T, UnknownCause>,
 ) -> Result<T, UnknownCause> {
-    let text = prescan::check(bytes)?;
+    // with_index accepts only .ts, .mts and .cts via TypeScript::handles.
+    let text = prescan::check_source(bytes, false)?;
     match text.strip_prefix('\u{feff}') {
         Some(source) => parse(source, 3),
         None => parse(text, 0),

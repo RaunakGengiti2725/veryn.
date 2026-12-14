@@ -10,8 +10,8 @@ veryn checks whether a change preserves authorization behavior against a policy 
 | --- | --- | --- | --- | --- |
 | S1 | False PASS rate | PASS means the report states that the property holds (`EstablishedUnderModel`). A false PASS is a PASS on a case whose expected verdict is not `EstablishedUnderModel`: a known regression (`StaticCandidate`) or a construct the model cannot prove (`Unknown`). The rate divides false PASSes by the cases that ran with those expected verdicts. Cases that did not run are counted and shown, never scored. Soundness requires 0. | percent | `crates/veryn-verify/benches/soundness.rs` (synthetic conformance corpus) |
 | S2 | Unknown rate and visibility | Divide `Unknown` and unsupported results by the checks that ran, per language lane, with the NotRun count shown and a breakdown by cause. Every `Unknown` must carry a cause. | percent and count of missing reports | `crates/veryn-verify/benches/soundness.rs` (synthetic conformance corpus) |
-| P1 | Edit-to-verdict latency | Time the interval from an edit through the hook to the verdict. Report p50, p95 and p99. | milliseconds | harness: none yet |
-| P2 | Tokens per check | veryn uses no model. It consumes exactly 0 model tokens per check by design. This is not a measurement. | model tokens per check | harness: none yet |
+| P1 | Edit-to-verdict latency | Time the interval from an edit through the hook to the verdict. Report p50, p95 and p99. | milliseconds | Hook latency harness: `crates/veryn-cli/benches/hook_latency.rs`. |
+| P2 | Tokens per check | veryn uses no model. It consumes exactly 0 model tokens per check by design. This is not a measurement. | model tokens per check | Property check: `crates/veryn-cli/tests/bench_p2_property.rs` (not a measurement). |
 | P3 | Determinism | Compare output bytes across N runs with different worker counts and input orders. Report N and whether all outputs match. | runs and byte equality | Determinism soak: `crates/veryn-cli/benches/determinism.rs`. |
 | E1 | Detection quality | Score each external set under its own protocol. Keep the scores separate. | units from each protocol | harness: none yet |
 | P4 | Throughput and memory | Report files per second, peak resident memory and the time for the first run. | files per second, bytes and milliseconds | `crates/veryn-cli/benches/perf.rs`. For the separate baseline, see `crates/veryn-cli/benches/cold_baseline.rs` and `docs/cold-baseline.md`. |
@@ -42,7 +42,7 @@ Every published number names its machine, commit and date. Write one JSON object
 | `metric` | string | One id from the Metrics table. |
 | `harness` | string | Name of the harness that produced the result. |
 | `veryn_version` | string | Version of veryn under test. |
-| `commit` | string or null | Use the full 40-hex commit from `git rev-parse HEAD`. Append `+dirty` if `git status --porcelain` returns any entries. Use `null` if Git is unavailable. |
+| `commit` | string or null | The full 40-hex commit of the measured tree, from `git rev-parse HEAD` in the repository. Append `+dirty` if `git status --porcelain` returns any entries; a published line never has `+dirty`. Use `null` if Git is unavailable. |
 | `date` | string | Run start in UTC, in RFC 3339 format with seconds and a `Z` suffix. |
 | `machine` | object | Record `os`, `arch`, `logical_cpus` and `load_average`. Use `null` for an unavailable load average. |
 | `params` | object | Settings specific to the harness. |
@@ -81,7 +81,77 @@ The harness continues with the remaining directories and exits with an error.
 
 ## Measured results
 
-None yet. Numbers appear here only from a harness run, with its raw output.
+<!-- veryn:bench:begin -->
+Measured on macos/aarch64, 10 logical CPUs, at commit 097dc2215c07 (2026-12-14T08:44:44Z to 2026-12-14T08:45:05Z, UTC). Raw output: `benchmarks/results/raw/2026-12-14/s.txt`, `benchmarks/results/raw/2026-12-14/p3.txt`, `benchmarks/results/raw/2026-12-14/p4.txt`.
+
+S1: `veryn-verify/benches/soundness`
+
+| lane | n | false passes | rate | Wilson upper bound |
+| --- | --- | --- | --- | --- |
+| tree-sitter/bash | 0 | not measured | not measured | not measured |
+| tree-sitter/c | 0 | not measured | not measured | not measured |
+| tree-sitter/cpp | 0 | not measured | not measured | not measured |
+| tree-sitter/csharp | 0 | not measured | not measured | not measured |
+| tree-sitter/dart | 0 | not measured | not measured | not measured |
+| tree-sitter/elixir | 0 | not measured | not measured | not measured |
+| tree-sitter/go | 0 | not measured | not measured | not measured |
+| tree-sitter/java | 0 | not measured | not measured | not measured |
+| tree-sitter/javascript | 0 | not measured | not measured | not measured |
+| tree-sitter/kotlin | 0 | not measured | not measured | not measured |
+| tree-sitter/lua | 0 | not measured | not measured | not measured |
+| tree-sitter/php | 0 | not measured | not measured | not measured |
+| tree-sitter/python | 12 | 0 | 0.0 | 0.2425 |
+| tree-sitter/ruby | 0 | not measured | not measured | not measured |
+| tree-sitter/rust | 0 | not measured | not measured | not measured |
+| tree-sitter/scala | 0 | not measured | not measured | not measured |
+| tree-sitter/swift | 0 | not measured | not measured | not measured |
+| tree-sitter/tsx | 12 | 0 | 0.0 | 0.2425 |
+| tree-sitter/typescript | 12 | 0 | 0.0 | 0.2425 |
+| oxc/typescript | 12 | 0 | 0.0 | 0.2425 |
+| all | 48 | 0 | 0.0 | 0.0741 |
+
+S2: `veryn-verify/benches/soundness`
+
+| lane | ran | not run | Unknown rate | silent Unknowns |
+| --- | --- | --- | --- | --- |
+| tree-sitter/bash | 0 | 20 | not measured | 0 |
+| tree-sitter/c | 0 | 20 | not measured | 0 |
+| tree-sitter/cpp | 0 | 20 | not measured | 0 |
+| tree-sitter/csharp | 0 | 20 | not measured | 0 |
+| tree-sitter/dart | 0 | 20 | not measured | 0 |
+| tree-sitter/elixir | 0 | 20 | not measured | 0 |
+| tree-sitter/go | 0 | 20 | not measured | 0 |
+| tree-sitter/java | 0 | 20 | not measured | 0 |
+| tree-sitter/javascript | 0 | 20 | not measured | 0 |
+| tree-sitter/kotlin | 0 | 20 | not measured | 0 |
+| tree-sitter/lua | 0 | 20 | not measured | 0 |
+| tree-sitter/php | 0 | 20 | not measured | 0 |
+| tree-sitter/python | 20 | 0 | 1.0 | 0 |
+| tree-sitter/ruby | 0 | 20 | not measured | 0 |
+| tree-sitter/rust | 0 | 20 | not measured | 0 |
+| tree-sitter/scala | 0 | 20 | not measured | 0 |
+| tree-sitter/swift | 0 | 20 | not measured | 0 |
+| tree-sitter/tsx | 20 | 0 | 1.0 | 0 |
+| tree-sitter/typescript | 20 | 0 | 1.0 | 0 |
+| oxc/typescript | 20 | 0 | 0.25 | 0 |
+| all | 80 | 320 | 0.8125 | 0 |
+
+P3: `veryn-cli/benches/determinism`
+
+| roots | total runs | runs per root | threads | seeds | roots with more than one distinct output |
+| --- | --- | --- | --- | --- | --- |
+| 61 | 2013 | 33 | [1,2,4,10] | 8 | 0 |
+
+P4: `veryn-cli/benches/perf`
+
+`first ms` is the first timed run, not a cold start. The harness excludes the warmup runs (`params.warmup` in the results line) from every timing column; the raw file keeps their times.
+
+| dir | files | functions | deep | first ms | p50 ms | p95 ms | p99 ms | files per second | peak RSS bytes | load average |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| fixtures | 190 | 521 | no | 52.8 | 52.1 | 55.4 | 55.4 | 3646.8330134357007 | 28426240 | 16.18 |
+
+deep `no`: the directory has no policy, so only discovery and syntax ran.
+<!-- veryn:bench:end -->
 
 ## Limits
 

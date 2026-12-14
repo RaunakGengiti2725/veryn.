@@ -123,6 +123,7 @@ const CANDIDATES: &[Adapter] = &[
             "variable_declaration" => Transparent,
             "call_expression" => Call ["function": Callee true, "arguments": Arguments true],
             "arguments" => Arguments,
+            "array" => Arguments,
             "member_expression" => Member ["object": Receiver true, "property": Property true],
             "assignment_expression" => Assign ["left": Target true, "right": Value true],
             "variable_declarator" => Assign ["name": Target true, "value": Value false],
@@ -255,7 +256,6 @@ fn wave1_cross_grammar_productions_rejected() {
         (
             Javascript,
             &[
-                "array",
                 "arrow_function",
                 "augmented_assignment_expression",
                 "await_expression",
@@ -340,7 +340,7 @@ fn wave1_cross_grammar_productions_rejected() {
             );
         }
     }
-    assert_eq!(count, 80);
+    assert_eq!(count, 79);
 }
 fn candidate(g: Grammar) -> &'static Adapter {
     CANDIDATES
