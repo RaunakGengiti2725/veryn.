@@ -144,6 +144,11 @@ fn render(lines: &[Value]) -> String {
         let group: Vec<_> = lines.iter().filter(|l| l["metric"] == metric).collect();
         let Some(line) = group.first() else { continue };
         writeln!(out, "\n{metric}: `{}`\n", line["harness"].as_str().unwrap()).unwrap();
+        if metric == "S1"
+            && let Some(corpus) = line["params"]["corpus"].as_str()
+        {
+            writeln!(out, "S1 corpus: `{corpus}`\n").unwrap();
+        }
         if metric == "P4" {
             out.push_str(
                 "`first ms` is the first timed run, not a cold start. The harness excludes the \
@@ -348,6 +353,15 @@ fn bench_table_renders_null_as_not_measured() {
         )
     );
     assert!(table.contains("deep `no`:"));
+}
+
+#[test]
+fn bench_table_s1_caption_names_corpus() {
+    for corpus in ["fixtures/conformance", "fixtures/soundness"] {
+        let mut line = sample("S1", json!({"lane":"all", "n":1, "false_passes":0}));
+        line["params"]["corpus"] = json!(corpus);
+        assert!(render(&[line]).contains(&format!("S1 corpus: `{corpus}`")));
+    }
 }
 
 #[test]

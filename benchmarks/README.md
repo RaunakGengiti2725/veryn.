@@ -8,7 +8,7 @@ veryn checks whether a change preserves authorization behavior against a policy 
 
 | id | metric | definition | unit | status |
 | --- | --- | --- | --- | --- |
-| S1 | False PASS rate | PASS means the report states that the property holds (`EstablishedUnderModel`). A false PASS is a PASS on a case whose expected verdict is not `EstablishedUnderModel`: a known regression (`StaticCandidate`) or a construct the model cannot prove (`Unknown`). The rate divides false PASSes by the cases that ran with those expected verdicts. Cases that did not run are counted and shown, never scored. Soundness requires 0. | percent | `crates/veryn-verify/benches/soundness.rs` (synthetic conformance corpus) |
+| S1 | False PASS rate | PASS means the report states that the property holds (`EstablishedUnderModel`). A false PASS is a PASS on a case whose expected verdict is not `EstablishedUnderModel`: a known regression (`StaticCandidate`) or a construct the model cannot prove (`Unknown`). The rate divides false PASSes by the cases that ran with those expected verdicts. Cases that did not run are counted and shown, never scored. Soundness requires 0. | percent | `crates/veryn-verify/benches/soundness.rs` (paired soundness corpus) |
 | S2 | Unknown rate and visibility | Divide `Unknown` and unsupported results by the checks that ran, per language lane, with the NotRun count shown and a breakdown by cause. Every `Unknown` must carry a cause. | percent and count of missing reports | `crates/veryn-verify/benches/soundness.rs` (synthetic conformance corpus) |
 | P1 | Edit-to-verdict latency | Time the interval from an edit through the hook to the verdict. Report p50, p95 and p99. | milliseconds | Hook latency harness: `crates/veryn-cli/benches/hook_latency.rs`. |
 | P2 | Tokens per check | veryn uses no model. It consumes exactly 0 model tokens per check by design. This is not a measurement. | model tokens per check | Property check: `crates/veryn-cli/tests/bench_p2_property.rs` (not a measurement). |
@@ -16,6 +16,13 @@ veryn checks whether a change preserves authorization behavior against a policy 
 | E1 | Detection quality | Score each external set under its own protocol. Keep the scores separate. | units from each protocol | harness: none yet |
 | P4 | Throughput and memory | Report files per second, peak resident memory and the time for the first run. | files per second, bytes and milliseconds | `crates/veryn-cli/benches/perf.rs`. For the separate baseline, see `crates/veryn-cli/benches/cold_baseline.rs` and `docs/cold-baseline.md`. |
 | B1 | Language breadth | Count conformance lanes (one route plus grammar each) in each status of the generated matrix in the README. Lanes are not languages: several lanes can share one language. | lanes per matrix status | Breadth line: `crates/veryn-cli/benches/breadth.rs`. |
+
+**Corpora.** S1 measures the grammars bound in `fixtures/soundness`, listed in
+`fixtures/soundness/README.md`. The catalog contains 94 cases from 20 families
+across contexts C0 to C4. S2 measures `fixtures/conformance`.
+The harness fails if either corpus has a false PASS or differs from its
+reviewed matrix. Earlier runs measured both metrics on `fixtures/conformance`.
+The S1 caption identifies the corpus used for the displayed run.
 
 **Credible n.** S1 counts a negative case that ran (reported or unsupported)
 when the same lane reported `EstablishedUnderModel` and passed conformance
@@ -71,6 +78,10 @@ Each S1 result adds `credible_n` and `families` (integer counts) after
 for zero credible cases and for `all`. A dash in the table means a value is
 unavailable, including when an older result predates these fields.
 
+For new runs, use `--raw` for the S1 observations (`raw/<run>/s.txt`) and
+`--raw-s2` for S2 (`raw/<run>/s2.txt`). Without `--raw-s2`, the S2 line
+records `raw: null`. Earlier runs shared `s.txt` between both metrics.
+
 ## Running the P4 harness
 
 From the repository root, run:
@@ -107,6 +118,8 @@ The harness continues with the remaining directories and exits with an error.
 Measured on macos/aarch64, 10 logical CPUs, at commit 8d14364528ba (2026-12-14T13:50:40Z to 2026-12-14T13:57:12Z, UTC). Raw output: `benchmarks/results/raw/2026-12-14T134033Z/s.txt`, `benchmarks/results/raw/2026-12-14T134033Z/p3.txt`, `benchmarks/results/raw/2026-12-14T134033Z/p4.txt`.
 
 S1: `veryn-verify/benches/soundness`
+
+S1 corpus: `fixtures/conformance`
 
 | lane | n | credible n | families | false passes | credible Wilson upper bound |
 | --- | --- | --- | --- | --- | --- |

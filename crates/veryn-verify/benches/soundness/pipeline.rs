@@ -264,3 +264,68 @@ pub fn run_pipeline_with(
         exit_code,
     })
 }
+
+#[derive(Debug)]
+pub struct BenchOutput {
+    pub s1_line: String,
+    pub s2_line: String,
+    pub s1_raw_tsv: String,
+    pub s2_raw_tsv: String,
+    pub offending: Vec<String>,
+    pub exit_code: i32,
+}
+
+impl BenchOutput {
+    pub fn combine(s1: PipelineOutput, s2: PipelineOutput) -> Self {
+        let mut offending = Vec::new();
+        for (name, output) in [("fixtures/soundness", &s1), ("fixtures/conformance", &s2)] {
+            offending.extend(
+                output
+                    .summary
+                    .offending
+                    .iter()
+                    .map(|line| format!("{name}: {line}")),
+            );
+        }
+        Self {
+            s1_line: s1.s1_line,
+            s2_line: s2.s2_line,
+            s1_raw_tsv: s1.raw_tsv,
+            s2_raw_tsv: s2.raw_tsv,
+            offending,
+            exit_code: s1.exit_code.max(s2.exit_code),
+        }
+    }
+}
+
+/// Each corpus must match its own reviewed matrix before either line is emitted.
+pub fn run_bench(
+    soundness_root: &Path,
+    conformance_root: &Path,
+    meta: &RunMeta,
+    raw_s1: Option<String>,
+    raw_s2: Option<String>,
+) -> Result<BenchOutput, String> {
+    let run = |root: &Path, name: &str, profile: &bindings::Profile, raw| {
+        // The shared loader panics on filesystem errors in the test harness.
+        let corpus = std::panic::catch_unwind(|| load_corpus_at(root))
+            .map_err(|_| format!("{name}: failed to load corpus"))?;
+        let matrix = corpus
+            .get("matrix.tsv")
+            .ok_or_else(|| format!("{name}: missing matrix.tsv"))?;
+        let template = RunMeta {
+            corpus: name.to_owned(),
+            raw,
+            ..meta.clone()
+        };
+        run_pipeline_with(profile, &corpus, matrix, &template).map_err(|e| format!("{name}: {e}"))
+    };
+    let s1 = run(soundness_root, "fixtures/soundness", &bindings::S1, raw_s1)?;
+    let s2 = run(
+        conformance_root,
+        "fixtures/conformance",
+        &bindings::CONFORMANCE,
+        raw_s2,
+    )?;
+    Ok(BenchOutput::combine(s1, s2))
+}
