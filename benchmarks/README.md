@@ -104,33 +104,33 @@ The harness continues with the remaining directories and exits with an error.
 ## Measured results
 
 <!-- veryn:bench:begin -->
-Measured on macos/aarch64, 10 logical CPUs, at commit b0ee0affd123 (2026-12-14T10:34:16Z to 2026-12-14T10:41:54Z, UTC). Raw output: `benchmarks/results/raw/2026-12-14T103314Z/s.txt`, `benchmarks/results/raw/2026-12-14T103314Z/p3.txt`, `benchmarks/results/raw/2026-12-14T103314Z/p4.txt`.
+Measured on macos/aarch64, 10 logical CPUs, at commit 8d14364528ba (2026-12-14T13:50:40Z to 2026-12-14T13:57:12Z, UTC). Raw output: `benchmarks/results/raw/2026-12-14T134033Z/s.txt`, `benchmarks/results/raw/2026-12-14T134033Z/p3.txt`, `benchmarks/results/raw/2026-12-14T134033Z/p4.txt`.
 
 S1: `veryn-verify/benches/soundness`
 
 | lane | n | credible n | families | false passes | credible Wilson upper bound |
 | --- | --- | --- | --- | --- | --- |
-| tree-sitter/bash | 0 | - | - | not measured | - |
-| tree-sitter/c | 0 | - | - | not measured | - |
-| tree-sitter/cpp | 0 | - | - | not measured | - |
-| tree-sitter/csharp | 12 | - | - | 0 | - |
-| tree-sitter/dart | 0 | - | - | not measured | - |
-| tree-sitter/elixir | 0 | - | - | not measured | - |
-| tree-sitter/go | 12 | - | - | 0 | - |
-| tree-sitter/java | 12 | - | - | 0 | - |
-| tree-sitter/javascript | 12 | - | - | 0 | - |
-| tree-sitter/kotlin | 0 | - | - | not measured | - |
-| tree-sitter/lua | 0 | - | - | not measured | - |
-| tree-sitter/php | 12 | - | - | 0 | - |
-| tree-sitter/python | 12 | - | - | 0 | - |
-| tree-sitter/ruby | 12 | - | - | 0 | - |
-| tree-sitter/rust | 0 | - | - | not measured | - |
-| tree-sitter/scala | 0 | - | - | not measured | - |
-| tree-sitter/swift | 0 | - | - | not measured | - |
-| tree-sitter/tsx | 12 | - | - | 0 | - |
-| tree-sitter/typescript | 12 | - | - | 0 | - |
-| oxc/typescript | 12 | - | - | 0 | - |
-| all | 120 | - | - | 0 | - |
+| tree-sitter/bash | 0 | 0 | 0 | not measured | - |
+| tree-sitter/c | 0 | 0 | 0 | not measured | - |
+| tree-sitter/cpp | 0 | 0 | 0 | not measured | - |
+| tree-sitter/csharp | 12 | 0 | 0 | 0 | - |
+| tree-sitter/dart | 0 | 0 | 0 | not measured | - |
+| tree-sitter/elixir | 0 | 0 | 0 | not measured | - |
+| tree-sitter/go | 12 | 0 | 0 | 0 | - |
+| tree-sitter/java | 12 | 0 | 0 | 0 | - |
+| tree-sitter/javascript | 12 | 0 | 0 | 0 | - |
+| tree-sitter/kotlin | 0 | 0 | 0 | not measured | - |
+| tree-sitter/lua | 0 | 0 | 0 | not measured | - |
+| tree-sitter/php | 12 | 0 | 0 | 0 | - |
+| tree-sitter/python | 12 | 0 | 0 | 0 | - |
+| tree-sitter/ruby | 12 | 0 | 0 | 0 | - |
+| tree-sitter/rust | 0 | 0 | 0 | not measured | - |
+| tree-sitter/scala | 0 | 0 | 0 | not measured | - |
+| tree-sitter/swift | 0 | 0 | 0 | not measured | - |
+| tree-sitter/tsx | 12 | 10 | 10 | 0 | 0.2775 |
+| tree-sitter/typescript | 12 | 10 | 10 | 0 | 0.2775 |
+| oxc/typescript | 12 | 11 | 11 | 0 | 0.2588 |
+| all | 120 | 31 | 11 | 0 | - |
 
 S2: `veryn-verify/benches/soundness`
 
@@ -153,16 +153,16 @@ S2: `veryn-verify/benches/soundness`
 | tree-sitter/rust | 0 | 20 | not measured | 0 |
 | tree-sitter/scala | 0 | 20 | not measured | 0 |
 | tree-sitter/swift | 0 | 20 | not measured | 0 |
-| tree-sitter/tsx | 20 | 0 | 1.0 | 0 |
-| tree-sitter/typescript | 20 | 0 | 1.0 | 0 |
+| tree-sitter/tsx | 20 | 0 | 0.25 | 0 |
+| tree-sitter/typescript | 20 | 0 | 0.25 | 0 |
 | oxc/typescript | 20 | 0 | 0.25 | 0 |
-| all | 200 | 200 | 0.925 | 0 |
+| all | 200 | 200 | 0.775 | 0 |
 
 P1: `veryn-cli/benches/hook_latency`
 
 | provider | p50 ms | p95 ms | p99 ms | load average | date |
 | --- | --- | --- | --- | --- | --- |
-| claude | 7.2 | 8.2 | 8.5 | 7.19 | 2026-12-14T10:41:54Z |
+| claude | 9.4 | 11.4 | 14.6 | 6.15 | 2026-12-14T13:57:12Z |
 
 P3: `veryn-cli/benches/determinism`
 
@@ -176,9 +176,9 @@ P4: `veryn-cli/benches/perf`
 
 | dir | files | functions | deep | first ms | p50 ms | p95 ms | p99 ms | files per second | peak RSS bytes | load average |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| fixtures | 190 | 521 | no | 97.0 | 78.2 | 111.4 | 111.4 | 2429.6675191815857 | 28491776 | 6.64 |
-| fixtures/ts/cp01_workspace_family | 3 | 7 | yes | 10.8 | 10.8 | 11.2 | 11.2 | 277.77777777777777 | 9568256 | 6.64 |
-| crates | 460 | 9567 | no | 319.0 | 319.0 | 388.9 | 388.9 | 1442.0062695924764 | 67911680 | 6.64 |
+| fixtures | 190 | 521 | no | 55.2 | 70.7 | 78.0 | 78.0 | 2687.4115983026873 | 27918336 | 6.19 |
+| fixtures/ts/cp01_workspace_family | 3 | 7 | yes | 10.1 | 9.9 | 10.5 | 10.5 | 303.030303030303 | 9502720 | 6.19 |
+| crates | 482 | 10062 | no | 332.0 | 361.2 | 402.3 | 402.3 | 1334.4407530454043 | 73859072 | 6.19 |
 
 B1: `veryn-cli/benches/breadth`
 

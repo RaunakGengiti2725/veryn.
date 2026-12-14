@@ -34,10 +34,7 @@ enum V {
 const DYN: V = V::U(&[UnknownCause::DynamicCall]);
 const OPQ: V = V::U(&[UnknownCause::OpaqueCall]);
 const UNS: V = V::U(&[UnknownCause::UnsupportedConstruct]);
-const INTERPROC: V = V::U(&[
-    UnknownCause::InterproceduralNotSupported,
-    UnknownCause::UnsupportedConstruct,
-]);
+const INTERPROC: V = V::U(&[UnknownCause::InterproceduralNotSupported]);
 
 // The guard kind the policy declares for requirePublisher. The entry owner
 // `run` is `async` exactly when the kind is AsyncThrows.
