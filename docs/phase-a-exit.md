@@ -71,7 +71,7 @@ Result: Measured on commit 2495796fa41d609445c0073bb724dfcefe5dd222, macos/aarch
 ## Evidence before Phase B
 
 - Fixture matrix: `fixtures/conformance/matrix.tsv`
-- Determinism report: PENDING(evidence-before-phase-b)
+- Determinism report: `docs/determinism.md`
 - Identity stability report: `docs/identity-churn.md`
 - Unknown rate on real handlers: PENDING(evidence-before-phase-b)
 - Depth measurements on synthetic fixtures: `crates/veryn-verify/tests/shared_depth_e2e.rs`
