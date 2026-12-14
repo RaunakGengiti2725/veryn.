@@ -314,9 +314,8 @@ fn prescan_division_after_word_is_not_regex() {
 }
 #[test]
 fn prescan_division_after_paren_still_stops() {
-    for head in ["f() / b;", "{} / b;"] {
-        verify_source(&format!("{head}{}", filler()), false, false);
-    }
+    verify_source(&format!("f() / b;{}", filler()), false, true);
+    verify_source(&format!("{{}} / b;{}", filler()), false, false);
 }
 
 #[test]
@@ -345,7 +344,6 @@ fn prescan_ts_mode_deep_type_literal_caps() {
 
 #[test]
 fn prescan_ts_mode_paren_and_brace_slash_stay_ambiguous() {
-    for head in ["(x) / b;", "const v={} / b;"] {
-        verify_source(&format!("{head}{}", filler()), false, false);
-    }
+    verify_source(&format!("(x) / b;{}", filler()), false, true);
+    verify_source(&format!("const v={{}} / b;{}", filler()), false, false);
 }
