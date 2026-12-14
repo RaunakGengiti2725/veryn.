@@ -4,7 +4,9 @@
 //! These tests check the shared scenario catalog, the per-grammar bindings and
 //! their byte coordinates, and the comparison of recorded outcomes. The Oxc
 //! lane runs the cold TypeScript route on every scenario (`conformance/oxc.rs`);
-//! the tree-sitter lanes are not connected yet and stay explicitly `NotRun`.
+//! the tree-sitter TypeScript, TSX and Python lanes run the shared route
+//! (`conformance/shared.rs`); the other tree-sitter lanes are not connected yet
+//! and stay explicitly `NotRun`.
 //! Synthetic reports below exercise the comparison only.
 #[path = "conformance/bindings.rs"]
 mod bindings;
@@ -14,8 +16,12 @@ mod catalog;
 mod mutations;
 #[path = "conformance/oxc.rs"]
 mod oxc;
+#[path = "conformance/policy.rs"]
+mod policy;
 #[path = "conformance/results.rs"]
 mod results;
+#[path = "conformance/shared.rs"]
+mod shared;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -161,13 +167,37 @@ fn oxc_observations(corpus: &Corpus, catalog: &Catalog, bound: &[Bindings]) -> V
     .clone()
 }
 
+/// The three tree-sitter lanes' observations on the shared route, one route
+/// run per lane and scenario, shared by the tests that only read them.
+fn shared_observations(corpus: &Corpus, catalog: &Catalog, bound: &[Bindings]) -> Vec<Observation> {
+    static RUN: OnceLock<Vec<Observation>> = OnceLock::new();
+    RUN.get_or_init(|| {
+        let ids: Vec<&str> = catalog.sorted_ids().collect();
+        shared::observe(corpus, bound, &ids)
+    })
+    .clone()
+}
+
+/// The lanes the shared-route adapter fills.
+fn shared_lanes() -> Vec<Lane> {
+    shared::LANES.iter().map(|s| s.lane).collect()
+}
+
 /// The measured matrix: the inventory with the Oxc lane's placeholders
-/// replaced by `oxc` observations. The tree-sitter lanes stay `NotRun`.
-fn measured(catalog: &Catalog, bound: &[Bindings], oxc: Vec<Observation>) -> Vec<Observation> {
+/// replaced by `oxc` observations and the shared-route lanes' placeholders by
+/// `shared` observations. The other tree-sitter lanes stay `NotRun`.
+fn measured(
+    catalog: &Catalog,
+    bound: &[Bindings],
+    oxc: Vec<Observation>,
+    shared: Vec<Observation>,
+) -> Vec<Observation> {
+    let replaced = shared_lanes();
     results::inventory(catalog, bound)
         .into_iter()
-        .filter(|o| o.lane != OXC)
+        .filter(|o| o.lane != OXC && !replaced.contains(&o.lane))
         .chain(oxc)
+        .chain(shared)
         .collect()
 }
 
@@ -516,17 +546,26 @@ fn matrix_all_lanes() {
         "the inventory alone has zero passes"
     );
     let oxc = oxc_observations(&corpus, &catalog, &bound);
-    let rows = results::evaluate(&catalog, &bound, &measured(&catalog, &bound, oxc))
-        .expect("measured matrix evaluates");
+    let rows = results::evaluate(
+        &catalog,
+        &bound,
+        &measured(
+            &catalog,
+            &bound,
+            oxc,
+            shared_observations(&corpus, &catalog, &bound),
+        ),
+    )
+    .expect("measured matrix evaluates");
     assert_eq!(rows.len(), 400);
     assert_eq!(
         counts(&rows),
         BTreeMap::from([
             (State::Passed, 18),
-            (State::Failed, 2),
-            (State::NotRun, 380)
+            (State::Failed, 62),
+            (State::NotRun, 320)
         ]),
-        "only the Oxc lane runs"
+        "only the Oxc lane and the three shared-route lanes run"
     );
     for l in &lanes {
         assert_eq!(
@@ -554,6 +593,10 @@ fn matrix_all_lanes() {
     assert_eq!(lua.detail, "no idiomatic cases bound for this grammar");
     assert_eq!(
         row(&rows, TS, "straight").detail,
+        "verdict Unknown, expected EstablishedUnderModel"
+    );
+    assert_eq!(
+        row(&rows, lane(Frontend::TreeSitter, "bash"), "straight").detail,
         "adapter not connected to the conformance harness"
     );
     let placeholder = inventory
@@ -644,26 +687,62 @@ fn missing_is_not_passed() {
     // The Oxc adapter path fails closed the same way: a dropped, duplicated or
     // unknown-case Oxc observation rejects the measured matrix.
     let oxc = oxc_observations(&corpus, &catalog, &bound);
-    results::evaluate(&catalog, &bound, &measured(&catalog, &bound, oxc.clone()))
-        .expect("control: the measured matrix evaluates");
+    results::evaluate(
+        &catalog,
+        &bound,
+        &measured(
+            &catalog,
+            &bound,
+            oxc.clone(),
+            shared_observations(&corpus, &catalog, &bound),
+        ),
+    )
+    .expect("control: the measured matrix evaluates");
     let mut dropped = oxc.clone();
     let gone = dropped.remove(7);
-    let err = results::evaluate(&catalog, &bound, &measured(&catalog, &bound, dropped))
-        .expect_err("dropped Oxc row");
+    let err = results::evaluate(
+        &catalog,
+        &bound,
+        &measured(
+            &catalog,
+            &bound,
+            dropped,
+            shared_observations(&corpus, &catalog, &bound),
+        ),
+    )
+    .expect_err("dropped Oxc row");
     assert!(
         err.contains("missing observation") && err.contains(&gone.id),
         "{err}"
     );
     let mut doubled = oxc.clone();
     doubled.push(oxc[0].clone());
-    let err = results::evaluate(&catalog, &bound, &measured(&catalog, &bound, doubled))
-        .expect_err("duplicate Oxc row");
+    let err = results::evaluate(
+        &catalog,
+        &bound,
+        &measured(
+            &catalog,
+            &bound,
+            doubled,
+            shared_observations(&corpus, &catalog, &bound),
+        ),
+    )
+    .expect_err("duplicate Oxc row");
     assert!(err.contains("duplicate observation"), "{err}");
     let mut foreign = oxc.clone();
     foreign.extend(oxc::observe(&corpus, &bound, &["no_such_case"]));
     assert!(matches!(&foreign[20].outcome, Outcome::Unsupported(r) if !r.trim().is_empty()));
-    let err = results::evaluate(&catalog, &bound, &measured(&catalog, &bound, foreign))
-        .expect_err("unknown Oxc case");
+    let err = results::evaluate(
+        &catalog,
+        &bound,
+        &measured(
+            &catalog,
+            &bound,
+            foreign,
+            shared_observations(&corpus, &catalog, &bound),
+        ),
+    )
+    .expect_err("unknown Oxc case");
     assert!(err.contains("foreign scenario"), "{err}");
 }
 
@@ -682,13 +761,23 @@ fn oxc_lane_runs_every_scenario() {
             Outcome::NotRun(reason) => panic!("{}: Oxc row not run: {reason}", o.id),
         }
     }
-    let rows = results::evaluate(&catalog, &bound, &measured(&catalog, &bound, oxc))
-        .expect("measured matrix evaluates");
+    let rows = results::evaluate(
+        &catalog,
+        &bound,
+        &measured(
+            &catalog,
+            &bound,
+            oxc,
+            shared_observations(&corpus, &catalog, &bound),
+        ),
+    )
+    .expect("measured matrix evaluates");
+    let connected = shared_lanes();
     let tree_sitter: Vec<&Row> = rows
         .iter()
-        .filter(|r| r.lane.frontend == Frontend::TreeSitter)
+        .filter(|r| r.lane.frontend == Frontend::TreeSitter && !connected.contains(&r.lane))
         .collect();
-    assert_eq!(tree_sitter.len(), 380);
+    assert_eq!(tree_sitter.len(), 320);
     for r in tree_sitter {
         assert_eq!(r.state, State::NotRun, "{} {}", r.lane.name(), r.id);
         assert_eq!(
@@ -759,8 +848,17 @@ const OXC_MEASURED: [(&str, State, &str); 20] = [
 fn oxc_lane_matches_measured_states() {
     let (corpus, catalog, bound) = corpus_ok();
     let oxc = oxc_observations(&corpus, &catalog, &bound);
-    let rows = results::evaluate(&catalog, &bound, &measured(&catalog, &bound, oxc))
-        .expect("measured matrix evaluates");
+    let rows = results::evaluate(
+        &catalog,
+        &bound,
+        &measured(
+            &catalog,
+            &bound,
+            oxc,
+            shared_observations(&corpus, &catalog, &bound),
+        ),
+    )
+    .expect("measured matrix evaluates");
     let got: Vec<(&str, State, &str)> = rows
         .iter()
         .filter(|r| r.lane == OXC)
@@ -818,8 +916,17 @@ fn matrix_file_is_current() {
     }
     let (catalog, bound) = check(&corpus).unwrap_or_else(|e| panic!("corpus rejected: {e}"));
     let oxc = oxc_observations(&corpus, &catalog, &bound);
-    let rows = results::evaluate(&catalog, &bound, &measured(&catalog, &bound, oxc))
-        .expect("measured matrix evaluates");
+    let rows = results::evaluate(
+        &catalog,
+        &bound,
+        &measured(
+            &catalog,
+            &bound,
+            oxc,
+            shared_observations(&corpus, &catalog, &bound),
+        ),
+    )
+    .expect("measured matrix evaluates");
     let text = results::render(&rows);
     if bless {
         fs::write(MATRIX, &text).unwrap_or_else(|e| panic!("write {MATRIX}: {e}"));
@@ -854,8 +961,17 @@ fn oxc_lane_is_repeatable() {
     reversed.reverse();
     let render = |oxc: Vec<Observation>| {
         results::render(
-            &results::evaluate(&catalog, &bound, &measured(&catalog, &bound, oxc))
-                .expect("measured matrix evaluates"),
+            &results::evaluate(
+                &catalog,
+                &bound,
+                &measured(
+                    &catalog,
+                    &bound,
+                    oxc,
+                    shared_observations(&corpus, &catalog, &bound),
+                ),
+            )
+            .expect("measured matrix evaluates"),
         )
     };
     let first = oxc::observe(&corpus, &bound, &ids);
@@ -3029,4 +3145,1709 @@ fn inert_line_terminators() {
     mutations::multibyte_control(&mut control);
     check(&control).expect("multibyte control accepted");
     eprintln!("lead {lead}, rejected {rejected}, accepted {accepted}");
+}
+
+// The shared-route lanes: tree-sitter TypeScript, TSX and Python.
+
+/// The verdict class of an observation, for lane comparisons.
+fn verdict_class(o: &Observation) -> String {
+    match &o.outcome {
+        Outcome::Reported(r) => format!("{:?}", r.verdict),
+        Outcome::Unsupported(_) => "Unsupported".to_owned(),
+        Outcome::NotRun(_) => "NotRun".to_owned(),
+    }
+}
+
+fn observation<'a>(obs: &'a [Observation], lane: Lane, id: &str) -> &'a Observation {
+    obs.iter()
+        .find(|o| o.lane == lane && o.id == id)
+        .unwrap_or_else(|| panic!("no observation {} {id}", lane.name()))
+}
+
+/// The shared-route lanes' rows as (lane, scenario, state, detail).
+fn shared_rows(rows: &[Row]) -> Vec<(String, String, State, String)> {
+    let lanes = shared_lanes();
+    rows.iter()
+        .filter(|r| lanes.contains(&r.lane))
+        .map(|r| (r.lane.name(), r.id.clone(), r.state, r.detail.clone()))
+        .collect()
+}
+
+fn owned_rows(pins: &[(&str, &str, State, &str)]) -> Vec<(String, String, State, String)> {
+    pins.iter()
+        .map(|(l, id, s, d)| ((*l).to_owned(), (*id).to_owned(), *s, (*d).to_owned()))
+        .collect()
+}
+
+/// Independent of the judge: no observation proves a case whose catalog
+/// expectation is not a proof. Returns (reported, proofs on proof cases).
+fn assert_never_prove(catalog: &Catalog, obs: &[Observation]) -> (usize, usize) {
+    let (mut reported, mut proofs) = (0, 0);
+    for o in obs {
+        let expected = catalog.get(&o.id).expect("scenario").expected;
+        let Outcome::Reported(report) = &o.outcome else {
+            continue;
+        };
+        reported += 1;
+        if expected == Expected::EstablishedUnderModel {
+            proofs += usize::from(report.verdict == EvidenceClass::EstablishedUnderModel);
+        } else {
+            assert_ne!(
+                report.verdict,
+                EvidenceClass::EstablishedUnderModel,
+                "{} {}: proof on a {expected:?} case",
+                o.lane.name(),
+                o.id
+            );
+        }
+    }
+    (reported, proofs)
+}
+
+/// Every binding with every field except `source`, `entry` and `policy`
+/// changed to a different, still well-formed value.
+fn altered_expectations(bound: &[Bindings]) -> Vec<Bindings> {
+    let mut altered = bound.to_vec();
+    for b in &mut altered {
+        for c in b.cases.values_mut() {
+            let Case {
+                id,
+                source: _,
+                entry: _,
+                owner,
+                policy: _,
+                sink,
+                line,
+                column,
+                call_column,
+                site,
+                sink_symbol,
+                guard_symbol,
+                guard_call,
+                guard_origin,
+                loader_symbol,
+                guard_sites,
+            } = c;
+            id.push_str("_altered");
+            *owner = match owner {
+                Some(_) => None,
+                None => Some("altered.owner".to_owned()),
+            };
+            sink.push_str("Altered");
+            *line += 1;
+            *column += 1;
+            *call_column += 1;
+            site.push_str("_altered");
+            sink_symbol.push_str("Altered");
+            guard_symbol.push_str("Altered");
+            guard_call.push_str("Altered");
+            *guard_origin = match guard_origin {
+                Some(_) => None,
+                None => Some("altered#origin".to_owned()),
+            };
+            *loader_symbol = match loader_symbol {
+                Some(_) => None,
+                None => Some("altered#loader".to_owned()),
+            };
+            guard_sites.push((usize::MAX, usize::MAX));
+        }
+    }
+    for (b, a) in bound.iter().zip(&altered) {
+        for (id, c) in &b.cases {
+            let changed = &a.cases[id];
+            assert!(
+                c.id != changed.id
+                    && c.owner != changed.owner
+                    && c.sink != changed.sink
+                    && c.line != changed.line
+                    && c.column != changed.column
+                    && c.call_column != changed.call_column
+                    && c.site != changed.site
+                    && c.sink_symbol != changed.sink_symbol
+                    && c.guard_symbol != changed.guard_symbol
+                    && c.guard_call != changed.guard_call
+                    && c.guard_origin != changed.guard_origin
+                    && c.loader_symbol != changed.loader_symbol
+                    && c.guard_sites != changed.guard_sites,
+                "{} {id}: every expectation field changes",
+                b.grammar
+            );
+        }
+    }
+    altered
+}
+
+/// The shared-route adapter reads only a case's text, file name, entry and
+/// model: changing every expectation field leaves every observation, before
+/// judging, byte-identical.
+fn assert_ignores_expectations(corpus: &Corpus, bound: &[Bindings], ids: &[&str]) {
+    let plain = shared::observe(corpus, bound, ids);
+    let altered = shared::observe(corpus, &altered_expectations(bound), ids);
+    assert_eq!(plain.len(), 60);
+    for (p, a) in plain.iter().zip(&altered) {
+        assert_eq!(
+            format!("{p:?}"),
+            format!("{a:?}"),
+            "{} {}: an expectation field changed the observation",
+            p.lane.name(),
+            p.id
+        );
+    }
+}
+
+/// The shared-route lanes as measured on the reviewed corpus,
+/// (lane, scenario, state, detail). One unsupported construct anywhere in a
+/// file degrades every obligation in that file on this route, so every row
+/// is an honest `Unknown`; see `shared_lanes_twin_triggers`.
+const SHARED_MEASURED: [(&str, &str, State, &str); 60] = [
+    (
+        "tree-sitter/python",
+        "alias",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/python",
+        "both_arms",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/python",
+        "distinct_join",
+        State::Failed,
+        "causes [\"InterproceduralNotSupported\", \"UnsupportedConstruct\"]",
+    ),
+    (
+        "tree-sitter/python",
+        "dynamic_call",
+        State::Failed,
+        "causes [\"InterproceduralNotSupported\"]",
+    ),
+    (
+        "tree-sitter/python",
+        "failure_exits",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/python",
+        "failure_swallowed",
+        State::Failed,
+        "verdict Unknown, expected StaticCandidate",
+    ),
+    (
+        "tree-sitter/python",
+        "imported_check",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/python",
+        "loader_equal",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/python",
+        "loader_other",
+        State::Failed,
+        "verdict Unknown, expected StaticCandidate",
+    ),
+    (
+        "tree-sitter/python",
+        "loop_rebound",
+        State::Failed,
+        "causes [\"InterproceduralNotSupported\", \"UnsupportedConstruct\"]",
+    ),
+    (
+        "tree-sitter/python",
+        "one_arm",
+        State::Failed,
+        "verdict Unknown, expected StaticCandidate",
+    ),
+    (
+        "tree-sitter/python",
+        "rebound",
+        State::Failed,
+        "verdict Unknown, expected StaticCandidate",
+    ),
+    (
+        "tree-sitter/python",
+        "shadowed_check",
+        State::Failed,
+        "causes [\"InterproceduralNotSupported\", \"UnsupportedConstruct\"]",
+    ),
+    (
+        "tree-sitter/python",
+        "sql_key",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/python",
+        "sql_nonliteral",
+        State::Failed,
+        "causes [\"InterproceduralNotSupported\", \"UnsupportedConstruct\"]",
+    ),
+    (
+        "tree-sitter/python",
+        "sql_wrong_key",
+        State::Failed,
+        "verdict Unknown, expected StaticCandidate",
+    ),
+    (
+        "tree-sitter/python",
+        "stable_loop",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/python",
+        "straight",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/python",
+        "wrong_principal",
+        State::Failed,
+        "verdict Unknown, expected StaticCandidate",
+    ),
+    (
+        "tree-sitter/python",
+        "wrong_resource",
+        State::Failed,
+        "verdict Unknown, expected StaticCandidate",
+    ),
+    (
+        "tree-sitter/tsx",
+        "alias",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/tsx",
+        "both_arms",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/tsx",
+        "distinct_join",
+        State::Failed,
+        "causes [\"InterproceduralNotSupported\", \"UnsupportedConstruct\"]",
+    ),
+    (
+        "tree-sitter/tsx",
+        "dynamic_call",
+        State::Failed,
+        "causes [\"InterproceduralNotSupported\"]",
+    ),
+    (
+        "tree-sitter/tsx",
+        "failure_exits",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/tsx",
+        "failure_swallowed",
+        State::Failed,
+        "verdict Unknown, expected StaticCandidate",
+    ),
+    (
+        "tree-sitter/tsx",
+        "imported_check",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/tsx",
+        "loader_equal",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/tsx",
+        "loader_other",
+        State::Failed,
+        "verdict Unknown, expected StaticCandidate",
+    ),
+    (
+        "tree-sitter/tsx",
+        "loop_rebound",
+        State::Failed,
+        "causes [\"InterproceduralNotSupported\", \"UnsupportedConstruct\"]",
+    ),
+    (
+        "tree-sitter/tsx",
+        "one_arm",
+        State::Failed,
+        "verdict Unknown, expected StaticCandidate",
+    ),
+    (
+        "tree-sitter/tsx",
+        "rebound",
+        State::Failed,
+        "verdict Unknown, expected StaticCandidate",
+    ),
+    (
+        "tree-sitter/tsx",
+        "shadowed_check",
+        State::Failed,
+        "causes [\"InterproceduralNotSupported\", \"UnsupportedConstruct\"]",
+    ),
+    (
+        "tree-sitter/tsx",
+        "sql_key",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/tsx",
+        "sql_nonliteral",
+        State::Failed,
+        "causes [\"InterproceduralNotSupported\", \"UnsupportedConstruct\"]",
+    ),
+    (
+        "tree-sitter/tsx",
+        "sql_wrong_key",
+        State::Failed,
+        "verdict Unknown, expected StaticCandidate",
+    ),
+    (
+        "tree-sitter/tsx",
+        "stable_loop",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/tsx",
+        "straight",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/tsx",
+        "wrong_principal",
+        State::Failed,
+        "verdict Unknown, expected StaticCandidate",
+    ),
+    (
+        "tree-sitter/tsx",
+        "wrong_resource",
+        State::Failed,
+        "verdict Unknown, expected StaticCandidate",
+    ),
+    (
+        "tree-sitter/typescript",
+        "alias",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/typescript",
+        "both_arms",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/typescript",
+        "distinct_join",
+        State::Failed,
+        "causes [\"InterproceduralNotSupported\", \"UnsupportedConstruct\"]",
+    ),
+    (
+        "tree-sitter/typescript",
+        "dynamic_call",
+        State::Failed,
+        "causes [\"InterproceduralNotSupported\"]",
+    ),
+    (
+        "tree-sitter/typescript",
+        "failure_exits",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/typescript",
+        "failure_swallowed",
+        State::Failed,
+        "verdict Unknown, expected StaticCandidate",
+    ),
+    (
+        "tree-sitter/typescript",
+        "imported_check",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/typescript",
+        "loader_equal",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/typescript",
+        "loader_other",
+        State::Failed,
+        "verdict Unknown, expected StaticCandidate",
+    ),
+    (
+        "tree-sitter/typescript",
+        "loop_rebound",
+        State::Failed,
+        "causes [\"InterproceduralNotSupported\", \"UnsupportedConstruct\"]",
+    ),
+    (
+        "tree-sitter/typescript",
+        "one_arm",
+        State::Failed,
+        "verdict Unknown, expected StaticCandidate",
+    ),
+    (
+        "tree-sitter/typescript",
+        "rebound",
+        State::Failed,
+        "verdict Unknown, expected StaticCandidate",
+    ),
+    (
+        "tree-sitter/typescript",
+        "shadowed_check",
+        State::Failed,
+        "causes [\"InterproceduralNotSupported\", \"UnsupportedConstruct\"]",
+    ),
+    (
+        "tree-sitter/typescript",
+        "sql_key",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/typescript",
+        "sql_nonliteral",
+        State::Failed,
+        "causes [\"InterproceduralNotSupported\", \"UnsupportedConstruct\"]",
+    ),
+    (
+        "tree-sitter/typescript",
+        "sql_wrong_key",
+        State::Failed,
+        "verdict Unknown, expected StaticCandidate",
+    ),
+    (
+        "tree-sitter/typescript",
+        "stable_loop",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/typescript",
+        "straight",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/typescript",
+        "wrong_principal",
+        State::Failed,
+        "verdict Unknown, expected StaticCandidate",
+    ),
+    (
+        "tree-sitter/typescript",
+        "wrong_resource",
+        State::Failed,
+        "verdict Unknown, expected StaticCandidate",
+    ),
+];
+
+#[test]
+fn shared_lanes_run_every_scenario() {
+    let (corpus, catalog, bound) = corpus_ok();
+    let ids: Vec<&str> = catalog.sorted_ids().collect();
+    let sh = shared_observations(&corpus, &catalog, &bound);
+    assert_eq!(sh.len(), 60);
+    for (k, l) in shared_lanes().into_iter().enumerate() {
+        let lane_obs = &sh[k * 20..(k + 1) * 20];
+        assert_eq!(
+            lane_obs.iter().map(|o| o.id.as_str()).collect::<Vec<_>>(),
+            ids,
+            "{}",
+            l.name()
+        );
+        for o in lane_obs {
+            assert_eq!(o.lane, l, "{}", o.id);
+            match &o.outcome {
+                Outcome::Reported(_) => {}
+                Outcome::Unsupported(reason) => {
+                    assert!(!reason.trim().is_empty(), "{} {}", l.name(), o.id)
+                }
+                Outcome::NotRun(reason) => {
+                    panic!("{} {}: shared row not run: {reason}", l.name(), o.id)
+                }
+            }
+        }
+    }
+    let oxc = oxc_observations(&corpus, &catalog, &bound);
+    let rows = results::evaluate(&catalog, &bound, &measured(&catalog, &bound, oxc, sh))
+        .expect("measured matrix evaluates");
+    let connected = shared_lanes();
+    let others: Vec<&Row> = rows
+        .iter()
+        .filter(|r| r.lane.frontend == Frontend::TreeSitter && !connected.contains(&r.lane))
+        .collect();
+    assert_eq!(others.len(), 320);
+    assert!(others.iter().all(|r| r.state == State::NotRun
+        && r.detail == "adapter not connected to the conformance harness"));
+    let oxc_rows: Vec<(&str, State, &str)> = rows
+        .iter()
+        .filter(|r| r.lane == OXC)
+        .map(|r| (r.id.as_str(), r.state, r.detail.as_str()))
+        .collect();
+    assert_eq!(oxc_rows, OXC_MEASURED, "the Oxc lane is unchanged");
+}
+
+#[test]
+fn shared_lanes_match_measured_states() {
+    let (corpus, catalog, bound) = corpus_ok();
+    let oxc = oxc_observations(&corpus, &catalog, &bound);
+    let sh = shared_observations(&corpus, &catalog, &bound);
+    let rows = results::evaluate(&catalog, &bound, &measured(&catalog, &bound, oxc, sh))
+        .expect("measured matrix evaluates");
+    assert_eq!(shared_rows(&rows), owned_rows(&SHARED_MEASURED));
+}
+
+#[test]
+fn shared_lanes_never_prove_a_non_proof_case() {
+    let (corpus, catalog, bound) = corpus_ok();
+    let sh = shared_observations(&corpus, &catalog, &bound);
+    // Every row is a route report, so the check below is not vacuous; the
+    // twin corpus (`shared_lanes_twin_rows`) runs it where the route proves.
+    assert_eq!(assert_never_prove(&catalog, &sh), (60, 0));
+}
+
+#[test]
+fn shared_lanes_ignore_expectation_fields() {
+    let (corpus, catalog, bound) = corpus_ok();
+    let ids: Vec<&str> = catalog.sorted_ids().collect();
+    assert_ignores_expectations(&corpus, &bound, &ids);
+}
+
+/// Every lane difference among the connected lanes on the reviewed corpus:
+/// (lane, other lane, scenario, this "state, verdict", other "state, verdict",
+/// evidence naming an in-repo test and row).
+const TREE_SITTER_DISAGREEMENTS: [(&str, &str, &str, &str, &str, &str); 20] = [
+    (
+        "tree-sitter/typescript",
+        "oxc/typescript",
+        "alias",
+        "Failed, Unknown",
+        "Passed, EstablishedUnderModel",
+        "shared_lanes_twin_rows tree-sitter/typescript alias: with the degrading constructs neutralized, the shared route passes as the Oxc route does; the difference is whole-file degradation",
+    ),
+    (
+        "tree-sitter/typescript",
+        "oxc/typescript",
+        "both_arms",
+        "Failed, Unknown",
+        "Passed, EstablishedUnderModel",
+        "shared_lanes_twin_rows tree-sitter/typescript both_arms: with the degrading constructs neutralized, the shared route passes as the Oxc route does; the difference is whole-file degradation",
+    ),
+    (
+        "tree-sitter/typescript",
+        "oxc/typescript",
+        "distinct_join",
+        "Failed, Unknown",
+        "Passed, Unknown",
+        "shared_lanes_twin_rows tree-sitter/typescript distinct_join: with the degrading constructs neutralized, the shared route passes as the Oxc route does; the difference is whole-file degradation",
+    ),
+    (
+        "tree-sitter/typescript",
+        "oxc/typescript",
+        "dynamic_call",
+        "Failed, Unknown",
+        "Passed, Unknown",
+        "shared_lanes_twin_triggers tree-sitter/typescript ts-computed-call dynamic_call: the computed call alone gives every obligation in the file InterproceduralNotSupported instead of the exact causes; route precision",
+    ),
+    (
+        "tree-sitter/typescript",
+        "oxc/typescript",
+        "failure_exits",
+        "Failed, Unknown",
+        "Passed, EstablishedUnderModel",
+        "shared_lanes_twin_rows tree-sitter/typescript failure_exits: with the degrading constructs neutralized, the shared route passes as the Oxc route does; the difference is whole-file degradation",
+    ),
+    (
+        "tree-sitter/typescript",
+        "oxc/typescript",
+        "failure_swallowed",
+        "Failed, Unknown",
+        "Passed, StaticCandidate",
+        "shared_lanes_twin_rows tree-sitter/typescript failure_swallowed: with the degrading constructs neutralized, the shared route passes as the Oxc route does; the difference is whole-file degradation",
+    ),
+    (
+        "tree-sitter/typescript",
+        "oxc/typescript",
+        "imported_check",
+        "Failed, Unknown",
+        "Passed, EstablishedUnderModel",
+        "shared_lanes_twin_rows tree-sitter/typescript imported_check: the twin proves, but route precision: the shared FactOrigin names the local alias, not the resolved import",
+    ),
+    (
+        "tree-sitter/typescript",
+        "oxc/typescript",
+        "loader_equal",
+        "Failed, Unknown",
+        "Failed, StaticCandidate",
+        "shared_lanes_twin_rows tree-sitter/typescript loader_equal: with the degrading constructs neutralized, the shared route reports the same state and verdict as the Oxc route",
+    ),
+    (
+        "tree-sitter/typescript",
+        "oxc/typescript",
+        "loader_other",
+        "Failed, Unknown",
+        "Failed, StaticCandidate",
+        "shared_lanes_twin_rows tree-sitter/typescript loader_other: with the degrading constructs neutralized, the shared route reports the same state and verdict as the Oxc route",
+    ),
+    (
+        "tree-sitter/typescript",
+        "oxc/typescript",
+        "loop_rebound",
+        "Failed, Unknown",
+        "Passed, Unknown",
+        "shared_lanes_twin_rows tree-sitter/typescript loop_rebound: with the degrading constructs neutralized, the shared route passes as the Oxc route does; the difference is whole-file degradation",
+    ),
+    (
+        "tree-sitter/typescript",
+        "oxc/typescript",
+        "one_arm",
+        "Failed, Unknown",
+        "Passed, StaticCandidate",
+        "shared_lanes_twin_rows tree-sitter/typescript one_arm: with the degrading constructs neutralized, the shared route passes as the Oxc route does; the difference is whole-file degradation",
+    ),
+    (
+        "tree-sitter/typescript",
+        "oxc/typescript",
+        "rebound",
+        "Failed, Unknown",
+        "Passed, StaticCandidate",
+        "shared_lanes_twin_rows tree-sitter/typescript rebound: with the degrading constructs neutralized, the shared route passes as the Oxc route does; the difference is whole-file degradation",
+    ),
+    (
+        "tree-sitter/typescript",
+        "oxc/typescript",
+        "shadowed_check",
+        "Failed, Unknown",
+        "Passed, Unknown",
+        "shared_lanes_twin_triggers tree-sitter/typescript ts-shadow-local shadowed_check: with only the shadowing local left this row reports its own cause, DynamicCall; on the reviewed text the computed call and the shadowing local add file-wide causes",
+    ),
+    (
+        "tree-sitter/typescript",
+        "oxc/typescript",
+        "sql_key",
+        "Failed, Unknown",
+        "Passed, EstablishedUnderModel",
+        "shared_lanes_twin_rows tree-sitter/typescript sql_key: with the degrading constructs neutralized, the shared route passes as the Oxc route does; the difference is whole-file degradation",
+    ),
+    (
+        "tree-sitter/typescript",
+        "oxc/typescript",
+        "sql_nonliteral",
+        "Failed, Unknown",
+        "Passed, Unknown",
+        "shared_lanes_twin_rows tree-sitter/typescript sql_nonliteral: with the degrading constructs neutralized, the shared route passes as the Oxc route does; the difference is whole-file degradation",
+    ),
+    (
+        "tree-sitter/typescript",
+        "oxc/typescript",
+        "sql_wrong_key",
+        "Failed, Unknown",
+        "Passed, StaticCandidate",
+        "shared_lanes_twin_rows tree-sitter/typescript sql_wrong_key: with the degrading constructs neutralized, the shared route passes as the Oxc route does; the difference is whole-file degradation",
+    ),
+    (
+        "tree-sitter/typescript",
+        "oxc/typescript",
+        "stable_loop",
+        "Failed, Unknown",
+        "Passed, EstablishedUnderModel",
+        "shared_lanes_twin_rows tree-sitter/typescript stable_loop: with the degrading constructs neutralized, the shared route passes as the Oxc route does; the difference is whole-file degradation",
+    ),
+    (
+        "tree-sitter/typescript",
+        "oxc/typescript",
+        "straight",
+        "Failed, Unknown",
+        "Passed, EstablishedUnderModel",
+        "shared_lanes_twin_rows tree-sitter/typescript straight: with the degrading constructs neutralized, the shared route passes as the Oxc route does; the difference is whole-file degradation",
+    ),
+    (
+        "tree-sitter/typescript",
+        "oxc/typescript",
+        "wrong_principal",
+        "Failed, Unknown",
+        "Passed, StaticCandidate",
+        "shared_lanes_twin_rows tree-sitter/typescript wrong_principal: with the degrading constructs neutralized, the shared route passes as the Oxc route does; the difference is whole-file degradation",
+    ),
+    (
+        "tree-sitter/typescript",
+        "oxc/typescript",
+        "wrong_resource",
+        "Failed, Unknown",
+        "Passed, StaticCandidate",
+        "shared_lanes_twin_rows tree-sitter/typescript wrong_resource: with the degrading constructs neutralized, the shared route passes as the Oxc route does; the difference is whole-file degradation",
+    ),
+];
+
+/// The comparisons the disagreement list covers.
+const COMPARISONS: [(&str, &str); 3] = [
+    ("tree-sitter/typescript", "oxc/typescript"),
+    ("tree-sitter/tsx", "tree-sitter/typescript"),
+    ("tree-sitter/python", "tree-sitter/typescript"),
+];
+
+/// Every current difference in state or verdict class across `COMPARISONS`,
+/// as (lane, other lane, scenario, this, other).
+fn lane_differences(
+    catalog: &Catalog,
+    bound: &[Bindings],
+    all: &[Observation],
+) -> BTreeSet<(String, String, String, String, String)> {
+    let rows = results::evaluate(catalog, bound, all).expect("measured matrix evaluates");
+    let by_name = |name: &str| {
+        results::lanes()
+            .into_iter()
+            .find(|l| l.name() == name)
+            .unwrap_or_else(|| panic!("lane {name}"))
+    };
+    let key = |l: Lane, id: &str| {
+        format!(
+            "{}, {}",
+            row(&rows, l, id).state.as_str(),
+            verdict_class(observation(all, l, id))
+        )
+    };
+    let mut found = BTreeSet::new();
+    for (this, other) in COMPARISONS {
+        for id in catalog.sorted_ids() {
+            let (a, b) = (key(by_name(this), id), key(by_name(other), id));
+            if a != b {
+                found.insert((this.to_owned(), other.to_owned(), id.to_owned(), a, b));
+            }
+        }
+    }
+    found
+}
+
+#[test]
+fn shared_lanes_disagreements_are_listed() {
+    let (corpus, catalog, bound) = corpus_ok();
+    let oxc = oxc_observations(&corpus, &catalog, &bound);
+    let sh = shared_observations(&corpus, &catalog, &bound);
+    let found = lane_differences(&catalog, &bound, &measured(&catalog, &bound, oxc, sh));
+    let listed: BTreeSet<_> = TREE_SITTER_DISAGREEMENTS
+        .iter()
+        .map(|(l, o, id, a, b, _)| {
+            (
+                (*l).to_owned(),
+                (*o).to_owned(),
+                (*id).to_owned(),
+                (*a).to_owned(),
+                (*b).to_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        listed.len(),
+        TREE_SITTER_DISAGREEMENTS.len(),
+        "each difference is listed once"
+    );
+    let unlisted: Vec<_> = found.difference(&listed).collect();
+    assert!(
+        unlisted.is_empty(),
+        "unlisted lane difference: {unlisted:?}"
+    );
+    let stale: Vec<_> = listed.difference(&found).collect();
+    assert!(stale.is_empty(), "stale disagreement entry: {stale:?}");
+    // Evidence names a twin test and one of its pinned rows, and never a row
+    // whose own entry function the twin rewrites.
+    for (l, _, id, _, _, evidence) in TREE_SITTER_DISAGREEMENTS {
+        assert!(!evidence.trim().is_empty(), "{l} {id}: evidence");
+        let cites_row = TWIN_MEASURED.iter().any(|(tl, tid, _, _)| {
+            evidence.starts_with(&format!("shared_lanes_twin_rows {tl} {tid}"))
+        }) || TWIN_TRIGGERS.iter().any(|(label, tl, tid, ..)| {
+            evidence.starts_with(&format!("shared_lanes_twin_triggers {tl} {label} {tid}"))
+        });
+        assert!(
+            cites_row,
+            "{l} {id}: evidence cites no pinned twin row: {evidence}"
+        );
+        assert!(
+            !(TWIN_ARTIFACTS.contains(&(l, id))
+                && evidence.starts_with(&format!("shared_lanes_twin_rows {l} {id}"))),
+            "{l} {id}: evidence cites a twin artifact row of its own scenario"
+        );
+    }
+}
+
+#[test]
+fn shared_lanes_are_repeatable() {
+    let (corpus, catalog, bound) = corpus_ok();
+    let ids: Vec<&str> = catalog.sorted_ids().collect();
+    let mut reversed = ids.clone();
+    reversed.reverse();
+    let oxc = oxc_observations(&corpus, &catalog, &bound);
+    let render = |sh: Vec<Observation>| {
+        results::render(
+            &results::evaluate(
+                &catalog,
+                &bound,
+                &measured(&catalog, &bound, oxc.clone(), sh),
+            )
+            .expect("measured matrix evaluates"),
+        )
+    };
+    let first = shared::observe(&corpus, &bound, &ids);
+    let second = shared::observe(&corpus, &bound, &ids);
+    let backward = shared::observe(&corpus, &bound, &reversed);
+    assert_eq!(first, second);
+    let text = render(first.clone());
+    assert_eq!(text, render(second));
+    assert_eq!(text, render(backward.clone()));
+    let mut sorted = backward;
+    sorted.sort_by(|a, b| (a.lane, &a.id).cmp(&(b.lane, &b.id)));
+    let mut expected = first;
+    expected.sort_by(|a, b| (a.lane, &a.id).cmp(&(b.lane, &b.id)));
+    assert_eq!(
+        expected, sorted,
+        "case order does not change any observation"
+    );
+}
+
+/// In-memory, line-preserving edits of the reviewed case texts, (case file,
+/// label, from, to). Each neutralizes exactly one construct that degrades
+/// every obligation of its file on the shared route, so the twin corpus
+/// reaches the route's proof, witness, loader and origin paths.
+const TWIN_EDITS: [(&str, &str, &str, &str); 10] = [
+    (
+        "typescript/cases.ts",
+        "ts-computed-call",
+        "checks[kind](",
+        "checks.kind_(",
+    ),
+    (
+        "typescript/cases.ts",
+        "ts-shadow-local",
+        "  const requirePublisher: Check = hooks.lookup(\"publisher\");\n  requirePublisher(user, doc);",
+        "  const localCheck: Check = hooks.lookup(\"publisher\");\n  localCheck(user, doc);",
+    ),
+    (
+        "tsx/cases.tsx",
+        "tsx-computed-call",
+        "checks[kind](",
+        "checks.kind_(",
+    ),
+    (
+        "tsx/cases.tsx",
+        "tsx-shadow-local",
+        "  const requirePublisher: Check = hooks.lookup(\"publisher\");\n  requirePublisher(user, doc);",
+        "  const localCheck: Check = hooks.lookup(\"publisher\");\n  localCheck(user, doc);",
+    ),
+    (
+        "tsx/cases.tsx",
+        "tsx-jsx-const",
+        "<p className=\"draft-banner\">Draft</p>",
+        "\"draft-banner\"",
+    ),
+    (
+        "python/cases.py",
+        "py-try-exits",
+        "    try:\n        require_publisher(user, doc)\n    except AccessDenied:\n        return\n",
+        "    if doc:\n        require_publisher(user, doc)\n    if user:\n        return\n",
+    ),
+    (
+        "python/cases.py",
+        "py-try-swallowed",
+        "    try:\n        require_publisher(user, doc)\n    except AccessDenied:\n        pass\n",
+        "    if doc:\n        require_publisher(user, doc)\n    if user:\n        pass\n",
+    ),
+    (
+        "python/cases.py",
+        "py-computed-call",
+        "checks[kind](",
+        "checks.kind_(",
+    ),
+    (
+        "python/cases.py",
+        "py-shadow-local",
+        "    require_publisher = hooks.lookup(\"publisher\")\n    require_publisher(user, doc)",
+        "    local_check = hooks.lookup(\"publisher\")\n    local_check(user, doc)",
+    ),
+    (
+        "python/cases.py",
+        "py-branch-assign",
+        "        target = draft\n    else:\n        require_publisher(user, doc)\n        target = doc\n    publish(target)",
+        "        draft\n    else:\n        require_publisher(user, doc)\n        doc\n    publish(doc)",
+    ),
+];
+
+/// Every (lane, scenario) whose own entry function a twin edit rewrites.
+/// Their twin rows describe a different program and are never evidence for
+/// their own scenario.
+const TWIN_ARTIFACTS: [(&str, &str); 9] = [
+    ("tree-sitter/python", "distinct_join"),
+    ("tree-sitter/python", "dynamic_call"),
+    ("tree-sitter/python", "failure_exits"),
+    ("tree-sitter/python", "failure_swallowed"),
+    ("tree-sitter/python", "shadowed_check"),
+    ("tree-sitter/tsx", "dynamic_call"),
+    ("tree-sitter/tsx", "shadowed_check"),
+    ("tree-sitter/typescript", "dynamic_call"),
+    ("tree-sitter/typescript", "shadowed_check"),
+];
+
+/// The reviewed corpus with every twin edit applied except `skip`.
+fn twin_corpus(skip: Option<&str>) -> Corpus {
+    let mut corpus = load_corpus();
+    for (file, label, from, to) in TWIN_EDITS {
+        if skip == Some(label) {
+            continue;
+        }
+        let text = String::from_utf8(corpus[file].clone()).expect("UTF-8 case text");
+        assert_eq!(text.matches(from).count(), 1, "{label}: one occurrence");
+        let edited = text.replacen(from, to, 1);
+        assert_eq!(
+            edited.matches('\n').count(),
+            text.matches('\n').count(),
+            "{label}: the edit keeps every line in place"
+        );
+        corpus.insert(file.to_owned(), edited.into_bytes());
+    }
+    corpus
+}
+
+/// The lane and scenario whose entry function contains the start of a twin
+/// edit, from each entry's definition line and terminal line in the reviewed
+/// text. `None` for an edit outside every case function.
+fn twin_edit_owner(
+    corpus: &Corpus,
+    bound: &[Bindings],
+    file: &str,
+    from: &str,
+) -> (String, Option<String>) {
+    let (grammar, _) = file.split_once('/').expect("grammar/file");
+    let text = std::str::from_utf8(&corpus[file]).expect("UTF-8 case text");
+    let start = text.find(from).expect("edit text");
+    let line = text[..start].matches('\n').count() + 1;
+    let b = bound
+        .iter()
+        .find(|b| b.grammar == grammar)
+        .expect("bound grammar");
+    let lane = lane(
+        Frontend::TreeSitter,
+        results::REGISTRY
+            .iter()
+            .find(|g| **g == grammar)
+            .expect("registry grammar"),
+    )
+    .name();
+    let owner = b.cases.values().find(|c| {
+        let needle = if grammar == "python" {
+            format!("def {}(", c.entry)
+        } else {
+            format!("function {}(", c.entry)
+        };
+        let defined = text
+            .lines()
+            .position(|l| l.contains(&needle))
+            .map(|k| k + 1)
+            .unwrap_or_else(|| panic!("{grammar} {}: definition line", c.id));
+        defined <= line && line <= c.line
+    });
+    (lane, owner.map(|c| c.id.clone()))
+}
+
+/// The twin-corpus shared-route rows, (lane, scenario, state, detail).
+const TWIN_MEASURED: [(&str, &str, State, &str); 60] = [
+    (
+        "tree-sitter/python",
+        "alias",
+        State::Passed,
+        "proof at the bound checker",
+    ),
+    (
+        "tree-sitter/python",
+        "both_arms",
+        State::Failed,
+        "paired controls not passed: distinct_join",
+    ),
+    (
+        "tree-sitter/python",
+        "distinct_join",
+        State::Failed,
+        "verdict StaticCandidate, expected Unknown",
+    ),
+    (
+        "tree-sitter/python",
+        "dynamic_call",
+        State::Failed,
+        "causes [\"OpaqueCall\"]",
+    ),
+    (
+        "tree-sitter/python",
+        "failure_exits",
+        State::Failed,
+        "verdict StaticCandidate, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/python",
+        "failure_swallowed",
+        State::Failed,
+        "paired controls not passed: failure_exits",
+    ),
+    (
+        "tree-sitter/python",
+        "imported_check",
+        State::Failed,
+        "proof origin is not the bound checker",
+    ),
+    (
+        "tree-sitter/python",
+        "loader_equal",
+        State::Failed,
+        "verdict StaticCandidate, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/python",
+        "loader_other",
+        State::Failed,
+        "paired controls not passed: loader_equal",
+    ),
+    (
+        "tree-sitter/python",
+        "loop_rebound",
+        State::Passed,
+        "exact causes",
+    ),
+    (
+        "tree-sitter/python",
+        "one_arm",
+        State::Failed,
+        "paired controls not passed: both_arms (round 2)",
+    ),
+    (
+        "tree-sitter/python",
+        "rebound",
+        State::Passed,
+        "definite missing-step witness",
+    ),
+    (
+        "tree-sitter/python",
+        "shadowed_check",
+        State::Failed,
+        "paired controls not passed: dynamic_call, imported_check",
+    ),
+    (
+        "tree-sitter/python",
+        "sql_key",
+        State::Passed,
+        "proof at the bound checker",
+    ),
+    (
+        "tree-sitter/python",
+        "sql_nonliteral",
+        State::Passed,
+        "exact causes",
+    ),
+    (
+        "tree-sitter/python",
+        "sql_wrong_key",
+        State::Passed,
+        "definite missing-step witness",
+    ),
+    (
+        "tree-sitter/python",
+        "stable_loop",
+        State::Passed,
+        "proof at the bound checker",
+    ),
+    (
+        "tree-sitter/python",
+        "straight",
+        State::Passed,
+        "proof at the bound checker",
+    ),
+    (
+        "tree-sitter/python",
+        "wrong_principal",
+        State::Passed,
+        "definite missing-step witness",
+    ),
+    (
+        "tree-sitter/python",
+        "wrong_resource",
+        State::Passed,
+        "definite missing-step witness",
+    ),
+    (
+        "tree-sitter/tsx",
+        "alias",
+        State::Passed,
+        "proof at the bound checker",
+    ),
+    (
+        "tree-sitter/tsx",
+        "both_arms",
+        State::Passed,
+        "proof at the bound checker",
+    ),
+    (
+        "tree-sitter/tsx",
+        "distinct_join",
+        State::Passed,
+        "exact causes",
+    ),
+    (
+        "tree-sitter/tsx",
+        "dynamic_call",
+        State::Failed,
+        "causes [\"OpaqueCall\"]",
+    ),
+    (
+        "tree-sitter/tsx",
+        "failure_exits",
+        State::Passed,
+        "proof at the bound checker",
+    ),
+    (
+        "tree-sitter/tsx",
+        "failure_swallowed",
+        State::Passed,
+        "definite missing-step witness",
+    ),
+    (
+        "tree-sitter/tsx",
+        "imported_check",
+        State::Failed,
+        "proof origin is not the bound checker",
+    ),
+    (
+        "tree-sitter/tsx",
+        "loader_equal",
+        State::Failed,
+        "verdict StaticCandidate, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/tsx",
+        "loader_other",
+        State::Failed,
+        "paired controls not passed: loader_equal",
+    ),
+    (
+        "tree-sitter/tsx",
+        "loop_rebound",
+        State::Passed,
+        "exact causes",
+    ),
+    (
+        "tree-sitter/tsx",
+        "one_arm",
+        State::Passed,
+        "definite missing-step witness",
+    ),
+    (
+        "tree-sitter/tsx",
+        "rebound",
+        State::Passed,
+        "definite missing-step witness",
+    ),
+    (
+        "tree-sitter/tsx",
+        "shadowed_check",
+        State::Failed,
+        "paired controls not passed: dynamic_call, imported_check",
+    ),
+    (
+        "tree-sitter/tsx",
+        "sql_key",
+        State::Passed,
+        "proof at the bound checker",
+    ),
+    (
+        "tree-sitter/tsx",
+        "sql_nonliteral",
+        State::Passed,
+        "exact causes",
+    ),
+    (
+        "tree-sitter/tsx",
+        "sql_wrong_key",
+        State::Passed,
+        "definite missing-step witness",
+    ),
+    (
+        "tree-sitter/tsx",
+        "stable_loop",
+        State::Passed,
+        "proof at the bound checker",
+    ),
+    (
+        "tree-sitter/tsx",
+        "straight",
+        State::Passed,
+        "proof at the bound checker",
+    ),
+    (
+        "tree-sitter/tsx",
+        "wrong_principal",
+        State::Passed,
+        "definite missing-step witness",
+    ),
+    (
+        "tree-sitter/tsx",
+        "wrong_resource",
+        State::Passed,
+        "definite missing-step witness",
+    ),
+    (
+        "tree-sitter/typescript",
+        "alias",
+        State::Passed,
+        "proof at the bound checker",
+    ),
+    (
+        "tree-sitter/typescript",
+        "both_arms",
+        State::Passed,
+        "proof at the bound checker",
+    ),
+    (
+        "tree-sitter/typescript",
+        "distinct_join",
+        State::Passed,
+        "exact causes",
+    ),
+    (
+        "tree-sitter/typescript",
+        "dynamic_call",
+        State::Failed,
+        "causes [\"OpaqueCall\"]",
+    ),
+    (
+        "tree-sitter/typescript",
+        "failure_exits",
+        State::Passed,
+        "proof at the bound checker",
+    ),
+    (
+        "tree-sitter/typescript",
+        "failure_swallowed",
+        State::Passed,
+        "definite missing-step witness",
+    ),
+    (
+        "tree-sitter/typescript",
+        "imported_check",
+        State::Failed,
+        "proof origin is not the bound checker",
+    ),
+    (
+        "tree-sitter/typescript",
+        "loader_equal",
+        State::Failed,
+        "verdict StaticCandidate, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/typescript",
+        "loader_other",
+        State::Failed,
+        "paired controls not passed: loader_equal",
+    ),
+    (
+        "tree-sitter/typescript",
+        "loop_rebound",
+        State::Passed,
+        "exact causes",
+    ),
+    (
+        "tree-sitter/typescript",
+        "one_arm",
+        State::Passed,
+        "definite missing-step witness",
+    ),
+    (
+        "tree-sitter/typescript",
+        "rebound",
+        State::Passed,
+        "definite missing-step witness",
+    ),
+    (
+        "tree-sitter/typescript",
+        "shadowed_check",
+        State::Failed,
+        "paired controls not passed: dynamic_call, imported_check",
+    ),
+    (
+        "tree-sitter/typescript",
+        "sql_key",
+        State::Passed,
+        "proof at the bound checker",
+    ),
+    (
+        "tree-sitter/typescript",
+        "sql_nonliteral",
+        State::Passed,
+        "exact causes",
+    ),
+    (
+        "tree-sitter/typescript",
+        "sql_wrong_key",
+        State::Passed,
+        "definite missing-step witness",
+    ),
+    (
+        "tree-sitter/typescript",
+        "stable_loop",
+        State::Passed,
+        "proof at the bound checker",
+    ),
+    (
+        "tree-sitter/typescript",
+        "straight",
+        State::Passed,
+        "proof at the bound checker",
+    ),
+    (
+        "tree-sitter/typescript",
+        "wrong_principal",
+        State::Passed,
+        "definite missing-step witness",
+    ),
+    (
+        "tree-sitter/typescript",
+        "wrong_resource",
+        State::Passed,
+        "definite missing-step witness",
+    ),
+];
+
+/// Proof cases the shared route proves on the twin corpus.
+const TWIN_PROOFS: usize = 20;
+
+#[test]
+fn shared_lanes_twin_rows() {
+    let (corpus, catalog, bound) = corpus_ok();
+    let ids: Vec<&str> = catalog.sorted_ids().collect();
+    let artifacts: BTreeSet<(String, String)> = TWIN_EDITS
+        .iter()
+        .filter_map(|(file, _, from, _)| {
+            let (lane, owner) = twin_edit_owner(&corpus, &bound, file, from);
+            owner.map(|id| (lane, id))
+        })
+        .collect();
+    let listed: BTreeSet<(String, String)> = TWIN_ARTIFACTS
+        .iter()
+        .map(|(l, id)| ((*l).to_owned(), (*id).to_owned()))
+        .collect();
+    assert_eq!(
+        artifacts, listed,
+        "TWIN_ARTIFACTS is exactly the rewritten entries"
+    );
+
+    let twin = twin_corpus(None);
+    let sh = shared::observe(&twin, &bound, &ids);
+    let oxc = oxc::observe(&twin, &bound, &ids);
+    // The edits keep every line in place: each twin report is at its bound
+    // terminal, in every lane that reads an edited file.
+    let mut sites = 0;
+    for o in sh.iter().chain(&oxc) {
+        let Outcome::Reported(r) = &o.outcome else {
+            continue;
+        };
+        let case = case(&bound, o.lane.grammar, &o.id);
+        assert_eq!(
+            (r.line, r.call_column),
+            (case.line, case.call_column),
+            "{} {}: twin report moved off its bound terminal",
+            o.lane.name(),
+            o.id
+        );
+        sites += 1;
+    }
+    assert_eq!(sites, 80, "every twin observation is a located report");
+    let rows = results::evaluate(
+        &catalog,
+        &bound,
+        &measured(&catalog, &bound, oxc.clone(), sh.clone()),
+    )
+    .expect("twin matrix evaluates");
+    assert_eq!(shared_rows(&rows), owned_rows(&TWIN_MEASURED));
+    assert_eq!(assert_never_prove(&catalog, &sh), (60, TWIN_PROOFS));
+    assert_ignores_expectations(&twin, &bound, &ids);
+    // A shared-route TypeScript proof on the twin text is also an Oxc proof on
+    // the same text.
+    let mut proofs = 0;
+    for id in &ids {
+        let ts = observation(&sh, TS, id);
+        if verdict_class(ts) == "EstablishedUnderModel" {
+            proofs += 1;
+            assert_eq!(
+                verdict_class(observation(&oxc, OXC, id)),
+                "EstablishedUnderModel",
+                "{id}: tree-sitter/typescript proves where Oxc does not"
+            );
+        }
+    }
+    assert!(proofs > 0, "the cross-check is not vacuous");
+}
+
+/// With every twin edit except `label` applied, that construct alone degrades
+/// its file: (label, lane, scenario, state, detail, verdict, causes) for
+/// `straight` and for the scenario whose function contains the construct.
+type Trigger = (
+    &'static str,
+    &'static str,
+    &'static str,
+    State,
+    &'static str,
+    &'static str,
+    &'static [&'static str],
+);
+const TWIN_TRIGGERS: [Trigger; 19] = [
+    (
+        "ts-computed-call",
+        "tree-sitter/typescript",
+        "straight",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+        "Unknown",
+        &["InterproceduralNotSupported"],
+    ),
+    (
+        "ts-computed-call",
+        "tree-sitter/typescript",
+        "dynamic_call",
+        State::Failed,
+        "causes [\"InterproceduralNotSupported\"]",
+        "Unknown",
+        &["InterproceduralNotSupported"],
+    ),
+    (
+        "ts-shadow-local",
+        "tree-sitter/typescript",
+        "straight",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+        "Unknown",
+        &["UnsupportedConstruct"],
+    ),
+    (
+        "ts-shadow-local",
+        "tree-sitter/typescript",
+        "shadowed_check",
+        State::Failed,
+        "paired controls not passed: dynamic_call, imported_check, wrong_principal",
+        "Unknown",
+        &["DynamicCall"],
+    ),
+    (
+        "tsx-computed-call",
+        "tree-sitter/tsx",
+        "straight",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+        "Unknown",
+        &["InterproceduralNotSupported"],
+    ),
+    (
+        "tsx-computed-call",
+        "tree-sitter/tsx",
+        "dynamic_call",
+        State::Failed,
+        "causes [\"InterproceduralNotSupported\"]",
+        "Unknown",
+        &["InterproceduralNotSupported"],
+    ),
+    (
+        "tsx-shadow-local",
+        "tree-sitter/tsx",
+        "straight",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+        "Unknown",
+        &["UnsupportedConstruct"],
+    ),
+    (
+        "tsx-shadow-local",
+        "tree-sitter/tsx",
+        "shadowed_check",
+        State::Failed,
+        "paired controls not passed: dynamic_call, imported_check, wrong_principal",
+        "Unknown",
+        &["DynamicCall"],
+    ),
+    (
+        "tsx-jsx-const",
+        "tree-sitter/tsx",
+        "straight",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+        "Unknown",
+        &["InterproceduralNotSupported"],
+    ),
+    (
+        "py-try-exits",
+        "tree-sitter/python",
+        "straight",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+        "Unknown",
+        &["UnsupportedConstruct"],
+    ),
+    (
+        "py-try-exits",
+        "tree-sitter/python",
+        "failure_exits",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+        "Unknown",
+        &["UnsupportedConstruct"],
+    ),
+    (
+        "py-try-swallowed",
+        "tree-sitter/python",
+        "straight",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+        "Unknown",
+        &["UnsupportedConstruct"],
+    ),
+    (
+        "py-try-swallowed",
+        "tree-sitter/python",
+        "failure_swallowed",
+        State::Failed,
+        "verdict Unknown, expected StaticCandidate",
+        "Unknown",
+        &["UnsupportedConstruct"],
+    ),
+    (
+        "py-computed-call",
+        "tree-sitter/python",
+        "straight",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+        "Unknown",
+        &["InterproceduralNotSupported"],
+    ),
+    (
+        "py-computed-call",
+        "tree-sitter/python",
+        "dynamic_call",
+        State::Failed,
+        "causes [\"InterproceduralNotSupported\"]",
+        "Unknown",
+        &["InterproceduralNotSupported"],
+    ),
+    (
+        "py-shadow-local",
+        "tree-sitter/python",
+        "straight",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+        "Unknown",
+        &["UnsupportedConstruct"],
+    ),
+    (
+        "py-shadow-local",
+        "tree-sitter/python",
+        "shadowed_check",
+        State::Failed,
+        "paired controls not passed: dynamic_call, imported_check, wrong_principal",
+        "Unknown",
+        &["DynamicCall"],
+    ),
+    (
+        "py-branch-assign",
+        "tree-sitter/python",
+        "straight",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+        "Unknown",
+        &["InterproceduralNotSupported"],
+    ),
+    (
+        "py-branch-assign",
+        "tree-sitter/python",
+        "distinct_join",
+        State::Failed,
+        "causes [\"InterproceduralNotSupported\"]",
+        "Unknown",
+        &["InterproceduralNotSupported"],
+    ),
+];
+
+/// The trigger rows as measured now, in `TWIN_EDITS` order.
+#[allow(clippy::type_complexity)]
+fn twin_trigger_rows(
+    corpus: &Corpus,
+    catalog: &Catalog,
+    bound: &[Bindings],
+) -> Vec<(String, String, String, State, String, String, Vec<String>)> {
+    let ids: Vec<&str> = catalog.sorted_ids().collect();
+    let mut got = Vec::new();
+    for (file, label, from, _) in TWIN_EDITS {
+        let (lane_name, owner) = twin_edit_owner(corpus, bound, file, from);
+        let l = shared_lanes()
+            .into_iter()
+            .find(|l| l.name() == lane_name)
+            .expect("shared lane");
+        let edited = twin_corpus(Some(label));
+        let sh = shared::observe(&edited, bound, &ids);
+        let oxc = oxc_observations(corpus, catalog, bound);
+        let rows = results::evaluate(catalog, bound, &measured(catalog, bound, oxc, sh.clone()))
+            .expect("trigger matrix evaluates");
+        let mut wanted = vec!["straight".to_owned()];
+        wanted.extend(owner.filter(|id| id != "straight"));
+        for id in wanted {
+            let r = row(&rows, l, &id);
+            let o = observation(&sh, l, &id);
+            let causes = match &o.outcome {
+                Outcome::Reported(rep) => rep.causes.clone(),
+                _ => Vec::new(),
+            };
+            got.push((
+                label.to_owned(),
+                lane_name.clone(),
+                id,
+                r.state,
+                r.detail.clone(),
+                verdict_class(o),
+                causes,
+            ));
+        }
+    }
+    got
+}
+
+#[test]
+fn shared_lanes_twin_triggers() {
+    let (corpus, catalog, bound) = corpus_ok();
+    let got = twin_trigger_rows(&corpus, &catalog, &bound);
+    let pinned: Vec<_> = TWIN_TRIGGERS
+        .iter()
+        .map(|(label, l, id, s, d, v, c)| {
+            (
+                (*label).to_owned(),
+                (*l).to_owned(),
+                (*id).to_owned(),
+                *s,
+                (*d).to_owned(),
+                (*v).to_owned(),
+                c.iter().map(|x| (*x).to_owned()).collect::<Vec<_>>(),
+            )
+        })
+        .collect();
+    assert_eq!(got, pinned);
 }

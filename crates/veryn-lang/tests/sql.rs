@@ -220,3 +220,174 @@ fn parsed_named_markers_are_distinct_from_driver_syntax() {
         }
     }
 }
+
+fn parent(dialect: Dialect, sql: &str) -> Result<usize, Error> {
+    veryn_lang::sql::extract_parent(&parse(dialect, sql)?, "workspace_id")
+}
+
+#[test]
+fn sql_insert_binds_only_the_parent_column() {
+    assert_eq!(
+        parent(
+            Postgres,
+            "INSERT INTO p (workspace_id, name) VALUES ($1, $2)"
+        ),
+        Ok(0)
+    );
+    assert_eq!(
+        parent(
+            Postgres,
+            "INSERT INTO p (name, workspace_id) VALUES ($1, $2)"
+        ),
+        Ok(1)
+    );
+    assert_eq!(
+        parent(
+            Postgres,
+            "INSERT INTO p (name, workspace_id) VALUES ($2, $1) RETURNING id"
+        ),
+        Ok(0)
+    );
+    assert_eq!(
+        parent(Sqlite, "INSERT INTO p (name, workspace_id) VALUES (?, ?)"),
+        Ok(1)
+    );
+    // `extract` keeps refusing INSERT; only the parent path binds it.
+    let p = parse(Postgres, "INSERT INTO p (workspace_id) VALUES ($1)").unwrap();
+    assert_eq!(extract(&p, "workspace_id"), Err(UnsupportedSql));
+    // The parent path refuses every other statement kind.
+    assert_eq!(
+        parent(Postgres, "UPDATE p SET name = $1 WHERE workspace_id = $2"),
+        Err(UnsupportedSql)
+    );
+}
+
+#[test]
+fn sql_insert_rejects_unbindable_shapes() {
+    for (sql, err) in [
+        ("INSERT INTO p (name) VALUES ($1)", MissingKey),
+        (
+            "INSERT INTO p (workspace_id, name) VALUES (7, $1)",
+            MissingKey,
+        ),
+        (
+            "INSERT INTO p (workspace_id, name) VALUES ($1, $2), ($3, $4)",
+            UnsupportedSql,
+        ),
+        (
+            "INSERT INTO p (workspace_id, name) SELECT $1, name FROM p",
+            UnsupportedSql,
+        ),
+        ("INSERT INTO p VALUES ($1, $2)", UnsupportedSql),
+        ("INSERT INTO p DEFAULT VALUES", UnsupportedSql),
+        (
+            "INSERT INTO p (workspace_id, workspace_id) VALUES ($1, $2)",
+            UnsupportedSql,
+        ),
+        (
+            "INSERT INTO p (workspace_id, name) VALUES ($1, $2) ON CONFLICT (id) DO UPDATE SET name = $2",
+            UnsupportedSql,
+        ),
+        (
+            "INSERT INTO p (workspace_id, name) VALUES ($1, $2) ON CONFLICT DO NOTHING",
+            UnsupportedSql,
+        ),
+    ] {
+        assert_eq!(parent(Postgres, sql), Err(err), "{sql}");
+    }
+    for sql in [
+        "INSERT OR REPLACE INTO p (workspace_id, name) VALUES (?, ?)",
+        "REPLACE INTO p (workspace_id, name) VALUES (?, ?)",
+    ] {
+        assert!(parent(Sqlite, sql).is_err(), "{sql}");
+    }
+    // A case-variant repeat of a column: SQLite stores the first occurrence,
+    // so binding any one of them could check the wrong value.
+    for (dialect, sql) in [
+        (
+            Sqlite,
+            "INSERT INTO p (WORKSPACE_ID, workspace_id, name) VALUES (?, ?, ?)",
+        ),
+        (
+            Sqlite,
+            "INSERT INTO p (workspace_id, Workspace_Id) VALUES (?, ?)",
+        ),
+        (
+            Postgres,
+            "INSERT INTO p (WORKSPACE_ID, workspace_id) VALUES ($1, $2)",
+        ),
+    ] {
+        assert_eq!(parent(dialect, sql), Err(UnsupportedSql), "{sql}");
+    }
+    // The parent-key match itself stays exact.
+    assert_eq!(
+        parent(
+            Postgres,
+            "INSERT INTO p (WORKSPACE_ID, name) VALUES ($1, $2)"
+        ),
+        Err(MissingKey)
+    );
+}
+
+#[test]
+fn sql_select_for_update_keeps_the_where_key() {
+    let p = parse(
+        Postgres,
+        "SELECT name FROM w WHERE owner = $2 AND id = $1 FOR UPDATE",
+    )
+    .unwrap();
+    assert_eq!(extract(&p, "id"), Ok(0));
+    let p = parse(Postgres, "SELECT name FROM w FOR UPDATE").unwrap();
+    assert_eq!(extract(&p, "id"), Err(MissingKey));
+    for sql in [
+        "SELECT name FROM w WHERE id = $1 FOR SHARE",
+        "SELECT name FROM w WHERE id = $1 FOR UPDATE NOWAIT",
+        "SELECT name FROM w WHERE id = $1 FOR UPDATE SKIP LOCKED",
+        "SELECT name FROM w WHERE id = $1 FOR UPDATE OF w",
+        "SELECT name FROM w WHERE id = $1 FOR UPDATE FOR UPDATE",
+    ] {
+        let p = parse(Postgres, sql).unwrap();
+        assert_eq!(extract(&p, "id"), Err(UnsupportedSql), "{sql}");
+    }
+}
+
+#[test]
+fn sql_modulo_outside_the_key_keeps_the_binding() {
+    assert_eq!(
+        binding(Postgres, "UPDATE w SET n = n % 7, name = $1 WHERE id = $2"),
+        Ok((1, 2))
+    );
+    assert_eq!(
+        binding(Postgres, "DELETE FROM w WHERE id = $1 AND n % 2 = 0"),
+        Ok((0, 1)),
+        "an extra conjunct only narrows the rows, like `active = true`"
+    );
+    // A key wrapped in an expression is never the key comparison.
+    assert_eq!(
+        binding(Postgres, "UPDATE w SET name = $1 WHERE id % 1000 = $2"),
+        Err(MissingKey)
+    );
+}
+
+#[test]
+fn sql_pyformat_normalizes_only_exact_markers() {
+    use veryn_lang::sql::pyformat::{normalize, uses_pyformat};
+    let n = normalize("UPDATE w SET n = n %% 7, name = %s WHERE id = %s").unwrap();
+    assert_eq!(n.text, "UPDATE w SET n = n % 7, name = $1 WHERE id = $2");
+    assert_eq!(binding(Postgres, &n.text), Ok((1, 2)));
+    assert!(uses_pyformat("WHERE id = %s"));
+    assert!(!uses_pyformat("WHERE id = $1 AND n % 2 = 0"));
+    for (text, err) in [
+        ("WHERE id = %s AND name = '%s'", UnsupportedMarker),
+        ("WHERE id = %s AND name = '%%'", UnsupportedMarker),
+        ("WHERE id = %(id)s", UnsupportedMarker),
+        ("WHERE id = %d", UnsupportedMarker),
+        ("WHERE id = x%s", UnsupportedMarker),
+        ("WHERE id = %s -- %s", UnsupportedSql),
+        ("WHERE id = %s /* %s */", UnsupportedSql),
+        ("WHERE id = %s AND n = $1", UnsupportedSql),
+        ("WHERE id = %s AND name = E'x'", UnsupportedSql),
+    ] {
+        assert_eq!(normalize(text).map(|n| n.text), Err(err), "{text}");
+    }
+}
