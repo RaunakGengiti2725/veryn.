@@ -589,8 +589,8 @@ fn matrix_all_lanes() {
     assert_eq!(
         counts(&rows),
         BTreeMap::from([
-            (State::Passed, 98),
-            (State::Failed, 100),
+            (State::Passed, 100),
+            (State::Failed, 98),
             (State::Unsupported, 2),
             (State::NotRun, 200)
         ]),
@@ -3810,13 +3810,14 @@ fn shared_lanes_never_prove_a_non_proof_case() {
     let (corpus, catalog, bound) = corpus_ok();
     let sh = shared_observations(&corpus, &catalog, &bound);
     // Every row but the two Ruby block rows (`WAVE1_MEASURED`) is a route
-    // report, so the check below is not vacuous. The TypeScript, TSX and
-    // JavaScript lanes each prove the same 7 EstablishedUnderModel scenarios
-    // (alias, both_arms, failure_exits, imported_check, sql_key, stable_loop
-    // and straight; TSX since SH-TAINT B) and the Python lane 6 of them (all
-    // but `failure_exits`, since SH-TAINT C); every other scenario is
-    // asserted not to be proved inside the helper.
-    assert_eq!(assert_never_prove(&catalog, &sh), (178, 31));
+    // report, so the check below is not vacuous. The TypeScript, TSX,
+    // JavaScript and Python lanes each prove the same 8 EstablishedUnderModel
+    // scenarios: alias, both_arms, failure_exits, imported_check,
+    // loader_equal, sql_key, stable_loop and straight (TSX since SH-TAINT B,
+    // Python `failure_exits` since typed except handlers lower, JavaScript
+    // `loader_equal` since the JavaScript lane admits `await`). Every other
+    // scenario is asserted not to be proved inside the helper.
+    assert_eq!(assert_never_prove(&catalog, &sh), (178, 32));
 }
 
 #[test]
@@ -4471,9 +4472,9 @@ const TWIN_MEASURED: [(&str, &str, State, &str); 60] = [
 
 /// Proof cases the shared route proves on the twin corpus. The JavaScript
 /// lane adds the 7 proofs of its TypeScript twin lane (was 20), and the
-/// awaited loader_equal case adds one proof in each of the python, tsx and
-/// typescript lanes (was 27).
-const TWIN_PROOFS: usize = 30;
+/// awaited loader_equal case adds one proof in each of the javascript,
+/// python, tsx and typescript lanes (was 27).
+const TWIN_PROOFS: usize = 31;
 
 #[test]
 fn shared_lanes_twin_rows() {
@@ -5230,14 +5231,14 @@ const WAVE1_MEASURED: [(&str, &str, State, &str); 120] = [
     (
         "tree-sitter/javascript",
         "loader_equal",
-        State::Failed,
-        "verdict StaticCandidate, expected EstablishedUnderModel",
+        State::Passed,
+        "proof at the bound checker",
     ),
     (
         "tree-sitter/javascript",
         "loader_other",
-        State::Failed,
-        "paired controls not passed: loader_equal",
+        State::Passed,
+        "definite missing-step witness",
     ),
     (
         "tree-sitter/javascript",
@@ -5656,7 +5657,7 @@ fn connected_lanes_never_prove_a_non_proof_case() {
 /// Every wave-1 lane difference against tree-sitter/typescript in state or
 /// verdict class: (lane, scenario, this "state, verdict", typescript
 /// "state, verdict", evidence naming an in-repo test and row).
-const WAVE1_DISAGREEMENTS: [(&str, &str, &str, &str, &str); 102] = [
+const WAVE1_DISAGREEMENTS: [(&str, &str, &str, &str, &str); 100] = [
     (
         "tree-sitter/csharp",
         "alias",
@@ -6076,20 +6077,6 @@ const WAVE1_DISAGREEMENTS: [(&str, &str, &str, &str, &str); 102] = [
         "Failed, Unknown",
         "Passed, StaticCandidate",
         "shared_reports_never_prove_below_a_non_proof_entry tree-sitter/java wrong_resource: the java lane reports Unknown on this scenario and never proves; the TypeScript lane reports its measured state since subscript callees and shadowing function locals no longer degrade its whole file, so the difference is coverage, not a proof",
-    ),
-    (
-        "tree-sitter/javascript",
-        "loader_equal",
-        "Failed, StaticCandidate",
-        "Passed, EstablishedUnderModel",
-        "shared_reports_never_prove_below_a_non_proof_entry tree-sitter/javascript loader_equal: the javascript case loads synchronously because the javascript lane admits no await yet, so the guard on the loaded row does not cover the key argument and the case stays a candidate; the TypeScript lane awaits the load and proves it, so the difference is a missed proof, not a false proof",
-    ),
-    (
-        "tree-sitter/javascript",
-        "loader_other",
-        "Failed, StaticCandidate",
-        "Passed, StaticCandidate",
-        "shared_reports_never_prove_below_a_non_proof_entry tree-sitter/javascript loader_other: the javascript lane reports the definite candidate but its paired control loader_equal is not passed; the TypeScript lane passes both, so the difference is a missed proof in the control, not a false proof",
     ),
     (
         "tree-sitter/php",
