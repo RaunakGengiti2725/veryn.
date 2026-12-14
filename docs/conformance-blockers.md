@@ -258,11 +258,6 @@ Generated from fixtures/conformance/matrix.tsv. Do not edit by hand.
 - wrong_principal: Failed. verdict Unknown, expected StaticCandidate
 - wrong_resource: Failed. verdict Unknown, expected StaticCandidate
 
-## tree-sitter/python
-
-- failure_exits: Failed. verdict Unknown, expected EstablishedUnderModel
-- failure_swallowed: Failed. verdict Unknown, expected StaticCandidate
-
 ## tree-sitter/ruby
 
 - alias: Failed. verdict Unknown, expected EstablishedUnderModel

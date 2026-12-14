@@ -243,8 +243,8 @@ tree-sitter/python	alias	Passed	proof at the bound checker
 tree-sitter/python	both_arms	Passed	proof at the bound checker
 tree-sitter/python	distinct_join	Passed	exact causes
 tree-sitter/python	dynamic_call	Passed	exact causes
-tree-sitter/python	failure_exits	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/python	failure_swallowed	Failed	verdict Unknown, expected StaticCandidate
+tree-sitter/python	failure_exits	Passed	proof at the bound checker
+tree-sitter/python	failure_swallowed	Passed	definite missing-step witness
 tree-sitter/python	imported_check	Passed	proof at the bound checker
 tree-sitter/python	loader_equal	Passed	proof at the bound checker
 tree-sitter/python	loader_other	Passed	definite missing-step witness
@@ -411,7 +411,7 @@ lane tree-sitter/javascript: Passed=18 Failed=2 Unsupported=0 NotRun=0
 lane tree-sitter/kotlin: Passed=0 Failed=0 Unsupported=0 NotRun=20
 lane tree-sitter/lua: Passed=0 Failed=0 Unsupported=0 NotRun=20
 lane tree-sitter/php: Passed=0 Failed=20 Unsupported=0 NotRun=0
-lane tree-sitter/python: Passed=18 Failed=2 Unsupported=0 NotRun=0
+lane tree-sitter/python: Passed=20 Failed=0 Unsupported=0 NotRun=0
 lane tree-sitter/ruby: Passed=0 Failed=18 Unsupported=2 NotRun=0
 lane tree-sitter/rust: Passed=0 Failed=0 Unsupported=0 NotRun=20
 lane tree-sitter/scala: Passed=0 Failed=0 Unsupported=0 NotRun=20
@@ -419,4 +419,4 @@ lane tree-sitter/swift: Passed=0 Failed=0 Unsupported=0 NotRun=20
 lane tree-sitter/tsx: Passed=20 Failed=0 Unsupported=0 NotRun=0
 lane tree-sitter/typescript: Passed=20 Failed=0 Unsupported=0 NotRun=0
 lane oxc/typescript: Passed=20 Failed=0 Unsupported=0 NotRun=0
-total 400: Passed=96 Failed=102 Unsupported=2 NotRun=200
+total 400: Passed=98 Failed=100 Unsupported=2 NotRun=200

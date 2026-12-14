@@ -589,8 +589,8 @@ fn matrix_all_lanes() {
     assert_eq!(
         counts(&rows),
         BTreeMap::from([
-            (State::Passed, 96),
-            (State::Failed, 102),
+            (State::Passed, 98),
+            (State::Failed, 100),
             (State::Unsupported, 2),
             (State::NotRun, 200)
         ]),
@@ -3380,9 +3380,10 @@ fn assert_ignores_expectations(corpus: &Corpus, bound: &[Bindings], ids: &[&str]
 /// (lane, scenario, state, detail). A file-level unsupported construct
 /// degrades every obligation in that file on this route. A gap confined to
 /// one function stops only that function: the Python conditional assignment
-/// in `distinct_join` and the Python try statements in `failure_exits` and
-/// `failure_swallowed` stop only their own functions, a bare `except` type
-/// read is not an escape of the guard's module, and module-level JSX values
+/// in `distinct_join` stops only its own function, the Python try
+/// statements in `failure_exits` and `failure_swallowed` are lowered with
+/// typed handler dispatch, a bare `except` type read is not an escape of
+/// the guard's module, and module-level JSX values
 /// make no gap, so all three lanes are measured; see
 /// `shared_lanes_twin_triggers`.
 const SHARED_MEASURED: [(&str, &str, State, &str); 60] = [
@@ -3413,14 +3414,14 @@ const SHARED_MEASURED: [(&str, &str, State, &str); 60] = [
     (
         "tree-sitter/python",
         "failure_exits",
-        State::Failed,
-        "verdict Unknown, expected EstablishedUnderModel",
+        State::Passed,
+        "proof at the bound checker",
     ),
     (
         "tree-sitter/python",
         "failure_swallowed",
-        State::Failed,
-        "verdict Unknown, expected StaticCandidate",
+        State::Passed,
+        "definite missing-step witness",
     ),
     (
         "tree-sitter/python",
@@ -3815,7 +3816,7 @@ fn shared_lanes_never_prove_a_non_proof_case() {
     // and straight; TSX since SH-TAINT B) and the Python lane 6 of them (all
     // but `failure_exits`, since SH-TAINT C); every other scenario is
     // asserted not to be proved inside the helper.
-    assert_eq!(assert_never_prove(&catalog, &sh), (178, 30));
+    assert_eq!(assert_never_prove(&catalog, &sh), (178, 31));
 }
 
 #[test]
@@ -3828,24 +3829,7 @@ fn shared_lanes_ignore_expectation_fields() {
 /// Every lane difference among the connected lanes on the reviewed corpus:
 /// (lane, other lane, scenario, this "state, verdict", other "state, verdict",
 /// evidence naming an in-repo test and row).
-const TREE_SITTER_DISAGREEMENTS: [(&str, &str, &str, &str, &str, &str); 2] = [
-    (
-        "tree-sitter/python",
-        "tree-sitter/typescript",
-        "failure_exits",
-        "Failed, Unknown",
-        "Passed, EstablishedUnderModel",
-        "shared_lanes_twin_triggers tree-sitter/python py-try-exits failure_exits: with every other twin edit applied, the Python try statement alone leaves failure_exits Unknown with exact causes [UnsupportedConstruct] (a gap confined to its own function, so straight proves); the shared route does not lower this Python try/except, while the TypeScript lane lowers its try/catch",
-    ),
-    (
-        "tree-sitter/python",
-        "tree-sitter/typescript",
-        "failure_swallowed",
-        "Failed, Unknown",
-        "Passed, StaticCandidate",
-        "shared_lanes_twin_triggers tree-sitter/python py-try-swallowed failure_swallowed: with every other twin edit applied, the Python try statement alone leaves failure_swallowed Unknown with exact causes [UnsupportedConstruct] (a gap confined to its own function, so straight proves); the shared route does not lower this Python try/except, while the TypeScript lane lowers its try/catch",
-    ),
-];
+const TREE_SITTER_DISAGREEMENTS: [(&str, &str, &str, &str, &str, &str); 0] = [];
 
 /// The comparisons the disagreement list covers.
 const COMPARISONS: [(&str, &str); 3] = [
@@ -4588,9 +4572,11 @@ fn shared_lanes_twin_rows() {
 /// function, so `straight` still proves. Since SH-TAINT B the JSX const makes
 /// no gap and the Python branch assignment stops only its own function
 /// (`distinct_join`, Unknown with exact causes), so `straight` proves there
-/// too. Since SH-TAINT C a bare `except` type read is not an escape, so each
-/// Python try statement stops only its own function (Unknown with exact
-/// causes) and `straight` proves there as well.
+/// too. Since SH-TAINT C a bare `except` type read is not an escape, and
+/// typed handler dispatch now lowers each Python try statement, so
+/// `failure_exits` proves without the twin edit; with the `py-try-swallowed`
+/// edit applied, `failure_swallowed` reports StaticCandidate but fails its
+/// paired control `failure_exits` (which that edit turns into an `if`).
 type Trigger = (
     &'static str,
     &'static str,
@@ -4695,10 +4681,10 @@ const TWIN_TRIGGERS: [Trigger; 19] = [
         "py-try-exits",
         "tree-sitter/python",
         "failure_exits",
-        State::Failed,
-        "verdict Unknown, expected EstablishedUnderModel",
-        "Unknown",
-        &["UnsupportedConstruct"],
+        State::Passed,
+        "proof at the bound checker",
+        "EstablishedUnderModel",
+        &[],
     ),
     (
         "py-try-swallowed",
@@ -4714,9 +4700,9 @@ const TWIN_TRIGGERS: [Trigger; 19] = [
         "tree-sitter/python",
         "failure_swallowed",
         State::Failed,
-        "verdict Unknown, expected StaticCandidate",
-        "Unknown",
-        &["UnsupportedConstruct"],
+        "paired controls not passed: failure_exits",
+        "StaticCandidate",
+        &[],
     ),
     (
         "py-computed-call",
