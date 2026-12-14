@@ -45,18 +45,44 @@ pub struct Call {
     pub span: Range<usize>,
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SuppressedCall {
+    pub call: Call,
+    pub cause: UnknownCause,
+}
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Diagnostic {
     pub cause: UnknownCause,
     pub location: Location,
 }
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Eq, PartialEq)]
 pub struct SyntaxIndex {
     pub grammar: Grammar,
     pub module: SemanticKey,
     pub definitions: Vec<Definition>,
     pub calls: Vec<Call>,
+    /// Located observations only. Never participate in resolution or lowering.
+    pub suppressed_calls: Vec<SuppressedCall>,
     pub diagnostics: Vec<Diagnostic>,
     pub complete: bool,
+}
+
+// Keep existing frontend snapshots stable when there are no extra observations.
+impl std::fmt::Debug for SyntaxIndex {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut index = f.debug_struct("SyntaxIndex");
+        index
+            .field("grammar", &self.grammar)
+            .field("module", &self.module)
+            .field("definitions", &self.definitions)
+            .field("calls", &self.calls);
+        if !self.suppressed_calls.is_empty() {
+            index.field("suppressed_calls", &self.suppressed_calls);
+        }
+        index
+            .field("diagnostics", &self.diagnostics)
+            .field("complete", &self.complete)
+            .finish()
+    }
 }
 
 pub type Outcome = Result<SyntaxIndex, UnknownCause>;

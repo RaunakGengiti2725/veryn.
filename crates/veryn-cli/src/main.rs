@@ -1,5 +1,6 @@
 //! Offline, single-directory analysis. Only a complete report goes to stdout.
 
+mod comment;
 mod diff;
 mod gcc;
 mod hook;
@@ -7,6 +8,7 @@ mod init;
 mod links;
 mod project;
 mod receipts;
+mod review;
 mod sarif;
 mod stats;
 mod statusline;
@@ -186,8 +188,14 @@ fn main() -> ExitCode {
     if args.first().is_some_and(|command| command == "diff") {
         return diff::main(&args[1..]);
     }
+    if args.first().is_some_and(|command| command == "review") {
+        return review::main(&args[1..]);
+    }
     if args.first().is_some_and(|command| command == "view") {
         return view::main(&args[1..]);
+    }
+    if args.first().is_some_and(|command| command == "comment") {
+        return comment::main(&args[1..]);
     }
     if matches!(
         args.first().and_then(|a| a.to_str()),
@@ -212,7 +220,9 @@ fn main() -> ExitCode {
             "usage: veryn analyze <dir> [--coverage] [--format <json|summary|gcc|sarif> [--pretty] [--threads <n>] [--stats-out <path>]]"
         );
         eprintln!("{}", diff::USAGE);
+        eprintln!("{}", review::USAGE);
         eprintln!("{}", view::USAGE);
+        eprintln!("{}", comment::USAGE);
         eprintln!("{}", init::USAGE);
         eprintln!("{}", links::USAGE);
         eprintln!("{}", receipts::USAGE);

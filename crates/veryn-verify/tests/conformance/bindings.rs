@@ -1240,7 +1240,7 @@ pub(super) const CONTEXT_PINS: [(&str, &str); 19] = [
     ),
     (
         "javascript",
-        "54ee69fdda1831ba2b2bac0b48fb34b6a0c95678e74c1d94370ee87601c5fe5a",
+        "43c2088654231a04c50a8c031c07a2138bb785b13d0f2840afdadf8ae461f55a",
     ),
     (
         "kotlin",

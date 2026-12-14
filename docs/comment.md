@@ -1,0 +1,61 @@
+# Render a pull-request comment from a diff
+
+```text
+veryn comment <diff.json> [--out <path>]
+```
+
+`veryn comment` reads one `veryn.diff/0` JSON document written by
+`veryn diff --format json` (see [docs/diff.md](diff.md#json)) and writes a
+deterministic Markdown comment body to stdout or to `--out <path>`. It does
+not run analysis, does not run `veryn diff`, and makes no network requests.
+
+## Output contract
+
+- **Sticky marker**: line 1 is `<!-- veryn-comment v1 -->`, and it appears
+  exactly once in the output. Any occurrence of that exact marker in report
+  text is broken with a space so the marker stays unique.
+- **Headline**: states the clean condition and prints
+  `no lost protections and no new unknowns between these two cold analyses`
+  only when `comparable` and `complete` are true, `policy_attention` and
+  `policy_changed` are false, and there are zero attention items. Otherwise
+  the headline states that the change needs attention, is incomplete, or is
+  not comparable, and the clean sentence never appears.
+- **Policy change**: when `policy_changed` is true, the second section prints
+  `policy changed: base and head were analyzed under different policies`
+  before any list.
+- **Counts**: class counts (`removed`, `added`, `lost`, `gained`,
+  `new_unknown`, `changed`, `unchanged`) are computed from `entries` and are
+  never truncated.
+- **Section order**: Behavior delta (entries whose class is not `unchanged`,
+  grouped by `(action, resource)` with null resources written as plain
+  `(no resource)` outside code spans, showing nonzero class counts in the
+  fixed `Counts` order, sorted by attention count descending, total count
+  descending, action, and resource with null after every string, or `None.`
+  when all entries are unchanged), Needs attention (`lost`, `removed`,
+  `new_unknown`, and `added` unless head is `EstablishedUnderModel`), Gained,
+  Open unknowns (every entry whose head state is `Unknown`, with its causes),
+  Reading order (files with attention items, sorted by attention count
+  descending, then path), and Limits (repeating the document's `comparison`
+  field).
+- **States**: state names (`EstablishedUnderModel`, `StaticCandidate`,
+  `Unknown(<causes>)`, and so on) are printed verbatim and never renamed or
+  summarized.
+- **Untrusted text**: all values taken from the document are rendered as
+  inline code spans with a backtick fence longer than any backtick run in the
+  value, padded with one space when the value starts or ends with a backtick.
+  C0 control characters (including CR, LF, and tab), U+2028, and U+2029 are
+  replaced with a single space. Report text is never placed in a Markdown
+  table.
+- **Size cap**: output is at most 60,000 bytes, valid UTF-8, cut only at line
+  boundaries. A cut list ends with
+  `… and N more (see the full veryn diff JSON)`. The headline, counts, first
+  section header, and limits line are never cut.
+
+## Exit status
+
+| Code | Meaning |
+|---|---|
+| 0 | comment rendered |
+| 64 | usage error; nothing is written to stdout |
+| 65 | unreadable input, invalid JSON, or schema other than `veryn.diff/0`; nothing is written to stdout |
+| 1 | output write error |

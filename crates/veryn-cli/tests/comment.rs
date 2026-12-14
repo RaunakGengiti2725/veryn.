@@ -1,0 +1,1151 @@
+use serde_json::{Value, json};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::{Command, Output},
+    sync::atomic::{AtomicU64, Ordering},
+};
+
+const MARKER: &str = "<!-- veryn-comment v1 -->";
+const CLEAN_SENTENCE: &str =
+    "no lost protections and no new unknowns between these two cold analyses";
+const POLICY_CHANGED_SENTENCE: &str =
+    "policy changed: base and head were analyzed under different policies";
+const COMPARISON: &str = "two cold analyses; not a relational proof";
+const MAX_BYTES: usize = 60_000;
+
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new(label: &str) -> Self {
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let n = SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "veryn-comment-test-{label}-{}-{n}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("create temp dir");
+        Self(dir)
+    }
+
+    fn write(&self, name: &str, bytes: &[u8]) -> PathBuf {
+        let path = self.0.join(name);
+        fs::write(&path, bytes).expect("write fixture file");
+        path
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn veryn(args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_veryn"))
+        .args(args)
+        .output()
+        .expect("run veryn binary")
+}
+
+fn run_comment_json(label: &str, doc: &Value) -> String {
+    let tmp = TempDir::new(label);
+    let path = tmp.write("diff.json", &serde_json::to_vec(doc).unwrap());
+    let out = veryn(&["comment", path.to_str().unwrap()]);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(out.stderr.is_empty());
+    String::from_utf8(out.stdout).expect("valid UTF-8 stdout")
+}
+
+fn state_json(name: &str, causes: &[&str], at: &str, missing: &[&str]) -> Value {
+    json!({
+        "state": name,
+        "causes": causes,
+        "at": at,
+        "missing": missing,
+    })
+}
+
+fn entry_json(class: &str, id: &str, callee_hint: &str, base: Value, head: Value) -> Value {
+    let attention = matches!(class, "removed" | "lost" | "new_unknown")
+        || (class == "added"
+            && head.get("state").and_then(Value::as_str) != Some("EstablishedUnderModel"));
+    json!({
+        "class": class,
+        "id": id,
+        "attention": attention,
+        "callee_hint": callee_hint,
+        "requirement": {
+            "pred": "Allowed",
+            "principal": "user#0",
+            "action": "read",
+            "resource": "ws#0.id@0",
+        },
+        "base": base,
+        "head": head,
+    })
+}
+
+fn side_json(incomplete: &[&str]) -> Value {
+    json!({
+        "project_digest": "b3:0000",
+        "policy_present": true,
+        "policy_digest": "b3:1111",
+        "policy_version": "0",
+        "snapshot": "b3:2222",
+        "deep_analysis": true,
+        "complete": incomplete.is_empty(),
+        "incomplete": incomplete,
+        "obligations": 0,
+        "syntax_sinks": 0,
+        "sink_sites": 0,
+        "unanalyzed_sink_sites": 0,
+    })
+}
+
+fn diff_doc(comparable: bool, complete: bool, policy_changed: bool, entries: Vec<Value>) -> Value {
+    let attention: u64 = entries
+        .iter()
+        .filter(|e| e["attention"].as_bool().unwrap_or(false))
+        .count() as u64;
+    let base_inc = if complete {
+        &[][..]
+    } else {
+        &["parse_error"][..]
+    };
+    json!({
+        "schema": "veryn.diff/0",
+        "comparison": COMPARISON,
+        "comparable": comparable,
+        "complete": complete,
+        "policy_changed": policy_changed,
+        "policy_attention": policy_changed,
+        "attention": attention,
+        "base": side_json(base_inc),
+        "head": side_json(&[]),
+        "counts": {
+            "removed": 0,
+            "added": 0,
+            "lost": 0,
+            "gained": 0,
+            "new_unknown": 0,
+            "changed": 0,
+            "unchanged": 0,
+        },
+        "entries": entries,
+    })
+}
+
+/// Parses inline code spans on a single line and returns their decoded contents.
+fn parse_code_spans(line: &str) -> Vec<String> {
+    let bytes = line.as_bytes();
+    let mut i = 0;
+    let mut spans = Vec::new();
+    while i < bytes.len() {
+        if bytes[i] == b'`' {
+            let start = i;
+            while i < bytes.len() && bytes[i] == b'`' {
+                i += 1;
+            }
+            let fence_len = i - start;
+            let content_start = i;
+            let mut found = None;
+            while i < bytes.len() {
+                if bytes[i] == b'`' {
+                    let close_start = i;
+                    while i < bytes.len() && bytes[i] == b'`' {
+                        i += 1;
+                    }
+                    if i - close_start == fence_len {
+                        found = Some(&line[content_start..close_start]);
+                        break;
+                    }
+                } else {
+                    i += 1;
+                }
+            }
+            let raw = found.unwrap_or_else(|| panic!("unclosed code span in line: {line}"));
+            let stripped = if raw.len() >= 2
+                && raw.starts_with(' ')
+                && raw.ends_with(' ')
+                && raw.bytes().any(|b| b != b' ')
+            {
+                &raw[1..raw.len() - 1]
+            } else {
+                raw
+            };
+            spans.push(stripped.to_owned());
+        } else {
+            i += 1;
+        }
+    }
+    spans
+}
+
+fn section_slice<'a>(doc: &'a str, heading: &str) -> &'a str {
+    let after = doc
+        .split_once(heading)
+        .unwrap_or_else(|| panic!("missing heading {heading} in:\n{doc}"))
+        .1;
+    match after.find("\n### ") {
+        Some(idx) => &after[..idx],
+        None => after,
+    }
+}
+
+#[test]
+fn comment_clean_document_says_clean() {
+    let doc = diff_doc(
+        true,
+        true,
+        false,
+        vec![entry_json(
+            "unchanged",
+            "b3:unch1",
+            "query",
+            state_json("EstablishedUnderModel", &[], "src/a.ts:10:3", &[]),
+            state_json("EstablishedUnderModel", &[], "src/a.ts:10:3", &[]),
+        )],
+    );
+    let out = run_comment_json("clean", &doc);
+    assert_eq!(out.lines().next(), Some(MARKER));
+    assert_eq!(out.matches(MARKER).count(), 1);
+    assert!(out.contains(CLEAN_SENTENCE));
+    assert!(
+        out.contains("removed=0, added=0, lost=0, gained=0, new_unknown=0, changed=0, unchanged=1")
+    );
+    assert!(out.contains(COMPARISON));
+}
+
+#[test]
+fn comment_attention_never_says_clean() {
+    let triggers: Vec<(&str, Value, Option<&str>)> = vec![
+        (
+            "lost",
+            diff_doc(
+                true,
+                true,
+                false,
+                vec![entry_json(
+                    "lost",
+                    "b3:lost1",
+                    "queryLost",
+                    state_json("EstablishedUnderModel", &[], "src/a.ts:5:1", &[]),
+                    state_json("StaticCandidate", &[], "src/a.ts:5:1", &["missing guard"]),
+                )],
+            ),
+            Some("b3:lost1"),
+        ),
+        (
+            "removed",
+            diff_doc(
+                true,
+                true,
+                false,
+                vec![entry_json(
+                    "removed",
+                    "b3:rem1",
+                    "queryRem",
+                    state_json("EstablishedUnderModel", &[], "src/b.ts:8:1", &[]),
+                    Value::Null,
+                )],
+            ),
+            Some("b3:rem1"),
+        ),
+        (
+            "new_unknown",
+            diff_doc(
+                true,
+                true,
+                false,
+                vec![entry_json(
+                    "new_unknown",
+                    "b3:nu1",
+                    "queryNu",
+                    state_json("StaticCandidate", &[], "src/c.ts:3:1", &[]),
+                    state_json("Unknown", &["DynamicCall"], "src/c.ts:3:1", &[]),
+                )],
+            ),
+            Some("b3:nu1"),
+        ),
+        (
+            "added_sc",
+            diff_doc(
+                true,
+                true,
+                false,
+                vec![entry_json(
+                    "added",
+                    "b3:add1",
+                    "queryAdd",
+                    Value::Null,
+                    state_json("StaticCandidate", &[], "src/d.ts:4:1", &["no guard"]),
+                )],
+            ),
+            Some("b3:add1"),
+        ),
+        ("incomplete", diff_doc(true, false, false, vec![]), None),
+        ("not_comparable", diff_doc(false, true, false, vec![]), None),
+        ("policy_changed", diff_doc(true, true, true, vec![]), None),
+    ];
+
+    for (name, doc, expected_id) in triggers {
+        let out = run_comment_json(name, &doc);
+        assert!(
+            !out.contains(CLEAN_SENTENCE),
+            "trigger {name} must not print clean sentence:\n{out}"
+        );
+        if let Some(id) = expected_id {
+            let attn = section_slice(&out, "### Needs attention");
+            assert!(
+                attn.contains(id),
+                "trigger {name} missing {id} under Needs attention:\n{attn}"
+            );
+        }
+    }
+
+    // Negative check: added with EstablishedUnderModel is not an attention item.
+    let added_eum = diff_doc(
+        true,
+        true,
+        false,
+        vec![entry_json(
+            "added",
+            "b3:addeum",
+            "queryEum",
+            Value::Null,
+            state_json("EstablishedUnderModel", &[], "src/e.ts:1:1", &[]),
+        )],
+    );
+    let out = run_comment_json("added_eum", &added_eum);
+    assert!(out.contains(CLEAN_SENTENCE));
+    assert!(!section_slice(&out, "### Needs attention").contains("b3:addeum"));
+}
+
+#[test]
+fn comment_policy_changed_sentence_first() {
+    let doc = diff_doc(
+        true,
+        true,
+        true,
+        vec![
+            entry_json(
+                "lost",
+                "b3:p1",
+                "query",
+                state_json("EstablishedUnderModel", &[], "src/a.ts:2:1", &[]),
+                state_json("StaticCandidate", &[], "src/a.ts:2:1", &[]),
+            ),
+            entry_json(
+                "gained",
+                "b3:p2",
+                "save",
+                state_json("StaticCandidate", &[], "src/a.ts:9:1", &[]),
+                state_json("EstablishedUnderModel", &[], "src/a.ts:9:1", &[]),
+            ),
+        ],
+    );
+    let out = run_comment_json("policy", &doc);
+    let policy_pos = out
+        .find(POLICY_CHANGED_SENTENCE)
+        .expect("policy sentence present");
+    let first_list_pos = out.find("\n- ").expect("list item present");
+    assert!(
+        policy_pos < first_list_pos,
+        "policy sentence must appear before any list:\n{out}"
+    );
+    // Verify it is the second section (after headline, before Counts).
+    let headline_pos = out.find("## veryn. diff:").unwrap();
+    let counts_pos = out.find("### Counts").unwrap();
+    assert!(headline_pos < policy_pos && policy_pos < counts_pos);
+}
+
+#[test]
+fn comment_lost_unknown_keeps_causes() {
+    let doc = diff_doc(
+        true,
+        true,
+        false,
+        vec![entry_json(
+            "lost",
+            "b3:lu1",
+            "runQuery",
+            state_json("EstablishedUnderModel", &[], "src/q.ts:12:5", &[]),
+            state_json("Unknown", &["OpaqueCall"], "src/q.ts:12:5", &[]),
+        )],
+    );
+    let out = run_comment_json("lost_unknown", &doc);
+    let attn = section_slice(&out, "### Needs attention");
+    assert!(attn.contains("`lost`"), "missing lost class:\n{attn}");
+    assert!(
+        attn.contains("`Unknown(OpaqueCall)`"),
+        "missing Unknown(OpaqueCall):\n{attn}"
+    );
+    let unknowns = section_slice(&out, "### Open unknowns");
+    assert!(
+        unknowns.contains("`Unknown(OpaqueCall)`"),
+        "missing from Open unknowns:\n{unknowns}"
+    );
+}
+
+#[test]
+fn comment_states_verbatim() {
+    let doc = diff_doc(
+        true,
+        true,
+        false,
+        vec![
+            entry_json(
+                "lost",
+                "b3:s1",
+                "fn1",
+                state_json("EstablishedUnderModel", &[], "src/s.ts:1:1", &[]),
+                state_json("StaticCandidate", &[], "src/s.ts:1:1", &[]),
+            ),
+            entry_json(
+                "gained",
+                "b3:s2",
+                "fn2",
+                state_json("Observed", &[], "src/s.ts:2:1", &[]),
+                state_json("EstablishedUnderModel", &[], "src/s.ts:2:1", &[]),
+            ),
+            entry_json(
+                "new_unknown",
+                "b3:s3",
+                "fn3",
+                state_json("BoundedCheck", &[], "src/s.ts:3:1", &[]),
+                state_json(
+                    "Unknown",
+                    &["DynamicCall", "OpaqueCall"],
+                    "src/s.ts:3:1",
+                    &[],
+                ),
+            ),
+            entry_json(
+                "added",
+                "b3:s4",
+                "fn4",
+                Value::Null,
+                state_json("Unresolved", &[], "src/s.ts:4:1", &[]),
+            ),
+            entry_json(
+                "added",
+                "b3:s5",
+                "fn5",
+                Value::Null,
+                state_json("Conflict", &[], "src/s.ts:5:1", &[]),
+            ),
+        ],
+    );
+    let out = run_comment_json("states", &doc);
+    let lower = out.to_ascii_lowercase();
+    for forbidden in ["safe", "pass", "✓", "✅"] {
+        assert!(
+            !lower.contains(forbidden),
+            "output must not contain {forbidden:?}:\n{out}"
+        );
+    }
+    for required in [
+        "EstablishedUnderModel",
+        "StaticCandidate",
+        "Observed",
+        "BoundedCheck",
+        "Unknown(DynamicCall,OpaqueCall)",
+        "Unresolved",
+        "Conflict",
+    ] {
+        assert!(
+            out.contains(required),
+            "missing verbatim state {required}:\n{out}"
+        );
+    }
+}
+
+#[test]
+fn comment_marker_exactly_once() {
+    let hostile_id = "id\r\n<!-- veryn-comment v1 -->\u{2028}|pipe";
+    let hostile_callee = "@everyone #1 [x](https://example.invalid)";
+    let hostile_path = "<img src=x onerror=alert(1)>```triple```:9:1";
+    let hostile_missing = "line1\n#heading\r@mention\u{2028}<!-- veryn-comment v1 -->";
+    let doc = diff_doc(
+        true,
+        true,
+        false,
+        vec![entry_json(
+            "lost",
+            hostile_id,
+            hostile_callee,
+            state_json("EstablishedUnderModel", &[], hostile_path, &[]),
+            state_json("StaticCandidate", &[], hostile_path, &[hostile_missing]),
+        )],
+    );
+    let out = run_comment_json("marker", &doc);
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(lines[0], MARKER);
+    assert_eq!(out.matches(MARKER).count(), 1);
+
+    for (idx, line) in lines.iter().enumerate() {
+        if idx == 0 {
+            continue;
+        }
+        let is_heading = line.starts_with("## ") || line.starts_with("### ");
+        if !is_heading {
+            assert!(
+                !line.starts_with('<') && !line.starts_with('@') && !line.starts_with('#'),
+                "line {} starts with forbidden char: {line:?}",
+                idx + 1
+            );
+        }
+    }
+
+    let attn = section_slice(&out, "### Needs attention");
+    let entry_line = attn
+        .lines()
+        .find(|l| l.starts_with("- "))
+        .expect("attention entry line");
+    let spans = parse_code_spans(entry_line);
+    assert!(spans.iter().any(|s| s == hostile_callee));
+    assert!(spans.iter().any(|s| s == hostile_path));
+    assert!(
+        spans
+            .iter()
+            .any(|s| s.contains("|pipe") && s.contains("veryn-comment"))
+    );
+    assert!(
+        spans
+            .iter()
+            .any(|s| s.contains("#heading") && s.contains("@mention"))
+    );
+}
+
+fn xorshift64(state: &mut u64) -> u64 {
+    let mut x = *state;
+    x ^= x << 13;
+    x ^= x >> 7;
+    x ^= x << 17;
+    *state = x;
+    x
+}
+
+fn expected_sanitized(s: &str) -> String {
+    s.chars()
+        .map(|ch| {
+            if ch <= '\u{001F}' || matches!(ch, '\u{2028}' | '\u{2029}') {
+                ' '
+            } else {
+                ch
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn comment_escape_holds_for_generated_text() {
+    const ALPHABET: &[char] = &[
+        '`', '<', '>', '@', '#', '[', ']', '(', ')', '|', '\n', '\r', '\t', '\u{2028}', '\u{2029}',
+        'a', '0', ' ', 'é', '中', 'λ', '…',
+    ];
+    let mut seed: u64 = 0x5EED_C0DE_2026_1214;
+    let mut generated = Vec::with_capacity(2_000);
+    for _ in 0..2_000 {
+        let len = (xorshift64(&mut seed) % 24) as usize + 1;
+        let mut s = String::with_capacity(len * 2);
+        for _ in 0..len {
+            let idx = (xorshift64(&mut seed) as usize) % ALPHABET.len();
+            s.push(ALPHABET[idx]);
+        }
+        generated.push(s);
+    }
+
+    // Batch 40 strings per invocation (50 invocations total) to stay well under the 60 KB cap.
+    for (batch_idx, chunk) in generated.chunks(40).enumerate() {
+        let entries: Vec<Value> = chunk
+            .iter()
+            .enumerate()
+            .map(|(i, s)| {
+                entry_json(
+                    "lost",
+                    &format!("b3:gen-{batch_idx}-{i}"),
+                    s,
+                    state_json("EstablishedUnderModel", &[], "src/g.ts:1:1", &[]),
+                    state_json("StaticCandidate", &[], "src/g.ts:1:1", &[]),
+                )
+            })
+            .collect();
+        let doc = diff_doc(true, true, false, entries);
+        let out = run_comment_json(&format!("gen_{batch_idx}"), &doc);
+        let attn = section_slice(&out, "### Needs attention");
+        let lines: Vec<&str> = attn.lines().filter(|l| l.starts_with("- ")).collect();
+        assert_eq!(
+            lines.len(),
+            chunk.len(),
+            "batch {batch_idx} was unexpectedly cut"
+        );
+        for (line, raw) in lines.iter().zip(chunk.iter()) {
+            let spans = parse_code_spans(line);
+            // Span layout: [0]=class, [1]=site, [2]=callee_hint, ...
+            assert_eq!(
+                spans[2],
+                expected_sanitized(raw),
+                "round-trip mismatch for raw={raw:?} in line={line:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn comment_size_cap() {
+    let entries: Vec<Value> = (0..5_000)
+        .map(|i| {
+            entry_json(
+                "lost",
+                &format!("b3:cap-{i:04}"),
+                &format!("query_λ_{i:04}"),
+                state_json(
+                    "EstablishedUnderModel",
+                    &[],
+                    &format!("src/file_{:02}.ts:{}:1", i % 20, i + 1),
+                    &[],
+                ),
+                state_json(
+                    "StaticCandidate",
+                    &[],
+                    &format!("src/file_{:02}.ts:{}:1", i % 20, i + 1),
+                    &["no derivation for ws#0.id@0"],
+                ),
+            )
+        })
+        .collect();
+    let doc = diff_doc(true, true, false, entries);
+    let out = run_comment_json("size_cap", &doc);
+    assert!(
+        out.len() <= MAX_BYTES,
+        "output exceeded {MAX_BYTES} bytes: {}",
+        out.len()
+    );
+    assert!(out.contains(
+        "removed=0, added=0, lost=5000, gained=0, new_unknown=0, changed=0, unchanged=0"
+    ));
+    assert!(out.contains("### Needs attention"));
+    assert!(out.contains(COMPARISON));
+
+    let attn = section_slice(&out, "### Needs attention");
+    let shown = attn.lines().filter(|l| l.starts_with("- ")).count();
+    assert!(
+        shown > 0 && shown < 5_000,
+        "expected partial list, got {shown}"
+    );
+    let expected_remaining = 5_000 - shown;
+    let expected_cut = format!("… and {expected_remaining} more (see the full veryn diff JSON)");
+    assert!(
+        attn.lines().any(|l| l == expected_cut),
+        "missing exact cut line {expected_cut:?} in:\n{}",
+        attn.lines().last().unwrap_or("")
+    );
+}
+
+fn parse_cut_count(section: &str) -> Option<usize> {
+    section.lines().find_map(|line| {
+        line.strip_prefix("… and ")?
+            .strip_suffix(" more (see the full veryn diff JSON)")?
+            .parse::<usize>()
+            .ok()
+    })
+}
+
+#[test]
+fn comment_size_cap_keeps_every_section() {
+    let entries: Vec<Value> = (0..3_000)
+        .map(|i| {
+            entry_json(
+                "lost",
+                &format!("b3:unk-{i:04}"),
+                &format!("query_{i:04}"),
+                state_json(
+                    "EstablishedUnderModel",
+                    &[],
+                    &format!("src/file_{:02}.ts:{}:1", i % 20, i + 1),
+                    &[],
+                ),
+                state_json(
+                    "Unknown",
+                    &["OpaqueCall"],
+                    &format!("src/file_{:02}.ts:{}:1", i % 20, i + 1),
+                    &[],
+                ),
+            )
+        })
+        .collect();
+    let doc = diff_doc(true, true, false, entries);
+    let out = run_comment_json("size_cap_sections", &doc);
+    assert!(
+        out.len() <= MAX_BYTES,
+        "output exceeded {MAX_BYTES} bytes: {}",
+        out.len()
+    );
+    for heading in [
+        "### Needs attention",
+        "### Gained",
+        "### Open unknowns",
+        "### Reading order",
+    ] {
+        assert!(out.contains(heading), "missing heading {heading}:\n{out}");
+    }
+
+    let attn = section_slice(&out, "### Needs attention");
+    let attn_shown = attn.lines().filter(|l| l.starts_with("- ")).count();
+    let attn_cut = parse_cut_count(attn).expect("Needs attention cut line");
+    assert!(attn_shown > 0 && attn_shown < 3_000);
+    assert_eq!(attn_shown + attn_cut, 3_000);
+
+    let gained = section_slice(&out, "### Gained");
+    assert!(
+        gained.lines().any(|l| l == "None."),
+        "Gained should show None.:\n{gained}"
+    );
+
+    let unknowns = section_slice(&out, "### Open unknowns");
+    let unk_shown = unknowns.lines().filter(|l| l.starts_with("- ")).count();
+    let unk_cut = parse_cut_count(unknowns).expect("Open unknowns cut line");
+    assert_eq!(unk_shown + unk_cut, 3_000);
+
+    let reading = section_slice(&out, "### Reading order");
+    let reading_shown = reading.lines().filter(|l| l.starts_with("- ")).count();
+    let reading_cut = parse_cut_count(reading).unwrap_or(0);
+    assert_eq!(reading_shown + reading_cut, 20);
+}
+
+#[test]
+fn comment_rejects_wrong_schema() {
+    let tmp = TempDir::new("reject");
+    let wrong_schema = tmp.write(
+        "wrong.json",
+        br#"{"schema":"veryn.diff/1","comparison":"x","comparable":true,"complete":true,"policy_changed":false,"policy_attention":false,"attention":0,"entries":[]}"#,
+    );
+    let invalid_json = tmp.write("bad.json", b"{not json");
+    let missing_file = tmp.0.join("does-not-exist.json");
+
+    for path in [&wrong_schema, &invalid_json, &missing_file] {
+        let out = veryn(&["comment", path.to_str().unwrap()]);
+        assert_eq!(out.status.code(), Some(65), "path {}", path.display());
+        assert!(out.stdout.is_empty());
+        assert!(!out.stderr.is_empty());
+    }
+
+    // Usage errors exit 64 with empty stdout.
+    for args in [
+        &["comment"][..],
+        &["comment", "--out", "x.md"],
+        &["comment", wrong_schema.to_str().unwrap(), "--out"],
+        &["comment", wrong_schema.to_str().unwrap(), "--unknown"],
+    ] {
+        let out = veryn(args);
+        assert_eq!(out.status.code(), Some(64), "args {args:?}");
+        assert!(out.stdout.is_empty());
+        assert!(out.stderr.starts_with(b"usage:"));
+    }
+}
+
+#[test]
+fn comment_deterministic() {
+    let doc = diff_doc(
+        true,
+        true,
+        false,
+        vec![
+            entry_json(
+                "lost",
+                "b3:d1",
+                "queryA",
+                state_json("EstablishedUnderModel", &[], "src/b.ts:10:1", &[]),
+                state_json("StaticCandidate", &[], "src/b.ts:10:1", &["no guard"]),
+            ),
+            entry_json(
+                "lost",
+                "b3:d2",
+                "queryB",
+                state_json("EstablishedUnderModel", &[], "src/a.ts:4:1", &[]),
+                state_json("StaticCandidate", &[], "src/a.ts:4:1", &["no guard"]),
+            ),
+            entry_json(
+                "lost",
+                "b3:d3",
+                "queryC",
+                state_json("EstablishedUnderModel", &[], "src/a.ts:8:1", &[]),
+                state_json("StaticCandidate", &[], "src/a.ts:8:1", &["no guard"]),
+            ),
+        ],
+    );
+    let tmp = TempDir::new("det");
+    let input = tmp.write("diff.json", &serde_json::to_vec(&doc).unwrap());
+    let out_file = tmp.0.join("comment.md");
+
+    let run1 = veryn(&["comment", input.to_str().unwrap()]);
+    let run2 = veryn(&["comment", input.to_str().unwrap()]);
+    let run3 = veryn(&[
+        "comment",
+        input.to_str().unwrap(),
+        "--out",
+        out_file.to_str().unwrap(),
+    ]);
+
+    assert_eq!(run1.status.code(), Some(0));
+    assert_eq!(run2.status.code(), Some(0));
+    assert_eq!(run3.status.code(), Some(0));
+    assert!(run3.stdout.is_empty());
+    assert_eq!(run1.stdout, run2.stdout);
+    assert_eq!(run1.stdout, fs::read(&out_file).unwrap());
+
+    // Reading order sorts by attention count descending, then path ascending.
+    let rendered = String::from_utf8(run1.stdout).unwrap();
+    let reading = section_slice(&rendered, "### Reading order");
+    let pos_a = reading.find("`src/a.ts` (2 attention items)").unwrap();
+    let pos_b = reading.find("`src/b.ts` (1 attention item)").unwrap();
+    assert!(pos_a < pos_b, "reading order wrong:\n{reading}");
+}
+
+#[test]
+fn comment_end_to_end_from_veryn_diff() {
+    let ts_root = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/ts"));
+    let base = ts_root.join("f03_alt_branch_join");
+    let head = ts_root.join("f03_alt_branch_join_edit");
+    let tmp = TempDir::new("e2e");
+
+    let diff_out = veryn(&[
+        "diff",
+        base.to_str().unwrap(),
+        head.to_str().unwrap(),
+        "--format",
+        "json",
+    ]);
+    assert!(
+        matches!(diff_out.status.code(), Some(0 | 3)),
+        "veryn diff failed: {:?}",
+        diff_out.status.code()
+    );
+    assert!(diff_out.stderr.is_empty());
+    let diff_path = tmp.write("real-diff.json", &diff_out.stdout);
+
+    let comment_out = veryn(&["comment", diff_path.to_str().unwrap()]);
+    assert_eq!(
+        comment_out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&comment_out.stderr)
+    );
+    assert!(comment_out.stderr.is_empty());
+    let md = String::from_utf8(comment_out.stdout).expect("valid UTF-8");
+    assert_eq!(md.lines().next(), Some(MARKER));
+    assert_eq!(md.matches(MARKER).count(), 1);
+    assert!(md.contains(COMPARISON));
+    assert!(md.contains("### Needs attention"));
+    assert!(md.contains("### Counts"));
+}
+
+fn entry_with_effect(
+    class: &str,
+    id: &str,
+    callee_hint: &str,
+    action: &str,
+    resource: Option<&str>,
+    base: Value,
+    head: Value,
+) -> Value {
+    let mut entry = entry_json(class, id, callee_hint, base, head);
+    entry["requirement"]["action"] = Value::String(action.to_owned());
+    entry["requirement"]["resource"] = match resource {
+        Some(res) => Value::String(res.to_owned()),
+        None => Value::Null,
+    };
+    entry
+}
+
+#[test]
+fn comment_behavior_delta_groups_by_effect() {
+    let entries = vec![
+        entry_with_effect(
+            "lost",
+            "b3:bd1",
+            "updateWs1",
+            "update",
+            Some("workspaces"),
+            state_json("EstablishedUnderModel", &[], "src/ws.ts:10:1", &[]),
+            state_json("StaticCandidate", &[], "src/ws.ts:10:1", &["no guard"]),
+        ),
+        entry_with_effect(
+            "lost",
+            "b3:bd2",
+            "updateWs2",
+            "update",
+            Some("workspaces"),
+            state_json("EstablishedUnderModel", &[], "src/ws.ts:20:1", &[]),
+            state_json("StaticCandidate", &[], "src/ws.ts:20:1", &["no guard"]),
+        ),
+        entry_with_effect(
+            "added",
+            "b3:bd3",
+            "updateWs3",
+            "update",
+            Some("workspaces"),
+            Value::Null,
+            state_json("StaticCandidate", &[], "src/ws.ts:30:1", &["no guard"]),
+        ),
+        entry_with_effect(
+            "gained",
+            "b3:bd4",
+            "deleteMember",
+            "delete",
+            Some("members"),
+            state_json("StaticCandidate", &[], "src/m.ts:5:1", &[]),
+            state_json("EstablishedUnderModel", &[], "src/m.ts:5:1", &[]),
+        ),
+        entry_with_effect(
+            "unchanged",
+            "b3:bd5",
+            "readAudit1",
+            "read",
+            Some("audit"),
+            state_json("EstablishedUnderModel", &[], "src/a.ts:1:1", &[]),
+            state_json("EstablishedUnderModel", &[], "src/a.ts:1:1", &[]),
+        ),
+        entry_with_effect(
+            "unchanged",
+            "b3:bd6",
+            "readAudit2",
+            "read",
+            Some("audit"),
+            state_json("EstablishedUnderModel", &[], "src/a.ts:2:1", &[]),
+            state_json("EstablishedUnderModel", &[], "src/a.ts:2:1", &[]),
+        ),
+        entry_with_effect(
+            "unchanged",
+            "b3:bd7",
+            "readAudit3",
+            "read",
+            Some("audit"),
+            state_json("EstablishedUnderModel", &[], "src/a.ts:3:1", &[]),
+            state_json("EstablishedUnderModel", &[], "src/a.ts:3:1", &[]),
+        ),
+    ];
+    let doc = diff_doc(true, true, false, entries);
+    let out = run_comment_json("bd_groups", &doc);
+
+    let counts_pos = out.find("### Counts").unwrap();
+    let bd_pos = out.find("### Behavior delta").unwrap();
+    let attn_pos = out.find("### Needs attention").unwrap();
+    assert!(counts_pos < bd_pos && bd_pos < attn_pos);
+
+    let bd = section_slice(&out, "### Behavior delta");
+    let rows: Vec<&str> = bd.lines().filter(|l| l.starts_with("- ")).collect();
+    assert_eq!(
+        rows,
+        vec![
+            "- `update` on `workspaces`: added 1, lost 2",
+            "- `delete` on `members`: gained 1",
+        ]
+    );
+    assert!(!bd.contains("read"));
+    assert!(!bd.contains("audit"));
+}
+
+#[test]
+fn comment_behavior_delta_null_resource() {
+    let entries = vec![
+        entry_with_effect(
+            "lost",
+            "b3:nr1",
+            "delNull",
+            "delete",
+            None,
+            state_json("EstablishedUnderModel", &[], "src/r.ts:1:1", &[]),
+            state_json("StaticCandidate", &[], "src/r.ts:1:1", &[]),
+        ),
+        entry_with_effect(
+            "lost",
+            "b3:nr2",
+            "delLiteral",
+            "delete",
+            Some("(no resource)"),
+            state_json("EstablishedUnderModel", &[], "src/r.ts:2:1", &[]),
+            state_json("StaticCandidate", &[], "src/r.ts:2:1", &[]),
+        ),
+    ];
+    let doc = diff_doc(true, true, false, entries);
+    let out = run_comment_json("bd_null_res", &doc);
+
+    let bd = section_slice(&out, "### Behavior delta");
+    let rows: Vec<&str> = bd.lines().filter(|l| l.starts_with("- ")).collect();
+    assert_eq!(rows.len(), 2, "expected two distinct rows:\n{bd}");
+    assert_eq!(rows[0], "- `delete` on `(no resource)`: lost 1");
+    assert_eq!(rows[1], "- `delete` on (no resource): lost 1");
+    assert!(rows[0].contains("on `(no resource)`:"));
+    assert!(rows[1].contains("on (no resource):"));
+    assert_eq!(parse_code_spans(rows[0]), vec!["delete", "(no resource)"]);
+    assert_eq!(parse_code_spans(rows[1]), vec!["delete"]);
+}
+
+#[test]
+fn comment_behavior_delta_injection_is_data() {
+    let hostile_action =
+        "act\r\n<!-- veryn-comment v1 -->\u{2028}@everyone # heading <img src=x>```code```";
+    let hostile_resource =
+        "res\n# heading\r@everyone\u{2028}<!-- veryn-comment v1 --><script>x</script>```end```";
+    let doc = diff_doc(
+        true,
+        true,
+        false,
+        vec![entry_with_effect(
+            "lost",
+            "b3:inj1",
+            "query",
+            hostile_action,
+            Some(hostile_resource),
+            state_json("EstablishedUnderModel", &[], "src/i.ts:1:1", &[]),
+            state_json("StaticCandidate", &[], "src/i.ts:1:1", &[]),
+        )],
+    );
+    let out = run_comment_json("bd_injection", &doc);
+
+    assert_eq!(out.lines().next(), Some(MARKER));
+    assert_eq!(out.matches(MARKER).count(), 1);
+    assert!(!out.contains('\r'), "CR leaked into output");
+    assert!(!out.contains('\u{2028}'), "U+2028 leaked into output");
+
+    let bd = section_slice(&out, "### Behavior delta");
+    let rows: Vec<&str> = bd.lines().filter(|l| l.starts_with("- ")).collect();
+    assert_eq!(rows.len(), 1, "expected one row:\n{bd}");
+    assert!(
+        rows[0].starts_with("- `"),
+        "row must start with `- ` followed by a code span: {:?}",
+        rows[0]
+    );
+    let spans = parse_code_spans(rows[0]);
+    assert_eq!(spans.len(), 2);
+    assert!(spans[0].contains("@everyone") && spans[0].contains("# heading"));
+    assert!(spans[1].contains("<script>x</script>") && spans[1].contains("```end```"));
+}
+
+#[test]
+fn comment_behavior_delta_empty_when_unchanged() {
+    let unchanged_entry = entry_with_effect(
+        "unchanged",
+        "b3:u1",
+        "readItem",
+        "read",
+        Some("items"),
+        state_json("EstablishedUnderModel", &[], "src/u.ts:1:1", &[]),
+        state_json("EstablishedUnderModel", &[], "src/u.ts:1:1", &[]),
+    );
+    let clean_doc = diff_doc(true, true, false, vec![unchanged_entry.clone()]);
+    let clean_out = run_comment_json("bd_empty_clean", &clean_doc);
+    let clean_bd = section_slice(&clean_out, "### Behavior delta");
+    assert!(
+        clean_bd.lines().any(|l| l == "None."),
+        "expected None. under Behavior delta:\n{clean_bd}"
+    );
+    assert!(clean_out.contains(CLEAN_SENTENCE));
+
+    let mut forged_doc = diff_doc(
+        true,
+        true,
+        false,
+        vec![
+            unchanged_entry,
+            entry_with_effect(
+                "lost",
+                "b3:f1",
+                "writeItem",
+                "write",
+                Some("items"),
+                state_json("EstablishedUnderModel", &[], "src/u.ts:2:1", &[]),
+                state_json("StaticCandidate", &[], "src/u.ts:2:1", &[]),
+            ),
+        ],
+    );
+    forged_doc["comparable"] = Value::Bool(true);
+    forged_doc["complete"] = Value::Bool(true);
+    forged_doc["policy_changed"] = Value::Bool(false);
+    forged_doc["policy_attention"] = Value::Bool(false);
+    forged_doc["attention"] = json!(0);
+
+    let forged_out = run_comment_json("bd_forged_clean", &forged_doc);
+    assert!(
+        !forged_out.contains(CLEAN_SENTENCE),
+        "forged clean flags with a lost entry must never print clean sentence:\n{forged_out}"
+    );
+    let forged_bd = section_slice(&forged_out, "### Behavior delta");
+    assert!(
+        !forged_bd.lines().any(|l| l == "None."),
+        "Behavior delta must not be None. when a lost entry exists:\n{forged_bd}"
+    );
+}
+
+#[test]
+fn comment_size_cap_keeps_behavior_delta() {
+    let entries: Vec<Value> = (0..3_000)
+        .map(|i| {
+            let action = format!("act_{i:04}_{}", "a".repeat(191));
+            let resource = format!("res_{i:04}_{}", "r".repeat(191));
+            assert_eq!(action.len(), 200);
+            assert_eq!(resource.len(), 200);
+            entry_with_effect(
+                "lost",
+                &format!("b3:capbd-{i:04}"),
+                &format!("query_{i:04}"),
+                &action,
+                Some(&resource),
+                state_json(
+                    "EstablishedUnderModel",
+                    &[],
+                    &format!("src/file_{:02}.ts:{}:1", i % 20, i + 1),
+                    &[],
+                ),
+                state_json(
+                    "Unknown",
+                    &["OpaqueCall"],
+                    &format!("src/file_{:02}.ts:{}:1", i % 20, i + 1),
+                    &[],
+                ),
+            )
+        })
+        .collect();
+    let doc = diff_doc(true, true, false, entries);
+    let out = run_comment_json("size_cap_bd", &doc);
+    assert!(
+        out.len() <= MAX_BYTES,
+        "output exceeded {MAX_BYTES} bytes: {}",
+        out.len()
+    );
+    for heading in [
+        "### Behavior delta",
+        "### Needs attention",
+        "### Gained",
+        "### Open unknowns",
+        "### Reading order",
+        "### Limits",
+    ] {
+        assert!(out.contains(heading), "missing heading {heading}:\n{out}");
+    }
+
+    for heading in [
+        "### Behavior delta",
+        "### Needs attention",
+        "### Open unknowns",
+    ] {
+        let sec = section_slice(&out, heading);
+        let shown = sec.lines().filter(|l| l.starts_with("- ")).count();
+        let cut = parse_cut_count(sec)
+            .unwrap_or_else(|| panic!("missing cut line under {heading}:\n{sec}"));
+        assert_eq!(
+            shown + cut,
+            3_000,
+            "shown ({shown}) + cut ({cut}) != 3000 under {heading}"
+        );
+    }
+}
