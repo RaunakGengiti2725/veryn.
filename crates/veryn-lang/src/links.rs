@@ -6,6 +6,7 @@ mod go;
 mod java;
 mod paths;
 mod php;
+pub mod rpc;
 mod ruby;
 mod wave1;
 
