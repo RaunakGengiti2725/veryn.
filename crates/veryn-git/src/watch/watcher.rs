@@ -18,6 +18,10 @@ use crate::overlay::LinkTargets;
 /// Longest path, in bytes, an event may name. A longer one is unusable.
 pub const MAX_PATH_BYTES: usize = 4096;
 
+/// Most events one poll takes. A source that still has more is treated as one that
+/// lost events.
+const MAX_EVENTS_PER_POLL: usize = 65_536;
+
 /// The bounds of a [`Watcher`]. Passing one lowers the reliability; nothing grows
 /// beyond it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -236,17 +240,25 @@ impl Watcher {
         Ok(())
     }
 
-    /// Takes in every event the source has waiting.
+    /// Takes in every event the source has waiting, up to a fixed number. A source
+    /// with more than that leaves the watcher `Degraded`, so the next reconcile is a
+    /// full capture.
     ///
     /// When the source is empty, the number it will give its next event is compared
     /// with the number the watcher expects: a difference means the last events were
     /// lost, which no later event has shown yet.
     pub fn poll(&mut self, source: &mut dyn ChangeSource) {
         self.source_root = source.watched_root();
-        // shortcut: trusts the source to run dry (both sources here are bounded
-        // queues); add a per-poll limit if an unbounded source ever exists.
-        while let Some(event) = source.next_event() {
+        let mut taken = 0;
+        while taken < MAX_EVENTS_PER_POLL
+            && let Some(event) = source.next_event()
+        {
             self.observe(event);
+            taken += 1;
+        }
+        if taken == MAX_EVENTS_PER_POLL {
+            self.degrade(DegradedReason::Overflow);
+            return;
         }
         if let (Some(expected), Some(next)) = (self.next_sequence, source.next_sequence())
             && expected != next
@@ -260,8 +272,9 @@ impl Watcher {
     ///
     /// `now` is the current time of the clock that stamps files, taken before the call.
     /// While `Trusted`, only the pending paths are read, unless one of them needs a
-    /// full capture or [`WatchLimits::max_trusted_reconciles`] is reached. In every
-    /// other state the root is captured in full.
+    /// full capture, the root is another directory than the one captured, or
+    /// [`WatchLimits::max_trusted_reconciles`] is reached. In every other state the
+    /// root is captured in full.
     ///
     /// An error is that of the full capture. The tracked state then stays as it was
     /// and the reliability is `Unknown(RescanFailed)`.
@@ -270,11 +283,12 @@ impl Watcher {
         if self.partial_reconciles >= self.limits.max_trusted_reconciles {
             self.degrade(DegradedReason::StalenessBound);
         }
-        self.check_root();
+        let moved = self.check_root();
         // The policy file is capture's to read, and an event for it may never come (a
         // save by rename is reported under the temporary name, a rewrite in place
         // perhaps not at all). So its bytes are compared with the captured ones.
-        if self.reliability != Reliability::Trusted
+        if moved
+            || self.reliability != Reliability::Trusted
             || !refresh::policy_matches(&self.target(), &self.tracked)
         {
             return self.full(clock);
@@ -309,8 +323,9 @@ impl Watcher {
     /// Compares the root with the one of the last full capture. Another directory at
     /// the root's path means a source that started before the change has been
     /// watching a directory that is no longer the root: it counts as failed until it
-    /// starts again.
-    fn check_root(&mut self) {
+    /// starts again. Says whether the root is another directory: the tracked state
+    /// is then of the old one, whatever the source says.
+    fn check_root(&mut self) -> bool {
         let root = refresh::root_identity(&self.target());
         let moved = self.reconciled && root != self.captured_root;
         // A source that says what it watches is believed only while that is the root.
@@ -320,6 +335,7 @@ impl Watcher {
         if elsewhere || (moved && self.source_root.is_none() && !self.started_since_capture) {
             self.fail_source();
         }
+        moved
     }
 
     /// A live source turns out not to be one for this root.

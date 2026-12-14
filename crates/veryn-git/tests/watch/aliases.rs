@@ -675,3 +675,95 @@ fn a_tracked_item_missing_from_a_directory_on_the_way_hands_over() {
     rig.changed("DIR/sub/c.ts");
     assert_eq!(summary(&full(&mut rig).changes), ["+DIR/sub/c.ts", "-dir"]);
 }
+
+/// X2. A write through a tracked symlink to a directory, then the symlink is removed.
+/// Both events name paths that are gone; the file that changed is reported by neither.
+#[test]
+fn an_absent_path_below_a_tracked_symlink_hands_over() {
+    let mut rig = Rig::trusted("x2", &[("src/a.py", "a = 1\n")]);
+    symlink("src", rig.root().join("lnk")).unwrap();
+    rig.changed("lnk");
+    assert_eq!(summary(&full(&mut rig).changes), ["+lnk"]);
+
+    rig.write("lnk/a.py", "a = 2\n");
+    fs::remove_file(rig.root().join("lnk")).unwrap();
+    rig.changed("lnk/a.py");
+    rig.changed("lnk");
+    assert_eq!(summary(&full(&mut rig).changes), ["-lnk", "~src/a.py"]);
+}
+
+/// X1. A tracked symlink to a directory is renamed to a path through itself: it
+/// lands on the file behind it, and both paths of the rename are absent afterwards.
+#[test]
+fn a_tracked_symlink_renamed_through_itself_hands_over() {
+    let mut rig = Rig::trusted("x1", &[("src/a.py", "a = 1\n")]);
+    let lnk = rig.root().join("lnk");
+    symlink("src", &lnk).unwrap();
+    rig.changed("lnk");
+    assert_eq!(summary(&full(&mut rig).changes), ["+lnk"]);
+
+    fs::rename(&lnk, lnk.join("a.py")).unwrap();
+    rig.source.push(SourceEvent::Renamed {
+        from: lnk.clone(),
+        to: lnk.join("a.py"),
+    });
+    assert_eq!(summary(&full(&mut rig).changes), ["-lnk", "~src/a.py"]);
+}
+
+/// B1. A tracked file is replaced by a directory, and the only event is for a path
+/// below it that no longer exists, one level down or three.
+#[test]
+fn an_absent_path_below_a_tracked_file_hands_over() {
+    for below in ["x.tmp", "e/f/x.tmp"] {
+        let mut rig = Rig::trusted("b1", &[("d", "a file\n"), ("b.py", "b = 1\n")]);
+        fs::remove_file(rig.root().join("d")).unwrap();
+        let reported = format!("d/{below}");
+        fs::create_dir_all(rig.root().join(&reported).parent().unwrap()).unwrap();
+        rig.changed(&reported);
+        assert_eq!(summary(&full(&mut rig).changes), ["-d"]);
+    }
+}
+
+/// C1. A symlink to a listed directory lies below an excluded directory, and a write
+/// through it is reported under a path that passes through the symlink.
+#[test]
+fn a_write_through_a_symlinked_directory_below_an_excluded_directory_hands_over() {
+    let files = [("src/a.py", "a = 1\n"), ("target/keep.bin", "built\n")];
+    let mut rig = Rig::trusted("c1", &files);
+    symlink("../src", rig.root().join("target/sub")).unwrap();
+    rig.changed("target/sub");
+    assert!(rig.reconcile().changes.is_empty());
+    assert_fresh(&rig.watcher);
+
+    rig.write("target/sub/a.py", "a = 2\n");
+    rig.changed("target/sub/a.py");
+    assert_eq!(summary(&full(&mut rig).changes), ["~src/a.py"]);
+}
+
+/// H3. The root is swapped for another directory, and the next poll is of a source
+/// for the new directory that never said `Started` and whose numbering happens to
+/// fit. Nothing about the source shows the swap; the root's identity does.
+#[test]
+fn a_swapped_root_is_captured_anew_whatever_the_source_says() {
+    use veryn_git::watch::QueueSource;
+    let rig = Rig::cold("h3", &[("a.py", "a = 1\n")], WatchLimits::default());
+    let root = rig.root().to_path_buf();
+    let mut watcher = Watcher::new(&root, policy(), options(), WatchLimits::default()).unwrap();
+    let mut source = QueueSource::watching(64, &root);
+    source.push(SourceEvent::Started);
+    watcher.poll(&mut source);
+    assert_eq!(
+        watcher.reconcile(later()).unwrap().reliability,
+        Reliability::Trusted
+    );
+
+    fs::rename(&root, rig.beside("moved")).unwrap();
+    crate::support::write(&root, "b.py", "b = 1\n");
+    let mut other = QueueSource::watching(64, &root);
+    other.lose();
+    watcher.poll(&mut other);
+    let found = watcher.reconcile(later()).unwrap();
+    assert_eq!(found.scan, Scan::Full);
+    assert_eq!(summary(&found.changes), ["-a.py", "+b.py"]);
+    assert_fresh(&watcher);
+}

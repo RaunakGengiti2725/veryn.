@@ -9,9 +9,9 @@
 //! - a segment resolves without being listed under exactly its bytes (another case
 //!   or Unicode normal form), or a segment on the way is a symlink or a file;
 //! - the path is a directory, unless excluded and tracked as such; or lies below a
-//!   tracked non-directory; or below an excluded directory that is not tracked, or
-//!   is there another way to a listed file (a second hard link, a symlink into the
-//!   root);
+//!   tracked non-directory, whether or not it exists; or below an excluded directory
+//!   that is not tracked, or passes through a symlink there, or is there another way
+//!   to a listed file (a second hard link, a symlink into the root);
 //! - the path is anything but a regular file with one name that is not the policy
 //!   file, or it cannot be read.
 //!
@@ -249,7 +249,21 @@ pub(super) fn paths(
     let mut found = BTreeMap::new();
     let mut racy = BTreeSet::new();
     for path in pending {
-        match walk.to(path)? {
+        let seen = walk.to(path)?;
+        // A tracked entry where this path needs a directory: the event that replaced
+        // or removed it never arrived, so what it was, or led to, is unknown. The
+        // same holds for a tracked excluded directory above a file that is listed.
+        let listed = matches!(seen, Seen::Entry { .. });
+        let above = path.as_str().match_indices('/').map(|(end, _)| end);
+        for dir in above.filter_map(|end| path.as_str().get(..end)) {
+            let dir = CapturedPath::from_bytes(dir.as_bytes());
+            if tracked.snapshot.entries().contains_key(&dir)
+                || (listed && tracked.snapshot.excluded_dirs().contains(&dir))
+            {
+                return None;
+            }
+        }
+        match seen {
             Seen::Unchanged => {}
             Seen::Absent(prefix) => {
                 cleared.insert(prefix);
@@ -258,17 +272,6 @@ pub(super) fn paths(
                 entry,
                 racy: still_racy,
             } => {
-                // A tracked item where this entry needs a directory: the event that
-                // replaced it never arrived, so its subtree is unknown.
-                let above = path.as_str().match_indices('/').map(|(end, _)| end);
-                for dir in above.filter_map(|end| path.as_str().get(..end)) {
-                    let dir = CapturedPath::from_bytes(dir.as_bytes());
-                    if tracked.snapshot.entries().contains_key(&dir)
-                        || tracked.snapshot.excluded_dirs().contains(&dir)
-                    {
-                        return None;
-                    }
-                }
                 cleared.insert(path.as_str().to_owned());
                 found.insert(CapturedPath::from_bytes(path.as_str().as_bytes()), entry);
                 if still_racy {
@@ -380,7 +383,18 @@ impl Walk<'_> {
                         && (leads_to_file_in_root(self.target.root, &leaf)
                             || fs::symlink_metadata(&leaf)
                                 .is_ok_and(|m| m.file_type().is_file() && has_other_names(&m)));
-                    return (listed && !another_way).then_some(Seen::Unchanged);
+                    // Nor may it pass through a symlink: that can lead to a listed
+                    // directory.
+                    let mut below = next;
+                    let mut through_link = false;
+                    while let Some(segment) = segments.next() {
+                        if segments.peek().is_some() {
+                            below.push(segment);
+                            through_link |= fs::symlink_metadata(&below)
+                                .is_ok_and(|m| m.file_type().is_symlink());
+                        }
+                    }
+                    return (listed && !another_way && !through_link).then_some(Seen::Unchanged);
                 }
                 if last {
                     // A directory: its subtree is unknown.

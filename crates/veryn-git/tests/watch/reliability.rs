@@ -625,3 +625,33 @@ fn an_unreadable_directory_is_an_error() {
     assert!(recovered.changes.is_empty());
     assert_eq!(recovered.reliability, Reliability::Trusted);
 }
+
+/// A source that always has another event: a poll takes a bounded number and leaves
+/// the rest to a full capture.
+#[test]
+fn a_source_that_never_runs_dry_does_not_hold_a_poll_forever() {
+    struct Endless(u64);
+    impl ChangeSource for Endless {
+        fn next_event(&mut self) -> Option<Sequenced> {
+            self.0 += 1;
+            Some(Sequenced {
+                sequence: self.0,
+                event: SourceEvent::Changed(PathBuf::from("src/app.ts")),
+            })
+        }
+        fn next_sequence(&self) -> Option<u64> {
+            None
+        }
+        fn watched_root(&self) -> Option<veryn_git::watch::RootIdentity> {
+            None
+        }
+    }
+    let mut rig = Rig::trusted("endless", &FILES);
+    let mut endless = Endless(0);
+    rig.watcher.poll(&mut endless);
+    assert_eq!(
+        rig.watcher.reliability(),
+        degraded(DegradedReason::Overflow)
+    );
+    assert_eq!(rig.reconcile().scan, Scan::Full);
+}
