@@ -19,6 +19,10 @@ pub enum GitError {
     /// root, or it could not be started.
     #[error("cannot run git: {0}")]
     GitUnavailable(io::ErrorKind),
+    /// The only `git` on `PATH` is inside the capture root, where the repository could
+    /// have put it, so it is not run.
+    #[error("git was found only inside the capture root, and is not run from there")]
+    GitInsideRoot,
     /// The installed git is older than 2.45, or its version cannot be read.
     #[error("git 2.45 or newer is required")]
     UnsupportedGit,
@@ -29,6 +33,9 @@ pub enum GitError {
         /// What was being read.
         operation: &'static str,
     },
+    /// The `HEAD` tree has more entries than capture lists.
+    #[error("the HEAD tree has more entries than capture accepts")]
+    TreeTooLarge,
     /// A git command printed more than this crate keeps in memory.
     #[error("git printed more output than capture accepts")]
     OutputTooLarge,
@@ -41,15 +48,19 @@ pub enum GitError {
     /// The root is inside a repository but is not the top of its worktree.
     #[error("capture root is not the top of a git worktree")]
     NotWorktreeRoot,
-    /// The git directory of this worktree is not its own: `.git` is a symlink or names
-    /// another repository, or it is a linked worktree the named repository does not
-    /// point back to. A submodule's worktree is refused for the same reason.
+    /// The git directory of this worktree is not provably its own: `.git` is a symlink
+    /// or names another repository, it is a linked worktree the named repository does
+    /// not point back to, or `HEAD`, the configuration or a ref is a symlink or a
+    /// special file. A submodule's worktree is refused for the same reason.
     #[error("the git directory of this worktree lies outside it")]
     ExternalGitDir,
-    /// Objects could come from another repository: the object directory is not a real
-    /// directory of this repository, or it lists alternates.
+    /// Objects could come from another repository: something in the object directory
+    /// is a symlink or a special file, or it lists alternates.
     #[error("the object store borrows from outside this repository")]
     ExternalObjectStore,
+    /// The git directory holds more entries than are checked for symlinks.
+    #[error("the git directory has too many entries to check")]
+    GitDirTooLarge,
     /// `HEAD` names neither a commit nor a branch that does not exist yet.
     #[error("HEAD cannot be resolved to a commit")]
     UnreadableHead,

@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use veryn_git::{GitCapture, GitError, Runtime};
 
-use crate::support::{Sandbox, options, policy, write};
+use crate::support::{Sandbox, options, policy, script, write};
 
 fn repository(sandbox: &Sandbox) -> PathBuf {
     let root = sandbox.init("r");
@@ -37,13 +37,8 @@ fn real_git_directory() -> PathBuf {
 
 /// An executable named `git` that records that it ran.
 fn plant(path: &Path, sentinel: &Path) {
-    let script = format!("#!/bin/sh\necho ran >> '{}'\nexit 1\n", sentinel.display());
-    write(
-        path.parent().unwrap(),
-        path.file_name().unwrap().to_str().unwrap(),
-        script,
-    );
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    let body = format!("echo ran >> '{}'\nexit 1", sentinel.display());
+    script(path, &body);
 }
 
 /// A repository that ships its own `git`, at its top and in `node_modules/.bin`.
@@ -77,10 +72,16 @@ fn a_git_program_inside_the_repository_is_never_run() {
         Some(root.clone().into()),
         Some(join(&[bin.as_os_str(), root.as_os_str()])),
     ];
-    for path in unavailable {
+    for (index, path) in unavailable.into_iter().enumerate() {
+        // The last two name the repository's own directories by absolute path.
+        let expected = if index < 5 {
+            GitError::GitUnavailable(io::ErrorKind::NotFound)
+        } else {
+            GitError::GitInsideRoot
+        };
         assert_eq!(
             capture_with(&root, &with(path.clone())).unwrap_err(),
-            GitError::GitUnavailable(io::ErrorKind::NotFound),
+            expected,
             "{path:?}"
         );
     }
@@ -119,32 +120,39 @@ fn alive(pid: u32) -> bool {
     listed.status.success()
 }
 
-/// Captures with short deadlines and checks the two things every hang test needs: the
-/// call came back, and no git process it started is still there.
-fn bounded(root: &Path) -> Result<GitCapture, GitError> {
+/// Runs a capture and returns its result with the ids of the git processes it
+/// started, after checking that none of them is still there.
+fn traced(root: &Path, runtime: Runtime) -> (Result<GitCapture, GitError>, Vec<u32>) {
     let spawned = Arc::new(Mutex::new(Vec::new()));
     let runtime = Runtime {
-        command_deadline: Duration::from_secs(3),
-        listing_deadline: Duration::from_secs(3),
-        blob_deadline: Duration::from_secs(3),
         spawned: Some(Arc::clone(&spawned)),
-        ..Runtime::from_environment()
+        ..runtime
     };
-    let started = Instant::now();
     let result = capture_with(root, &runtime);
-    assert!(started.elapsed() < Duration::from_secs(60), "capture hung");
-    let spawned = spawned.lock().unwrap();
-    assert!(!spawned.is_empty());
-    for pid in spawned.iter() {
+    let spawned = spawned.lock().unwrap().clone();
+    for pid in &spawned {
         assert!(!alive(*pid), "git process {pid} was left behind");
     }
-    result
+    (result, spawned)
+}
+
+/// Deadlines short enough to wait out in a test. Only for captures that are expected
+/// to time out: a slow machine can then only make the expected thing happen.
+fn impatient() -> Runtime {
+    Runtime {
+        command_deadline: Duration::from_secs(2),
+        listing_deadline: Duration::from_secs(2),
+        blob_deadline: Duration::from_secs(2),
+        ..Runtime::from_environment()
+    }
 }
 
 #[track_caller]
-fn assert_timeout(result: Result<GitCapture, GitError>) {
-    let error = result.unwrap_err();
-    assert!(matches!(error, GitError::Timeout { .. }), "{error:?}");
+fn assert_timeout(result: Result<GitCapture, GitError>, operation: &str) {
+    match result {
+        Err(GitError::Timeout { operation: timed }) => assert_eq!(timed, operation),
+        other => panic!("{other:?}"),
+    }
 }
 
 fn object_file(sandbox: &Sandbox, root: &Path, name: &str) -> PathBuf {
@@ -153,25 +161,52 @@ fn object_file(sandbox: &Sandbox, root: &Path, name: &str) -> PathBuf {
     root.join(".git/objects").join(&id[..2]).join(&id[2..])
 }
 
-/// Git opens each of these files and blocks forever on a FIFO with no writer. Every
-/// one must end as a typed timeout with the process killed and reaped.
+/// A FIFO where git expects a file would make git wait forever. Everywhere the
+/// layout check looks, a FIFO is refused by its type before any git process starts,
+/// and without being opened.
 #[test]
-fn a_fifo_for_head_times_out() {
-    let sandbox = Sandbox::new("fifo-head");
+fn a_fifo_in_the_git_directory_is_refused_before_git_runs() {
+    let sandbox = Sandbox::new("fifo-refused");
     let root = repository(&sandbox);
-    assert!(bounded(&root).is_ok());
-    fifo(&root.join(".git/HEAD"));
-    assert_timeout(bounded(&root));
+    let (clean, spawned) = traced(&root, Runtime::from_environment());
+    assert!(clean.is_ok() && !spawned.is_empty());
+    sandbox.git(&root, &["branch", "side"]);
+
+    let refused = |path: PathBuf, expected: GitError| {
+        let saved = fs::read(&path).ok();
+        fifo(&path);
+        let (result, spawned) = traced(&root, Runtime::from_environment());
+        assert_eq!(result.unwrap_err(), expected, "{}", path.display());
+        assert_eq!(spawned, [0_u32; 0], "git ran for {}", path.display());
+        fs::remove_file(&path).unwrap();
+        if let Some(saved) = saved {
+            fs::write(&path, saved).unwrap();
+        }
+        assert!(capture_with(&root, &Runtime::from_environment()).is_ok());
+    };
+    for file in [
+        "HEAD",
+        "config",
+        "packed-refs",
+        "refs/heads/main",
+        "refs/heads/side",
+    ] {
+        refused(root.join(".git").join(file), GitError::ExternalGitDir);
+    }
+    for object in ["HEAD:src/app.ts", "HEAD^{tree}", "HEAD"] {
+        refused(
+            object_file(&sandbox, &root, object),
+            GitError::ExternalObjectStore,
+        );
+    }
+    refused(
+        root.join(".git/objects/pack/pack-0.pack"),
+        GitError::ExternalObjectStore,
+    );
 }
 
-#[test]
-fn a_fifo_for_the_configuration_times_out() {
-    let sandbox = Sandbox::new("fifo-config");
-    let root = repository(&sandbox);
-    fifo(&root.join(".git/config"));
-    assert_timeout(bounded(&root));
-}
-
+/// A file named by `include.path` can be anywhere, so the layout check cannot see
+/// it. Git blocks on the FIFO; the deadline ends the capture, and the process.
 #[test]
 fn a_fifo_for_an_included_configuration_times_out() {
     let sandbox = Sandbox::new("fifo-include");
@@ -182,48 +217,15 @@ fn a_fifo_for_an_included_configuration_times_out() {
         &["config", "include.path", included.to_str().unwrap()],
     );
     fifo(&included);
-    assert_timeout(bounded(&root));
-}
-
-#[test]
-fn a_fifo_for_a_branch_ref_times_out() {
-    let sandbox = Sandbox::new("fifo-ref");
-    let root = repository(&sandbox);
-    fifo(&root.join(".git/refs/heads/main"));
-    assert_timeout(bounded(&root));
-}
-
-#[test]
-fn a_fifo_for_packed_refs_times_out() {
-    let sandbox = Sandbox::new("fifo-packed");
-    let root = repository(&sandbox);
-    sandbox.git(&root, &["pack-refs", "--all"]);
-    assert!(!root.join(".git/refs/heads/main").exists());
-    fifo(&root.join(".git/packed-refs"));
-    assert_timeout(bounded(&root));
-}
-
-#[test]
-fn a_fifo_for_a_blob_times_out() {
-    let sandbox = Sandbox::new("fifo-blob");
-    let root = repository(&sandbox);
-    fifo(&object_file(&sandbox, &root, "HEAD:src/app.ts"));
-    assert_timeout(bounded(&root));
-}
-
-#[test]
-fn a_fifo_for_a_tree_or_commit_times_out() {
-    let sandbox = Sandbox::new("fifo-tree");
-    let root = repository(&sandbox);
-    let tree = object_file(&sandbox, &root, "HEAD^{tree}");
-    let saved = fs::read(&tree).unwrap();
-    fifo(&tree);
-    assert_timeout(bounded(&root));
-    fs::remove_file(&tree).unwrap();
-    fs::write(&tree, saved).unwrap();
-    assert!(bounded(&root).is_ok());
-    fifo(&object_file(&sandbox, &root, "HEAD"));
-    assert_timeout(bounded(&root));
+    let started = Instant::now();
+    let (result, spawned) = traced(&root, impatient());
+    assert!(
+        matches!(result, Err(GitError::Timeout { .. })),
+        "{result:?}"
+    );
+    // `git version` reads no configuration and finishes; the next command blocks.
+    assert_eq!(spawned.len(), 2);
+    assert!(started.elapsed() < Duration::from_secs(60), "capture hung");
 }
 
 /// A directory holding a program named `git` with the given shell body, and a
@@ -232,8 +234,7 @@ fn fake_git(sandbox: &Sandbox, name: &str, body: &str) -> Runtime {
     let real = real_git_directory();
     let directory = sandbox.path(&format!("fake-{name}"));
     let body = body.replace("REAL", &format!("'{}'", real.join("git").display()));
-    write(&directory, "git", format!("#!/bin/sh\n{body}\n"));
-    fs::set_permissions(directory.join("git"), fs::Permissions::from_mode(0o755)).unwrap();
+    script(&directory.join("git"), &body);
     Runtime {
         path: Some(std::env::join_paths([directory, real]).unwrap()),
         ..Runtime::from_environment()
@@ -267,6 +268,13 @@ fn an_old_or_unreadable_git_version_is_refused() {
             "{version:?}"
         );
     }
+    // A good version printed by a command that failed is not believed.
+    let failing = "echo 'git version 2.54.0'\n    exit 1";
+    let runtime = git_except(&sandbox, "failing", "version", failing);
+    assert_eq!(
+        capture_with(&root, &runtime).unwrap_err(),
+        GitError::UnsupportedGit
+    );
     // The same wrapper reporting the minimum is accepted.
     let runtime = git_except(&sandbox, "minimum", "version", "echo 'git version 2.45.0'");
     assert!(capture_with(&root, &runtime).is_ok());
@@ -482,5 +490,222 @@ fn the_calling_environment_does_not_reach_git() {
     assert!(
         !broken_home.status.success(),
         "the broken configuration was never live"
+    );
+}
+
+/// A process that closes its output and stays is still bound by the deadline.
+#[test]
+fn a_process_that_closes_its_output_and_stays_times_out() {
+    let sandbox = Sandbox::new("closed-output");
+    let root = repository(&sandbox);
+    let stay = "exec 1>&-\n    exec /bin/sleep 30";
+    let runtime = Runtime {
+        path: git_except(&sandbox, "stay", "symbolic-ref", stay).path,
+        ..impatient()
+    };
+    let started = Instant::now();
+    let (result, _) = traced(&root, runtime);
+    assert_timeout(result, "symbolic-ref");
+    // Well before the process would have ended by itself.
+    assert!(started.elapsed() < Duration::from_secs(20));
+}
+
+/// Each kind of command runs under its own deadline: the listing under the listing
+/// deadline, a short command under the command deadline, a blob under the blob
+/// deadline. In each case the other deadlines are far away, so only the right one
+/// can end the capture this soon.
+#[test]
+fn each_kind_of_command_has_its_own_deadline() {
+    let sandbox = Sandbox::new("deadlines");
+    let root = repository(&sandbox);
+    let far = Duration::from_secs(3600);
+    let near = Duration::from_secs(2);
+    let patient = Runtime {
+        command_deadline: far,
+        listing_deadline: far,
+        blob_deadline: far,
+        ..Runtime::from_environment()
+    };
+    let cases = [
+        (
+            "ls-tree",
+            "ls-tree",
+            Runtime {
+                listing_deadline: near,
+                ..patient.clone()
+            },
+        ),
+        (
+            "symbolic-ref",
+            "symbolic-ref",
+            Runtime {
+                command_deadline: near,
+                ..patient.clone()
+            },
+        ),
+        (
+            "cat-file",
+            "cat-file",
+            Runtime {
+                blob_deadline: near,
+                ..patient.clone()
+            },
+        ),
+    ];
+    for (subcommand, operation, runtime) in cases {
+        let runtime = Runtime {
+            path: git_except(&sandbox, subcommand, subcommand, "exec /bin/sleep 30").path,
+            ..runtime
+        };
+        let started = Instant::now();
+        let (result, _) = traced(&root, runtime);
+        assert_timeout(result, operation);
+        // Well before the process would have ended by itself.
+        assert!(started.elapsed() < Duration::from_secs(20), "{subcommand}");
+    }
+}
+
+/// Git's own `PATH` holds only the absolute entries outside the root, each once.
+#[test]
+fn git_is_given_only_the_kept_path_entries() {
+    let sandbox = Sandbox::new("child-path");
+    let root = repository(&sandbox);
+    let record = sandbox.path("recorded-path");
+    let body = format!(
+        "printf '%s' \"$PATH\" > '{}'\nexec REAL \"$@\"",
+        record.display()
+    );
+    let fake = fake_git(&sandbox, "record", &body);
+    let fake_dir = sandbox.path("fake-record");
+    let real = fs::canonicalize(real_git_directory()).unwrap();
+    plant(&root.join("bin/git"), &sandbox.path("sentinel"));
+
+    let mixed = std::env::join_paths([
+        Path::new(""),
+        Path::new("."),
+        Path::new("relative/bin"),
+        &root.join("bin"),
+        &fake_dir,
+        &sandbox.path("does-not-exist"),
+        &real,
+        &fake_dir,
+    ])
+    .unwrap();
+    let runtime = Runtime {
+        path: Some(mixed),
+        ..fake
+    };
+    assert!(capture_with(&root, &runtime).is_ok());
+    let expected = std::env::join_paths([&fake_dir, &real]).unwrap();
+    assert_eq!(
+        fs::read_to_string(&record).unwrap(),
+        expected.to_str().unwrap()
+    );
+    assert!(!sandbox.path("sentinel").exists());
+}
+
+/// Entries that hold something named `git` that is not a usable program are passed
+/// over, and a link to a program inside the repository is not followed into it.
+#[test]
+fn unusable_git_entries_are_skipped() {
+    let sandbox = Sandbox::new("unusable-git");
+    let root = repository(&sandbox);
+    let sentinel = sandbox.path("sentinel");
+    plant(&root.join("tools/git"), &sentinel);
+    let real = real_git_directory();
+
+    let not_executable = sandbox.path("not-executable");
+    write(&not_executable, "git", "#!/bin/sh\nexit 1\n");
+    fs::set_permissions(
+        not_executable.join("git"),
+        fs::Permissions::from_mode(0o644),
+    )
+    .unwrap();
+    let directory = sandbox.path("directory");
+    fs::create_dir_all(directory.join("git")).unwrap();
+    let link = sandbox.path("link");
+    fs::create_dir(&link).unwrap();
+    std::os::unix::fs::symlink(root.join("tools/git"), link.join("git")).unwrap();
+    let dangling = sandbox.path("dangling");
+    fs::create_dir(&dangling).unwrap();
+    std::os::unix::fs::symlink(sandbox.path("nowhere"), dangling.join("git")).unwrap();
+
+    let expected = capture_with(&root, &Runtime::from_environment()).unwrap();
+    let with = |directories: &[&Path]| Runtime {
+        path: Some(std::env::join_paths(directories).unwrap()),
+        ..Runtime::from_environment()
+    };
+    let skipped = [&not_executable, &directory, &link, &dangling];
+    let mut all: Vec<&Path> = skipped.iter().map(|path| path.as_path()).collect();
+    all.push(&real);
+    assert_eq!(capture_with(&root, &with(&all)).unwrap(), expected);
+
+    // Without a usable git behind them: nothing is found, and when the only git is
+    // one inside the root (directly or through the link), the error says so.
+    assert_eq!(
+        capture_with(&root, &with(&[&not_executable, &directory, &dangling])).unwrap_err(),
+        GitError::GitUnavailable(io::ErrorKind::NotFound)
+    );
+    for inside in [link.as_path(), &root.join("tools")] {
+        assert_eq!(
+            capture_with(&root, &with(&[&not_executable, inside])).unwrap_err(),
+            GitError::GitInsideRoot
+        );
+    }
+    assert!(!sentinel.exists(), "a git program from the repository ran");
+}
+
+/// A tree of a few small objects that names a hundred million paths. The listing is
+/// cut off by counting entries as they arrive, long before a byte or time bound.
+#[test]
+fn a_tree_bomb_is_refused_by_counting_entries() {
+    let sandbox = Sandbox::new("tree-bomb");
+    let root = repository(&sandbox);
+    let blob = sandbox.git(&root, &["rev-parse", "HEAD:src/app.ts"]);
+    let mut level = blob.trim().to_owned();
+    let mut kind = ("100644", "blob");
+    for _ in 0..4 {
+        let records: String = (0..100)
+            .map(|n| format!("{} {} {level}\tn{n:02}\0", kind.0, kind.1))
+            .collect();
+        let tree = sandbox.git_with_input(&root, &["mktree", "-z"], records.as_bytes());
+        level = String::from_utf8(tree.stdout).unwrap().trim().to_owned();
+        kind = ("040000", "tree");
+    }
+    let commit = sandbox.git(&root, &["commit-tree", &level, "-m", "bomb"]);
+    sandbox.git(&root, &["update-ref", "refs/heads/main", commit.trim()]);
+
+    let bounded = |max_tree_entries| Runtime {
+        max_tree_entries,
+        ..Runtime::from_environment()
+    };
+    // Far below the documented bound, so the test is quick; the bound works the same
+    // way at any size, and git needs seconds per million entries.
+    let started = Instant::now();
+    for max in [0, 1, 5000] {
+        let (result, _) = traced(&root, bounded(max));
+        assert_eq!(result.unwrap_err(), GitError::TreeTooLarge, "{max}");
+    }
+    assert!(started.elapsed() < veryn_git::LISTING_DEADLINE / 4);
+
+    // The bound is exact: a tree of 100 entries passes at 100 and not at 99.
+    let records: String = (0..100)
+        .map(|n| format!("100644 blob {}\tn{n:02}.md\0", blob.trim()))
+        .collect();
+    let tree = sandbox.git_with_input(&root, &["mktree", "-z"], records.as_bytes());
+    let tree = String::from_utf8(tree.stdout).unwrap();
+    let commit = sandbox.git(&root, &["commit-tree", tree.trim(), "-m", "hundred"]);
+    sandbox.git(&root, &["update-ref", "refs/heads/main", commit.trim()]);
+    assert_eq!(
+        capture_with(&root, &bounded(99)).unwrap_err(),
+        GitError::TreeTooLarge
+    );
+    assert_eq!(
+        capture_with(&root, &bounded(100))
+            .unwrap()
+            .base()
+            .entries()
+            .len(),
+        100
     );
 }

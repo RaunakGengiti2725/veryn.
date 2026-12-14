@@ -336,3 +336,55 @@ fn a_policy_spelled_in_another_case_keeps_a_clean_checkout_clean() {
         assert!(captured.base().entries().contains_key(&key("Policy.toml")));
     }
 }
+
+/// `HEAD` has `policy.toml`; on disk the file is renamed to `POLICY.TOML`.
+///
+/// The base is built from git objects alone: it holds the policy under the requested
+/// path whatever the worktree spells. What the worktree then is depends on the
+/// filesystem. Where case is folded, `policy.toml` still opens that file, directory
+/// capture reads it as the policy and lists nothing for it, so the snapshot is the
+/// base and the overlay is empty: a rename that only changes the case of the policy
+/// file is invisible to analysis. Where case is not folded, the policy is gone: a
+/// tombstone for `policy.toml` and a replacement for the new entry `POLICY.TOML`.
+#[test]
+fn the_base_policy_does_not_depend_on_the_worktree_spelling() {
+    let sandbox = Sandbox::new("policy-rename");
+    let folds = case_insensitive(&sandbox.path(""));
+    let root = sandbox.init("r");
+    write(&root, "policy.toml", "version = 1\n");
+    write(&root, "src/app.ts", "export {};\n");
+    sandbox.commit_all(&root, "tree");
+    let before = git_capture(&root);
+    assert_eq!(&**before.base().policy().unwrap().text(), "version = 1\n");
+
+    std::fs::rename(root.join("policy.toml"), root.join("renaming")).unwrap();
+    std::fs::rename(root.join("renaming"), root.join("POLICY.TOML")).unwrap();
+
+    let after = git_capture(&root);
+    assert_same(after.base(), before.base());
+    assert_same(after.snapshot(), &directory(&root));
+    assert_same(
+        &after.overlay().apply(after.base()).unwrap(),
+        after.snapshot(),
+    );
+    let replaced: Vec<_> = after
+        .overlay()
+        .replacements()
+        .keys()
+        .map(|p| p.as_str())
+        .collect();
+    let tombstones: Vec<_> = after
+        .overlay()
+        .tombstones()
+        .iter()
+        .map(|p| p.as_str())
+        .collect();
+    if folds {
+        assert!(after.overlay().is_empty(), "{:?}", after.overlay());
+        assert_same(after.snapshot(), before.snapshot());
+    } else {
+        assert_eq!(tombstones, ["policy.toml"]);
+        assert_eq!(replaced, ["POLICY.TOML"]);
+        assert_eq!(after.snapshot().policy(), None);
+    }
+}

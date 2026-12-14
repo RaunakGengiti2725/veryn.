@@ -335,6 +335,11 @@ fn commit_tree(sandbox: &Sandbox, root: &Path, tree: &str) {
 
 /// A committed symlink whose text is longer than the bound: listed, with no text, and
 /// its blob is not read into the capture.
+///
+/// The rule that two unknown link texts are never assumed equal is not exercised
+/// here: it needs a worktree link over the bound, which macOS cannot create (link
+/// text is limited to about 1 KiB there). The overlay unit test
+/// `link_text_alone_makes_a_replacement` is what pins that rule.
 #[test]
 fn a_committed_symlink_over_the_text_bound_has_no_text() {
     let sandbox = Sandbox::new("long-link");

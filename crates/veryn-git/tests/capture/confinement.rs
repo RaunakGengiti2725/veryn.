@@ -4,8 +4,9 @@ use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::{Arc, Mutex};
 
-use veryn_git::{GitCapture, GitError};
+use veryn_git::{GitCapture, GitError, Runtime};
 
 use crate::support::{Sandbox, key, options, policy, write};
 
@@ -198,4 +199,269 @@ fn a_submodule_worktree_is_not_a_capture_root() {
         GitError::ExternalGitDir
     );
     assert!(capture(&root).is_ok());
+}
+
+/// Captures and returns the result with the number of git processes started.
+fn counted(root: &Path) -> (Result<GitCapture, GitError>, usize) {
+    let spawned = Arc::new(Mutex::new(Vec::new()));
+    let runtime = Runtime {
+        spawned: Some(Arc::clone(&spawned)),
+        ..Runtime::from_environment()
+    };
+    let result = veryn_git::project_with(root, &policy(), &options(), &runtime);
+    let count = spawned.lock().unwrap().len();
+    (result, count)
+}
+
+/// The victim: a repository with `secret.ts`, its objects packed.
+fn victim(sandbox: &Sandbox) -> PathBuf {
+    let victim = other(sandbox);
+    sandbox.git(&victim, &["repack", "-a", "-d", "-q"]);
+    victim
+}
+
+/// Removes whatever is at `link` and makes it a symlink to `target`.
+fn relink(target: &Path, link: &Path) {
+    match fs::symlink_metadata(link) {
+        Ok(meta) if meta.is_dir() => fs::remove_dir_all(link).unwrap(),
+        Ok(_) => fs::remove_file(link).unwrap(),
+        Err(_) => {}
+    }
+    symlink(target, link).unwrap();
+}
+
+/// A fresh attacker repository with one file of its own, changed by `plant`, must be
+/// refused with `expected` before any git process runs.
+fn refused(label: &str, expected: GitError, plant: &dyn Fn(&Path, &Path)) {
+    let sandbox = Sandbox::new(label);
+    let victim = victim(&sandbox);
+    let root = sandbox.init("r");
+    write(&root, "own.ts", "export const own = 1;\n");
+    sandbox.commit_all(&root, "own");
+    let (clean, ran) = counted(&root);
+    assert!(clean.is_ok() && ran > 0);
+
+    plant(&root.join(".git"), &victim.join(".git"));
+    let (result, ran) = counted(&root);
+    // An error, so no base exists that could hold `secret.ts`; and git never read
+    // the other repository, because it never ran.
+    assert_eq!(result.unwrap_err(), expected, "{label}");
+    assert_eq!(ran, 0, "{label}");
+}
+
+/// The reported case: the pack directory and a branch ref are symlinks into another
+/// repository, which made its tree the base.
+#[test]
+fn a_symlinked_pack_directory_and_ref_are_refused() {
+    refused("link-pack-ref", GitError::ExternalGitDir, &|git, theirs| {
+        relink(&theirs.join("objects/pack"), &git.join("objects/pack"));
+        relink(
+            &theirs.join("refs/heads/main"),
+            &git.join("refs/heads/main"),
+        );
+    });
+    // Each half alone is refused too.
+    refused(
+        "link-pack",
+        GitError::ExternalObjectStore,
+        &|git, theirs| {
+            relink(&theirs.join("objects/pack"), &git.join("objects/pack"));
+        },
+    );
+    refused("link-ref", GitError::ExternalGitDir, &|git, theirs| {
+        relink(
+            &theirs.join("refs/heads/main"),
+            &git.join("refs/heads/main"),
+        );
+    });
+}
+
+#[test]
+fn symlinks_anywhere_below_objects_are_refused() {
+    let foreign = GitError::ExternalObjectStore;
+    refused("link-fanout", foreign.clone(), &|git, theirs| {
+        fs::create_dir_all(theirs.join("objects/ab")).unwrap();
+        relink(&theirs.join("objects/ab"), &git.join("objects/ab"));
+    });
+    refused("link-pack-file", foreign.clone(), &|git, theirs| {
+        for entry in fs::read_dir(theirs.join("objects/pack")).unwrap() {
+            let entry = entry.unwrap();
+            relink(
+                &entry.path(),
+                &git.join("objects/pack").join(entry.file_name()),
+            );
+        }
+    });
+    refused("link-loose", foreign.clone(), &|git, theirs| {
+        fs::create_dir_all(git.join("objects/cd")).unwrap();
+        relink(
+            &theirs.join("HEAD"),
+            &git.join("objects/cd").join("e".repeat(38)),
+        );
+    });
+    refused("link-info", foreign.clone(), &|git, theirs| {
+        relink(&theirs.join("objects/info"), &git.join("objects/info"));
+    });
+    refused("link-relative", foreign.clone(), &|git, _| {
+        relink(
+            Path::new("../../../other/.git/objects/pack"),
+            &git.join("objects/pack"),
+        );
+    });
+    refused("link-inward", foreign, &|git, _| {
+        // Even a link that stays inside the repository: nothing here is a link.
+        fs::create_dir_all(git.join("objects/elsewhere")).unwrap();
+        relink(Path::new("elsewhere"), &git.join("objects/pack"));
+    });
+}
+
+#[test]
+fn symlinked_refs_head_and_configuration_are_refused() {
+    let external = GitError::ExternalGitDir;
+    refused("link-refs", external.clone(), &|git, theirs| {
+        relink(&theirs.join("refs"), &git.join("refs"));
+    });
+    refused("link-heads", external.clone(), &|git, theirs| {
+        relink(&theirs.join("refs/heads"), &git.join("refs/heads"));
+    });
+    refused("link-heads-relative", external.clone(), &|git, _| {
+        relink(
+            Path::new("../../../other/.git/refs/heads"),
+            &git.join("refs/heads"),
+        );
+    });
+    refused("link-packed-refs", external.clone(), &|git, theirs| {
+        fs::write(theirs.join("packed-refs"), "").unwrap();
+        relink(&theirs.join("packed-refs"), &git.join("packed-refs"));
+    });
+    refused("link-head", external.clone(), &|git, theirs| {
+        relink(&theirs.join("HEAD"), &git.join("HEAD"));
+    });
+    refused("link-config", external.clone(), &|git, theirs| {
+        relink(&theirs.join("config"), &git.join("config"));
+    });
+    refused("link-config-worktree", external, &|git, theirs| {
+        relink(&theirs.join("config"), &git.join("config.worktree"));
+    });
+}
+
+/// The one symlink that is accepted: `HEAD` as old repositories wrote a symbolic ref,
+/// a link whose text is the ref name.
+#[test]
+fn a_legacy_symbolic_ref_head_is_accepted() {
+    let sandbox = Sandbox::new("legacy-head");
+    let root = repository(&sandbox);
+    let clean = capture(&root).unwrap();
+    relink(Path::new("refs/heads/main"), &root.join(".git/HEAD"));
+    assert_eq!(capture(&root).unwrap(), clean);
+}
+
+/// The back-pointer of a linked worktree must name exactly `<root>/.git`, in a small
+/// regular file.
+#[test]
+fn a_back_pointer_that_names_something_else_is_refused() {
+    let sandbox = Sandbox::new("back-pointer");
+    let root = repository(&sandbox);
+    let linked = linked(&sandbox, &root);
+    let pointer = root.join(".git/worktrees/linked/gitdir");
+    let genuine = fs::read_to_string(&pointer).unwrap();
+    assert!(capture(&linked).is_ok());
+
+    let variants = [
+        format!("{}\n", linked.join("other").display()),
+        format!("{}\n", linked.display()),
+        format!("{}\n", root.join(".git").display()),
+        format!("{}/.git\n{}", linked.display(), "x".repeat(8192)),
+        format!("{}{}/.git\n", "/".repeat(8192), linked.display()),
+        String::new(),
+    ];
+    for text in variants {
+        fs::write(&pointer, &text).unwrap();
+        let (result, ran) = counted(&linked);
+        assert_eq!(
+            result.unwrap_err(),
+            GitError::ExternalGitDir,
+            "{:.60?}",
+            text
+        );
+        assert_eq!(ran, 0);
+    }
+    fs::write(&pointer, genuine).unwrap();
+    assert!(capture(&linked).is_ok());
+}
+
+const RELATIVE_ROOT: &str = "VERYN_GIT_TEST_RELATIVE_ROOT";
+
+/// The second half of the test below, run in a process started in another working
+/// directory. Run on its own it has nothing to check.
+#[test]
+fn relative_worktree_child() {
+    let Some(root) = std::env::var_os(RELATIVE_ROOT) else {
+        return;
+    };
+    let captured = capture(Path::new(&root)).unwrap();
+    assert!(captured.overlay().is_empty());
+    assert!(captured.base().entries().contains_key(&key("src/app.ts")));
+}
+
+/// A linked worktree made with `worktree.useRelativePaths` has relative pointers in
+/// both directions. They are relative to the files holding them, so the worktree is
+/// accepted whatever the working directory of the capturing process. The working
+/// directory of a test process is shared state, so the capture is repeated in child
+/// processes started elsewhere.
+#[test]
+fn a_linked_worktree_with_relative_pointers_is_accepted_from_any_directory() {
+    let sandbox = Sandbox::new("relative-worktree");
+    let version = sandbox.git(&sandbox.path(""), &["version"]);
+    let mut numbers = version
+        .trim_start_matches("git version ")
+        .split(|c: char| !c.is_ascii_digit())
+        .map(|number| number.parse::<u32>().unwrap_or(0));
+    let version = (numbers.next().unwrap_or(0), numbers.next().unwrap_or(0));
+    if version < (2, 48) {
+        eprintln!(
+            "SKIPPED a_linked_worktree_with_relative_pointers_is_accepted_from_any_directory: \
+             git {version:?} cannot create relative worktree pointers (needs 2.48)"
+        );
+        return;
+    }
+    let root = repository(&sandbox);
+    let linked = sandbox.path("linked");
+    sandbox.git(
+        &root,
+        &[
+            "-c",
+            "worktree.useRelativePaths=true",
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "side",
+            linked.to_str().unwrap(),
+        ],
+    );
+    let admin = root.join(".git/worktrees/linked");
+    let pointer = fs::read_to_string(admin.join("gitdir")).unwrap();
+    assert!(Path::new(pointer.trim()).is_relative(), "{pointer}");
+    assert!(
+        fs::read_to_string(linked.join(".git"))
+            .unwrap()
+            .contains("gitdir: ../")
+    );
+
+    assert!(capture(&linked).unwrap().overlay().is_empty());
+    for directory in [admin.as_path(), &sandbox.path(""), &root, Path::new("/")] {
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "confinement::relative_worktree_child"])
+            .current_dir(directory)
+            .env(RELATIVE_ROOT, &linked)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "from {}:\n{stdout}",
+            directory.display()
+        );
+    }
 }

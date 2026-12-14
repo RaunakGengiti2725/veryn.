@@ -242,12 +242,8 @@ fn a_corrupt_index_does_not_matter() {
 /// An executable script that creates `marker` when run, then fails without reading
 /// its input, so no git command waits on it.
 fn marker_script(path: &Path, marker: &Path) {
-    write(
-        path.parent().unwrap(),
-        path.file_name().unwrap().to_str().unwrap(),
-        format!("#!/bin/sh\necho ran >> '{}'\nexit 1\n", marker.display()),
-    );
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    let body = format!("echo ran >> '{}'\nexit 1", marker.display());
+    crate::support::script(path, &body);
 }
 
 /// A repository whose configuration names a program everywhere git accepts one, each

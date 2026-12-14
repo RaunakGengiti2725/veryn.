@@ -23,9 +23,16 @@ pub(crate) const MINIMUM_VERSION: (u32, u32) = (2, 45);
 /// Output bound of commands that print a few short lines.
 pub(crate) const SHORT_OUTPUT: u64 = 64 * 1024;
 
-/// Output bound of a recursive tree listing. Around a hundred bytes per entry, so this
-/// is room for millions of files; a repository past it is refused, not truncated.
-pub(crate) const LISTING_OUTPUT: u64 = 512 * 1024 * 1024;
+/// Output bound of a recursive tree listing: [`MAX_TREE_ENTRIES`] entries of 128
+/// bytes each (64 of fixed fields with a SHA-256 name, and room for a long path). A
+/// listing past it is refused, not truncated.
+pub(crate) const LISTING_OUTPUT: u64 = 128 * MAX_TREE_ENTRIES;
+
+/// Most entries of the `HEAD` tree that are listed. A tree with more is refused as
+/// [`GitError::TreeTooLarge`] as soon as the count is passed, without reading the
+/// rest. The count is of work, not time: a few small tree objects that reference each
+/// other can name billions of paths, and git would print them all.
+pub const MAX_TREE_ENTRIES: u64 = 1_000_000;
 
 #[cfg(windows)]
 const EMPTY_CONFIG: &str = "NUL";
@@ -96,6 +103,8 @@ pub struct Runtime {
     pub listing_deadline: Duration,
     /// Deadline of one blob round-trip.
     pub blob_deadline: Duration,
+    /// Most tree entries listed; [`MAX_TREE_ENTRIES`] outside tests.
+    pub max_tree_entries: u64,
     /// When set, receives the process id of every git process started.
     pub spawned: Option<Arc<Mutex<Vec<u32>>>>,
 }
@@ -108,6 +117,7 @@ impl Runtime {
             command_deadline: COMMAND_DEADLINE,
             listing_deadline: LISTING_DEADLINE,
             blob_deadline: BLOB_DEADLINE,
+            max_tree_entries: MAX_TREE_ENTRIES,
             spawned: None,
         }
     }
@@ -217,45 +227,56 @@ impl Git {
         args: &[&str],
         bound: Bound,
     ) -> Result<Finished, GitError> {
-        let (max_output, deadline) = match bound {
-            Bound::Short => (SHORT_OUTPUT, self.runtime.command_deadline),
-            Bound::Listing => (LISTING_OUTPUT, self.runtime.listing_deadline),
-        };
-        self.run_within(operation, args, max_output, deadline)
+        match bound {
+            Bound::Short => self.run_within(
+                operation,
+                args,
+                Limits {
+                    bytes: SHORT_OUTPUT,
+                    records: None,
+                },
+                self.runtime.command_deadline,
+            ),
+            Bound::Listing => self.run_within(
+                operation,
+                args,
+                Limits {
+                    bytes: LISTING_OUTPUT,
+                    records: Some(self.runtime.max_tree_entries),
+                },
+                self.runtime.listing_deadline,
+            ),
+        }
     }
 
     fn run_within(
         &self,
         operation: &'static str,
         args: &[&str],
-        max_output: u64,
+        limits: Limits,
         deadline: Duration,
     ) -> Result<Finished, GitError> {
-        let expires = Instant::now() + deadline;
+        // A deadline too far away to represent is no deadline.
+        let expires = Instant::now().checked_add(deadline);
         let mut child = self.spawn(self.command().args(args).stdout(Stdio::piped()))?;
         let pipe = child.0.stdout.take().ok_or_else(broken_pipe)?;
 
         // The read happens on a helper thread so this one can give up at the deadline.
-        // Killing the child closes the pipe, which ends the helper.
+        // Killing the child closes the pipe, which ends the helper; it is not joined,
+        // because a process that inherited the pipe could keep it open.
         let (sender, receiver) = mpsc::channel();
         thread::Builder::new()
             .spawn(move || {
-                let mut stdout = Vec::new();
-                let read = pipe
-                    .take(max_output.saturating_add(1))
-                    .read_to_end(&mut stdout);
-                let _ = sender.send(read.map(|_| stdout));
+                let _ = sender.send(read_limited(pipe, limits));
             })
             .map_err(unavailable)?;
         let stdout = match receiver.recv_timeout(deadline) {
-            Ok(Ok(stdout)) => stdout,
+            Ok(Ok(stdout)) => stdout?,
             Ok(Err(error)) => return Err(unavailable(error)),
             Err(_) => return Err(GitError::Timeout { operation }),
         };
-        if stdout.len() as u64 > max_output {
-            return Err(GitError::OutputTooLarge);
-        }
-        // Output has ended; the exit normally follows at once.
+        // Output has ended; the exit normally follows at once, but a process can close
+        // its output and stay, so the deadline still applies.
         loop {
             if let Some(status) = child.0.try_wait().map_err(unavailable)? {
                 return Ok(Finished {
@@ -263,7 +284,7 @@ impl Git {
                     stdout,
                 });
             }
-            if Instant::now() >= expires {
+            if expires.is_some_and(|expires| Instant::now() >= expires) {
                 return Err(GitError::Timeout { operation });
             }
             thread::sleep(Duration::from_millis(1));
@@ -301,6 +322,42 @@ impl Git {
             (Some(0), Some(version)) if version >= MINIMUM_VERSION => Ok(()),
             _ => Err(GitError::UnsupportedGit),
         }
+    }
+}
+
+/// How much of a command's output is kept.
+#[derive(Debug, Clone, Copy)]
+struct Limits {
+    /// Most bytes; more is [`GitError::OutputTooLarge`].
+    bytes: u64,
+    /// Most NUL-terminated records, when counted; more is [`GitError::TreeTooLarge`].
+    records: Option<u64>,
+}
+
+/// Reads `pipe` to its end, stopping with an error as soon as a limit is passed, so
+/// a flood is refused after little more than the limit instead of being buffered.
+fn read_limited(mut pipe: impl Read, limits: Limits) -> io::Result<Result<Vec<u8>, GitError>> {
+    let mut output = Vec::new();
+    let mut records = 0_u64;
+    let mut chunk = vec![0_u8; 64 * 1024];
+    loop {
+        let read = match pipe.read(&mut chunk) {
+            Ok(0) => return Ok(Ok(output)),
+            Ok(read) => read,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        };
+        let bytes = chunk.get(..read).unwrap_or(&chunk);
+        if let Some(most) = limits.records {
+            records += bytes.iter().filter(|&&byte| byte == 0).count() as u64;
+            if records > most {
+                return Ok(Err(GitError::TreeTooLarge));
+            }
+        }
+        if (output.len() + bytes.len()) as u64 > limits.bytes {
+            return Ok(Err(GitError::OutputTooLarge));
+        }
+        output.extend_from_slice(bytes);
     }
 }
 
@@ -408,6 +465,7 @@ fn read_answer(stdout: &mut impl BufRead, header: &[u8], size: u64) -> Option<Ve
 fn resolve(root: &Path, path: Option<&OsStr>) -> Result<(PathBuf, OsString), GitError> {
     let mut kept = Vec::new();
     let mut program = None;
+    let mut inside_root = false;
     for directory in path.map(std::env::split_paths).into_iter().flatten() {
         if !directory.is_absolute() {
             continue;
@@ -416,33 +474,48 @@ fn resolve(root: &Path, path: Option<&OsStr>) -> Result<(PathBuf, OsString), Git
         let Ok(directory) = fs::canonicalize(&directory) else {
             continue;
         };
+        let candidate = directory.join(GIT_FILE_NAME);
         if directory.starts_with(root) {
+            inside_root |= fs::metadata(&candidate).is_ok_and(|meta| meta.is_file());
             continue;
         }
         if program.is_none() {
-            let candidate = directory.join(GIT_FILE_NAME);
-            if is_program_outside(&candidate, root) {
-                program = Some(candidate);
+            match classify_program(&candidate, root) {
+                Program::Usable => program = Some(candidate),
+                Program::InsideRoot => inside_root = true,
+                Program::Unusable => {}
             }
         }
         if !kept.contains(&directory) {
             kept.push(directory);
         }
     }
-    let program = program.ok_or(GitError::GitUnavailable(io::ErrorKind::NotFound))?;
+    let program = program.ok_or(if inside_root {
+        GitError::GitInsideRoot
+    } else {
+        GitError::GitUnavailable(io::ErrorKind::NotFound)
+    })?;
     let path = std::env::join_paths(kept)
         .map_err(|_| GitError::GitUnavailable(io::ErrorKind::InvalidInput))?;
     Ok((program, path))
 }
 
-/// Whether `candidate` is, after following links, an executable regular file that is
-/// not inside `root`.
-fn is_program_outside(candidate: &Path, root: &Path) -> bool {
+/// What a `git` found in a `PATH` directory is.
+enum Program {
+    /// An executable regular file outside the capture root, after following links.
+    Usable,
+    /// An executable regular file that resolves inside the capture root.
+    InsideRoot,
+    /// Missing, a directory, or not executable.
+    Unusable,
+}
+
+fn classify_program(candidate: &Path, root: &Path) -> Program {
     let Ok(real) = fs::canonicalize(candidate) else {
-        return false;
+        return Program::Unusable;
     };
     let Ok(meta) = fs::metadata(&real) else {
-        return false;
+        return Program::Unusable;
     };
     #[cfg(unix)]
     let executable = {
@@ -451,7 +524,13 @@ fn is_program_outside(candidate: &Path, root: &Path) -> bool {
     };
     #[cfg(not(unix))]
     let executable = true;
-    meta.is_file() && executable && !real.starts_with(root)
+    if !meta.is_file() || !executable {
+        Program::Unusable
+    } else if real.starts_with(root) {
+        Program::InsideRoot
+    } else {
+        Program::Usable
+    }
 }
 
 fn broken_pipe() -> GitError {
@@ -479,6 +558,10 @@ mod tests {
     use std::collections::BTreeSet;
 
     use super::*;
+
+    fn limits(bytes: u64, records: Option<u64>) -> Limits {
+        Limits { bytes, records }
+    }
 
     fn git() -> Git {
         let root = fs::canonicalize(std::env::temp_dir()).unwrap();
@@ -594,8 +677,12 @@ mod tests {
         let (program, path) = resolve(&root, Some(&mixed)).unwrap();
         assert_eq!(program, real.program);
         assert_eq!(path, real_dir.as_os_str());
-        // An absolute entry inside the root is the repository's, not the user's.
-        assert_eq!(resolve(&real_dir, Some(real_dir.as_os_str())), not_found);
+        // An absolute entry inside the root is the repository's, not the user's, and
+        // git found only there is said to be so.
+        assert_eq!(
+            resolve(&real_dir, Some(real_dir.as_os_str())),
+            Err(GitError::GitInsideRoot)
+        );
     }
 
     #[test]
@@ -603,9 +690,51 @@ mod tests {
         let git = git();
         assert!(git.run("version", &["version"], Bound::Short).is_ok());
         assert_eq!(
-            git.run_within("version", &["version"], 3, COMMAND_DEADLINE)
+            git.run_within("version", &["version"], limits(3, None), COMMAND_DEADLINE)
                 .err(),
             Some(GitError::OutputTooLarge)
+        );
+        // A deadline too far away to represent does not panic.
+        assert!(
+            git.run_within("version", &["version"], limits(64, None), Duration::MAX)
+                .is_ok()
+        );
+    }
+
+    /// Records are counted as they arrive: the reader stops at the first chunk that
+    /// passes a limit and never buffers the flood behind it.
+    #[test]
+    fn a_flood_is_refused_as_soon_as_a_limit_is_passed() {
+        struct Flood(u64);
+        impl Read for Flood {
+            fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+                self.0 += buffer.len() as u64;
+                buffer.fill(0);
+                Ok(buffer.len())
+            }
+        }
+        let mut flood = Flood(0);
+        assert_eq!(
+            read_limited(&mut flood, limits(u64::MAX, Some(1000))).unwrap(),
+            Err(GitError::TreeTooLarge)
+        );
+        assert_eq!(flood.0, 64 * 1024);
+        let mut flood = Flood(0);
+        assert_eq!(
+            read_limited(&mut flood, limits(1024 * 1024, None)).unwrap(),
+            Err(GitError::OutputTooLarge)
+        );
+        assert!(flood.0 <= 2 * 1024 * 1024);
+        // At the limits exactly, everything is kept.
+        let exact = read_limited(&b"a\0b\0"[..], limits(4, Some(2))).unwrap();
+        assert_eq!(exact, Ok(b"a\0b\0".to_vec()));
+        assert_eq!(
+            read_limited(&b"a\0b\0"[..], limits(4, Some(1))).unwrap(),
+            Err(GitError::TreeTooLarge)
+        );
+        assert_eq!(
+            read_limited(&b"a\0b\0"[..], limits(3, Some(2))).unwrap(),
+            Err(GitError::OutputTooLarge)
         );
     }
 
@@ -636,13 +765,32 @@ mod tests {
     fn a_silent_process_is_killed_at_the_deadline() {
         use std::os::unix::fs::PermissionsExt;
 
-        let dir = git()
-            .root
-            .join(format!("veryn-git-silent-{}", std::process::id()));
-        fs::create_dir(&dir).unwrap();
-        let program = dir.join("silent");
-        fs::write(&program, "#!/bin/sh\nexec sleep 600\n").unwrap();
+        /// A fresh directory, removed when dropped even if the test fails.
+        struct Scratch(PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let started = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_nanos());
+        let name = format!("veryn-git-unit-silent-{}-{started}", std::process::id());
+        let scratch = Scratch(git().root.join(name));
+        fs::create_dir(&scratch.0).unwrap();
+        let program = scratch.0.join("silent");
+        fs::write(
+            &program,
+            "#!/bin/sh\n[ \"$1\" = --probe ] && exit 0\nexec sleep 600\n",
+        )
+        .unwrap();
         fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+        // A script just written can be "text file busy" on Linux while another thread
+        // is between fork and exec; wait until it starts.
+        while let Err(error) = Command::new(&program).arg("--probe").status() {
+            assert_eq!(error.kind(), io::ErrorKind::ExecutableFileBusy, "{error}");
+            thread::sleep(Duration::from_millis(10));
+        }
         let spawned = Arc::new(Mutex::new(Vec::new()));
         let mut silent = git();
         silent.program = program;
@@ -652,7 +800,12 @@ mod tests {
         let started = Instant::now();
         assert_eq!(
             silent
-                .run_within("silent", &[], SHORT_OUTPUT, Duration::from_millis(300))
+                .run_within(
+                    "silent",
+                    &[],
+                    limits(SHORT_OUTPUT, None),
+                    Duration::from_millis(300)
+                )
                 .err(),
             Some(GitError::Timeout {
                 operation: "silent"
@@ -679,7 +832,6 @@ mod tests {
                 .unwrap();
             assert!(!listed.status.success(), "process {pid} was left behind");
         }
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

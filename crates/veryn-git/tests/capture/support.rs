@@ -4,7 +4,9 @@
 //! and nothing outside the directory is touched.
 
 use std::fs;
+use std::io;
 use std::io::Write;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -74,6 +76,11 @@ impl Sandbox {
         let mut child = Command::new("git")
             .current_dir(cwd)
             .args(["-c", "init.defaultBranch=main", "-c", "core.autocrlf=false"])
+            // Pinned so a future default cannot change what these tests assume: object
+            // names of 40 hex digits and refs stored as files. A git that does not
+            // know a key ignores it.
+            .args(["-c", "init.defaultObjectFormat=sha1"])
+            .args(["-c", "init.defaultRefFormat=files"])
             .args([
                 "-c",
                 "protocol.file.allow=always",
@@ -164,4 +171,31 @@ pub fn assert_same(left: &ProjectSnapshot, right: &ProjectSnapshot) {
     assert_eq!(left.manifest(), right.manifest());
     assert_eq!(left.digest(), right.digest());
     assert_eq!(left, right);
+}
+
+/// The first line of every script these tests write: asked to probe, do nothing.
+const PROBE: &str = "--veryn-git-probe";
+
+/// Writes an executable shell script and waits until it can be executed.
+///
+/// On Linux a script that was just written can fail to start with "text file busy"
+/// while another test thread is between `fork` and `exec` and still holds the
+/// descriptor it was written through. The script is therefore started once with an
+/// argument that makes it exit at its first line, and that is retried while the
+/// error is that one, so no test meets it later.
+pub fn script(path: &Path, body: &str) {
+    let text = format!("#!/bin/sh\n[ \"$1\" = {PROBE} ] && exit 0\n{body}\n");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, text).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    for _ in 0..500 {
+        match Command::new(path).arg(PROBE).stdin(Stdio::null()).status() {
+            Err(e) if e.kind() == io::ErrorKind::ExecutableFileBusy => {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            Ok(status) if status.success() => return,
+            other => panic!("cannot start {}: {other:?}", path.display()),
+        }
+    }
+    panic!("{} stayed busy", path.display());
 }

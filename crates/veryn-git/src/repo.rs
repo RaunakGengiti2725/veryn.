@@ -2,11 +2,11 @@
 
 use std::fmt;
 use std::fs;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use veryn_store::capture::CaptureError;
 
+use crate::confine::{self, Layout, path_from_bytes};
 use crate::error::GitError;
 use crate::git::{Bound, Git, Runtime};
 
@@ -78,7 +78,8 @@ impl Head {
 /// mix two trees.
 ///
 /// A linked worktree (`git worktree add`) is opened like the main one: its `.git` is a
-/// file, and its `HEAD` is its own.
+/// file, and its `HEAD` is its own. Which layouts are accepted is described in the
+/// `confine` module and summarized in the crate docs.
 #[derive(Debug, Clone)]
 pub struct Repository {
     git: Git,
@@ -99,10 +100,12 @@ impl Repository {
         if !meta.is_dir() {
             return Err(CaptureError::RootNotDirectory.into());
         }
+        // Before any git process: git must not read a repository this crate refuses.
+        let layout = confine::inspect(&root)?;
         let git = Git::new(root, runtime)?;
         git.check_version()?;
         locate(&git)?;
-        confine(&git)?;
+        cross_check(&git, &layout)?;
         let head = resolve_head(&git)?;
         Ok(Self { git, head })
     }
@@ -158,68 +161,20 @@ fn locate(git: &Git) -> Result<(), GitError> {
     }
 }
 
-/// Longest `gitdir` back-pointer file that is read, in bytes.
-const MAX_POINTER_BYTES: u64 = 4096;
-
-/// Checks that everything git will read for this worktree belongs to it, so the base
-/// cannot be filled from another repository. Exactly two layouts are accepted:
-///
-/// 1. **Main worktree.** `<root>/.git` is a real directory (not a symlink), and git
-///    reports it as both its git directory and its common directory.
-/// 2. **Linked worktree.** `<root>/.git` is a regular file, git reports a git
-///    directory `<common>/worktrees/<name>` below the common directory it reports,
-///    and that directory's `gitdir` file points back at `<root>/.git`. The common
-///    directory is then outside the root by design; the back-pointer is what shows
-///    that repository created this worktree.
-///
-/// Anything else is [`GitError::ExternalGitDir`]: a `.git` file or symlink naming
-/// another repository, a rewritten `commondir`, and also the worktree of a submodule,
-/// whose git directory lives in its parent repository.
-///
-/// The object store must be the common directory's own: `objects` (and `objects/info`
-/// when present) a real directory, and `objects/info/alternates` absent or an empty
-/// regular file. Otherwise [`GitError::ExternalObjectStore`].
-///
-/// Only file types and one small regular file are examined here, so a FIFO planted at
-/// any of these paths is refused without being opened.
-fn confine(git: &Git) -> Result<(), GitError> {
+/// Checks that git resolved the same git directory and common directory as the
+/// inspection made before it ran. They can differ only if git was steered by
+/// something the inspection does not read, which is refused.
+fn cross_check(git: &Git, layout: &Layout) -> Result<(), GitError> {
     let git_dir = reported_directory(git, &["rev-parse", "--absolute-git-dir"])?;
     let common = reported_directory(
         git,
         &["rev-parse", "--path-format=absolute", "--git-common-dir"],
     )?;
-    let dot_git = git.root().join(".git");
-    let kind = fs::symlink_metadata(&dot_git)
-        .map_err(|_| GitError::ExternalGitDir)?
-        .file_type();
-    let own = if kind.is_dir() {
-        git_dir == dot_git && common == dot_git
-    } else if kind.is_file() {
-        git_dir.parent() == Some(&common.join("worktrees"))
-            && points_back(&git_dir.join("gitdir"), git.root())
+    if git_dir == layout.git_dir && common == layout.common {
+        Ok(())
     } else {
-        false
-    };
-    if !own {
-        return Err(GitError::ExternalGitDir);
+        Err(GitError::ExternalGitDir)
     }
-
-    let objects = common.join("objects");
-    let info = objects.join("info");
-    let real_directory = |path: &Path| fs::symlink_metadata(path).map(|meta| meta.is_dir());
-    let own_objects = matches!(real_directory(&objects), Ok(true))
-        && match real_directory(&info) {
-            Ok(real) => real,
-            Err(error) => error.kind() == std::io::ErrorKind::NotFound,
-        }
-        && match fs::symlink_metadata(info.join("alternates")) {
-            Ok(meta) => meta.is_file() && meta.len() == 0,
-            Err(error) => error.kind() == std::io::ErrorKind::NotFound,
-        };
-    if !own_objects {
-        return Err(GitError::ExternalObjectStore);
-    }
-    Ok(())
 }
 
 /// A directory git prints on one line, canonicalized. A directory that does not
@@ -242,41 +197,6 @@ fn reported_directory(git: &Git, args: &[&str]) -> Result<PathBuf, GitError> {
     path_from_bytes(line)
         .and_then(|path| fs::canonicalize(path).ok())
         .ok_or(GitError::ExternalGitDir)
-}
-
-/// Whether the back-pointer file `pointer` of a linked worktree names `<root>/.git`.
-fn points_back(pointer: &Path, root: &Path) -> bool {
-    let is_small_file = fs::symlink_metadata(pointer)
-        .is_ok_and(|meta| meta.is_file() && meta.len() <= MAX_POINTER_BYTES);
-    if !is_small_file {
-        return false;
-    }
-    let mut text = Vec::new();
-    let read = fs::File::open(pointer)
-        .and_then(|file| file.take(MAX_POINTER_BYTES + 1).read_to_end(&mut text));
-    if read.is_err() || text.len() as u64 > MAX_POINTER_BYTES {
-        return false;
-    }
-    let line = text.strip_suffix(b"\n").unwrap_or(&text);
-    let Some(named) = path_from_bytes(line) else {
-        return false;
-    };
-    named.file_name() == Some(".git".as_ref())
-        && named
-            .parent()
-            .and_then(|parent| fs::canonicalize(parent).ok())
-            .is_some_and(|parent| parent == root)
-}
-
-#[cfg(unix)]
-fn path_from_bytes(bytes: &[u8]) -> Option<PathBuf> {
-    use std::os::unix::ffi::OsStrExt;
-    Some(PathBuf::from(std::ffi::OsStr::from_bytes(bytes)))
-}
-
-#[cfg(not(unix))]
-fn path_from_bytes(bytes: &[u8]) -> Option<PathBuf> {
-    std::str::from_utf8(bytes).ok().map(PathBuf::from)
 }
 
 /// Resolves `HEAD`. A branch is unborn only when git says its ref does not exist; a

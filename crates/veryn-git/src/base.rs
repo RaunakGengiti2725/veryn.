@@ -54,11 +54,29 @@ pub(crate) struct Base {
 pub(crate) struct BasePolicy<'a> {
     /// The policy path as requested; the base policy carries it.
     pub(crate) path: &'a RepoPath,
-    /// The raw tree path that is the policy file: the spelling of the directory entry
-    /// the worktree capture resolved `path` to, which on a case-insensitive
-    /// filesystem can differ from `path` in case. Directory capture identifies the
-    /// policy by that entry, so the base must as well.
-    pub(crate) spelling: &'a [u8],
+    /// The spelling of the directory entry the worktree capture resolved `path` to,
+    /// when it captured a policy. On a case-insensitive filesystem it can differ
+    /// from `path` in case. It is a fallback only; see [`policy_tree_path`].
+    pub(crate) worktree_spelling: Option<&'a [u8]>,
+}
+
+/// The raw path of the tree entry that is the policy file, if the tree has one.
+///
+/// The entry spelled exactly as requested always wins, so a base whose tree holds
+/// the requested path depends on git objects alone. Only when there is no such entry
+/// is the worktree's spelling tried: directory capture identifies the policy by the
+/// file the filesystem resolved, so on a case-insensitive filesystem a policy
+/// committed as `Policy.toml` and requested as `policy.toml` is that file, and the
+/// base must name the same one for a clean checkout to stay clean. Case is never
+/// folded here: without a worktree spelling, another case is another file.
+fn policy_tree_path<'a>(entries: &'a [TreeEntry], policy: &BasePolicy<'_>) -> Option<&'a [u8]> {
+    let find = |wanted: &[u8]| {
+        entries
+            .iter()
+            .map(|entry| entry.path.as_slice())
+            .find(|path| *path == wanted)
+    };
+    find(policy.path.as_str().as_bytes()).or_else(|| policy.worktree_spelling.and_then(find))
 }
 
 /// Builds the base for `head`. The worktree capture supplies only the administrative
@@ -74,9 +92,11 @@ pub(crate) fn build(
     if let Some(commit) = head.commit() {
         let entries = tree::list(git, commit)?;
         check_paths(&entries)?;
+        let policy_entry = policy_tree_path(&entries, policy);
         let mut blobs = Blobs::open(git)?;
         for entry in &entries {
-            listing.add(entry, &mut blobs, policy, options)?;
+            let is_policy = policy_entry == Some(entry.path.as_slice());
+            listing.add(entry, &mut blobs, is_policy.then_some(policy.path), options)?;
         }
     }
     let admin = CapturedPath::from_bytes(b".git");
@@ -131,7 +151,7 @@ impl Listing {
         &mut self,
         entry: &TreeEntry,
         blobs: &mut Blobs,
-        policy: &BasePolicy<'_>,
+        policy: Option<&RepoPath>,
         options: &ProjectOptions,
     ) -> Result<(), GitError> {
         let key = CapturedPath::from_bytes(&entry.path);
@@ -154,8 +174,10 @@ impl Listing {
 
         // The policy is captured wherever it is, as directory capture reads it before
         // the walk; an excluded directory above it is still listed.
-        let is_policy = entry.path == policy.spelling
-            && self.capture_policy(entry, blobs, policy.path, options)?;
+        let is_policy = match policy {
+            Some(path) => self.capture_policy(entry, blobs, path, options)?,
+            None => false,
+        };
         if let Some(depth) = directories.iter().position(|name| excluded(name)) {
             let top = segments.get(..=depth).unwrap_or(&segments).join(&b'/');
             self.excluded_dirs.insert(CapturedPath::from_bytes(&top));
@@ -226,5 +248,51 @@ impl Listing {
         };
         self.policy = Some(PolicySource::new(policy.clone(), text));
         Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::repo::ObjectId;
+
+    fn entry(path: &str) -> TreeEntry {
+        TreeEntry {
+            path: path.as_bytes().to_vec(),
+            kind: EntryKind::File,
+            id: ObjectId::from_hex("1".repeat(40).as_bytes()).unwrap(),
+            size: 1,
+        }
+    }
+
+    /// The matching order, independent of any filesystem.
+    #[test]
+    fn the_requested_policy_path_wins_and_case_is_never_folded() {
+        let path = RepoPath::new("policy.toml").unwrap();
+        let found = |entries: &[TreeEntry], worktree_spelling: Option<&[u8]>| {
+            let policy = BasePolicy {
+                path: &path,
+                worktree_spelling,
+            };
+            policy_tree_path(entries, &policy).map(<[u8]>::to_vec)
+        };
+        let exact = [entry("a.ts"), entry("policy.toml")];
+        let other_case = [entry("Policy.toml"), entry("a.ts")];
+        let both = [entry("Policy.toml"), entry("policy.toml")];
+
+        // The requested spelling, whatever the worktree says.
+        for spelling in [None, Some(&b"POLICY.TOML"[..]), Some(b"Policy.toml")] {
+            assert_eq!(found(&exact, spelling), Some(b"policy.toml".to_vec()));
+            assert_eq!(found(&both, spelling), Some(b"policy.toml".to_vec()));
+        }
+        // Another case is another file unless the worktree resolved to exactly it.
+        assert_eq!(found(&other_case, None), None);
+        assert_eq!(found(&other_case, Some(b"POLICY.toml")), None);
+        assert_eq!(found(&other_case, Some(b"policy.toml")), None);
+        assert_eq!(
+            found(&other_case, Some(b"Policy.toml")),
+            Some(b"Policy.toml".to_vec())
+        );
+        assert_eq!(found(&[], Some(b"Policy.toml")), None);
     }
 }

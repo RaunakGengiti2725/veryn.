@@ -76,16 +76,23 @@
 //! - Every command carries `core.fsmonitor=false`, a hooks path that holds no hooks and
 //!   `protocol.allow=never`, which override the repository's configuration.
 //!   Repository-derived arguments follow `--end-of-options`.
-//! - The git directory and the object store must be the worktree's own: a real
-//!   `<root>/.git` directory, or a linked worktree its repository points back to, with
-//!   no object alternates. Anything else is [`GitError::ExternalGitDir`] or
-//!   [`GitError::ExternalObjectStore`], so the base cannot be filled from another
-//!   repository. A submodule's own worktree is refused as a capture root for the same
-//!   reason.
+//! - Before any git process starts, the git directory is inspected without git: it
+//!   must be a real `<root>/.git` directory, or a linked worktree its repository
+//!   points back to, and inside it `HEAD`, the configuration files, `packed-refs` and
+//!   everything below `refs` and `objects` must be real directories and regular files
+//!   (no symlink, no FIFO), with no object alternates. Anything else is
+//!   [`GitError::ExternalGitDir`] or [`GitError::ExternalObjectStore`], so the base
+//!   cannot be filled from another repository and git never reads one this crate
+//!   refuses. Refused as a consequence: a symlinked `.git`, `--separate-git-dir`,
+//!   `clone --shared` and `clone --reference`, an alternates file holding only
+//!   comments, a symlinked `config`, and a submodule's own worktree as a capture
+//!   root. After git starts, the directories it reports are compared with the ones
+//!   inspected.
 //! - `HEAD` is resolved to an object name once and every later read names that object.
-//! - Output kept in memory is bounded, and a blob is read only after git has confirmed
-//!   the size its tree lists. A failed, killed or unintelligible command is a typed
-//!   error.
+//! - Output kept in memory is bounded, the entries of the tree listing are counted as
+//!   they arrive and refused past [`MAX_TREE_ENTRIES`], and a blob is read only after
+//!   git has confirmed the size its tree lists. A failed, killed or unintelligible
+//!   command is a typed error.
 //! - Every git process has a deadline ([`COMMAND_DEADLINE`], [`LISTING_DEADLINE`],
 //!   [`BLOB_DEADLINE`]), because a repository can make git block forever, for example
 //!   with a FIFO where git expects a file. At the deadline the process is killed and
@@ -94,16 +101,28 @@
 //!   The deadline can only produce an error, never a result, and no time value reaches
 //!   any output.
 //!
-//! Nothing is ever written. Git's ownership check (`safe.directory`) stays in force; a
-//! repository git refuses to open is reported as [`GitError::NotARepository`].
+//! Nothing is ever written.
+//!
+//! Git's ownership check stays in force and cannot be relaxed: `safe.directory` is
+//! read only from user and system configuration, which are ignored here. A repository
+//! owned by another user is therefore always refused, as
+//! [`GitError::NotARepository`]: git's message is discarded, so this crate cannot
+//! tell that refusal from any other.
 //!
 //! Residual risks:
 //! - Git still parses the repository's own configuration, including files named by
-//!   `include.path`, which may lie outside the root. Nothing in it is executed by the
-//!   commands above, and it cannot move the git directory or the object store past the
-//!   checks above; it is read as configuration only.
+//!   `include.path`, which may lie anywhere. It is read as configuration only: none of
+//!   the commands above executes anything from it. The comparison of the directories
+//!   git reports with the ones inspected catches configuration that moves them.
+//! - The git directory is inspected once, when the worktree is opened. A process
+//!   rewriting it during a capture is outside the trust model. A hard link to another
+//!   repository's object file cannot be told from a copy and adds nothing a copy
+//!   would not, since objects are named by their content.
 //! - A git process blocked on a hostile file is killed at its deadline, but not if
-//!   this process dies first; it is then left behind.
+//!   this process dies first; it is then left behind. Only the git process itself is
+//!   killed, not processes it started; the commands above start none. The helper
+//!   threads that read git's output are not joined: they end when the pipe closes,
+//!   which killing git causes unless another process still holds it.
 //! - The worktree snapshot never depends on git: this crate reads it itself, inside
 //!   the canonical root.
 #![cfg_attr(
@@ -113,6 +132,7 @@
 
 mod base;
 mod capture;
+mod confine;
 mod error;
 mod git;
 mod overlay;
@@ -125,7 +145,7 @@ pub use capture::{GitCapture, capture, project};
 pub use error::GitError;
 #[doc(hidden)]
 pub use git::Runtime;
-pub use git::{BLOB_DEADLINE, COMMAND_DEADLINE, LISTING_DEADLINE};
+pub use git::{BLOB_DEADLINE, COMMAND_DEADLINE, LISTING_DEADLINE, MAX_TREE_ENTRIES};
 pub use overlay::{
     LinkTarget, LinkTargets, MAX_LINK_TARGET_BYTES, Overlay, OverlayError, Replacement,
 };

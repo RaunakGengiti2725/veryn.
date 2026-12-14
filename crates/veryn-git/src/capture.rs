@@ -110,7 +110,7 @@ pub fn capture(
         (&snapshot, &link_targets),
         &BasePolicy {
             path: policy,
-            spelling: &spelling,
+            worktree_spelling: spelling.as_deref(),
         },
         options,
     )?;
@@ -172,20 +172,13 @@ fn nested_repositories(snapshot: &ProjectSnapshot) -> BTreeSet<CapturedPath> {
 }
 
 /// The path, relative to the root, of the directory entry the captured policy file
-/// is: `policy` itself, unless the filesystem resolved it to another spelling (case on
-/// a case-insensitive filesystem). Without a captured policy it is `policy`.
-fn policy_spelling(root: &Path, policy: &RepoPath, snapshot: &ProjectSnapshot) -> Vec<u8> {
-    let requested = policy.as_str().as_bytes().to_vec();
-    if snapshot.policy().is_none() {
-        return requested;
-    }
+/// is, as the filesystem spells it (on a case-insensitive filesystem the case can
+/// differ from `policy`). `None` when the worktree has no policy.
+fn policy_spelling(root: &Path, policy: &RepoPath, snapshot: &ProjectSnapshot) -> Option<Vec<u8>> {
+    snapshot.policy()?;
     // Directory capture has checked that no component of the path is a symlink, so
     // resolving it changes spelling only.
-    let Ok(resolved) = fs::canonicalize(root.join(policy.as_str())) else {
-        return requested;
-    };
-    match resolved.strip_prefix(root) {
-        Ok(relative) => relative.as_os_str().as_encoded_bytes().to_vec(),
-        Err(_) => requested,
-    }
+    let resolved = fs::canonicalize(root.join(policy.as_str())).ok()?;
+    let relative = resolved.strip_prefix(root).ok()?;
+    Some(relative.as_os_str().as_encoded_bytes().to_vec())
 }
