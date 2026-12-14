@@ -87,6 +87,9 @@ fn python_has_no_optional_calls() {
     }
 }
 
+/// The shared route activates exactly these wave-1 grammars.
+const WAVE1_ACTIVE: [Grammar; 3] = [Grammar::Go, Grammar::Java, Grammar::Csharp];
+
 #[test]
 fn other_grammar_optional_links() {
     use Grammar::{Csharp, Dart, Kotlin, Php, Ruby, Swift};
@@ -99,7 +102,11 @@ fn other_grammar_optional_links() {
         (Ruby, "a&.f(x)"),
     ] {
         let path = RepoPath::new(&format!("x.{}", g.extensions()[0])).unwrap();
-        assert!(adapter(g).is_none(), "{g:?}");
+        if WAVE1_ACTIVE.contains(&g) {
+            assert!(adapter(g).is_some(), "{g:?}");
+        } else {
+            assert!(adapter(g).is_none(), "{g:?}");
+        }
         let u = lower(g, &path, code.as_bytes()).unwrap();
         assert!(
             u.gaps

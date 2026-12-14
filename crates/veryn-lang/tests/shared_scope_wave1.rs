@@ -11,6 +11,9 @@ macro_rules! cases {
     };
 }
 
+// The shared route activates exactly the grammars in WAVE1_ACTIVE.
+const WAVE1_ACTIVE: [veryn_lang::universal::Grammar; 3] = [Go, Java, Csharp];
+
 #[test]
 fn wave1_registry_stays_inactive() {
     let path = RepoPath::new("demo").unwrap();
@@ -22,6 +25,30 @@ fn wave1_registry_stays_inactive() {
         (Php, cases!("php/cases.php")),
         (Ruby, cases!("ruby/cases.rb")),
     ] {
+        if WAVE1_ACTIVE.contains(&g) {
+            // Measured on the merged base: (operations, declarations, calls,
+            // lexical unsupported) for the grammar's cases file.
+            let counts = match g {
+                Go => (1932, 1, 46, 568),
+                Java => (1320, 10, 52, 295),
+                Csharp => (1351, 1, 46, 313),
+                _ => unreachable!("{g:?}"),
+            };
+            assert!(adapter(g).is_some());
+            let v = resolve(g, &path, b).unwrap();
+            assert!(!v.mapped.operations.is_empty());
+            assert_eq!(
+                (
+                    v.mapped.operations.len(),
+                    v.lexical.declarations.len(),
+                    v.lexical.calls.len(),
+                    v.lexical.unsupported.len()
+                ),
+                counts,
+                "{g:?}"
+            );
+            continue;
+        }
         assert!(adapter(g).is_none());
         let v = resolve(g, &path, b).unwrap();
         assert!(

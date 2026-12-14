@@ -2,6 +2,10 @@ use super::{Grammar, Kind, Role, Rule, VERSION, admission, rules};
 use std::{collections::BTreeSet, sync::OnceLock};
 use tree_sitter::Query;
 
+mod csharp;
+mod go;
+mod java;
+
 /// Static mapping format. A language module under `shared/adapters/<id>.rs`
 /// exports `pub(super) static ADAPTER: Adapter`. Only the engine registers it.
 /// No callbacks. Optional hooks are data in that module or its hooks.rs.
@@ -94,6 +98,9 @@ pub fn adapter(grammar: Grammar) -> Option<&'static Adapter> {
                 Grammar::Typescript | Grammar::Tsx => baseline(TS)?,
                 Grammar::Python => baseline(PY)?,
                 // A language module adds one arm here, e.g. Grammar::Go => go::ADAPTER.
+                Grammar::Go => go::ADAPTER,
+                Grammar::Java => java::ADAPTER,
+                Grammar::Csharp => csharp::ADAPTER,
                 _ => return None,
             };
             if candidate.grammar != grammar || private_shape(&candidate) {
@@ -482,6 +489,9 @@ mod tests {
         }
     }
 
+    // The shared route activates exactly these wave-1 grammars.
+    const WAVE1_ACTIVE: [Grammar; 3] = [Grammar::Go, Grammar::Java, Grammar::Csharp];
+
     pub(super) const JAVA: Adapter = Adapter {
         grammar: Grammar::Java,
         version: VERSION,
@@ -621,7 +631,13 @@ mod tests {
             (KOTLIN, "plain()", &[Role::Callee, Role::Arguments]),
         ] {
             check(&a).unwrap();
-            assert!(adapter(a.grammar).is_none());
+            if WAVE1_ACTIVE.contains(&a.grammar) {
+                // The private shape is never the published adapter.
+                assert_ne!(adapter(a.grammar), Some(&a));
+                assert!(private_shape(&a));
+            } else {
+                assert!(adapter(a.grammar).is_none());
+            }
             let p = RepoPath::new("demo").unwrap();
             let files = [(a.grammar, &p, bytes.as_bytes())];
             let results =

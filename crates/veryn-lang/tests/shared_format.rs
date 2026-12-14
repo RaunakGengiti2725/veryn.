@@ -5,6 +5,8 @@ use veryn_lang::{
 };
 
 const ACTIVE: [Grammar; 3] = [Grammar::Typescript, Grammar::Tsx, Grammar::Python];
+/// The shared route activates exactly these wave-1 grammars.
+const WAVE1_ACTIVE: [Grammar; 3] = [Grammar::Go, Grammar::Java, Grammar::Csharp];
 
 fn path() -> RepoPath {
     RepoPath::new("case").unwrap()
@@ -209,7 +211,10 @@ fn adapter_grammar_parity() {
 #[test]
 fn adapter_unavailable() {
     let p = path();
-    for &g in REGISTRY.iter().filter(|g| !ACTIVE.contains(g)) {
+    for &g in REGISTRY
+        .iter()
+        .filter(|g| !ACTIVE.contains(g) && !WAVE1_ACTIVE.contains(g))
+    {
         assert!(adapter(g).is_none());
         assert!(
             validate_adapter(&Adapter {
