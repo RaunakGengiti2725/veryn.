@@ -1,0 +1,469 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsStr;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command as ProcessCommand;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+type Cli = BTreeMap<String, (BTreeSet<String>, BTreeSet<String>)>;
+
+#[derive(Debug, PartialEq, Eq)]
+struct Command {
+    line: usize,
+    sub: String,
+    flags: Vec<String>,
+    formats: Vec<String>,
+}
+
+fn banner() -> String {
+    let bin = env!("CARGO_BIN_EXE_veryn");
+    let first = ProcessCommand::new(bin)
+        .output()
+        .expect("run veryn with no args");
+    assert_eq!(
+        first.status.code(),
+        Some(64),
+        "expected exit 64 from `veryn`, got {:?}: {}",
+        first.status.code(),
+        String::from_utf8_lossy(&first.stderr)
+    );
+    let second = ProcessCommand::new(bin)
+        .arg("hooks")
+        .output()
+        .expect("run veryn hooks with no further args");
+    assert_eq!(
+        second.status.code(),
+        Some(64),
+        "expected exit 64 from `veryn hooks`, got {:?}: {}",
+        second.status.code(),
+        String::from_utf8_lossy(&second.stderr)
+    );
+    let first_err = String::from_utf8(first.stderr).expect("utf-8 stderr from `veryn`");
+    let second_err = String::from_utf8(second.stderr).expect("utf-8 stderr from `veryn hooks`");
+    format!("{first_err}\n{second_err}")
+}
+
+fn extract_flags(s: &str) -> Vec<String> {
+    let mut flags = Vec::new();
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    while i + 2 < bytes.len() {
+        if bytes[i..].starts_with(b"--") && bytes[i + 2].is_ascii_lowercase() {
+            let mut j = i + 3;
+            while j < bytes.len()
+                && (bytes[j].is_ascii_lowercase() || bytes[j].is_ascii_digit() || bytes[j] == b'-')
+            {
+                j += 1;
+            }
+            flags.push(s[i..j].to_string());
+            i = j;
+        } else {
+            i += 1;
+        }
+    }
+    flags
+}
+
+fn cli(banner: &str) -> Cli {
+    let mut map: Cli = BTreeMap::new();
+    for line in banner.lines() {
+        let mut cursor = line;
+        let Some(after) = (loop {
+            let Some(pos) = cursor.find("veryn ") else {
+                break None;
+            };
+            let rest = &cursor[pos + "veryn ".len()..];
+            if rest.as_bytes().first().is_some_and(u8::is_ascii_lowercase) {
+                break Some(rest);
+            }
+            cursor = rest;
+        }) else {
+            continue;
+        };
+
+        let sub_len = after
+            .bytes()
+            .take_while(|b| b.is_ascii_lowercase() || *b == b'-')
+            .count();
+        if sub_len == 0 {
+            continue;
+        }
+        let sub = after[..sub_len].to_string();
+        let rest = &after[sub_len..];
+        let entry = map.entry(sub).or_default();
+
+        for flag in extract_flags(rest) {
+            entry.0.insert(flag);
+        }
+
+        let mut fmt_cursor = rest;
+        while let Some(pos) = fmt_cursor.find("--format ") {
+            let after_fmt = &fmt_cursor[pos + "--format ".len()..];
+            let token = after_fmt.split(' ').next().unwrap_or("");
+            let cleaned: String = token
+                .chars()
+                .filter(|c| !matches!(c, '<' | '>' | '[' | ']'))
+                .collect();
+            for piece in cleaned.split('|') {
+                if !piece.is_empty() {
+                    entry.1.insert(piece.to_string());
+                }
+            }
+            fmt_cursor = after_fmt;
+        }
+    }
+    map
+}
+
+fn walk_markdown(root: &Path) -> Vec<PathBuf> {
+    fn visit(dir: &Path, out: &mut Vec<PathBuf>) {
+        let entries =
+            fs::read_dir(dir).unwrap_or_else(|e| panic!("read_dir {}: {e}", dir.display()));
+        for entry in entries {
+            let entry = entry.unwrap_or_else(|e| panic!("dir entry in {}: {e}", dir.display()));
+            let path = entry.path();
+            let file_type = entry
+                .file_type()
+                .unwrap_or_else(|e| panic!("file_type {}: {e}", path.display()));
+            let name = entry.file_name();
+            let name_str = name.to_string_lossy();
+            if file_type.is_dir() {
+                if name_str == "target" || name_str.starts_with('.') {
+                    continue;
+                }
+                visit(&path, out);
+            } else if file_type.is_file() && path.extension() == Some(OsStr::new("md")) {
+                out.push(path);
+            }
+        }
+    }
+
+    let mut files = Vec::new();
+    visit(root, &mut files);
+    files.sort();
+    files
+}
+
+fn code(text: &str) -> Vec<(usize, String)> {
+    let mut out = Vec::new();
+    let mut in_fence = false;
+    for (idx, line) in text.lines().enumerate() {
+        let line_no = idx + 1;
+        if line.trim_start().starts_with("```") {
+            in_fence = !in_fence;
+            continue;
+        }
+        if in_fence {
+            out.push((line_no, line.to_string()));
+            continue;
+        }
+        let mut rest = line;
+        while let Some(open) = rest.find('`') {
+            let after_open = &rest[open + 1..];
+            let Some(close) = after_open.find('`') else {
+                break;
+            };
+            out.push((line_no, after_open[..close].to_string()));
+            rest = &after_open[close + 1..];
+        }
+    }
+    out
+}
+
+fn cut_tail(rest: &str) -> &str {
+    const SEPS: [&str; 5] = [" | ", "&&", ";", " > ", " 2>"];
+    let cut = SEPS
+        .iter()
+        .filter_map(|sep| rest.find(sep))
+        .min()
+        .unwrap_or(rest.len());
+    &rest[..cut]
+}
+
+fn extract_formats(tail: &str) -> Vec<String> {
+    let mut formats = Vec::new();
+    let bytes = tail.as_bytes();
+    let mut i = 0;
+    while i + "--format".len() < bytes.len() {
+        if bytes[i..].starts_with(b"--format ") || bytes[i..].starts_with(b"--format=") {
+            let after = &tail[i + "--format".len() + 1..];
+            let len = after.bytes().take_while(|b| b.is_ascii_lowercase()).count();
+            if len > 0 {
+                formats.push(after[..len].to_string());
+            }
+            i += "--format".len() + 1 + len;
+        } else {
+            i += 1;
+        }
+    }
+    formats
+}
+
+fn commands(text: &str) -> Vec<Command> {
+    let mut out = Vec::new();
+    for (line, snippet) in code(text) {
+        let mut start = 0;
+        while let Some(rel) = snippet[start..].find("veryn ") {
+            let pos = start + rel;
+            start = pos + "veryn ".len();
+            let prev_ok = match snippet[..pos].chars().next_back() {
+                None => true,
+                Some(c) => c.is_whitespace() || matches!(c, '/' | '$' | '('),
+            };
+            if !prev_ok {
+                continue;
+            }
+            let after = &snippet[start..];
+            let sub_len = after
+                .bytes()
+                .take_while(|b| b.is_ascii_lowercase() || *b == b'-')
+                .count();
+            if sub_len == 0 {
+                continue;
+            }
+            let sub = after[..sub_len].to_string();
+            let tail = cut_tail(&after[sub_len..]);
+            let flags = extract_flags(tail);
+            let formats = extract_formats(tail);
+            out.push(Command {
+                line,
+                sub,
+                flags,
+                formats,
+            });
+        }
+    }
+    out
+}
+
+fn check(root: &Path, cli: &Cli) -> (usize, usize, Vec<String>) {
+    let files = walk_markdown(root);
+    let mut cmd_count = 0usize;
+    let mut errors = Vec::new();
+    let mut seen_subs = BTreeSet::new();
+    let mut seen_flags = BTreeSet::new();
+
+    for path in &files {
+        let rel = path
+            .strip_prefix(root)
+            .expect("walked path under root")
+            .to_string_lossy()
+            .replace('\\', "/");
+        let text =
+            fs::read_to_string(path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+        for cmd in commands(&text) {
+            cmd_count += 1;
+            let Some((allowed_flags, allowed_formats)) = cli.get(&cmd.sub) else {
+                errors.push(format!(
+                    "{rel}:{}: veryn {}: unknown subcommand",
+                    cmd.line, cmd.sub
+                ));
+                continue;
+            };
+            seen_subs.insert(cmd.sub.clone());
+            for flag in &cmd.flags {
+                if allowed_flags.contains(flag) {
+                    seen_flags.insert(flag.clone());
+                } else {
+                    errors.push(format!(
+                        "{rel}:{}: veryn {}: unknown flag {flag}",
+                        cmd.line, cmd.sub
+                    ));
+                }
+            }
+            for fmt in &cmd.formats {
+                if !allowed_formats.contains(fmt) {
+                    errors.push(format!(
+                        "{rel}:{}: veryn {}: unknown format {fmt}",
+                        cmd.line, cmd.sub
+                    ));
+                }
+            }
+        }
+    }
+
+    for sub in cli.keys() {
+        if !seen_subs.contains(sub) {
+            errors.push(format!("undocumented subcommand {sub}"));
+        }
+    }
+
+    let all_flags: BTreeSet<&str> = cli
+        .values()
+        .flat_map(|(flags, _)| flags.iter().map(String::as_str))
+        .collect();
+    for flag in all_flags {
+        if !seen_flags.contains(flag) {
+            errors.push(format!("undocumented flag {flag}"));
+        }
+    }
+
+    (files.len(), cmd_count, errors)
+}
+
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new(label: &str) -> Self {
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "veryn-doc-flags-{label}-{}-{seq}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("create temp dir");
+        Self(dir)
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn entry(flags: &[&str], formats: &[&str]) -> (BTreeSet<String>, BTreeSet<String>) {
+    (
+        flags.iter().map(|s| (*s).to_string()).collect(),
+        formats.iter().map(|s| (*s).to_string()).collect(),
+    )
+}
+
+#[test]
+fn doc_flags_match_cli() {
+    let parsed = cli(&banner());
+    let root = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."));
+    let (files, cmds, errors) = check(root, &parsed);
+    eprintln!(
+        "doc_flags: files={files} commands={cmds} subcommands={}",
+        parsed.len()
+    );
+    assert!(
+        errors.is_empty(),
+        "doc flag mismatches:\n{}",
+        errors.join("\n")
+    );
+    assert!(
+        files >= 80,
+        "expected at least 80 markdown files, got {files}"
+    );
+    assert!(cmds >= 60, "expected at least 60 commands, got {cmds}");
+    assert!(
+        parsed.len() >= 10,
+        "expected at least 10 subcommands, got {}",
+        parsed.len()
+    );
+}
+
+#[test]
+fn doc_flags_parse_usage() {
+    let expected: Cli = BTreeMap::from([
+        (
+            "analyze".to_string(),
+            entry(
+                &[
+                    "--coverage",
+                    "--format",
+                    "--pretty",
+                    "--threads",
+                    "--stats-out",
+                ],
+                &["json", "summary", "gcc", "sarif"],
+            ),
+        ),
+        (
+            "diff".to_string(),
+            entry(&["--format", "--pretty", "--threads"], &["summary", "json"]),
+        ),
+        ("view".to_string(), entry(&["--before", "--out"], &[])),
+        ("init".to_string(), entry(&["--print", "--force"], &[])),
+        ("receipts".to_string(), entry(&["--max-groups"], &[])),
+        ("explain".to_string(), entry(&[], &[])),
+        (
+            "witness".to_string(),
+            entry(&["--format"], &["text", "json"]),
+        ),
+        ("statusline".to_string(), entry(&["--report"], &[])),
+        ("hook".to_string(), entry(&[], &[])),
+        ("hooks".to_string(), entry(&["--dir", "--print"], &[])),
+    ]);
+    assert_eq!(cli(&banner()), expected);
+}
+
+#[test]
+fn doc_flags_extractor_reads_code_only() {
+    let text = "\
+veryn is fast and veryn analyze runs offline
+`veryn analyze . --format json`
+```sh
+$ ./target/release/veryn diff a b --pretty | jq --raw-output .
+```
+`crates/veryn-cli` and `.veryn/config`
+`veryn witness r.json abc --format=json`
+`veryn analyze <dir> [--coverage] [--format <json|summary>]`
+";
+    let expected = vec![
+        Command {
+            line: 2,
+            sub: "analyze".to_string(),
+            flags: vec!["--format".to_string()],
+            formats: vec!["json".to_string()],
+        },
+        Command {
+            line: 4,
+            sub: "diff".to_string(),
+            flags: vec!["--pretty".to_string()],
+            formats: vec![],
+        },
+        Command {
+            line: 7,
+            sub: "witness".to_string(),
+            flags: vec!["--format".to_string()],
+            formats: vec!["json".to_string()],
+        },
+        Command {
+            line: 8,
+            sub: "analyze".to_string(),
+            flags: vec!["--coverage".to_string(), "--format".to_string()],
+            formats: vec![],
+        },
+    ];
+    assert_eq!(commands(text), expected);
+}
+
+#[test]
+fn doc_flags_rejects_mismatches() {
+    let tmp = TempDir::new("rejects");
+    let synthetic_banner = "\
+usage: veryn analyze <dir> [--format <json|summary>] [--pretty]
+usage: veryn view <r.json> --out <p>
+usage: veryn receipts <r.json> [--max-groups <n>]
+usage: veryn init <dir>
+";
+    let parsed = cli(synthetic_banner);
+    let doc = "\
+```sh
+veryn analyze . --format json
+veryn analyze . --frobnicate
+veryn analyze . --format yaml
+veryn frob x
+veryn view r.json --max-groups 3 --out v.svg
+```
+";
+    fs::write(tmp.0.join("a.md"), doc).expect("write a.md");
+    let (files, cmds, errors) = check(&tmp.0, &parsed);
+    assert_eq!(files, 1);
+    assert_eq!(cmds, 5);
+    let expected_errors = vec![
+        "a.md:3: veryn analyze: unknown flag --frobnicate".to_string(),
+        "a.md:4: veryn analyze: unknown format yaml".to_string(),
+        "a.md:5: veryn frob: unknown subcommand".to_string(),
+        "a.md:6: veryn view: unknown flag --max-groups".to_string(),
+        "undocumented subcommand init".to_string(),
+        "undocumented subcommand receipts".to_string(),
+        "undocumented flag --max-groups".to_string(),
+        "undocumented flag --pretty".to_string(),
+    ];
+    assert_eq!(errors, expected_errors);
+}
