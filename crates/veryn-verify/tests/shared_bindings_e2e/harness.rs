@@ -437,6 +437,14 @@ pub const CAUSE_DIFFERENCE: &[(&str, &str)] = &[
         "the shared route keeps the optional sink call in its IR with no trusted target, so the call also adds OpaqueCall; both routes add UnsupportedConstruct for the optional call",
     ),
     (
+        "E-optional-callee-store TS 7:3",
+        "Oxc adds DynamicCall for the optional callee value. Both routes retain UnsupportedConstruct.",
+    ),
+    (
+        "E-optional-callee-store TSX 7:3",
+        "Oxc adds DynamicCall for the optional callee value. Both routes retain UnsupportedConstruct.",
+    ),
+    (
         "U-template TS 7:3",
         "the shared route gaps a substituted template literal in the entry (Oxc reads it and gives UnresolvedSql)",
     ),
@@ -451,6 +459,22 @@ pub const CAUSE_DIFFERENCE: &[(&str, &str)] = &[
     (
         "owners-gapped TS 13:1",
         "the module body is a gapped owner on the shared route, so its call is unkept (I2) and adds UnsupportedConstruct",
+    ),
+    (
+        "NC-arrow TS 7:19",
+        "Oxc now lowers the arrow's captured read of the outer binding, and the shared route still adds UnsupportedConstruct",
+    ),
+    (
+        "NC-arrow TSX 7:19",
+        "Oxc now lowers the arrow's captured read of the outer binding, and the shared route still adds UnsupportedConstruct",
+    ),
+    (
+        "NC-deep TS 8:21",
+        "Oxc now lowers the arrow's captured read of the outer binding, and the shared route still adds UnsupportedConstruct",
+    ),
+    (
+        "NC-deep TSX 8:21",
+        "Oxc now lowers the arrow's captured read of the outer binding, and the shared route still adds UnsupportedConstruct",
     ),
     (
         "E-new-guard TS 7:3",
@@ -478,12 +502,8 @@ pub const CAUSE_DIFFERENCE: &[(&str, &str)] = &[
     ),
 ];
 
-/// The only Oxc state a gap entry may pair with: Oxc stops at a construct it
-/// does not lower, and at nothing else.
-pub const OXC_GAP: &str = "Unknown{UnsupportedConstruct}";
-
-/// One pair where the shared route resolves a Finding that Oxc leaves Unknown
-/// because it gaps one construct the shared route lowers.
+/// A shared resolution and its Oxc counterpart, including optional calls
+/// where both routes now report the same candidate.
 pub struct GapEntry {
     pub row: &'static str,
     pub lang: &'static str,
@@ -503,6 +523,16 @@ pub struct GapEntry {
 }
 
 impl GapEntry {
+    pub fn oxc_state(&self) -> &'static str {
+        match self.row {
+            "E-optional-guard" | "E-optional-member-guard" | "N-after-optional-wrong-row" => {
+                "StaticCandidate"
+            }
+            "L-after-optional" => "Unknown{DynamicCall}",
+            _ => "Unknown{UnsupportedConstruct}",
+        }
+    }
+
     pub fn label(&self) -> String {
         format!("{} {} {}", self.row, self.lang, self.at)
     }
@@ -913,9 +943,10 @@ impl Check {
                 continue;
             }
             if let Some(entry) = gap_entry(&label) {
-                if state(want) != OXC_GAP || state(got) != entry.shared {
+                let expected = entry.oxc_state();
+                if state(want) != expected || state(got) != entry.shared {
                     self.fail(format!(
-                        "GAP {label}: Oxc {} shared {} (the entry needs Oxc {OXC_GAP}, shared {})",
+                        "GAP {label}: Oxc {} shared {} (the entry needs Oxc {expected}, shared {})",
                         state(want),
                         state(got),
                         entry.shared
