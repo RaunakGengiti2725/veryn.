@@ -185,7 +185,7 @@ fn prescan_lex_declaration_body_is_not_a_list() {
     verify_source(
         &format!("class A {{ x = {half}0; y = {half}0; }}"),
         false,
-        false,
+        true,
     );
     verify_source(
         &format!("class A {{ m() {{ {half}{half}0; }} }}"),
@@ -200,7 +200,7 @@ fn prescan_lex_nested_declaration_does_not_reset() {
     verify_source(
         &function(&format!("class A {{ x = {half}0; }} {half}0;")),
         false,
-        false,
+        true,
     );
 }
 
@@ -295,7 +295,7 @@ fn prescan_lex_return_and_throw_require_list_semicolon() {
     let half = "!".repeat(550);
     for keyword in ["return", "throw"] {
         let grouped = format!("{keyword} class {{ x = {half}0; y = {half}0; }};");
-        verify_source(&function(&grouped), false, false);
+        verify_source(&function(&grouped), false, true);
         let asi = format!("{keyword} x\n{half}0\n{half}0;");
         verify_source(&function(&asi), false, false);
         let sticky = format!("if(a)x; else let y; {keyword} x; {}", filler());

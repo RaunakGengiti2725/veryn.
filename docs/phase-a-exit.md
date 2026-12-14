@@ -34,7 +34,7 @@ What would show it fails: Changing only the worker count or input order changes 
 
 Evidence: `crates/veryn-verify/tests/determinism.rs`, `crates/veryn-cli/tests/cli_determinism.rs`
 
-Result: PENDING(determinism): Record the worker counts, input orders and any differences between runs.
+Result: Measured on commit 9bb7edd1a9893387a4f1786c12f4b44531ab8355, macos/aarch64, Rust 1.100.1, 2026-12-14 UTC. `cargo test -p veryn-verify --test determinism -- --nocapture` analyzed 42 snapshots (41 TypeScript fixture directories and one mixed snapshot that includes a frontend panic) at worker counts 1, 2, 4 and 10 with 8 input-order seeds each and found 0 byte differences from the sequential reference report. `cargo test -p veryn-cli --test cli_determinism -- --include-ignored --nocapture` ran 41 TypeScript fixture roots and one generated root that mixes failing and healthy inputs at thread counts 1 and 8 with input-order seeds 1, 2 and 3, and 61 fixture roots (41 TypeScript, 19 conformance and 1 universal) at thread counts 1, 2, 4 and 10 with input-order seeds 1 to 8 (32 JSON runs per root, plus summary, gcc, stats and coverage runs at thread counts 1 and 10 with seeds 1 and 8), and found 0 differences in the JSON report or stats bytes.
 
 ## Identity stability
 
@@ -42,7 +42,7 @@ What would show it fails: An unrelated edit changes a semantic key or the ID of 
 
 Evidence: `crates/veryn-verify/tests/identity.rs`, `crates/veryn-verify/tests/identity_churn.rs`
 
-Result: PENDING(identity-stability): Record how many untouched keys and IDs changed for each edit.
+Result: Measured on commit 9bb7edd1a9893387a4f1786c12f4b44531ab8355, macos/aarch64, Rust 1.100.1, 2026-12-14 UTC. `cargo test -p veryn-verify --test identity` ran 5 identity tests with 0 failures. `cargo test -p veryn-verify --test identity_churn -- --include-ignored --nocapture` measured 4 lanes over 20 cases and 250 obligations per lane: comments and blank lines, an added or reordered unrelated function, and an unused local changed 0 semantic keys or obligation IDs and 0 verdicts; renaming the entry changed 20 of 250 identities per lane, all rooted in the renamed entry, and 0 verdicts. 6 active lanes had no edit-syntax entry and are recorded as NotMeasured.
 
 ## Unknown rate on real handlers
 

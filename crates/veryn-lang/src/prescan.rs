@@ -112,11 +112,23 @@ enum Position {
     Function,
     Name,
     Parameters,
+    Body(BodyKind),
+    Member,
     Control,
     Block,
     Else,
     AfterBlock,
     Other,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum BodyKind {
+    Plain,
+    Declaration,
+    Class(bool),
+    Method,
+    Expression,
+    Switch,
 }
 
 #[derive(Default)]
@@ -139,7 +151,7 @@ enum Suspension {
 
 enum Frame {
     Group(u8, Position),
-    Block(List, bool),
+    Block(List, BodyKind),
     Declaration,
     Template,
 }
@@ -184,6 +196,7 @@ struct Boundaries {
     list: List,
     next: usize,
     previous: u8,
+    operand: bool,
     jsx: bool,
     slash: Slash,
     pending: bool,
@@ -193,6 +206,10 @@ struct Boundaries {
 impl Boundaries {
     fn at_list(&self) -> bool {
         matches!(self.stack.last(), None | Some(Frame::Block(..)))
+    }
+
+    fn in_class(&self) -> bool {
+        matches!(self.stack.last(), Some(Frame::Block(_, BodyKind::Class(_))))
     }
 
     fn before(&mut self, source: &[u8], i: usize, cost: &mut Cost) {
@@ -238,10 +255,29 @@ impl Boundaries {
             && !matches!(token, b"else" | b"while" | b"catch" | b"finally")
         {
             *cost = self.list.baseline;
-            self.list.position = Start;
+            self.list.position = if self.in_class() { Member } else { Start };
             self.list.possible_type = false;
         }
         let pos = self.list.position;
+        let operand = std::mem::take(&mut self.operand);
+        if self.templates == 0
+            && let Some((offset, kind)) = body_header(s, self.jsx, pos, operand)
+        {
+            // Lookahead never advances the raw cost scan. For parameterized
+            // heads only the matching group closer can authorize a body.
+            self.next += offset;
+            if s[offset] == b'(' {
+                self.stack.push(Frame::Group(b')', Body(kind)));
+                self.list.position = Other;
+                self.next += 1;
+                self.previous = b'(';
+                self.operand = true;
+                self.slash = Slash::Regex;
+            } else {
+                self.list.position = Body(kind);
+            }
+            return Some(());
+        }
         if at_list
             && matches!(pos, Start | Prefix)
             && let Some(header) = declaration_header(s, self.jsx)
@@ -255,7 +291,11 @@ impl Boundaries {
             self.next += header;
             return Some(());
         }
-        if token == b"type" || (b == b':' && pos != Parameters) {
+        let typed = matches!(
+            pos,
+            Parameters | Body(BodyKind::Expression | BodyKind::Declaration | BodyKind::Method)
+        );
+        if token == b"type" || (b == b':' && !typed) {
             self.list.possible_type = true;
         }
         self.list.position = match token {
@@ -294,9 +334,9 @@ impl Boundaries {
                 }
                 self.pending = self.list.suspension == Suspension::None;
             }
-            b':' if pos == Parameters => {
+            b':' if typed => {
                 len = return_type(s).or_else(|| object_return_type(s))?;
-                self.list.position = Parameters;
+                self.list.position = pos;
             }
             b'(' | b'[' => {
                 let after = match (b, pos) {
@@ -312,7 +352,20 @@ impl Boundaries {
                     self.list.position = Block;
                 }
             }
-            b'{' if self.templates == 0 && matches!(pos, Start | Block | Else | Parameters) => {
+            b'{' if self.templates == 0
+                && matches!(pos, Start | Block | Else | Parameters | Body(_)) =>
+            {
+                let kind = match pos {
+                    Body(kind) => kind,
+                    Parameters => BodyKind::Declaration,
+                    _ => BodyKind::Plain,
+                };
+                // A switch consequent keeps the SwitchCase ancestor even
+                // after a semicolon has discarded its previous sibling.
+                if kind == BodyKind::Switch {
+                    cost.tokens += 1;
+                    cost.chain += 1;
+                }
                 // The opening brace itself is charged by scan after this step.
                 let outer = std::mem::replace(
                     &mut self.list,
@@ -321,10 +374,15 @@ impl Boundaries {
                             tokens: cost.tokens + 1,
                             chain: cost.chain + 1,
                         },
+                        position: if matches!(kind, BodyKind::Class(_)) {
+                            Member
+                        } else {
+                            Start
+                        },
                         ..List::default()
                     },
                 );
-                self.stack.push(Frame::Block(outer, pos == Parameters));
+                self.stack.push(Frame::Block(outer, kind));
             }
             b'{' => self.stack.push(Frame::Group(b'}', Other)),
             b'`' => len = self.template_part(s)?,
@@ -339,13 +397,18 @@ impl Boundaries {
                     self.pending =
                         self.stack.is_empty() && self.list.suspension == Suspension::None;
                 }
-                Frame::Block(outer, declaration) if b == b'}' => {
-                    *cost = self.list.baseline;
+                Frame::Block(outer, kind) if b == b'}' => {
+                    // Do not infer a final field terminator from a newline.
+                    if !matches!(kind, BodyKind::Class(_)) || pos == Member {
+                        *cost = self.list.baseline;
+                    }
                     self.list = outer;
                     self.list.position = AfterBlock;
-                    self.pending = declaration
-                        && self.stack.is_empty()
-                        && self.list.suspension == Suspension::None;
+                    self.pending =
+                        ((matches!(kind, BodyKind::Declaration | BodyKind::Class(true))
+                            && self.stack.is_empty())
+                            || (kind == BodyKind::Method && self.in_class()))
+                            && self.list.suspension == Suspension::None;
                 }
                 _ => return None,
             },
@@ -357,6 +420,8 @@ impl Boundaries {
             b'/' => return None,
             _ => {}
         }
+        self.operand = matches!(token, b"=" | b"(" | b"[" | b"," | b"=>" | b":" | b"?")
+            || (matches!(token, b"return" | b"throw") && self.previous != b'.');
         self.slash = self.slash.after(token, self.previous);
         self.previous = s[len - 1];
         self.next += len;
@@ -382,8 +447,8 @@ impl Boundaries {
     }
 }
 
-/// Restricted lookahead for headers. Never consume comments, literals or
-/// expressions here: those belong to the main lexical state machine.
+/// Restricted lookahead for headers. Comments and expressions belong
+/// to the main lexical state machine.
 struct Header<'a>(&'a [u8]);
 
 impl<'a> Header<'a> {
@@ -443,6 +508,129 @@ impl<'a> Header<'a> {
         }
         None
     }
+
+    fn type_parameters(&mut self) -> Option<()> {
+        if !self.eat(b"<") {
+            return Some(());
+        }
+        let mut ends = vec![b'>'];
+        while !ends.is_empty() && ends.len() <= 128 {
+            let (&b, rest) = self.0.split_first()?;
+            match b {
+                b'<' => ends.push(b'>'),
+                b'{' => ends.push(b'}'),
+                b'[' => ends.push(b']'),
+                b'>' | b'}' | b']' if ends.pop() == Some(b) => (),
+                b'=' if ends.len() == 1 && !matches!(rest.first(), Some(b'>' | b'=')) => (),
+                b';' if ends.last() == Some(&b'}') => (),
+                b'.' | b',' | b'|' | b'&' | b':' | b'?' => (),
+                _ if is_word(b) || b.is_ascii_whitespace() => (),
+                _ => return None,
+            }
+            self.0 = rest;
+        }
+        self.0 = self.0.trim_ascii_start();
+        ends.is_empty().then_some(())
+    }
+
+    fn base(&mut self) -> Option<()> {
+        if Header(self.0).keyword(b"class") || Header(self.0).keyword(b"function") {
+            return None;
+        }
+        self.name()?;
+        let args = self.0;
+        self.type_parameters()?;
+        (!args[..args.len() - self.0.len()].contains(&b'{')).then_some(())
+    }
+}
+
+fn body_header(s: &[u8], jsx: bool, pos: Position, operand: bool) -> Option<(usize, BodyKind)> {
+    use BodyKind::*;
+    let statement = matches!(pos, Position::Start | Position::Prefix);
+    if !(statement || operand || pos == Position::Member) || !is_word(s[0]) {
+        return None;
+    }
+    let s = &s[..s.len().min(4096)];
+    let mut h = Header(s);
+    let (kind, opener) = if pos == Position::Member {
+        h.keyword(b"static");
+        if !h.keyword(b"get") && !h.keyword(b"set") {
+            h.keyword(b"async");
+        }
+        h.eat(b"*");
+        h.word()?;
+        (Method, b'(')
+    } else {
+        let default = statement && h.keyword(b"export") && h.keyword(b"default");
+        let declare = statement && h.keyword(b"declare");
+        let abstract_class = statement && h.keyword(b"abstract");
+        if h.keyword(b"class") {
+            if !Header(h.0).keyword(b"extends") && !Header(h.0).keyword(b"implements") {
+                if statement && !default {
+                    h.word()?;
+                } else {
+                    h.word();
+                }
+            } else if statement && !default {
+                return None;
+            }
+            h.type_parameters()?;
+            if h.keyword(b"extends") {
+                h.base()?;
+            }
+            if h.keyword(b"implements") {
+                h.base()?;
+                while h.eat(b",") {
+                    h.base()?;
+                }
+            }
+            (Class(statement), b'{')
+        } else if abstract_class {
+            return None;
+        } else if statement && h.keyword(b"switch") {
+            (Switch, b'(')
+        } else if declare && h.keyword(b"global") {
+            (Declaration, b'{')
+        } else if statement && (Header(h.0).keyword(b"module") || Header(h.0).keyword(b"namespace"))
+        {
+            let start = h.0;
+            let module = h.word()? == b"module";
+            if start[..start.len() - h.0.len()]
+                .iter()
+                .any(|b| matches!(b, b'\r' | b'\n'))
+            {
+                return None;
+            }
+            if declare && module && matches!(h.0.first(), Some(b'\'' | b'"')) {
+                let len = literal_len(h.0)?;
+                if h.0[..len]
+                    .iter()
+                    .any(|b| !b.is_ascii() || matches!(b, b'\\' | b'\r' | b'\n'))
+                {
+                    return None;
+                }
+                h.0 = h.0[len..].trim_ascii_start();
+            } else {
+                h.name()?;
+            }
+            (Declaration, b'{')
+        } else {
+            h.keyword(b"async");
+            h.keyword(b"function").then_some(())?;
+            h.eat(b"*");
+            if statement {
+                h.word()?;
+                h.0.starts_with(b"<").then_some(())?;
+                h.type_parameters()?;
+                (Declaration, b'(')
+            } else {
+                h.word();
+                (Expression, b'(')
+            }
+        }
+    };
+    let end = s.len() - h.0.len();
+    (h.0.first() == Some(&opener) && !(jsx && s[..end].contains(&b'<'))).then_some((end, kind))
 }
 
 fn return_type(s: &[u8]) -> Option<usize> {
@@ -525,21 +713,16 @@ fn object_return_type(s: &[u8]) -> Option<usize> {
 
 fn declaration_header(s: &[u8], jsx: bool) -> Option<usize> {
     let mut h = Header(s);
-    let default = h.keyword(b"export") && h.keyword(b"default");
+    if h.keyword(b"export") {
+        h.keyword(b"default");
+    }
     if !h.keyword(b"declare") {
         h.keyword(b"abstract");
     }
     let kind = h.word()?;
     match kind {
-        b"class" | b"interface" => {
-            let anonymous = default && kind == b"class";
-            if Header(h.0).keyword(b"extends") || Header(h.0).keyword(b"implements") {
-                if !anonymous {
-                    return None;
-                }
-            } else if !anonymous || !matches!(h.0.first(), Some(b'{' | b'<')) {
-                h.word()?;
-            }
+        b"interface" => {
+            h.word()?;
             h.generics()?;
             if h.keyword(b"extends") {
                 // In `extends class {} {}`, the first brace pair belongs
@@ -548,7 +731,7 @@ fn declaration_header(s: &[u8], jsx: bool) -> Option<usize> {
                     return None;
                 }
                 h.qualified()?;
-                while kind == b"interface" && h.eat(b",") {
+                while h.eat(b",") {
                     h.qualified()?;
                 }
             }
@@ -561,12 +744,6 @@ fn declaration_header(s: &[u8], jsx: bool) -> Option<usize> {
         }
         b"enum" => {
             h.word()?;
-        }
-        b"module" | b"namespace" => {
-            h.word()?;
-            while h.eat(b".") {
-                h.word()?;
-            }
         }
         _ => return None,
     }
