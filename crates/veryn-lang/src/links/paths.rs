@@ -41,11 +41,15 @@ pub(super) fn literal(node: Node<'_>, source: &str) -> Option<String> {
 }
 
 pub(super) fn client(node: Node<'_>, source: &str) -> Option<String> {
-    let raw = string(node, source)?;
+    client_path(&string(node, source)?)
+}
+
+pub(super) fn client_path(raw: &str) -> Option<String> {
     let url = raw.split('?').next()?;
     let path = if let Some(rest) = url
         .strip_prefix("http://")
         .or_else(|| url.strip_prefix("https://"))
+        .or_else(|| url.strip_prefix("//"))
     {
         let (host, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
         if host.is_empty() || host.contains('\0') {
@@ -65,25 +69,26 @@ pub(super) fn client(node: Node<'_>, source: &str) -> Option<String> {
 }
 
 pub(super) fn route(node: Node<'_>, source: &str) -> Option<String> {
-    let raw = literal(node, source)?;
-    Some(
-        raw.split('/')
-            .map(|part| {
-                let param = part
-                    .strip_prefix(':')
-                    .or_else(|| part.strip_prefix('{')?.strip_suffix('}'))
-                    .or_else(|| part.strip_prefix('<')?.strip_suffix('>'));
-                if param.is_some_and(|p| {
-                    !p.is_empty()
-                        && p.chars()
-                            .all(|c| c.is_alphanumeric() || matches!(c, '_' | ':'))
-                }) {
-                    "{}"
-                } else {
-                    part
-                }
-            })
-            .collect::<Vec<_>>()
-            .join("/"),
-    )
+    Some(route_path(&literal(node, source)?))
+}
+
+pub(super) fn route_path(raw: &str) -> String {
+    raw.split('/')
+        .map(|part| {
+            let param = part
+                .strip_prefix(':')
+                .or_else(|| part.strip_prefix('{')?.strip_suffix('}'))
+                .or_else(|| part.strip_prefix('<')?.strip_suffix('>'));
+            if param.is_some_and(|p| {
+                !p.is_empty()
+                    && p.chars()
+                        .all(|c| c.is_alphanumeric() || matches!(c, '_' | ':'))
+            }) {
+                "{}"
+            } else {
+                part
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("/")
 }
