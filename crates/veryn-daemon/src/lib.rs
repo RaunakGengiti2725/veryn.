@@ -9,6 +9,16 @@
 //! options, never on worker count, request interleaving, or what was asked before.
 //! Warm state arrives with the full daemon (B8).
 //!
+//! Known differences from the CLI, all in what is accepted rather than in any document:
+//! - Only the JSON formats exist here. The summary and gcc renderers live inside the
+//!   CLI binary.
+//! - The CLI refuses a root that starts with `-` or is empty while parsing its
+//!   arguments (exit 64). There is no argument vector here: a root starting with `-`
+//!   is an ordinary directory name, and an empty root is resolved by [`request`] to
+//!   the client's working directory. Sent raw, an empty or relative root is a usage
+//!   error.
+//! - `--stats-out` and `--debug-shuffle-input` have no counterpart.
+//!
 //! Shape: std threads only, no async runtime and no network. One accept thread hands
 //! connections to a fixed set of workers; each connection carries one request and one
 //! response in the framing of [`protocol`]. [`serve`] documents the socket rules.

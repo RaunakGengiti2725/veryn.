@@ -111,9 +111,10 @@ impl Drop for Daemon {
 /// Socket rules. The socket's directory is created with mode 0700 if missing and
 /// refused if it exists with any group or other permission, is a symlink, or belongs to
 /// another user. The socket file gets mode 0600. A path that is a symlink or anything
-/// but a socket is refused. A lock file beside the socket (`<name>.lock`) admits one
-/// daemon per path; with the lock held, a socket file that refuses connections is a
-/// crashed daemon's and is replaced. The socket is removed on shutdown. Any process of
+/// but a socket is refused. A lock file beside the socket (`<name>.lock`, a regular
+/// file, never opened through a symlink) admits one daemon per path; with the lock
+/// held, a socket file that refuses several connections in a row is a crashed
+/// daemon's and is replaced. The socket is removed on shutdown. Any process of
 /// the same user can send requests, including [`Request::Shutdown`].
 ///
 /// The host process must ignore `SIGPIPE`, as every Rust binary does by default;

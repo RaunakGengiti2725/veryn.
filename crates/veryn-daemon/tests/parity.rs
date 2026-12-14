@@ -21,9 +21,17 @@ const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures");
 ///
 /// `CARGO_BIN_EXE_veryn` exists only for the package that owns the binary, and a
 /// binary-only package cannot be a dev-dependency. Asking cargo keeps the comparison
-/// honest under `-p veryn-daemon` too, where nothing else would have built the binary
-/// or rebuilt a stale one. Under `--workspace` the build is already fresh. It is
-/// offline and locked: every dependency was needed to compile this test.
+/// honest: a binary found lying in the target directory could be stale, and under
+/// `-p veryn-daemon` nothing else builds it at all. It is offline and locked: every
+/// dependency was needed to compile this test.
+///
+/// The cost. This is a real build, not a no-op, even under `cargo test --workspace`:
+/// `-p veryn-cli` unifies features differently from a workspace test build, so cargo
+/// recompiles the dependencies whose features differ (about twenty crates and some
+/// tens of seconds, once per target directory and toolchain). It also replaces the
+/// `veryn` file in the target directory. Plain `cargo test` runs one test binary at a
+/// time, so nothing else is using that file then; a runner that runs packages
+/// concurrently (nextest) could catch veryn-cli's own tests mid-replacement.
 fn veryn() -> &'static Path {
     static BIN: OnceLock<PathBuf> = OnceLock::new();
     BIN.get_or_init(|| {
@@ -44,11 +52,58 @@ fn veryn() -> &'static Path {
             .lines()
             .find(|line| line.contains(r#""name":"veryn""#) && line.contains(r#""kind":["bin"]"#))
             .expect("cargo reported no veryn binary");
-        let (_, rest) = artifact.split_once(r#""executable":""#).unwrap();
-        let (path, _) = rest.split_once('"').unwrap();
-        assert!(!path.contains('\\'), "escaped path from cargo: {path}");
-        PathBuf::from(path)
+        let (_, rest) = artifact
+            .split_once(r#""executable":""#)
+            .expect("cargo's message names no executable");
+        PathBuf::from(json_string(rest))
     })
+}
+
+/// Decodes a JSON string body up to its closing quote. A checkout path may hold a
+/// quote or a backslash, which cargo escapes.
+fn json_string(body: &str) -> String {
+    let mut text = String::new();
+    let mut chars = body.chars();
+    loop {
+        match chars
+            .next()
+            .expect("unterminated string in cargo's message")
+        {
+            '"' => return text,
+            '\\' => match chars
+                .next()
+                .expect("unterminated escape in cargo's message")
+            {
+                'b' => text.push('\u{8}'),
+                'f' => text.push('\u{c}'),
+                'n' => text.push('\n'),
+                'r' => text.push('\r'),
+                't' => text.push('\t'),
+                'u' => {
+                    let hex: String = chars.by_ref().take(4).collect();
+                    let unit = u32::from_str_radix(&hex, 16).expect("bad \\u escape");
+                    // A surrogate pair would need two escapes; cargo writes non-ASCII
+                    // characters raw, so one here is a path this helper cannot read.
+                    text.push(char::from_u32(unit).expect("surrogate escape in a path"));
+                }
+                literal @ ('"' | '\\' | '/') => text.push(literal),
+                other => panic!("unknown escape \\{other} in cargo's message"),
+            },
+            plain => text.push(plain),
+        }
+    }
+}
+
+#[test]
+fn cargo_message_paths_are_unescaped() {
+    assert_eq!(
+        json_string(r#"/plain/veryn","fresh":true}"#),
+        "/plain/veryn"
+    );
+    assert_eq!(
+        json_string(r#"/a \"b\" c\\d\/e\u0041\tf/veryn","fresh":true}"#),
+        "/a \"b\" c\\d/eA\tf/veryn"
+    );
 }
 
 fn cli(root: &Path, flags: &[&str]) -> Output {
@@ -136,6 +191,70 @@ fn fixture_documents_match_the_cli_byte_for_byte() {
             );
         }
     }
+    daemon.shutdown();
+}
+
+fn copy_tree(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for entry in fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_tree(&entry.path(), &target);
+        } else {
+            fs::copy(entry.path(), target).unwrap();
+        }
+    }
+}
+
+/// The daemon holds nothing over from one request to the next: the same root, edited
+/// between two requests, gets the edited tree's document.
+#[test]
+fn a_request_after_an_edit_reflects_the_edit() {
+    let before = Path::new(FIXTURES).join("ts/f06_rebind_cold_v1");
+    let after = Path::new(FIXTURES).join("ts/f06_rebind_cold_v2");
+    let temp = Temp::new();
+    let root = temp.0.join("project");
+    copy_tree(&before, &root);
+    let daemon = serve(&temp.socket(), Config::default()).unwrap();
+    let ask = |format, flags: &[&str]| {
+        let analyze = Analyze {
+            format,
+            ..analyze(&root)
+        };
+        let Response::Ok(document) = request(&temp.socket(), analyze) else {
+            panic!("no document");
+        };
+        // Whatever the tree holds right now, the daemon and the CLI agree on it.
+        assert!(document == cli_stdout(&root, flags));
+        document
+    };
+    let golden = |fixture: &Path| fs::read(fixture.join("expected.json")).unwrap();
+
+    let first = ask(Format::JsonPretty, &["--format", "json", "--pretty"]);
+    assert!(first == golden(&before));
+    let first_compact = ask(Format::Json, &["--format", "json"]);
+
+    // One import changes, and with it the verdict.
+    fs::copy(
+        after.join("src/workspace.ts"),
+        root.join("src/workspace.ts"),
+    )
+    .unwrap();
+    let second = ask(Format::JsonPretty, &["--format", "json", "--pretty"]);
+    assert!(second != first);
+    assert!(second == golden(&after));
+    let text = |document: &[u8]| String::from_utf8(document.to_vec()).unwrap();
+    assert!(text(&first).contains(r#""Resolved": "EstablishedUnderModel""#));
+    assert!(text(&second).contains(r#""Resolved": "StaticCandidate""#));
+    assert!(ask(Format::Json, &["--format", "json"]) != first_compact);
+
+    // Deleting the policy is seen too, and so is putting everything back.
+    fs::remove_file(root.join("policy.toml")).unwrap();
+    let unpoliced = ask(Format::JsonPretty, &["--format", "json", "--pretty"]);
+    assert!(unpoliced != second);
+    copy_tree(&before, &root);
+    assert!(ask(Format::JsonPretty, &["--format", "json", "--pretty"]) == first);
     daemon.shutdown();
 }
 
