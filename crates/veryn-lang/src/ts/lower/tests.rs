@@ -219,7 +219,7 @@ fn unsupported_control_keeps_indexed_sinks() {
         ("label: {x?.run()}", Reason::ControlFlow),
         ("try{}catch{}finally{}", Reason::ExceptionHandling),
         ("x?.run();", Reason::ControlFlow),
-        ("const {a}=x;", Reason::Destructuring),
+        ("const {a=1}=x;", Reason::Destructuring),
     ] {
         let s = format!("import {{save}} from 'db';function f(x){{{statement} save(x)}}");
         let out = lower(&s);
