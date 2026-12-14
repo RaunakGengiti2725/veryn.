@@ -766,4 +766,38 @@ fn a_swapped_root_is_captured_anew_whatever_the_source_says() {
     assert_eq!(found.scan, Scan::Full);
     assert_eq!(summary(&found.changes), ["-a.py", "+b.py"]);
     assert_fresh(&watcher);
+    // No source has started on the new directory, so nothing vouches for it yet.
+    let unwatched = Reliability::Unknown(UnknownReason::SourceFailed);
+    assert_eq!(found.reliability, unwatched);
+    other.push(SourceEvent::Started);
+    watcher.poll(&mut other);
+    let found = watcher.reconcile(later()).unwrap();
+    assert_eq!(found.scan, Scan::Full);
+    assert_eq!(found.reliability, Reliability::Trusted);
+}
+
+/// A documented limit of event paths and hints (see `ChangeSource`): a symlink made,
+/// written through and removed between two reconciles leaves nothing on disk that
+/// ties the paths reported to the file that changed. The real path, or a rescan,
+/// is what finds it.
+#[test]
+fn a_write_through_a_short_lived_symlink_is_found_by_its_real_path_or_a_rescan() {
+    for by_rescan in [false, true] {
+        let mut rig = Rig::trusted("z1", &[("src/a.py", "a = 1\n")]);
+        symlink("src", rig.root().join("lnk")).unwrap();
+        rig.write("lnk/a.py", "a = 2\n");
+        fs::remove_file(rig.root().join("lnk")).unwrap();
+        for rel in ["lnk", "lnk/a.py", "lnk"] {
+            rig.changed(rel);
+        }
+        rig.reconcile();
+        let found = if by_rescan {
+            rig.rescan()
+        } else {
+            rig.watcher.hint(Path::new("src/a.py")).unwrap();
+            rig.reconcile()
+        };
+        assert_eq!(summary(&found.changes), ["~src/a.py"]);
+        assert_fresh(&rig.watcher);
+    }
 }

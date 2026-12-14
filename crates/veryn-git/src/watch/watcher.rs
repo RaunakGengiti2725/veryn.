@@ -234,6 +234,9 @@ impl Watcher {
     /// changes nothing; unlike such a path in an event, it says nothing about the
     /// source. More hints than may be pending lower the reliability, like any other
     /// pending path.
+    ///
+    /// The path must be the real one, as for an event (see [`ChangeSource`]): a hint
+    /// spelled through a symlink is not enough on its own.
     pub fn hint(&mut self, path: &Path) -> Result<(), PathRejected> {
         let path = self.locate(path)?;
         self.mark(path);
@@ -241,7 +244,7 @@ impl Watcher {
     }
 
     /// Takes in every event the source has waiting, up to a fixed number. A source
-    /// with more than that leaves the watcher `Degraded`, so the next reconcile is a
+    /// that has still more leaves the watcher `Degraded`, so the next reconcile is a
     /// full capture.
     ///
     /// When the source is empty, the number it will give its next event is compared
@@ -256,7 +259,10 @@ impl Watcher {
             self.observe(event);
             taken += 1;
         }
-        if taken == MAX_EVENTS_PER_POLL {
+        if taken == MAX_EVENTS_PER_POLL
+            && let Some(event) = source.next_event()
+        {
+            self.observe(event);
             self.degrade(DegradedReason::Overflow);
             return;
         }
@@ -323,7 +329,7 @@ impl Watcher {
     /// Compares the root with the one of the last full capture. Another directory at
     /// the root's path means a source that started before the change has been
     /// watching a directory that is no longer the root: it counts as failed until it
-    /// starts again. Says whether the root is another directory: the tracked state
+    /// starts again, whatever directory it says it watches. Says whether the root is another directory: the tracked state
     /// is then of the old one, whatever the source says.
     fn check_root(&mut self) -> bool {
         let root = refresh::root_identity(&self.target());
@@ -332,7 +338,8 @@ impl Watcher {
         let elsewhere = self
             .source_root
             .is_some_and(|watched| Some(watched.0) != root);
-        if elsewhere || (moved && self.source_root.is_none() && !self.started_since_capture) {
+        // Nor does anything vouch for a new directory until a source starts on it.
+        if elsewhere || (moved && !self.started_since_capture) {
             self.fail_source();
         }
         moved

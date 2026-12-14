@@ -65,6 +65,14 @@ pub struct Sequenced {
 }
 
 /// A stream of events about one root.
+///
+/// A path in an event must be the real path of the entry that changed, never a path
+/// through a symlink. The watcher looks at the path it is given; when the symlink is
+/// gone by then (made, written through and removed between two reconciles), nothing
+/// ties that path to the file that changed, and the answer stays `Trusted` and stale.
+/// The same holds for a hint: one spelled through a symlink is not enough on its own;
+/// hint the real path as well, or call [`Watcher::rescan`](super::Watcher::rescan).
+/// The operating-system backends report real paths.
 pub trait ChangeSource {
     /// The oldest event not yet taken, or `None` when nothing is waiting. Must not
     /// wait for events; it may wait briefly on its own backend (the notify source

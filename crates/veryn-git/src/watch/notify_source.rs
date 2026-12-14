@@ -22,7 +22,8 @@
 //!    says nothing about the present: events arrive some milliseconds late, with no
 //!    guaranteed bound.
 //! 2. After a known edit, pass [`Watcher::hint`](super::Watcher::hint) for each edited
-//!    path. Hints need no event.
+//!    path. Hints need no event. Hint the real path, not one through a symlink (see
+//!    [`ChangeSource`]).
 //! 3. For a verdict about "now" without hints, call
 //!    [`Watcher::rescan`](super::Watcher::rescan). Waiting only narrows the window.
 //! 4. Never publish from a `Trusted` reconcile alone.

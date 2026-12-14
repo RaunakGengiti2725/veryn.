@@ -626,16 +626,22 @@ fn an_unreadable_directory_is_an_error() {
     assert_eq!(recovered.reliability, Reliability::Trusted);
 }
 
-/// A source that always has another event: a poll takes a bounded number and leaves
-/// the rest to a full capture.
+/// A poll takes a bounded number of events. A source that has exactly that many is
+/// taken whole; one that always has another leaves the rest to a full capture.
 #[test]
 fn a_source_that_never_runs_dry_does_not_hold_a_poll_forever() {
-    struct Endless(u64);
-    impl ChangeSource for Endless {
+    struct Counted {
+        sent: u64,
+        total: u64,
+    }
+    impl ChangeSource for Counted {
         fn next_event(&mut self) -> Option<Sequenced> {
-            self.0 += 1;
+            if self.sent == self.total {
+                return None;
+            }
+            self.sent += 1;
             Some(Sequenced {
-                sequence: self.0,
+                sequence: self.sent,
                 event: SourceEvent::Changed(PathBuf::from("src/app.ts")),
             })
         }
@@ -647,8 +653,14 @@ fn a_source_that_never_runs_dry_does_not_hold_a_poll_forever() {
         }
     }
     let mut rig = Rig::trusted("endless", &FILES);
-    let mut endless = Endless(0);
-    rig.watcher.poll(&mut endless);
+    let mut source = Counted {
+        sent: 0,
+        total: 65_536,
+    };
+    rig.watcher.poll(&mut source);
+    assert_eq!(rig.watcher.reliability(), Reliability::Trusted);
+    source.total = u64::MAX;
+    rig.watcher.poll(&mut source);
     assert_eq!(
         rig.watcher.reliability(),
         degraded(DegradedReason::Overflow)
