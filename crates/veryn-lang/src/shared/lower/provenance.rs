@@ -201,6 +201,8 @@ impl Tree<'_> {
         }
         let uses = self.direct_calls(&mut benign);
         let mut counts = BTreeMap::new();
+        // Declarations that can bind a reference outside one function.
+        let mut module_counts = BTreeMap::new();
         let mut conditional = BTreeSet::new();
         let mut candidates = BTreeMap::new();
         let mut blocked = BTreeSet::new();
@@ -223,6 +225,18 @@ impl Tree<'_> {
             }
             let name = &*d.key.name;
             *counts.entry(name).or_insert(0usize) += 1;
+            // A parameter or plain local in a function's own top scope binds
+            // only there: lexical lookup already resolved every reference to
+            // it, and a write to the module binding is a resolver write or gap
+            // instead. A declaration in a nested block (a block const, a catch
+            // parameter) still counts, so a same-name call outside that block
+            // stays a gap.
+            if d.key.scope.owner == l.scopes[0].key.owner
+                || d.key.scope.block != 0
+                || !matches!(d.origin, Origin::Parameter | Origin::Local | Origin::Var)
+            {
+                *module_counts.entry(name).or_insert(0usize) += 1;
+            }
             if d.key.scope != l.scopes[0].key {
                 if d.key.scope.owner == l.scopes[0].key.owner
                     && matches!(d.origin, Origin::Callable(_))
@@ -387,7 +401,7 @@ impl Tree<'_> {
         let mut accepted = BTreeSet::new();
         for (&name, &id) in &candidates {
             let d = &l.declarations[id];
-            if counts[name] != 1 || blocked.contains(name) {
+            if module_counts.get(name) != Some(&1) || blocked.contains(name) {
                 continue;
             }
             if let Origin::Import { module, .. } = &d.origin {

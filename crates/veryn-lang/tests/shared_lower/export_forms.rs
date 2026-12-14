@@ -529,8 +529,11 @@ fn python_unchanged() {
         writeln!(std::io::stdout().lock(), "{src:?} {hash}").unwrap();
         fingerprints.push_str(&hash.to_string());
     }
+    // Only the two inputs with a subscript callee inside a function body
+    // move: that callee is owned by its function and no longer listed as a
+    // lexical unsupported record (SH-TAINT ownership rule).
     assert_eq!(
         ContentDigest::of_bytes(fingerprints.as_bytes()).to_string(),
-        "b3:70ebdb1b07c1713a4bde77b79477f26d30db2b31a48b64de76f12911e5dd2311"
+        "b3:eec153afabcbc1526ae7082549c2fe199bbfdc0d263c8061c0d1cce0925bd979"
     );
 }

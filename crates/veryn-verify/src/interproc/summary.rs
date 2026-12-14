@@ -25,14 +25,34 @@ use crate::vn::{ValueId, ValueKey, ValueNumbering};
 /// The key lowering gives a module body.
 const MODULE_SYMBOL: &str = "<module>";
 
+/// Whether each function was declared async, by key, as the frontend
+/// reports it. A missing entry means the declaration kind is unknown.
+pub(crate) type DeclaredAsync = BTreeMap<SemanticKey, bool>;
+
+/// The declarations of a shared-route lowering, keyed like its bodies.
+pub(crate) fn shared_declared_async(bodies: &[veryn_lang::shared::lower::Body]) -> DeclaredAsync {
+    bodies
+        .iter()
+        .filter_map(|body| Some((body.ir.key().clone(), body.declared_async?)))
+        .collect()
+}
+
 /// Summaries for the calls of one file on the shared route.
 pub(crate) fn summarize_file(
     input: &BindingInput<'_>,
+    declared_async: &DeclaredAsync,
     policy: &Policy,
     max_scc_iters: u32,
 ) -> Summaries {
     let functions: Vec<&FunctionIr> = input.functions.values().filter_map(|f| f.ir).collect();
-    summarize(&functions, policy, max_scc_iters)
+    summarize(&functions, declared_async, policy, max_scc_iters)
+}
+
+/// Whether calling an eligible helper runs its whole body during the call,
+/// so that an exception in the body reaches the call site. Only a helper
+/// declared non-async qualifies; an async one is proven not to.
+fn runs_to_completion(declared_async: Option<&bool>) -> Option<bool> {
+    declared_async.map(|declared| !declared)
 }
 
 /// Summaries of the helpers among `functions` (all from one file), keyed
@@ -41,6 +61,7 @@ pub(crate) fn summarize_file(
 /// component.
 pub(crate) fn summarize(
     functions: &[&FunctionIr],
+    declared_async: &DeclaredAsync,
     policy: &Policy,
     max_scc_iters: u32,
 ) -> Summaries {
@@ -83,8 +104,14 @@ pub(crate) fn summarize(
             continue;
         }
         for key in component {
-            let summary = scc::publish(summarize_one(by_key[&key], policy, &summaries));
-            summaries.insert(Callee::Local(key), summary);
+            let mut summary = summarize_one(by_key[&key], policy, &summaries);
+            // Set before any caller is summarized, so callers compose with it.
+            // Only eligible helpers reach this point; the flag never makes a
+            // callee eligible, and an Unknown summary keeps no flag.
+            if !summary.is_unknown() {
+                summary.runs_to_completion = runs_to_completion(declared_async.get(&key));
+            }
+            summaries.insert(Callee::Local(key), scc::publish(summary));
         }
     }
     summaries
@@ -650,8 +677,19 @@ mod tests {
             b.terminate(bb, Terminator::Return(None));
             b.finish().unwrap()
         };
-        let forward = summarize(&[&a, &b], &policy, super::super::DEFAULT_MAX_SCC_ITERS);
-        let reverse = summarize(&[&b, &a], &policy, super::super::DEFAULT_MAX_SCC_ITERS);
+        let none = super::DeclaredAsync::new();
+        let forward = summarize(
+            &[&a, &b],
+            &none,
+            &policy,
+            super::super::DEFAULT_MAX_SCC_ITERS,
+        );
+        let reverse = summarize(
+            &[&b, &a],
+            &none,
+            &policy,
+            super::super::DEFAULT_MAX_SCC_ITERS,
+        );
         assert_eq!(forward.iter().count(), 2);
         for function in [&a, &b] {
             let callee = Callee::Local(function.key().clone());

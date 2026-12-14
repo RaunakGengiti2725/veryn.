@@ -167,14 +167,17 @@ fn export_gap_python_branch_assignment_names_its_cause() {
 
 #[test]
 fn export_gap_computed_call_names_its_cause() {
-    for (g, source, line, columns, mut records) in [
+    // A computed call inside a function body is owned by that function: `g`
+    // names DynamicCall at the call, no `<module>` record sits inside its
+    // body, and `straight` still proves.
+    for (g, source, line, column, base) in [
         (
             Typescript,
             format!(
                 "{TS}export function g(user,doc,checks,kind){{\n  checks[kind](user,doc);\n  publish(doc);\n}}\n"
             ),
             8,
-            [3, 9, 14],
+            3,
             vec![TS_BASE],
         ),
         (
@@ -183,18 +186,33 @@ fn export_gap_computed_call_names_its_cause() {
                 "{PY}def g(user,doc,checks,kind):\n    checks[kind](user,doc)\n    publish(doc)\n"
             ),
             7,
-            [5, 11, 16],
+            5,
             vec![],
         ),
     ] {
-        records.push(("g", DynamicCall, line, columns[0]));
-        records.extend(columns.map(|column| (MODULE, Construct, line, column)));
+        let mut records = base;
+        records.push(("g", DynamicCall, line, column));
         check(
             &run(g, &source),
-            &[(ENTRY, unknown(Construct)), ("g", unknown(Construct))],
+            &[(ENTRY, PROVED), ("g", unknown(DynamicCall))],
             &records,
         );
     }
+    // Paired negative: a module-level computed call still taints every
+    // function, with located module records.
+    let module =
+        format!("{TS}import {{ checks }} from \"./hooks\";\nchecks[\"publisher\"](null, null);\n");
+    check(
+        &run(Typescript, &module),
+        &[(ENTRY, unknown(Construct))],
+        &[
+            TS_BASE,
+            (MODULE, Construct, 8, 1),
+            (MODULE, Construct, 8, 7),
+            (MODULE, Construct, 8, 19),
+            (ENTRY, Construct, 5, 3),
+        ],
+    );
 }
 
 #[test]
