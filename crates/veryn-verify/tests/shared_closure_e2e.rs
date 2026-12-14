@@ -54,7 +54,7 @@ fn child_case(code: &str, asynchronous: bool, positive: bool) {
     let expected = if positive {
         TaskState::Resolved(EstablishedUnderModel)
     } else {
-        TaskState::Unknown(vec![InterproceduralNotSupported, UnsupportedConstruct])
+        TaskState::Unknown(vec![InterproceduralNotSupported])
     };
     assert_eq!(ob.task.state, expected, "{code}");
     assert!(
@@ -704,7 +704,7 @@ fn child_obligations() {
         reference(
             &source(Typescript, ts),
             config(Typescript),
-            TaskState::Unknown(vec![InterproceduralNotSupported, UnsupportedConstruct]),
+            TaskState::Unknown(vec![InterproceduralNotSupported]),
         );
         for g in [Typescript, Tsx, Python] {
             let name = if g == Python { symbol } else { "run::f" };
@@ -877,13 +877,13 @@ fn checker_scopes() {
     // instead of trusting a local.
     for (prefix, wait, kind) in [("", "", "throws"), ("async ", "await ", "async_throws")] {
         for (outer, cause) in [
-            ("function run(x){F}", UnsupportedConstruct),
+            ("function run(x){F}", DynamicCall),
             ("function run(){F let x=other;}", UnsupportedConstruct),
             ("function run(){F var x=other;}", UnsupportedConstruct),
             ("function run(){F function x(){}}", OpaqueCall),
             ("function run(){try{g()}catch(x){F}}", UnsupportedConstruct),
             ("function run(){{let x=other; F}}", UnsupportedConstruct),
-            ("function run(x){function mid(){F}}", UnsupportedConstruct),
+            ("function run(x){function mid(){F}}", DynamicCall),
             ("function x(){} function run(){F}", OpaqueCall),
         ]
         .into_iter()
