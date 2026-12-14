@@ -70,6 +70,18 @@ impl Class {
             Self::Unchanged => "unchanged",
         }
     }
+
+    fn index(self) -> usize {
+        match self {
+            Self::Removed => 0,
+            Self::Added => 1,
+            Self::Lost => 2,
+            Self::Gained => 3,
+            Self::NewUnknown => 4,
+            Self::Changed => 5,
+            Self::Unchanged => 6,
+        }
+    }
 }
 
 struct StateDoc {
@@ -471,6 +483,80 @@ fn format_unknown_line(entry: &EntryDoc, head: &StateDoc) -> String {
     )
 }
 
+struct BehaviorGroup<'a> {
+    action: &'a str,
+    resource: Option<&'a str>,
+    attention: usize,
+    total: usize,
+    by_class: [usize; CLASSES.len()],
+}
+
+fn behavior_delta_lines(entries: &[EntryDoc]) -> Vec<String> {
+    let mut grouped: BTreeMap<(&str, Option<&str>), BehaviorGroup<'_>> = BTreeMap::new();
+    for entry in entries {
+        if entry.class == Class::Unchanged {
+            continue;
+        }
+        let action = entry.requirement.action.as_str();
+        let resource = entry.requirement.resource.as_deref();
+        let group = grouped
+            .entry((action, resource))
+            .or_insert_with(|| BehaviorGroup {
+                action,
+                resource,
+                attention: 0,
+                total: 0,
+                by_class: [0; CLASSES.len()],
+            });
+        if entry.needs_attention() {
+            group.attention += 1;
+        }
+        group.total += 1;
+        group.by_class[entry.class.index()] += 1;
+    }
+
+    let mut groups: Vec<BehaviorGroup<'_>> = grouped.into_values().collect();
+    groups.sort_by(|a, b| {
+        (
+            Reverse(a.attention),
+            Reverse(a.total),
+            a.action,
+            a.resource.is_none(),
+            a.resource,
+        )
+            .cmp(&(
+                Reverse(b.attention),
+                Reverse(b.total),
+                b.action,
+                b.resource.is_none(),
+                b.resource,
+            ))
+    });
+
+    groups
+        .into_iter()
+        .map(|group| {
+            let resource_text = match group.resource {
+                Some(res) => code_span(res),
+                None => "(no resource)".to_owned(),
+            };
+            let counts: Vec<String> = CLASSES
+                .iter()
+                .filter_map(|&class| {
+                    let count = group.by_class[class.index()];
+                    (count > 0).then(|| format!("{} {count}", class.name()))
+                })
+                .collect();
+            format!(
+                "- {} on {}: {}\n",
+                code_span(group.action),
+                resource_text,
+                counts.join(", "),
+            )
+        })
+        .collect()
+}
+
 fn cut_line(remaining: usize) -> String {
     format!("… and {remaining} more (see the full veryn diff JSON)\n")
 }
@@ -531,9 +617,11 @@ fn render(doc: &DiffDoc) -> String {
         header.push('\n');
     }
 
-    header.push_str("\n### Needs attention\n\n");
+    header.push_str("\n### Behavior delta\n\n");
 
     let footer = format!("\n### Limits\n\n{}\n", code_span(&doc.comparison));
+
+    let behavior_delta_items = behavior_delta_lines(&doc.entries);
 
     let attention_items: Vec<String> = doc
         .entries
@@ -577,13 +665,14 @@ fn render(doc: &DiffDoc) -> String {
     let mut out = header;
     let mut remaining = MAX_BYTES.saturating_sub(out.len() + footer.len());
 
-    let sections: [(&str, &[String]); 4] = [
-        ("", &attention_items),
+    let sections: [(&str, &[String]); 5] = [
+        ("", &behavior_delta_items),
+        ("\n### Needs attention\n\n", &attention_items),
         ("\n### Gained\n\n", &gained_items),
         ("\n### Open unknowns\n\n", &unknown_items),
         ("\n### Reading order\n\n", &reading_items),
     ];
-    let min_sizes: [usize; 4] = sections.map(|(h, items)| section_min_bytes(h, items));
+    let min_sizes: [usize; 5] = sections.map(|(h, items)| section_min_bytes(h, items));
 
     for (sec_idx, (sec_header, items)) in sections.into_iter().enumerate() {
         let reserve_after: usize = min_sizes[sec_idx + 1..].iter().sum();
