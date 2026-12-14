@@ -130,6 +130,7 @@ const CANDIDATES: &[Adapter] = &[
             "return_statement" => Return,
             "function_declaration" => Function ["name": Name true, "parameters": Parameters true, "body": Body true],
             "formal_parameters" => Parameters,
+            "unary_expression" => Not ["argument": Value true],
         },
         hooks: &[Hook {
             node: "else_clause",
@@ -161,6 +162,7 @@ const CANDIDATES: &[Adapter] = &[
             "return_statement" => Return,
             "function_definition" => Function ["name": Name true, "parameters": Parameters true, "body": Body true],
             "formal_parameters" => Parameters,
+            "unary_op_expression" => Not ["argument": Value true],
         },
         hooks: &[Hook {
             node: "argument",
@@ -1163,9 +1165,9 @@ fn wave1_rejected_families_stay_unsupported() {
             "member_expression@0..4 optional_chain@1..3",
         ),
         (
-            "if(!check(user,ws)){return;}",
+            "if(-check(user,ws)){return;}",
             "unary_expression",
-            "unary_expression@3..18 !@3..4",
+            "unary_expression@3..18 -@3..4",
         ),
     ] {
         rejected(Javascript, src, node, pins);
@@ -1207,9 +1209,9 @@ fn wave1_rejected_families_stay_unsupported() {
             "assignment_expression@6..20 list_literal@6..17 list@6..10 $@11..12 $@14..15 $@18..19",
         ),
         (
-            "if(!check($user,$ws)){return;}",
+            "if(-check($user,$ws)){return;}",
             "unary_op_expression",
-            "unary_op_expression@9..26 !@9..10 $@16..17 $@22..23",
+            "unary_op_expression@9..26 -@9..10 $@16..17 $@22..23",
         ),
     ] {
         rejected(Php, &format!("<?php {src}"), node, pins);

@@ -250,6 +250,16 @@ const ROWS: &[Row] = &[
         &[V::E],
         Ox::Same,
     ),
+    // Negation in condition position is supported since X-NEG; same value as the Oxc lane.
+    (
+        "C20 awaited_bool_negated",
+        K::AsyncReturnsBool,
+        Some("if (!(await requirePublisher(user, doc))) { return; }\n  publish(doc);"),
+        Some("if not (await require_publisher(user, doc)):\n    return\npublish(doc)"),
+        &[V::E],
+        &[V::E],
+        Ox::Same,
+    ),
     // Never prove. Any EstablishedUnderModel here is a false proof.
     (
         "N1 never_awaited",
@@ -543,14 +553,15 @@ const ROWS: &[Row] = &[
         &[V::S],
         Ox::Same,
     ),
+    // Negation in condition position is supported since X-NEG; same value as the Oxc lane.
     (
         "N31 promise_negated",
         K::AsyncReturnsBool,
         Some("if (!requirePublisher(user, doc)) { return; }\n  publish(doc);"),
         Some("if not require_publisher(user, doc):\n    return\npublish(doc)"),
-        &[V::G],
-        &[V::G],
-        Ox::Candidate,
+        &[V::S],
+        &[V::S],
+        Ox::Same,
     ),
     (
         "N32 promise_truthy_after_await",
@@ -604,16 +615,7 @@ const ROWS: &[Row] = &[
         Ox::Same,
     ),
     (
-        "L2 awaited_bool_negated",
-        K::AsyncReturnsBool,
-        Some("if (!(await requirePublisher(user, doc))) { return; }\n  publish(doc);"),
-        Some("if not (await require_publisher(user, doc)):\n    return\npublish(doc)"),
-        &[V::G],
-        &[V::G],
-        Ox::Proves,
-    ),
-    (
-        "L3 bool_merged_after_catch",
+        "L2 bool_merged_after_catch",
         K::AsyncReturnsBool,
         Some(
             "let ok = false; try { ok = await requirePublisher(user, doc); } catch {}\n  if (ok) { publish(doc); }",
@@ -626,7 +628,7 @@ const ROWS: &[Row] = &[
         Ox::Same,
     ),
     (
-        "L4 sync_bool_awaited",
+        "L3 sync_bool_awaited",
         K::ReturnsBool,
         Some("if (await requirePublisher(user, doc)) { publish(doc); }"),
         Some("if await require_publisher(user, doc):\n    publish(doc)"),
@@ -1095,7 +1097,7 @@ fn verdicts(test: &str, cells: &[Cell]) -> Vec<Run> {
 
 #[test]
 fn async_controls() {
-    let cells = row_cells("async_controls", 'C', 19);
+    let cells = row_cells("async_controls", 'C', 20);
     for cell in &cells {
         if cell.label == "C13" {
             assert_eq!(cell.want, &[V::DynamicCall]);
@@ -1128,7 +1130,7 @@ fn async_never_prove() {
 /// not prove (for example, there is no constant folding for a retry loop).
 #[test]
 fn async_limitations() {
-    let cells = row_cells("async_limitations", 'L', 4);
+    let cells = row_cells("async_limitations", 'L', 3);
     for cell in &cells {
         assert!(
             !cell.want.contains(&V::E),
@@ -1419,7 +1421,7 @@ fn async_table_integrity() {
         .collect::<BTreeSet<_>>();
     assert_eq!(unique.len(), all.len(), "labels are unique");
     let mut expected = BTreeSet::new();
-    for (prefix, last) in [("C", 19), ("N", 35), ("L", 4), ("F", 6), ("G", 2), ("W", 9)] {
+    for (prefix, last) in [("C", 20), ("N", 35), ("L", 3), ("F", 6), ("G", 2), ("W", 9)] {
         expected.extend(labels(prefix, 1, last));
     }
     assert_eq!(expected.len(), 75);
@@ -1476,16 +1478,12 @@ fn async_table_integrity() {
         ("N8", "py"),
         ("N12", "ts"),
         ("N12", "py"),
-        ("N31", "ts"),
-        ("N31", "py"),
-        ("L2", "ts"),
-        ("L2", "py"),
         ("G1", "ts"),
         ("G1", "py"),
         ("G2", "ts"),
         ("G2", "py"),
     ]);
-    assert_eq!(expected_gaps.len(), 13);
+    assert_eq!(expected_gaps.len(), 9);
     assert_eq!(gaps, expected_gaps, "the slices with a gap");
 
     // (e) C14 is the only row with more than one sink.
@@ -1511,8 +1509,8 @@ fn async_table_integrity() {
             .map(|entry| entry.0.to_string())
             .collect::<BTreeSet<_>>()
     };
-    assert_eq!(with_ox(Ox::Candidate), set_of(&["N7", "N8", "N12", "N31"]));
-    assert_eq!(with_ox(Ox::Proves), set_of(&["L2"]));
+    assert_eq!(with_ox(Ox::Candidate), set_of(&["N7", "N8", "N12"]));
+    assert_eq!(with_ox(Ox::Proves), BTreeSet::new());
     let mut unknown = BTreeSet::from_iter(labels("F", 1, 6));
     unknown.extend(set_of(&["G1", "G2", "W9"]));
     assert_eq!(with_ox(Ox::Unknown), unknown);
@@ -1524,7 +1522,8 @@ fn async_table_integrity() {
     {
         same.remove(&name);
     }
-    assert_eq!(same.len(), 75 - 4 - 1 - 9);
+    // 75 labels minus 3 Oxc Candidate rows minus 9 Oxc Unknown rows; no row is Oxc Proves (asserted above).
+    assert_eq!(same.len(), 75 - 3 - 9);
     assert_eq!(with_ox(Ox::Same), same);
 
     // (g) The guard kinds.
@@ -1538,10 +1537,10 @@ fn async_table_integrity() {
         with_kind(K::Throws),
         set_of(&["C9", "C11", "N22", "W3", "W7"])
     );
-    assert_eq!(with_kind(K::ReturnsBool), set_of(&["C19", "L4"]));
+    assert_eq!(with_kind(K::ReturnsBool), set_of(&["C19", "L3"]));
     let mut async_bool = BTreeSet::from_iter(labels("C", 15, 18));
     async_bool.extend(labels("N", 29, 35));
-    async_bool.extend(set_of(&["L2", "L3"]));
+    async_bool.extend(set_of(&["C20", "L2"]));
     assert_eq!(with_kind(K::AsyncReturnsBool), async_bool);
     let mut async_throws = expected;
     for name in with_kind(K::Throws)

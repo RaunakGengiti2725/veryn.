@@ -519,6 +519,7 @@ struct Frame<'a> {
     inert: bool,
     async_body: bool,
     protected: bool,
+    condition: bool,
     rejected: bool,
 }
 
@@ -564,6 +565,7 @@ pub(super) fn collect_with(
         outer: None,
         async_body: false,
         protected: false,
+        condition: false,
         rejected: false,
         recovery: false,
         inert: false,
@@ -576,6 +578,7 @@ pub(super) fn collect_with(
         recovery,
         async_body,
         protected,
+        condition,
         rejected,
         inert,
     }) = stack.pop()
@@ -631,7 +634,21 @@ pub(super) fn collect_with(
                         })))
                 && (r.node != "as_pattern" || incoming == Role::ExceptionType)
                 && (r.node != "as_pattern_target" || incoming == Role::Binding)
-                && (protected || !matches!(r.kind, Kind::Subscript | Kind::Not))
+                && (protected || r.kind != Kind::Subscript)
+                && (r.kind != Kind::Not
+                    || match r.node {
+                        "not_operator" => protected || condition,
+                        _ => {
+                            !protected
+                                && condition
+                                && operator(&children) == Some("!")
+                                && children
+                                    .iter()
+                                    .filter(|c| c.node.is_named() && !c.node.is_extra())
+                                    .count()
+                                    == 1
+                        }
+                    })
                 && (async_body || r.kind != Kind::Await)
                 && !(async_body && r.kind == Kind::Function && r.node == "method_definition")
                 && (r.kind != Kind::LogicalAssign
@@ -689,7 +706,7 @@ pub(super) fn collect_with(
                 | (Some(Kind::Throw), "throw" | "raise" | "from")
                 | (Some(Kind::Subscript), "[" | "]")
                 | (Some(Kind::Await), "await")
-                | (Some(Kind::Not), "not") => Kind::Trivia,
+                | (Some(Kind::Not), "not" | "!") => Kind::Trivia,
                 (
                     Some(Kind::AndAssign | Kind::OrAssign | Kind::NullishAssign),
                     "&&=" | "||=" | "??=",
@@ -739,8 +756,25 @@ pub(super) fn collect_with(
         });
 
         for child in children.iter().rev() {
+            let incoming = if child.inert {
+                Role::Other
+            } else {
+                role(rule, hook, child)
+            };
+            // A call's arguments and the arms of a ternary are values even
+            // when their enclosing expression is used as a condition.
+            let child_condition = match kind {
+                Kind::Conditional | Kind::Loop => incoming == Role::Test,
+                Kind::And | Kind::Or => condition && matches!(incoming, Role::Left | Role::Right),
+                Kind::Not => condition && incoming == Role::Value,
+                Kind::Transparent if node.kind() == "parenthesized_expression" => {
+                    condition && incoming == Role::Value
+                }
+                _ => false,
+            };
             stack.push(Frame {
                 node: child.node,
+                condition: child_condition,
                 rejected,
                 async_body: if definition.is_some() {
                     kind == Kind::Function && asynchronous && child.field == Some("body")
@@ -749,11 +783,7 @@ pub(super) fn collect_with(
                 },
                 protected: kind == Kind::Try || (protected && kind != Kind::Function),
                 parent: Some(id),
-                incoming: if child.inert {
-                    Role::Other
-                } else {
-                    role(rule, hook, child)
-                },
+                incoming,
                 inert: child.inert,
                 outer: owner,
                 recovery,
