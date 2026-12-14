@@ -118,3 +118,172 @@ fn interleaving_failures_and_healthy_inputs_keeps_the_same_bytes() {
     assert_eq!(unknowns[1]["cause"], "DepthCap");
     assert_eq!(doc["functions"].as_array().unwrap().len(), 2);
 }
+
+#[derive(Clone)]
+struct Observation {
+    status: i32,
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+    stats: Vec<u8>,
+}
+
+fn compare(expected: &Observation, actual: &Observation) -> Result<(), String> {
+    if expected.status != actual.status {
+        return Err(format!(
+            "exit status {} instead of {}; stderr: {}",
+            actual.status,
+            expected.status,
+            String::from_utf8_lossy(&actual.stderr)
+        ));
+    }
+    for (field, before, after) in [
+        ("stdout", &expected.stdout, &actual.stdout),
+        ("stderr", &expected.stderr, &actual.stderr),
+        ("stats", &expected.stats, &actual.stats),
+    ] {
+        if before != after {
+            let offset = before.iter().zip(after).take_while(|(a, b)| a == b).count();
+            return Err(format!("{field} differs at byte {offset}"));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a15_determinism_matrix_rejects_drift() {
+    let reference = Observation {
+        status: 0,
+        stdout: b"ok\n".to_vec(),
+        stderr: vec![],
+        stats: b"123".to_vec(),
+    };
+    assert!(compare(&reference, &reference).is_ok());
+    let mut changed = reference.clone();
+    changed.stdout[1] = b'x';
+    assert_eq!(
+        compare(&reference, &changed).unwrap_err(),
+        "stdout differs at byte 1"
+    );
+    let mut changed = reference.clone();
+    changed.status = 1;
+    assert!(
+        compare(&reference, &changed)
+            .unwrap_err()
+            .contains("exit status")
+    );
+    let mut changed = reference.clone();
+    changed.stats.pop();
+    assert_eq!(
+        compare(&reference, &changed).unwrap_err(),
+        "stats differs at byte 2"
+    );
+    let mut changed = reference.clone();
+    changed.stderr.push(b'!');
+    assert_eq!(
+        compare(&reference, &changed).unwrap_err(),
+        "stderr differs at byte 0"
+    );
+}
+
+fn stats_dir() -> PathBuf {
+    for n in 0.. {
+        let dir = std::env::temp_dir().join(format!("veryn-stats-{}-{n}", std::process::id()));
+        match fs::create_dir(&dir) {
+            Ok(()) => return dir,
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => panic!("{error}"),
+        }
+    }
+    unreachable!()
+}
+
+fn observe(root: &Path, format: &str, flags: &[&str], stats: Option<&Path>) -> Observation {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_veryn"));
+    command
+        .arg("analyze")
+        .arg(root)
+        .args(["--format", format])
+        .args(flags);
+    if let Some(path) = stats {
+        command.arg("--stats-out").arg(path);
+    }
+    let output = command.output().unwrap();
+    let status = output
+        .status
+        .code()
+        .expect("analyze terminated without an exit code");
+    assert_eq!(
+        status,
+        0,
+        "{command:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(!output.stdout.is_empty(), "{command:?}: empty stdout");
+    let stats = stats.map_or_else(Vec::new, |path| {
+        let bytes = fs::read(path).unwrap();
+        assert!(!bytes.is_empty(), "{command:?}: empty stats");
+        bytes
+    });
+    Observation {
+        status,
+        stdout: output.stdout,
+        stderr: output.stderr,
+        stats,
+    }
+}
+
+#[test]
+#[ignore = "A15 matrix: run with --include-ignored"]
+fn a15_determinism_matrix() {
+    const MIN_ROOTS: usize = 42;
+    let ts = Path::new(FIXTURES);
+    let mixed = ts.parent().unwrap().join("universal/mixed");
+    let mut roots: Vec<_> = fs::read_dir(ts)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .chain([mixed.clone()])
+        .filter(|path| path.is_dir())
+        .collect();
+    roots.sort();
+    assert!(roots.len() >= MIN_ROOTS, "only {} roots", roots.len());
+    assert!(roots.contains(&ts.join("cp01_workspace_family")));
+    assert!(roots.contains(&mixed));
+
+    let dir = stats_dir();
+    for root in roots {
+        let name = root.file_name().unwrap().to_str().unwrap();
+        let json = observe(&root, "json", &[], None);
+        let summary = observe(&root, "summary", &[], None);
+        // A fresh path for every write prevents a stale file from passing.
+        let stats = observe(&root, "json", &[], Some(&dir.join(format!("{name}-plain"))));
+        let mut counts = [0; 3];
+        for threads in ["1", "2", "4", "10"] {
+            for seed in 1..=8 {
+                let seed = seed.to_string();
+                let flags = ["--threads", threads, "--debug-shuffle-input", &seed];
+                let check = |reference: &Observation, format: &str, path: Option<&Path>| {
+                    let actual = observe(&root, format, &flags, path);
+                    compare(reference, &actual).unwrap_or_else(|error| {
+                        panic!("{root:?} --format {format} {flags:?} stats={path:?}: {error}")
+                    });
+                };
+                check(&json, "json", None);
+                counts[0] += 1;
+                if matches!(threads, "1" | "10") && matches!(seed.as_str(), "1" | "8") {
+                    check(&summary, "summary", None);
+                    counts[1] += 1;
+                    let path = dir.join(format!("{name}-{threads}-{seed}"));
+                    check(&stats, "json", Some(&path));
+                    counts[2] += 1;
+                }
+            }
+        }
+        eprintln!(
+            "{name} runs={} threads=1,2,4,10 seeds=1..8 json_bytes={} stats_bytes={}",
+            counts.iter().sum::<usize>(),
+            json.stdout.len(),
+            stats.stats.len(),
+        );
+        assert_eq!(counts, [32, 4, 4], "{name}: incomplete matrix");
+    }
+}
