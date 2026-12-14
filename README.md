@@ -115,17 +115,17 @@ Generated from fixtures/conformance/matrix.tsv. Do not edit by hand.
 | tree-sitter/bash | coverage only | 0 | 0 | 0 | 20 |
 | tree-sitter/c | coverage only | 0 | 0 | 0 | 20 |
 | tree-sitter/cpp | coverage only | 0 | 0 | 0 | 20 |
-| tree-sitter/csharp | coverage only | 0 | 0 | 0 | 20 |
+| tree-sitter/csharp | coverage only | 0 | 20 | 0 | 0 |
 | tree-sitter/dart | coverage only | 0 | 0 | 0 | 20 |
 | tree-sitter/elixir | coverage only | 0 | 0 | 0 | 20 |
-| tree-sitter/go | coverage only | 0 | 0 | 0 | 20 |
-| tree-sitter/java | coverage only | 0 | 0 | 0 | 20 |
-| tree-sitter/javascript | coverage only | 0 | 0 | 0 | 20 |
+| tree-sitter/go | coverage only | 0 | 20 | 0 | 0 |
+| tree-sitter/java | coverage only | 0 | 20 | 0 | 0 |
+| tree-sitter/javascript | coverage only | 0 | 20 | 0 | 0 |
 | tree-sitter/kotlin | coverage only | 0 | 0 | 0 | 20 |
 | tree-sitter/lua | coverage only | 0 | 0 | 0 | 20 |
-| tree-sitter/php | coverage only | 0 | 0 | 0 | 20 |
+| tree-sitter/php | coverage only | 0 | 20 | 0 | 0 |
 | tree-sitter/python | coverage only | 0 | 20 | 0 | 0 |
-| tree-sitter/ruby | coverage only | 0 | 0 | 0 | 20 |
+| tree-sitter/ruby | coverage only | 0 | 18 | 2 | 0 |
 | tree-sitter/rust | coverage only | 0 | 0 | 0 | 20 |
 | tree-sitter/scala | coverage only | 0 | 0 | 0 | 20 |
 | tree-sitter/swift | coverage only | 0 | 0 | 0 | 20 |
@@ -137,26 +137,26 @@ all passed: every conformance scenario passed for this route in the test harness
 
 | Scenario | tree-sitter/bash | tree-sitter/c | tree-sitter/cpp | tree-sitter/csharp | tree-sitter/dart | tree-sitter/elixir | tree-sitter/go | tree-sitter/java | tree-sitter/javascript | tree-sitter/kotlin | tree-sitter/lua | tree-sitter/php | tree-sitter/python | tree-sitter/ruby | tree-sitter/rust | tree-sitter/scala | tree-sitter/swift | tree-sitter/tsx | tree-sitter/typescript | oxc/typescript |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| alias | - | - | - | - | - | - | - | - | - | - | - | - | F | - | - | - | - | F | F | P |
-| both_arms | - | - | - | - | - | - | - | - | - | - | - | - | F | - | - | - | - | F | F | P |
-| distinct_join | - | - | - | - | - | - | - | - | - | - | - | - | F | - | - | - | - | F | F | P |
-| dynamic_call | - | - | - | - | - | - | - | - | - | - | - | - | F | - | - | - | - | F | F | P |
-| failure_exits | - | - | - | - | - | - | - | - | - | - | - | - | F | - | - | - | - | F | F | P |
-| failure_swallowed | - | - | - | - | - | - | - | - | - | - | - | - | F | - | - | - | - | F | F | P |
-| imported_check | - | - | - | - | - | - | - | - | - | - | - | - | F | - | - | - | - | F | F | P |
-| loader_equal | - | - | - | - | - | - | - | - | - | - | - | - | F | - | - | - | - | F | F | F |
-| loader_other | - | - | - | - | - | - | - | - | - | - | - | - | F | - | - | - | - | F | F | F |
-| loop_rebound | - | - | - | - | - | - | - | - | - | - | - | - | F | - | - | - | - | F | F | P |
-| one_arm | - | - | - | - | - | - | - | - | - | - | - | - | F | - | - | - | - | F | F | P |
-| rebound | - | - | - | - | - | - | - | - | - | - | - | - | F | - | - | - | - | F | F | P |
-| shadowed_check | - | - | - | - | - | - | - | - | - | - | - | - | F | - | - | - | - | F | F | P |
-| sql_key | - | - | - | - | - | - | - | - | - | - | - | - | F | - | - | - | - | F | F | P |
-| sql_nonliteral | - | - | - | - | - | - | - | - | - | - | - | - | F | - | - | - | - | F | F | P |
-| sql_wrong_key | - | - | - | - | - | - | - | - | - | - | - | - | F | - | - | - | - | F | F | P |
-| stable_loop | - | - | - | - | - | - | - | - | - | - | - | - | F | - | - | - | - | F | F | P |
-| straight | - | - | - | - | - | - | - | - | - | - | - | - | F | - | - | - | - | F | F | P |
-| wrong_principal | - | - | - | - | - | - | - | - | - | - | - | - | F | - | - | - | - | F | F | P |
-| wrong_resource | - | - | - | - | - | - | - | - | - | - | - | - | F | - | - | - | - | F | F | P |
+| alias | - | - | - | F | - | - | F | F | F | - | - | F | F | F | - | - | - | F | F | P |
+| both_arms | - | - | - | F | - | - | F | F | F | - | - | F | F | F | - | - | - | F | F | P |
+| distinct_join | - | - | - | F | - | - | F | F | F | - | - | F | F | F | - | - | - | F | F | P |
+| dynamic_call | - | - | - | F | - | - | F | F | F | - | - | F | F | F | - | - | - | F | F | P |
+| failure_exits | - | - | - | F | - | - | F | F | F | - | - | F | F | F | - | - | - | F | F | P |
+| failure_swallowed | - | - | - | F | - | - | F | F | F | - | - | F | F | F | - | - | - | F | F | P |
+| imported_check | - | - | - | F | - | - | F | F | F | - | - | F | F | F | - | - | - | F | F | P |
+| loader_equal | - | - | - | F | - | - | F | F | F | - | - | F | F | F | - | - | - | F | F | F |
+| loader_other | - | - | - | F | - | - | F | F | F | - | - | F | F | F | - | - | - | F | F | F |
+| loop_rebound | - | - | - | F | - | - | F | F | F | - | - | F | F | U | - | - | - | F | F | P |
+| one_arm | - | - | - | F | - | - | F | F | F | - | - | F | F | F | - | - | - | F | F | P |
+| rebound | - | - | - | F | - | - | F | F | F | - | - | F | F | F | - | - | - | F | F | P |
+| shadowed_check | - | - | - | F | - | - | F | F | F | - | - | F | F | F | - | - | - | F | F | P |
+| sql_key | - | - | - | F | - | - | F | F | F | - | - | F | F | F | - | - | - | F | F | P |
+| sql_nonliteral | - | - | - | F | - | - | F | F | F | - | - | F | F | F | - | - | - | F | F | P |
+| sql_wrong_key | - | - | - | F | - | - | F | F | F | - | - | F | F | F | - | - | - | F | F | P |
+| stable_loop | - | - | - | F | - | - | F | F | F | - | - | F | F | U | - | - | - | F | F | P |
+| straight | - | - | - | F | - | - | F | F | F | - | - | F | F | F | - | - | - | F | F | P |
+| wrong_principal | - | - | - | F | - | - | F | F | F | - | - | F | F | F | - | - | - | F | F | P |
+| wrong_resource | - | - | - | F | - | - | F | F | F | - | - | F | F | F | - | - | - | F | F | P |
 
 P = passed, F = failed, U = unsupported, - = not run.
 Blockers for every cell that did not pass: docs/conformance-blockers.md
