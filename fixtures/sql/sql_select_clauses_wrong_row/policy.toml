@@ -1,0 +1,24 @@
+schema_version = 0
+
+[[entrypoint]]
+match = { file = "src/main.ts", export = "readWrongRow" }
+principal = "param:0"
+
+[[guard]]
+callee = { import = "./auth", name = "reader" }
+kind = "throws"
+establishes = { pred = "Reader", args = ["arg:0", "arg:1"] }
+
+[[implies]]
+from = "Reader(p, r)"
+to = "Allowed(p, 'read', r)"
+
+[[sink]]
+callee = { import = "./db", name = "query" }
+sql_arg = 0
+params_arg = 1
+dialect = "postgres"
+
+[sink.tables.documents]
+key = "id"
+action_for = { SELECT = "read" }

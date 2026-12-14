@@ -258,13 +258,6 @@ Generated from fixtures/conformance/matrix.tsv. Do not edit by hand.
 - wrong_principal: Failed. verdict Unknown, expected StaticCandidate
 - wrong_resource: Failed. verdict Unknown, expected StaticCandidate
 
-## tree-sitter/python
-
-- failure_exits: Failed. verdict Unknown, expected EstablishedUnderModel
-- failure_swallowed: Failed. verdict Unknown, expected StaticCandidate
-- loader_equal: Failed. verdict StaticCandidate, expected EstablishedUnderModel
-- loader_other: Failed. paired controls not passed: loader_equal
-
 ## tree-sitter/ruby
 
 - alias: Failed. verdict Unknown, expected EstablishedUnderModel
@@ -356,18 +349,3 @@ Generated from fixtures/conformance/matrix.tsv. Do not edit by hand.
 - straight: NotRun. adapter not connected to the conformance harness
 - wrong_principal: NotRun. adapter not connected to the conformance harness
 - wrong_resource: NotRun. adapter not connected to the conformance harness
-
-## tree-sitter/tsx
-
-- loader_equal: Failed. verdict StaticCandidate, expected EstablishedUnderModel
-- loader_other: Failed. paired controls not passed: loader_equal
-
-## tree-sitter/typescript
-
-- loader_equal: Failed. verdict StaticCandidate, expected EstablishedUnderModel
-- loader_other: Failed. paired controls not passed: loader_equal
-
-## oxc/typescript
-
-- loader_equal: Failed. verdict StaticCandidate, expected EstablishedUnderModel
-- loader_other: Failed. paired controls not passed: loader_equal

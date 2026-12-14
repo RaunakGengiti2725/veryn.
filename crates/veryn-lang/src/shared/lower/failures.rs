@@ -242,7 +242,17 @@ impl<'a> State<'a> {
         }
         stack.push(Task::Match(c, payload));
         if let Some(expr) = ty {
-            if builtin {
+            // A plain name that is not a local (an import, a builtin or a
+            // module global) is read only by the two-way match, so it gets
+            // the same opaque token. The match itself is fallible: when
+            // looking up or matching the type raises, the failure leaves the
+            // whole try statement, as in Python. Only Python gets this
+            // token: other grammars keep the fallible value read of the type.
+            let opaque = builtin
+                || (t.inventory.mapped.index.grammar == Grammar::Python
+                    && t.ops[expr].syntax == "identifier"
+                    && !self.locals.contains_key(t.text(expr)));
+            if opaque {
                 // Infallible opaque type token, used only by the two-way match.
                 let dst = self.builder.temp();
                 self.emit(

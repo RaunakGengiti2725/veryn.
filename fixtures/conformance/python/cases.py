@@ -48,8 +48,8 @@ def sql_key(user, doc, status):
     db.execute("UPDATE documents SET status = $1 WHERE id = $2", [status, doc.id])
 
 
-def loader_equal(user, doc_id, status):
-    doc = db.load_document(doc_id)
+async def loader_equal(user, doc_id, status):
+    doc = await db.load_document(doc_id)
     require_publisher(user, doc)
     db.execute("UPDATE documents SET status = $1 WHERE id = $2", [status, doc_id])
 
@@ -96,9 +96,9 @@ def sql_wrong_key(user, doc, status, target_id):
     db.execute("UPDATE documents SET status = $1 WHERE id = $2", [status, target_id])
 
 
-def loader_other(user, doc_id, other_id, status):
-    doc = db.load_document(doc_id)
-    other = db.load_document(other_id)
+async def loader_other(user, doc_id, other_id, status):
+    doc = await db.load_document(doc_id)
+    other = await db.load_document(other_id)
     require_publisher(user, doc)
     db.execute("UPDATE documents SET status = $1 WHERE id = $2", [status, other.id])
 

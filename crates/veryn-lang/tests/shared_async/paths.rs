@@ -26,7 +26,13 @@ fn event(op: &Instr) -> Option<(&str, String)> {
             };
             Some(("", label.into()))
         }
-        Instr::Assign { .. } => None,
+        // The opaque type token of a typed handler whose type is not a
+        // local is infallible and records no event, like a copy.
+        Instr::Assign { .. }
+        | Instr::Alloc {
+            kind: AllocKind::Object,
+            ..
+        } => None,
         _ => panic!("{op:?}"),
     }
 }

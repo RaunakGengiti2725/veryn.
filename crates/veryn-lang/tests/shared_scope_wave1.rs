@@ -259,33 +259,39 @@ format!("go()\n{}","x".repeat(262143)),
     // unsupported list, so `incomplete_at` moved later (TSX, Python) or
     // cleared (TypeScript, whose exports now carry their operations). The
     // `unit` and `diag` digests of the small inputs are unchanged.
+    // LOADER-ROW re-pinned cb45d915, f124ed64, 49bd8cf5, d01d2455, 7d9a8b61,
+    // b96f2709 (old prefixes): the loader scenarios became async and await
+    // their record load, so later byte offsets and operation indices shift.
+    // With every number masked, the inventories and export diagnostics of
+    // all three case files are identical to before; `unit` and `diag` are
+    // unchanged.
     for (g, inputs, bytes, unit, cases, diag, case_diag) in [
         (
             Typescript,
             &ts,
             cases!("typescript/cases.ts"),
             "064133b0e29520b60e7c6402e7ff25cc55fe2811114a20fb77fc63ce526cfd6a",
-            "cb45d915eb0b5ad653665373cd7a786455e36bd7226320c5261ea87e809659c3",
+            "cbe6a29625e7bde4988941aa44996f77268f6eb54c32fb4b7c6e0fe77b3fe075",
             "d06481e26f0a031919eed4c4daeb2d16eb5d2e71ba8449dce79b1aca64699a09",
-            "f124ed644bf76721c5129f795f918b501d07c86bd4a7188dbd8e5e0fbd51e06a",
+            "4132a67319c5e5e04ee383be80aeac3c9b017a770e825dceeaad17efd892d6f3",
         ),
         (
             Tsx,
             &ts,
             cases!("tsx/cases.tsx"),
             "d616aa93c145e494a5717629a9cc3e8f7d166cb13c4403659c76c41c4f07d094",
-            "49bd8cf5938a0b4a9516ef32b870abee36dc38eb2e73d974678297db62e5fdee",
+            "73e8aa2ab88fae2cb64323fcf7db64902056961c44f10898439bff9d70035800",
             "8e6df725594b87b1dbed9ef1a0aaafdf8c0d7edc015a81114cb453cba993ad90",
-            "d01d2455097a86b05271061f261d5ef8d24821693cc1cb8f25d745d61b6040e3",
+            "ebb74ee0f65a3abeefe187d372ba6326f19ad765421e666c84b858547db955ef",
         ),
         (
             Python,
             &py,
             cases!("python/cases.py"),
             "de5968bdc7be43675bf1a8cbd04b7d1d95a8a785d6785147df423e19ba5fbe0d",
-            "7d9a8b61a8b4bacccfc301d9380e509da9dc19fa9f588d4a8836fca096aa5226",
+            "380e6a7d51f0f1f864f5fab9ed4289f8cb18aa37cad4e7f3aa4659e59cc2f943",
             "2595543be6c87116d781e94f05c0c114dc1a4847ccd409980c8fbcbae95cd4de",
-            "b96f270926409afefff79f5554dd4090b5ba10a43f3fbee6aa8048ffceca6ea5",
+            "59b28d67102092d8a78a6a38fb40c0c9f2ec0ac312a937a0da3226b3ebf4dc5c",
         ),
     ] {
         let mut log = String::new();

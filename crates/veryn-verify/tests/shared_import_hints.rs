@@ -934,7 +934,7 @@ fn shared_outputs_are_unchanged_except_hints() {
 /// The base row count and table digest, measured before the hint rule.
 const BASE_TABLE: (usize, &str) = (
     120,
-    "b3:2b82c53c58d7d76fbc4f09965201bcac1c5b65fa440481e9d7aeb87645d74a89",
+    "b3:a06113cf155e5feb2036340a008ec26eed9509eac0a7a8317a7554b332093276",
 );
 
 fn class(s: &TaskState) -> String {

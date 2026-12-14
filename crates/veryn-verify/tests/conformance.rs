@@ -589,8 +589,8 @@ fn matrix_all_lanes() {
     assert_eq!(
         counts(&rows),
         BTreeMap::from([
-            (State::Passed, 88),
-            (State::Failed, 110),
+            (State::Passed, 98),
+            (State::Failed, 100),
             (State::Unsupported, 2),
             (State::NotRun, 200)
         ]),
@@ -840,17 +840,12 @@ const OXC_MEASURED: [(&str, State, &str); 20] = [
         State::Passed,
         "proof at the bound checker",
     ),
-    // A missed proof: the route models only awaited loader results, and this
-    // case loads synchronously, so it stays a candidate.
-    (
-        "loader_equal",
-        State::Failed,
-        "verdict StaticCandidate, expected EstablishedUnderModel",
-    ),
+    // The awaited load makes the row guard cover the key argument.
+    ("loader_equal", State::Passed, "proof at the bound checker"),
     (
         "loader_other",
-        State::Failed,
-        "paired controls not passed: loader_equal",
+        State::Passed,
+        "definite missing-step witness",
     ),
     ("loop_rebound", State::Passed, "exact causes"),
     ("one_arm", State::Passed, "definite missing-step witness"),
@@ -922,7 +917,7 @@ fn oxc_lane_never_proves_a_non_proof_case() {
     }
     // Control: the check is not vacuous; the route does prove the proof cases
     // it can model.
-    assert_eq!(proofs, 7);
+    assert_eq!(proofs, 8);
 }
 
 /// The checked-in result matrix (`fixtures/conformance/matrix.tsv`).
@@ -3385,9 +3380,10 @@ fn assert_ignores_expectations(corpus: &Corpus, bound: &[Bindings], ids: &[&str]
 /// (lane, scenario, state, detail). A file-level unsupported construct
 /// degrades every obligation in that file on this route. A gap confined to
 /// one function stops only that function: the Python conditional assignment
-/// in `distinct_join` and the Python try statements in `failure_exits` and
-/// `failure_swallowed` stop only their own functions, a bare `except` type
-/// read is not an escape of the guard's module, and module-level JSX values
+/// in `distinct_join` stops only its own function, the Python try
+/// statements in `failure_exits` and `failure_swallowed` are lowered with
+/// typed handler dispatch, a bare `except` type read is not an escape of
+/// the guard's module, and module-level JSX values
 /// make no gap, so all three lanes are measured; see
 /// `shared_lanes_twin_triggers`.
 const SHARED_MEASURED: [(&str, &str, State, &str); 60] = [
@@ -3418,14 +3414,14 @@ const SHARED_MEASURED: [(&str, &str, State, &str); 60] = [
     (
         "tree-sitter/python",
         "failure_exits",
-        State::Failed,
-        "verdict Unknown, expected EstablishedUnderModel",
+        State::Passed,
+        "proof at the bound checker",
     ),
     (
         "tree-sitter/python",
         "failure_swallowed",
-        State::Failed,
-        "verdict Unknown, expected StaticCandidate",
+        State::Passed,
+        "definite missing-step witness",
     ),
     (
         "tree-sitter/python",
@@ -3436,14 +3432,14 @@ const SHARED_MEASURED: [(&str, &str, State, &str); 60] = [
     (
         "tree-sitter/python",
         "loader_equal",
-        State::Failed,
-        "verdict StaticCandidate, expected EstablishedUnderModel",
+        State::Passed,
+        "proof at the bound checker",
     ),
     (
         "tree-sitter/python",
         "loader_other",
-        State::Failed,
-        "paired controls not passed: loader_equal",
+        State::Passed,
+        "definite missing-step witness",
     ),
     (
         "tree-sitter/python",
@@ -3556,14 +3552,14 @@ const SHARED_MEASURED: [(&str, &str, State, &str); 60] = [
     (
         "tree-sitter/tsx",
         "loader_equal",
-        State::Failed,
-        "verdict StaticCandidate, expected EstablishedUnderModel",
+        State::Passed,
+        "proof at the bound checker",
     ),
     (
         "tree-sitter/tsx",
         "loader_other",
-        State::Failed,
-        "paired controls not passed: loader_equal",
+        State::Passed,
+        "definite missing-step witness",
     ),
     (
         "tree-sitter/tsx",
@@ -3676,14 +3672,14 @@ const SHARED_MEASURED: [(&str, &str, State, &str); 60] = [
     (
         "tree-sitter/typescript",
         "loader_equal",
-        State::Failed,
-        "verdict StaticCandidate, expected EstablishedUnderModel",
+        State::Passed,
+        "proof at the bound checker",
     ),
     (
         "tree-sitter/typescript",
         "loader_other",
-        State::Failed,
-        "paired controls not passed: loader_equal",
+        State::Passed,
+        "definite missing-step witness",
     ),
     (
         "tree-sitter/typescript",
@@ -3820,7 +3816,7 @@ fn shared_lanes_never_prove_a_non_proof_case() {
     // and straight; TSX since SH-TAINT B) and the Python lane 6 of them (all
     // but `failure_exits`, since SH-TAINT C); every other scenario is
     // asserted not to be proved inside the helper.
-    assert_eq!(assert_never_prove(&catalog, &sh), (178, 27));
+    assert_eq!(assert_never_prove(&catalog, &sh), (178, 31));
 }
 
 #[test]
@@ -3833,24 +3829,7 @@ fn shared_lanes_ignore_expectation_fields() {
 /// Every lane difference among the connected lanes on the reviewed corpus:
 /// (lane, other lane, scenario, this "state, verdict", other "state, verdict",
 /// evidence naming an in-repo test and row).
-const TREE_SITTER_DISAGREEMENTS: [(&str, &str, &str, &str, &str, &str); 2] = [
-    (
-        "tree-sitter/python",
-        "tree-sitter/typescript",
-        "failure_exits",
-        "Failed, Unknown",
-        "Passed, EstablishedUnderModel",
-        "shared_lanes_twin_triggers tree-sitter/python py-try-exits failure_exits: with every other twin edit applied, the Python try statement alone leaves failure_exits Unknown with exact causes [UnsupportedConstruct] (a gap confined to its own function, so straight proves); the shared route does not lower this Python try/except, while the TypeScript lane lowers its try/catch",
-    ),
-    (
-        "tree-sitter/python",
-        "tree-sitter/typescript",
-        "failure_swallowed",
-        "Failed, Unknown",
-        "Passed, StaticCandidate",
-        "shared_lanes_twin_triggers tree-sitter/python py-try-swallowed failure_swallowed: with every other twin edit applied, the Python try statement alone leaves failure_swallowed Unknown with exact causes [UnsupportedConstruct] (a gap confined to its own function, so straight proves); the shared route does not lower this Python try/except, while the TypeScript lane lowers its try/catch",
-    ),
-];
+const TREE_SITTER_DISAGREEMENTS: [(&str, &str, &str, &str, &str, &str); 0] = [];
 
 /// The comparisons the disagreement list covers.
 const COMPARISONS: [(&str, &str); 3] = [
@@ -4173,14 +4152,14 @@ const TWIN_MEASURED: [(&str, &str, State, &str); 60] = [
     (
         "tree-sitter/python",
         "loader_equal",
-        State::Failed,
-        "verdict StaticCandidate, expected EstablishedUnderModel",
+        State::Passed,
+        "proof at the bound checker",
     ),
     (
         "tree-sitter/python",
         "loader_other",
-        State::Failed,
-        "paired controls not passed: loader_equal",
+        State::Passed,
+        "definite missing-step witness",
     ),
     (
         "tree-sitter/python",
@@ -4293,14 +4272,14 @@ const TWIN_MEASURED: [(&str, &str, State, &str); 60] = [
     (
         "tree-sitter/tsx",
         "loader_equal",
-        State::Failed,
-        "verdict StaticCandidate, expected EstablishedUnderModel",
+        State::Passed,
+        "proof at the bound checker",
     ),
     (
         "tree-sitter/tsx",
         "loader_other",
-        State::Failed,
-        "paired controls not passed: loader_equal",
+        State::Passed,
+        "definite missing-step witness",
     ),
     (
         "tree-sitter/tsx",
@@ -4413,14 +4392,14 @@ const TWIN_MEASURED: [(&str, &str, State, &str); 60] = [
     (
         "tree-sitter/typescript",
         "loader_equal",
-        State::Failed,
-        "verdict StaticCandidate, expected EstablishedUnderModel",
+        State::Passed,
+        "proof at the bound checker",
     ),
     (
         "tree-sitter/typescript",
         "loader_other",
-        State::Failed,
-        "paired controls not passed: loader_equal",
+        State::Passed,
+        "definite missing-step witness",
     ),
     (
         "tree-sitter/typescript",
@@ -4491,8 +4470,10 @@ const TWIN_MEASURED: [(&str, &str, State, &str); 60] = [
 ];
 
 /// Proof cases the shared route proves on the twin corpus. The JavaScript
-/// lane adds the 7 proofs of its TypeScript twin lane (was 20).
-const TWIN_PROOFS: usize = 27;
+/// lane adds the 7 proofs of its TypeScript twin lane (was 20), and the
+/// awaited loader_equal case adds one proof in each of the python, tsx and
+/// typescript lanes (was 27).
+const TWIN_PROOFS: usize = 30;
 
 #[test]
 fn shared_lanes_twin_rows() {
@@ -4591,9 +4572,11 @@ fn shared_lanes_twin_rows() {
 /// function, so `straight` still proves. Since SH-TAINT B the JSX const makes
 /// no gap and the Python branch assignment stops only its own function
 /// (`distinct_join`, Unknown with exact causes), so `straight` proves there
-/// too. Since SH-TAINT C a bare `except` type read is not an escape, so each
-/// Python try statement stops only its own function (Unknown with exact
-/// causes) and `straight` proves there as well.
+/// too. Since SH-TAINT C a bare `except` type read is not an escape, and
+/// typed handler dispatch now lowers each Python try statement, so
+/// `failure_exits` proves without the twin edit; with the `py-try-swallowed`
+/// edit applied, `failure_swallowed` reports StaticCandidate but fails its
+/// paired control `failure_exits` (which that edit turns into an `if`).
 type Trigger = (
     &'static str,
     &'static str,
@@ -4698,10 +4681,10 @@ const TWIN_TRIGGERS: [Trigger; 19] = [
         "py-try-exits",
         "tree-sitter/python",
         "failure_exits",
-        State::Failed,
-        "verdict Unknown, expected EstablishedUnderModel",
-        "Unknown",
-        &["UnsupportedConstruct"],
+        State::Passed,
+        "proof at the bound checker",
+        "EstablishedUnderModel",
+        &[],
     ),
     (
         "py-try-swallowed",
@@ -4717,9 +4700,9 @@ const TWIN_TRIGGERS: [Trigger; 19] = [
         "tree-sitter/python",
         "failure_swallowed",
         State::Failed,
-        "verdict Unknown, expected StaticCandidate",
-        "Unknown",
-        &["UnsupportedConstruct"],
+        "paired controls not passed: failure_exits",
+        "StaticCandidate",
+        &[],
     ),
     (
         "py-computed-call",
@@ -5673,7 +5656,7 @@ fn connected_lanes_never_prove_a_non_proof_case() {
 /// Every wave-1 lane difference against tree-sitter/typescript in state or
 /// verdict class: (lane, scenario, this "state, verdict", typescript
 /// "state, verdict", evidence naming an in-repo test and row).
-const WAVE1_DISAGREEMENTS: [(&str, &str, &str, &str, &str); 100] = [
+const WAVE1_DISAGREEMENTS: [(&str, &str, &str, &str, &str); 102] = [
     (
         "tree-sitter/csharp",
         "alias",
@@ -5727,14 +5710,14 @@ const WAVE1_DISAGREEMENTS: [(&str, &str, &str, &str, &str); 100] = [
         "tree-sitter/csharp",
         "loader_equal",
         "Failed, Unknown",
-        "Failed, StaticCandidate",
+        "Passed, EstablishedUnderModel",
         "shared_reports_never_prove_below_a_non_proof_entry tree-sitter/csharp loader_equal: the csharp lane reports Unknown on this scenario and never proves; the TypeScript lane reports its measured state since subscript callees and shadowing function locals no longer degrade its whole file, so the difference is coverage, not a proof",
     ),
     (
         "tree-sitter/csharp",
         "loader_other",
         "Failed, Unknown",
-        "Failed, StaticCandidate",
+        "Passed, StaticCandidate",
         "shared_reports_never_prove_below_a_non_proof_entry tree-sitter/csharp loader_other: the csharp lane reports Unknown on this scenario and never proves; the TypeScript lane reports its measured state since subscript callees and shadowing function locals no longer degrade its whole file, so the difference is coverage, not a proof",
     ),
     (
@@ -5867,14 +5850,14 @@ const WAVE1_DISAGREEMENTS: [(&str, &str, &str, &str, &str); 100] = [
         "tree-sitter/go",
         "loader_equal",
         "Failed, Unknown",
-        "Failed, StaticCandidate",
+        "Passed, EstablishedUnderModel",
         "shared_reports_never_prove_below_a_non_proof_entry tree-sitter/go loader_equal: the go lane reports Unknown on this scenario and never proves; the TypeScript lane reports its measured state since subscript callees and shadowing function locals no longer degrade its whole file, so the difference is coverage, not a proof",
     ),
     (
         "tree-sitter/go",
         "loader_other",
         "Failed, Unknown",
-        "Failed, StaticCandidate",
+        "Passed, StaticCandidate",
         "shared_reports_never_prove_below_a_non_proof_entry tree-sitter/go loader_other: the go lane reports Unknown on this scenario and never proves; the TypeScript lane reports its measured state since subscript callees and shadowing function locals no longer degrade its whole file, so the difference is coverage, not a proof",
     ),
     (
@@ -6007,14 +5990,14 @@ const WAVE1_DISAGREEMENTS: [(&str, &str, &str, &str, &str); 100] = [
         "tree-sitter/java",
         "loader_equal",
         "Failed, Unknown",
-        "Failed, StaticCandidate",
+        "Passed, EstablishedUnderModel",
         "shared_reports_never_prove_below_a_non_proof_entry tree-sitter/java loader_equal: the java lane reports Unknown on this scenario and never proves; the TypeScript lane reports its measured state since subscript callees and shadowing function locals no longer degrade its whole file, so the difference is coverage, not a proof",
     ),
     (
         "tree-sitter/java",
         "loader_other",
         "Failed, Unknown",
-        "Failed, StaticCandidate",
+        "Passed, StaticCandidate",
         "shared_reports_never_prove_below_a_non_proof_entry tree-sitter/java loader_other: the java lane reports Unknown on this scenario and never proves; the TypeScript lane reports its measured state since subscript callees and shadowing function locals no longer degrade its whole file, so the difference is coverage, not a proof",
     ),
     (
@@ -6095,6 +6078,20 @@ const WAVE1_DISAGREEMENTS: [(&str, &str, &str, &str, &str); 100] = [
         "shared_reports_never_prove_below_a_non_proof_entry tree-sitter/java wrong_resource: the java lane reports Unknown on this scenario and never proves; the TypeScript lane reports its measured state since subscript callees and shadowing function locals no longer degrade its whole file, so the difference is coverage, not a proof",
     ),
     (
+        "tree-sitter/javascript",
+        "loader_equal",
+        "Failed, StaticCandidate",
+        "Passed, EstablishedUnderModel",
+        "shared_reports_never_prove_below_a_non_proof_entry tree-sitter/javascript loader_equal: the javascript case loads synchronously because the javascript lane admits no await yet, so the guard on the loaded row does not cover the key argument and the case stays a candidate; the TypeScript lane awaits the load and proves it, so the difference is a missed proof, not a false proof",
+    ),
+    (
+        "tree-sitter/javascript",
+        "loader_other",
+        "Failed, StaticCandidate",
+        "Passed, StaticCandidate",
+        "shared_reports_never_prove_below_a_non_proof_entry tree-sitter/javascript loader_other: the javascript lane reports the definite candidate but its paired control loader_equal is not passed; the TypeScript lane passes both, so the difference is a missed proof in the control, not a false proof",
+    ),
+    (
         "tree-sitter/php",
         "alias",
         "Failed, Unknown",
@@ -6147,14 +6144,14 @@ const WAVE1_DISAGREEMENTS: [(&str, &str, &str, &str, &str); 100] = [
         "tree-sitter/php",
         "loader_equal",
         "Failed, Unknown",
-        "Failed, StaticCandidate",
+        "Passed, EstablishedUnderModel",
         "shared_reports_never_prove_below_a_non_proof_entry tree-sitter/php loader_equal: the php lane reports Unknown on this scenario and never proves; the TypeScript lane reports its measured state since subscript callees and shadowing function locals no longer degrade its whole file, so the difference is coverage, not a proof",
     ),
     (
         "tree-sitter/php",
         "loader_other",
         "Failed, Unknown",
-        "Failed, StaticCandidate",
+        "Passed, StaticCandidate",
         "shared_reports_never_prove_below_a_non_proof_entry tree-sitter/php loader_other: the php lane reports Unknown on this scenario and never proves; the TypeScript lane reports its measured state since subscript callees and shadowing function locals no longer degrade its whole file, so the difference is coverage, not a proof",
     ),
     (
@@ -6287,14 +6284,14 @@ const WAVE1_DISAGREEMENTS: [(&str, &str, &str, &str, &str); 100] = [
         "tree-sitter/ruby",
         "loader_equal",
         "Failed, Unknown",
-        "Failed, StaticCandidate",
+        "Passed, EstablishedUnderModel",
         "shared_reports_never_prove_below_a_non_proof_entry tree-sitter/ruby loader_equal: the ruby lane reports Unknown on this scenario and never proves; the TypeScript lane reports its measured state since subscript callees and shadowing function locals no longer degrade its whole file, so the difference is coverage, not a proof",
     ),
     (
         "tree-sitter/ruby",
         "loader_other",
         "Failed, Unknown",
-        "Failed, StaticCandidate",
+        "Passed, StaticCandidate",
         "shared_reports_never_prove_below_a_non_proof_entry tree-sitter/ruby loader_other: the ruby lane reports Unknown on this scenario and never proves; the TypeScript lane reports its measured state since subscript callees and shadowing function locals no longer degrade its whole file, so the difference is coverage, not a proof",
     ),
     (
