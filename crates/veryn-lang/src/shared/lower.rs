@@ -12,6 +12,7 @@ mod branches;
 mod chain;
 mod cleanup;
 mod closures;
+mod depth;
 mod failures;
 use veryn_core::ir::PendingKind;
 mod provenance;
@@ -198,6 +199,7 @@ pub(super) fn lower_with(
                 return Err(c);
             }
             let root = current.ok_or(UNSUPPORTED)?;
+            depth::check(ops, group, owner)?;
             if tree.closures.deferred.contains(&root) {
                 return Err(UNSUPPORTED);
             }

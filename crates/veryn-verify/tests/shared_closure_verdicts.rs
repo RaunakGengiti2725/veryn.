@@ -34,7 +34,6 @@ enum V {
 const DYN: V = V::U(&[UnknownCause::DynamicCall]);
 const OPQ: V = V::U(&[UnknownCause::OpaqueCall]);
 const UNS: V = V::U(&[UnknownCause::UnsupportedConstruct]);
-const DYN_OPQ: V = V::U(&[UnknownCause::DynamicCall, UnknownCause::OpaqueCall]);
 const INTERPROC: V = V::U(&[
     UnknownCause::InterproceduralNotSupported,
     UnknownCause::UnsupportedConstruct,
@@ -331,7 +330,11 @@ const ROWS: &[Row] = &[
         ),
         &[DYN],
         &[DYN],
-        &[OPQ],
+        // The helper returns its parameter, so its same-file summary is declined (it may alias caller memory) and recorded as InterproceduralNotSupported; the call stays opaque.
+        &[V::U(&[
+            UnknownCause::InterproceduralNotSupported,
+            UnknownCause::OpaqueCall,
+        ])],
     ),
     (
         "N8 destructuring_rebind_called",
@@ -525,7 +528,8 @@ const ROWS: &[Row] = &[
         ),
         &[V::G],
         &[V::G],
-        &[DYN_OPQ],
+        // f is summarized (no effects, returns a fresh closure), so the opaque cause goes away; the dynamic call on its result keeps the row Unknown.
+        &[DYN],
     ),
     (
         "N24 field_write_through_captured_alias",

@@ -8,6 +8,9 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+use veryn_core::{evidence::UnknownCause, id::RepoPath};
+use veryn_lang::{frontend::UastFrontend, prescan, ts::TypeScript};
+
 const MIXED: &str = "../../fixtures/universal/mixed";
 const F03: &str = "../../fixtures/ts/f03_alt_branch_join";
 const JSON: &[&str] = &["--coverage", "--format", "json"];
@@ -423,7 +426,7 @@ fn measurements_present_and_complete() {
         let (_, stats) = reports(root);
         let measurements = &stats["measurements"];
         assert_eq!(measurements["source"], "separate_pass");
-        assert_eq!(measurements["prescan"], "unmeasured");
+        assert_eq!(measurements["prescan"], expected_prescan(root));
         let depth = &measurements["function_depth"]["typescript"];
         partition(
             &depth["histogram"],
@@ -456,9 +459,188 @@ fn measurements_present_and_complete() {
     assert_eq!(
         empty["measurements"],
         json!({
-            "source":"separate_pass", "prescan":"unmeasured", "function_depth":{}
+            "source":"separate_pass", "prescan":{}, "function_depth":{}
         })
     );
+}
+
+const SCAN_LABELS: [&str; 8] = [
+    "0-15", "16-31", "32-63", "64-127", "128-255", "256-511", "512-1023", "1024+",
+];
+const SCAN_FIELDS: [&str; 3] = ["max_bracket_depth", "max_chain", "max_tokens"];
+
+fn expected_prescan(root: &str) -> Value {
+    let (mut expected, files, maxima, brackets, tokens) = match root {
+        F03 => (
+            json!({}),
+            3,
+            [3, 68, 78],
+            [3, 0, 0, 0, 0, 0, 0, 0],
+            [1, 1, 0, 1, 0, 0, 0, 0],
+        ),
+        MIXED => (
+            json!({
+                "csharp":"unmeasured","go":"unmeasured","java":"unmeasured",
+                "php":"unmeasured","python":"unmeasured","ruby":"unmeasured",
+                "unknown:unknown":"unmeasured"
+            }),
+            1,
+            [2, 44, 49],
+            [1, 0, 0, 0, 0, 0, 0, 0],
+            [0, 0, 1, 0, 0, 0, 0, 0],
+        ),
+        _ => panic!("unexpected fixture {root}"),
+    };
+    let mut scan = json!({
+        "limits":{"max_bytes":2097152,"max_depth":1024,"max_tokens":2049},
+        "files":files, "files_measured":files, "files_not_measured":0,
+        "not_measured":{}, "rejected":{}
+    });
+    for ((field, max), bins) in SCAN_FIELDS
+        .into_iter()
+        .zip(maxima)
+        .zip([brackets, tokens, tokens])
+    {
+        let histogram: BTreeMap<_, _> = SCAN_LABELS.into_iter().zip(bins).collect();
+        scan[field] = json!({"max":max,"histogram":histogram});
+    }
+    expected["typescript"] = scan;
+    expected
+}
+
+fn check_tree(root: &Path) {
+    for entry in fs::read_dir(root).unwrap() {
+        let entry = entry.unwrap();
+        let kind = entry.file_type().unwrap();
+        if kind.is_dir() {
+            check_tree(&entry.path());
+        } else if kind.is_file() {
+            let bytes = fs::read(entry.path()).unwrap();
+            assert_eq!(
+                prescan::measure(&bytes).rejection,
+                prescan::check(&bytes).err(),
+                "{:?}",
+                entry.path()
+            );
+        }
+    }
+}
+
+#[test]
+fn prescan_stats_agree_with_check() {
+    for root in ["../../fixtures/ts", "../../fixtures/universal"] {
+        let root = Path::new(root);
+        check_tree(root);
+        let (report, stats) = reports(root);
+        let mut rejected = BTreeMap::<_, u64>::new();
+        let mut skipped = BTreeMap::<_, u64>::new();
+        let mut maxima = [0; 3];
+        let mut total = 0;
+        for row in rows(&report["coverage"]["files"]) {
+            if row["language"] != "typescript" {
+                continue;
+            }
+            let path = row["path"].as_str().unwrap();
+            if !TypeScript.handles(&RepoPath::new(path).unwrap()) {
+                continue;
+            }
+            total += 1;
+            let bytes = fs::read(root.join(path)).unwrap();
+            if let Err(cause) = prescan::check(&bytes) {
+                if cause == UnknownCause::SkippedFile {
+                    *skipped.entry(cause.as_str()).or_default() += 1;
+                    continue;
+                }
+                *rejected.entry(cause.as_str()).or_default() += 1;
+            }
+            let m = prescan::measure(&bytes);
+            for (max, n) in maxima
+                .iter_mut()
+                .zip([m.max_bracket_depth, m.max_chain, m.max_tokens])
+            {
+                *max = (*max).max(n);
+            }
+        }
+        let scan = &stats["measurements"]["prescan"]["typescript"];
+        assert!(total > 0);
+        assert_eq!(scan["files"], total);
+        assert_eq!(scan["rejected"], json!(rejected));
+        assert_eq!(scan["not_measured"], json!(skipped));
+        for (field, max) in SCAN_FIELDS.into_iter().zip(maxima) {
+            assert_eq!(scan[field]["max"], max, "{field}");
+        }
+    }
+}
+
+#[test]
+fn prescan_stats_present_and_complete() {
+    let dir = temp();
+    for name in ["a.ts", "b.mts", "c.cts", "a.d.ts", "b.d.mts", "c.d.cts"] {
+        fs::write(dir.join(name), "").unwrap();
+    }
+    let (_, stats) = reports(dir);
+    let depth = &stats["measurements"]["function_depth"]["typescript"];
+    let scan = &stats["measurements"]["prescan"]["typescript"];
+    assert_eq!(depth["files_not_on_route"], 3);
+    assert_eq!(scan["files"], depth["files"]);
+    assert_eq!(scan["files_measured"], 3);
+    assert_eq!(
+        scan["files"],
+        scan["files_measured"].as_u64().unwrap() + scan["files_not_measured"].as_u64().unwrap()
+    );
+    assert_eq!(
+        scan["limits"],
+        json!({"max_bytes":prescan::MAX_BYTES,"max_depth":prescan::MAX_DEPTH,"max_tokens":prescan::MAX_TOKENS})
+    );
+    for field in SCAN_FIELDS {
+        partition(
+            &scan[field]["histogram"],
+            &SCAN_LABELS,
+            &scan["files_measured"],
+        );
+        assert_eq!(scan[field]["histogram"]["0-15"], 3);
+    }
+}
+
+#[test]
+fn prescan_rejection_counted() {
+    for (n, rejected) in [(1024, json!({})), (1025, json!({"DepthCap":1}))] {
+        let dir = temp();
+        fs::write(dir.join("open.ts"), "(".repeat(n)).unwrap();
+        let (_, stats) = reports(dir);
+        let scan = &stats["measurements"]["prescan"]["typescript"];
+        assert_eq!(scan["files_measured"], 1);
+        assert_eq!(scan["files_not_measured"], 0);
+        assert_eq!(scan["rejected"], rejected);
+        for (field, max) in SCAN_FIELDS.into_iter().zip([n, 1024, 1024]) {
+            assert_eq!(scan[field]["max"], max);
+            assert_eq!(scan[field]["histogram"]["1024+"], 1);
+        }
+    }
+    let dir = temp();
+    fs::write(dir.join("invalid.ts"), [0xff]).unwrap();
+    fs::write(dir.join("oversize.ts"), vec![b' '; prescan::MAX_BYTES + 1]).unwrap();
+    let (_, stats) = reports(dir);
+    let scan = &stats["measurements"]["prescan"]["typescript"];
+    assert_eq!(scan["not_measured"], json!({"SkippedFile":2}));
+    assert_eq!(scan["rejected"], json!({}));
+    assert_eq!(scan["files_not_measured"], 2);
+    assert_eq!(scan["files_measured"], 0);
+    for field in SCAN_FIELDS {
+        partition(&scan[field]["histogram"], &SCAN_LABELS, &json!(0));
+    }
+}
+
+#[test]
+fn prescan_unmeasured_languages_are_strings() {
+    let (_, stats) = reports(MIXED);
+    let languages = stats["discovery"]["languages"].as_object().unwrap();
+    let scans = stats["measurements"]["prescan"].as_object().unwrap();
+    assert!(languages.len() > 1);
+    assert!(languages.keys().eq(scans.keys()));
+    for name in languages.keys().filter(|name| *name != "typescript") {
+        assert_eq!(scans[name], "unmeasured", "{name}");
+    }
 }
 
 #[test]

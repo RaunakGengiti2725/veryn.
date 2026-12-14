@@ -48,10 +48,38 @@ one. It reads at most `MAX_BYTES + 1` bytes (2 MiB plus one byte) per file.
 It does not take a second snapshot: edits between analysis and measurement
 can make the counts disagree with the report.
 
+### Pre-scan statistics
+
 Consumers must accept two forms of `measurements.prescan`: the string
-`"unmeasured"` or a map from language names to either a statistics object
-or `"unmeasured"`. The CLI currently emits the string because it does not
-yet collect pre-scan statistics.
+`"unmeasured"` when the CLI did not collect statistics, or a map with one
+entry per discovery language. The CLI now emits the map, or `{}` for an
+empty inventory. Only TypeScript uses this pre-scan. All other languages,
+including JavaScript and TSX, have the value `"unmeasured"`.
+
+The TypeScript object covers the same `files` as function depth, excluding
+declarations. Both measurements use the same bounded read. `limits` gives
+the scanner's `max_bytes`, `max_depth` and `max_tokens`.
+
+`files` equals `files_measured` plus `files_not_measured`. The `not_measured`
+map counts read failures as `ReadError` and oversized or invalid UTF-8 files
+as `SkippedFile`. None of these files contribute to a histogram. A valid
+empty file counts as measured.
+
+`rejected` counts measured files by rejection cause, such as `DepthCap`.
+The scanner stops at the first rejected token. The counter that triggered
+the rejection includes that token, but later counters may not. These
+high-water marks are lower bounds for the whole file. For example, if
+the scan stops at a chain or token limit, `max_bracket_depth` may understate
+the deepest nesting.
+
+`max_bracket_depth` counts nested brackets. Between scanner boundaries,
+`max_chain` counts non-closing tokens and `max_tokens` includes closing
+tokens. Each field reports a `max`
+and a `histogram` with one entry per measured file. The buckets are `0-15`,
+`16-31`, `32-63`, `64-127`, `128-255`, `256-511`, `512-1023` and `1024+`.
+An empty bucket has a count of zero.
+
+### Function depth statistics
 
 `measurements.function_depth` has one entry per discovery language, or
 `{}` for an empty inventory. Only TypeScript uses the Oxc parser here.
