@@ -12,11 +12,23 @@ name = "veryn"
 path = "src/main.rs"
 
 [[bench]]
+name = "determinism"
+harness = false
+
+[[bench]]
+name = "hook_latency"
+harness = false
+
+[[bench]]
 name = "cold_baseline"
 harness = false
 
 [[bench]]
 name = "perf"
+harness = false
+
+[[bench]]
+name = "breadth"
 harness = false
 
 # Dependencies are attached by the milestone that first uses them; cargo 1.100's

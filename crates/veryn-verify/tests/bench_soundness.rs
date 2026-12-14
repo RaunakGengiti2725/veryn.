@@ -1,0 +1,609 @@
+#[path = "conformance/bindings.rs"]
+#[allow(dead_code, unused_imports)]
+mod bindings;
+#[path = "conformance/catalog.rs"]
+#[allow(dead_code, unused_imports)]
+mod catalog;
+#[path = "conformance/mutations.rs"]
+#[allow(dead_code, unused_imports)]
+mod mutations;
+#[path = "conformance/oxc.rs"]
+#[allow(dead_code, unused_imports)]
+mod oxc;
+#[path = "conformance/policy.rs"]
+#[allow(dead_code, unused_imports)]
+mod policy;
+#[path = "conformance/results.rs"]
+#[allow(dead_code, unused_imports)]
+mod results;
+#[path = "conformance/shared.rs"]
+#[allow(dead_code, unused_imports)]
+mod shared;
+
+#[path = "../../veryn-cli/tests/bench_docs.rs"]
+#[allow(dead_code)]
+mod bench_docs;
+
+#[path = "../benches/soundness/pipeline.rs"]
+#[allow(dead_code)]
+mod pipeline;
+#[path = "../benches/soundness/score.rs"]
+#[allow(dead_code)]
+mod score;
+
+use std::fs;
+use std::path::Path;
+
+use veryn_core::evidence::EvidenceClass;
+
+use pipeline::{CORPUS, PipelineError, load_corpus, run_pipeline};
+use score::{
+    ExpectedVerdict, MachineInfo, ObservedOutcome, RunMeta, ScoreRow, Z_95, escape_json_str,
+    format_rfc3339, render_s1_line, render_s2_line, score_rows, wilson,
+};
+
+#[allow(dead_code)]
+fn corpus_ok() -> (mutations::Corpus, catalog::Catalog, Vec<bindings::Bindings>) {
+    let corpus = load_corpus();
+    let (catalog, bound) = pipeline::check(&corpus).expect("corpus ok");
+    (corpus, catalog, bound)
+}
+
+fn sample_meta() -> RunMeta {
+    RunMeta {
+        veryn_version: "0.0.0".to_owned(),
+        commit: Some("0000000000000000000000000000000000000000".to_owned()),
+        date: "2026-12-14T00:00:00Z".to_owned(),
+        machine: MachineInfo {
+            os: "macos",
+            arch: "aarch64",
+            logical_cpus: Some(10),
+            load_average: Some(1.0),
+        },
+        corpus: "fixtures/conformance".to_owned(),
+        lanes: 1,
+        scenarios: 1,
+        matrix_blake3: "00".repeat(32),
+        z: Z_95,
+        raw: None,
+    }
+}
+
+fn row(
+    lane: &str,
+    scenario: &str,
+    expected: ExpectedVerdict,
+    observed: ObservedOutcome,
+    conformance_state: &'static str,
+) -> ScoreRow {
+    ScoreRow {
+        lane: lane.to_owned(),
+        scenario: scenario.to_owned(),
+        expected,
+        observed,
+        conformance_state,
+    }
+}
+
+#[test]
+fn false_pass_is_eum_on_a_non_eum_scenario() {
+    let lanes = vec!["lane/a".to_owned()];
+    let c1 = score_rows(
+        &lanes,
+        &[row(
+            "lane/a",
+            "s1",
+            ExpectedVerdict::StaticCandidate,
+            ObservedOutcome::Reported {
+                verdict: EvidenceClass::EstablishedUnderModel,
+                causes: vec![],
+            },
+            "Failed",
+        )],
+        Z_95,
+    );
+    assert_eq!(c1.total_false_passes, 1);
+
+    let c2 = score_rows(
+        &lanes,
+        &[row(
+            "lane/a",
+            "s2",
+            ExpectedVerdict::Unknown,
+            ObservedOutcome::Reported {
+                verdict: EvidenceClass::EstablishedUnderModel,
+                causes: vec![],
+            },
+            "Failed",
+        )],
+        Z_95,
+    );
+    assert_eq!(c2.total_false_passes, 1);
+
+    let c3 = score_rows(
+        &lanes,
+        &[row(
+            "lane/a",
+            "s3",
+            ExpectedVerdict::EstablishedUnderModel,
+            ObservedOutcome::Reported {
+                verdict: EvidenceClass::EstablishedUnderModel,
+                causes: vec![],
+            },
+            "Passed",
+        )],
+        Z_95,
+    );
+    assert_eq!(c3.total_false_passes, 0);
+
+    let c4 = score_rows(
+        &lanes,
+        &[row(
+            "lane/a",
+            "s4",
+            ExpectedVerdict::EstablishedUnderModel,
+            ObservedOutcome::Reported {
+                verdict: EvidenceClass::StaticCandidate,
+                causes: vec![],
+            },
+            "Failed",
+        )],
+        Z_95,
+    );
+    assert_eq!(c4.total_false_passes, 0);
+
+    let c5 = score_rows(
+        &lanes,
+        &[row(
+            "lane/a",
+            "s5",
+            ExpectedVerdict::StaticCandidate,
+            ObservedOutcome::Reported {
+                verdict: EvidenceClass::Unknown,
+                causes: vec!["DynamicCall".to_owned()],
+            },
+            "Failed",
+        )],
+        Z_95,
+    );
+    assert_eq!(c5.total_false_passes, 0);
+}
+
+#[test]
+fn failed_state_is_not_a_false_pass() {
+    let lanes = vec!["lane/a".to_owned()];
+    let summary = score_rows(
+        &lanes,
+        &[row(
+            "lane/a",
+            "s1",
+            ExpectedVerdict::Unknown,
+            ObservedOutcome::Reported {
+                verdict: EvidenceClass::Unknown,
+                causes: vec!["OpaqueCall".to_owned()],
+            },
+            "Failed",
+        )],
+        Z_95,
+    );
+    assert_eq!(summary.total_false_passes, 0);
+    assert_eq!(summary.exit_code, 0);
+}
+
+#[test]
+fn not_run_is_counted_never_scored() {
+    let lanes = vec!["lane/empty".to_owned()];
+    let rows = vec![
+        row(
+            "lane/empty",
+            "s1",
+            ExpectedVerdict::StaticCandidate,
+            ObservedOutcome::NotRun,
+            "NotRun",
+        ),
+        row(
+            "lane/empty",
+            "s2",
+            ExpectedVerdict::Unknown,
+            ObservedOutcome::NotRun,
+            "NotRun",
+        ),
+    ];
+    let summary = score_rows(&lanes, &rows, Z_95);
+    assert_eq!(summary.s1.len(), 2);
+    assert_eq!(summary.s2.len(), 2);
+
+    let s1 = &summary.s1[0];
+    assert_eq!(s1.lane, "lane/empty");
+    assert_eq!(s1.n, 0);
+    assert_eq!(s1.false_passes, None);
+    assert_eq!(s1.rate, None);
+    assert_eq!(s1.wilson_low, None);
+    assert_eq!(s1.wilson_high, None);
+
+    let s2 = &summary.s2[0];
+    assert_eq!(s2.lane, "lane/empty");
+    assert_eq!(s2.ran, 0);
+    assert_eq!(s2.not_run, 2);
+    assert_eq!(s2.unknown_rate, None);
+    assert_eq!(s2.wilson_low, None);
+    assert_eq!(s2.wilson_high, None);
+}
+
+#[test]
+fn unsupported_counts_in_s2_and_is_never_a_pass() {
+    let lanes = vec!["lane/a".to_owned()];
+    let rows = vec![
+        row(
+            "lane/a",
+            "s1",
+            ExpectedVerdict::StaticCandidate,
+            ObservedOutcome::Unsupported,
+            "Unsupported",
+        ),
+        row(
+            "lane/a",
+            "s2",
+            ExpectedVerdict::EstablishedUnderModel,
+            ObservedOutcome::Reported {
+                verdict: EvidenceClass::EstablishedUnderModel,
+                causes: vec![],
+            },
+            "Passed",
+        ),
+    ];
+    let summary = score_rows(&lanes, &rows, Z_95);
+    assert_eq!(summary.total_false_passes, 0);
+    assert_eq!(summary.s1[0].n, 1);
+    assert_eq!(summary.s1[0].n_expected_static_candidate, 1);
+    assert_eq!(summary.s1[0].false_passes, Some(0));
+    assert_eq!(summary.s2[0].ran, 2);
+    assert_eq!(summary.s2[0].unsupported, 1);
+    assert!((summary.s2[0].unknown_rate.expect("rate") - 0.5).abs() < 1e-9);
+}
+
+#[test]
+fn unscored_class_fails_the_run() {
+    let lanes = vec!["lane/a".to_owned()];
+    let summary = score_rows(
+        &lanes,
+        &[row(
+            "lane/a",
+            "s1",
+            ExpectedVerdict::StaticCandidate,
+            ObservedOutcome::Reported {
+                verdict: EvidenceClass::BoundedCheckCompleted,
+                causes: vec![],
+            },
+            "Failed",
+        )],
+        Z_95,
+    );
+    assert_eq!(summary.total_unscored, 1);
+    assert_eq!(summary.exit_code, 1);
+    assert!(
+        summary
+            .offending
+            .iter()
+            .any(|line| line.contains("BoundedCheckCompleted"))
+    );
+}
+
+#[test]
+fn wilson_vectors() {
+    let cases = [
+        (0usize, 48usize, 0.0000f64, 0.0741f64),
+        (5, 10, 0.2366, 0.7634),
+        (0, 1, 0.0000, 0.7935),
+        (12, 12, 0.7575, 1.0000),
+        (1, 80, 0.0022, 0.0675),
+    ];
+    for (k, n, exp_low, exp_high) in cases {
+        let (low, high) = wilson(k, n, Z_95).expect("n > 0");
+        assert!(
+            (low - exp_low).abs() < 1e-4,
+            "({k},{n}) low={low:.6}, expected {exp_low:.4}"
+        );
+        assert!(
+            (high - exp_high).abs() < 1e-4,
+            "({k},{n}) high={high:.6}, expected {exp_high:.4}"
+        );
+    }
+    assert_eq!(wilson(0, 0, Z_95), None);
+}
+
+#[test]
+fn hard_zero_exit_after_the_line() {
+    let lanes = vec!["lane/a".to_owned()];
+    let meta = sample_meta();
+
+    let bad = score_rows(
+        &lanes,
+        &[row(
+            "lane/a",
+            "s1",
+            ExpectedVerdict::StaticCandidate,
+            ObservedOutcome::Reported {
+                verdict: EvidenceClass::EstablishedUnderModel,
+                causes: vec![],
+            },
+            "Failed",
+        )],
+        Z_95,
+    );
+    let line = render_s1_line(&meta, &bad.s1);
+    let all_idx = line.find("\"lane\":\"all\"").expect("all row");
+    assert!(line[all_idx..].contains("\"false_passes\":1"));
+    assert_eq!(bad.exit_code, 1);
+
+    let ok = score_rows(
+        &lanes,
+        &[row(
+            "lane/a",
+            "s1",
+            ExpectedVerdict::StaticCandidate,
+            ObservedOutcome::Reported {
+                verdict: EvidenceClass::StaticCandidate,
+                causes: vec![],
+            },
+            "Passed",
+        )],
+        Z_95,
+    );
+    let ok_line = render_s1_line(&meta, &ok.s1);
+    assert!(ok_line.contains("\"false_passes\":0"));
+    assert_eq!(ok.exit_code, 0);
+}
+
+#[test]
+fn uncaused_unknown_fails_the_run() {
+    let lanes = vec!["lane/a".to_owned()];
+    let summary = score_rows(
+        &lanes,
+        &[row(
+            "lane/a",
+            "s1",
+            ExpectedVerdict::Unknown,
+            ObservedOutcome::Reported {
+                verdict: EvidenceClass::Unknown,
+                causes: vec![],
+            },
+            "Failed",
+        )],
+        Z_95,
+    );
+    assert_eq!(summary.total_uncaused_unknowns, 1);
+    assert_eq!(summary.exit_code, 1);
+}
+
+fn json_object_keys(json: &str) -> Vec<String> {
+    let bytes = json.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+        i += 1;
+    }
+    assert_eq!(bytes.get(i), Some(&b'{'), "expected JSON object");
+    i += 1;
+    let mut depth = 1usize;
+    let mut keys = Vec::new();
+    let mut expect_key = true;
+    while i < bytes.len() && depth > 0 {
+        match bytes[i] {
+            b'"' => {
+                i += 1;
+                let start = i;
+                while i < bytes.len() && bytes[i] != b'"' {
+                    if bytes[i] == b'\\' {
+                        i += 1;
+                    }
+                    i += 1;
+                }
+                let s = &json[start..i];
+                i += 1;
+                if depth == 1 && expect_key {
+                    keys.push(s.to_owned());
+                    expect_key = false;
+                }
+            }
+            b'{' | b'[' => {
+                depth += 1;
+                i += 1;
+            }
+            b'}' | b']' => {
+                depth -= 1;
+                i += 1;
+            }
+            b',' if depth == 1 => {
+                expect_key = true;
+                i += 1;
+            }
+            _ => {
+                i += 1;
+            }
+        }
+    }
+    keys
+}
+
+fn first_result_object(line: &str) -> &str {
+    let marker = "\"results\":[";
+    let start = line.find(marker).expect("results array") + marker.len();
+    &line[start..]
+}
+
+#[test]
+fn soundness_line_keys_match_bm0() {
+    let lanes = vec!["lane/a".to_owned()];
+    let summary = score_rows(
+        &lanes,
+        &[row(
+            "lane/a",
+            "s1",
+            ExpectedVerdict::Unknown,
+            ObservedOutcome::Reported {
+                verdict: EvidenceClass::Unknown,
+                causes: vec!["DynamicCall".to_owned()],
+            },
+            "Passed",
+        )],
+        Z_95,
+    );
+    let meta = sample_meta();
+    let s1_line = render_s1_line(&meta, &summary.s1);
+    let s2_line = render_s2_line(&meta, &summary.s2);
+
+    let expected_top: Vec<String> = bench_docs::RESULT_KEYS
+        .iter()
+        .map(|k| (*k).to_owned())
+        .collect();
+    assert_eq!(json_object_keys(&s1_line), expected_top);
+    assert_eq!(json_object_keys(&s2_line), expected_top);
+
+    assert_eq!(
+        json_object_keys(first_result_object(&s1_line)),
+        vec![
+            "lane",
+            "n",
+            "n_expected_static_candidate",
+            "n_expected_unknown",
+            "false_passes",
+            "rate",
+            "wilson_low",
+            "wilson_high",
+        ]
+    );
+    assert_eq!(
+        json_object_keys(first_result_object(&s2_line)),
+        vec![
+            "lane",
+            "ran",
+            "not_run",
+            "established",
+            "static_candidate",
+            "unknown",
+            "unsupported",
+            "unknown_rate",
+            "wilson_low",
+            "wilson_high",
+            "silent_unknowns",
+            "uncaused_unknowns",
+            "causes",
+        ]
+    );
+}
+
+#[test]
+fn json_string_escape() {
+    assert_eq!(
+        escape_json_str("a\"b\\c\nd\u{0001}e"),
+        "\"a\\\"b\\\\c\\nd\\u0001e\""
+    );
+}
+
+#[test]
+fn rfc3339_vectors() {
+    assert_eq!(format_rfc3339(0), "1970-01-01T00:00:00Z");
+    assert_eq!(format_rfc3339(951_782_400), "2000-02-29T00:00:00Z");
+    assert_eq!(format_rfc3339(1_797_206_400), "2026-12-14T00:00:00Z");
+}
+
+#[test]
+fn matrix_disagreement_refuses_to_score() {
+    let corpus = load_corpus();
+    let mut matrix_bytes = fs::read(Path::new(CORPUS).join("matrix.tsv")).expect("read matrix.tsv");
+    let idx = matrix_bytes
+        .iter()
+        .position(|&b| b == b'\n')
+        .expect("newline")
+        + 1;
+    matrix_bytes[idx] = if matrix_bytes[idx] == b'X' {
+        b'Y'
+    } else {
+        b'X'
+    };
+    let err =
+        run_pipeline(&corpus, &matrix_bytes, &sample_meta()).expect_err("mutated matrix must fail");
+    assert_eq!(err, PipelineError::MatrixDisagreement { line: 2 });
+}
+
+#[test]
+fn corpus_has_no_false_pass() {
+    let corpus = load_corpus();
+    let matrix_bytes = fs::read(Path::new(CORPUS).join("matrix.tsv")).expect("read matrix.tsv");
+    let out = run_pipeline(&corpus, &matrix_bytes, &sample_meta()).expect("pipeline ok");
+    assert!(!out.s1_line.is_empty());
+    assert!(!out.s2_line.is_empty());
+    assert_eq!(out.summary.total_false_passes, 0);
+    assert_eq!(out.summary.total_unscored, 0);
+    assert_eq!(out.summary.total_uncaused_unknowns, 0);
+    assert_eq!(out.exit_code, 0);
+    let total_s2 = out.summary.s2.last().expect("all row");
+    assert_eq!(total_s2.lane, "all");
+    assert_eq!(total_s2.ran + total_s2.not_run, out.lanes * out.scenarios);
+    assert_eq!(out.raw_tsv.lines().count(), 1 + out.lanes * out.scenarios);
+    assert!(!out.s1_line.contains(env!("CARGO_MANIFEST_DIR")));
+    assert!(!out.s2_line.contains(env!("CARGO_MANIFEST_DIR")));
+}
+
+#[test]
+fn scored_rows_agree_with_conformance_state() {
+    let corpus = load_corpus();
+    let matrix_bytes = fs::read(Path::new(CORPUS).join("matrix.tsv")).expect("read matrix.tsv");
+    let out = run_pipeline(&corpus, &matrix_bytes, &sample_meta()).expect("pipeline ok");
+    assert_eq!(out.rows.len(), out.lanes * out.scenarios);
+
+    let mut passed_eum = 0usize;
+    let mut passed_sc = 0usize;
+    let mut passed_unk = 0usize;
+
+    for row in &out.rows {
+        assert_eq!(
+            row.conformance_state == "NotRun",
+            matches!(row.observed, ObservedOutcome::NotRun),
+            "NotRun mismatch on {} {}",
+            row.lane,
+            row.scenario
+        );
+        assert_eq!(
+            row.conformance_state == "Unsupported",
+            matches!(row.observed, ObservedOutcome::Unsupported),
+            "Unsupported mismatch on {} {}",
+            row.lane,
+            row.scenario
+        );
+        if row.conformance_state == "Passed" {
+            let ObservedOutcome::Reported { verdict, .. } = &row.observed else {
+                panic!(
+                    "Passed row {} {} did not observe Reported: {:?}",
+                    row.lane, row.scenario, row.observed
+                );
+            };
+            let expected_class = match row.expected {
+                ExpectedVerdict::EstablishedUnderModel => {
+                    passed_eum += 1;
+                    EvidenceClass::EstablishedUnderModel
+                }
+                ExpectedVerdict::StaticCandidate => {
+                    passed_sc += 1;
+                    EvidenceClass::StaticCandidate
+                }
+                ExpectedVerdict::Unknown => {
+                    passed_unk += 1;
+                    EvidenceClass::Unknown
+                }
+            };
+            assert_eq!(
+                *verdict, expected_class,
+                "Passed row {} {} verdict mismatch",
+                row.lane, row.scenario
+            );
+        }
+    }
+
+    assert!(passed_eum > 0, "expected at least one Passed EUM row");
+    assert!(
+        passed_sc > 0,
+        "expected at least one Passed StaticCandidate row"
+    );
+    assert!(passed_unk > 0, "expected at least one Passed Unknown row");
+}

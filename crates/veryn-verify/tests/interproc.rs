@@ -387,8 +387,15 @@ fn summary_unknown_helper_makes_caller_unknown() {
     assert_eq!(s.causes.into_iter().collect::<Vec<_>>(), ["OpaqueCall"]);
 }
 
+/// The guard is only inside a recursive helper that never returns
+/// normally. The converged summary is Complete with empty establishes, so
+/// the summary side is Unknown; the inlined twin awaits the guard in the
+/// caller itself, and the helper (no writes, no escapes) clobbers nothing,
+/// so the twin is EUM. That EUM does not come from a vacuous exit: the
+/// vacuous iterate is never published and the caller's normal continuation
+/// stays live. Each twin without its caller guard is not EUM.
 #[test]
-fn summary_recursive_helper_is_unknown() {
+fn summary_recursive_helper_guard_only_in_callee_is_unknown() {
     let cases = [
         // Self recursion; the twin inlines one unrolling.
         (
@@ -425,24 +432,45 @@ fn summary_recursive_helper_is_unknown() {
             ),
         ),
     ];
-    // The Python two-function cycle never forms: `a` calls `b` before `b`
-    // is defined, which leaves `a` without IR, so the call to `a` stays an
-    // opaque call.
-    let expected = [
-        "InterproceduralNotSupported",
-        "InterproceduralNotSupported",
-        "InterproceduralNotSupported",
-        "OpaqueCall",
-    ];
-    for ((summary, inlined), cause) in cases.iter().zip(expected) {
+    // Rows 1 to 3: the summary side is Unknown(InterproceduralNotSupported)
+    // and the inlined twin is EUM.
+    for (summary, inlined) in &cases[..3] {
         let (s, i) = (one(summary), one(inlined));
+        assert_eq!(s.class, Class::Unknown, "{s:?}");
         assert_eq!(
-            (&s.class, &i.class),
-            (&Class::Unknown, &Class::Unknown),
-            "{s:?} {i:?}"
+            s.causes.iter().map(String::as_str).collect::<Vec<_>>(),
+            ["InterproceduralNotSupported"],
+            "{s:?}"
         );
-        assert!(s.causes.contains(cause), "{} {s:?}", summary.files[0].1);
+        assert_eq!(i.class, Class::Established, "{i:?}");
+        assert_twin(summary, inlined, Gap::SyncHelperNotDelivered);
     }
+    // Paired negatives: the inlined twins without the caller guard.
+    let unguarded = [
+        ts!(
+            "async function check(u, w) { await requirePublisher(u, w); await check(u, w); }\nexport async function run(user, doc) { await check(user, doc); publish(doc); }\n"
+        ),
+        ts!(
+            "async function a(u, w) { await requirePublisher(u, w); await b(u, w); }\nasync function b(u, w) { await a(u, w); }\nexport async function run(user, doc) { await b(user, doc); publish(doc); }\n"
+        ),
+        py!(
+            "def check(u, w):\n    require_publisher(u, w)\n    check(u, w)\n\ndef run(user, doc):\n    check(user, doc)\n    publish(doc)\n"
+        ),
+    ];
+    for fixture in &unguarded {
+        let row = one(fixture);
+        assert_ne!(row.class, Class::Established, "{row:?}");
+    }
+    // Row 4: the Python two-function cycle never forms: `a` calls `b`
+    // before `b` is defined, which leaves `a` without IR, so the call to
+    // `a` stays an opaque call.
+    let (s, i) = (one(&cases[3].0), one(&cases[3].1));
+    assert_eq!(
+        (&s.class, &i.class),
+        (&Class::Unknown, &Class::Unknown),
+        "{s:?} {i:?}"
+    );
+    assert!(s.causes.contains("OpaqueCall"), "{s:?}");
 }
 
 #[test]
@@ -712,9 +740,10 @@ fn summary_caller_escaped_fact_helper_opaque_clobbers() {
 }
 
 /// Complete-IR variants of the cases whose first helper is ineligible:
-/// each helper here gets a summary.
+/// each helper here gets a summary. The guard in `check` survives its call
+/// of the never-returning recursive `rec`.
 #[test]
-fn summary_complete_helper_unknown_via_nested_recursion() {
+fn summary_complete_helper_guard_survives_nested_recursion() {
     let cases = [
         (
             ts!(
@@ -733,20 +762,27 @@ fn summary_complete_helper_unknown_via_nested_recursion() {
             ),
         ),
     ];
-    for (summary, inlined) in &cases {
-        // `check` is summarized; the nested recursive `rec` is Unknown and
-        // acts inside it as an opaque call.
+    let (ts, py) = (&cases[0], &cases[1]);
+    for (summary, _) in &cases {
+        // Both helpers are summarized: `rec` converges to an empty summary
+        // that may throw and writes nothing.
         assert_summarized(summary, "check");
-        assert_eq!(summary_of(summary, "rec"), Some(true));
-        let (s, i) = (one(summary), one(inlined));
-        assert_eq!(
-            (&s.class, &i.class),
-            (&Class::Unknown, &Class::Unknown),
-            "{s:?} {i:?}"
-        );
-        assert!(s.causes.contains("InterproceduralNotSupported"), "{s:?}");
-        assert_twin(summary, inlined, Gap::UnknownSummaryAddsOpaqueCall);
+        assert_eq!(summary_of(summary, "rec"), Some(false));
     }
+    // TypeScript: `check` itself awaits the guard before calling `rec`, and
+    // `rec` clobbers nothing, so the guard survives on `check`'s normal exit
+    // exactly as it does in the inlined twin. The normal continuation is
+    // live (a vacuous iterate is never published), so this is not a
+    // vacuous establishment; the unguarded negative is
+    // `scc_nested_recursion_without_guard_is_not_eum`.
+    assert_eq!(one(&ts.0).class, Class::Established);
+    assert_twin(&ts.0, &ts.1, Gap::None);
+    // Python helpers deliver no facts (G5-e): the summary side is Unknown
+    // while the inlined twin establishes.
+    let (s, i) = (one(&py.0), one(&py.1));
+    assert_eq!(s.class, Class::Unknown, "{s:?}");
+    assert_eq!(i.class, Class::Established, "{i:?}");
+    assert_twin(&py.0, &py.1, Gap::SyncHelperNotDelivered);
 }
 
 #[test]
@@ -1636,3 +1672,6 @@ fn summary_always_throwing_helper_uncaught() {
         assert_eq!(row.class, Class::Unknown, "{row:?}");
     }
 }
+
+#[path = "interproc/scc.rs"]
+mod scc;

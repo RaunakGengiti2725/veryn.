@@ -42,6 +42,19 @@ groups. The `function(s) not complete` count includes every entry in
 `functions` whose coverage is not `Complete`, even if the entry has no
 coverage label. This count is separate from `coverage.unknown_functions`.
 
+## Inspect witness detail
+
+Use `veryn witness <report.json> <obligation-id-or-prefix> [--format text|json]`
+to print the per-evidence witness fields for one obligation: path witness steps
+(numbered in report order from entry to sink), fact origins, near misses,
+unknown causes and reproduction metadata. Absent or empty fields print
+`none recorded`, except that an `Unknown` evidence item with empty or missing
+`unknown_causes` is rejected as a malformed report. Use `--format json` to
+retrieve the obligation's `state` and `evidence` values copied verbatim from
+the report file alongside a `source_note`. Exit `0` means the lookup succeeded,
+even on an `EstablishedUnderModel` obligation; it is not a pass signal from
+this command.
+
 ## Exit codes
 
 - `0`: The command displayed the report or obligation. This does not mean

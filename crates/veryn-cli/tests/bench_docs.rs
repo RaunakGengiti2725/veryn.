@@ -74,10 +74,11 @@ fn benchmarks_doc_results_format_keys() {
 #[test]
 fn benchmarks_doc_has_no_unmeasured_results() {
     let doc = document();
-    assert_eq!(
-        section(&doc, "Measured results"),
-        "None yet. Numbers appear here only from a harness run, with its raw output."
-    );
+    let block = section(&doc, "Measured results")
+        .strip_prefix("<!-- veryn:bench:begin -->\n")
+        .and_then(|s| s.strip_suffix("\n<!-- veryn:bench:end -->"))
+        .expect("the measured results section must contain only the generated block");
+    assert!(!block.trim().is_empty() && !block.contains("<!-- veryn:bench:"));
 }
 
 #[test]
