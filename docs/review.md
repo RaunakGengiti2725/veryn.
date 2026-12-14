@@ -43,6 +43,14 @@ evidence. `--max-entries` limits each list separately (default 50). Use
 zero for counts only. Markdown also stops at whole lines within 32,000
 bytes. Counts always cover the full comparison.
 
+## Behavior delta
+
+The brief groups changes by action and resource, just like the PR comment.
+It leaves out unchanged entries. Groups with more entries needing attention
+come first, then groups with more changes overall. Ties sort by action and
+then resource, both in ascending order, with missing resources last.
+JSON lists the groups in `data.behavior_delta`.
+
 ## Fix recipes
 
 Only entries under **Needs attention** get a recipe. For a StaticCandidate,
