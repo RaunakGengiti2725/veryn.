@@ -183,7 +183,18 @@ mod launcher {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
     use std::process::{Command, Output};
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::SystemTime;
+
+    fn fixture_dir() -> PathBuf {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let stamp = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        std::env::temp_dir().join(format!("veryn-npm-{}-{n}-{stamp}", std::process::id()))
+    }
 
     struct Fixture {
         dir: PathBuf,
@@ -217,12 +228,7 @@ mod launcher {
                 .iter()
                 .find(|(_, _, os, cpu)| format!("{os}-{cpu}") == host.trim())
                 .expect("unsupported Node host");
-            let stamp = SystemTime::now()
-                .duration_since(SystemTime::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos();
-            let dir =
-                std::env::temp_dir().join(format!("veryn-npm-{}-{stamp}", std::process::id()));
+            let dir = fixture_dir();
             fs::create_dir(&dir).unwrap();
             fs::copy(npm().join("veryn/bin/veryn.js"), dir.join("veryn.js")).unwrap();
             Some(Self {
@@ -269,6 +275,21 @@ mod launcher {
                 "{stderr}"
             );
         }
+    }
+
+    #[test]
+    fn npm_launcher_fixture_dir_names_are_unique() {
+        let names: BTreeSet<PathBuf> = (0..1000).map(|_| fixture_dir()).collect();
+        assert_eq!(names.len(), 1000);
+    }
+
+    #[test]
+    fn npm_launcher_fixtures_use_distinct_dirs() {
+        let Some(a) = Fixture::new() else { return };
+        let Some(b) = Fixture::new() else { return };
+        assert_ne!(a.dir, b.dir);
+        assert!(a.dir.join("veryn.js").is_file());
+        assert!(b.dir.join("veryn.js").is_file());
     }
 
     #[test]
