@@ -12,8 +12,12 @@
 //!
 //! A summary is only ever applied when calling the name runs the summarized
 //! body during the call (see [`callgraph`]); every other call stays opaque.
+//!
+//! Recursive helpers (a strongly connected component of the call graph) are
+//! summarized by a bounded fixpoint; see [`scc`].
 
 pub mod callgraph;
+pub mod scc;
 pub mod summary;
 
 pub(crate) use summary::summarize_file;
@@ -28,7 +32,10 @@ use veryn_core::ir::{Callee, ConstValue, Field};
 use crate::perm::Triggers;
 
 /// Bumped whenever the meaning of a summary changes.
-pub const SUMMARY_VERSION: u32 = 1;
+pub const SUMMARY_VERSION: u32 = 2;
+
+/// The default bound on full fixpoint iterations per recursive component.
+pub const DEFAULT_MAX_SCC_ITERS: u32 = 64;
 
 /// A helper value the caller can name at the call.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -86,6 +93,11 @@ pub struct OpaqueReach {
 pub enum Coverage {
     Complete,
     Unknown,
+    /// Only inside a recursive component's fixpoint: no normal exit of the
+    /// helper is reachable under the current iterate, so its establishes
+    /// stand for every fact and a call to it does not return normally.
+    /// Never published; see [`scc`].
+    Vacuous,
 }
 
 /// What one helper does for its caller.
@@ -202,6 +214,57 @@ pub fn summary_census(
     policy: &crate::policy::Policy,
     reached_only: bool,
 ) -> BTreeMap<String, Option<bool>> {
+    let Some((functions, summaries, reached)) =
+        file_summaries(path, bytes, policy, DEFAULT_MAX_SCC_ITERS)
+    else {
+        return BTreeMap::new();
+    };
+    let mut out: BTreeMap<String, Option<bool>> =
+        functions.into_iter().map(|name| (name, None)).collect();
+    for (callee, summary) in summaries.iter() {
+        if let Callee::Local(key) = callee
+            && (!reached_only || reached.contains(key))
+        {
+            out.insert(
+                key.qualified_symbol().to_owned(),
+                Some(summary.is_unknown()),
+            );
+        }
+    }
+    out
+}
+
+/// A deterministic text rendering of every summary of one source file,
+/// sorted by semantic key, headed by [`SUMMARY_VERSION`]. It names no path
+/// outside the file and depends on no worker count or file order.
+pub fn summary_rendering(
+    path: &veryn_core::id::RepoPath,
+    bytes: &[u8],
+    policy: &crate::policy::Policy,
+    max_scc_iters: u32,
+) -> String {
+    let mut out = format!("summary_version {SUMMARY_VERSION}\n");
+    let Some((_, summaries, _)) = file_summaries(path, bytes, policy, max_scc_iters) else {
+        out.push_str("unlowered\n");
+        return out;
+    };
+    let mut rows: Vec<&BehaviorSummary> = summaries.iter().map(|(_, s)| s).collect();
+    rows.sort_by(|a, b| a.key.cmp(&b.key));
+    for summary in rows {
+        out.push_str(&format!("{summary:?}\n"));
+    }
+    out
+}
+
+/// Function names, summaries and `Callee::Local` call targets of one file.
+type FileSummaries = (Vec<String>, Summaries, BTreeSet<SemanticKey>);
+
+fn file_summaries(
+    path: &veryn_core::id::RepoPath,
+    bytes: &[u8],
+    policy: &crate::policy::Policy,
+    max_scc_iters: u32,
+) -> Option<FileSummaries> {
     use veryn_lang::universal::Grammar;
     let ts = path.as_str().ends_with(".ts") || path.as_str().ends_with(".js");
     let called = |functions: &[&veryn_core::ir::FunctionIr]| -> BTreeSet<SemanticKey> {
@@ -221,7 +284,7 @@ pub fn summary_census(
         }
         out
     };
-    let (functions, summaries, reached): (Vec<String>, Summaries, BTreeSet<SemanticKey>) = if ts {
+    Some(if ts {
         let model = crate::perm::transfer::CallModel::new(policy);
         let files = [(path, bytes)];
         let Some(Ok(lowered)) =
@@ -229,7 +292,7 @@ pub fn summary_census(
                 .into_iter()
                 .next()
         else {
-            return BTreeMap::new();
+            return None;
         };
         let functions: Vec<_> = lowered.module.functions().iter().collect();
         let names = functions
@@ -238,12 +301,12 @@ pub fn summary_census(
             .collect();
         (
             names,
-            summary::summarize(&functions, policy),
+            summary::summarize(&functions, policy, max_scc_iters),
             called(&functions),
         )
     } else {
         let Ok(lowered) = veryn_lang::shared::lower::lower(Grammar::Python, path, bytes) else {
-            return BTreeMap::new();
+            return None;
         };
         let input = crate::bind::input::BindingInput::from_shared(&lowered, bytes);
         let names = input
@@ -253,19 +316,10 @@ pub fn summary_census(
             .map(|f| f.key().qualified_symbol().to_owned())
             .collect();
         let irs: Vec<_> = input.functions.values().filter_map(|f| f.ir).collect();
-        (names, summarize_file(&input, policy), called(&irs))
-    };
-    let mut out: BTreeMap<String, Option<bool>> =
-        functions.into_iter().map(|name| (name, None)).collect();
-    for (callee, summary) in summaries.iter() {
-        if let Callee::Local(key) = callee
-            && (!reached_only || reached.contains(key))
-        {
-            out.insert(
-                key.qualified_symbol().to_owned(),
-                Some(summary.is_unknown()),
-            );
-        }
-    }
-    out
+        (
+            names,
+            summarize_file(&input, policy, max_scc_iters),
+            called(&irs),
+        )
+    })
 }
