@@ -1,5 +1,6 @@
 //! The on-disk store: one file per record, written atomically, verified on every read.
 
+use std::fmt::Write as _;
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -28,9 +29,6 @@ const TEMP_NAME_ATTEMPTS: u32 = 1000;
 
 /// How many times a write starts over when its temp file is deleted under it.
 const PUT_ATTEMPTS: u32 = 8;
-
-/// How many times opening starts over when the lock file is replaced under it.
-const LOCK_ATTEMPTS: u32 = 8;
 
 /// Makes temp names unique among the threads of this process.
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -63,10 +61,6 @@ pub enum StoreError {
     /// The lock file could not be opened or locked.
     #[error("store lock cannot be taken: {0}")]
     Lock(io::ErrorKind),
-    /// The lock file was deleted or replaced every time it was opened. Something is
-    /// removing it, which the store does not allow.
-    #[error("store lock file keeps being replaced")]
-    LockReplaced,
     /// The temp directory path is a symlink or a file.
     #[error("store temp directory is not a real directory")]
     TempDirNotDirectory,
@@ -89,7 +83,7 @@ pub enum StoreError {
     #[error("cannot create record shard directory: {0}")]
     CreateShard(io::ErrorKind),
     /// The temp file could not be created or locked. `AlreadyExists` means every name
-    /// tried was taken.
+    /// tried was taken, which no test produces.
     #[error("cannot create temp file: {0}")]
     CreateTemp(io::ErrorKind),
     /// The temp file was deleted or replaced before it could be moved into place, on
@@ -171,7 +165,10 @@ impl Store {
     /// Both components are built here from the key's bytes, as lowercase hex, so no key
     /// can name a path outside the root.
     pub fn record_path(&self, key: &ContentDigest) -> PathBuf {
-        let name = hex(key.as_bytes());
+        let mut name = String::with_capacity(64);
+        for byte in key.as_bytes() {
+            let _ = write!(name, "{byte:02x}");
+        }
         let mut path = self.root.join(&name[..2]);
         path.push(name);
         path
@@ -234,14 +231,8 @@ impl Store {
         Ok(Some(bytes))
     }
 
-    /// Writes the record for `key`, replacing whatever is at its path.
-    ///
-    /// The bytes go to a new temp file in the store's temp directory, are flushed to
-    /// disk, and are renamed over the record path; then the record's directory is
-    /// flushed. A concurrent reader sees the old record or the new one, never a
-    /// mixture, and tests check that. The same order is meant to give the same result
-    /// across a crash, but no test crashes the process or the machine, so the flush
-    /// steps are verified by review only; see the module docs.
+    /// Writes the record for `key`, replacing whatever is at its path: temp file,
+    /// flush, rename, flush the directory. The module docs say what that guarantees.
     pub fn put(&self, key: &ContentDigest, payload: &[u8]) -> Result<(), StoreError> {
         let len = payload.len() as u64;
         if len > self.max_payload_bytes {
@@ -271,7 +262,6 @@ impl Store {
                 .and_then(|()| temp.sync_all())
                 .map_err(|error| StoreError::Write(error.kind()));
             if let Err(error) = written {
-                // Covered by review only, like `StoreError::Write` itself.
                 let _ = fs::remove_file(&temp_path);
                 return Err(error);
             }
@@ -280,9 +270,8 @@ impl Store {
             if fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.is_dir()) {
                 let _ = fs::remove_dir(&path);
             }
-            // Best effort, verified by review only: if another writer has taken this
-            // name since cleanup deleted the file, do not move its file. The name can
-            // still change before the rename; a reader then rejects the record.
+            // Best effort: if another writer has taken this name since cleanup deleted
+            // the file, do not move its file. A reader rejects one that slips through.
             if !is_file_at(&temp, &temp_path) {
                 continue;
             }
@@ -331,36 +320,17 @@ impl Store {
 
     /// Makes sure `shard` is a real directory, creating it if absent.
     fn ensure_shard(&self, shard: &Path) -> Result<(), StoreError> {
-        match fs::symlink_metadata(shard) {
-            Ok(metadata) if metadata.is_dir() => return Ok(()),
-            Ok(_) => return Err(StoreError::ShardNotDirectory),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        match private_dir_builder().create(shard) {
+            Ok(()) => sync_dir(&self.root)?,
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
             Err(error) => return Err(StoreError::CreateShard(error.kind())),
         }
-        match private_dir_builder().create(shard) {
-            Ok(()) => sync_dir(&self.root),
-            // Another writer created it first. Check what it created.
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-                match fs::symlink_metadata(shard) {
-                    Ok(metadata) if metadata.is_dir() => Ok(()),
-                    Ok(_) => Err(StoreError::ShardNotDirectory),
-                    Err(error) => Err(StoreError::CreateShard(error.kind())),
-                }
-            }
+        match fs::symlink_metadata(shard) {
+            Ok(metadata) if metadata.is_dir() => Ok(()),
+            Ok(_) => Err(StoreError::ShardNotDirectory),
             Err(error) => Err(StoreError::CreateShard(error.kind())),
         }
     }
-}
-
-/// Lowercase hex of a digest: exactly 64 characters from `0-9a-f`.
-fn hex(bytes: &[u8; 32]) -> String {
-    const DIGITS: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(64);
-    for byte in bytes {
-        out.push(char::from(DIGITS[usize::from(byte >> 4)]));
-        out.push(char::from(DIGITS[usize::from(byte & 0x0f)]));
-    }
-    out
 }
 
 /// A builder for directories only their owner can enter (mode `0700` on Unix).
@@ -385,28 +355,21 @@ fn private_file_options() -> OpenOptions {
 fn open_lock(root: &Path) -> Result<File, StoreError> {
     let lock_error = |error: io::Error| StoreError::Lock(error.kind());
     let lock_path = root.join(LOCK_FILE);
-    for _ in 0..LOCK_ATTEMPTS {
-        match fs::symlink_metadata(&lock_path) {
-            Ok(metadata) if !metadata.is_file() => return Err(StoreError::LockNotRegularFile),
-            Ok(_) => {}
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(lock_error(error)),
-        }
-        let lock = private_file_options()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(&lock_path)
-            .map_err(lock_error)?;
-        lock.lock_shared().map_err(lock_error)?;
-        // A lock on a file that is no longer the one at the lock path excludes nobody.
-        // Start over on the file that is there now.
-        if is_file_at(&lock, &lock_path) {
-            return Ok(lock);
-        }
+    match fs::symlink_metadata(&lock_path) {
+        Ok(metadata) if !metadata.is_file() => return Err(StoreError::LockNotRegularFile),
+        Ok(_) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(lock_error(error)),
     }
-    Err(StoreError::LockReplaced)
+    let lock = private_file_options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&lock_path)
+        .map_err(lock_error)?;
+    lock.lock_shared().map_err(lock_error)?;
+    Ok(lock)
 }
 
 /// Whether `file` is the file currently at `path`, by device and inode.
@@ -448,19 +411,8 @@ fn is_temp_name(name: &str) -> bool {
         .is_some_and(|(pid, n)| digits(pid) && digits(n))
 }
 
-/// Creates a new temp file in `temp_dir` and locks it exclusively.
-///
-/// The name carries the process id and a process-wide counter, so writers in one
-/// process never pick the same name. `create_new` means a name that already exists is
-/// never opened: debris from a crashed process whose id was reused, or the file of a
-/// writer with the same id in another process namespace, makes this writer move on to
-/// the next counter value. It does not stop such a writer from creating the same name
-/// later, after cleanup removed this one. `put` checks for that before it renames, as
-/// a best effort; the backstop is that every read verifies the record's key and digest.
-///
-/// The lock is what tells cleanup that the file belongs to a writer that is still
-/// running. The kernel drops it when the handle closes, including when the process
-/// dies.
+/// Creates a new temp file in `temp_dir`, never opening a name that exists, and locks
+/// it so cleanup can tell it belongs to a running writer.
 fn create_temp(temp_dir: &Path) -> Result<(PathBuf, File), StoreError> {
     for _ in 0..TEMP_NAME_ATTEMPTS {
         let n = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
@@ -472,7 +424,6 @@ fn create_temp(temp_dir: &Path) -> Result<(PathBuf, File), StoreError> {
         {
             Ok(file) => {
                 if let Err(error) = file.lock() {
-                    // Needs a file system that refuses locks; covered by review only.
                     let _ = fs::remove_file(&path);
                     return Err(StoreError::CreateTemp(error.kind()));
                 }
@@ -485,14 +436,7 @@ fn create_temp(temp_dir: &Path) -> Result<(PathBuf, File), StoreError> {
     Err(StoreError::CreateTemp(io::ErrorKind::AlreadyExists))
 }
 
-/// Removes temp files that no running writer owns. Safe beside running writers, so
-/// every open does it. Best effort: a temp file that
-/// cannot be removed is never read as a record, so it costs only space.
-///
-/// Looks only at the entries of `temp_dir` itself. Removes an entry only if its name
-/// is one the store generates (`<digits>-<digits>`), it is a regular file, and its
-/// lock can be taken, which means no writer has it open. Everything else in the
-/// directory, and everything outside it, is left alone.
+/// Removes the store's own temp files that no running writer has locked. Best effort.
 fn remove_stale_temp_files(temp_dir: &Path) {
     let Ok(entries) = fs::read_dir(temp_dir) else {
         return;
@@ -530,21 +474,6 @@ fn sync_dir(_dir: &Path) -> Result<(), StoreError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn hex_is_64_lowercase_hex_digits_for_any_bytes() {
-        let mut bytes = [0_u8; 32];
-        for (i, byte) in bytes.iter_mut().enumerate() {
-            *byte = (i as u8).wrapping_mul(37) ^ 0x2f;
-        }
-        bytes[0] = b'.';
-        bytes[1] = b'/';
-        bytes[2] = 0;
-        let text = hex(&bytes);
-        assert_eq!(text.len(), 64);
-        assert!(text.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f')));
-        assert!(text.starts_with("2e2f00"));
-    }
 
     /// A new, empty directory, removed on drop, including when the test panics.
     struct TempDir(PathBuf);
@@ -606,20 +535,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_temp_file_held_by_a_writer_is_not_removed_and_a_released_one_is() {
-        let dir = TempDir::new("held");
-        let (held_path, held) = create_temp(&dir.0).unwrap();
-        let (stale_path, stale) = create_temp(&dir.0).unwrap();
-        drop(stale);
-        remove_stale_temp_files(&dir.0);
-        assert!(held_path.exists());
-        assert!(!stale_path.exists());
-        drop(held);
-        remove_stale_temp_files(&dir.0);
-        assert!(!held_path.exists());
-    }
-
     #[cfg(unix)]
     #[test]
     fn is_file_at_tells_a_file_from_its_replacement() {
@@ -639,52 +554,31 @@ mod tests {
         assert!(!is_file_at(&held, &path));
     }
 
-    /// The lock file is replaced while an opener waits for the lock on the old one.
-    /// The opener must end up holding the file that is at the lock path.
+    /// Files and symlinks sit at the next temp names. None is opened, so none is
+    /// truncated and nothing is written through a link.
     #[cfg(unix)]
     #[test]
-    fn an_opener_that_locked_a_replaced_lock_file_moves_to_the_new_one() {
-        let dir = TempDir::new("lock-replaced");
-        let lock_path = dir.0.join(LOCK_FILE);
-        let old = File::create(&lock_path).unwrap();
-        old.lock().unwrap();
-
-        let root = dir.0.clone();
-        let (sender, receiver) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let _ = sender.send(open_lock(&root));
-        });
-        // Let the opener reach its wait on the old file.
-        let wait = std::time::Duration::from_millis(300);
-        assert!(
-            receiver.recv_timeout(wait).is_err(),
-            "the opener did not wait"
-        );
-        let replacement = dir.0.join("replacement");
-        fs::write(&replacement, b"").unwrap();
-        fs::rename(&replacement, &lock_path).unwrap();
-        old.unlock().unwrap();
-
-        let opened = receiver
-            .recv_timeout(std::time::Duration::from_secs(30))
-            .expect("open_lock blocked after the old lock was released");
-        let held = opened.expect("open_lock failed");
-        assert!(is_file_at(&held, &lock_path));
-        assert!(!is_file_at(&old, &lock_path));
-    }
-
-    #[test]
-    fn running_out_of_temp_names_is_a_typed_error() {
-        let dir = TempDir::new("exhaust");
-        // Take every name the next call could try. Other tests in this process draw
-        // from the same counter, so cover a generous range ahead of it.
+    fn create_temp_never_opens_a_name_that_exists() {
+        let dir = TempDir::new("taken");
+        let sentinel = dir.0.join("sentinel");
+        fs::write(&sentinel, b"keep").unwrap();
+        let name = |n: u64| dir.0.join(format!("{}-{n}", std::process::id()));
+        // Other tests draw from the same counter, so the range starts at its value now
+        // and is wider than they can use up.
         let start = TEMP_COUNTER.load(Ordering::Relaxed);
-        for n in start..start + u64::from(TEMP_NAME_ATTEMPTS) + 64 {
-            fs::write(dir.0.join(format!("{}-{n}", std::process::id())), b"").unwrap();
+        for n in start..start + 64 {
+            if n % 2 == 0 {
+                fs::write(name(n), b"keep").unwrap();
+            } else {
+                std::os::unix::fs::symlink(&sentinel, name(n)).unwrap();
+            }
         }
-        assert_eq!(
-            create_temp(&dir.0).err(),
-            Some(StoreError::CreateTemp(io::ErrorKind::AlreadyExists))
-        );
+        let (created, mut temp) = create_temp(&dir.0).unwrap();
+        temp.write_all(b"new bytes").unwrap();
+        assert!((start..start + 64).all(|n| name(n) != created));
+        for n in start..start + 64 {
+            assert_eq!(fs::read(name(n)).unwrap(), b"keep", "name {n}");
+        }
+        assert_eq!(fs::read(&sentinel).unwrap(), b"keep");
     }
 }

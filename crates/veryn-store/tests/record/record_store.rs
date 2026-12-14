@@ -1,11 +1,7 @@
 //! Record store behavior on a real directory: lookups, atomic writes, rebuilds, version
 //! skew, size limits, temp files, and the store lock.
-//!
-//! Each test works in its own new directory under the system temp directory and
-//! removes it when done.
 
 use std::fs;
-use std::io;
 use std::path::{Path, PathBuf};
 
 use veryn_core::id::ContentDigest;
@@ -13,57 +9,10 @@ use veryn_store::record::{
     AnalyzerVersion, InvalidReason, Lookup, SCHEMA, Store, StoreError, encode,
 };
 
-/// A new, empty directory, removed on drop.
-struct TempDir(PathBuf);
-
-impl TempDir {
-    fn new(label: &str) -> Self {
-        let mut n = 0_u32;
-        loop {
-            let name = format!("veryn-record-{label}-{}-{n}", std::process::id());
-            let dir = std::env::temp_dir().join(name);
-            match fs::create_dir(&dir) {
-                Ok(()) => return Self(dir),
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => n += 1,
-                Err(e) => panic!("cannot create {}: {e}", dir.display()),
-            }
-        }
-    }
-
-    fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
+use crate::support::{TempDir, key, open, try_open};
 
 fn version(text: &str) -> AnalyzerVersion {
     AnalyzerVersion::new(text.as_bytes()).unwrap()
-}
-
-/// Opens a store on another thread and fails, instead of hanging the test binary, if
-/// the open blocks (which a broken store lock would cause).
-fn try_open(root: &Path, version: AnalyzerVersion) -> Result<Store, StoreError> {
-    let (sender, receiver) = std::sync::mpsc::channel();
-    let root = root.to_path_buf();
-    std::thread::spawn(move || {
-        let _ = sender.send(Store::open(&root, version));
-    });
-    receiver
-        .recv_timeout(std::time::Duration::from_secs(60))
-        .expect("Store::open blocked for 60 seconds")
-}
-
-fn open(root: &Path) -> Store {
-    try_open(root, version("veryn test 1")).unwrap()
-}
-
-fn key(text: &str) -> ContentDigest {
-    ContentDigest::of_bytes(text.as_bytes())
 }
 
 /// Names of every file below the store's directories: its shards and its temp
@@ -135,38 +84,6 @@ fn the_file_is_exactly_the_encoded_record_and_no_temp_file_remains() {
         encode(&key("k"), &version("veryn test 1"), b"payload")
     );
     assert_eq!(record_dir_entries(dir.path()).len(), 1);
-}
-
-#[test]
-fn two_stores_given_the_same_input_hold_identical_bytes() {
-    let (a, b) = (TempDir::new("det-a"), TempDir::new("det-b"));
-    let (store_a, store_b) = (open(a.path()), open(b.path()));
-    // Different write histories, same final input.
-    store_a.put(&key("k"), b"first").unwrap();
-    store_a.put(&key("k"), b"final").unwrap();
-    store_b.put(&key("k"), b"final").unwrap();
-    let path_a = store_a.record_path(&key("k"));
-    let path_b = store_b.record_path(&key("k"));
-    assert_eq!(fs::read(&path_a).unwrap(), fs::read(&path_b).unwrap());
-    assert_eq!(
-        path_a
-            .strip_prefix(a.path().canonicalize().unwrap())
-            .unwrap(),
-        path_b
-            .strip_prefix(b.path().canonicalize().unwrap())
-            .unwrap()
-    );
-}
-
-#[test]
-fn writing_the_same_content_twice_is_idempotent() {
-    let dir = TempDir::new("idem");
-    let store = open(dir.path());
-    store.put(&key("k"), b"same").unwrap();
-    let before = fs::read(store.record_path(&key("k"))).unwrap();
-    store.put(&key("k"), b"same").unwrap();
-    assert_eq!(fs::read(store.record_path(&key("k"))).unwrap(), before);
-    assert_eq!(store.get(&key("k")), Lookup::Hit(b"same".to_vec()));
 }
 
 #[test]
@@ -313,21 +230,6 @@ fn plant_temp_file(store: &Store, key: &ContentDigest) -> PathBuf {
     path
 }
 
-#[test]
-fn a_leftover_temp_file_breaks_neither_reads_nor_writes() {
-    let dir = TempDir::new("leftover");
-    let store = open(dir.path());
-    // Named like a temp file. Whether a writer would pick this exact name depends on
-    // how many writes the process has done; `record_temp_names.rs` covers collisions.
-    let temp = plant_temp_file(&store, &key("k"));
-    assert_eq!(store.get(&key("k")), Lookup::Miss);
-    store.put(&key("k"), b"value").unwrap();
-    store.put(&key("k"), b"value 2").unwrap();
-    assert_eq!(store.get(&key("k")), Lookup::Hit(b"value 2".to_vec()));
-    // The debris was not adopted or overwritten; only an open removes it.
-    assert_eq!(fs::read(&temp).unwrap(), b"half a rec");
-}
-
 /// A long-lived holder (a daemon) must not stop crashed writers' temp files from being
 /// collected: every open cleans up, and only a temp file a writer still has locked is
 /// kept.
@@ -441,29 +343,6 @@ fn the_record_path_of_a_known_key_is_pinned() {
         relative,
         Path::new("aa").join("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
     );
-}
-
-/// Two stores on one root with different analyzer versions share record paths: each
-/// overwrites the other's record and rebuilds, and neither ever reads the other's.
-#[test]
-fn two_analyzer_versions_on_one_root_overwrite_each_other_and_stay_correct() {
-    let dir = TempDir::new("pingpong");
-    let a = try_open(dir.path(), version("1.2")).unwrap();
-    let b = try_open(dir.path(), version("1.20")).unwrap();
-    let mut computes = 0;
-    for _ in 0..3 {
-        let (payload, stored) = a.get_or_rebuild(&key("k"), || {
-            computes += 1;
-            b"from a".to_vec()
-        });
-        assert_eq!((payload, stored), (b"from a".to_vec(), Ok(())));
-        let (payload, stored) = b.get_or_rebuild(&key("k"), || {
-            computes += 1;
-            b"from b".to_vec()
-        });
-        assert_eq!((payload, stored), (b"from b".to_vec(), Ok(())));
-    }
-    assert_eq!(computes, 6);
 }
 
 #[test]

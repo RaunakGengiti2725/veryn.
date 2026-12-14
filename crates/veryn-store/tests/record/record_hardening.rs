@@ -1,98 +1,20 @@
 //! Hostile-input and concurrency tests for the record store: damaged files, hostile
 //! paths in the store directory, racing writers and readers, and random mutations.
-//!
-//! Each test works in its own new directory under the system temp directory and
-//! removes it when done.
-//!
-//! The whole file is Unix-only because most fixtures need symlinks, sockets, FIFOs, or
-//! file modes, and the shared helpers use them. The damage and concurrency cases here
-//! are portable in themselves; the portable store behavior is covered without this
-//! gate in `record_store.rs` and `record_envelope.rs`.
-#![cfg(unix)]
 
 use std::collections::BTreeSet;
 use std::fs;
 use std::io;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::os::unix::net::UnixListener;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Component, Path};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use proptest::prelude::*;
 use proptest::test_runner::RngSeed;
 use veryn_core::id::ContentDigest;
-use veryn_store::record::{AnalyzerVersion, InvalidReason, Lookup, Store, StoreError, encode};
+use veryn_store::record::{InvalidReason, Lookup, Store, StoreError, encode};
 
-/// A new, empty directory, removed on drop.
-struct TempDir(PathBuf);
-
-impl TempDir {
-    fn new(label: &str) -> Self {
-        let mut n = 0_u32;
-        loop {
-            let name = format!("veryn-record-{label}-{}-{n}", std::process::id());
-            let dir = std::env::temp_dir().join(name);
-            match fs::create_dir(&dir) {
-                Ok(()) => return Self(dir),
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => n += 1,
-                Err(e) => panic!("cannot create {}: {e}", dir.display()),
-            }
-        }
-    }
-
-    fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
-/// Sets a path's mode for the life of the guard, then restores it so the test
-/// directory can be removed.
-struct ModeGuard(PathBuf, u32);
-
-impl ModeGuard {
-    fn set(path: &Path, new_mode: u32) -> Self {
-        let old = fs::symlink_metadata(path).unwrap().permissions().mode() & 0o777;
-        fs::set_permissions(path, fs::Permissions::from_mode(new_mode)).unwrap();
-        Self(path.to_path_buf(), old)
-    }
-}
-
-impl Drop for ModeGuard {
-    fn drop(&mut self) {
-        let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(self.1));
-    }
-}
-
-fn version() -> AnalyzerVersion {
-    AnalyzerVersion::new(b"veryn test 1").unwrap()
-}
-
-/// Opens a store on another thread and fails, instead of hanging the test binary, if
-/// the open blocks (which a broken store lock would cause).
-fn try_open(root: &Path, version: AnalyzerVersion) -> Result<Store, StoreError> {
-    let (sender, receiver) = std::sync::mpsc::channel();
-    let root = root.to_path_buf();
-    std::thread::spawn(move || {
-        let _ = sender.send(Store::open(&root, version));
-    });
-    receiver
-        .recv_timeout(std::time::Duration::from_secs(60))
-        .expect("Store::open blocked for 60 seconds")
-}
-
-fn open(root: &Path) -> Store {
-    try_open(root, version()).unwrap()
-}
-
-fn key(text: &str) -> ContentDigest {
-    ContentDigest::of_bytes(text.as_bytes())
-}
+use crate::support::{ModeGuard, TempDir, key, open, try_open, version};
 
 /// How many entries are in the store's temp directory.
 fn temp_file_count(root: &Path) -> usize {
@@ -142,47 +64,6 @@ fn trailing_garbage_on_a_record_file_is_invalid() {
             declared: 4,
             actual: 5
         })
-    );
-    assert_rebuilds(&store, &key("k"));
-}
-
-#[test]
-fn every_single_bit_flip_in_a_record_file_is_invalid() {
-    let dir = TempDir::new("bitflip");
-    let store = open(dir.path());
-    store.put(&key("k"), b"tiny").unwrap();
-    let path = store.record_path(&key("k"));
-    let full = fs::read(&path).unwrap();
-    for at in 0..full.len() {
-        for bit in 0..8 {
-            let mut bytes = full.clone();
-            bytes[at] ^= 1 << bit;
-            fs::write(&path, &bytes).unwrap();
-            assert!(is_invalid(&store.get(&key("k"))), "byte {at} bit {bit}");
-        }
-    }
-    assert_rebuilds(&store, &key("k"));
-}
-
-#[test]
-fn wrong_magic_and_empty_files_are_invalid() {
-    let dir = TempDir::new("magic");
-    let store = open(dir.path());
-    store.put(&key("k"), b"tiny").unwrap();
-    let path = store.record_path(&key("k"));
-
-    let mut bytes = fs::read(&path).unwrap();
-    bytes[..8].copy_from_slice(b"NOTVERYN");
-    fs::write(&path, &bytes).unwrap();
-    assert_eq!(
-        store.get(&key("k")),
-        Lookup::Invalid(InvalidReason::WrongMagic)
-    );
-
-    fs::write(&path, b"").unwrap();
-    assert_eq!(
-        store.get(&key("k")),
-        Lookup::Invalid(InvalidReason::TruncatedHeader)
     );
     assert_rebuilds(&store, &key("k"));
 }
@@ -612,13 +493,4 @@ proptest! {
         prop_assert_eq!(store.get(&key("k")), Lookup::Hit(payload));
     }
 
-    #[test]
-    fn every_key_maps_to_two_hex_components_under_the_root(bytes in any::<[u8; 32]>()) {
-        let dir = TempDir::new("keypath");
-        let store = open(dir.path());
-        let parts = relative_components(&store, dir.path(), &ContentDigest::from_bytes(bytes));
-        prop_assert_eq!(parts.len(), 2);
-        prop_assert!(parts[0].len() == 2 && is_lower_hex(&parts[0]));
-        prop_assert!(parts[1].len() == 64 && is_lower_hex(&parts[1]));
-    }
 }

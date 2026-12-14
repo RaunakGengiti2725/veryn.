@@ -1,5 +1,4 @@
-//! Immutable records on plain files, looked up by key and verified on every read
-//! (IMPLEMENTATION_PLAN.md Phase B).
+//! Immutable records on plain files, looked up by key and verified on every read.
 //!
 //! # What a record is
 //!
@@ -112,8 +111,8 @@
 //! overwriting a record that is corrupt or from another version. It cannot corrupt
 //! anything, because the replacement is a whole verified record moved in by one rename.
 //! Two different payloads for one key mean the caller's key is incomplete or its
-//! computation is not deterministic; that is the caller's bug to detect, and the
-//! Phase B differential harness is what looks for it.
+//! computation is not deterministic; that is the caller's bug to detect, by comparing
+//! cached results with freshly computed ones.
 //!
 //! # Cleanup
 //!
@@ -153,9 +152,7 @@
 //!
 //! `LOCK` must not be deleted or replaced while any process has the store open. If it
 //! is, later openers lock a different file from the one the running stores hold, and
-//! exclusive maintenance could then run beside them. An opener checks that the file it
-//! locked is still the one at the lock path and starts over if not, a fixed number of
-//! times before reporting [`StoreError::LockReplaced`]. Reads, writes, and cleanup are
+//! exclusive maintenance could then run beside them. Reads, writes, and cleanup are
 //! unaffected by a replaced lock file.
 //!
 //! # Known limits
@@ -168,46 +165,12 @@
 //!
 //! # Why plain files and not redb
 //!
-//! Recommendation: **plain files**, as built here. redb is not a dependency.
-//!
-//! What redb 5.0.1 would add: one file instead of many, multi-key ACID transactions
-//! with MVCC readers, range scans over ordered keys, and its own page checksums.
-//!
-//! Does it memory-map its file? No. Checked in the published `redb-5.0.1` crate
-//! source: no memory-mapping call or crate appears anywhere in `src/` or its manifest;
-//! the file backends do positioned reads and writes (`pread`/`pwrite`, or `std` file
-//! I/O in the fallback backend) into redb's own page cache; and its changelog records
-//! the memory-mapped backend being removed in 0.14.0. So the "zero live memory maps"
-//! rule does not rule redb out.
-//!
-//! Cost: one new crate, `MIT OR Apache-2.0` (allowed), whose only non-optional
-//! dependency is `libc` on Linux, Apple, and WASI targets (already in the lockfile). Its
-//! declared minimum Rust is 1.90, under our 1.98 floor. It is about 43,000 lines with
-//! `unsafe` blocks (hand-written locks, SIMD hashing, raw `fcntl`), in a workspace
-//! whose own code forbids `unsafe`.
-//!
-//! Why it is still not worth it here:
-//!
-//! * The workload is whole-value get and put by a 32-byte key. Nothing needs a range
-//!   scan or a multi-key transaction, and one record is already replaced atomically by
-//!   a rename.
-//! * redb allows one write transaction at a time per database, in every one of its
-//!   concurrency modes (its `docs/design.md`), so parallel analysis workers would queue
-//!   to write. Here they write independent files under a shared lock.
-//! * redb's checksums are XXH3-128, which its design notes call non-cryptographic and
-//!   which exist to detect torn commits. The BLAKE3-on-every-read rule would still need
-//!   this envelope around each value, so redb would replace the file layer and none of
-//!   the verification.
-//! * Its file format is a second on-disk format we would have to version and rebuild
-//!   across, and damage is no longer confined to one record's file.
-//! * It would fix the persistence format before the query engine that will use this
-//!   store has been chosen. Plain files commit to nothing: the layout is a directory of
-//!   self-describing records.
-//!
-//! When to revisit: if profiling shows directory or inode overhead with millions of
-//! small records, or a later step needs atomic multi-record commits. The API here
-//! (`get`, `put`, `get_or_rebuild` over opaque bytes) can be reimplemented over redb
-//! without changing callers.
+//! Plain files. The workload is whole-value get and put by key, which needs no range
+//! scan or multi-key transaction, and one record is already replaced atomically by a
+//! rename. redb would also not remove any of this module: its checksums are not
+//! cryptographic, so the envelope and the per-read digest check would stay. Revisit if
+//! profiling shows directory overhead with millions of small records, or if a later
+//! step needs to commit several records atomically.
 
 mod envelope;
 mod store;

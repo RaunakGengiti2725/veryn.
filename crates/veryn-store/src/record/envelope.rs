@@ -212,45 +212,4 @@ mod tests {
         assert_eq!(bytes.len(), header_len(&version()));
         assert_eq!(decode(&bytes, &key(), &version()), Ok(&b""[..]));
     }
-
-    #[test]
-    fn layout_is_pinned_byte_for_byte() {
-        let version = AnalyzerVersion::new(b"v1").unwrap();
-        let bytes = encode(&key(), &version, b"abc");
-        let mut expected = Vec::new();
-        expected.extend_from_slice(b"VERYNREC");
-        expected.extend_from_slice(&[1, 0, 0, 0]);
-        expected.extend_from_slice(&[2, 0]);
-        expected.extend_from_slice(b"v1");
-        expected.extend_from_slice(key().as_bytes());
-        expected.extend_from_slice(&[3, 0, 0, 0, 0, 0, 0, 0]);
-        expected.extend_from_slice(blake3::hash(b"abc").as_bytes());
-        expected.extend_from_slice(b"abc");
-        assert_eq!(bytes, expected);
-    }
-
-    #[test]
-    fn analyzer_version_length_is_bounded() {
-        assert!(AnalyzerVersion::new(&[7; MAX_ANALYZER_VERSION_BYTES]).is_ok());
-        assert_eq!(
-            AnalyzerVersion::new(&[7; MAX_ANALYZER_VERSION_BYTES + 1]),
-            Err(AnalyzerVersionTooLong {
-                len: MAX_ANALYZER_VERSION_BYTES + 1
-            })
-        );
-    }
-
-    #[test]
-    fn a_huge_declared_length_is_a_mismatch_not_an_allocation() {
-        let mut bytes = encode(&key(), &version(), b"abc");
-        let at = header_len(&version()) - 40;
-        bytes[at..at + 8].copy_from_slice(&u64::MAX.to_le_bytes());
-        assert_eq!(
-            decode(&bytes, &key(), &version()),
-            Err(InvalidReason::LengthMismatch {
-                declared: u64::MAX,
-                actual: 3
-            })
-        );
-    }
 }

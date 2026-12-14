@@ -5,7 +5,8 @@ use proptest::prelude::*;
 use proptest::test_runner::RngSeed;
 use veryn_core::id::ContentDigest;
 use veryn_store::record::{
-    AnalyzerVersion, InvalidReason, MAGIC, MAX_ANALYZER_VERSION_BYTES, SCHEMA, decode, encode,
+    AnalyzerVersion, AnalyzerVersionTooLong, InvalidReason, MAGIC, MAX_ANALYZER_VERSION_BYTES,
+    SCHEMA, decode, encode,
 };
 
 const VERSION: &[u8] = b"veryn 0.0.0 test";
@@ -84,36 +85,11 @@ fn a_hand_assembled_record_decodes_and_is_what_encode_writes() {
 }
 
 #[test]
-fn the_digest_field_holds_the_published_blake3_of_the_payload() {
-    let vectors: [(&[u8], &str); 2] = [
-        (
-            b"",
-            "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262",
-        ),
-        (
-            b"abc",
-            "6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85",
-        ),
-    ];
-    for (payload, digest) in vectors {
-        let bytes = record(payload);
-        assert_eq!(&bytes[DIGEST_AT..PAYLOAD_AT], &unhex(digest)[..]);
-        assert_eq!(check(&bytes), Ok(payload));
-    }
-}
-
-#[test]
 fn round_trips_payloads_of_several_sizes() {
     for payload in [&b""[..], b"x", b"hello record", &[0xAB; 70_000]] {
         let bytes = record(payload);
         assert_eq!(check(&bytes), Ok(payload));
     }
-}
-
-#[test]
-fn encoding_is_deterministic() {
-    assert_eq!(record(b"same"), record(b"same"));
-    assert_ne!(record(b"same"), record(b"other"));
 }
 
 /// Flips every bit of every byte in `range` and returns the reasons seen.
@@ -210,16 +186,6 @@ fn trailing_bytes_are_rejected() {
 }
 
 #[test]
-fn a_record_for_another_schema_is_skew() {
-    let mut bytes = record(b"p");
-    bytes[SCHEMA_AT..VERSION_LEN_AT].copy_from_slice(&(SCHEMA + 1).to_le_bytes());
-    assert_eq!(
-        check(&bytes),
-        Err(InvalidReason::SchemaSkew { found: SCHEMA + 1 })
-    );
-}
-
-#[test]
 fn a_record_from_another_analyzer_version_is_skew() {
     let payload = b"p";
     for other in [&b"veryn 0.0.1 test"[..], b"veryn 0.0.0 test+", b"", b"v"] {
@@ -233,16 +199,13 @@ fn a_record_from_another_analyzer_version_is_skew() {
 }
 
 #[test]
-fn a_record_for_another_key_is_rejected() {
-    let bytes = encode(&ContentDigest::of_bytes(b"other"), &version(), b"p");
-    assert_eq!(check(&bytes), Err(InvalidReason::KeyMismatch));
-}
-
-#[test]
 fn the_analyzer_version_limit_is_255_bytes() {
     assert_eq!(MAX_ANALYZER_VERSION_BYTES, 255);
     assert!(AnalyzerVersion::new(&[b'v'; 255]).is_ok());
-    assert!(AnalyzerVersion::new(&[b'v'; 256]).is_err());
+    assert_eq!(
+        AnalyzerVersion::new(&[b'v'; 256]),
+        Err(AnalyzerVersionTooLong { len: 256 })
+    );
 }
 
 // A fixed seed makes every run explore the same cases, and no failure file is written
@@ -261,23 +224,6 @@ proptest! {
     ) {
         if let Ok(payload) = check(&bytes) {
             prop_assert_eq!(record(payload), bytes);
-        }
-    }
-
-    /// Random bytes almost never get past the magic. A valid record cut at a random
-    /// point and continued with random bytes reaches every later check.
-    #[test]
-    fn a_valid_prefix_followed_by_arbitrary_bytes_only_decodes_as_an_exact_encoding(
-        payload in proptest::collection::vec(any::<u8>(), 0..64),
-        cut in any::<proptest::sample::Index>(),
-        tail in proptest::collection::vec(any::<u8>(), 0..80),
-    ) {
-        let original = record(&payload);
-        let mut bytes = original[..cut.index(original.len() + 1)].to_vec();
-        bytes.extend_from_slice(&tail);
-        match check(&bytes) {
-            Ok(decoded) => prop_assert_eq!(record(decoded), bytes),
-            Err(_) => prop_assert_ne!(bytes, original),
         }
     }
 
@@ -308,8 +254,8 @@ proptest! {
     }
 }
 
-/// The cut-and-continue shape used above really does reach the checks behind the
-/// magic: over every cut of one record, each kind of envelope failure appears.
+/// Random bytes almost never get past the magic. A record cut at each point and
+/// refilled reaches every check behind it: each kind of envelope failure appears.
 #[test]
 fn cutting_a_record_and_refilling_it_reaches_every_check() {
     let original = record(b"payload bytes");

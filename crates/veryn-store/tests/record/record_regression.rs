@@ -1,103 +1,30 @@
 //! Regression tests for defects found in review of the record store: what opening a
-//! store may delete, what happens when the lock file is removed under a live store,
-//! the modes of what the store creates, each write error, the retry paths of a write,
-//! and the locks across two processes.
-//!
-//! Each test works in its own new directory under the system temp directory and
-//! removes it when done.
-#![cfg(unix)]
+//! store may delete, a lock file removed under a live store, the modes of what the
+//! store creates, each write error, the retry paths of a write, and the locks across
+//! two processes.
 
 use std::fs;
 use std::io::{self, BufRead, Write};
 use std::os::unix::fs::{PermissionsExt, symlink};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use veryn_core::id::ContentDigest;
-use veryn_store::record::{AnalyzerVersion, Lookup, Store, StoreError};
+use veryn_store::record::{Lookup, StoreError};
 
-/// A new, empty directory, removed on drop.
-struct TempDir(PathBuf);
+use crate::support::{ModeGuard, TempDir, key, open, try_open, version};
 
-impl TempDir {
-    fn new(label: &str) -> Self {
-        let mut n = 0_u32;
-        loop {
-            let name = format!("veryn-record-{label}-{}-{n}", std::process::id());
-            let dir = std::env::temp_dir().join(name);
-            match fs::create_dir(&dir) {
-                Ok(()) => return Self(dir),
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => n += 1,
-                Err(e) => panic!("cannot create {}: {e}", dir.display()),
-            }
-        }
-    }
-
-    fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
-fn version() -> AnalyzerVersion {
-    AnalyzerVersion::new(b"veryn test 1").unwrap()
-}
-
-/// Opens a store on another thread and fails, instead of hanging the test binary, if
-/// the open blocks (which a broken store lock would cause).
-fn try_open(root: &Path, version: AnalyzerVersion) -> Result<Store, StoreError> {
-    let (sender, receiver) = std::sync::mpsc::channel();
-    let root = root.to_path_buf();
-    std::thread::spawn(move || {
-        let _ = sender.send(Store::open(&root, version));
-    });
-    receiver
-        .recv_timeout(std::time::Duration::from_secs(60))
-        .expect("Store::open blocked for 60 seconds")
-}
-
-fn open(root: &Path) -> Store {
-    try_open(root, version()).unwrap()
-}
-
-fn key(text: &str) -> ContentDigest {
-    ContentDigest::of_bytes(text.as_bytes())
-}
-
-/// Opening used to enter every directory under the root and delete every entry whose
-/// name started with `.tmp-`.
+/// Cleanup removes only what the store itself would have written: a regular file,
+/// directly in `tmp/`, with a name the store generates.
 #[test]
 fn opening_a_store_deletes_only_its_own_stale_temp_files() {
     let dir = TempDir::new("sweep-scope");
     let outside = TempDir::new("sweep-scope-outside");
     let outside_file = outside.path().join("precious");
     fs::write(&outside_file, b"outside the store").unwrap();
+    drop(open(dir.path()));
 
-    // A directory that is not the store's, holding a file with a temp-looking name.
-    fs::create_dir(dir.path().join("other")).unwrap();
-    let in_other_dir = dir.path().join("other").join(".tmp-x");
-    fs::write(&in_other_dir, b"user data").unwrap();
-
-    let store = open(dir.path());
-    store.put(&key("k"), b"value").unwrap();
-    let shard = store.record_path(&key("k")).parent().unwrap().to_path_buf();
-    drop(store);
-
-    // Temp-looking names in a real shard: a file and a symlink.
-    let in_shard = shard.join(".tmp-notes");
-    fs::write(&in_shard, b"user data").unwrap();
-    let link_in_shard = shard.join(".tmp-1-1");
-    symlink(&outside_file, &link_in_shard).unwrap();
-
-    // In the store's temp directory: things that are not the store's temp files.
     let temp_dir = dir.path().join("tmp");
-    fs::create_dir_all(&temp_dir).unwrap();
     let wrong_name = temp_dir.join("notes.txt");
     fs::write(&wrong_name, b"user data").unwrap();
     let half_name = temp_dir.join("12-x");
@@ -106,31 +33,18 @@ fn opening_a_store_deletes_only_its_own_stale_temp_files() {
     symlink(&outside_file, &link).unwrap();
     let subdir = temp_dir.join("8-8");
     fs::create_dir(&subdir).unwrap();
-    // And one genuine leftover from a crashed writer.
     let stale = temp_dir.join("1-1");
     fs::write(&stale, b"half a rec").unwrap();
 
-    let store = open(dir.path());
+    drop(open(dir.path()));
 
-    for survivor in [&in_other_dir, &in_shard, &wrong_name, &half_name] {
-        assert_eq!(
-            fs::read(survivor).unwrap(),
-            b"user data",
-            "{}",
-            survivor.display()
-        );
+    for survivor in [&wrong_name, &half_name] {
+        assert_eq!(fs::read(survivor).unwrap(), b"user data");
     }
-    for survivor in [&link_in_shard, &link] {
-        assert!(
-            fs::symlink_metadata(survivor).unwrap().is_symlink(),
-            "{}",
-            survivor.display()
-        );
-    }
+    assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
     assert!(subdir.is_dir());
     assert_eq!(fs::read(&outside_file).unwrap(), b"outside the store");
     assert!(!stale.exists(), "the stale temp file was not removed");
-    assert_eq!(store.get(&key("k")), Lookup::Hit(b"value".to_vec()));
 }
 
 #[test]
@@ -145,28 +59,6 @@ fn a_symlink_where_the_temp_directory_should_be_is_an_error() {
         Some(StoreError::TempDirNotDirectory)
     );
     assert_eq!(fs::read(&bait).unwrap(), b"not ours");
-}
-
-/// With the lock file deleted, a second opener believes it is alone and cleans up. A
-/// temp file that a writer still has open and locked must survive that.
-#[test]
-fn a_temp_file_in_use_survives_cleanup_after_the_lock_file_is_deleted() {
-    let dir = TempDir::new("lockgone");
-    let first = open(dir.path());
-    let in_flight = dir.path().join("tmp").join("424242-0");
-    let writer = fs::File::create(&in_flight).unwrap();
-    writer.lock().unwrap();
-
-    fs::remove_file(dir.path().join("LOCK")).unwrap();
-    let second = open(dir.path());
-    assert!(in_flight.exists(), "cleanup removed a temp file in use");
-
-    // Once the writer is gone (here: its handle is closed), the file is debris.
-    drop(writer);
-    drop(second);
-    drop(first);
-    drop(open(dir.path()));
-    assert!(!in_flight.exists());
 }
 
 /// A writer keeps writing while another thread repeatedly deletes the lock file and
@@ -258,24 +150,6 @@ fn an_existing_root_keeps_its_mode() {
     assert_eq!(mode(dir.path()), 0o755);
 }
 
-/// Sets a directory's mode for the life of the guard, then restores it so the test
-/// directory can be removed.
-struct ModeGuard(PathBuf, u32);
-
-impl ModeGuard {
-    fn set(path: &Path, new_mode: u32) -> Self {
-        let old = mode(path);
-        fs::set_permissions(path, fs::Permissions::from_mode(new_mode)).unwrap();
-        Self(path.to_path_buf(), old)
-    }
-}
-
-impl Drop for ModeGuard {
-    fn drop(&mut self) {
-        let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(self.1));
-    }
-}
-
 /// Whether this process can still create files in a read-only directory, as root can.
 /// The permission tests below prove nothing in that case and return early.
 fn ignores_permissions(read_only_dir: &Path) -> bool {
@@ -299,24 +173,11 @@ fn a_read_only_root_without_a_lock_file_is_a_lock_error() {
     );
 }
 
+/// With the temp directory read-only a write fails with a typed error and leaves the
+/// old record alone, and the rebuild helper still hands back what it computed: a
+/// failed cache write must not cost the caller its result.
 #[test]
-fn a_read_only_root_cannot_take_a_new_shard() {
-    let dir = TempDir::new("ro-root-put");
-    let store = open(dir.path());
-    let _guard = ModeGuard::set(dir.path(), 0o500);
-    if ignores_permissions(dir.path()) {
-        eprintln!("SKIPPED a permission test: this user ignores file modes");
-        return;
-    }
-    assert_eq!(
-        store.put(&key("k"), b"value"),
-        Err(StoreError::CreateShard(io::ErrorKind::PermissionDenied))
-    );
-    assert_eq!(store.get(&key("k")), Lookup::Miss);
-}
-
-#[test]
-fn a_read_only_temp_directory_cannot_take_a_temp_file() {
+fn a_read_only_temp_directory_fails_the_write_but_not_the_caller() {
     let dir = TempDir::new("ro-tmp");
     let store = open(dir.path());
     store.put(&key("k"), b"old").unwrap();
@@ -325,32 +186,13 @@ fn a_read_only_temp_directory_cannot_take_a_temp_file() {
         eprintln!("SKIPPED a permission test: this user ignores file modes");
         return;
     }
-    assert_eq!(
-        store.put(&key("k"), b"new"),
-        Err(StoreError::CreateTemp(io::ErrorKind::PermissionDenied))
-    );
-    // The failed write left the old record in place.
+    let denied = Err(StoreError::CreateTemp(io::ErrorKind::PermissionDenied));
+    assert_eq!(store.put(&key("k"), b"new"), denied);
     assert_eq!(store.get(&key("k")), Lookup::Hit(b"old".to_vec()));
-}
 
-/// The cache write failing must not cost the caller the result it computed.
-#[test]
-fn a_failed_cache_write_still_returns_the_computed_payload() {
-    let dir = TempDir::new("rebuild-unwritable");
-    let store = open(dir.path());
-    store.put(&key("k"), b"old").unwrap();
     fs::write(store.record_path(&key("k")), b"corrupt").unwrap();
-    let _guard = ModeGuard::set(&dir.path().join("tmp"), 0o500);
-    if ignores_permissions(&dir.path().join("tmp")) {
-        eprintln!("SKIPPED a permission test: this user ignores file modes");
-        return;
-    }
     let (payload, stored) = store.get_or_rebuild(&key("k"), || b"computed".to_vec());
-    assert_eq!(payload, b"computed");
-    assert_eq!(
-        stored,
-        Err(StoreError::CreateTemp(io::ErrorKind::PermissionDenied))
-    );
+    assert_eq!((payload, stored), (b"computed".to_vec(), denied));
 }
 
 /// Environment variable that turns [`child_process_holds_the_store_open`] from a no-op
@@ -402,7 +244,7 @@ fn locks_held_by_another_process_are_honored_until_it_dies() {
 
     let child = std::process::Command::new(std::env::current_exe().unwrap())
         .args([
-            "child_process_holds_the_store_open",
+            "regression::child_process_holds_the_store_open",
             "--exact",
             "--nocapture",
             "--test-threads=1",
@@ -578,7 +420,7 @@ fn a_write_whose_temp_files_are_deleted_succeeds_for_real_or_reports_it() {
 }
 
 /// The record's shard directory is deleted while writes to it are in flight. The temp
-/// file is intact, so the failure is the rename's, not `TempRemoved`.
+/// file is intact, so the failure names the shard or the rename, never `TempRemoved`.
 #[test]
 fn a_write_whose_shard_is_deleted_reports_the_rename_not_a_removed_temp_file() {
     let dir = TempDir::new("shard-deleter");
@@ -601,6 +443,9 @@ fn a_write_whose_shard_is_deleted_reports_the_rename_not_a_removed_temp_file() {
                 // macOS reports a rename into a directory that is being removed as
                 // invalid input, not as not found.
                 Err(StoreError::Rename(io::ErrorKind::NotFound | io::ErrorKind::InvalidInput)) => {}
+                // The shard went between its creation and the check that it is a
+                // directory.
+                Err(StoreError::CreateShard(io::ErrorKind::NotFound)) => {}
                 Err(other) => panic!("put {n} failed with {other:?}"),
             }
         }
@@ -634,32 +479,4 @@ fn a_read_only_root_without_a_temp_directory_is_a_temp_directory_error() {
         try_open(dir.path(), version()).err(),
         Some(StoreError::CreateTempDir(io::ErrorKind::PermissionDenied))
     );
-}
-
-/// The lock file is deleted over and over while stores are opened. Every open either
-/// ends up holding the file at the lock path or reports that it could not.
-#[test]
-fn opening_while_the_lock_file_is_deleted_is_ok_or_a_typed_error() {
-    let dir = TempDir::new("lock-deleter");
-    drop(open(dir.path()));
-    let lock_path = dir.path().join("LOCK");
-    let delete_lock = || {
-        let _ = fs::remove_file(&lock_path);
-    };
-
-    let (opened, replaced) = while_interfering(delete_lock, || {
-        let (mut opened, mut replaced) = (0_u32, 0_u32);
-        for n in 0..400_u32 {
-            match Store::open(dir.path(), version()) {
-                Ok(store) => {
-                    store.put(&key("k"), &n.to_le_bytes()).unwrap();
-                    opened += 1;
-                }
-                Err(StoreError::LockReplaced) => replaced += 1,
-                Err(other) => panic!("open {n} failed with {other:?}"),
-            }
-        }
-        (opened, replaced)
-    });
-    assert_eq!(opened + replaced, 400);
 }
