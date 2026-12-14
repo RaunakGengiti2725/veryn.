@@ -1,0 +1,396 @@
+//! Record store behavior on a real directory: lookups, atomic writes, rebuilds, version
+//! skew, size limits, temp files, and the store lock.
+//!
+//! Each test works in its own new directory under the system temp directory and
+//! removes it when done.
+
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use veryn_core::id::ContentDigest;
+use veryn_store::record::{
+    AnalyzerVersion, InvalidReason, Lookup, SCHEMA, Store, StoreError, encode,
+};
+
+/// A new, empty directory, removed on drop.
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new(label: &str) -> Self {
+        let mut n = 0_u32;
+        loop {
+            let name = format!("veryn-record-{label}-{}-{n}", std::process::id());
+            let dir = std::env::temp_dir().join(name);
+            match fs::create_dir(&dir) {
+                Ok(()) => return Self(dir),
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => n += 1,
+                Err(e) => panic!("cannot create {}: {e}", dir.display()),
+            }
+        }
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn version(text: &str) -> AnalyzerVersion {
+    AnalyzerVersion::new(text.as_bytes()).unwrap()
+}
+
+fn open(root: &Path) -> Store {
+    Store::open(root, version("veryn test 1")).unwrap()
+}
+
+fn key(text: &str) -> ContentDigest {
+    ContentDigest::of_bytes(text.as_bytes())
+}
+
+/// Names of every file below the store's shard directories.
+fn record_dir_entries(root: &Path) -> Vec<String> {
+    let mut names = Vec::new();
+    for shard in fs::read_dir(root).unwrap() {
+        let shard = shard.unwrap();
+        if shard.file_type().unwrap().is_dir() {
+            for entry in fs::read_dir(shard.path()).unwrap() {
+                names.push(entry.unwrap().file_name().into_string().unwrap());
+            }
+        }
+    }
+    names.sort();
+    names
+}
+
+#[test]
+fn a_missing_key_is_a_miss() {
+    let dir = TempDir::new("miss");
+    let store = open(dir.path());
+    assert_eq!(store.get(&key("absent")), Lookup::Miss);
+    // Same shard as an existing record, different key: still a miss.
+    store.put(&key("present"), b"x").unwrap();
+    assert_eq!(store.get(&key("absent")), Lookup::Miss);
+}
+
+#[test]
+fn payloads_round_trip() {
+    let dir = TempDir::new("roundtrip");
+    let store = open(dir.path());
+    let large: Vec<u8> = (0..5 * 1024 * 1024_u32).map(|i| (i % 251) as u8).collect();
+    let payloads: [(&str, &[u8]); 4] = [
+        ("empty", b""),
+        ("small", b"hello"),
+        ("binary", &[0, 255, 0, 10, 13]),
+        ("large", &large),
+    ];
+    for (name, payload) in payloads {
+        store.put(&key(name), payload).unwrap();
+    }
+    for (name, payload) in payloads {
+        assert_eq!(
+            store.get(&key(name)),
+            Lookup::Hit(payload.to_vec()),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn records_survive_reopening_the_store() {
+    let dir = TempDir::new("reopen");
+    open(dir.path()).put(&key("k"), b"kept").unwrap();
+    assert_eq!(
+        open(dir.path()).get(&key("k")),
+        Lookup::Hit(b"kept".to_vec())
+    );
+}
+
+#[test]
+fn the_file_is_exactly_the_encoded_record_and_no_temp_file_remains() {
+    let dir = TempDir::new("bytes");
+    let store = open(dir.path());
+    store.put(&key("k"), b"payload").unwrap();
+    assert_eq!(
+        fs::read(store.record_path(&key("k"))).unwrap(),
+        encode(&key("k"), &version("veryn test 1"), b"payload")
+    );
+    assert_eq!(record_dir_entries(dir.path()).len(), 1);
+}
+
+#[test]
+fn two_stores_given_the_same_input_hold_identical_bytes() {
+    let (a, b) = (TempDir::new("det-a"), TempDir::new("det-b"));
+    let (store_a, store_b) = (open(a.path()), open(b.path()));
+    // Different write histories, same final input.
+    store_a.put(&key("k"), b"first").unwrap();
+    store_a.put(&key("k"), b"final").unwrap();
+    store_b.put(&key("k"), b"final").unwrap();
+    let path_a = store_a.record_path(&key("k"));
+    let path_b = store_b.record_path(&key("k"));
+    assert_eq!(fs::read(&path_a).unwrap(), fs::read(&path_b).unwrap());
+    assert_eq!(
+        path_a
+            .strip_prefix(a.path().canonicalize().unwrap())
+            .unwrap(),
+        path_b
+            .strip_prefix(b.path().canonicalize().unwrap())
+            .unwrap()
+    );
+}
+
+#[test]
+fn writing_the_same_content_twice_is_idempotent() {
+    let dir = TempDir::new("idem");
+    let store = open(dir.path());
+    store.put(&key("k"), b"same").unwrap();
+    let before = fs::read(store.record_path(&key("k"))).unwrap();
+    store.put(&key("k"), b"same").unwrap();
+    assert_eq!(fs::read(store.record_path(&key("k"))).unwrap(), before);
+    assert_eq!(store.get(&key("k")), Lookup::Hit(b"same".to_vec()));
+}
+
+#[test]
+fn writing_different_content_to_a_key_replaces_it_whole() {
+    let dir = TempDir::new("lastwins");
+    let store = open(dir.path());
+    store
+        .put(&key("k"), b"a much longer first payload")
+        .unwrap();
+    store.put(&key("k"), b"short").unwrap();
+    assert_eq!(store.get(&key("k")), Lookup::Hit(b"short".to_vec()));
+    assert_eq!(
+        fs::read(store.record_path(&key("k"))).unwrap(),
+        encode(&key("k"), &version("veryn test 1"), b"short")
+    );
+}
+
+#[test]
+fn get_or_rebuild_computes_once_then_hits() {
+    let dir = TempDir::new("rebuild");
+    let store = open(dir.path());
+    let mut calls = 0;
+    let first = store.get_or_rebuild(&key("k"), || {
+        calls += 1;
+        b"computed".to_vec()
+    });
+    assert_eq!(first, Ok(b"computed".to_vec()));
+    let second = store.get_or_rebuild(&key("k"), || {
+        calls += 1;
+        b"never used".to_vec()
+    });
+    assert_eq!(second, Ok(b"computed".to_vec()));
+    assert_eq!(calls, 1);
+}
+
+#[test]
+fn a_corrupt_record_is_rebuilt_and_the_next_read_hits() {
+    let dir = TempDir::new("corrupt");
+    let store = open(dir.path());
+    store.put(&key("k"), b"good payload").unwrap();
+    let path = store.record_path(&key("k"));
+    let mut bytes = fs::read(&path).unwrap();
+    *bytes.last_mut().unwrap() ^= 0x01;
+    fs::write(&path, &bytes).unwrap();
+
+    assert_eq!(
+        store.get(&key("k")),
+        Lookup::Invalid(InvalidReason::PayloadDigestMismatch)
+    );
+    let rebuilt = store.get_or_rebuild(&key("k"), || b"good payload".to_vec());
+    assert_eq!(rebuilt, Ok(b"good payload".to_vec()));
+    assert_eq!(store.get(&key("k")), Lookup::Hit(b"good payload".to_vec()));
+}
+
+#[test]
+fn an_analyzer_version_skew_is_a_rebuild_not_an_error() {
+    let dir = TempDir::new("avskew");
+    let old = Store::open(dir.path(), version("analyzer 1")).unwrap();
+    old.put(&key("k"), b"old result").unwrap();
+
+    let new = Store::open(dir.path(), version("analyzer 2")).unwrap();
+    assert_eq!(
+        new.get(&key("k")),
+        Lookup::Invalid(InvalidReason::AnalyzerVersionSkew)
+    );
+    let rebuilt = new.get_or_rebuild(&key("k"), || b"new result".to_vec());
+    assert_eq!(rebuilt, Ok(b"new result".to_vec()));
+    assert_eq!(new.get(&key("k")), Lookup::Hit(b"new result".to_vec()));
+    // The skew is symmetric: the old build does not trust the new record either.
+    assert_eq!(
+        old.get(&key("k")),
+        Lookup::Invalid(InvalidReason::AnalyzerVersionSkew)
+    );
+}
+
+#[test]
+fn a_schema_skew_is_a_rebuild_not_an_error() {
+    let dir = TempDir::new("schemaskew");
+    let store = open(dir.path());
+    store.put(&key("k"), b"result").unwrap();
+    let path = store.record_path(&key("k"));
+    let mut bytes = fs::read(&path).unwrap();
+    bytes[8..12].copy_from_slice(&(SCHEMA + 1).to_le_bytes());
+    fs::write(&path, &bytes).unwrap();
+
+    assert_eq!(
+        store.get(&key("k")),
+        Lookup::Invalid(InvalidReason::SchemaSkew { found: SCHEMA + 1 })
+    );
+    assert_eq!(
+        store.get_or_rebuild(&key("k"), || b"result".to_vec()),
+        Ok(b"result".to_vec())
+    );
+    assert_eq!(store.get(&key("k")), Lookup::Hit(b"result".to_vec()));
+}
+
+#[test]
+fn a_payload_over_the_limit_is_refused_on_write() {
+    let dir = TempDir::new("toolarge-put");
+    let store = open(dir.path()).with_max_payload_bytes(4);
+    store.put(&key("fits"), b"1234").unwrap();
+    assert_eq!(
+        store.put(&key("k"), b"12345"),
+        Err(StoreError::PayloadTooLarge { len: 5, max: 4 })
+    );
+    assert_eq!(store.get(&key("k")), Lookup::Miss);
+    assert_eq!(store.get(&key("fits")), Lookup::Hit(b"1234".to_vec()));
+}
+
+#[test]
+fn a_file_over_the_limit_is_invalid_and_not_read() {
+    let dir = TempDir::new("toolarge-get");
+    open(dir.path()).put(&key("k"), b"12345").unwrap();
+    let small = open(dir.path()).with_max_payload_bytes(4);
+    assert_eq!(
+        small.get(&key("k")),
+        Lookup::Invalid(InvalidReason::TooLarge)
+    );
+
+    // A file claiming a terabyte (sparse, so it costs nothing) is refused by size alone.
+    let store = open(dir.path());
+    let path = store.record_path(&key("k"));
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_len(1 << 40)
+        .unwrap();
+    assert_eq!(
+        store.get(&key("k")),
+        Lookup::Invalid(InvalidReason::TooLarge)
+    );
+    store.put(&key("k"), b"12345").unwrap();
+    assert_eq!(store.get(&key("k")), Lookup::Hit(b"12345".to_vec()));
+}
+
+/// Plants a file that looks like a crashed writer's temp file next to `key`'s record.
+fn plant_temp_file(store: &Store, key: &ContentDigest) -> PathBuf {
+    let shard = store.record_path(key).parent().unwrap().to_path_buf();
+    fs::create_dir_all(&shard).unwrap();
+    let path = shard.join(format!(".tmp-{}-0", std::process::id()));
+    fs::write(&path, b"half a rec").unwrap();
+    path
+}
+
+#[test]
+fn a_leftover_temp_file_breaks_neither_reads_nor_writes() {
+    let dir = TempDir::new("leftover");
+    let store = open(dir.path());
+    // Its name is the first one this process's writers would try.
+    let temp = plant_temp_file(&store, &key("k"));
+    assert_eq!(store.get(&key("k")), Lookup::Miss);
+    store.put(&key("k"), b"value").unwrap();
+    store.put(&key("k"), b"value 2").unwrap();
+    assert_eq!(store.get(&key("k")), Lookup::Hit(b"value 2".to_vec()));
+    // The debris was not adopted, overwritten, or removed by a store that is in use.
+    assert_eq!(fs::read(&temp).unwrap(), b"half a rec");
+}
+
+#[test]
+fn leftover_temp_files_are_removed_only_when_nobody_else_has_the_store_open() {
+    let dir = TempDir::new("sweep");
+    let first = open(dir.path());
+    first.put(&key("k"), b"value").unwrap();
+    let temp = plant_temp_file(&first, &key("k"));
+
+    // `first` holds the lock shared, so a second opener cannot prove the temp file is
+    // not an in-flight write. It opens without waiting and leaves the file alone.
+    let second = open(dir.path());
+    assert!(temp.exists());
+    assert_eq!(second.get(&key("k")), Lookup::Hit(b"value".to_vec()));
+    second.put(&key("other"), b"both stores can write").unwrap();
+    first.put(&key("third"), b"at the same time").unwrap();
+
+    drop(first);
+    drop(second);
+    let alone = open(dir.path());
+    assert!(!temp.exists());
+    assert_eq!(alone.get(&key("k")), Lookup::Hit(b"value".to_vec()));
+    assert_eq!(record_dir_entries(dir.path()).len(), 3);
+}
+
+#[test]
+fn the_shared_lock_is_held_for_the_life_of_the_store() {
+    let dir = TempDir::new("lock");
+    let store = open(dir.path());
+    let lock = fs::File::open(dir.path().join("LOCK")).unwrap();
+    assert!(matches!(lock.try_lock(), Err(fs::TryLockError::WouldBlock)));
+    lock.try_lock_shared().unwrap();
+    lock.unlock().unwrap();
+    drop(store);
+    lock.try_lock().unwrap();
+}
+
+#[test]
+fn opening_waits_for_an_exclusive_holder_then_proceeds() {
+    let dir = TempDir::new("lockwait");
+    drop(open(dir.path()));
+    let lock = fs::File::open(dir.path().join("LOCK")).unwrap();
+    lock.lock().unwrap();
+    let root = dir.path().to_path_buf();
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let opener = std::thread::spawn(move || {
+        let store = open(&root);
+        sender.send(()).unwrap();
+        store.put(&key("k"), b"after the wait").unwrap();
+    });
+    // The opener is blocked for as long as the exclusive lock is held.
+    assert!(
+        receiver
+            .recv_timeout(std::time::Duration::from_millis(200))
+            .is_err()
+    );
+    lock.unlock().unwrap();
+    opener.join().unwrap();
+    assert_eq!(
+        open(dir.path()).get(&key("k")),
+        Lookup::Hit(b"after the wait".to_vec())
+    );
+}
+
+#[test]
+fn a_root_that_is_a_file_is_an_error() {
+    let dir = TempDir::new("rootfile");
+    let file = dir.path().join("not-a-dir");
+    fs::write(&file, b"").unwrap();
+    assert!(matches!(
+        Store::open(&file, version("v")),
+        Err(StoreError::Root(_) | StoreError::RootNotDirectory)
+    ));
+}
+
+#[test]
+fn a_lock_path_that_is_a_directory_is_an_error() {
+    let dir = TempDir::new("lockdir");
+    fs::create_dir(dir.path().join("LOCK")).unwrap();
+    assert_eq!(
+        Store::open(dir.path(), version("v")).err(),
+        Some(StoreError::LockNotRegularFile)
+    );
+}
