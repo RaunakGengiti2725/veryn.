@@ -1,0 +1,116 @@
+schema = "veryn.links-fixture/0"
+
+[[route]]
+method = "GET"
+path = "/docs/{}"
+at = "links.go:10:2"
+handler = "show"
+status = "static"
+cause = ""
+
+[[route]]
+method = "POST"
+path = "/docs"
+at = "links.go:11:2"
+handler = "create"
+status = "static"
+cause = ""
+
+[[route]]
+method = "GET"
+path = "/docs/new"
+at = "links.go:12:2"
+handler = "form"
+status = "static"
+cause = ""
+
+[[route]]
+method = "GET"
+path = "/list"
+at = "links.go:15:2"
+handler = "list"
+status = "unknown"
+cause = "UnresolvedMount"
+
+[[client]]
+method = "GET"
+path = "/docs/42"
+at = "links.go:20:2"
+status = "static"
+cause = ""
+
+[[client]]
+method = "POST"
+path = "/docs"
+at = "links.go:21:2"
+status = "static"
+cause = ""
+
+[[client]]
+method = "POST"
+path = "/docs/42"
+at = "links.go:22:2"
+status = "static"
+cause = ""
+
+[[client]]
+method = "GET"
+path = "/Docs/42"
+at = "links.go:23:2"
+status = "static"
+cause = ""
+
+[[client]]
+method = "GET"
+path = "/docs/new"
+at = "links.go:24:2"
+status = "static"
+cause = ""
+
+[[client]]
+method = "GET"
+path = ""
+at = "links.go:25:2"
+status = "unknown"
+cause = "DynamicPath"
+
+[[client]]
+method = ""
+path = "/docs"
+at = "links.go:26:2"
+status = "unknown"
+cause = "DynamicMethod"
+
+[[link]]
+client = "links.go:20:2"
+route = "links.go:10:2"
+method = "GET"
+path = "/docs/{}"
+status = "linked"
+
+[[link]]
+client = "links.go:21:2"
+route = "links.go:11:2"
+method = "POST"
+path = "/docs"
+status = "linked"
+
+[[link]]
+client = "links.go:24:2"
+route = "links.go:10:2"
+method = "GET"
+path = "/docs/{}"
+status = "ambiguous"
+
+[[link]]
+client = "links.go:24:2"
+route = "links.go:12:2"
+method = "GET"
+path = "/docs/new"
+status = "ambiguous"
+
+[[unmatched]]
+client = "links.go:22:2"
+
+[[unmatched]]
+client = "links.go:23:2"
