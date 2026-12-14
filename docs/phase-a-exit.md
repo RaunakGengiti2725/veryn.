@@ -124,4 +124,4 @@ What would show it fails: A reader cannot reproduce the lost permission check in
 
 Evidence: `README.md`, `crates/veryn-cli/tests/readme_demo.rs`
 
-Result: PENDING(demo-on-the-front-page): Record the demo command, elapsed time and reported change.
+Result: Measured on commit d7e0fcae4f6147a54e8d50b28047663c319852cd, macos/aarch64, Rust 1.100.1, 2026-12-14 UTC. `cargo test -p veryn-cli --test readme_demo` ran 6 tests with 0 failures; it compares the demo output in `README.md` byte for byte with a real run. With `veryn` built by the documented debug build command, `veryn diff fixtures/ts/f03_alt_branch_join fixtures/ts/f03_twin` took a median of 0.03 seconds wall time over 5 runs (minimum 0.02, maximum 3.28), exited with status 3 each time and printed the same output each time. It reports `removed=0 added=0 lost=1 gained=0 new_unknown=0 changed=0 unchanged=0` and the change `lost src/workspace.ts:9:9 query EstablishedUnderModel -> StaticCandidate missing: no derivation for ws#0.id@0`. The build time is not included.
