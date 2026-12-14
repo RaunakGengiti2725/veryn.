@@ -39,6 +39,34 @@ reproduced regressions and reproduced violations. The line title distinguishes
 them. A dotted `Convention` line is advisory and runs beside the state line.
 An unfamiliar state appears as `Unknown` with the label `unrecognized state`.
 
+## 3D view
+
+To explore the paths on a rotating map, write an HTML file with `--3d`:
+
+```sh
+veryn view after.json --before before.json --3d --out map.html
+```
+
+Entrypoints sit above guards and assumptions. Sinks sit below them. Drag
+to rotate, scroll to zoom, and select a node to read its full label and
+the recorded states of its paths. With the map in focus, use Left and
+Right to select nodes, Up and Down to rotate, and `+` and `-` to zoom.
+
+Line colors distinguish WhyFlow classes. Omit `--before` for a single
+report. In a comparison, a thick line marks a `gained` path. A dashed
+line marked `lost` means the path disappeared or its evidence weakened.
+If an established path becomes `Unknown`, the line uses the `Unknown`
+color and the panel shows `lost / Unknown` with the earlier state listed
+separately. A gray dashed line marked `lost (before only)` means the path
+is absent from the new report. Its earlier state appears only under `Before`.
+
+The file works offline. Its content security policy permits only the
+embedded script and style by SHA-256 hash and blocks network requests.
+Report text stays in an escaped JSON block. The viewer draws labels on
+the canvas and displays details as plain text, never as HTML. The file
+contains report data, so share it as carefully as the original reports.
+We have not measured the frame rate for large maps.
+
 ## Output and errors
 
 Choose a new file in an existing directory. The command never overwrites a
