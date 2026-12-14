@@ -554,6 +554,228 @@ fn unsupported_try(children: &[Child<'_>]) -> bool {
     })
 }
 
+// Class members are declarations, not expressions in the enclosing owner.
+// Only a body reached through a checked top-level header admits methods.
+fn method_shape(
+    source: Option<&[u8]>,
+    g: super::Grammar,
+    node: Node<'_>,
+    parent: Option<&Operation>,
+    children: &mut [Child<'_>],
+) -> Option<Kind> {
+    use super::Grammar::{Csharp, Java};
+    use super::admission::{method_container, method_modifier};
+    if !matches!(g, Java | Csharp) {
+        return None;
+    }
+    let p = parent?;
+    let syntax = node.kind();
+    let field = |name| node.child_by_field_name(name).map(|n| n.kind());
+    let modifier = |n: Node<'_>| {
+        let mut cursor = n.walk();
+        n.children(&mut cursor).all(|v| {
+            (!v.is_named() && method_modifier(g, syntax, v.kind()))
+                || (g == Java
+                    && syntax == "method_declaration"
+                    && v.kind() == "marker_annotation"
+                    && source.and_then(|s| s.get(v.byte_range())) == Some(b"@Override"))
+        })
+    };
+    if g == Java
+        && ((p.kind == Kind::Module
+            && matches!(syntax, "package_declaration" | "import_declaration"))
+            || (p.kind == Kind::Block
+                && matches!(
+                    p.syntax.as_str(),
+                    "import_declaration" | "scoped_identifier"
+                )
+                && syntax == "scoped_identifier"))
+    {
+        for c in children {
+            c.inert = syntax == "package_declaration"
+                || !matches!(c.node.kind(), "scoped_identifier" | "identifier");
+        }
+        return Some(Kind::Block);
+    }
+    if syntax == "class_declaration" && p.kind == Kind::Module {
+        if field("name") != Some("identifier")
+            || !field("body").is_some_and(|b| method_container(g, b))
+            || !children.iter().all(|c| match c.node.kind() {
+                "class" | "identifier" => true,
+                "superclass" | "super_interfaces" => g == Java,
+                "base_list" if g == Csharp => {
+                    let mut cursor = c.node.walk();
+                    c.node.named_children(&mut cursor).all(|entry| {
+                        matches!(
+                            entry.kind(),
+                            "identifier"
+                                | "qualified_name"
+                                | "generic_name"
+                                | "alias_qualified_name"
+                        )
+                    })
+                }
+                "modifiers" | "modifier" => modifier(c.node),
+                b => method_container(g, b),
+            })
+        {
+            return Some(Kind::Unsupported);
+        }
+        for c in children {
+            c.inert = c.field != Some("body");
+        }
+        return Some(Kind::Block);
+    }
+    if method_container(g, syntax) && p.syntax == "class_declaration" && p.kind == Kind::Block {
+        return Some(Kind::Block);
+    }
+    if syntax == "method_declaration" {
+        if !method_container(g, &p.syntax) || p.kind != Kind::Block {
+            return Some(Kind::Unsupported);
+        }
+        let result = if g == Java { "type" } else { "returns" };
+        if field("name") != Some("identifier")
+            || field(result).is_none()
+            || field("parameters").is_none()
+        {
+            return Some(Kind::Unsupported);
+        }
+        // Leave rejected children visible at their own source locations.
+        for c in children {
+            c.inert = c.field == Some(result)
+                || c.field == Some("name")
+                || (g == Java && c.node.kind() == "throws")
+                || (matches!(c.node.kind(), "modifiers" | "modifier") && modifier(c.node));
+        }
+        return Some(if field("body").is_some() {
+            Kind::Function
+        } else {
+            Kind::Unsupported
+        });
+    }
+    if p.syntax == "method_declaration"
+        && !matches!(syntax, "block" | "formal_parameters" | "parameter_list")
+    {
+        if g == Java && syntax == "modifiers" {
+            for c in children {
+                c.inert = method_modifier(g, &p.syntax, c.node.kind())
+                    || (c.node.kind() == "marker_annotation"
+                        && source.and_then(|s| s.get(c.node.byte_range())) == Some(b"@Override"));
+            }
+            return Some(Kind::Block);
+        }
+        for c in children {
+            c.inert = true;
+        }
+        return Some(Kind::Unsupported);
+    }
+    if p.syntax == "modifiers" && g == Java {
+        for c in children {
+            c.inert = true;
+        }
+        return Some(Kind::Unsupported);
+    }
+    if g == Java
+        && p.kind == Kind::Parameters
+        && matches!(syntax, "spread_parameter" | "receiver_parameter")
+    {
+        for c in children {
+            c.inert = true;
+        }
+        return Some(Kind::Unsupported);
+    }
+    if p.owner.is_some() {
+        if g == Csharp && syntax == "local_declaration_statement" && p.syntax == "block" {
+            return Some(
+                if matches!(children,[decl,semi] if decl.node.kind()=="variable_declaration" && semi.node.kind()==";")
+                {
+                    Kind::Block
+                } else {
+                    Kind::Unsupported
+                },
+            );
+        }
+        if matches!(
+            (g, syntax, p.syntax.as_str()),
+            (Java, "local_variable_declaration", "block")
+                | (
+                    Csharp,
+                    "variable_declaration",
+                    "local_declaration_statement"
+                )
+        ) {
+            if matches!(
+                field("type"),
+                None | Some("ref_type" | "pointer_type" | "scoped_type")
+            ) || children
+                .iter()
+                .filter(|c| c.node.kind() == "variable_declarator")
+                .count()
+                != 1
+                || children.iter().any(|c| {
+                    c.field != Some("type") && !matches!(c.node.kind(), "variable_declarator" | ";")
+                })
+            {
+                return Some(Kind::Unsupported);
+            }
+            for c in children {
+                c.inert = c.field == Some("type");
+            }
+            return Some(Kind::Block);
+        }
+        if syntax == "variable_declarator"
+            && p.kind == Kind::Block
+            && matches!(
+                p.syntax.as_str(),
+                "variable_declaration" | "local_variable_declaration"
+            )
+        {
+            return Some(
+                if field("name") == Some("identifier")
+                    && matches!(children,[name,eq,value] if name.field==Some("name") && eq.node.kind()=="=" && value.node.is_named() && !value.node.is_extra())
+                {
+                    Kind::Assign
+                } else {
+                    Kind::Unsupported
+                },
+            );
+        }
+        if p.kind == Kind::Return
+            && matches!(
+                (g, syntax),
+                (Java, "decimal_integer_literal") | (Csharp, "integer_literal")
+            )
+        {
+            return Some(Kind::Literal);
+        }
+    }
+    if matches!(
+        (g, syntax),
+        (Java, "formal_parameter") | (Csharp, "parameter")
+    ) && p.kind == Kind::Parameters
+        && p.owner.is_some()
+    {
+        if field("type").is_none()
+            || field("type") == Some("scoped_type")
+            || field("name") != Some("identifier")
+            || children.iter().any(|c| {
+                !matches!(c.field, Some("type" | "name"))
+                    && !(g == Java && c.node.kind() == "modifiers" && modifier(c.node))
+            })
+        {
+            for c in children {
+                c.inert = true;
+            }
+            return Some(Kind::Unsupported);
+        }
+        for c in children {
+            c.inert = c.field != Some("name");
+        }
+        return Some(Kind::Parameters);
+    }
+    None
+}
+
 struct Frame<'a> {
     node: Node<'a>,
     parent: Option<usize>,
@@ -577,7 +799,7 @@ pub(super) fn collect_with(
     index: &SyntaxIndex,
     root: Node<'_>,
 ) -> Result<Output, UnknownCause> {
-    collect_recording(a, index, root, &mut BTreeMap::new())
+    collect_recording(a, index, root, &mut BTreeMap::new(), None)
 }
 
 pub(super) fn collect_recording(
@@ -585,6 +807,7 @@ pub(super) fn collect_recording(
     index: &SyntaxIndex,
     root: Node<'_>,
     declared_async: &mut BTreeMap<usize, bool>,
+    source: Option<&[u8]>,
 ) -> Result<Output, UnknownCause> {
     if a.grammar != index.grammar {
         return Err(UnknownCause::UnsupportedConstruct);
@@ -710,7 +933,18 @@ pub(super) fn collect_recording(
                 && (r.kind != Kind::ShortCircuit || logical(&children).is_some())
         });
         let hook = rule.and_then(|r| a.hook(r.node));
+        let typed = matches!(a.grammar, super::Grammar::Java | super::Grammar::Csharp);
+        // An erased type must never account for a runtime identity.
+        if typed
+            && inert
+            && (calls.contains_key(&span(node)) || definitions.contains_key(&span(node)))
+        {
+            return Err(UnknownCause::UnsupportedConstruct);
+        }
         let definition = match node.kind() {
+            "constructor_declaration" | "destructor_declaration" if typed => {
+                definitions.remove(&span(node))
+            }
             _ if rule.is_some_and(|r| r.kind == Kind::Function) => definitions.remove(&span(node)),
             "function_definition"
             | "function_declaration"
@@ -738,7 +972,10 @@ pub(super) fn collect_recording(
         };
         // A node-local construct stays Unsupported and rejects only its owner.
         // Only the identities whose span equals the node's span are consumed.
-        let local = super::admission::node_local_fallback(a.grammar, node.kind());
+        let local = super::admission::node_local_fallback(a.grammar, node.kind())
+            || (a.grammar == super::Grammar::Java
+                && node.kind() == "block"
+                && parent.is_some_and(|p| operations[p].syntax == "class_body"));
         if local {
             calls.remove(&span(node));
             definitions.remove(&span(node));
@@ -748,6 +985,14 @@ pub(super) fn collect_recording(
             Kind::Unsupported
         } else if inert {
             Kind::Trivia
+        } else if let Some(shape) = method_shape(
+            source,
+            a.grammar,
+            node,
+            parent.map(|p| &operations[p]),
+            &mut children,
+        ) {
+            shape
         } else if !node.is_named() {
             match (parent.map(|p| operations[p].kind), node.kind()) {
                 (Some(Kind::Member), "->" | "::")
@@ -880,6 +1125,36 @@ pub(super) fn collect_recording(
             } else {
                 role(rule, hook, child)
             };
+            if matches!(a.grammar, super::Grammar::Java | super::Grammar::Csharp) {
+                if kind == Kind::Block
+                    && matches!(node.kind(), "import_declaration" | "scoped_identifier")
+                    && child.node.kind() == "identifier"
+                {
+                    incoming = Role::Name;
+                }
+                if kind == Kind::Block
+                    && super::admission::method_container(a.grammar, node.kind())
+                    && child.node.is_named()
+                {
+                    incoming = Role::Statement;
+                }
+                if kind == Kind::Assign
+                    && node.kind() == "variable_declarator"
+                    && child.node.is_named()
+                {
+                    incoming = if child.field == Some("name") {
+                        Role::Target
+                    } else {
+                        Role::Value
+                    };
+                }
+                if kind == Kind::Parameters
+                    && matches!(node.kind(), "parameter" | "formal_parameter")
+                    && child.field == Some("name")
+                {
+                    incoming = Role::Parameter;
+                }
+            }
             // Ruby attribute reads without arguments are outside the call
             // layout. Preserve their original unmapped receiver role.
             if kind == Kind::Unsupported

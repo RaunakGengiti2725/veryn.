@@ -72,7 +72,7 @@ pub fn lower(grammar: Grammar, path: &RepoPath, bytes: &[u8]) -> Result<Lowered,
     let mapped = crate::universal::with_index(&[(grammar, path, bytes)], |index, root| {
         super::finish_with(index, root, |index, root| {
             let adapter = super::adapter(index.grammar).ok_or(UNSUPPORTED)?;
-            super::walk::collect_recording(adapter, index, root, &mut flags)
+            super::walk::collect_recording(adapter, index, root, &mut flags, Some(bytes))
         })
     })
     .pop()
@@ -418,6 +418,26 @@ fn lower_recorded(
         });
         if result.is_err() {
             current = current.map(|i| tree.gap_root(i));
+            // A rejected class member can contain unsupported children.
+            // Report the member itself even when a child ran first.
+            if matches!(grammar, Grammar::Java | Grammar::Csharp) {
+                let mut cursor = current;
+                while let Some(i) = cursor {
+                    let op = &ops[i];
+                    cursor = op.parent;
+                    if op.kind == Kind::Unsupported
+                        && op.role == Role::Statement
+                        && cursor.is_some_and(|p| {
+                            super::admission::method_container(grammar, &ops[p].syntax)
+                        })
+                        && (super::admission::node_local_fallback(grammar, &op.syntax)
+                            || op.syntax == "block")
+                    {
+                        current = Some(i);
+                        break;
+                    }
+                }
+            }
         }
         match result {
             Ok(body) => {
@@ -741,6 +761,20 @@ impl<'a> State<'a> {
             if t.ops[p].syntax == "variable_declarator" {
                 let declaration = t.ops[p].parent.ok_or(UNSUPPORTED)?;
                 let block = t.ops[declaration].parent.ok_or(UNSUPPORTED)?;
+                let csharp_local = t.inventory.mapped.index.grammar == Grammar::Csharp
+                    && t.ops[declaration].syntax == "variable_declaration"
+                    && t.ops[block].syntax == "local_declaration_statement";
+                // A C# local has a statement wrapper. Its scope belongs to
+                // the enclosing block, including when the block is nested.
+                let block = if csharp_local {
+                    let enclosing = t.ops[block].parent.ok_or(UNSUPPORTED)?;
+                    if t.ops[enclosing].kind != Kind::Block {
+                        return Err(UNSUPPORTED);
+                    }
+                    enclosing
+                } else {
+                    block
+                };
                 let for_var = t.ops[block].kind == Kind::Loop
                     && t.ops[declaration].role == Role::Initializer
                     && t.ops[declaration].syntax == "variable_declaration";
@@ -752,7 +786,7 @@ impl<'a> State<'a> {
                         .parent
                         .is_some_and(|q| t.ops[q].kind == Kind::Function)
                 {
-                    if t.ops[declaration].syntax == "variable_declaration" {
+                    if !csharp_local && t.ops[declaration].syntax == "variable_declaration" {
                         if t.gap_root(i) == i {
                             return Err(UNSUPPORTED);
                         }
@@ -879,6 +913,24 @@ impl<'a> State<'a> {
                 }
                 _ => return Err(UNSUPPORTED),
             },
+            Kind::Literal
+                if matches!(
+                    (t.inventory.mapped.index.grammar, op.syntax.as_str()),
+                    (Grammar::Java, "decimal_integer_literal")
+                        | (Grammar::Csharp, "integer_literal")
+                ) =>
+            {
+                let text = t.text(i);
+                if op.owner.is_none()
+                    || !op.parent.is_some_and(|p| t.ops[p].kind == Kind::Return)
+                    || text.is_empty()
+                    || (text.len() > 1 && text.starts_with('0'))
+                    || !text.bytes().all(|b| b.is_ascii_digit())
+                {
+                    return Err(UNSUPPORTED);
+                }
+                Operand::Const(ConstValue::Num(text.into()))
+            }
             Kind::Literal => Operand::Const(literal(&op.syntax, t.text(i))?),
             Kind::Name if t.proof.import_values.contains(&i) => self.opaque_binding(t, i)?,
             Kind::Name => {
@@ -1037,7 +1089,22 @@ impl<'a> State<'a> {
         if t.proof.shadowed.contains(&i) {
             return Err(UNSUPPORTED);
         }
-        let callee = if let Some(target) = t.proof.targets.get(&i) {
+        let grammar = t.inventory.mapped.index.grammar;
+        let implicit = matches!(grammar, Grammar::Java | Grammar::Csharp)
+            && t.ops[i].owner.is_some()
+            && t.ops[c].kind == Kind::Name;
+        let callee = if implicit && self.locals.contains_key(t.text(c)) {
+            if grammar == Grammar::Java {
+                return Err(UNSUPPORTED);
+            }
+            Callee::Dynamic(self.take(c)?)
+        } else if implicit {
+            Callee::Opaque {
+                reason: OpaqueReason::MethodOnValue,
+                name: t.text(c).into(),
+                receiver: Some(self.opaque_binding(t, c)?),
+            }
+        } else if let Some(target) = t.proof.targets.get(&i) {
             target.clone()
         } else if t.proof.computed.contains_key(&c) {
             Callee::Dynamic(self.take(c)?)

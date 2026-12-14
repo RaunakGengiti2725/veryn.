@@ -54,7 +54,14 @@ impl<'a> Tree<'a> {
             if let Some(p) = o.parent {
                 tree.children[p].push(i);
             }
-            if o.kind != Kind::Trivia
+            // Java method names shadow static imports inside the declaring
+            // class. Keep their spelling for shadow_sites, while Trivia
+            // still prevents a method from declaring a lexical callable.
+            let method_name = tree.grammar == Grammar::Java
+                && o.parent.is_some_and(|p| {
+                    tree.syntax(p) == "method_declaration" && ops[p].kind == Kind::Function
+                });
+            if (o.kind != Kind::Trivia || method_name)
                 && (matches!(
                     tree.syntax(i),
                     "identifier"
@@ -1014,6 +1021,27 @@ impl Tree<'_> {
         }
         if d.is_some() && import.is_none() {
             return None;
+        }
+        // An unresolved base can supply a method or a field even when
+        // a module import has the same spelling. Do not capture that import.
+        if matches!(self.grammar, Java | Csharp)
+            && matches!(self.ops[i].role, Role::Callee | Role::Receiver)
+        {
+            let mut parent = self.ops[i].parent;
+            while let Some(p) = parent {
+                if self.syntax(p) == "class_declaration" && self.ops[p].kind == Kind::Block {
+                    if self.children[p].iter().any(|&j| {
+                        matches!(
+                            self.syntax(j),
+                            "superclass" | "super_interfaces" | "base_list"
+                        )
+                    }) {
+                        return Some(Reason::Dynamic);
+                    }
+                    break;
+                }
+                parent = self.ops[p].parent;
+            }
         }
         if let Some(decl) = import {
             if directives

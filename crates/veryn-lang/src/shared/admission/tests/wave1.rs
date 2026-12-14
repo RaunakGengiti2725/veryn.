@@ -185,15 +185,9 @@ fn wave1_go_blank_import_binds_nothing() {
 }
 #[test]
 fn wave1_java_static_single_import_binds() {
-    // Unsupported class and method wrappers still invalidate the file.
-    positive(
-        Java,
-        JAVA,
-        "m",
-        "p.C",
-        named("m"),
-        Some(Reason::Unsupported),
-    );
+    // The admitted method reads a module import across a function
+    // boundary. The captured import cannot bind or lower as a callee.
+    positive(Java, JAVA, "m", "p.C", named("m"), Some(Reason::Captured));
     let v = inventory(Java, "import p.C; class T {void f(){C.m();}}");
     assert_eq!(
         v.lexical.declarations[0].origin,
@@ -273,16 +267,12 @@ fn wave1_java_member_shadowing_is_dynamic() {
 }
 #[test]
 fn wave1_csharp_alias_binds() {
-    // The class wrapper remains unsupported.
+    // The admitted method reads a module import across a function
+    // boundary. The captured import cannot bind or lower as a callee.
     for prefix in ["", "namespace X; "] {
-        positive(
-            Csharp,
-            &format!("{prefix}using A = N.T; class T {{void F(){{A.M();}}}}"),
-            "A",
-            "N",
-            named("T"),
-            Some(Reason::Unsupported),
-        );
+        let src = format!("{prefix}using A = N.T; class T {{void F(){{A.M();}}}}");
+        positive(Csharp, &src, "A", "N", named("T"), Some(Reason::Captured));
+        assert!(callees(Csharp, &src).is_empty(), "{src}");
     }
 }
 #[test]
@@ -308,12 +298,23 @@ fn wave1_csharp_using_static_poisons() {
 }
 #[test]
 fn wave1_csharp_member_shadowing_is_dynamic() {
-    excluded(
-        Csharp,
-        "using A = N.T; class T {void F(int A){A.M();}}",
-        "A",
-        Reason::Dynamic,
+    let src = "using A = N.T; class T {void F(int A){A.M();}}";
+    let l = inventory(Csharp, src).lexical;
+    assert_eq!(l.calls.len(), 1);
+    let call = &l.calls[0];
+    let receiver = &l.references[call.reference.unwrap()];
+    assert_eq!(&*receiver.key.name, "A");
+    assert_eq!(
+        l.declarations[receiver.binding.unwrap()].origin,
+        Origin::Parameter
     );
+    assert_eq!(call.target, Err(Reason::UnknownValue));
+    assert!(
+        !l.captures
+            .iter()
+            .any(|c| matches!(l.declarations[c.declaration].origin, Origin::Import { .. }))
+    );
+    assert!(callees(Csharp, src).is_empty(), "{src}");
     for class in [
         "class T : B {void F(){M();}}",
         "class T : I {void F(){Action a=()=>M();}}",
@@ -632,14 +633,7 @@ fn wave1_guard_lowers_to_import_callee() {
 fn wave1_non_esm_import_origins_do_not_lower_yet() {
     for (g, s, n, module, item, barrier) in [
         (Go, GO, "a", "p", Import::Namespace, Some(Reason::Captured)),
-        (
-            Java,
-            JAVA,
-            "m",
-            "p.C",
-            named("m"),
-            Some(Reason::Unsupported),
-        ),
+        (Java, JAVA, "m", "p.C", named("m"), Some(Reason::Captured)),
         (Php, PHP, "f", "N", named("f"), None),
         (Php, ALIAS, "g", "N", named("f"), None),
         (Javascript, JS, "x", "lit", Import::Namespace, None),

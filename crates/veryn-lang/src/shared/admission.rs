@@ -12,8 +12,24 @@ pub(super) fn wave(g: Grammar) -> bool {
 pub(super) fn node_local_fallback(g: Grammar, kind: &str) -> bool {
     matches!(
         (g, kind),
-        (Java, "object_creation_expression" | "lambda_expression")
-            | (Csharp, "local_function_statement")
+        (
+            Java,
+            "object_creation_expression"
+                | "lambda_expression"
+                | "field_declaration"
+                | "constructor_declaration"
+                | "static_initializer"
+        ) | (
+            Csharp,
+            "constructor_declaration"
+                | "destructor_declaration"
+                | "field_declaration"
+                | "property_declaration"
+                | "indexer_declaration"
+                | "event_field_declaration"
+                | "event_declaration"
+                | "operator_declaration"
+        ) | (Csharp, "local_function_statement")
             | (
                 Php,
                 "member_call_expression"
@@ -229,3 +245,32 @@ pub(super) fn operands(g: Grammar, r: &Rule, hook: Option<&Hook>) -> Result<(), 
 mod body_tests;
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod method_tests;
+
+pub(super) fn method_container(g: Grammar, syntax: &str) -> bool {
+    matches!(
+        (g, syntax),
+        (Java, "class_body") | (Csharp, "declaration_list")
+    )
+}
+
+pub(super) fn method_modifier(g: Grammar, parent: &str, token: &str) -> bool {
+    matches!(
+        (g, parent, token),
+        (Java, "formal_parameter", "final")
+            | (
+                Java | Csharp,
+                "class_declaration" | "method_declaration",
+                "public" | "protected" | "private" | "static",
+            )
+            | (Java, "class_declaration" | "method_declaration", "final")
+            | (
+                Csharp,
+                "class_declaration" | "method_declaration",
+                "internal" | "sealed"
+            )
+            | (Csharp, "method_declaration", "virtual" | "override")
+    )
+}
