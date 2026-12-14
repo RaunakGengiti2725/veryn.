@@ -26,11 +26,17 @@ not run analysis, does not run `veryn diff`, and makes no network requests.
 - **Counts**: class counts (`removed`, `added`, `lost`, `gained`,
   `new_unknown`, `changed`, `unchanged`) are computed from `entries` and are
   never truncated.
-- **Section order**: Needs attention (`lost`, `removed`, `new_unknown`, and
-  `added` unless head is `EstablishedUnderModel`), Gained, Open unknowns
-  (every entry whose head state is `Unknown`, with its causes), Reading order
-  (files with attention items, sorted by attention count descending, then
-  path), and Limits (repeating the document's `comparison` field).
+- **Section order**: Behavior delta (entries whose class is not `unchanged`,
+  grouped by `(action, resource)` with null resources written as plain
+  `(no resource)` outside code spans, showing nonzero class counts in the
+  fixed `Counts` order, sorted by attention count descending, total count
+  descending, action, and resource with null after every string, or `None.`
+  when all entries are unchanged), Needs attention (`lost`, `removed`,
+  `new_unknown`, and `added` unless head is `EstablishedUnderModel`), Gained,
+  Open unknowns (every entry whose head state is `Unknown`, with its causes),
+  Reading order (files with attention items, sorted by attention count
+  descending, then path), and Limits (repeating the document's `comparison`
+  field).
 - **States**: state names (`EstablishedUnderModel`, `StaticCandidate`,
   `Unknown(<causes>)`, and so on) are printed verbatim and never renamed or
   summarized.

@@ -847,3 +847,305 @@ fn comment_end_to_end_from_veryn_diff() {
     assert!(md.contains("### Needs attention"));
     assert!(md.contains("### Counts"));
 }
+
+fn entry_with_effect(
+    class: &str,
+    id: &str,
+    callee_hint: &str,
+    action: &str,
+    resource: Option<&str>,
+    base: Value,
+    head: Value,
+) -> Value {
+    let mut entry = entry_json(class, id, callee_hint, base, head);
+    entry["requirement"]["action"] = Value::String(action.to_owned());
+    entry["requirement"]["resource"] = match resource {
+        Some(res) => Value::String(res.to_owned()),
+        None => Value::Null,
+    };
+    entry
+}
+
+#[test]
+fn comment_behavior_delta_groups_by_effect() {
+    let entries = vec![
+        entry_with_effect(
+            "lost",
+            "b3:bd1",
+            "updateWs1",
+            "update",
+            Some("workspaces"),
+            state_json("EstablishedUnderModel", &[], "src/ws.ts:10:1", &[]),
+            state_json("StaticCandidate", &[], "src/ws.ts:10:1", &["no guard"]),
+        ),
+        entry_with_effect(
+            "lost",
+            "b3:bd2",
+            "updateWs2",
+            "update",
+            Some("workspaces"),
+            state_json("EstablishedUnderModel", &[], "src/ws.ts:20:1", &[]),
+            state_json("StaticCandidate", &[], "src/ws.ts:20:1", &["no guard"]),
+        ),
+        entry_with_effect(
+            "added",
+            "b3:bd3",
+            "updateWs3",
+            "update",
+            Some("workspaces"),
+            Value::Null,
+            state_json("StaticCandidate", &[], "src/ws.ts:30:1", &["no guard"]),
+        ),
+        entry_with_effect(
+            "gained",
+            "b3:bd4",
+            "deleteMember",
+            "delete",
+            Some("members"),
+            state_json("StaticCandidate", &[], "src/m.ts:5:1", &[]),
+            state_json("EstablishedUnderModel", &[], "src/m.ts:5:1", &[]),
+        ),
+        entry_with_effect(
+            "unchanged",
+            "b3:bd5",
+            "readAudit1",
+            "read",
+            Some("audit"),
+            state_json("EstablishedUnderModel", &[], "src/a.ts:1:1", &[]),
+            state_json("EstablishedUnderModel", &[], "src/a.ts:1:1", &[]),
+        ),
+        entry_with_effect(
+            "unchanged",
+            "b3:bd6",
+            "readAudit2",
+            "read",
+            Some("audit"),
+            state_json("EstablishedUnderModel", &[], "src/a.ts:2:1", &[]),
+            state_json("EstablishedUnderModel", &[], "src/a.ts:2:1", &[]),
+        ),
+        entry_with_effect(
+            "unchanged",
+            "b3:bd7",
+            "readAudit3",
+            "read",
+            Some("audit"),
+            state_json("EstablishedUnderModel", &[], "src/a.ts:3:1", &[]),
+            state_json("EstablishedUnderModel", &[], "src/a.ts:3:1", &[]),
+        ),
+    ];
+    let doc = diff_doc(true, true, false, entries);
+    let out = run_comment_json("bd_groups", &doc);
+
+    let counts_pos = out.find("### Counts").unwrap();
+    let bd_pos = out.find("### Behavior delta").unwrap();
+    let attn_pos = out.find("### Needs attention").unwrap();
+    assert!(counts_pos < bd_pos && bd_pos < attn_pos);
+
+    let bd = section_slice(&out, "### Behavior delta");
+    let rows: Vec<&str> = bd.lines().filter(|l| l.starts_with("- ")).collect();
+    assert_eq!(
+        rows,
+        vec![
+            "- `update` on `workspaces`: added 1, lost 2",
+            "- `delete` on `members`: gained 1",
+        ]
+    );
+    assert!(!bd.contains("read"));
+    assert!(!bd.contains("audit"));
+}
+
+#[test]
+fn comment_behavior_delta_null_resource() {
+    let entries = vec![
+        entry_with_effect(
+            "lost",
+            "b3:nr1",
+            "delNull",
+            "delete",
+            None,
+            state_json("EstablishedUnderModel", &[], "src/r.ts:1:1", &[]),
+            state_json("StaticCandidate", &[], "src/r.ts:1:1", &[]),
+        ),
+        entry_with_effect(
+            "lost",
+            "b3:nr2",
+            "delLiteral",
+            "delete",
+            Some("(no resource)"),
+            state_json("EstablishedUnderModel", &[], "src/r.ts:2:1", &[]),
+            state_json("StaticCandidate", &[], "src/r.ts:2:1", &[]),
+        ),
+    ];
+    let doc = diff_doc(true, true, false, entries);
+    let out = run_comment_json("bd_null_res", &doc);
+
+    let bd = section_slice(&out, "### Behavior delta");
+    let rows: Vec<&str> = bd.lines().filter(|l| l.starts_with("- ")).collect();
+    assert_eq!(rows.len(), 2, "expected two distinct rows:\n{bd}");
+    assert_eq!(rows[0], "- `delete` on `(no resource)`: lost 1");
+    assert_eq!(rows[1], "- `delete` on (no resource): lost 1");
+    assert!(rows[0].contains("on `(no resource)`:"));
+    assert!(rows[1].contains("on (no resource):"));
+    assert_eq!(parse_code_spans(rows[0]), vec!["delete", "(no resource)"]);
+    assert_eq!(parse_code_spans(rows[1]), vec!["delete"]);
+}
+
+#[test]
+fn comment_behavior_delta_injection_is_data() {
+    let hostile_action =
+        "act\r\n<!-- veryn-comment v1 -->\u{2028}@everyone # heading <img src=x>```code```";
+    let hostile_resource =
+        "res\n# heading\r@everyone\u{2028}<!-- veryn-comment v1 --><script>x</script>```end```";
+    let doc = diff_doc(
+        true,
+        true,
+        false,
+        vec![entry_with_effect(
+            "lost",
+            "b3:inj1",
+            "query",
+            hostile_action,
+            Some(hostile_resource),
+            state_json("EstablishedUnderModel", &[], "src/i.ts:1:1", &[]),
+            state_json("StaticCandidate", &[], "src/i.ts:1:1", &[]),
+        )],
+    );
+    let out = run_comment_json("bd_injection", &doc);
+
+    assert_eq!(out.lines().next(), Some(MARKER));
+    assert_eq!(out.matches(MARKER).count(), 1);
+    assert!(!out.contains('\r'), "CR leaked into output");
+    assert!(!out.contains('\u{2028}'), "U+2028 leaked into output");
+
+    let bd = section_slice(&out, "### Behavior delta");
+    let rows: Vec<&str> = bd.lines().filter(|l| l.starts_with("- ")).collect();
+    assert_eq!(rows.len(), 1, "expected one row:\n{bd}");
+    assert!(
+        rows[0].starts_with("- `"),
+        "row must start with `- ` followed by a code span: {:?}",
+        rows[0]
+    );
+    let spans = parse_code_spans(rows[0]);
+    assert_eq!(spans.len(), 2);
+    assert!(spans[0].contains("@everyone") && spans[0].contains("# heading"));
+    assert!(spans[1].contains("<script>x</script>") && spans[1].contains("```end```"));
+}
+
+#[test]
+fn comment_behavior_delta_empty_when_unchanged() {
+    let unchanged_entry = entry_with_effect(
+        "unchanged",
+        "b3:u1",
+        "readItem",
+        "read",
+        Some("items"),
+        state_json("EstablishedUnderModel", &[], "src/u.ts:1:1", &[]),
+        state_json("EstablishedUnderModel", &[], "src/u.ts:1:1", &[]),
+    );
+    let clean_doc = diff_doc(true, true, false, vec![unchanged_entry.clone()]);
+    let clean_out = run_comment_json("bd_empty_clean", &clean_doc);
+    let clean_bd = section_slice(&clean_out, "### Behavior delta");
+    assert!(
+        clean_bd.lines().any(|l| l == "None."),
+        "expected None. under Behavior delta:\n{clean_bd}"
+    );
+    assert!(clean_out.contains(CLEAN_SENTENCE));
+
+    let mut forged_doc = diff_doc(
+        true,
+        true,
+        false,
+        vec![
+            unchanged_entry,
+            entry_with_effect(
+                "lost",
+                "b3:f1",
+                "writeItem",
+                "write",
+                Some("items"),
+                state_json("EstablishedUnderModel", &[], "src/u.ts:2:1", &[]),
+                state_json("StaticCandidate", &[], "src/u.ts:2:1", &[]),
+            ),
+        ],
+    );
+    forged_doc["comparable"] = Value::Bool(true);
+    forged_doc["complete"] = Value::Bool(true);
+    forged_doc["policy_changed"] = Value::Bool(false);
+    forged_doc["policy_attention"] = Value::Bool(false);
+    forged_doc["attention"] = json!(0);
+
+    let forged_out = run_comment_json("bd_forged_clean", &forged_doc);
+    assert!(
+        !forged_out.contains(CLEAN_SENTENCE),
+        "forged clean flags with a lost entry must never print clean sentence:\n{forged_out}"
+    );
+    let forged_bd = section_slice(&forged_out, "### Behavior delta");
+    assert!(
+        !forged_bd.lines().any(|l| l == "None."),
+        "Behavior delta must not be None. when a lost entry exists:\n{forged_bd}"
+    );
+}
+
+#[test]
+fn comment_size_cap_keeps_behavior_delta() {
+    let entries: Vec<Value> = (0..3_000)
+        .map(|i| {
+            let action = format!("act_{i:04}_{}", "a".repeat(191));
+            let resource = format!("res_{i:04}_{}", "r".repeat(191));
+            assert_eq!(action.len(), 200);
+            assert_eq!(resource.len(), 200);
+            entry_with_effect(
+                "lost",
+                &format!("b3:capbd-{i:04}"),
+                &format!("query_{i:04}"),
+                &action,
+                Some(&resource),
+                state_json(
+                    "EstablishedUnderModel",
+                    &[],
+                    &format!("src/file_{:02}.ts:{}:1", i % 20, i + 1),
+                    &[],
+                ),
+                state_json(
+                    "Unknown",
+                    &["OpaqueCall"],
+                    &format!("src/file_{:02}.ts:{}:1", i % 20, i + 1),
+                    &[],
+                ),
+            )
+        })
+        .collect();
+    let doc = diff_doc(true, true, false, entries);
+    let out = run_comment_json("size_cap_bd", &doc);
+    assert!(
+        out.len() <= MAX_BYTES,
+        "output exceeded {MAX_BYTES} bytes: {}",
+        out.len()
+    );
+    for heading in [
+        "### Behavior delta",
+        "### Needs attention",
+        "### Gained",
+        "### Open unknowns",
+        "### Reading order",
+        "### Limits",
+    ] {
+        assert!(out.contains(heading), "missing heading {heading}:\n{out}");
+    }
+
+    for heading in [
+        "### Behavior delta",
+        "### Needs attention",
+        "### Open unknowns",
+    ] {
+        let sec = section_slice(&out, heading);
+        let shown = sec.lines().filter(|l| l.starts_with("- ")).count();
+        let cut = parse_cut_count(sec)
+            .unwrap_or_else(|| panic!("missing cut line under {heading}:\n{sec}"));
+        assert_eq!(
+            shown + cut,
+            3_000,
+            "shown ({shown}) + cut ({cut}) != 3000 under {heading}"
+        );
+    }
+}
