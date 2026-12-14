@@ -125,7 +125,7 @@ Generated from fixtures/conformance/matrix.tsv. Do not edit by hand.
 | tree-sitter/kotlin | coverage only | 0 | 0 | 0 | 20 |
 | tree-sitter/lua | coverage only | 0 | 0 | 0 | 20 |
 | tree-sitter/php | coverage only | 0 | 20 | 0 | 0 |
-| tree-sitter/python | coverage only | 18 | 2 | 0 | 0 |
+| tree-sitter/python | all passed | 20 | 0 | 0 | 0 |
 | tree-sitter/ruby | coverage only | 0 | 18 | 2 | 0 |
 | tree-sitter/rust | coverage only | 0 | 0 | 0 | 20 |
 | tree-sitter/scala | coverage only | 0 | 0 | 0 | 20 |
@@ -142,8 +142,8 @@ all passed: every conformance scenario passed for this route in the test harness
 | both_arms | - | - | - | F | - | - | F | F | P | - | - | F | P | F | - | - | - | P | P | P |
 | distinct_join | - | - | - | F | - | - | F | F | P | - | - | F | P | F | - | - | - | P | P | P |
 | dynamic_call | - | - | - | F | - | - | F | F | P | - | - | F | P | F | - | - | - | P | P | P |
-| failure_exits | - | - | - | F | - | - | F | F | P | - | - | F | F | F | - | - | - | P | P | P |
-| failure_swallowed | - | - | - | F | - | - | F | F | P | - | - | F | F | F | - | - | - | P | P | P |
+| failure_exits | - | - | - | F | - | - | F | F | P | - | - | F | P | F | - | - | - | P | P | P |
+| failure_swallowed | - | - | - | F | - | - | F | F | P | - | - | F | P | F | - | - | - | P | P | P |
 | imported_check | - | - | - | F | - | - | F | F | P | - | - | F | P | F | - | - | - | P | P | P |
 | loader_equal | - | - | - | F | - | - | F | F | F | - | - | F | P | F | - | - | - | P | P | P |
 | loader_other | - | - | - | F | - | - | F | F | F | - | - | F | P | F | - | - | - | P | P | P |

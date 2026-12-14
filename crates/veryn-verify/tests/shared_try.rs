@@ -344,11 +344,11 @@ const PY_NEVER: &[(&str, Want)] = &[
         "try:\n        require_publisher(user, doc)\n    except* E:\n        pass",
         Gap,
     ),
-    // An unresolved builtin exception name fails closed as a whole-owner Gap
-    // (D308(3), D312).
+    // A builtin exception name that is not a local gets an opaque type
+    // token for the two-way match; swallowing it stays a candidate.
     (
         "try:\n        require_publisher(user, doc)\n    except KeyError:\n        pass",
-        Gap,
+        Candidate,
     ),
     (
         "while k:\n        try:\n            require_publisher(user, doc)\n            break\n        except:\n            pass",
