@@ -22,38 +22,59 @@
 //! - No cargo feature turns any of this off: `memmap2` is an unconditional dependency
 //!   of `gix-pack`, `gix-odb`, `gix-ref`, `gix-commitgraph` and `gix-index`.
 //!
-//! So `gix` can be held to "only immutable files are mapped" by never opening the index
-//! and raising the `packed-refs` threshold, but never to "nothing is mapped". Its
+//! So `gix` can be kept away from the index and from a mapped `packed-refs`, but never
+//! from mapping: every object read maps a pack or a loose object file. Those files are
+//! not rewritten in place by git, but a hostile or concurrent writer can truncate one,
+//! and a fault on a mapped page ends the process instead of becoming a typed error. Its
 //! smallest usable feature set (`sha1`) adds 87 crates, 91 with `index`; every licence
-//! is on the allow list. Capture needs three read-only operations (resolve `HEAD`, list
-//! one tree, read blobs), so this crate runs the user's `git` instead: no new
-//! dependency, no mapping in this process, and git's own object and ref code. The cost
-//! is that `git` must be on `PATH`; a missing binary is the typed error
-//! [`GitError::GitUnavailable`].
+//! is on the allow list.
+//!
+//! Capture needs three read-only operations (resolve `HEAD`, list one tree, read
+//! blobs), so this crate runs the user's `git` instead: no new dependency, no mapping
+//! in this process, and git's own object and ref code. The cost is that `git` 2.45 or
+//! newer must be on `PATH`; otherwise capture fails with [`GitError::GitUnavailable`]
+//! or [`GitError::UnsupportedGit`]. All process handling is in one private module
+//! (`git`), so the choice can be reversed without touching capture.
 //!
 //! # How git is run
 //!
-//! Every command is read-only plumbing (`rev-parse`, `symbolic-ref`, `show-ref`,
-//! `ls-tree`, `cat-file`), run in the capture root with:
-//! - user and system configuration ignored, so results do not depend on the machine;
-//! - variables that redirect git (`GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, object
-//!   directories, namespace) removed, so a capture started from a hook still reads the
-//!   repository at the root;
-//! - no lazy fetch and every transport disabled, so a partial clone cannot reach the
-//!   network or run a remote helper; no replace objects; no pager; no optional locks;
-//!   fsmonitor off.
+//! A hostile repository's `.git/config` can make some git commands run programs
+//! (`core.fsmonitor`, hooks, `filter.*.clean`, a promisor remote's `uploadpack`). The
+//! defence is to run only commands that never consult them, and to switch the rest off:
+//! - Only `version`, `rev-parse`, `symbolic-ref`, `show-ref`, `ls-tree` and
+//!   `cat-file --batch` are run. None reads the index, the worktree or attributes.
+//!   `status`, `diff-files` and `ls-files` are never run; the worktree is compared with
+//!   `HEAD` by this crate, from bytes it reads itself.
+//! - The environment is empty except `PATH` and a fixed list: no user or system
+//!   configuration, no lazy fetch, no replace objects, no optional locks, no prompt.
+//!   Nothing is inherited, so `GIT_DIR` or `GIT_INDEX_FILE` exported by a hook cannot
+//!   redirect a capture.
+//! - Every command carries `core.fsmonitor=false`, `core.hooksPath=/dev/null` and
+//!   `protocol.allow=never`, which override the repository's configuration.
+//! - `HEAD` is resolved to an object name once and every later read names that object.
+//! - Output kept in memory is bounded, and a blob is read only after git has confirmed
+//!   the size its tree lists. A failed, killed or unintelligible command is a typed
+//!   error.
 //!
-//! The index is never read and nothing is ever written. Git's ownership check
-//! (`safe.directory`) stays in force; a repository git refuses to open is reported as
-//! [`GitError::NotARepository`].
+//! Nothing is ever written. Git's ownership check (`safe.directory`) stays in force; a
+//! repository git refuses to open is reported as [`GitError::NotARepository`].
+//!
+//! Residual risks: the repository's own configuration is still read by git and can
+//! change what git reads (`core.worktree`, `include.path`, object alternates). That can
+//! change the base, never the worktree snapshot, which this crate reads itself inside
+//! the canonical root.
 #![cfg_attr(
     not(test),
     deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
 )]
 
+mod base;
+mod capture;
 mod error;
 mod git;
 mod repo;
+mod tree;
 
+pub use capture::{GitCapture, capture, project};
 pub use error::GitError;
 pub use repo::{Head, ObjectId, Repository};

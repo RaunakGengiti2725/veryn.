@@ -1374,6 +1374,7 @@ name = "veryn-git"
 version = "0.0.0"
 dependencies = [
  "thiserror",
+ "veryn-core",
  "veryn-store",
 ]
 

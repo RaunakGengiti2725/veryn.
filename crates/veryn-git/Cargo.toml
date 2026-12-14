@@ -12,6 +12,7 @@ publish.workspace = true
 # Pins live in the root [workspace.dependencies] (IMPLEMENTATION_PLAN.md §1.4, §19 A0).
 
 [dependencies]
+veryn-core.workspace = true
 veryn-store.workspace = true
 thiserror.workspace = true
 

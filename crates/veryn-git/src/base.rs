@@ -1,0 +1,185 @@
+//! The base: the `HEAD` tree as a project snapshot, built from git objects alone.
+//!
+//! The base is what directory capture would return for a pristine checkout of `HEAD`
+//! in this worktree. Each tree entry is handled by the rules of
+//! [`veryn_store::capture::project`], with the tree in place of the directory walk:
+//! 1. An entry below a directory whose name is excluded only lists that directory.
+//! 2. The policy file is captured from its blob and not listed. Unlike the worktree
+//!    policy, a base policy that cannot be captured (absent, a symlink, oversized, not
+//!    UTF-8) is never an error: the base then has no policy and lists the entry like
+//!    any other. Only the worktree decides whether a capture fails.
+//! 3. A path that is not valid UTF-8, or has a backslash, is listed as invalid.
+//! 4. Every other entry gets its route from the same classifier and fixed layers.
+//! 5. A symlink entry is listed with its route.
+//! 6. A grammar-route file over the size cap is listed as too large from the size the
+//!    tree reports; its blob is not read. Otherwise its blob is read once.
+//! 7. Every other route is listed and its blob is never read.
+//!
+//! A submodule entry (gitlink) has no files in this repository: it is reported in
+//! [`Base::gitlinks`] and lists nothing, like the empty directory a checkout creates.
+//!
+//! The administrative `.git` entry at the top (a directory in the main worktree, a
+//! file in a linked one) is in no tree. The base takes it from the worktree capture as
+//! it is, so it never shows up as a difference.
+//!
+//! Tree paths are data only. Nothing here opens a worktree file, so a tree naming
+//! `../x` or `.git/config` cannot cause a read outside the root; a path no checkout
+//! could create (an empty, `.` or `..` segment, or the same path twice) is an error.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use veryn_core::id::{RepoPath, RepoPathError};
+use veryn_core::snapshot::project::{InvalidPathReason, UnreadReason, route_for};
+use veryn_core::snapshot::{
+    CapturedPath, PolicySource, ProjectEntry, ProjectSnapshot, Route, SourceFile,
+};
+use veryn_store::capture::ProjectOptions;
+
+use crate::error::GitError;
+use crate::git::Git;
+use crate::repo::Head;
+use crate::tree::{self, Blobs, EntryKind, TreeEntry};
+
+/// The base snapshot and the submodule entries of the `HEAD` tree.
+pub(crate) struct Base {
+    pub(crate) snapshot: ProjectSnapshot,
+    pub(crate) gitlinks: BTreeSet<CapturedPath>,
+}
+
+/// Builds the base for `head`. `worktree` supplies only the administrative `.git` entry.
+pub(crate) fn build(
+    git: &Git,
+    head: &Head,
+    worktree: &ProjectSnapshot,
+    policy: &RepoPath,
+    options: &ProjectOptions,
+) -> Result<Base, GitError> {
+    let mut listing = Listing::default();
+    if let Some(commit) = head.commit() {
+        let entries = tree::list(git, commit)?;
+        let mut blobs = Blobs::open(git)?;
+        for entry in &entries {
+            listing.add(entry, &mut blobs, policy, options)?;
+        }
+    }
+    let admin = CapturedPath::from_bytes(b".git");
+    if let Some(entry) = worktree.entries().get(&admin) {
+        listing.entries.insert(admin, entry.clone());
+    } else if worktree.excluded_dirs().contains(&admin) {
+        listing.excluded_dirs.insert(admin);
+    }
+    let snapshot = ProjectSnapshot::new(listing.policy, listing.entries, listing.excluded_dirs)
+        .map_err(GitError::BaseTree)?;
+    Ok(Base {
+        snapshot,
+        gitlinks: listing.gitlinks,
+    })
+}
+
+#[derive(Default)]
+struct Listing {
+    policy: Option<PolicySource>,
+    entries: BTreeMap<CapturedPath, ProjectEntry>,
+    excluded_dirs: BTreeSet<CapturedPath>,
+    gitlinks: BTreeSet<CapturedPath>,
+}
+
+impl Listing {
+    fn add(
+        &mut self,
+        entry: &TreeEntry,
+        blobs: &mut Blobs,
+        policy: &RepoPath,
+        options: &ProjectOptions,
+    ) -> Result<(), GitError> {
+        let key = CapturedPath::from_bytes(&entry.path);
+        let segments: Vec<&[u8]> = entry.path.split(|&b| b == b'/').collect();
+        let Some((name, directories)) = segments.split_last() else {
+            return Err(GitError::TreePath(key));
+        };
+        if segments
+            .iter()
+            .any(|segment| matches!(*segment, b"" | b"." | b".."))
+        {
+            return Err(GitError::TreePath(key));
+        }
+        let excluded = |name: &[u8]| {
+            options
+                .excluded_dir_names
+                .iter()
+                .any(|excluded| excluded.as_bytes() == name)
+        };
+
+        // The policy is captured wherever it is, as directory capture reads it before
+        // the walk; an excluded directory above it is still listed.
+        let is_policy = self.policy.is_none()
+            && entry.path == policy.as_str().as_bytes()
+            && self.capture_policy(entry, blobs, policy, options)?;
+        if let Some(depth) = directories.iter().position(|name| excluded(name)) {
+            let top = segments.get(..=depth).unwrap_or(&segments).join(&b'/');
+            self.excluded_dirs.insert(CapturedPath::from_bytes(&top));
+            return Ok(());
+        }
+        if is_policy {
+            return Ok(());
+        }
+        if entry.kind == EntryKind::Gitlink {
+            if excluded(name) {
+                self.excluded_dirs.insert(key.clone());
+            }
+            self.gitlinks.insert(key);
+            return Ok(());
+        }
+
+        let listed = match RepoPath::from_bytes(&entry.path) {
+            Err(RepoPathError::NonUtf8) => {
+                ProjectEntry::InvalidPath(InvalidPathReason::NonUtf8Path)
+            }
+            Err(RepoPathError::Backslash) => {
+                ProjectEntry::InvalidPath(InvalidPathReason::UnportablePath)
+            }
+            Err(_) => return Err(GitError::TreePath(key)),
+            Ok(path) => {
+                let route = route_for(&path, (options.classifier)(&path));
+                match (entry.kind, route) {
+                    (EntryKind::File, Route::Grammar(grammar)) => {
+                        if entry.size > options.max_file_bytes {
+                            ProjectEntry::Unread {
+                                grammar,
+                                reason: UnreadReason::TooLarge,
+                            }
+                        } else {
+                            let bytes = blobs.read(&entry.id, entry.size)?;
+                            ProjectEntry::Captured(SourceFile::new(grammar, bytes))
+                        }
+                    }
+                    (EntryKind::File, route) => ProjectEntry::NotOpened(route),
+                    (_, route) => ProjectEntry::Symlink(route),
+                }
+            }
+        };
+        if self.entries.insert(key.clone(), listed).is_some() {
+            return Err(GitError::TreePath(key));
+        }
+        Ok(())
+    }
+
+    /// Captures the base policy from `entry` when it is a regular file within the cap
+    /// holding UTF-8 text. Returns whether it was captured.
+    fn capture_policy(
+        &mut self,
+        entry: &TreeEntry,
+        blobs: &mut Blobs,
+        policy: &RepoPath,
+        options: &ProjectOptions,
+    ) -> Result<bool, GitError> {
+        if entry.kind != EntryKind::File || entry.size > options.max_file_bytes {
+            return Ok(false);
+        }
+        let Ok(text) = String::from_utf8(blobs.read(&entry.id, entry.size)?) else {
+            return Ok(false);
+        };
+        self.policy = Some(PolicySource::new(policy.clone(), text));
+        Ok(true)
+    }
+}

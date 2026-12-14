@@ -7,6 +7,11 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Arc;
+
+use veryn_core::id::RepoPath;
+use veryn_core::snapshot::{CapturedPath, GrammarId, ProjectSnapshot, SourceRoute};
+use veryn_store::capture::{self, ProjectOptions};
 
 /// A fresh directory, deleted on drop. Repositories are created below it.
 pub struct Sandbox {
@@ -90,4 +95,49 @@ pub fn write(root: &Path, rel: &str, contents: impl AsRef<[u8]>) {
     let path = root.join(rel);
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(path, contents).unwrap();
+}
+
+pub fn grammar(id: &str) -> GrammarId {
+    GrammarId::new(id).unwrap()
+}
+
+/// A small classifier in the shape of the real one: declarations first, then suffixes.
+pub fn classify(path: &RepoPath) -> Option<SourceRoute> {
+    let name = path.as_str().rsplit('/').next().unwrap();
+    if name.ends_with(".d.ts") {
+        return Some(SourceRoute::Declaration);
+    }
+    let (_, suffix) = name.rsplit_once('.')?;
+    let id = match suffix {
+        "ts" => "typescript",
+        "py" => "python",
+        "js" => "javascript",
+        _ => return None,
+    };
+    Some(SourceRoute::Grammar(grammar(id)))
+}
+
+pub fn options() -> ProjectOptions {
+    ProjectOptions::new(Arc::new(classify))
+}
+
+pub fn policy() -> RepoPath {
+    RepoPath::new("policy.toml").unwrap()
+}
+
+pub fn key(path: &str) -> CapturedPath {
+    CapturedPath::from_bytes(path.as_bytes())
+}
+
+/// Directory capture of `root`: the oracle every git capture is compared with.
+pub fn directory(root: &Path) -> ProjectSnapshot {
+    capture::project(root, &policy(), &options()).unwrap()
+}
+
+/// Asserts two snapshots are the same in every way a consumer can observe.
+#[track_caller]
+pub fn assert_same(left: &ProjectSnapshot, right: &ProjectSnapshot) {
+    assert_eq!(left.manifest(), right.manifest());
+    assert_eq!(left.digest(), right.digest());
+    assert_eq!(left, right);
 }

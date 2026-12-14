@@ -7,7 +7,7 @@ use std::path::Path;
 use veryn_store::capture::CaptureError;
 
 use crate::error::GitError;
-use crate::git::Git;
+use crate::git::{Git, SHORT_OUTPUT};
 
 /// A git object name: 40 (SHA-1) or 64 (SHA-256) lowercase hex digits.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -93,6 +93,7 @@ impl Repository {
             return Err(CaptureError::RootNotDirectory.into());
         }
         let git = Git::new(root);
+        git.check_version()?;
         locate(&git)?;
         let head = resolve_head(&git)?;
         Ok(Self { git, head })
@@ -101,6 +102,10 @@ impl Repository {
     /// The canonical top directory of the worktree.
     pub fn root(&self) -> &Path {
         self.git.root()
+    }
+
+    pub(crate) fn git(&self) -> &Git {
+        &self.git
     }
 
     /// What `HEAD` named when the worktree was opened.
@@ -113,12 +118,15 @@ impl Repository {
 /// a plain directory inside some other repository is reported as not being a top.
 fn locate(git: &Git) -> Result<(), GitError> {
     const OPERATION: &str = "rev-parse (locate)";
-    let located = git.run(&[
-        "rev-parse",
-        "--is-bare-repository",
-        "--is-inside-work-tree",
-        "--show-prefix",
-    ])?;
+    let located = git.run(
+        &[
+            "rev-parse",
+            "--is-bare-repository",
+            "--is-inside-work-tree",
+            "--show-prefix",
+        ],
+        SHORT_OUTPUT,
+    )?;
     if located.code != Some(0) {
         return Err(GitError::NotARepository);
     }
@@ -144,14 +152,17 @@ fn locate(git: &Git) -> Result<(), GitError> {
 /// Resolves `HEAD`. A branch is unborn only when git says its ref does not exist; a
 /// ref that exists but is broken, or names a missing object, is an error.
 fn resolve_head(git: &Git) -> Result<Head, GitError> {
-    let symbolic = git.run(&["symbolic-ref", "-q", "HEAD"])?;
+    let symbolic = git.run(&["symbolic-ref", "-q", "HEAD"], SHORT_OUTPUT)?;
     let branch = match symbolic.code {
         Some(0) => Some(first_line(&symbolic.stdout)),
         // Exit code 1 with `-q`: `HEAD` is not a symbolic ref.
         Some(1) => None,
         _ => return Err(GitError::UnreadableHead),
     };
-    let commit = git.run(&["rev-parse", "-q", "--verify", "HEAD^{commit}"])?;
+    let commit = git.run(
+        &["rev-parse", "-q", "--verify", "HEAD^{commit}"],
+        SHORT_OUTPUT,
+    )?;
     if commit.code == Some(0) {
         let id =
             ObjectId::from_hex(first_line(&commit.stdout)).ok_or(GitError::MalformedOutput {
@@ -163,9 +174,11 @@ fn resolve_head(git: &Git) -> Result<Head, GitError> {
     let Some(Ok(branch)) = branch.map(std::str::from_utf8) else {
         return Err(GitError::UnreadableHead);
     };
-    // `show-ref --exists` (git 2.43) exits with 2 only when the ref does not exist.
-    // An older git rejects the option, which is reported as an unreadable `HEAD`.
-    match git.run(&["show-ref", "--exists", branch])?.code {
+    // `show-ref --exists` exits with 2 only when the ref does not exist.
+    match git
+        .run(&["show-ref", "--exists", branch], SHORT_OUTPUT)?
+        .code
+    {
         Some(2) => Ok(Head::Unborn {
             branch: branch.to_owned(),
         }),
