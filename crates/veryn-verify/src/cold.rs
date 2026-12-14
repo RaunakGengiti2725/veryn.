@@ -52,6 +52,8 @@ fn run(
     observe: impl Fn(Phase, &RepoPath) + Sync,
 ) -> Result<Report, Error> {
     let policy = policy::parse(snapshot.policy().text())?;
+    // Relative selectors keep only the rules that denote one module.
+    let (policy, _) = policy::selectors::restrict(&policy, snapshot);
     run_policy(snapshot, &policy, parallel, observe, |_, _| {})
 }
 
