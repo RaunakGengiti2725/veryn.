@@ -1,0 +1,34 @@
+schema_version = 0
+
+[[entrypoint]]
+match = { file = "src/a.py", export = "run" }
+principal = "param:0"
+
+[[entrypoint]]
+match = { file = "src/skipped.py", export = "run" }
+principal = "param:0"
+
+[[entrypoint]]
+match = { file = "src/starred.py", export = "run" }
+principal = "param:0"
+
+[[guard]]
+callee = { lang = "python", module = "docflow.auth", name = "admin" }
+kind = "throws"
+establishes = { pred = "Admin", args = ["arg:0", "arg:1"] }
+
+# The implication below needs a legacy guard that establishes Admin: a
+# predicate only syntax guards establish is undefined on the legacy route.
+[[guard]]
+callee = { import = "./auth", name = "admin" }
+kind = "throws"
+establishes = { pred = "Admin", args = ["arg:0", "arg:1"] }
+
+[[implies]]
+from = "Admin(p,r)"
+to = "Allowed(p,'publish',r)"
+
+[[sink]]
+callee = { lang = "python", module = "docflow.store.db", name = "publish" }
+action = "publish"
+resource = "arg:0"
