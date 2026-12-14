@@ -4824,6 +4824,12 @@ fn shared_lanes_twin_triggers() {
     assert_eq!(got, pinned);
 }
 
+/// D729: the wave-1 entries now bind by symbol. No row changed state; 24
+/// Failed rows in Go, Java, C#, PHP and Ruby changed only their detail. Old
+/// detail on all 24: `causes ["InterproceduralNotSupported",
+/// "UnsupportedConstruct"]`. New: `causes ["UnsupportedConstruct"]` on 15
+/// rows, and the paired-control detail on the 9 `distinct_join` and
+/// `loop_rebound` rows, whose own entries are now plain Unknowns.
 const WAVE1_MEASURED: [(&str, &str, State, &str); 120] = [
     (
         "tree-sitter/csharp",
@@ -4841,13 +4847,13 @@ const WAVE1_MEASURED: [(&str, &str, State, &str); 120] = [
         "tree-sitter/csharp",
         "distinct_join",
         State::Failed,
-        "causes [\"InterproceduralNotSupported\", \"UnsupportedConstruct\"]",
+        "paired controls not passed: both_arms, one_arm",
     ),
     (
         "tree-sitter/csharp",
         "dynamic_call",
         State::Failed,
-        "causes [\"InterproceduralNotSupported\", \"UnsupportedConstruct\"]",
+        "causes [\"UnsupportedConstruct\"]",
     ),
     (
         "tree-sitter/csharp",
@@ -4883,7 +4889,7 @@ const WAVE1_MEASURED: [(&str, &str, State, &str); 120] = [
         "tree-sitter/csharp",
         "loop_rebound",
         State::Failed,
-        "causes [\"InterproceduralNotSupported\", \"UnsupportedConstruct\"]",
+        "paired controls not passed: rebound, stable_loop",
     ),
     (
         "tree-sitter/csharp",
@@ -4901,7 +4907,7 @@ const WAVE1_MEASURED: [(&str, &str, State, &str); 120] = [
         "tree-sitter/csharp",
         "shadowed_check",
         State::Failed,
-        "causes [\"InterproceduralNotSupported\", \"UnsupportedConstruct\"]",
+        "causes [\"UnsupportedConstruct\"]",
     ),
     (
         "tree-sitter/csharp",
@@ -4913,7 +4919,7 @@ const WAVE1_MEASURED: [(&str, &str, State, &str); 120] = [
         "tree-sitter/csharp",
         "sql_nonliteral",
         State::Failed,
-        "causes [\"InterproceduralNotSupported\", \"UnsupportedConstruct\"]",
+        "causes [\"UnsupportedConstruct\"]",
     ),
     (
         "tree-sitter/csharp",
@@ -4961,13 +4967,13 @@ const WAVE1_MEASURED: [(&str, &str, State, &str); 120] = [
         "tree-sitter/go",
         "distinct_join",
         State::Failed,
-        "causes [\"InterproceduralNotSupported\", \"UnsupportedConstruct\"]",
+        "paired controls not passed: both_arms, one_arm",
     ),
     (
         "tree-sitter/go",
         "dynamic_call",
         State::Failed,
-        "causes [\"InterproceduralNotSupported\", \"UnsupportedConstruct\"]",
+        "causes [\"UnsupportedConstruct\"]",
     ),
     (
         "tree-sitter/go",
@@ -5003,7 +5009,7 @@ const WAVE1_MEASURED: [(&str, &str, State, &str); 120] = [
         "tree-sitter/go",
         "loop_rebound",
         State::Failed,
-        "causes [\"InterproceduralNotSupported\", \"UnsupportedConstruct\"]",
+        "paired controls not passed: rebound, stable_loop",
     ),
     (
         "tree-sitter/go",
@@ -5021,7 +5027,7 @@ const WAVE1_MEASURED: [(&str, &str, State, &str); 120] = [
         "tree-sitter/go",
         "shadowed_check",
         State::Failed,
-        "causes [\"InterproceduralNotSupported\", \"UnsupportedConstruct\"]",
+        "causes [\"UnsupportedConstruct\"]",
     ),
     (
         "tree-sitter/go",
@@ -5033,7 +5039,7 @@ const WAVE1_MEASURED: [(&str, &str, State, &str); 120] = [
         "tree-sitter/go",
         "sql_nonliteral",
         State::Failed,
-        "causes [\"InterproceduralNotSupported\", \"UnsupportedConstruct\"]",
+        "causes [\"UnsupportedConstruct\"]",
     ),
     (
         "tree-sitter/go",
@@ -5081,13 +5087,13 @@ const WAVE1_MEASURED: [(&str, &str, State, &str); 120] = [
         "tree-sitter/java",
         "distinct_join",
         State::Failed,
-        "causes [\"InterproceduralNotSupported\", \"UnsupportedConstruct\"]",
+        "paired controls not passed: both_arms, one_arm",
     ),
     (
         "tree-sitter/java",
         "dynamic_call",
         State::Failed,
-        "causes [\"InterproceduralNotSupported\", \"UnsupportedConstruct\"]",
+        "causes [\"UnsupportedConstruct\"]",
     ),
     (
         "tree-sitter/java",
@@ -5123,7 +5129,7 @@ const WAVE1_MEASURED: [(&str, &str, State, &str); 120] = [
         "tree-sitter/java",
         "loop_rebound",
         State::Failed,
-        "causes [\"InterproceduralNotSupported\", \"UnsupportedConstruct\"]",
+        "paired controls not passed: rebound, stable_loop",
     ),
     (
         "tree-sitter/java",
@@ -5141,7 +5147,7 @@ const WAVE1_MEASURED: [(&str, &str, State, &str); 120] = [
         "tree-sitter/java",
         "shadowed_check",
         State::Failed,
-        "causes [\"InterproceduralNotSupported\", \"UnsupportedConstruct\"]",
+        "causes [\"UnsupportedConstruct\"]",
     ),
     (
         "tree-sitter/java",
@@ -5153,7 +5159,7 @@ const WAVE1_MEASURED: [(&str, &str, State, &str); 120] = [
         "tree-sitter/java",
         "sql_nonliteral",
         State::Failed,
-        "causes [\"InterproceduralNotSupported\", \"UnsupportedConstruct\"]",
+        "causes [\"UnsupportedConstruct\"]",
     ),
     (
         "tree-sitter/java",
@@ -5321,13 +5327,13 @@ const WAVE1_MEASURED: [(&str, &str, State, &str); 120] = [
         "tree-sitter/php",
         "distinct_join",
         State::Failed,
-        "causes [\"InterproceduralNotSupported\", \"UnsupportedConstruct\"]",
+        "paired controls not passed: both_arms, one_arm",
     ),
     (
         "tree-sitter/php",
         "dynamic_call",
         State::Failed,
-        "causes [\"InterproceduralNotSupported\", \"UnsupportedConstruct\"]",
+        "causes [\"UnsupportedConstruct\"]",
     ),
     (
         "tree-sitter/php",
@@ -5363,7 +5369,7 @@ const WAVE1_MEASURED: [(&str, &str, State, &str); 120] = [
         "tree-sitter/php",
         "loop_rebound",
         State::Failed,
-        "causes [\"InterproceduralNotSupported\", \"UnsupportedConstruct\"]",
+        "paired controls not passed: rebound, stable_loop",
     ),
     (
         "tree-sitter/php",
@@ -5381,7 +5387,7 @@ const WAVE1_MEASURED: [(&str, &str, State, &str); 120] = [
         "tree-sitter/php",
         "shadowed_check",
         State::Failed,
-        "causes [\"InterproceduralNotSupported\", \"UnsupportedConstruct\"]",
+        "causes [\"UnsupportedConstruct\"]",
     ),
     (
         "tree-sitter/php",
@@ -5393,7 +5399,7 @@ const WAVE1_MEASURED: [(&str, &str, State, &str); 120] = [
         "tree-sitter/php",
         "sql_nonliteral",
         State::Failed,
-        "causes [\"InterproceduralNotSupported\", \"UnsupportedConstruct\"]",
+        "causes [\"UnsupportedConstruct\"]",
     ),
     (
         "tree-sitter/php",
@@ -5441,13 +5447,13 @@ const WAVE1_MEASURED: [(&str, &str, State, &str); 120] = [
         "tree-sitter/ruby",
         "distinct_join",
         State::Failed,
-        "causes [\"InterproceduralNotSupported\", \"UnsupportedConstruct\"]",
+        "paired controls not passed: both_arms, one_arm",
     ),
     (
         "tree-sitter/ruby",
         "dynamic_call",
         State::Failed,
-        "causes [\"InterproceduralNotSupported\", \"UnsupportedConstruct\"]",
+        "causes [\"UnsupportedConstruct\"]",
     ),
     (
         "tree-sitter/ruby",
@@ -5505,7 +5511,7 @@ const WAVE1_MEASURED: [(&str, &str, State, &str); 120] = [
         "tree-sitter/ruby",
         "shadowed_check",
         State::Failed,
-        "causes [\"InterproceduralNotSupported\", \"UnsupportedConstruct\"]",
+        "causes [\"UnsupportedConstruct\"]",
     ),
     (
         "tree-sitter/ruby",
@@ -5517,7 +5523,7 @@ const WAVE1_MEASURED: [(&str, &str, State, &str); 120] = [
         "tree-sitter/ruby",
         "sql_nonliteral",
         State::Failed,
-        "causes [\"InterproceduralNotSupported\", \"UnsupportedConstruct\"]",
+        "causes [\"UnsupportedConstruct\"]",
     ),
     (
         "tree-sitter/ruby",
