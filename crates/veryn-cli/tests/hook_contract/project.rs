@@ -51,6 +51,10 @@ pub(super) fn brief(project: &ProjectReport, path: &RepoPath) -> Result<Option<V
         || row.dynamic_calls != 0
         || row.unanalyzed_sink_sites != 0;
     let mut text = String::new();
+    assert!(
+        project.shared().is_empty(),
+        "shared route not counted by this scorer"
+    );
     if let Some(deep) = project
         .analysis()
         .filter(|d| d.coverage.files.contains(path))
@@ -210,6 +214,10 @@ fn project_event_legacy() {
         let cold = analyze(root);
         assert_eq!(edit(&r, path), expected(fields, path));
         assert_eq!(edit(&r, path), before(path, &cold));
+        assert!(
+            r.shared().is_empty(),
+            "shared route not counted by this scorer"
+        );
         let nested = r.analysis().unwrap().inputs.snapshot;
         assert_ne!(nested, r.inputs().project_digest);
         let mut sim = Simulator::default();
@@ -260,6 +268,10 @@ resource = "arg:0"
 fn project_event_overlap() {
     let r = overlap("src/workspace.ts");
     assert_eq!(r.syntax_sinks().len(), 3);
+    assert!(
+        r.shared().is_empty(),
+        "shared route not counted by this scorer"
+    );
     assert_eq!(r.analysis().unwrap().obligations.len(), 3);
     assert_eq!(
         (r.coverage().sink_sites, r.coverage().unanalyzed_sink_sites),
@@ -284,6 +296,10 @@ fn project_event_overlap() {
     let sibling = synthetic(
         Some(&policy),
         &[("a.ts", "function f() {}"), ("b.py", "publishDraft(a)")],
+    );
+    assert!(
+        sibling.shared().is_empty(),
+        "shared route not counted by this scorer"
     );
     assert!(
         sibling
@@ -371,6 +387,10 @@ fn project_event_uncertainty() {
             .iter()
             .find(|row| row.path.as_str() == name)
             .unwrap();
+        assert!(
+            project.shared().is_empty(),
+            "shared route not counted by this scorer"
+        );
         let deep = project.analysis().unwrap();
         let nested = report::brief(
             to_compact_document(deep).as_bytes(),

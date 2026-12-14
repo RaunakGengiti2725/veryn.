@@ -286,6 +286,7 @@ fn incomplete_reasons(report: &ProjectReport) -> BTreeSet<&'static str> {
     };
     flag(!report.inputs().policy_present, "no_policy");
     flag(report.analysis().is_none(), "no_deep_analysis");
+    flag(!report.shared().is_empty(), "shared_route_not_counted");
     flag(!c.enumeration_complete, "enumeration_incomplete");
     flag(c.lower_bound, "lower_bound");
     flag(c.unanalyzed_sink_sites > 0, "unanalyzed_sink_sites");
@@ -427,6 +428,13 @@ pub fn render_project(report: &ProjectReport, pretty: bool) -> String {
 mod tests {
     use super::*;
     use veryn_core::evidence::UnknownCause;
+
+    #[test]
+    fn sarif_marks_shared_not_counted() {
+        let (plain, promoted) = crate::shared_fixture::promoted();
+        assert!(render_project(&promoted, false).contains("shared_route_not_counted"));
+        assert!(!render_project(&plain, false).contains("shared_route_not_counted"));
+    }
 
     #[test]
     fn sarif_kind_level_mapping() {

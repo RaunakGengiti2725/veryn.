@@ -409,6 +409,7 @@ impl<'a> Side<'a> {
         };
         flag(!inputs.policy_present, "no_policy");
         flag(report.analysis().is_none(), "no_deep_analysis");
+        flag(!report.shared().is_empty(), "shared_route_not_counted");
         flag(!c.enumeration_complete, "enumeration_incomplete");
         flag(c.lower_bound, "lower_bound");
         flag(c.unanalyzed_sink_sites > 0, "unanalyzed_sink_sites");
@@ -659,6 +660,21 @@ struct SideView<'s, 'a>(&'s Side<'a>);
 impl ToCanonical for SideView<'_, '_> {
     fn write_canonical(&self, out: ValueWriter<'_>) -> Written {
         out.object(|o| self.0.write(o))
+    }
+}
+
+#[test]
+fn diff_with_shared_side_is_not_clean() {
+    let (plain, promoted) = crate::shared_fixture::promoted();
+    for base in [&plain, &promoted] {
+        let diff = Diff::new(base, &promoted);
+        assert!(diff.head.incomplete.contains("shared_route_not_counted"));
+        assert_eq!(
+            diff.base.incomplete.contains("shared_route_not_counted"),
+            !base.shared().is_empty()
+        );
+        assert!(!diff.complete());
+        assert!(!diff.clean());
     }
 }
 
