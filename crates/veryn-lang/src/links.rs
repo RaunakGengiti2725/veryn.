@@ -2,6 +2,7 @@
 mod bindings;
 mod extract;
 mod paths;
+pub mod rpc;
 
 use crate::universal::{self, Grammar, SourceKind};
 use std::collections::BTreeMap;
