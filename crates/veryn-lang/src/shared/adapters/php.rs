@@ -125,6 +125,11 @@ const RULES: &[Rule] = &[
         kind: Kind::Parameters,
         fields: &[],
     },
+    Rule {
+        node: "unary_op_expression",
+        kind: Kind::Not,
+        fields: &[("argument", Role::Value, true)],
+    },
 ];
 
 const HOOKS: &[Hook] = &[Hook {
