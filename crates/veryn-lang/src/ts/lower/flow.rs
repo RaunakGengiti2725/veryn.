@@ -178,10 +178,53 @@ impl Context<'_, '_, '_> {
         Ok(())
     }
 
+    fn object_fields<'b, 'a>(
+        &self,
+        v: &VariableDeclaration<'a>,
+        d: &'b VariableDeclarator<'a>,
+    ) -> Option<Vec<(&'b BindingIdentifier<'a>, &'b str)>> {
+        let BindingPattern::ObjectPattern(pattern) = &d.id else {
+            return None;
+        };
+        if !matches!(
+            v.kind,
+            VariableDeclarationKind::Const | VariableDeclarationKind::Let
+        ) || d.init.is_none()
+            || pattern.rest.is_some()
+            || matches!(
+                self.index.sem.nodes().parent_kind(v.node_id.get()),
+                AstKind::ForStatement(_) | AstKind::ForInStatement(_) | AstKind::ForOfStatement(_)
+            )
+        {
+            return None;
+        }
+        // Validate every property before introducing any slots. The general
+        // binding accessor also unwraps defaults, which need conditional flow.
+        pattern
+            .properties
+            .iter()
+            .map(|property| {
+                let BindingPattern::BindingIdentifier(binding) = &property.value else {
+                    return None;
+                };
+                let key = match &property.key {
+                    PropertyKey::StaticIdentifier(id) => id.name.as_str(),
+                    PropertyKey::StaticStringLiteral(s) => s.value.as_str()?,
+                    _ => return None,
+                };
+                Some((binding.as_ref(), key))
+            })
+            .collect()
+    }
+
     fn prebind(&mut self, v: &VariableDeclaration<'_>) -> Build<()> {
         for d in &v.declarations {
             if let Some(b) = d.id.get_binding_identifier() {
                 self.bind(b)?;
+            } else if let Some(fields) = self.object_fields(v, d) {
+                for (binding, _) in fields {
+                    self.bind(binding)?;
+                }
             }
         }
         Ok(())
@@ -237,6 +280,35 @@ impl Context<'_, '_, '_> {
         }
         for d in &v.declarations {
             let Some(name) = d.id.get_binding_identifier() else {
+                if let Some(init) = &d.init
+                    && let Some(fields) = self.object_fields(v, d)
+                {
+                    // A rejected initializer must not leave an undefined IR temp.
+                    let value = self.expr(init)?;
+                    let obj = self.builder.temp();
+                    self.assign(obj, value, init.span())?;
+                    for (binding, key) in fields {
+                        let dst = self.bind(binding)?;
+                        // As in store_expr, a failed read must leave the named slot untouched.
+                        let target = if self.handlers.is_empty() {
+                            dst
+                        } else {
+                            self.builder.temp()
+                        };
+                        self.emit(
+                            Instr::FieldRead {
+                                dst: target,
+                                obj: Operand::Local(obj),
+                                field: Field::new(key),
+                            },
+                            binding.span,
+                        )?;
+                        if target != dst {
+                            self.assign(dst, Operand::Local(target), binding.span)?;
+                        }
+                    }
+                    continue;
+                }
                 let operands = d
                     .init
                     .as_ref()
