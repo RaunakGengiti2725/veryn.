@@ -320,6 +320,9 @@ fn symlinked_refs_head_and_configuration_are_refused() {
     refused("link-config", external.clone(), &|git, theirs| {
         relink(&theirs.join("config"), &git.join("config"));
     });
+    refused("link-info", external.clone(), &|git, theirs| {
+        relink(&theirs.join("info"), &git.join("info"));
+    });
     refused("link-config-worktree", external, &|git, theirs| {
         relink(&theirs.join("config"), &git.join("config.worktree"));
     });

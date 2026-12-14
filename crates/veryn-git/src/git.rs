@@ -666,6 +666,28 @@ mod tests {
         }
     }
 
+    /// After a timeout a batch answers nothing more, without waiting again.
+    #[test]
+    fn a_batch_that_timed_out_stops_answering() {
+        let mut cat = Command::new("/bin/cat");
+        let mut child = cat.stdin(Stdio::piped()).spawn().unwrap();
+        // Nobody serves the requests, so no answer ever comes.
+        let (requests, _unserved) = mpsc::channel();
+        let (_silent, replies) = mpsc::channel();
+        let mut batch = Batch {
+            stdin: child.stdin.take(),
+            requests: Some(requests),
+            replies,
+            deadline: Duration::from_millis(50),
+            _child: Reaped(child),
+        };
+        let timeout = Err(GitError::Timeout {
+            operation: "cat-file",
+        });
+        assert_eq!(batch.fetch("abc", "abc blob 1\n".to_owned(), 1), timeout);
+        assert_eq!(batch.fetch("abc", "abc blob 1\n".to_owned(), 1), Ok(None));
+    }
+
     #[test]
     fn versions_parse_and_old_ones_are_refused() {
         for (text, version) in [

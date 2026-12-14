@@ -222,6 +222,19 @@ fn configuration_that_changes_what_git_reports_is_refused() {
         Repository::open(&root).unwrap_err(),
         GitError::NotWorktreeRoot
     );
+    // The parent as the worktree: the root is inside it, but below its top.
+    sandbox.git(
+        &root,
+        &[
+            "config",
+            "core.worktree",
+            sandbox.path("").to_str().unwrap(),
+        ],
+    );
+    assert_eq!(
+        Repository::open(&root).unwrap_err(),
+        GitError::NotWorktreeRoot
+    );
 }
 
 /// Git prints the directories it uses one per line, so a root whose path holds a
