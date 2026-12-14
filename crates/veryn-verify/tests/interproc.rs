@@ -1673,5 +1673,7 @@ fn summary_always_throwing_helper_uncaught() {
     }
 }
 
+#[path = "interproc/lift.rs"]
+mod lift;
 #[path = "interproc/scc.rs"]
 mod scc;

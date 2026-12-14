@@ -123,15 +123,24 @@ enum Position {
 struct List {
     baseline: Cost,
     position: Position,
-    suspended: bool,
+    suspension: Suspension,
     // A type alias or annotation may introduce a function *type* whose
     // arrow is followed by an object type, not a statement list.
     possible_type: bool,
 }
 
+#[derive(Default, PartialEq)]
+enum Suspension {
+    #[default]
+    None,
+    UntilSemicolon,
+    Sticky,
+}
+
 enum Frame {
     Group(u8, Position),
     Block(List, bool),
+    Declaration,
     Template,
 }
 
@@ -144,8 +153,11 @@ enum Slash {
 }
 
 impl Slash {
-    fn after(token: &[u8], previous: u8) -> Self {
+    fn after(&self, token: &[u8], previous: u8) -> Self {
         match token {
+            b"(" | b"[" | b"{" | b"," | b";" | b":" | b"?" | b"=" | b"=>" | b"&" | b"|" | b"^"
+            | b"~" | b"*" | b"%" | b"<" => Self::Regex,
+            b"!" if matches!(self, Self::Regex) => Self::Regex,
             b"]" => Self::Division,
             b"return" | b"typeof" | b"instanceof" | b"in" | b"of" | b"new" | b"delete"
             | b"void" | b"throw" | b"case" | b"do" | b"else" | b"yield" | b"await"
@@ -215,6 +227,9 @@ impl Boundaries {
             return None;
         }
         let mut len = s.iter().take_while(|&&c| is_word(c)).count().max(1);
+        if s.starts_with(b"=>") {
+            len = 2;
+        }
         let token = &s[..len];
         let at_list = self.at_list();
         // Delay the reset through comments and trivia. An unbraced body
@@ -227,6 +242,19 @@ impl Boundaries {
             self.list.possible_type = false;
         }
         let pos = self.list.position;
+        if at_list
+            && matches!(pos, Start | Prefix)
+            && let Some(header) = declaration_header(s, self.jsx)
+        {
+            // The header ends at the opening brace. Its contents are still
+            // charged byte by byte, but the body is not a statement list.
+            self.stack.push(Frame::Declaration);
+            self.list.position = Other;
+            self.previous = b'{';
+            self.slash = Slash::Regex;
+            self.next += header;
+            return Some(());
+        }
         if token == b"type" || (b == b':' && pos != Parameters) {
             self.list.possible_type = true;
         }
@@ -235,11 +263,13 @@ impl Boundaries {
             b"function" if matches!(pos, Start | Prefix) => Function,
             _ if pos == Function && is_word(b) => Name,
             b"return" | b"throw" if at_list => {
-                self.list.suspended = true;
+                if self.list.suspension != Suspension::Sticky {
+                    self.list.suspension = Suspension::UntilSemicolon;
+                }
                 Other
             }
             b"const" | b"let" | b"class" if pos == Else => {
-                self.list.suspended = true;
+                self.list.suspension = Suspension::Sticky;
                 Other
             }
             b"if" | b"for" | b"while" | b"catch"
@@ -256,9 +286,16 @@ impl Boundaries {
             _ => Other,
         };
         match b {
-            b';' if at_list => self.pending = !self.list.suspended,
+            b';' if at_list => {
+                // A line break never ends the suspension. Even after `return`
+                // a following brace is a group, so its semicolons do not count.
+                if self.list.suspension == Suspension::UntilSemicolon {
+                    self.list.suspension = Suspension::None;
+                }
+                self.pending = self.list.suspension == Suspension::None;
+            }
             b':' if pos == Parameters => {
-                len = return_type(s)?;
+                len = return_type(s).or_else(|| object_return_type(s))?;
                 self.list.position = Parameters;
             }
             b'(' | b'[' => {
@@ -270,8 +307,7 @@ impl Boundaries {
                 self.stack
                     .push(Frame::Group(if b == b'(' { b')' } else { b']' }, after));
             }
-            b'=' if s.starts_with(b"=>") => {
-                len = 2;
+            b'=' if token == b"=>" => {
                 if !self.jsx || !self.list.possible_type {
                     self.list.position = Block;
                 }
@@ -298,11 +334,18 @@ impl Boundaries {
                     len = self.template_part(s)?;
                 }
                 Frame::Group(end, after) if b == end => self.list.position = after,
+                Frame::Declaration if b == b'}' => {
+                    self.list.position = Other;
+                    self.pending =
+                        self.stack.is_empty() && self.list.suspension == Suspension::None;
+                }
                 Frame::Block(outer, declaration) if b == b'}' => {
                     *cost = self.list.baseline;
                     self.list = outer;
                     self.list.position = AfterBlock;
-                    self.pending = declaration && self.stack.is_empty() && !self.list.suspended;
+                    self.pending = declaration
+                        && self.stack.is_empty()
+                        && self.list.suspension == Suspension::None;
                 }
                 _ => return None,
             },
@@ -314,7 +357,7 @@ impl Boundaries {
             b'/' => return None,
             _ => {}
         }
-        self.slash = Slash::after(token, self.previous);
+        self.slash = self.slash.after(token, self.previous);
         self.previous = s[len - 1];
         self.next += len;
         Some(())
@@ -339,52 +382,196 @@ impl Boundaries {
     }
 }
 
-/// Recognize only a qualified name, optional generic arguments and one array
-/// suffix. Leave the body opener to the main loop. Raw charging never skips
-/// the header, including the type argument punctuation.
-fn return_type(s: &[u8]) -> Option<usize> {
-    let mut i = 1;
-    let skip = |i: &mut usize| {
-        while s.get(*i).is_some_and(u8::is_ascii_whitespace) {
-            *i += 1;
+/// Restricted lookahead for headers. Never consume comments, literals or
+/// expressions here: those belong to the main lexical state machine.
+struct Header<'a>(&'a [u8]);
+
+impl<'a> Header<'a> {
+    fn eat(&mut self, part: &[u8]) -> bool {
+        if let Some(rest) = self.0.strip_prefix(part) {
+            self.0 = rest.trim_ascii_start();
+            true
+        } else {
+            false
         }
-    };
-    loop {
-        skip(&mut i);
-        if !is_word(*s.get(i)?) || s[i].is_ascii_digit() {
+    }
+
+    fn word(&mut self) -> Option<&'a [u8]> {
+        let n = self.0.iter().take_while(|&&b| is_word(b)).count();
+        if n == 0 || self.0[0].is_ascii_digit() {
             return None;
         }
-        while s.get(i).is_some_and(|&b| is_word(b)) {
-            i += 1;
-        }
-        skip(&mut i);
-        if s.get(i) != Some(&b'.') {
-            break;
-        }
-        i += 1;
+        let (name, rest) = self.0.split_at(n);
+        self.0 = rest.trim_ascii_start();
+        Some(name)
     }
-    if s.get(i) == Some(&b'<') {
+
+    fn keyword(&mut self, word: &[u8]) -> bool {
+        !self.0.get(word.len()).is_some_and(|&b| is_word(b)) && self.eat(word)
+    }
+
+    fn name(&mut self) -> Option<()> {
+        self.word()?;
+        while self.eat(b".") {
+            self.word()?;
+        }
+        Some(())
+    }
+
+    fn qualified(&mut self) -> Option<()> {
+        self.name()?;
+        self.generics()
+    }
+
+    fn generics(&mut self) -> Option<()> {
+        if !self.0.starts_with(b"<") {
+            return Some(());
+        }
         let mut depth = 0;
-        loop {
-            match *s.get(i)? {
+        for (i, &b) in self.0.iter().enumerate() {
+            match b {
                 b'<' => depth += 1,
                 b'>' => depth -= 1,
                 b'.' | b',' | b'|' | b'&' | b'[' | b']' => (),
                 b if is_word(b) || b.is_ascii_whitespace() => (),
                 _ => return None,
             }
-            i += 1;
             if depth == 0 {
-                break;
+                self.0 = self.0[i + 1..].trim_ascii_start();
+                return Some(());
             }
         }
-        skip(&mut i);
+        None
     }
-    if s[i..].starts_with(b"[]") {
-        i += 2;
-        skip(&mut i);
+}
+
+fn return_type(s: &[u8]) -> Option<usize> {
+    let mut ty = Header(s[1..].trim_ascii_start());
+    loop {
+        ty.qualified()?;
+        ty.eat(b"[]");
+        if !ty.eat(b"|") && !ty.eat(b"&") {
+            break;
+        }
     }
-    (s.get(i) == Some(&b'{')).then_some(i)
+    ty.0.starts_with(b"{").then_some(s.len() - ty.0.len())
+}
+
+/// Only a recognized parameter list can enter this fallback. Object fields
+/// and generic arguments nest without using the parser's call stack.
+fn object_return_type(s: &[u8]) -> Option<usize> {
+    enum Expect {
+        Field,
+        Type,
+        End,
+    }
+    let mut h = Header(s[1..].trim_ascii_start());
+    let mut ends = Vec::new();
+    let mut saw_object = false;
+    let mut next = Expect::Type;
+    while ends.len() <= MAX_DEPTH {
+        next = match next {
+            Expect::Field if h.eat(b"}") => {
+                ends.pop();
+                Expect::End
+            }
+            Expect::Field => {
+                h.word()?;
+                h.eat(b"?");
+                h.eat(b":").then_some(())?;
+                Expect::Type
+            }
+            Expect::Type if h.eat(b"{") => {
+                saw_object = true;
+                ends.push(b'}');
+                Expect::Field
+            }
+            Expect::Type => {
+                if h.0.first()?.is_ascii_digit() && ends.last() == Some(&b'}') {
+                    let digits = h.0.iter().take_while(|b| b.is_ascii_digit()).count();
+                    h.0 = h.0[digits..].trim_ascii_start();
+                    Expect::End
+                } else {
+                    h.name()?;
+                    if h.eat(b"<") {
+                        ends.push(b'>');
+                        Expect::Type
+                    } else {
+                        Expect::End
+                    }
+                }
+            }
+            Expect::End => {
+                h.eat(b"[]");
+                match ends.last() {
+                    None => {
+                        return (saw_object && h.0.starts_with(b"{"))
+                            .then_some(s.len() - h.0.len());
+                    }
+                    Some(_) if h.eat(b"|") || h.eat(b"&") => Expect::Type,
+                    Some(b'}') if h.eat(b";") || h.eat(b",") => Expect::Field,
+                    Some(b'>') if h.eat(b",") => Expect::Type,
+                    Some(&end) if h.eat(&[end]) => {
+                        ends.pop();
+                        Expect::End
+                    }
+                    _ => return None,
+                }
+            }
+        };
+    }
+    None
+}
+
+fn declaration_header(s: &[u8], jsx: bool) -> Option<usize> {
+    let mut h = Header(s);
+    let default = h.keyword(b"export") && h.keyword(b"default");
+    if !h.keyword(b"declare") {
+        h.keyword(b"abstract");
+    }
+    let kind = h.word()?;
+    match kind {
+        b"class" | b"interface" => {
+            let anonymous = default && kind == b"class";
+            if Header(h.0).keyword(b"extends") || Header(h.0).keyword(b"implements") {
+                if !anonymous {
+                    return None;
+                }
+            } else if !anonymous || !matches!(h.0.first(), Some(b'{' | b'<')) {
+                h.word()?;
+            }
+            h.generics()?;
+            if h.keyword(b"extends") {
+                // In `extends class {} {}`, the first brace pair belongs
+                // to the base expression, not the declaration.
+                if Header(h.0).keyword(b"class") {
+                    return None;
+                }
+                h.qualified()?;
+                while kind == b"interface" && h.eat(b",") {
+                    h.qualified()?;
+                }
+            }
+            if h.keyword(b"implements") {
+                h.qualified()?;
+                while h.eat(b",") {
+                    h.qualified()?;
+                }
+            }
+        }
+        b"enum" => {
+            h.word()?;
+        }
+        b"module" | b"namespace" => {
+            h.word()?;
+            while h.eat(b".") {
+                h.word()?;
+            }
+        }
+        _ => return None,
+    }
+    let end = s.len() - h.0.len();
+    (h.0.starts_with(b"{") && !(jsx && s[..end].contains(&b'<'))).then_some(end + 1)
 }
 
 fn literal_len(s: &[u8]) -> Option<usize> {

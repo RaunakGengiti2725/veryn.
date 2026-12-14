@@ -306,3 +306,11 @@ pub fn assert_ineligible(fixture: &Fixture, symbol: &str) {
 pub fn assert_summarized(fixture: &Fixture, symbol: &str) {
     assert_eq!(summary_of(fixture, symbol), Some(false), "{symbol} summary");
 }
+
+/// Runs `f` on the fixture's report, on the same route as [`cold`].
+pub fn with_report<R>(fixture: &Fixture, f: impl FnOnce(&Report) -> R) -> R {
+    match shared_python(fixture) {
+        Some(report) => f(&report),
+        None => f(project_report(fixture, None).analysis().unwrap()),
+    }
+}

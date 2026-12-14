@@ -17,6 +17,7 @@
 //! summarized by a bounded fixpoint; see [`scc`].
 
 pub mod callgraph;
+pub(crate) mod lift;
 pub mod scc;
 pub mod summary;
 
