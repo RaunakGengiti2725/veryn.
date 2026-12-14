@@ -131,8 +131,11 @@ enum Op {
     /// Writes (0 to 4, under one of two spellings), removes (5, 6) or breaks (7) the
     /// policy file, replaces it by a symlink (8), gives it a second name (9), or
     /// saves it as editors do (10): written under a temporary name and renamed over
-    /// the old file, with an event for the temporary name alone.
+    /// the old file, with an event for the temporary name alone; or rewrites it in
+    /// place with no event at all (11).
     Policy(usize),
+    /// Writes through a symlink to the file it leads to. The event names the symlink.
+    Through(usize, usize),
     /// Moves the root directory away and makes a new one at its path. No event.
     SwapRoot,
     Hint(usize),
@@ -163,9 +166,11 @@ fn op() -> impl Strategy<Value = Op> {
             8 => 0..8_usize,
             1 => Just(8_usize),
             1 => Just(9_usize),
-            2 => Just(10_usize)
+            2 => Just(10_usize),
+            2 => Just(11_usize)
         ]
         .prop_map(Op::Policy),
+        3 => (0..PATHS.len(), 0..CONTENTS.len()).prop_map(|(p, c)| Op::Through(p, c)),
         1 => Just(Op::SwapRoot),
         3 => (0..STRAY.len()).prop_map(Op::Hint),
         3 => (0..STRAY.len()).prop_map(Op::Stray),
@@ -346,6 +351,17 @@ fn apply(root: &Path, op: &Op) -> Vec<SourceEvent> {
             drop(std::os::unix::net::UnixListener::bind(root.join(rel)));
             touched.push(rel.to_owned());
         }
+        Op::Through(path, contents) => {
+            let rel = PATHS[path];
+            let link = root.join(rel);
+            let leads_to_file = reachable(root, rel)
+                && kind(&link) == Kind::Symlink
+                && fs::metadata(&link).is_ok_and(|target| target.is_file());
+            if leads_to_file {
+                fs::write(&link, CONTENTS[contents]).unwrap();
+            }
+            touched.push(rel.to_owned());
+        }
         Op::Policy(kind) => {
             // Two spellings: on a filesystem that folds case they are one file, and
             // capture reads it under the name it was asked for.
@@ -369,6 +385,13 @@ fn apply(root: &Path, op: &Op) -> Vec<SourceEvent> {
                     remove(&path);
                     symlink("a.ts", &path).unwrap();
                 }
+                11 => {
+                    if fs::symlink_metadata(&path).is_ok_and(|m| m.is_file()) {
+                        let mut options = fs::File::options();
+                        let mut file = options.write(true).truncate(true).open(&path).unwrap();
+                        std::io::Write::write_all(&mut file, b"version = 11\n").unwrap();
+                    }
+                }
                 10 => {
                     if !fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir()) {
                         fs::write(root.join("pol.tmp"), "version = 10\n").unwrap();
@@ -385,11 +408,13 @@ fn apply(root: &Path, op: &Op) -> Vec<SourceEvent> {
             }
             // A new name for the policy file is reported under that name.
             let reported = match kind {
-                9 => "alias.txt",
-                10 => "pol.tmp",
-                _ => name,
+                9 => Some("alias.txt"),
+                10 => Some("pol.tmp"),
+                // Nobody reports a rewrite in place; the watcher reads the policy.
+                11 => None,
+                _ => Some(name),
             };
-            touched.push(reported.to_owned());
+            touched.extend(reported.map(str::to_owned));
         }
         _ => unreachable!("not a file operation: {op:?}"),
     }
@@ -666,7 +691,10 @@ fn run(ops: &[(Op, Delivery)], started: bool) -> Result<(), TestCaseError> {
             }
             file_operation => {
                 let mut events = apply(&history.root, file_operation);
+                // After a hard link, and for a write through a symlink, the path in
+                // the event is not the only one that changed.
                 history.links |= matches!(file_operation, Op::HardLink(..) | Op::Policy(9));
+                let elsewhere = matches!(file_operation, Op::Through(..));
                 match delivery {
                     Delivery::All => {}
                     Delivery::Leaf => {
@@ -679,7 +707,7 @@ fn run(ops: &[(Op, Delivery)], started: bool) -> Result<(), TestCaseError> {
                         events = own.into_iter().collect();
                     }
                     Delivery::Lost => {
-                        history.lost_everywhere |= history.links;
+                        history.lost_everywhere |= history.links || elsewhere;
                         for event in events.drain(..) {
                             let paths = match event {
                                 SourceEvent::Changed(path) => vec![path],
