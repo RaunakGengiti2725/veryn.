@@ -87,8 +87,15 @@ fn python_has_no_optional_calls() {
     }
 }
 
-/// A-17T activates exactly these wave-1 grammars on the shared route.
-const WAVE1_ACTIVE: [Grammar; 3] = [Grammar::Javascript, Grammar::Php, Grammar::Ruby];
+/// The shared route activates exactly these wave-1 grammars.
+const WAVE1_ACTIVE: [Grammar; 6] = [
+    Grammar::Go,
+    Grammar::Java,
+    Grammar::Csharp,
+    Grammar::Javascript,
+    Grammar::Php,
+    Grammar::Ruby,
+];
 
 #[test]
 fn other_grammar_optional_links() {
