@@ -77,8 +77,12 @@ impl Counts {
     }
 }
 
-fn count_obligations(obligations: &[Value]) -> Result<Counts, &'static str> {
-    let mut counts = Counts::default();
+fn count_obligations(counts: &mut Counts, report: &Value) -> Result<(), &'static str> {
+    let obligations = report
+        .get("obligations")
+        .and_then(Value::as_array)
+        .ok_or("report invalid")?;
+    let before = counts.total();
     for item in obligations {
         let state = item
             .as_object()
@@ -106,13 +110,44 @@ fn count_obligations(obligations: &[Value]) -> Result<Counts, &'static str> {
             _ => return Err("report invalid"),
         }
     }
-    assert_eq!(counts.total(), obligations.len());
-    Ok(counts)
+    assert_eq!(counts.total() - before, obligations.len());
+    Ok(())
 }
 
 fn render_counts(obj: &serde_json::Map<String, Value>) -> Result<String, &'static str> {
-    if obj.contains_key("shared") {
-        return Err("shared route not counted");
+    let mut c = Counts::default();
+    let mut failed = false;
+    let mut has_shared = false;
+    if let Some(shared) = obj.get("shared") {
+        let files = shared.as_object().ok_or("report invalid")?;
+        has_shared = !files.is_empty();
+        for (path, file) in files {
+            if veryn_core::id::RepoPath::new(path).is_err()
+                || file["grammar"].as_str().is_none_or(str::is_empty)
+            {
+                return Err("report invalid");
+            }
+            match (file.get("report"), file.get("failure")) {
+                (Some(Value::Null), Some(Value::String(reason)))
+                    if matches!(reason.as_str(), "Compile" | "Panic") =>
+                {
+                    failed = true
+                }
+                (Some(report), Some(Value::Null)) => count_obligations(&mut c, report)?,
+                _ => return Err("report invalid"),
+            }
+            for sink in file["unmatched"].as_array().ok_or("report invalid")? {
+                let causes = sink["causes"].as_array().ok_or("report invalid")?;
+                if causes.is_empty()
+                    || causes
+                        .iter()
+                        .any(|cause| cause.as_str().is_none_or(str::is_empty))
+                {
+                    return Err("report invalid");
+                }
+                c.unknown += 1;
+            }
+        }
     }
 
     let policy_status = obj
@@ -142,36 +177,30 @@ fn render_counts(obj: &serde_json::Map<String, Value>) -> Result<String, &'stati
 
     let analysis = obj.get("analysis").ok_or("report invalid")?;
     let mut line = String::from("veryn.");
-    match analysis {
-        Value::Null => {
-            let _ = write!(line, "{SEP}obligations unknown");
+    if analysis.is_null() && !has_shared {
+        let _ = write!(line, "{SEP}obligations unknown");
+    } else {
+        if !analysis.is_null() {
+            count_obligations(&mut c, analysis)?;
         }
-        Value::Object(a) => {
-            let obligations = a
-                .get("obligations")
-                .and_then(Value::as_array)
-                .ok_or("report invalid")?;
-            let c = count_obligations(obligations)?;
-            let total = c.total();
-            let _ = write!(
-                line,
-                "{SEP}{total} obligations{SEP}{} established{SEP}{} candidate{SEP}{} unknown{SEP}{} conflict{SEP}{} unresolved",
-                c.established, c.candidate, c.unknown, c.conflict, c.unresolved
-            );
-            if c.bounded > 0 {
-                let _ = write!(line, "{SEP}{} bounded", c.bounded);
-            }
-            if c.reproduced > 0 {
-                let _ = write!(line, "{SEP}{} reproduced", c.reproduced);
-            }
+        let total = c.total();
+        let _ = write!(
+            line,
+            "{SEP}{total} obligations{SEP}{} established{SEP}{} candidate{SEP}{} unknown{SEP}{} conflict{SEP}{} unresolved",
+            c.established, c.candidate, c.unknown, c.conflict, c.unresolved
+        );
+        if c.bounded > 0 {
+            let _ = write!(line, "{SEP}{} bounded", c.bounded);
         }
-        _ => return Err("report invalid"),
+        if c.reproduced > 0 {
+            let _ = write!(line, "{SEP}{} reproduced", c.reproduced);
+        }
     }
 
     if unanalyzed > 0 {
         let _ = write!(line, "{SEP}{unanalyzed} sinks unanalyzed");
     }
-    if !enumeration_complete || lower_bound {
+    if !enumeration_complete || lower_bound || failed {
         let _ = write!(line, "{SEP}coverage incomplete");
     }
     if policy_status == "no policy" {
@@ -281,4 +310,19 @@ mod tests {
             );
         }
     }
+}
+
+#[test]
+fn shared_failure_never_passes() {
+    let doc = serde_json::json!({
+    "analysis":{"obligations":[]},
+    "coverage":{"unanalyzed_sink_sites":0,"enumeration_complete":true,"lower_bound":false},
+    "policy_status":"loaded",
+    "shared":{"a.py":{"grammar":"python","failure":"Panic","report":null,"unmatched":[]}}
+    });
+    assert!(
+        render_counts(doc.as_object().unwrap())
+            .unwrap()
+            .ends_with("coverage incomplete")
+    );
 }
