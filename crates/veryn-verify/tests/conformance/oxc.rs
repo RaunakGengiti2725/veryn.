@@ -16,6 +16,7 @@ use veryn_verify::cold;
 
 use super::bindings::{Bindings, Case};
 use super::mutations::Corpus;
+use super::policy;
 use super::results::{Frontend, Lane, Observation, Origin, Outcome, Report, Witness};
 
 /// The comparison lane this adapter fills.
@@ -23,10 +24,6 @@ pub(super) const LANE: Lane = Lane {
     frontend: Frontend::Oxc,
     grammar: "typescript",
 };
-
-/// The guard rules the adapter's policy declares, as (import, imported name).
-/// The same list names the origin symbol of a proof.
-const GUARDS: [(&str, &str); 1] = [("./auth", "requirePublisher")];
 
 /// One Oxc observation per scenario id, in the given order.
 pub(super) fn observe(corpus: &Corpus, bound: &[Bindings], ids: &[&str]) -> Vec<Observation> {
@@ -37,7 +34,13 @@ pub(super) fn observe(corpus: &Corpus, bound: &[Bindings], ids: &[&str]) -> Vec<
                 None => Outcome::Unsupported("no TypeScript case bound".into()),
                 Some((b, case)) => match run(corpus, b, case) {
                     Err(e) => Outcome::Unsupported(format!("Oxc route error: {e}")),
-                    Ok(report) => outcome(corpus, b, case, &report),
+                    Ok(report) => outcome(
+                        "Oxc",
+                        &policy::TYPESCRIPT,
+                        source(corpus, b, case).unwrap_or(""),
+                        case,
+                        &report,
+                    ),
                 },
             };
             Observation {
@@ -52,65 +55,11 @@ pub(super) fn observe(corpus: &Corpus, bound: &[Bindings], ids: &[&str]) -> Vec<
 /// The policy for one entry under one shared model, or `None` for a model
 /// this adapter does not know.
 pub(super) fn policy(file: &str, case: &Case) -> Option<String> {
-    let mut text = format!(
-        r#"schema_version = 0
-[[entrypoint]]
-match = {{ file = "{file}", export = "{entry}" }}
-principal = "param:0"
-"#,
-        entry = case.entry
-    );
-    for (import, name) in GUARDS {
-        text.push_str(&format!(
-            r#"[[guard]]
-callee = {{ import = "{import}", name = "{name}" }}
-kind = "throws"
-establishes = {{ pred = "CanPublish", args = ["arg:0", "arg:1"] }}
-"#
-        ));
-    }
-    text.push_str(
-        r#"[[implies]]
-from = "CanPublish(p,r)"
-to = "Allowed(p,'publish',r)"
-"#,
-    );
-    match case.policy.as_str() {
-        "docflow.publish" => text.push_str(
-            r#"[[sink]]
-callee = { import = "./store", name = "publish" }
-action = "publish"
-resource = "arg:0"
-"#,
-        ),
-        "docflow.sql" | "docflow.loader" => {
-            if case.policy == "docflow.loader" {
-                text.push_str(
-                    r#"[[loader]]
-callee = { import = "./store", name = "db", method = "loadDocument" }
-returns_row = { table = "documents", key_arg = 0 }
-"#,
-                );
-            }
-            text.push_str(
-                r#"[[sink]]
-callee = { import = "./store", name = "db", method = "execute" }
-sql_arg = 0
-params_arg = 1
-dialect = "postgres"
-[sink.tables.documents]
-key = "id"
-action_for = { UPDATE = "publish" }
-"#,
-            );
-        }
-        _ => return None,
-    }
-    Some(text)
+    policy::text(&policy::TYPESCRIPT, file, &case.entry, &case.policy)
 }
 
 /// The case's reviewed source text.
-fn source<'a>(corpus: &'a Corpus, b: &Bindings, case: &Case) -> Result<&'a str, String> {
+pub(super) fn source<'a>(corpus: &'a Corpus, b: &Bindings, case: &Case) -> Result<&'a str, String> {
     let rel = format!("{}/{}", b.grammar, case.source);
     let bytes = corpus
         .get(&rel)
@@ -139,7 +88,15 @@ fn n(v: NonZeroU32) -> usize {
 }
 
 /// The route's finding in the case's entry, read into the harness shape.
-fn outcome(corpus: &Corpus, b: &Bindings, case: &Case, report: &RouteReport) -> Outcome {
+/// `route` names the route in reasons, `modules` spells the guard's origin
+/// symbol, and `text` is the case's source text.
+pub(super) fn outcome(
+    route: &str,
+    modules: &policy::Modules,
+    text: &str,
+    case: &Case,
+    report: &RouteReport,
+) -> Outcome {
     let found: Vec<&Finding> = report
         .obligations
         .iter()
@@ -147,7 +104,7 @@ fn outcome(corpus: &Corpus, b: &Bindings, case: &Case, report: &RouteReport) -> 
         .collect();
     let [finding] = found.as_slice() else {
         return Outcome::Unsupported(format!(
-            "Oxc route reported {} obligations in entry {}",
+            "{route} route reported {} obligations in entry {}",
             found.len(),
             case.entry
         ));
@@ -155,7 +112,7 @@ fn outcome(corpus: &Corpus, b: &Bindings, case: &Case, report: &RouteReport) -> 
     let task = &finding.task;
     let site = &task.obligation.site;
     let Some(verdict) = task.state.class() else {
-        return Outcome::Unsupported("Oxc route left the obligation unresolved".into());
+        return Outcome::Unsupported(format!("{route} route left the obligation unresolved"));
     };
     let line = n(finding.at.line());
     let call_column = n(finding.at.column());
@@ -164,12 +121,7 @@ fn outcome(corpus: &Corpus, b: &Bindings, case: &Case, report: &RouteReport) -> 
         entry: site.function().qualified_symbol().to_owned(),
         sink: site.callee_hint().to_owned(),
         line,
-        column: name_column(
-            source(corpus, b, case).unwrap_or(""),
-            line,
-            call_column,
-            site.callee_hint(),
-        ),
+        column: name_column(text, line, call_column, site.callee_hint()),
         call_column,
         causes: Vec::new(),
         origin: None,
@@ -184,11 +136,7 @@ fn outcome(corpus: &Corpus, b: &Bindings, case: &Case, report: &RouteReport) -> 
             continue;
         }
         if let (None, Some(o)) = (&r.origin, body.fact_origins.iter().next()) {
-            let hint = o.site.callee_hint();
-            let symbol = GUARDS.iter().find(|(_, name)| *name == hint).map_or_else(
-                || hint.to_owned(),
-                |(import, name)| format!("{import}#{name}"),
-            );
+            let symbol = policy::origin_symbol(modules, o.site.callee_hint());
             r.origin = Some(Origin {
                 symbol,
                 line: n(o.at.line()),
@@ -196,7 +144,7 @@ fn outcome(corpus: &Corpus, b: &Bindings, case: &Case, report: &RouteReport) -> 
             });
         }
         if r.witness.is_none() && body.path_witness.is_some() {
-            // Oxc witness steps are intermediate events (a reassignment, a
+            // Witness steps are intermediate events (a reassignment, a
             // kill); the path ends at the finding by construction.
             r.witness = Some(Witness {
                 definite: true,
