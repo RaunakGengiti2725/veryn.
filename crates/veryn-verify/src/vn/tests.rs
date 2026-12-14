@@ -678,7 +678,10 @@ fn await_is_a_suspension_point_and_inherits_escape() {
     assert!(at(1).suspends && at(3).suspends && !at(0).suspends);
     assert!(at(1).escaped.contains(&def(&vn, bb0, 1)));
     assert!(at(3).escaped.is_empty());
-    assert!(at(1).clobbered.is_empty(), "await is not a clobber in §7.4");
+    assert!(
+        at(1).clobbered.contains(&def(&vn, bb0, 0)),
+        "the escaped fetch result can be mutated during suspension"
+    );
 }
 
 #[test]
@@ -957,7 +960,7 @@ b3:
   %t#5 = proj ws#0.id => ws#0.id@0
   %t#6 = alloc array [name#0, ws#0.id@0] ; escapes [name#0, ws#0.id@0]
   %t#7 = call import("./db").db.query("UPDATE workspaces SET name = $1 WHERE id = $2", %t#6) @sink/"db.query"#0
-  %t#8 = await %t#7 ; suspends
+  %t#8 = await %t#7 ; suspends ; clobbers [name#0, ws#0.id@0]
   return
 "##;
 

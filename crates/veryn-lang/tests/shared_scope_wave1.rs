@@ -1,0 +1,160 @@
+use std::fmt::Write;
+use veryn_core::id::RepoPath;
+use veryn_lang::{
+    shared::{adapter, scope::resolve},
+    universal::Grammar::*,
+};
+
+macro_rules! cases {
+    ($file:literal) => {
+        include_bytes!(concat!("../../../fixtures/conformance/", $file)) as &[u8]
+    };
+}
+
+#[test]
+fn wave1_registry_stays_inactive() {
+    let path = RepoPath::new("demo").unwrap();
+    for (g, b) in [
+        (Go, cases!("go/cases.go")),
+        (Java, cases!("java/cases.java")),
+        (Csharp, cases!("csharp/cases.cs")),
+        (Javascript, cases!("javascript/cases.js")),
+        (Php, cases!("php/cases.php")),
+        (Ruby, cases!("ruby/cases.rb")),
+    ] {
+        assert!(adapter(g).is_none());
+        let v = resolve(g, &path, b).unwrap();
+        assert!(
+            v.mapped.operations.is_empty()
+                && v.lexical.declarations.is_empty()
+                && v.lexical.calls.is_empty()
+        );
+    }
+}
+
+// Frozen shared_scope inputs, including the name and byte budget boundaries.
+// Keep their order independent of the test runner and its thread count.
+#[test]
+fn wave1_baseline_scope_unchanged() {
+    let ts:Vec<String>=vec!["import('pkg')".into(),
+"import('pkg'); ordinary();".into(),
+"ordinary()".into(),
+"if(flag){var go=()=>1;} go();".into(),
+"obj[key]()".into(),
+"import('pkg')".into(),
+"import {go} from 'lib'; eval(code); go();".into(),
+"import {go} from 'lib'; with(obj){go();}".into(),
+"function f(x){x();x();}".into(),
+"/* 雪 */ function unrelated(){}\r\nfunction f(x){x();x();}".into(),
+"import {run as go, other} from 'pkg'; import * as api from 'lib'; go(); api.run(); other();".into(),
+"import run from 'lib'; obj.run(); run();".into(),
+"import type {run} from 'lib'; run();".into(),
+"go(); function go(){}".into(),
+"import {go} from 'lib'; {let go=1; go();} go();".into(),
+"import {go} from 'lib'; function f(){go(); {var go;} go();}".into(),
+"x\n".repeat(4096),
+"x\n".repeat(4096)+"x",
+"x".repeat(262144),
+"x".repeat(262145),
+format!("import x from '{}'; x();","m".repeat(262142)),
+format!("import x from '{}'; x();","m".repeat(262143)),
+format!("go()\n{}","x".repeat(262143)),
+"function go(){} go();".into(),
+"function f(xs){for(var x of xs){}return x;}".into(),
+"function f(xs){for(const x of xs){}return x;}".into(),
+"function f(xs,x){for(let x of xs){show(x);}return x;}".into(),
+"function f(x){for(let x of x){show(x);}}".into(),
+"function f(xs){for(const x of xs){return x;}}".into(),
+"function f(xs){for(let x of xs){return x;}}".into(),
+"function f(xs){for(var x of xs){return x;}}".into(),
+"function f(x,xs){for(x of xs)show(x);}".into(),
+"function f(xs){let x=1;for(x of xs)show(x);}".into(),
+"function f(xs,x){for(const {a} of xs){show(x);}}".into(),
+"function f(xs,x){for(const [a,b] of xs){show(x);}}".into(),
+"function f(xs,x){for(x.attr of xs){show(x);}}".into(),
+"function f(xs,x){for(xs[0] of xs){show(x);}}".into(),
+"function f(){function go(){} function inner(){go();} go(); return inner;}".into(),
+"const f=()=>1; f();".into(),
+"function f(x){x(x());} f(1);".into(),
+"go()\nbroken(".into(),
+"import {go} from 'lib'; go(); go=other; go();".into(),
+"function go(){} function go(){} go();".into(),
+"import {go} from 'lib'; function f(go){go();} go();".into(),
+"import {go} from 'lib'; function f(){go(); let go=0; go();} go();".into()];
+    let py: Vec<String> = vec![
+        "from m import check\ndef f(T,u):\n check(u)\n try: work()\n except T as check: check(u)"
+            .into(),
+        "__import__('pkg')\nordinary()".into(),
+        "ordinary()".into(),
+        "while flag:\n from lib import go\ngo()".into(),
+        "obj[key]()".into(),
+        "__import__('pkg')".into(),
+        "from lib import go\nexec(code)\ngo()".into(),
+        "from lib import go\ndef f():\n global go\n go()".into(),
+        "def f(x):\n x()\n x()".into(),
+        "# 雪\r\ndef unrelated():\r\n return 1\r\ndef f(x):\r\n x()\r\n x()".into(),
+        "from pkg import run as go, other\nimport lib as api\ngo()\napi.run()\nother()".into(),
+        "from lib import run\nobj.run()\nrun()".into(),
+        "from lib import *\nrun()".into(),
+        "go()\ndef go():\n return 1".into(),
+        "from lib import go\nif True:\n go=1\n go()\ngo()".into(),
+        "x\n".repeat(4096),
+        "x\n".repeat(4096) + "x",
+        "x".repeat(262144),
+        "x".repeat(262145),
+        format!("go()\n{}", "x".repeat(262143)),
+        "def go():\n return 1\ngo()".into(),
+        "def f(xs):\n for x in xs: show(x)\n return x".into(),
+        "def f(xs):\n for x in xs: return x".into(),
+        "def f(xs,x):\n for a,b in xs: show(x)".into(),
+        "def f(xs,x):\n for x.attr in xs: show(x)".into(),
+        "def f(xs,x):\n for xs[0] in xs: show(x)".into(),
+        "def f():\n def go():\n  return 1\n def inner():\n  go()\n go()\n return inner".into(),
+        "f=lambda: 1\nf()".into(),
+        "def f(x):\n x(x())\nf(1)".into(),
+        "go()\nbroken(".into(),
+        "from lib import go\ngo()\ngo=other\ngo()".into(),
+        "def go():\n return 1\ndef go():\n return 2\ngo()".into(),
+        "from lib import go\ndef f(go):\n go()\ngo()".into(),
+        "from lib import go\ndef f():\n go()\n go=0\n go()\ngo()".into(),
+    ];
+    for (g, inputs, bytes, unit, cases) in [
+        (
+            Typescript,
+            &ts,
+            cases!("typescript/cases.ts"),
+            "712d8733cd7099d4bad0bd590592ac50e1c1ec83617b7f14fccd72a7c67bb78f",
+            "4610e32bd133e0f22e574cd9ceae767f5a96c386e5a9a139682a79554acbfa72",
+        ),
+        (
+            Tsx,
+            &ts,
+            cases!("tsx/cases.tsx"),
+            "37400a783ae7364a81dce40dc9dd819477d1315d78ba7a562a18c62bb8e3e2b4",
+            "92de99f052c3c011c120fec4d34b810cee7f13c922f4f8dc239bd51e7393ef58",
+        ),
+        (
+            Python,
+            &py,
+            cases!("python/cases.py"),
+            "06beb90835be0aa1eb2b7cb4c08b10168cd685ba4a147c31fce834e247debf4a",
+            "61f9b279bf30062d2a481f08358808688552b5ccc452d98351846e2f79e7b6a6",
+        ),
+    ] {
+        let mut log = String::new();
+        for s in inputs {
+            let inv = resolve(g, &RepoPath::new("src/a").unwrap(), s.as_bytes()).unwrap();
+            writeln!(log, "E2INV {g:?} {s:?} {inv:?}").unwrap();
+        }
+        assert_eq!(sha256(log.as_bytes()), unit, "{g:?}");
+        let v = resolve(g, &RepoPath::new("demo").unwrap(), bytes).unwrap();
+        assert_eq!(
+            sha256(format!("{:?} {:?}", v.lexical, v.exports).as_bytes()),
+            cases,
+            "{g:?}"
+        );
+    }
+}
+#[path = "shared_scope_wave1/digest.rs"]
+mod digest;
+use digest::sha256;

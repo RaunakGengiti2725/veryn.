@@ -290,3 +290,66 @@ fn sql_sqlite_preserves_mixed_placeholders() {
         &[("$1", 1, 18, 20), ("?", 1, 32, 33)],
     );
 }
+
+#[test]
+fn sql_contract_placeholder_offsets() {
+    use veryn_lang::sql::pyformat::{MarkerOffset, normalize};
+
+    let placeholders = |dialect: &dyn Dialect, text: &str| -> Vec<String> {
+        Tokenizer::new(dialect, text)
+            .tokenize()
+            .expect("placeholder text tokenizes")
+            .into_iter()
+            .filter_map(|t| match t {
+                Token::Placeholder(p) => Some(p),
+                _ => None,
+            })
+            .collect()
+    };
+
+    // psycopg `%s`: the k-th marker becomes `$k`, `%%` becomes `%`, and the
+    // offset map records both byte ranges of every marker.
+    let original = "UPDATE t SET n = n %% 7, a = %s WHERE id = %s";
+    let n = normalize(original).expect("plain %s text normalizes");
+    assert_eq!(n.text, "UPDATE t SET n = n % 7, a = $1 WHERE id = $2");
+    assert_eq!(
+        n.markers,
+        [
+            MarkerOffset {
+                original: 29..31,
+                normalized: 28..30
+            },
+            MarkerOffset {
+                original: 43..45,
+                normalized: 42..44
+            },
+        ]
+    );
+    for (k, m) in n.markers.iter().enumerate() {
+        assert_eq!(&original[m.original.clone()], "%s");
+        assert_eq!(&n.text[m.normalized.clone()], format!("${}", k + 1));
+    }
+    assert_eq!(placeholders(&PostgreSqlDialect {}, &n.text), ["$1", "$2"]);
+
+    // The other styles are single placeholder tokens in the pinned tokenizer.
+    assert_eq!(
+        placeholders(&PostgreSqlDialect {}, "UPDATE t SET a = $2 WHERE id = $1"),
+        ["$2", "$1"]
+    );
+    assert_eq!(
+        placeholders(&SQLiteDialect {}, "UPDATE t SET a = ? WHERE id = ?"),
+        ["?", "?"]
+    );
+    // `:name` is assembled by the parser from a colon and a word, so the
+    // tokenizer reports no placeholder token for it.
+    assert!(placeholders(&SQLiteDialect {}, "UPDATE t SET a = :name WHERE id = :id").is_empty());
+    // `%(name)s` is not a placeholder token, so it can never be bound by
+    // the tokenizer; it stays an unsupported marker.
+    assert!(
+        placeholders(
+            &PostgreSqlDialect {},
+            "UPDATE t SET a = 1 WHERE id = %(id)s"
+        )
+        .is_empty()
+    );
+}
