@@ -289,12 +289,13 @@ fn a_file_replaced_by_a_directory_and_back() {
     );
     assert_fresh(&rig.watcher);
 
-    // An event below a path that is now a file names nothing.
+    // An event below a path that is now a file names nothing a capture lists, but a
+    // file where a directory is expected is not something the look reasons about.
     rig.write("src", "now a file\n");
     rig.changed("src");
     rig.changed("src/app.ts");
     let found = rig.reconcile();
-    assert_eq!(found.scan, Scan::Paths(2));
+    assert_eq!(found.scan, Scan::Full);
     assert_eq!(summary(&found.changes), ["+src"]);
     assert_fresh(&rig.watcher);
 }
@@ -385,23 +386,28 @@ fn excluded_directories_produce_no_changes() {
             .contains(&key("node_modules"))
     );
 
-    // Events below an excluded name are dropped on arrival, at any depth.
+    // Events below an excluded name, at any depth, stand for the excluded directory:
+    // one probe each, however many there are. A tracked excluded directory, and a
+    // name where nothing is, need no capture.
     rig.write("node_modules/pkg/index.ts", "changed\n");
     rig.write("node_modules/other/new.ts", "new\n");
-    rig.write("src/target/debug/out.ts", "built\n");
     for rel in [
         "node_modules/pkg/index.ts",
         "node_modules/other/new.ts",
         "node_modules/other",
-        "src/target/debug/out.ts",
         ".git/index",
     ] {
         rig.changed(rel);
     }
     rig.watcher.poll(&mut rig.source);
     assert!(rig.watcher.pending().is_empty());
+    let probes: Vec<_> = rig.watcher.probes().iter().map(|p| p.as_str()).collect();
+    assert_eq!(probes, [".git", "node_modules"]);
     assert_eq!(rig.watcher.reliability(), Reliability::Trusted);
-    assert!(rig.reconcile().changes.is_empty());
+    let quiet = rig.reconcile();
+    assert_eq!(quiet.scan, Scan::Paths(2));
+    assert!(quiet.changes.is_empty());
+    assert!(rig.watcher.probes().is_empty());
 
     // The excluded directory itself is an item. One that is already tracked needs no
     // walk; a new one is found by a full capture and listed, not entered.
@@ -409,6 +415,7 @@ fn excluded_directories_produce_no_changes() {
     let known = rig.reconcile();
     assert_eq!(known.scan, Scan::Paths(1));
     assert!(known.changes.is_empty());
+    rig.write("src/target/debug/out.ts", "built\n");
     rig.changed("src/target");
     let new = rig.reconcile();
     assert_eq!(new.scan, Scan::Full);

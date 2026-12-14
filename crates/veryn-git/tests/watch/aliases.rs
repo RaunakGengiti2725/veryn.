@@ -1,0 +1,456 @@
+//! Paths that are not what their text says: other spellings, symlinked and excluded
+//! parents, hard links, a policy file under another name. In each case the look at
+//! single paths cannot prove its answer and must hand over to a full capture.
+//!
+//! Each test here failed before its fix with a `Trusted` answer that a cold capture
+//! contradicts.
+
+use std::fs;
+use std::os::unix::fs::symlink;
+use std::path::Path;
+use std::time::{Duration, SystemTime};
+
+use veryn_git::watch::{
+    DegradedReason, Reconciled, Reliability, Scan, SourceEvent, UnknownReason, WatchLimits, Watcher,
+};
+use veryn_store::capture::{self, CaptureError};
+
+use crate::support::{Rig, assert_fresh, later, mtime, options, policy, set_mtime, summary};
+
+/// Reconciles and requires a full capture that ends at the cold capture.
+#[track_caller]
+fn full(rig: &mut Rig) -> Reconciled {
+    let found = rig.reconcile();
+    assert_eq!(found.scan, Scan::Full);
+    assert_eq!(found.reliability, Reliability::Trusted);
+    assert_fresh(&rig.watcher);
+    found
+}
+
+/// Whether `other` reaches the file `name` in `root`: the filesystem folds case, or
+/// Unicode normal form.
+fn folds(root: &Path, name: &str, other: &str) -> bool {
+    fs::write(root.join(name), "probe\n").unwrap();
+    let folded = fs::symlink_metadata(root.join(other)).is_ok();
+    fs::remove_file(root.join(name)).unwrap();
+    folded
+}
+
+/// Reconciles and requires the error a cold capture gives.
+#[track_caller]
+fn fails_like_a_cold_capture(rig: &mut Rig) -> CaptureError {
+    rig.watcher.poll(&mut rig.source);
+    let error = rig.watcher.reconcile(later()).unwrap_err();
+    let cold = capture::project(rig.root(), &policy(), &options()).unwrap_err();
+    assert_eq!(error, cold);
+    assert_eq!(
+        rig.watcher.reliability(),
+        Reliability::Unknown(UnknownReason::RescanFailed)
+    );
+    error
+}
+
+/// F1. The policy file is spelled differently on disk and is replaced by a symlink.
+/// Capture refuses a symlinked policy; the look must not list it as an entry.
+#[test]
+fn a_policy_file_under_another_case_replaced_by_a_symlink_is_an_error() {
+    let mut rig = Rig::cold("f1case", &[("t.txt", "text\n")], WatchLimits::default());
+    if !folds(rig.root(), "POLICY.toml", "policy.toml") {
+        eprintln!("SKIPPED a_policy_file_under_another_case_...: case-sensitive filesystem");
+        return;
+    }
+    rig.write("POLICY.toml", "version = 1\n");
+    rig.source.push(SourceEvent::Started);
+    assert!(rig.reconcile().reliability == Reliability::Trusted);
+    assert!(rig.watcher.snapshot().unwrap().policy().is_some());
+
+    fs::remove_file(rig.root().join("POLICY.toml")).unwrap();
+    symlink("t.txt", rig.root().join("POLICY.toml")).unwrap();
+    rig.changed("POLICY.toml");
+    let error = fails_like_a_cold_capture(&mut rig);
+    assert!(matches!(error, CaptureError::Policy(_)), "{error:?}");
+}
+
+/// F1 again, with a name that differs in Unicode normal form instead of case.
+#[test]
+fn a_policy_file_under_another_normal_form_replaced_by_a_symlink_is_an_error() {
+    let (nfc, nfd) = ("polic\u{e9}.toml", "police\u{301}.toml");
+    let dir = crate::support::Dir::new("f1form");
+    if !folds(dir.path(), nfd, nfc) {
+        eprintln!("SKIPPED a_policy_file_under_another_normal_form_...: names are exact here");
+        return;
+    }
+    let requested = veryn_core::id::RepoPath::new(nfc).unwrap();
+    crate::support::write(dir.path(), nfd, "version = 1\n");
+    crate::support::write(dir.path(), "t.txt", "text\n");
+    let mut watcher = Watcher::new(
+        dir.path(),
+        requested.clone(),
+        options(),
+        WatchLimits::default(),
+    )
+    .unwrap();
+    watcher.observe(veryn_git::watch::Sequenced {
+        sequence: 0,
+        event: SourceEvent::Started,
+    });
+    assert_eq!(
+        watcher.reconcile(later()).unwrap().reliability,
+        Reliability::Trusted
+    );
+    assert!(watcher.snapshot().unwrap().policy().is_some());
+
+    // An edit reported under the name on disk is the policy's, not an entry's.
+    crate::support::write(dir.path(), nfd, "version = 2\n");
+    watcher.observe(veryn_git::watch::Sequenced {
+        sequence: 1,
+        event: SourceEvent::Changed(dir.path().join(nfd)),
+    });
+    let found = watcher.reconcile(later()).unwrap();
+    assert_eq!(found.scan, Scan::Full);
+    let cold = capture::project(dir.path(), &requested, &options()).unwrap();
+    assert_eq!(watcher.snapshot(), Some(&cold));
+
+    fs::remove_file(dir.path().join(nfd)).unwrap();
+    symlink("t.txt", dir.path().join(nfd)).unwrap();
+    watcher.observe(veryn_git::watch::Sequenced {
+        sequence: 2,
+        event: SourceEvent::Changed(dir.path().join(nfd)),
+    });
+    let error = watcher.reconcile(later()).unwrap_err();
+    assert_eq!(
+        Err(error),
+        capture::project(dir.path(), &requested, &options()).map(|_| ())
+    );
+}
+
+/// F2. A deletion reported under another spelling of the name. The name in the event
+/// is absent and was never tracked, which proves nothing about the entry that was.
+#[test]
+fn a_deletion_reported_under_another_case_removes_the_entry() {
+    let mut rig = Rig::trusted("f2case", &[("a.py", "a = 1\n"), ("b.py", "b = 1\n")]);
+    fs::remove_file(rig.root().join("a.py")).unwrap();
+    rig.changed("A.py");
+    assert_eq!(summary(&full(&mut rig).changes), ["-a.py"]);
+}
+
+#[test]
+fn a_deletion_reported_under_another_normal_form_removes_the_entry() {
+    let nfc = "\u{e9}.py";
+    let mut rig = Rig::trusted("f2form", &[(nfc, "e = 1\n"), ("b.py", "b = 1\n")]);
+    fs::remove_file(rig.root().join(nfc)).unwrap();
+    rig.changed("e\u{301}.py");
+    assert_eq!(summary(&full(&mut rig).changes), [format!("-{nfc}")]);
+}
+
+#[test]
+fn a_removed_directory_reported_under_another_case_removes_its_entries() {
+    let files = [
+        ("SRC/a.py", "a = 1\n"),
+        ("SRC/b.py", "b = 1\n"),
+        ("c.py", "c\n"),
+    ];
+    let mut rig = Rig::trusted("f2dir", &files);
+    fs::remove_dir_all(rig.root().join("SRC")).unwrap();
+    rig.changed("src");
+    assert_eq!(summary(&full(&mut rig).changes), ["-SRC/a.py", "-SRC/b.py"]);
+
+    // The same for a file below the directory, in either spelling.
+    let mut rig = Rig::trusted("f2below", &files);
+    fs::remove_dir_all(rig.root().join("SRC")).unwrap();
+    rig.changed("src/a.py");
+    assert_eq!(summary(&full(&mut rig).changes), ["-SRC/a.py", "-SRC/b.py"]);
+}
+
+/// A deletion under the entry's own spelling still needs no full capture, alone or
+/// together with its neighbours.
+#[test]
+fn deletions_under_their_own_names_stay_a_look_at_single_paths() {
+    let files = [
+        ("a.py", "a\n"),
+        ("b.py", "b\n"),
+        ("src/c.py", "c\n"),
+        ("src/d.py", "d\n"),
+    ];
+    let mut rig = Rig::trusted("f2own", &files);
+    fs::remove_file(rig.root().join("a.py")).unwrap();
+    fs::remove_file(rig.root().join("b.py")).unwrap();
+    fs::remove_dir_all(rig.root().join("src")).unwrap();
+    for rel in ["a.py", "b.py", "src/c.py", "src/d.py", "src", "never.py"] {
+        rig.changed(rel);
+    }
+    let found = rig.reconcile();
+    assert_eq!(found.scan, Scan::Paths(6));
+    assert_eq!(
+        summary(&found.changes),
+        ["-a.py", "-b.py", "-src/c.py", "-src/d.py"]
+    );
+    assert_fresh(&rig.watcher);
+}
+
+/// F3a. `Target` is an ordinary directory: only the exact name `target` is excluded.
+/// An event that spells it `target` must not be dropped as "below an excluded name".
+#[test]
+fn an_event_below_another_case_of_an_excluded_name_is_not_dropped() {
+    let mut rig = Rig::trusted("f3case", &[("Target/x.py", "x = 1\n")]);
+    if fs::symlink_metadata(rig.root().join("target")).is_err() {
+        eprintln!("SKIPPED an_event_below_another_case_of_an_excluded_name_...: case-sensitive");
+        return;
+    }
+    rig.write("Target/x.py", "x = 2\n");
+    rig.changed("target/x.py");
+    assert_eq!(summary(&full(&mut rig).changes), ["~Target/x.py"]);
+}
+
+/// F3b. `target` is a symlink to a directory. A write through it changes a file that
+/// is listed under its real name.
+#[test]
+fn an_event_below_a_symlink_with_an_excluded_name_is_not_dropped() {
+    let mut rig = Rig::trusted("f3link", &[("src/x.py", "x = 1\n")]);
+    symlink("src", rig.root().join("target")).unwrap();
+    rig.changed("target");
+    assert_eq!(summary(&rig.reconcile().changes), ["+target"]);
+    rig.write("target/x.py", "x = 2\n");
+    rig.changed("target/x.py");
+    assert_eq!(summary(&full(&mut rig).changes), ["~src/x.py"]);
+}
+
+/// F3c. An excluded directory appears, and the only event is for a file inside it.
+/// Capture lists the directory; so must the watcher. Likewise when it goes away.
+#[test]
+fn a_new_excluded_directory_known_only_by_an_event_below_it_is_listed() {
+    let mut rig = Rig::trusted("f3new", &[("src/x.py", "x = 1\n")]);
+    rig.write("target/debug/x.py", "built\n");
+    rig.changed("target/debug/x.py");
+    assert_eq!(summary(&full(&mut rig).changes), ["+target"]);
+    rig.write("src/node_modules/pkg/i.ts", "pkg\n");
+    rig.changed("src/node_modules/pkg/i.ts");
+    assert_eq!(summary(&full(&mut rig).changes), ["+src/node_modules"]);
+
+    // Once it is tracked, a flood of events below it is one probe and no capture.
+    for n in 0..500 {
+        rig.changed(&format!("target/debug/deps/{n}.o"));
+    }
+    rig.changed("src/node_modules/pkg/i.ts");
+    let quiet = rig.reconcile();
+    assert_eq!(quiet.scan, Scan::Paths(2));
+    assert!(quiet.changes.is_empty());
+    assert_eq!(quiet.reliability, Reliability::Trusted);
+
+    fs::remove_dir_all(rig.root().join("target")).unwrap();
+    rig.changed("target/debug/x.py");
+    let gone = rig.reconcile();
+    assert_eq!(summary(&gone.changes), ["-target"]);
+    assert_fresh(&rig.watcher);
+    // An event below an excluded name where nothing is and nothing was: no capture.
+    rig.changed("target/debug/x.py");
+    rig.changed("venv/lib/x.py");
+    let nothing = rig.reconcile();
+    assert_eq!(nothing.scan, Scan::Paths(2));
+    assert!(nothing.changes.is_empty());
+}
+
+/// F4. Two names for one file. A write through one name changes the other, for which
+/// no event arrives.
+#[test]
+fn a_hard_linked_file_is_never_answered_by_a_look_at_one_name() {
+    let mut rig = Rig::trusted("f4file", &[("a.py", "a = 1\n")]);
+    fs::hard_link(rig.root().join("a.py"), rig.root().join("b.py")).unwrap();
+    rig.changed("b.py");
+    assert_eq!(summary(&full(&mut rig).changes), ["+b.py"]);
+
+    // Written in place through one name: both entries change.
+    let file = fs::File::options()
+        .write(true)
+        .open(rig.root().join("a.py"))
+        .unwrap();
+    std::io::Write::write_all(&mut &file, b"a = 2\n").unwrap();
+    drop(file);
+    rig.changed("a.py");
+    assert_eq!(summary(&full(&mut rig).changes), ["~a.py", "~b.py"]);
+
+    // Written through a name that is gone by the time anyone looks.
+    fs::write(rig.root().join("b.py"), "a = 3\n").unwrap();
+    fs::remove_file(rig.root().join("b.py")).unwrap();
+    rig.changed("b.py");
+    let found = rig.reconcile();
+    assert_eq!(summary(&found.changes), ["~a.py", "-b.py"]);
+    assert_fresh(&rig.watcher);
+
+    // With one name left the file is an ordinary one again.
+    rig.write("a.py", "a = 4\n");
+    rig.changed("a.py");
+    let found = rig.reconcile();
+    assert_eq!(found.scan, Scan::Paths(1));
+    assert_eq!(summary(&found.changes), ["~a.py"]);
+}
+
+/// F4 for the policy file: a second name for it is an ordinary entry, and a write
+/// through that name changes the policy.
+#[test]
+fn a_write_through_a_hard_link_of_the_policy_file_changes_the_policy() {
+    let mut rig = Rig::trusted("f4policy", &[("policy.toml", "version = 1\n")]);
+    fs::hard_link(rig.root().join("policy.toml"), rig.root().join("alias.txt")).unwrap();
+    rig.changed("alias.txt");
+    assert_eq!(summary(&full(&mut rig).changes), ["+alias.txt"]);
+
+    let file = fs::File::options()
+        .write(true)
+        .open(rig.root().join("alias.txt"))
+        .unwrap();
+    std::io::Write::write_all(&mut &file, b"version = 2\n").unwrap();
+    drop(file);
+    rig.changed("alias.txt");
+    assert_eq!(summary(&full(&mut rig).changes), ["~policy.toml"]);
+}
+
+/// F5. The last event before a poll is lost. No later event shows the gap, so the
+/// source has to say how far it has counted.
+#[test]
+fn a_lost_final_event_is_noticed_by_the_poll() {
+    let mut rig = Rig::trusted("f5", &[("a.py", "a = 1\n")]);
+    rig.write("a.py", "a = 2\n");
+    rig.source.lose();
+    rig.watcher.poll(&mut rig.source);
+    assert_eq!(
+        rig.watcher.reliability(),
+        Reliability::Degraded(DegradedReason::SequenceGap)
+    );
+    assert_eq!(summary(&full(&mut rig).changes), ["~a.py"]);
+
+    // A poll that finds the source where the watcher expects it changes nothing.
+    rig.watcher.poll(&mut rig.source);
+    rig.changed("a.py");
+    rig.watcher.poll(&mut rig.source);
+    rig.watcher.poll(&mut rig.source);
+    assert_eq!(rig.watcher.reliability(), Reliability::Trusted);
+}
+
+/// A source that held exactly as many events as one poll takes, and is empty after
+/// it, was read to the end.
+#[test]
+fn a_poll_that_empties_the_source_at_its_limit_does_not_degrade() {
+    let limits = WatchLimits {
+        max_events_per_poll: 4,
+        ..WatchLimits::default()
+    };
+    let mut rig = Rig::cold("exact", &[("a.py", "a = 1\n")], limits);
+    rig.source.push(SourceEvent::Started);
+    rig.reconcile();
+    for _ in 0..4 {
+        rig.changed("a.py");
+    }
+    rig.watcher.poll(&mut rig.source);
+    assert!(rig.source.is_empty());
+    assert_eq!(rig.watcher.reliability(), Reliability::Trusted);
+    // One more than the limit: the poll stops and says so.
+    for _ in 0..6 {
+        rig.changed("a.py");
+    }
+    rig.watcher.poll(&mut rig.source);
+    assert_eq!(rig.source.len(), 1);
+    assert_eq!(
+        rig.watcher.reliability(),
+        Reliability::Degraded(DegradedReason::TooManyEvents)
+    );
+}
+
+/// The racy rule covers every outcome that depends on what a file holds, not only a
+/// captured one: here a file over the size cap that shrinks within its timestamp tick.
+#[test]
+fn a_racy_file_that_was_too_large_is_read_again() {
+    let stamp = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+    let big = "x".repeat(3 * 1024 * 1024);
+    let mut rig = Rig::cold("racybig", &[("big.py", &big)], WatchLimits::default());
+    let file = rig.root().join("big.py");
+    set_mtime(&file, stamp);
+    rig.source.push(SourceEvent::Started);
+    rig.watcher.poll(&mut rig.source);
+    let now = stamp + Duration::from_secs(1);
+    rig.watcher.reconcile(now).unwrap();
+    assert_eq!(rig.watcher.pending().len(), 1);
+
+    rig.write("big.py", "small = 1\n");
+    set_mtime(&file, stamp);
+    assert_eq!(mtime(&file), stamp);
+    let found = rig.watcher.reconcile(now).unwrap();
+    assert_eq!(summary(&found.changes), ["~big.py"]);
+
+    // And back over the cap, by a look at the one path.
+    rig.write("big.py", &big);
+    set_mtime(&file, stamp);
+    let found = rig.watcher.reconcile(now).unwrap();
+    assert_eq!(found.scan, Scan::Paths(1));
+    assert_eq!(summary(&found.changes), ["~big.py"]);
+    assert_eq!(rig.watcher.pending().len(), 1);
+}
+
+/// The root given to the watcher is a symlink that is later pointed elsewhere. A cold
+/// capture of the given path reads the new directory; the watcher must not go on
+/// answering for the old one.
+#[test]
+fn a_given_root_that_resolves_elsewhere_is_an_error() {
+    let rig = Rig::cold("repoint", &[("a.py", "a = 1\n")], WatchLimits::default());
+    let other = rig.beside("other");
+    crate::support::write(&other, "b.py", "b = 1\n");
+    let given = rig.beside("given");
+    symlink(rig.root(), &given).unwrap();
+    let mut watcher = Watcher::new(&given, policy(), options(), WatchLimits::default()).unwrap();
+    watcher.observe(veryn_git::watch::Sequenced {
+        sequence: 0,
+        event: SourceEvent::Started,
+    });
+    watcher.reconcile(later()).unwrap();
+    assert_eq!(watcher.reliability(), Reliability::Trusted);
+
+    fs::remove_file(&given).unwrap();
+    symlink(&other, &given).unwrap();
+    watcher.observe(veryn_git::watch::Sequenced {
+        sequence: 1,
+        event: SourceEvent::Changed("a.py".into()),
+    });
+    let expected = CaptureError::OutsideRoot {
+        path: crate::support::key(""),
+    };
+    assert_eq!(watcher.reconcile(later()), Err(expected.clone()));
+    assert_eq!(
+        watcher.reliability(),
+        Reliability::Unknown(UnknownReason::RescanFailed)
+    );
+    assert_eq!(watcher.rescan(later()), Err(expected));
+
+    // Pointed back, it is the watched directory again.
+    fs::remove_file(&given).unwrap();
+    symlink(rig.root(), &given).unwrap();
+    let found = watcher.reconcile(later()).unwrap();
+    assert_eq!(found.scan, Scan::Full);
+    assert!(found.changes.is_empty());
+}
+
+/// A source that starts while the last rescan has failed does not hide the failure.
+#[test]
+fn a_start_after_a_failed_rescan_keeps_the_failure() {
+    let mut rig = Rig::cold("startfail", &[("a.py", "a = 1\n")], WatchLimits::default());
+    let failed = Reliability::Unknown(UnknownReason::RescanFailed);
+    // Never reconciled, and the first capture fails.
+    fs::create_dir(rig.root().join("policy.toml")).unwrap();
+    rig.watcher.reconcile(later()).unwrap_err();
+    assert_eq!(rig.watcher.reliability(), failed);
+    rig.source.push(SourceEvent::Started);
+    rig.watcher.poll(&mut rig.source);
+    assert_eq!(rig.watcher.reliability(), failed);
+
+    // Reconciled once, then a failure, then a restart.
+    fs::remove_dir(rig.root().join("policy.toml")).unwrap();
+    assert_eq!(rig.reconcile().reliability, Reliability::Trusted);
+    fs::create_dir(rig.root().join("policy.toml")).unwrap();
+    rig.watcher.rescan(later()).unwrap_err();
+    rig.source.push(SourceEvent::Started);
+    rig.watcher.poll(&mut rig.source);
+    assert_eq!(rig.watcher.reliability(), failed);
+    fs::remove_dir(rig.root().join("policy.toml")).unwrap();
+    let recovered = rig.reconcile();
+    assert_eq!(recovered.before, failed);
+    assert_eq!(recovered.scan, Scan::Full);
+    assert_eq!(recovered.reliability, Reliability::Trusted);
+}

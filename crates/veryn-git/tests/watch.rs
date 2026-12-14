@@ -6,16 +6,19 @@
 //! in the environment they run in say so on standard error and return: one needs a
 //! case-insensitive filesystem, and those about permissions cannot run as root.
 //!
-//! Two branches of the path look depend on the filesystem. A name that differs from
-//! its directory entry only by case still resolves on a case-insensitive filesystem
-//! alone, so the escalation for it (`content::another_spelling_...`,
-//! `content::a_policy_file_under_another_spelling_...`) is exercised only there; on a
-//! case-sensitive one such a name is simply absent. The escalation for a parent
-//! directory reached through a symlink is exercised everywhere
-//! (`content::a_retargeted_symlink_...`, `hints::hostile_hints_...`) and by the
-//! property tests.
+//! Some branches of the path look depend on the filesystem. A name that differs from
+//! its directory entry only by case or Unicode normal form still resolves on a
+//! filesystem that folds them (APFS and HFS+ by default), so the hand-over for a
+//! name that resolves without being listed is exercised only there
+//! (`content::another_spelling_...`, `content::a_policy_file_under_another_spelling_...`
+//! and the tests in `aliases` that say so when they skip). On an exact filesystem such
+//! a name is simply absent. The hand-over for a parent directory reached through a
+//! symlink, and the one for a tracked item missing from its directory, are exercised
+//! everywhere, by direct tests and by the property tests.
 #![cfg(unix)]
 
+#[path = "watch/aliases.rs"]
+mod aliases;
 #[path = "watch/content.rs"]
 mod content;
 #[path = "watch/hints.rs"]

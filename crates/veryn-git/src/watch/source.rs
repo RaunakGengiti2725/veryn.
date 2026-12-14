@@ -44,6 +44,12 @@ pub trait ChangeSource {
     /// The oldest event not yet taken, or `None` when nothing is waiting. Must not
     /// block.
     fn next_event(&mut self) -> Option<Sequenced>;
+
+    /// The sequence number the source will give its next event, if it numbers its own
+    /// events. A watcher that has taken every waiting event compares this with the
+    /// number it expects, which shows a loss that no later event has revealed yet.
+    /// `None` when the source cannot say.
+    fn next_sequence(&self) -> Option<u64>;
 }
 
 /// A bounded first-in first-out source. Tests script it; a backend could push into it
@@ -120,6 +126,10 @@ impl QueueSource {
 impl ChangeSource for QueueSource {
     fn next_event(&mut self) -> Option<Sequenced> {
         self.queue.pop_front()
+    }
+
+    fn next_sequence(&self) -> Option<u64> {
+        Some(self.next_sequence)
     }
 }
 

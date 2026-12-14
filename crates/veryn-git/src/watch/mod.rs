@@ -20,7 +20,9 @@
 //!
 //! The core takes three inputs and trusts none of them to say that something is clean:
 //! - [`SourceEvent`]s from a [`ChangeSource`]. An event names a path that may have
-//!   changed. Its kind is not recorded: the core looks at the path itself.
+//!   changed. Its kind is not recorded: the core looks at the path itself. Events are
+//!   numbered, and a source says what number comes next, so that a lost event shows
+//!   as a gap even when it was the last one.
 //! - Hints ([`Watcher::hint`]) from an agent that edited a path. A hint can only add a
 //!   path to look at. It cannot remove one, and it cannot improve the reliability.
 //! - The injected time of each reconciliation, used by the racy-timestamp rule below.
@@ -80,21 +82,57 @@
 //!
 //! Directory capture has no entry point for one path, so `refresh` repeats its rules for
 //! a single non-directory entry (route, symlinks never followed, non-regular files
-//! never opened, size cap, root boundary) and handles only cases it can prove equal to
-//! a fresh capture. Everything else is escalated to a full capture in the same call:
-//! a path that is a directory now (its subtree is unknown), an entry below a path that
-//! is tracked as a non-directory, the policy file or anything above it, a path spelled
-//! differently from its directory entry or reached through a symlink, a root that is
-//! no longer a real directory, and any I/O error that is not plain absence. A path
-//! that was a directory and is now a file or gone needs no escalation: everything
-//! tracked below it is removed. Paths below an excluded directory name are dropped on
-//! arrival, as capture never enters them.
+//! never opened, size cap, root boundary). It is never cleverer than capture: it
+//! answers only where what it reads proves the answer equal to a fresh capture, and
+//! otherwise the same call becomes a full capture. It hands over when
+//! - the root is no longer the real directory the watcher was made for, or the root
+//!   as it was given no longer resolves to it (a full capture then fails);
+//! - the policy file is gone, has appeared, is no longer a regular file with one
+//!   name, or a pending path is that file under another name;
+//! - a directory above a pending path is a symlink, a file, or is not listed in its
+//!   parent under exactly the bytes of its name (another case or Unicode normal form
+//!   on a filesystem that folds them);
+//! - a tracked item is missing from a directory the look reads and is not pending
+//!   itself, which is the trace of a deletion reported under another spelling;
+//! - a pending path is a directory now (its subtree is unknown), lies below a path
+//!   tracked as a non-directory, or is a grammar-route file with a second hard link;
+//! - anything it needs to read fails with an error other than plain absence.
+//!
+//! A path that was a directory and is now a file or gone needs no hand-over:
+//! everything tracked below it is removed.
+//!
+//! A path below a directory with an excluded name is not dropped on its text alone,
+//! since capture excludes only a real directory listed under exactly that name. Such
+//! a path stands for the directory with the excluded name (one probe, however many
+//! events arrive below it). The probe is clean if that directory is real and already
+//! tracked as excluded, or if nothing is there and nothing was; otherwise the
+//! reconcile is a full capture.
+//!
+//! # Costs worth knowing
+//!
+//! - A grammar-route file with more than one hard link can change through a name
+//!   that raises no event for the name that is tracked. After every full capture
+//!   such files stay pending, and a pending one makes the reconcile a full capture.
+//!   So while a tree holds hard-linked source files outside excluded directories,
+//!   every reconcile is a full capture. A second name outside the root, or one
+//!   that is made and removed between two reconciles without an event for either
+//!   tracked name, is found by the next full capture and not before.
+//! - A file whose timestamp lies in the future never leaves the racy window, so it
+//!   is read again by every reconcile. More racy files than may be pending (a fresh
+//!   checkout scanned at once, or many files stamped in the future) make the state
+//!   `Degraded(TooManyPaths)` after the capture, and every reconcile a full capture,
+//!   until a capture finds few enough. This fails closed, at the price of the
+//!   watcher being no faster than a cold run for as long as it lasts.
+//! - Events for a directory (not below an excluded name) make the reconcile a full
+//!   capture. A backend that reports directory metadata changes often will see few
+//!   reconciles answered from single paths.
 //!
 //! # Bounds
 //!
-//! Pending paths are capped ([`WatchLimits::max_pending_paths`]), as are the events
-//! taken in one [`Watcher::poll`] and the events a [`QueueSource`] holds. Passing a cap
-//! lowers the reliability, which costs one full rescan, instead of growing a set.
+//! Pending paths and probes are capped together ([`WatchLimits::max_pending_paths`]),
+//! as are the events taken in one [`Watcher::poll`] and the events a [`QueueSource`]
+//! holds. Passing a cap lowers the reliability, which costs one full rescan, instead
+//! of growing a set.
 //!
 //! # Event sources
 //!

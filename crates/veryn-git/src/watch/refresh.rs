@@ -1,13 +1,34 @@
 //! Reading the root: a full capture, or a look at single paths.
 //!
 //! [`full`] is directory capture plus link texts, the same two reads git capture makes.
-//! [`paths`] repeats capture's rules for one non-directory entry at a time and answers
-//! only where the result provably equals a fresh capture. Anything else is `None`, and
-//! the caller runs [`full`] instead. The module docs list those cases.
+//! [`paths`] repeats capture's rules for one non-directory entry at a time. It is never
+//! cleverer than capture: it answers only where what it reads proves that the result
+//! equals a fresh capture, and otherwise returns `None`, on which the caller runs
+//! [`full`]. What it requires before it answers:
+//!
+//! - The root is still the real directory the watcher was made for, and the root the
+//!   caller gave still resolves to it.
+//! - The policy file, if one is tracked, is still a regular file with one name; if
+//!   none is tracked, none has appeared under any spelling.
+//! - Every directory above a pending path is a real directory whose name is, byte
+//!   for byte, in the listing of its parent. A name that resolves without being
+//!   listed is another spelling (case, Unicode normal form) or a way through a
+//!   symlink: the file meant is unknown.
+//! - Every tracked item directly in a directory that is looked into is still listed
+//!   there, or is itself pending. A deletion reported under another spelling leaves
+//!   exactly this trace.
+//! - A pending path that exists is not a directory (its subtree is unknown), is not
+//!   the policy file under another name (same device and inode), has no second hard
+//!   link (a write through the other name changes it without an event for this one),
+//!   and has no tracked non-directory above it.
+//! - A path below an excluded directory name is clean only if that directory is, by
+//!   the same exact-listing rule, a real directory already tracked as excluded.
+//!
+//! On a platform without inode numbers and link counts none of this can be shown, so
+//! there every reconcile is a full capture.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::ffi::{OsStr, OsString};
-use std::fs::{self, File};
+use std::fs::{self, File, Metadata};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -28,11 +49,20 @@ pub(super) struct Tracked {
     pub(super) links: LinkTargets,
 }
 
-/// What is read and how: the canonical root, the policy path and the capture options.
+/// What is read and how: the canonical root, the root as the caller gave it, the
+/// policy path and the capture options.
 pub(super) struct Target<'a> {
     pub(super) root: &'a Path,
+    pub(super) given: &'a Path,
     pub(super) policy: &'a RepoPath,
     pub(super) options: &'a ProjectOptions,
+}
+
+/// What the next reconcile looks at: paths named by events and hints, and excluded
+/// directories below which something was reported.
+pub(super) struct Pending<'a> {
+    pub(super) paths: &'a BTreeSet<RepoPath>,
+    pub(super) probes: &'a BTreeSet<RepoPath>,
 }
 
 /// The injected time of a reconciliation and the racy window.
@@ -55,14 +85,57 @@ impl Clock {
     }
 }
 
+/// Device and inode, where the platform has them.
+fn identity(meta: &Metadata) -> Option<(u64, u64)> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Some((meta.dev(), meta.ino()))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = meta;
+        None
+    }
+}
+
+/// Whether the file has more than one name, or the platform cannot say.
+fn has_other_names(meta: &Metadata) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        meta.nlink() > 1
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = meta;
+        true
+    }
+}
+
+/// Checks that the watched root is still where the caller pointed: the root given to
+/// the watcher resolves to the canonical root it was made for. Otherwise a capture
+/// would read one directory while events and hints are placed in another.
+fn root_is_current(target: &Target<'_>) -> Result<(), CaptureError> {
+    let resolved = fs::canonicalize(target.given).map_err(|e| CaptureError::Root(e.kind()))?;
+    if resolved != target.root {
+        return Err(CaptureError::OutsideRoot {
+            path: CapturedPath::from_bytes(b""),
+        });
+    }
+    // The canonical root itself: a symlink put in its place resolves elsewhere.
+    match fs::canonicalize(target.root) {
+        Ok(resolved) if resolved != target.root => Err(CaptureError::OutsideRoot {
+            path: CapturedPath::from_bytes(b""),
+        }),
+        // A root that is gone or is a file is capture's error to report.
+        _ => Ok(()),
+    }
+}
+
 /// A cold capture of the root.
 pub(super) fn full(target: &Target<'_>) -> Result<Tracked, CaptureError> {
-    // The root was canonical when the watcher was made. If a symlink has taken its
-    // place, capture would follow it into another directory, while events and hints
-    // are still placed by the old path.
-    if fs::symlink_metadata(target.root).is_ok_and(|meta| meta.file_type().is_symlink()) {
-        return Err(CaptureError::RootNotDirectory);
-    }
+    root_is_current(target)?;
     let snapshot = capture::project(target.root, target.policy, target.options)?;
     let links = read_links(target.root, &snapshot);
     Ok(Tracked { snapshot, links })
@@ -99,39 +172,50 @@ fn read_link(link: &Path) -> Option<LinkTarget> {
     (text.len() as u64 <= MAX_LINK_TARGET_BYTES).then(|| LinkTarget::new(text))
 }
 
-/// The entries of a full capture whose content was read (captured files and symlinks)
-/// and whose timestamp is racy. `None` when there are more than `limit`.
-pub(super) fn racy_entries(
+/// The entries of a full capture that the next reconcile must look at again without
+/// an event. `None` when there are more than `limit`.
+///
+/// These are the entries whose listing depends on what a file holds (captured files,
+/// files that could not be read or were too large, symlinks) and whose timestamp is
+/// racy, plus every such regular file with a second hard link: a write through its
+/// other name changes it and raises no event for this one.
+pub(super) fn unsettled_entries(
     root: &Path,
     tracked: &Tracked,
     clock: Clock,
     limit: usize,
 ) -> Option<BTreeSet<RepoPath>> {
-    let mut racy = BTreeSet::new();
+    let mut unsettled = BTreeSet::new();
     for (path, entry) in tracked.snapshot.entries() {
-        if !matches!(entry, ProjectEntry::Captured(_) | ProjectEntry::Symlink(_)) {
+        if matches!(
+            entry,
+            ProjectEntry::NotOpened(_) | ProjectEntry::InvalidPath(_)
+        ) {
             continue;
         }
         // These entries have valid paths, so the text is the exact name.
         let Ok(path) = RepoPath::new(path.as_str()) else {
             continue;
         };
-        let modified = fs::symlink_metadata(root.join(path.as_str())).and_then(|m| m.modified());
-        if clock.racy(modified) {
-            if racy.len() >= limit {
+        let meta = fs::symlink_metadata(root.join(path.as_str()));
+        let linked = meta
+            .as_ref()
+            .is_ok_and(|meta| meta.file_type().is_file() && has_other_names(meta));
+        if linked || clock.racy(meta.and_then(|meta| meta.modified())) {
+            if unsettled.len() >= limit {
                 return None;
             }
-            racy.insert(path);
+            unsettled.insert(path);
         }
     }
-    Some(racy)
+    Some(unsettled)
 }
 
 /// What one pending path turned out to be.
 enum Seen {
-    /// Nothing a capture would list at this path or below it.
-    Absent,
-    /// An excluded directory that is already tracked as one.
+    /// Nothing a capture would list at `clear` or below it.
+    Absent { clear: Vec<u8> },
+    /// What is tracked for this path is what a capture lists.
     Unchanged,
     /// A non-directory entry.
     Entry {
@@ -141,48 +225,60 @@ enum Seen {
     },
 }
 
-/// Looks at each pending path and returns the tracked state with those paths brought
-/// up to date, plus the paths that stay pending because their timestamp is racy.
-/// `None` when a full capture is needed instead.
+/// Looks at each pending path and probe and returns the tracked state brought up to
+/// date, plus the paths that stay pending because their timestamp is racy. `None`
+/// when a full capture is needed instead: see the module docs for when.
 pub(super) fn paths(
     target: &Target<'_>,
     tracked: &Tracked,
-    pending: &BTreeSet<RepoPath>,
+    pending: &Pending<'_>,
     clock: Clock,
 ) -> Option<(Tracked, BTreeSet<RepoPath>)> {
-    // A root that is gone, or is no longer a real directory, makes every pending path
-    // look absent, while a capture of it fails.
+    if !cfg!(unix) || root_is_current(target).is_err() {
+        return None;
+    }
     if !fs::symlink_metadata(target.root).is_ok_and(|meta| meta.file_type().is_dir()) {
         return None;
     }
-    // Where the policy file is, so no pending path is listed in its place. Capture
-    // finds it by resolving the policy path, which on a case-insensitive filesystem
-    // matches an entry spelled differently.
+    // The policy file is capture's to read. All the look needs is to know that it is
+    // where and what it was, and to recognise it under any name.
     let policy_at = target.root.join(target.policy.as_str());
-    let policy_file = match tracked.snapshot.policy() {
-        Some(_) => Some(fs::canonicalize(&policy_at).ok()?),
-        None => match fs::symlink_metadata(&policy_at) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-            // A policy file appeared (or cannot be examined): capture decides.
-            _ => return None,
-        },
+    let policy_file = match (tracked.snapshot.policy(), fs::symlink_metadata(&policy_at)) {
+        (Some(_), Ok(meta)) if meta.file_type().is_file() && !has_other_names(&meta) => {
+            Some(identity(&meta)?)
+        }
+        (None, Err(e)) if e.kind() == io::ErrorKind::NotFound => None,
+        // Gone, appeared, a symlink, a directory, or hard-linked: capture decides.
+        _ => return None,
     };
     let mut look = Look {
         target,
         tracked,
+        pending,
         policy_file,
         clock,
         listings: BTreeMap::new(),
+        children: tracked_children(&tracked.snapshot),
     };
 
-    let mut cleared: BTreeSet<&[u8]> = BTreeSet::new();
+    let mut cleared: BTreeSet<Vec<u8>> = BTreeSet::new();
     let mut found = Vec::new();
     let mut racy = BTreeSet::new();
-    for path in pending {
+    for probe in pending.probes {
+        match look.excluded(probe)? {
+            Seen::Absent { clear } => {
+                cleared.insert(clear);
+            }
+            Seen::Unchanged => {}
+            // A probe never yields an entry.
+            Seen::Entry { .. } => return None,
+        }
+    }
+    for path in pending.paths {
         match look.at(path)? {
             Seen::Unchanged => {}
-            Seen::Absent => {
-                cleared.insert(path.as_str().as_bytes());
+            Seen::Absent { clear } => {
+                cleared.insert(clear);
             }
             Seen::Entry {
                 entry,
@@ -198,7 +294,7 @@ pub(super) fn paths(
                 }) {
                     return None;
                 }
-                cleared.insert(path.as_str().as_bytes());
+                cleared.insert(path.as_str().as_bytes().to_vec());
                 found.push((
                     CapturedPath::from_bytes(path.as_str().as_bytes()),
                     entry,
@@ -238,64 +334,74 @@ pub(super) fn paths(
     Some((Tracked { snapshot, links }, racy))
 }
 
+/// For every directory, the names of the tracked items directly in it: entries,
+/// excluded directories, and directories that hold either. The root is the empty
+/// path. The policy file is left out: capture finds it by its own rules, and its name
+/// on disk may be spelled differently from the path that was asked for.
+fn tracked_children(snapshot: &ProjectSnapshot) -> BTreeMap<Vec<u8>, BTreeSet<Vec<u8>>> {
+    let mut children: BTreeMap<Vec<u8>, BTreeSet<Vec<u8>>> = BTreeMap::new();
+    for path in snapshot.entries().keys().chain(snapshot.excluded_dirs()) {
+        let bytes = path.to_bytes();
+        let mut start = 0_usize;
+        for (end, _) in bytes
+            .iter()
+            .enumerate()
+            .filter(|&(_, &byte)| byte == b'/')
+            .chain([(bytes.len(), &b'/')])
+        {
+            let dir = bytes[..start.saturating_sub(1)].to_vec();
+            children
+                .entry(dir)
+                .or_default()
+                .insert(bytes[start..end].to_vec());
+            start = end + 1;
+        }
+    }
+    children
+}
+
+/// Where the directory part of a pending path leads.
+enum Reached {
+    /// Every segment is a real directory, listed under exactly that name.
+    Dir(PathBuf),
+    /// The segment `missing` (a path relative to the root) does not exist.
+    Missing { missing: String },
+}
+
 /// The state of one [`paths`] call.
 struct Look<'a> {
     target: &'a Target<'a>,
     tracked: &'a Tracked,
-    /// The resolved policy file, when one is tracked.
-    policy_file: Option<PathBuf>,
+    pending: &'a Pending<'a>,
+    /// Device and inode of the policy file, when one is tracked.
+    policy_file: Option<(u64, u64)>,
     clock: Clock,
-    /// Names in each directory listed so far; `None` for one that does not exist.
-    listings: BTreeMap<PathBuf, Option<BTreeSet<OsString>>>,
+    /// The exact names in each directory listed so far.
+    listings: BTreeMap<PathBuf, BTreeSet<Vec<u8>>>,
+    children: BTreeMap<Vec<u8>, BTreeSet<Vec<u8>>>,
 }
 
 impl Look<'_> {
     /// What a fresh capture would have at `path`, or `None` when only a full capture
     /// can tell.
     fn at(&mut self, path: &RepoPath) -> Option<Seen> {
-        let root = self.target.root;
         let text = path.as_str();
-        // The policy file, or a directory above it: capture reads it by its own rules.
-        let policy = self.target.policy.as_str();
-        if policy == text || is_below(policy, text) {
-            return None;
-        }
-        let full = root.join(text);
-        let (dir, name) = match text.rsplit_once('/') {
-            None => (root.to_path_buf(), text),
-            Some((parent, name)) => {
-                let dir = root.join(parent);
-                match fs::canonicalize(&dir) {
-                    Ok(resolved) if resolved == dir => (dir, name),
-                    // Another spelling of a directory, or a way through a symlink: a
-                    // capture lists nothing here, but the file meant may have changed.
-                    Ok(_) => return None,
-                    Err(e) if is_absence(e.kind()) => return Some(Seen::Absent),
-                    Err(_) => return None,
-                }
-            }
+        let (parent, name) = text.rsplit_once('/').unwrap_or(("", text));
+        let dir = match self.reach(parent)? {
+            Reached::Dir(dir) => dir,
+            Reached::Missing { missing } => return self.absent(&missing),
         };
-        if !self
-            .names(dir)?
-            .is_some_and(|names| names.contains(OsStr::new(name)))
-        {
-            // Not an entry of its directory. If it still resolves, it is another
-            // spelling of one that is.
-            return match fs::symlink_metadata(&full) {
-                Err(e) if is_absence(e.kind()) => Some(Seen::Absent),
-                _ => None,
-            };
+        let full = dir.join(name);
+        if !self.names(&dir)?.contains(name.as_bytes()) {
+            return self.unlisted(&full, text);
         }
         let meta = fs::symlink_metadata(&full).ok()?;
         let file_type = meta.file_type();
         if file_type.is_dir() {
             // Only an excluded directory that is already tracked needs no walk.
-            let key = CapturedPath::from_bytes(text.as_bytes());
-            let excluded = self.target.options.excluded_dir_names.contains(name);
-            return (excluded && self.tracked.snapshot.excluded_dirs().contains(&key))
-                .then_some(Seen::Unchanged);
+            return self.tracked_excluded(text, name).then_some(Seen::Unchanged);
         }
-        if self.policy_file.as_deref() == Some(full.as_path()) {
+        if self.policy_file.is_some() && identity(&meta) == self.policy_file {
             return None;
         }
 
@@ -315,14 +421,20 @@ impl Look<'_> {
                 racy: false,
             });
         };
+        if file_type.is_file() && has_other_names(&meta) {
+            return None;
+        }
+        // An entry that was not captured can become one by a write within the same
+        // timestamp tick, so it is as racy as a captured one.
+        let racy = self.clock.racy(meta.modified());
         if !file_type.is_file() {
-            return Some(unread(grammar, ReadErrorKind::NotRegularFile));
+            return Some(unread(grammar, ReadErrorKind::NotRegularFile, racy));
         }
         match fs::canonicalize(&full) {
-            Ok(resolved) if resolved.starts_with(root) => {}
+            Ok(resolved) if resolved.starts_with(self.target.root) => {}
             // Capture fails with `OutsideRoot` here.
             Ok(_) => return None,
-            Err(e) => return Some(unread(grammar, read_error_kind(e.kind()))),
+            Err(e) => return Some(unread(grammar, read_error_kind(e.kind()), true)),
         }
         let max = self.target.options.max_file_bytes;
         Some(match read_bounded(&full, max) {
@@ -331,37 +443,147 @@ impl Look<'_> {
                 link: None,
                 racy: self.clock.racy(modified),
             },
-            Ok(Bounded::TooLarge) => Seen::Entry {
+            Ok(Bounded::TooLarge(modified)) => Seen::Entry {
                 entry: ProjectEntry::Unread {
                     grammar,
                     reason: UnreadReason::TooLarge,
                 },
                 link: None,
-                racy: false,
+                racy: self.clock.racy(modified),
             },
-            Ok(Bounded::NotRegularFile) => unread(grammar, ReadErrorKind::NotRegularFile),
-            Err(e) => unread(grammar, read_error_kind(e.kind())),
+            Ok(Bounded::NotRegularFile) => unread(grammar, ReadErrorKind::NotRegularFile, true),
+            Err(e) => unread(grammar, read_error_kind(e.kind()), true),
         })
     }
 
-    /// The exact names in `dir`, listed once per call of [`paths`]. The outer `None`
-    /// asks for a full capture; the inner one says there is no such directory.
-    fn names(&mut self, dir: PathBuf) -> Option<Option<&BTreeSet<OsString>>> {
-        if !self.listings.contains_key(&dir) {
-            let names = match fs::read_dir(&dir) {
-                Ok(entries) => Some(
-                    entries
-                        .map(|entry| entry.map(|entry| entry.file_name()))
-                        .collect::<io::Result<BTreeSet<_>>>()
-                        .ok()?,
-                ),
-                Err(e) if is_absence(e.kind()) => None,
-                Err(_) => return None,
-            };
-            self.listings.insert(dir.clone(), names);
+    /// A probe: something was reported below the excluded directory name `path`. It
+    /// is clean only if `path` is a real directory, listed under exactly that name,
+    /// that is already tracked as excluded. If nothing is there, nothing is listed.
+    fn excluded(&mut self, path: &RepoPath) -> Option<Seen> {
+        let text = path.as_str();
+        let (parent, name) = text.rsplit_once('/').unwrap_or(("", text));
+        let dir = match self.reach(parent)? {
+            Reached::Dir(dir) => dir,
+            Reached::Missing { missing } => return self.absent(&missing),
+        };
+        let full = dir.join(name);
+        if !self.names(&dir)?.contains(name.as_bytes()) {
+            return self.unlisted(&full, text);
         }
-        self.listings.get(&dir).map(Option::as_ref)
+        let is_dir = fs::symlink_metadata(&full).is_ok_and(|meta| meta.file_type().is_dir());
+        (is_dir && self.tracked_excluded(text, name)).then_some(Seen::Unchanged)
     }
+
+    /// Whether `path`, a directory on disk named `name`, is tracked as excluded.
+    fn tracked_excluded(&self, path: &str, name: &str) -> bool {
+        let key = CapturedPath::from_bytes(path.as_bytes());
+        self.target.options.excluded_dir_names.contains(name)
+            && self.tracked.snapshot.excluded_dirs().contains(&key)
+    }
+
+    /// Follows the directory `rel` (empty for the root) down from the root, one exact
+    /// listed name at a time. `None` when a segment is a symlink, a file, another
+    /// spelling of a listed name, or cannot be examined.
+    fn reach(&mut self, rel: &str) -> Option<Reached> {
+        let mut dir = self.target.root.to_path_buf();
+        let mut end = 0;
+        for segment in rel.split('/').filter(|segment| !segment.is_empty()) {
+            end += segment.len() + usize::from(end > 0);
+            let so_far = rel.get(..end)?;
+            let next = dir.join(segment);
+            if !self.names(&dir)?.contains(segment.as_bytes()) {
+                return match fs::symlink_metadata(&next) {
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => Some(Reached::Missing {
+                        missing: so_far.to_owned(),
+                    }),
+                    // It resolves without being listed: another spelling.
+                    _ => None,
+                };
+            }
+            if !fs::symlink_metadata(&next).is_ok_and(|meta| meta.file_type().is_dir()) {
+                return None;
+            }
+            dir = next;
+        }
+        self.children_listed(rel, &dir)?;
+        Some(Reached::Dir(dir))
+    }
+
+    /// A name that is not in the listing of its directory: absent, unless it still
+    /// resolves, in which case it is another spelling of a name that is listed.
+    fn unlisted(&mut self, full: &Path, path: &str) -> Option<Seen> {
+        match fs::symlink_metadata(full) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => self.absent(path),
+            _ => None,
+        }
+    }
+
+    /// `missing` does not exist, and its parent directory was reached and found to
+    /// hold every tracked item it should. So nothing is listed at or below `missing`.
+    fn absent(&mut self, missing: &str) -> Option<Seen> {
+        let (parent, _) = missing.rsplit_once('/').unwrap_or(("", missing));
+        let dir = match parent {
+            "" => self.target.root.to_path_buf(),
+            parent => self.target.root.join(parent),
+        };
+        // `reach` checked the children of the directory it returned; a directory in
+        // which a segment went missing on the way has not been checked yet.
+        self.children_listed(parent, &dir)?;
+        Some(Seen::Absent {
+            clear: missing.as_bytes().to_vec(),
+        })
+    }
+
+    /// Requires every tracked item directly in the directory `rel` to be listed in it
+    /// under its exact name, or to be pending itself. An item that is neither was
+    /// removed, and whatever reported it did not use its name.
+    fn children_listed(&mut self, rel: &str, dir: &Path) -> Option<()> {
+        let Some(children) = self.children.get(rel.as_bytes()) else {
+            return Some(());
+        };
+        let names = match self.listings.get(dir) {
+            Some(names) => names,
+            None => {
+                let names = list(dir)?;
+                self.listings.entry(dir.to_path_buf()).or_insert(names)
+            }
+        };
+        let is_pending = |child: &[u8]| {
+            let Ok(child) = std::str::from_utf8(child) else {
+                return false;
+            };
+            let path = match rel {
+                "" => child.to_owned(),
+                rel => format!("{rel}/{child}"),
+            };
+            RepoPath::new(&path).is_ok_and(|path| {
+                self.pending.paths.contains(&path) || self.pending.probes.contains(&path)
+            })
+        };
+        children
+            .iter()
+            .all(|child| names.contains(child) || is_pending(child))
+            .then_some(())
+    }
+
+    /// The exact names in `dir`, listed once per call of [`paths`]. `None` when the
+    /// directory cannot be listed.
+    fn names(&mut self, dir: &Path) -> Option<&BTreeSet<Vec<u8>>> {
+        if !self.listings.contains_key(dir) {
+            let names = list(dir)?;
+            self.listings.insert(dir.to_path_buf(), names);
+        }
+        self.listings.get(dir)
+    }
+}
+
+/// The names in `dir` as raw bytes, or `None` when it cannot be listed.
+fn list(dir: &Path) -> Option<BTreeSet<Vec<u8>>> {
+    fs::read_dir(dir)
+        .ok()?
+        .map(|entry| entry.map(|entry| entry.file_name().as_encoded_bytes().to_vec()))
+        .collect::<io::Result<_>>()
+        .ok()
 }
 
 /// Every directory above `path`, nearest last: `a` and `a/b` for `a/b/c`.
@@ -369,26 +591,14 @@ fn above(path: &str) -> impl Iterator<Item = &str> {
     path.match_indices('/').map(|(end, _)| &path[..end])
 }
 
-/// Whether `path` is strictly below the directory `dir`.
-fn is_below(path: &str, dir: &str) -> bool {
-    path.strip_prefix(dir)
-        .is_some_and(|rest| rest.starts_with('/'))
-}
-
-/// Errors that mean the path names nothing: it is missing, or a component before the
-/// last is not a directory.
-fn is_absence(kind: io::ErrorKind) -> bool {
-    matches!(kind, io::ErrorKind::NotFound | io::ErrorKind::NotADirectory)
-}
-
-fn unread(grammar: GrammarId, error: ReadErrorKind) -> Seen {
+fn unread(grammar: GrammarId, error: ReadErrorKind, racy: bool) -> Seen {
     Seen::Entry {
         entry: ProjectEntry::Unread {
             grammar,
             reason: UnreadReason::ReadError(error),
         },
         link: None,
-        racy: false,
+        racy,
     }
 }
 
@@ -405,7 +615,8 @@ fn read_error_kind(kind: io::ErrorKind) -> ReadErrorKind {
 enum Bounded {
     /// The bytes, and the modification time of the open file after the read.
     Bytes(Vec<u8>, io::Result<SystemTime>),
-    TooLarge,
+    /// Over the cap, with the modification time after the read.
+    TooLarge(io::Result<SystemTime>),
     NotRegularFile,
 }
 
@@ -423,9 +634,9 @@ fn read_bounded(path: &Path, max: u64) -> io::Result<Bounded> {
     (&file)
         .take(max.saturating_add(1))
         .read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > max {
-        return Ok(Bounded::TooLarge);
-    }
     let modified = file.metadata().and_then(|meta| meta.modified());
+    if bytes.len() as u64 > max {
+        return Ok(Bounded::TooLarge(modified));
+    }
     Ok(Bounded::Bytes(bytes, modified))
 }

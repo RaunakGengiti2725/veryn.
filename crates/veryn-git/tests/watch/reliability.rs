@@ -345,12 +345,12 @@ fn passing_a_cap_degrades_instead_of_growing() {
     assert_eq!(summary(&found.changes), ["~src/app.ts"]);
     assert_eq!(found.reliability, Reliability::Trusted);
 
-    // One poll takes at most its limit and then stops trusting what it has.
+    // One poll takes its limit, finds one event more, and stops trusting what it has.
     for _ in 0..7 {
         rig.changed("a.ts");
     }
     rig.watcher.poll(&mut rig.source);
-    assert_eq!(rig.source.len(), 2);
+    assert_eq!(rig.source.len(), 1);
     assert_eq!(
         rig.watcher.reliability(),
         degraded(DegradedReason::TooManyEvents)
@@ -583,7 +583,7 @@ fn a_root_that_is_gone_or_replaced_is_an_error_not_a_removal() {
                 fs::remove_dir_all(root).unwrap();
                 std::os::unix::fs::symlink(other, root).unwrap();
             },
-            CaptureError::RootNotDirectory,
+            CaptureError::OutsideRoot { path: key("") },
         ),
     ];
     for (break_root, expected) in cases {
@@ -620,9 +620,14 @@ fn sequence_numbers_wrap_without_a_gap() {
     let mut rig = Rig::cold("wrap", &FILES, WatchLimits::default());
     let event = |sequence, event| Sequenced { sequence, event };
     let changed = |rel: &str| SourceEvent::Changed(PathBuf::from(rel));
+    // Events are handed over directly here; the rig's own source is not polled.
+    let reconcile = |watcher: &mut Watcher| watcher.reconcile(later()).unwrap();
     rig.watcher
         .observe(event(u64::MAX - 1, SourceEvent::Started));
-    assert_eq!(rig.reconcile().reliability, Reliability::Trusted);
+    assert_eq!(
+        reconcile(&mut rig.watcher).reliability,
+        Reliability::Trusted
+    );
     rig.watcher.observe(event(u64::MAX, changed("a.ts")));
     rig.watcher.observe(event(0, changed("b.ts")));
     rig.watcher.observe(event(1, changed("c.ts")));
@@ -635,14 +640,14 @@ fn sequence_numbers_wrap_without_a_gap() {
         degraded(DegradedReason::SequenceGap)
     );
     // A start may carry any number and begins a new run.
-    rig.reconcile();
+    reconcile(&mut rig.watcher);
     rig.watcher.observe(event(7, changed("a.ts")));
     assert_eq!(
         rig.watcher.reliability(),
         degraded(DegradedReason::SequenceGap)
     );
     rig.watcher.observe(event(1000, SourceEvent::Started));
-    rig.reconcile();
+    reconcile(&mut rig.watcher);
     rig.watcher.observe(event(1001, changed("a.ts")));
     assert_eq!(rig.watcher.reliability(), Reliability::Trusted);
 }
