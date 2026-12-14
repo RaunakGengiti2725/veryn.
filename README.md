@@ -102,6 +102,7 @@ Coming, with no date promised: prebuilt binaries (the release workflow exists, b
 - Agent hook adapters ([docs/hooks.md](docs/hooks.md)) give advisory context only and do not approve or block edits. They are tested only with simulated events, never with a live agent, and no support for any agent provider is claimed.
 - Unknown is never a pass. A skipped, unsupported or incomplete check is reported as such.
 - veryn. never calls code safe, secure, verified or proven; it reports what one analysis, under one policy and one model, could establish.
+- [docs/limits.md](docs/limits.md) lists every Unknown cause, when it appears and what you can change.
 
 Reports come as a summary (default), JSON (`--format json`, with `--pretty`) and GCC-style diagnostics (`--format gcc`) with one-based lines and UTF-8 byte columns. `veryn analyze` exits `0` when it wrote a report, even when checks are unknown, `1` on invalid input or a runtime error, and `64` on incorrect usage. [docs/diagnostics.md](docs/diagnostics.md) describes the formats.
 
