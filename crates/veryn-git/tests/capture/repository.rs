@@ -6,7 +6,7 @@ use std::io;
 use veryn_git::{GitError, Head, Repository};
 use veryn_store::capture::CaptureError;
 
-use crate::support::{Sandbox, write};
+use crate::support::*;
 
 fn branch(name: &str) -> Option<String> {
     Some(format!("refs/heads/{name}"))
@@ -64,18 +64,7 @@ fn a_linked_worktree_has_its_own_head() {
     let root = sandbox.init("r");
     write(&root, "a.ts", "a");
     sandbox.commit_all(&root, "one");
-    let linked = sandbox.path("linked");
-    sandbox.git(
-        &root,
-        &[
-            "worktree",
-            "add",
-            "-q",
-            "-b",
-            "side",
-            linked.to_str().unwrap(),
-        ],
-    );
+    let linked = linked(&sandbox, &root);
     write(&linked, "b.ts", "b");
     sandbox.commit_all(&linked, "two");
     assert!(fs::symlink_metadata(linked.join(".git")).unwrap().is_file());

@@ -4,15 +4,10 @@ use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::{Arc, Mutex};
 
-use veryn_git::{GitCapture, GitError, Runtime};
+use veryn_git::{GitError, Runtime};
 
-use crate::support::{Sandbox, key, options, policy, socket_at, write};
-
-fn capture(root: &Path) -> Result<GitCapture, GitError> {
-    veryn_git::project(root, &policy(), &options())
-}
+use crate::support::*;
 
 /// Another repository, whose content must never appear in a base.
 fn other(sandbox: &Sandbox) -> PathBuf {
@@ -20,29 +15,6 @@ fn other(sandbox: &Sandbox) -> PathBuf {
     write(&other, "secret.ts", "export const secret = 1;\n");
     sandbox.commit_all(&other, "other");
     other
-}
-
-fn repository(sandbox: &Sandbox) -> PathBuf {
-    let root = sandbox.init("r");
-    write(&root, "src/app.ts", "export const app = 1;\n");
-    sandbox.commit_all(&root, "tree");
-    root
-}
-
-fn linked(sandbox: &Sandbox, root: &Path) -> PathBuf {
-    let linked = sandbox.path("linked");
-    sandbox.git(
-        root,
-        &[
-            "worktree",
-            "add",
-            "-q",
-            "-b",
-            "side",
-            linked.to_str().unwrap(),
-        ],
-    );
-    linked
 }
 
 #[test]
@@ -87,9 +59,9 @@ fn a_rewritten_commondir_is_refused() {
         format!("{}\n", other.join(".git").display()),
     );
     // Refused by the inspection alone: git is not asked.
-    let (result, ran) = counted(&root);
+    let (result, ran) = traced(&root, Runtime::from_environment());
     assert_eq!(result.unwrap_err(), GitError::ExternalGitDir);
-    assert_eq!(ran, 0);
+    assert_eq!(ran.len(), 0);
 }
 
 #[test]
@@ -209,18 +181,6 @@ fn a_submodule_worktree_is_not_a_capture_root() {
     assert!(capture(&root).is_ok());
 }
 
-/// Captures and returns the result with the number of git processes started.
-fn counted(root: &Path) -> (Result<GitCapture, GitError>, usize) {
-    let spawned = Arc::new(Mutex::new(Vec::new()));
-    let runtime = Runtime {
-        spawned: Some(Arc::clone(&spawned)),
-        ..Runtime::from_environment()
-    };
-    let result = veryn_git::project_with(root, &policy(), &options(), &runtime);
-    let count = spawned.lock().unwrap().len();
-    (result, count)
-}
-
 /// The victim: a repository with `secret.ts`, its objects packed.
 fn victim(sandbox: &Sandbox) -> PathBuf {
     let victim = other(sandbox);
@@ -246,15 +206,15 @@ fn refused(label: &str, expected: GitError, plant: &dyn Fn(&Path, &Path)) {
     let root = sandbox.init("r");
     write(&root, "own.ts", "export const own = 1;\n");
     sandbox.commit_all(&root, "own");
-    let (clean, ran) = counted(&root);
-    assert!(clean.is_ok() && ran > 0);
+    let (clean, ran) = traced(&root, Runtime::from_environment());
+    assert!(clean.is_ok() && !ran.is_empty());
 
     plant(&root.join(".git"), &victim.join(".git"));
-    let (result, ran) = counted(&root);
+    let (result, ran) = traced(&root, Runtime::from_environment());
     // An error, so no base exists that could hold `secret.ts`; and git never read
     // the other repository, because it never ran.
     assert_eq!(result.unwrap_err(), expected, "{label}");
-    assert_eq!(ran, 0, "{label}");
+    assert_eq!(ran.len(), 0, "{label}");
 }
 
 /// The reported case: the pack directory and a branch ref are symlinks into another
@@ -386,14 +346,14 @@ fn a_back_pointer_that_names_something_else_is_refused() {
     ];
     for text in variants {
         fs::write(&pointer, &text).unwrap();
-        let (result, ran) = counted(&linked);
+        let (result, ran) = traced(&linked, Runtime::from_environment());
         assert_eq!(
             result.unwrap_err(),
             GitError::ExternalGitDir,
             "{:.60?}",
             text
         );
-        assert_eq!(ran, 0);
+        assert_eq!(ran.len(), 0);
     }
     fs::write(&pointer, genuine).unwrap();
     assert!(capture(&linked).is_ok());
@@ -509,14 +469,14 @@ fn links_in_a_linked_worktree_directory_are_refused_where_git_reads() {
 
     let refused = |target: &Path, link: &Path| {
         relink(target, link);
-        let (result, ran) = counted(&linked);
+        let (result, ran) = traced(&linked, Runtime::from_environment());
         assert_eq!(
             result.unwrap_err(),
             GitError::ExternalGitDir,
             "{}",
             link.display()
         );
-        assert_eq!(ran, 0, "{}", link.display());
+        assert_eq!(ran.len(), 0, "{}", link.display());
         fs::remove_file(link).unwrap();
     };
     refused(&other.join(".git/HEAD"), &admin.join("HEAD"));
@@ -541,9 +501,9 @@ fn a_wrong_linked_layout_is_refused_before_git_runs() {
     let admin = root.join(".git/worktrees/linked");
     let pointer = fs::read_to_string(linked.join(".git")).unwrap();
     let refused = |what: &str| {
-        let (result, ran) = counted(&linked);
+        let (result, ran) = traced(&linked, Runtime::from_environment());
         assert_eq!(result.unwrap_err(), GitError::ExternalGitDir, "{what}");
-        assert_eq!(ran, 0, "{what}");
+        assert_eq!(ran.len(), 0, "{what}");
     };
 
     // The administrative directory is not below a directory named `worktrees`.
@@ -581,7 +541,7 @@ fn an_unlistable_directory_is_named() {
         let path = root.join(".git").join(directory);
         fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
         let listable = fs::read_dir(&path).is_ok();
-        let (result, ran) = counted(&root);
+        let (result, ran) = traced(&root, Runtime::from_environment());
         fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
         if listable {
             // Running as a user the mode does not stop (root): nothing to observe.
@@ -593,7 +553,7 @@ fn an_unlistable_directory_is_named() {
                 path: directory.to_owned()
             }
         );
-        assert_eq!(ran, 0);
+        assert_eq!(ran.len(), 0);
     }
     // A socket in a directory that is walked is named the same way.
     let socket = root.join(".git/refs/heads/socket");
@@ -633,14 +593,14 @@ fn a_symlink_inside_reftable_is_refused() {
         root.join(".git/reftable/extra.ref"),
     )
     .unwrap();
-    let (result, ran) = counted(&root);
+    let (result, ran) = traced(&root, Runtime::from_environment());
     assert_eq!(result.unwrap_err(), GitError::ExternalGitDir);
-    assert_eq!(ran, 0);
+    assert_eq!(ran.len(), 0);
     fs::remove_file(root.join(".git/reftable/extra.ref")).unwrap();
 
     fs::rename(root.join(".git/reftable"), sandbox.path("moved-reftable")).unwrap();
     symlink(sandbox.path("moved-reftable"), root.join(".git/reftable")).unwrap();
-    let (result, ran) = counted(&root);
+    let (result, ran) = traced(&root, Runtime::from_environment());
     assert_eq!(result.unwrap_err(), GitError::ExternalGitDir);
-    assert_eq!(ran, 0);
+    assert_eq!(ran.len(), 0);
 }

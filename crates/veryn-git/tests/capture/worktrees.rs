@@ -1,36 +1,11 @@
 //! Linked worktrees, detached `HEAD`, submodules and nested repositories.
 
 use std::fs;
-use std::path::Path;
 
 use veryn_core::snapshot::ProjectEntry;
-use veryn_git::{GitCapture, Head};
+use veryn_git::Head;
 
-use crate::support::{Sandbox, assert_same, directory, key, options, policy, write};
-
-fn checked(root: &Path) -> GitCapture {
-    let captured = veryn_git::project(root, &policy(), &options()).unwrap();
-    assert_same(captured.snapshot(), &directory(root));
-    assert_same(
-        &captured.overlay().apply(captured.base()).unwrap(),
-        captured.snapshot(),
-    );
-    captured
-}
-
-fn paths<'a>(
-    paths: impl IntoIterator<Item = &'a veryn_core::snapshot::CapturedPath>,
-) -> Vec<&'a str> {
-    paths.into_iter().map(|path| path.as_str()).collect()
-}
-
-fn text<'a>(captured: &'a GitCapture, path: &str) -> &'a str {
-    captured.snapshot().entries()[&key(path)]
-        .source()
-        .unwrap()
-        .text()
-        .unwrap()
-}
+use crate::support::*;
 
 /// A linked worktree is captured from its own `HEAD` and its own files. Its `.git` is
 /// a file, listed like any other entry and never a difference.
@@ -41,18 +16,7 @@ fn a_linked_worktree_is_captured_from_its_own_head_and_files() {
     write(&root, "policy.toml", "");
     write(&root, "src/app.ts", "export const where = 'main';\n");
     sandbox.commit_all(&root, "main");
-    let linked = sandbox.path("linked");
-    sandbox.git(
-        &root,
-        &[
-            "worktree",
-            "add",
-            "-q",
-            "-b",
-            "side",
-            linked.to_str().unwrap(),
-        ],
-    );
+    let linked = linked(&sandbox, &root);
     write(&linked, "src/app.ts", "export const where = 'side';\n");
     write(&linked, "src/side.ts", "export const side = 1;\n");
     sandbox.commit_all(&linked, "side");

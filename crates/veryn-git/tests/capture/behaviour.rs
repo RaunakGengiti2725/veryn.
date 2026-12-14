@@ -7,41 +7,10 @@ use std::path::{Path, PathBuf};
 
 use veryn_core::snapshot::project::UnreadReason;
 use veryn_core::snapshot::{ProjectEntry, ReadErrorKind};
-use veryn_git::{GitCapture, GitError, Head, Replacement, Repository};
+use veryn_git::{GitError, Head, Replacement, Repository};
 use veryn_store::capture::ProjectOptions;
 
-use crate::support::{Sandbox, assert_same, directory, grammar, key, options, policy, write};
-
-/// Captures `root` and checks what holds for every capture.
-fn checked(root: &Path) -> GitCapture {
-    let captured = veryn_git::project(root, &policy(), &options()).unwrap();
-    assert_same(captured.snapshot(), &directory(root));
-    assert_same(
-        &captured.overlay().apply(captured.base()).unwrap(),
-        captured.snapshot(),
-    );
-    captured
-}
-
-fn replaced(captured: &GitCapture) -> Vec<&str> {
-    let paths = captured.overlay().replacements().keys();
-    paths.map(|path| path.as_str()).collect()
-}
-
-fn tombstones(captured: &GitCapture) -> Vec<&str> {
-    let paths = captured.overlay().tombstones().iter();
-    paths.map(|path| path.as_str()).collect()
-}
-
-fn base_text<'a>(captured: &'a GitCapture, path: &str) -> &'a str {
-    let entry = &captured.base().entries()[&key(path)];
-    entry.source().unwrap().text().unwrap()
-}
-
-fn text<'a>(captured: &'a GitCapture, path: &str) -> &'a str {
-    let entry = &captured.snapshot().entries()[&key(path)];
-    entry.source().unwrap().text().unwrap()
-}
+use crate::support::*;
 
 fn repository(sandbox: &Sandbox) -> PathBuf {
     let root = sandbox.init("r");
@@ -310,29 +279,6 @@ fn a_root_with_a_space_or_behind_a_symlink() {
     assert_eq!(Repository::open(&link).unwrap().root(), root);
 }
 
-/// Writes a tree object from `ls-tree` style records.
-fn mktree(sandbox: &Sandbox, root: &Path, records: &str) -> String {
-    let output = sandbox.git_with_input(root, &["mktree", "-z", "--missing"], records.as_bytes());
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    String::from_utf8(output.stdout).unwrap().trim().to_owned()
-}
-
-fn blob(sandbox: &Sandbox, root: &Path, contents: &[u8]) -> String {
-    let output = sandbox.git_with_input(root, &["hash-object", "-w", "--stdin"], contents);
-    assert!(output.status.success());
-    String::from_utf8(output.stdout).unwrap().trim().to_owned()
-}
-
-/// Commits `tree` on `main` without touching the worktree.
-fn commit_tree(sandbox: &Sandbox, root: &Path, tree: &str) {
-    let commit = sandbox.git(root, &["commit-tree", tree, "-m", "crafted"]);
-    sandbox.git(root, &["update-ref", "refs/heads/main", commit.trim()]);
-}
-
 /// A committed symlink whose text is longer than the bound: listed, with no text, and
 /// its blob is not read into the capture.
 ///
@@ -350,7 +296,7 @@ fn a_committed_symlink_over_the_text_bound_has_no_text() {
     let tree = mktree(
         &sandbox,
         &root,
-        &format!("120000 blob {at}\tat.ts\0120000 blob {over}\tover.ts\0"),
+        format!("120000 blob {at}\tat.ts\0120000 blob {over}\tover.ts\0"),
     );
     commit_tree(&sandbox, &root, &tree);
 
@@ -437,7 +383,7 @@ fn a_gitlink_named_like_an_excluded_directory() {
     let tree = mktree(
         &sandbox,
         &root,
-        &format!(
+        format!(
             "100644 blob {app}\tapp.ts\0160000 commit {commit}\tnode_modules\0160000 commit {commit}\ttarget\0160000 commit {commit}\tvendor\0"
         ),
     );

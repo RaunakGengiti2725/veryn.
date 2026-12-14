@@ -2,43 +2,11 @@
 
 use std::fs::{self, File};
 use std::os::unix::fs::{MetadataExt, symlink};
-use std::path::Path;
 
 use veryn_core::snapshot::{ProjectEntry, Route};
 use veryn_git::{GitCapture, Replacement};
 
-use crate::support::{Sandbox, assert_same, directory, grammar, key, options, policy, write};
-
-/// Captures `root` and checks what must hold for every capture: the snapshot is
-/// directory capture of the worktree, and the overlay applied to the base gives it
-/// back.
-fn checked(root: &Path) -> GitCapture {
-    let captured = veryn_git::project(root, &policy(), &options()).unwrap();
-    assert_same(captured.snapshot(), &directory(root));
-    assert_same(
-        &captured.overlay().apply(captured.base()).unwrap(),
-        captured.snapshot(),
-    );
-    captured
-}
-
-fn replaced(captured: &GitCapture) -> Vec<&str> {
-    let paths = captured.overlay().replacements().keys();
-    paths.map(|path| path.as_str()).collect()
-}
-
-fn tombstones(captured: &GitCapture) -> Vec<&str> {
-    let paths = captured.overlay().tombstones().iter();
-    paths.map(|path| path.as_str()).collect()
-}
-
-fn text<'a>(captured: &'a GitCapture, path: &str) -> &'a str {
-    captured.snapshot().entries()[&key(path)]
-        .source()
-        .unwrap()
-        .text()
-        .unwrap()
-}
+use crate::support::*;
 
 fn replacement_text<'a>(captured: &'a GitCapture, path: &str) -> &'a str {
     let Replacement::Entry { entry, link: None } = &captured.overlay().replacements()[&key(path)]

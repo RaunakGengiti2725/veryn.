@@ -2,49 +2,13 @@
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use veryn_core::snapshot::project::InvalidPathReason;
 use veryn_core::snapshot::{CapturedPath, ProjectEntry};
-use veryn_git::{GitCapture, GitError};
+use veryn_git::GitError;
 
-use crate::support::{Sandbox, assert_same, directory, key, options, policy, write};
-
-fn capture(root: &Path) -> Result<GitCapture, GitError> {
-    veryn_git::project(root, &policy(), &options())
-}
-
-/// Writes a tree object from `ls-tree` style lines and returns its name. `mktree`
-/// checks nothing about the names, which is what these tests need.
-fn mktree(sandbox: &Sandbox, root: &Path, records: &[u8]) -> String {
-    let output = sandbox.git_with_input(root, &["mktree", "-z"], records);
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    String::from_utf8(output.stdout).unwrap().trim().to_owned()
-}
-
-/// Makes `tree` the tree of a new commit and points `main` at it, leaving the
-/// worktree alone.
-fn commit_tree(sandbox: &Sandbox, root: &Path, tree: &str) {
-    let commit = sandbox.git(root, &["commit-tree", tree, "-m", "crafted"]);
-    sandbox.git(root, &["update-ref", "refs/heads/main", commit.trim()]);
-}
-
-fn blob(sandbox: &Sandbox, root: &Path, contents: &[u8]) -> String {
-    let output = sandbox.git_with_input(root, &["hash-object", "-w", "--stdin"], contents);
-    assert!(output.status.success());
-    String::from_utf8(output.stdout).unwrap().trim().to_owned()
-}
-
-fn repository(sandbox: &Sandbox) -> PathBuf {
-    let root = sandbox.init("r");
-    write(&root, "src/app.ts", "export const app = 1;\n");
-    sandbox.commit_all(&root, "tree");
-    root
-}
+use crate::support::*;
 
 /// A tree whose path climbs out of the root. Tree paths are never used to open a
 /// file, and a path no checkout could create is refused.
@@ -173,11 +137,6 @@ fn a_tree_path_that_is_not_utf8_is_listed_as_invalid() {
     );
 }
 
-/// The file of a loose object, from its name.
-fn object_file(root: &Path, id: &str) -> PathBuf {
-    root.join(".git/objects").join(&id[..2]).join(&id[2..])
-}
-
 /// Each kind of damage is reported by the layer that meets it: a blob git cannot
 /// size is an unreadable object naming that blob, a tree git cannot list is a failed
 /// listing, and a commit git cannot read is an unreadable `HEAD`.
@@ -186,8 +145,7 @@ fn a_missing_or_corrupt_object_is_an_error() {
     let sandbox = Sandbox::new("corrupt-object");
     let root = repository(&sandbox);
     let damage = |name: &str, expected: &dyn Fn(&GitError) -> bool| {
-        let id = sandbox.git(&root, &["rev-parse", name]);
-        let file = object_file(&root, id.trim());
+        let file = object_file(&sandbox, &root, name);
         let original = fs::read(&file).unwrap();
         fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
         for contents in [
@@ -412,7 +370,7 @@ fn a_missing_object_never_triggers_a_fetch() {
         sandbox.git(&root, &["config", name, value]);
     }
     let id = sandbox.git(&root, &["rev-parse", "HEAD:src/app.ts"]);
-    fs::remove_file(object_file(&root, id.trim())).unwrap();
+    fs::remove_file(object_file(&sandbox, &root, "HEAD:src/app.ts")).unwrap();
 
     let error = capture(&root).unwrap_err();
     assert!(
@@ -502,18 +460,7 @@ fn a_path_that_is_both_a_file_and_a_directory_is_an_error() {
 fn a_tree_that_cannot_form_a_snapshot_is_an_error() {
     let sandbox = Sandbox::new("base-tree");
     let root = repository(&sandbox);
-    let linked = sandbox.path("linked");
-    sandbox.git(
-        &root,
-        &[
-            "worktree",
-            "add",
-            "-q",
-            "-b",
-            "side",
-            linked.to_str().unwrap(),
-        ],
-    );
+    let linked = linked(&sandbox, &root);
     let id = blob(&sandbox, &linked, b"x\n");
     let inner = mktree(
         &sandbox,

@@ -7,14 +7,10 @@ use std::path::Path;
 use veryn_core::id::RepoPath;
 use veryn_core::snapshot::project::{InvalidPathReason, UnreadReason};
 use veryn_core::snapshot::{ProjectEntry, Route};
-use veryn_git::{GitCapture, Head};
+use veryn_git::Head;
 use veryn_store::capture::{self, ProjectOptions};
 
-use crate::support::{Sandbox, assert_same, directory, grammar, key, options, policy, write};
-
-fn git_capture(root: &Path) -> GitCapture {
-    veryn_git::project(root, &policy(), &options()).unwrap()
-}
+use crate::support::*;
 
 /// A mixed tree: nested sources, a policy, a declaration file, an unsupported
 /// language, documentation, metadata, unknown and extensionless names, an excluded
@@ -65,7 +61,7 @@ fn a_clean_checkout_equals_directory_capture() {
     assert_eq!(sandbox.git(&root, &["status", "--porcelain"]), "");
 
     let expected = directory(&root);
-    let captured = git_capture(&root);
+    let captured = checked(&root);
     assert_same(captured.snapshot(), &expected);
     assert_same(captured.base(), &expected);
     assert!(matches!(captured.head(), Head::Commit { .. }));
@@ -123,7 +119,7 @@ fn the_base_is_built_from_objects_not_from_the_worktree() {
             bare_tree.to_str().unwrap(),
         ],
     );
-    let captured = git_capture(&bare_tree);
+    let captured = checked(&bare_tree);
     assert_same(captured.base(), &expected);
     assert_same(captured.snapshot(), &directory(&bare_tree));
     assert_eq!(captured.snapshot().entries().len(), 0);
@@ -151,7 +147,7 @@ fn untracked_and_ignored_files_keep_parity() {
             .contains("?? src/new.ts")
     );
 
-    let captured = git_capture(&root);
+    let captured = checked(&root);
     assert_same(captured.snapshot(), &directory(&root));
     assert_same(captured.base(), &clean);
     for path in ["dist/bundle.js", "src/new.ts"] {
@@ -183,8 +179,8 @@ fn capture_is_deterministic_and_independent_of_enumeration_order() {
     sandbox.commit_all(&root, "tree");
     write(&root, "src/new.ts", "untracked();\n");
 
-    let first = git_capture(&root);
-    let second = git_capture(&root);
+    let first = checked(&root);
+    let second = checked(&root);
     assert_eq!(first, second);
     assert_same(first.snapshot(), second.snapshot());
     assert_same(first.base(), second.base());
@@ -210,7 +206,7 @@ fn capture_is_deterministic_and_independent_of_enumeration_order() {
         sandbox.git(&other, &["add", path]);
     }
     sandbox.commit_all(&other, "same tree");
-    assert_same(git_capture(&other).base(), first.base());
+    assert_same(checked(&other).base(), first.base());
 }
 
 #[test]
@@ -220,7 +216,7 @@ fn an_unborn_head_has_an_empty_base() {
     write(&root, "policy.toml", "");
     write(&root, "src/app.ts", "export {};\n");
 
-    let captured = git_capture(&root);
+    let captured = checked(&root);
     assert!(matches!(captured.head(), Head::Unborn { .. }));
     assert_same(captured.snapshot(), &directory(&root));
     assert_eq!(captured.base().policy(), None);
@@ -243,7 +239,7 @@ fn the_policy_follows_the_rules_of_directory_capture() {
     sandbox.commit_all(&root, "tree");
 
     // No root policy: no-policy mode on both sides.
-    let captured = git_capture(&root);
+    let captured = checked(&root);
     assert_eq!(captured.snapshot().policy(), None);
     assert_same(captured.snapshot(), &directory(&root));
     assert_same(captured.base(), &directory(&root));
@@ -322,7 +318,7 @@ fn a_policy_spelled_in_another_case_keeps_a_clean_checkout_clean() {
     assert_eq!(sandbox.git(&root, &["status", "--porcelain"]), "");
 
     let expected = directory(&root);
-    let captured = git_capture(&root);
+    let captured = checked(&root);
     assert_same(captured.snapshot(), &expected);
     assert_same(captured.base(), &expected);
     assert!(captured.overlay().is_empty(), "{:?}", captured.overlay());
@@ -354,13 +350,13 @@ fn the_base_policy_does_not_depend_on_the_worktree_spelling() {
     write(&root, "policy.toml", "version = 1\n");
     write(&root, "src/app.ts", "export {};\n");
     sandbox.commit_all(&root, "tree");
-    let before = git_capture(&root);
+    let before = checked(&root);
     assert_eq!(&**before.base().policy().unwrap().text(), "version = 1\n");
 
     std::fs::rename(root.join("policy.toml"), root.join("renaming")).unwrap();
     std::fs::rename(root.join("renaming"), root.join("POLICY.TOML")).unwrap();
 
-    let after = git_capture(&root);
+    let after = checked(&root);
     assert_same(after.base(), before.base());
     assert_same(after.snapshot(), &directory(&root));
     assert_same(

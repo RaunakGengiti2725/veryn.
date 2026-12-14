@@ -10,12 +10,13 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use veryn_core::id::RepoPath;
 use veryn_core::snapshot::{CapturedPath, GrammarId, ProjectSnapshot, SourceRoute};
-use veryn_store::capture::{self, ProjectOptions};
+use veryn_git::{GitCapture, GitError, Runtime};
+use veryn_store::capture::{self as store_capture, ProjectOptions};
 
 /// A fresh directory, deleted on drop. Repositories are created below it.
 pub struct Sandbox {
@@ -162,7 +163,7 @@ pub fn key(path: &str) -> CapturedPath {
 
 /// Directory capture of `root`: the oracle every git capture is compared with.
 pub fn directory(root: &Path) -> ProjectSnapshot {
-    capture::project(root, &policy(), &options()).unwrap()
+    store_capture::project(root, &policy(), &options()).unwrap()
 }
 
 /// Asserts two snapshots are the same in every way a consumer can observe.
@@ -216,4 +217,117 @@ pub fn socket_at(path: &Path) -> std::os::unix::net::UnixListener {
         .unwrap_or_else(|e| panic!("cannot bind a socket at {}: {e}", short.display()));
     fs::rename(&short, path).unwrap();
     listener
+}
+
+/// A committed repository with one source file.
+pub fn repository(sandbox: &Sandbox) -> PathBuf {
+    let root = sandbox.init("r");
+    write(&root, "src/app.ts", "export const app = 1;\n");
+    sandbox.commit_all(&root, "tree");
+    root
+}
+
+/// Adds a linked worktree of `root` at `linked`, on a new branch `side`.
+pub fn linked(sandbox: &Sandbox, root: &Path) -> PathBuf {
+    let linked = sandbox.path("linked");
+    let path = linked.to_str().unwrap();
+    sandbox.git(root, &["worktree", "add", "-q", "-b", "side", path]);
+    linked
+}
+
+/// Writes a tree object from `ls-tree -z` style records and returns its name.
+/// `mktree` checks nothing about names or whether the objects exist, which is what
+/// crafted trees need.
+pub fn mktree(sandbox: &Sandbox, root: &Path, records: impl AsRef<[u8]>) -> String {
+    let output = sandbox.git_with_input(root, &["mktree", "-z", "--missing"], records.as_ref());
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).unwrap().trim().to_owned()
+}
+
+pub fn blob(sandbox: &Sandbox, root: &Path, contents: &[u8]) -> String {
+    let output = sandbox.git_with_input(root, &["hash-object", "-w", "--stdin"], contents);
+    assert!(output.status.success());
+    String::from_utf8(output.stdout).unwrap().trim().to_owned()
+}
+
+/// Makes `tree` the tree of a new commit and points `main` at it, leaving the
+/// worktree alone.
+pub fn commit_tree(sandbox: &Sandbox, root: &Path, tree: &str) {
+    let commit = sandbox.git(root, &["commit-tree", tree, "-m", "crafted"]);
+    sandbox.git(root, &["update-ref", "refs/heads/main", commit.trim()]);
+}
+
+/// The file of the loose object `name` (`HEAD:src/app.ts`, `HEAD^{tree}`) resolves to.
+pub fn object_file(sandbox: &Sandbox, root: &Path, name: &str) -> PathBuf {
+    let id = sandbox.git(root, &["rev-parse", name]);
+    let id = id.trim();
+    root.join(".git/objects").join(&id[..2]).join(&id[2..])
+}
+
+pub fn capture(root: &Path) -> Result<GitCapture, GitError> {
+    veryn_git::project(root, &policy(), &options())
+}
+
+/// Captures `root` and checks what must hold for every capture: the snapshot is
+/// directory capture of the worktree, and the overlay applied to the base gives it
+/// back.
+pub fn checked(root: &Path) -> GitCapture {
+    let captured = capture(root).unwrap();
+    assert_same(captured.snapshot(), &directory(root));
+    assert_same(
+        &captured.overlay().apply(captured.base()).unwrap(),
+        captured.snapshot(),
+    );
+    captured
+}
+
+/// Runs a capture and returns its result with the ids of the git processes it
+/// started, after checking that none of them is still there.
+pub fn traced(root: &Path, runtime: Runtime) -> (Result<GitCapture, GitError>, Vec<u32>) {
+    let spawned = Arc::new(Mutex::new(Vec::new()));
+    let runtime = Runtime {
+        spawned: Some(Arc::clone(&spawned)),
+        ..runtime
+    };
+    let result = veryn_git::project_with(root, &policy(), &options(), &runtime);
+    let spawned = spawned.lock().unwrap().clone();
+    for pid in &spawned {
+        let listed = Command::new("ps")
+            .args(["-p", &pid.to_string()])
+            .output()
+            .unwrap();
+        assert!(
+            !listed.status.success(),
+            "git process {pid} was left behind"
+        );
+    }
+    (result, spawned)
+}
+
+pub fn paths<'a>(paths: impl IntoIterator<Item = &'a CapturedPath>) -> Vec<&'a str> {
+    paths.into_iter().map(|path| path.as_str()).collect()
+}
+
+pub fn replaced(captured: &GitCapture) -> Vec<&str> {
+    paths(captured.overlay().replacements().keys())
+}
+
+pub fn tombstones(captured: &GitCapture) -> Vec<&str> {
+    paths(captured.overlay().tombstones())
+}
+
+/// The text of a captured worktree file.
+pub fn text<'a>(captured: &'a GitCapture, path: &str) -> &'a str {
+    let entry = &captured.snapshot().entries()[&key(path)];
+    entry.source().unwrap().text().unwrap()
+}
+
+/// The text of a captured base file.
+pub fn base_text<'a>(captured: &'a GitCapture, path: &str) -> &'a str {
+    let entry = &captured.base().entries()[&key(path)];
+    entry.source().unwrap().text().unwrap()
 }

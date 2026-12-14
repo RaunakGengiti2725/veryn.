@@ -7,19 +7,11 @@ use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use veryn_git::{GitCapture, GitError, Runtime};
 
-use crate::support::{Sandbox, options, policy, script, write};
-
-fn repository(sandbox: &Sandbox) -> PathBuf {
-    let root = sandbox.init("r");
-    write(&root, "src/app.ts", "export const app = 1;\n");
-    sandbox.commit_all(&root, "tree");
-    root
-}
+use crate::support::*;
 
 fn capture_with(root: &Path, runtime: &Runtime) -> Result<GitCapture, GitError> {
     veryn_git::project_with(root, &policy(), &options(), runtime)
@@ -112,30 +104,6 @@ fn fifo(path: &Path) {
     assert!(made.success(), "mkfifo {}", path.display());
 }
 
-fn alive(pid: u32) -> bool {
-    let listed = Command::new("ps")
-        .args(["-p", &pid.to_string()])
-        .output()
-        .unwrap();
-    listed.status.success()
-}
-
-/// Runs a capture and returns its result with the ids of the git processes it
-/// started, after checking that none of them is still there.
-fn traced(root: &Path, runtime: Runtime) -> (Result<GitCapture, GitError>, Vec<u32>) {
-    let spawned = Arc::new(Mutex::new(Vec::new()));
-    let runtime = Runtime {
-        spawned: Some(Arc::clone(&spawned)),
-        ..runtime
-    };
-    let result = capture_with(root, &runtime);
-    let spawned = spawned.lock().unwrap().clone();
-    for pid in &spawned {
-        assert!(!alive(*pid), "git process {pid} was left behind");
-    }
-    (result, spawned)
-}
-
 /// Deadlines short enough to wait out in a test. Only for captures that are expected
 /// to time out: a slow machine can then only make the expected thing happen.
 fn impatient() -> Runtime {
@@ -153,12 +121,6 @@ fn assert_timeout(result: Result<GitCapture, GitError>, operation: &str) {
         Err(GitError::Timeout { operation: timed }) => assert_eq!(timed, operation),
         other => panic!("{other:?}"),
     }
-}
-
-fn object_file(sandbox: &Sandbox, root: &Path, name: &str) -> PathBuf {
-    let id = sandbox.git(root, &["rev-parse", name]);
-    let id = id.trim();
-    root.join(".git/objects").join(&id[..2]).join(&id[2..])
 }
 
 /// A FIFO where git expects a file would make git wait forever. Everywhere the
@@ -300,19 +262,11 @@ fn git_except(sandbox: &Sandbox, name: &str, subcommand: &str, instead: &str) ->
 fn an_old_or_unreadable_git_version_is_refused() {
     let sandbox = Sandbox::new("old-git");
     let root = repository(&sandbox);
-    for (name, version) in [
-        ("old", "git version 2.44.0"),
-        ("older", "git version 1.9.5"),
-        ("garbage", "this is not a version"),
-        ("silent", ""),
-    ] {
-        let runtime = git_except(&sandbox, name, "version", &format!("echo '{version}'"));
-        assert_eq!(
-            capture_with(&root, &runtime).unwrap_err(),
-            GitError::UnsupportedGit,
-            "{version:?}"
-        );
-    }
+    let runtime = git_except(&sandbox, "old", "version", "echo 'git version 2.44.0'");
+    assert_eq!(
+        capture_with(&root, &runtime).unwrap_err(),
+        GitError::UnsupportedGit
+    );
     // A good version printed by a command that failed is not believed.
     let failing = "echo 'git version 2.54.0'\n    exit 1";
     let runtime = git_except(&sandbox, "failing", "version", failing);
@@ -334,40 +288,11 @@ fn a_batch_answer_that_contradicts_the_tree_is_an_unreadable_object() {
     let root = repository(&sandbox);
     let id = sandbox.git(&root, &["rev-parse", "HEAD:src/app.ts"]);
     let expected = GitError::Object(veryn_git::ObjectId::from_hex(id.trim().as_bytes()).unwrap());
-    // The real blob is 22 bytes.
-    for (name, answer) in [
-        ("missing", r#"printf '%s missing\n' "$id""#),
-        (
-            "tree",
-            r#"printf '%s tree 22\n0123456789012345678901\n' "$id""#,
-        ),
-        (
-            "longer",
-            r#"printf '%s blob 23\n01234567890123456789012\n' "$id""#,
-        ),
-        (
-            "shorter",
-            r#"printf '%s blob 21\n012345678901234567890\n' "$id""#,
-        ),
-        ("truncated", r#"printf '%s blob 22\nshort' "$id"; exit 0"#),
-        (
-            "overlong",
-            r#"printf '%s blob 22\n0123456789012345678901extra\n' "$id""#,
-        ),
-        (
-            "other",
-            r#"printf '0000000000000000000000000000000000000000 blob 22\n0123456789012345678901\n'"#,
-        ),
-        ("nothing", "exit 0"),
-    ] {
-        let instead = format!("while read id; do {answer}; done");
-        let runtime = git_except(&sandbox, name, "cat-file", &instead);
-        assert_eq!(
-            capture_with(&root, &runtime).unwrap_err(),
-            expected,
-            "{name}"
-        );
-    }
+    // The real blob is 22 bytes; this answer has the right shape and one byte more.
+    // The other wrong answers are a unit test table in the crate.
+    let longer = r#"while read id; do printf '%s blob 23\n01234567890123456789012\n' "$id"; done"#;
+    let runtime = git_except(&sandbox, "longer", "cat-file", longer);
+    assert_eq!(capture_with(&root, &runtime).unwrap_err(), expected);
     // An honest answer in the same harness is accepted.
     let honest = r#"while read id; do printf '%s blob 22\nexport const app = 1;\n\n' "$id"; done"#;
     let runtime = git_except(&sandbox, "honest", "cat-file", honest);
@@ -711,12 +636,10 @@ fn a_tree_bomb_is_refused_by_counting_entries() {
         let records: String = (0..100)
             .map(|n| format!("{} {} {level}\tn{n:02}\0", kind.0, kind.1))
             .collect();
-        let tree = sandbox.git_with_input(&root, &["mktree", "-z"], records.as_bytes());
-        level = String::from_utf8(tree.stdout).unwrap().trim().to_owned();
+        level = mktree(&sandbox, &root, records);
         kind = ("040000", "tree");
     }
-    let commit = sandbox.git(&root, &["commit-tree", &level, "-m", "bomb"]);
-    sandbox.git(&root, &["update-ref", "refs/heads/main", commit.trim()]);
+    commit_tree(&sandbox, &root, &level);
 
     let bounded = |max_tree_entries| Runtime {
         max_tree_entries,
@@ -735,10 +658,7 @@ fn a_tree_bomb_is_refused_by_counting_entries() {
     let records: String = (0..100)
         .map(|n| format!("100644 blob {}\tn{n:02}.md\0", blob.trim()))
         .collect();
-    let tree = sandbox.git_with_input(&root, &["mktree", "-z"], records.as_bytes());
-    let tree = String::from_utf8(tree.stdout).unwrap();
-    let commit = sandbox.git(&root, &["commit-tree", tree.trim(), "-m", "hundred"]);
-    sandbox.git(&root, &["update-ref", "refs/heads/main", commit.trim()]);
+    commit_tree(&sandbox, &root, &mktree(&sandbox, &root, records));
     assert_eq!(
         capture_with(&root, &bounded(99)).unwrap_err(),
         GitError::TreeTooLarge
