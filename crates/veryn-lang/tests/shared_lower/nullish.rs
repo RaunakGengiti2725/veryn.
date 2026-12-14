@@ -303,7 +303,12 @@ fn optional_gaps() {
         }
     }
     let u = unit(Kotlin, "a?.b()", "");
-    assert!(u.inventory.mapped.mapping_version.is_none());
+    // Kotlin is active with its legacy-admitted table; the safe call still
+    // leaves the mapping incomplete and no body lowers.
+    assert_eq!(
+        u.inventory.mapped.mapping_version,
+        Some(veryn_lang::shared::VERSION)
+    );
     assert!(!u.inventory.mapped.complete && u.bodies.is_empty());
 }
 

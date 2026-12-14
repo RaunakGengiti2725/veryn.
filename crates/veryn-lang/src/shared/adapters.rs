@@ -6,6 +6,7 @@ mod csharp;
 mod go;
 mod java;
 mod javascript;
+mod kotlin;
 mod php;
 mod ruby;
 
@@ -107,6 +108,7 @@ pub fn adapter(grammar: Grammar) -> Option<&'static Adapter> {
                 Grammar::Javascript => javascript::ADAPTER,
                 Grammar::Php => php::ADAPTER,
                 Grammar::Ruby => ruby::ADAPTER,
+                Grammar::Kotlin => kotlin::ADAPTER,
                 _ => return None,
             };
             if candidate.grammar != grammar || private_shape(&candidate) {
@@ -571,7 +573,7 @@ mod tests {
         }],
     };
 
-    // Kotlin is only available through a private adapter here. Its safe
+    // A private Kotlin candidate with the published member row. Its safe
     // navigation token must still reject the member, unlike TS and TSX.
     #[test]
     fn optional_gaps_kotlin() {
@@ -642,7 +644,13 @@ mod tests {
                 assert_ne!(adapter(a.grammar), Some(&a));
                 assert!(private_shape(&a));
             } else {
-                assert!(adapter(a.grammar).is_none());
+                // Kotlin publishes its own five-row table; this private
+                // four-row candidate is neither that table nor valid for it.
+                assert_eq!(a.grammar, Grammar::Kotlin);
+                assert_eq!(adapter(a.grammar), Some(&kotlin::ADAPTER));
+                assert_ne!(adapter(a.grammar), Some(&a));
+                assert!(!private_shape(&a));
+                assert!(validate_adapter(&a).is_err());
             }
             let p = RepoPath::new("demo").unwrap();
             let files = [(a.grammar, &p, bytes.as_bytes())];
