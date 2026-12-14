@@ -4,7 +4,7 @@
 use veryn_core::{
     evidence::UnknownCause,
     id::RepoPath,
-    ir::{Instr, Operand, Terminator},
+    ir::{AllocKind, FunctionIr, Instr, LocalId, Operand, Terminator},
 };
 use veryn_lang::{
     shared::{Kind, MappedUnit, Role, adapter, lower, map, validate_adapter},
@@ -86,6 +86,7 @@ fn javascript_table_equals_admitted_set() {
             ],
         ),
         ("arguments", Kind::Arguments, &[]),
+        ("array", Kind::Arguments, &[]),
         (
             "member_expression",
             Kind::Member,
@@ -412,5 +413,233 @@ fn javascript_negated_condition() {
     assert_eq!(
         ir.block(*else_).unwrap().terminator(),
         &Terminator::Return(None)
+    );
+}
+
+/// Follows plain local copies back to the local that produced the value.
+fn origin(ir: &FunctionIr, mut local: LocalId) -> LocalId {
+    while let Some(src) = ir
+        .blocks()
+        .iter()
+        .flat_map(|b| b.instrs())
+        .find_map(|i| match i {
+            Instr::Assign {
+                dst,
+                src: Operand::Local(src),
+            } if *dst == local => Some(*src),
+            _ => None,
+        })
+    {
+        local = src;
+    }
+    local
+}
+
+/// The elements of the array allocated into `local`, if one is.
+fn array_of(ir: &FunctionIr, local: LocalId) -> Option<&[Operand]> {
+    ir.blocks()
+        .iter()
+        .flat_map(|b| b.instrs())
+        .find_map(|i| match i {
+            Instr::Alloc {
+                dst,
+                kind: AllocKind::Array(elements),
+            } if *dst == origin(ir, local) => Some(elements.as_slice()),
+            _ => None,
+        })
+}
+
+/// The single committed call: its body and its argument locals.
+fn committed_call(l: &lower::Lowered) -> (&FunctionIr, Vec<LocalId>) {
+    let [Some((body, site))] = l.sites.as_slice() else {
+        panic!("{:?} {:?}", l.sites, l.gaps)
+    };
+    let ir = &l.bodies[*body].ir;
+    let Instr::Call { args, .. } = &ir.block(site.block).unwrap().instrs()[site.index as usize]
+    else {
+        panic!("{ir:?}")
+    };
+    let args = args
+        .iter()
+        .map(|a| match a {
+            Operand::Local(local) => *local,
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    (ir, args)
+}
+
+/// Pins a call whose array argument lowers: no gap, two arguments, the first
+/// is the `text` parameter and the second an array of exactly the `id`
+/// parameter (each `[name]` nesting level adds one array).
+fn array_call(src: &str, text: usize, id: usize, depth: usize) {
+    let m = mapped(src);
+    assert!(
+        m.operations
+            .iter()
+            .filter(|o| o.syntax == "array")
+            .all(|o| o.kind == Kind::Arguments),
+        "{src}"
+    );
+    assert!(!m.unsupported.iter().any(|d| d.syntax == "array"), "{src}");
+    let l = lowered(src);
+    assert!(l.gaps.is_empty(), "{src} {:?}", l.gaps);
+    let (ir, args) = committed_call(&l);
+    assert_eq!(args.len(), 2, "{src}");
+    let params = ir.params();
+    assert_eq!(origin(ir, args[0]), params[text], "{src}");
+    let mut value = args[1];
+    for _ in 0..depth {
+        let elements = array_of(ir, value).unwrap_or_else(|| panic!("{src} {ir:?}"));
+        let [Operand::Local(element)] = elements else {
+            panic!("{src} {elements:?}")
+        };
+        value = *element;
+    }
+    assert_eq!(origin(ir, value), params[id], "{src}");
+}
+
+/// Pins a call argument the table does not admit: the node walks to
+/// Unsupported with exactly one UnsupportedConstruct located at it, the
+/// listed records in order, one lowering gap at `gap`, and no committed call.
+fn unsupported_argument(
+    src: &str,
+    node: (&str, std::ops::Range<usize>),
+    records: &str,
+    gap: usize,
+) {
+    let m = mapped(src);
+    let ops = m
+        .operations
+        .iter()
+        .filter(|o| o.syntax == node.0 && o.span == node.1)
+        .collect::<Vec<_>>();
+    assert_eq!(ops.len(), 1, "{src}");
+    assert_eq!(ops[0].kind, Kind::Unsupported, "{src}");
+    let at = m
+        .unsupported
+        .iter()
+        .filter(|d| d.span == ops[0].span && d.location == ops[0].location)
+        .collect::<Vec<_>>();
+    assert_eq!(at.len(), 1, "{src}");
+    assert_eq!(
+        (at[0].syntax.as_str(), at[0].cause),
+        (node.0, UnknownCause::UnsupportedConstruct)
+    );
+    let actual = m
+        .unsupported
+        .iter()
+        .map(|d| format!("{}@{}..{}", d.syntax, d.span.start, d.span.end))
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert_eq!(actual, records, "{src}");
+    assert!(!m.complete, "{src}");
+    let l = lowered(src);
+    let gaps = l
+        .gaps
+        .iter()
+        .map(|g| (g.cause, g.location.offset))
+        .collect::<Vec<_>>();
+    assert_eq!(gaps, [(UnknownCause::UnsupportedConstruct, gap)], "{src}");
+    assert!(l.sites.iter().all(Option::is_none), "{src}");
+    assert!(
+        l.bodies
+            .iter()
+            .flat_map(|b| b.ir.blocks())
+            .flat_map(|b| b.instrs())
+            .all(|i| !matches!(i, Instr::Call { .. } | Instr::Alloc { .. })),
+        "{src}"
+    );
+}
+
+#[test]
+fn javascript_array_argument_lowers() {
+    // The receiver is a parameter or an import, so the call itself resolves.
+    array_call(
+        "function f(pool, text, id) { pool.query(text, [id]); }",
+        1,
+        2,
+        1,
+    );
+    array_call(
+        "import { db } from './db';\nfunction f(text, id) { db.get(text, [id]); }",
+        0,
+        1,
+        1,
+    );
+    array_call("function f(text, id) { query(text, [id,]); }", 0, 1, 1);
+    // A free global receiver keeps its own gap at the receiver, exactly as
+    // `pool.query(text, id)` does without an array; the array adds none.
+    for src in [
+        "function f(text, id) { pool.query(text, [id]); }",
+        "function f(text, id) { pool.query(text, id); }",
+    ] {
+        let m = mapped(src);
+        assert!(m.complete && m.unsupported.is_empty(), "{src}");
+        let l = lowered(src);
+        let gaps = l
+            .gaps
+            .iter()
+            .map(|g| (g.cause, g.location.offset))
+            .collect::<Vec<_>>();
+        assert_eq!(gaps, [(UnknownCause::UnsupportedConstruct, 23)], "{src}");
+        assert_eq!(l.sites, [None], "{src}");
+    }
+}
+
+#[test]
+fn javascript_array_spread_unsupported() {
+    unsupported_argument(
+        "function g(text, ids) { f(text, [...ids]); }",
+        ("array", 32..40),
+        "array@32..40 [@32..33 spread_element@33..39 ...@33..36 ]@39..40",
+        32,
+    );
+}
+
+#[test]
+fn javascript_array_hole_unsupported() {
+    for (src, span, records) in [
+        (
+            "function g(text, id) { f(text, [, id]); }",
+            31..37,
+            "array@31..37 [@31..32 ]@36..37",
+        ),
+        (
+            "function g(text, id) { f(text, [id, , id]); }",
+            31..41,
+            "array@31..41 [@31..32 ]@40..41",
+        ),
+    ] {
+        unsupported_argument(src, ("array", span.clone()), records, span.start);
+    }
+}
+
+#[test]
+fn javascript_array_value_lowers() {
+    let src = "function g(text, id) { const a = [id]; f(text, a); }";
+    let m = mapped(src);
+    assert!(m.complete && m.unsupported.is_empty());
+    let array = m.operations.iter().find(|o| o.syntax == "array").unwrap();
+    assert_eq!((array.kind, array.role), (Kind::Arguments, Role::Value));
+    array_call(src, 0, 1, 1);
+}
+
+#[test]
+fn javascript_nested_array_lowers() {
+    // The generic array check admits any expression element, and the inner
+    // array is itself an admitted row, so it lowers to an array of an array.
+    array_call("function g(text, id) { f(text, [[id]]); }", 0, 1, 2);
+}
+
+#[test]
+fn javascript_object_argument_stays_unsupported() {
+    // Object literals are out of scope: the base outcome, unchanged. The
+    // lowering gap sits at the shorthand property inside the object.
+    unsupported_argument(
+        "function g(text, id) { f(text, {id}); }",
+        ("object", 31..35),
+        "object@31..35 shorthand_property_identifier@32..34",
+        32,
     );
 }
