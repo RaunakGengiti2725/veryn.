@@ -531,14 +531,10 @@ fn pol_res_js_cross_dir_guard_is_not_eum() {
         let after = shared_report(Grammar::Javascript, file, &files[i].1, &restricted, &rules);
         rows.push((states(&as_written), states(&after)));
     }
-    // The shared JavaScript route cannot establish this shape at all today, so
-    // this is a tripwire: the rows are pinned and none is EUM.
-    let shared_unknown = || {
-        TaskState::Unknown(vec![
-            UnknownCause::InterproceduralNotSupported,
-            UnknownCause::UnsupportedConstruct,
-        ])
-    };
+    // The exported functions bind on the shared JavaScript route, but the
+    // route still cannot establish this cross-directory shape, so this is a
+    // tripwire: the rows are pinned and none is EUM.
+    let shared_unknown = || TaskState::Unknown(vec![UnknownCause::UnsupportedConstruct]);
     let row = |f: &str, n: &str| vec![(f.to_owned(), n.to_owned(), shared_unknown())];
     assert_eq!(states(&control), row("src/workspace.js", "renameWorkspace"));
     assert_eq!(

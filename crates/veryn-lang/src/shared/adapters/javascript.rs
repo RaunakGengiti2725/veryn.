@@ -160,10 +160,53 @@ const RULES: &[Rule] = &[
         kind: Kind::Not,
         fields: &[("argument", Role::Value, true)],
     },
+    Rule {
+        node: "try_statement",
+        kind: Kind::Try,
+        fields: &[
+            ("body", Role::Body, true),
+            ("handler", Role::Handler, false),
+            ("finalizer", Role::Finalizer, false),
+        ],
+    },
+    Rule {
+        node: "catch_clause",
+        kind: Kind::Handler,
+        fields: &[
+            ("parameter", Role::Binding, false),
+            ("body", Role::Body, true),
+        ],
+    },
+    Rule {
+        node: "finally_clause",
+        kind: Kind::Transparent,
+        fields: &[("body", Role::Body, true)],
+    },
+    Rule {
+        node: "throw_statement",
+        kind: Kind::Throw,
+        fields: &[],
+    },
+    Rule {
+        node: "for_in_statement",
+        kind: Kind::Loop,
+        fields: &[
+            ("left", Role::Target, true),
+            ("right", Role::Iterable, true),
+            ("body", Role::Body, true),
+        ],
+    },
 ];
 
-const HOOKS: &[Hook] = &[Hook {
-    node: "else_clause",
-    positions: &[(0, Role::Body)],
-    order: Order::Source,
-}];
+const HOOKS: &[Hook] = &[
+    Hook {
+        node: "else_clause",
+        positions: &[(0, Role::Body)],
+        order: Order::Source,
+    },
+    Hook {
+        node: "for_in_statement",
+        positions: &[],
+        order: Order::IterableFirst,
+    },
+];

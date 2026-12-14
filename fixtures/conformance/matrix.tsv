@@ -159,26 +159,26 @@ tree-sitter/java	stable_loop	Failed	verdict Unknown, expected EstablishedUnderMo
 tree-sitter/java	straight	Failed	verdict Unknown, expected EstablishedUnderModel
 tree-sitter/java	wrong_principal	Failed	verdict Unknown, expected StaticCandidate
 tree-sitter/java	wrong_resource	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/javascript	alias	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/javascript	both_arms	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/javascript	distinct_join	Failed	causes ["InterproceduralNotSupported", "UnsupportedConstruct"]
-tree-sitter/javascript	dynamic_call	Failed	causes ["InterproceduralNotSupported", "UnsupportedConstruct"]
-tree-sitter/javascript	failure_exits	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/javascript	failure_swallowed	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/javascript	imported_check	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/javascript	loader_equal	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/javascript	loader_other	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/javascript	loop_rebound	Failed	causes ["InterproceduralNotSupported", "UnsupportedConstruct"]
-tree-sitter/javascript	one_arm	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/javascript	rebound	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/javascript	shadowed_check	Failed	causes ["InterproceduralNotSupported", "UnsupportedConstruct"]
-tree-sitter/javascript	sql_key	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/javascript	sql_nonliteral	Failed	causes ["InterproceduralNotSupported", "UnsupportedConstruct"]
-tree-sitter/javascript	sql_wrong_key	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/javascript	stable_loop	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/javascript	straight	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/javascript	wrong_principal	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/javascript	wrong_resource	Failed	verdict Unknown, expected StaticCandidate
+tree-sitter/javascript	alias	Passed	proof at the bound checker
+tree-sitter/javascript	both_arms	Passed	proof at the bound checker
+tree-sitter/javascript	distinct_join	Passed	exact causes
+tree-sitter/javascript	dynamic_call	Failed	paired controls not passed: shadowed_check (round 2)
+tree-sitter/javascript	failure_exits	Passed	proof at the bound checker
+tree-sitter/javascript	failure_swallowed	Passed	definite missing-step witness
+tree-sitter/javascript	imported_check	Failed	proof origin is not the bound checker
+tree-sitter/javascript	loader_equal	Failed	verdict StaticCandidate, expected EstablishedUnderModel
+tree-sitter/javascript	loader_other	Failed	paired controls not passed: loader_equal
+tree-sitter/javascript	loop_rebound	Passed	exact causes
+tree-sitter/javascript	one_arm	Passed	definite missing-step witness
+tree-sitter/javascript	rebound	Passed	definite missing-step witness
+tree-sitter/javascript	shadowed_check	Failed	paired controls not passed: imported_check
+tree-sitter/javascript	sql_key	Passed	proof at the bound checker
+tree-sitter/javascript	sql_nonliteral	Passed	exact causes
+tree-sitter/javascript	sql_wrong_key	Passed	definite missing-step witness
+tree-sitter/javascript	stable_loop	Passed	proof at the bound checker
+tree-sitter/javascript	straight	Passed	proof at the bound checker
+tree-sitter/javascript	wrong_principal	Passed	definite missing-step witness
+tree-sitter/javascript	wrong_resource	Passed	definite missing-step witness
 tree-sitter/kotlin	alias	NotRun	adapter not connected to the conformance harness
 tree-sitter/kotlin	both_arms	NotRun	adapter not connected to the conformance harness
 tree-sitter/kotlin	distinct_join	NotRun	adapter not connected to the conformance harness
@@ -407,7 +407,7 @@ lane tree-sitter/dart: Passed=0 Failed=0 Unsupported=0 NotRun=20
 lane tree-sitter/elixir: Passed=0 Failed=0 Unsupported=0 NotRun=20
 lane tree-sitter/go: Passed=0 Failed=20 Unsupported=0 NotRun=0
 lane tree-sitter/java: Passed=0 Failed=20 Unsupported=0 NotRun=0
-lane tree-sitter/javascript: Passed=0 Failed=20 Unsupported=0 NotRun=0
+lane tree-sitter/javascript: Passed=15 Failed=5 Unsupported=0 NotRun=0
 lane tree-sitter/kotlin: Passed=0 Failed=0 Unsupported=0 NotRun=20
 lane tree-sitter/lua: Passed=0 Failed=0 Unsupported=0 NotRun=20
 lane tree-sitter/php: Passed=0 Failed=20 Unsupported=0 NotRun=0
@@ -419,4 +419,4 @@ lane tree-sitter/swift: Passed=0 Failed=0 Unsupported=0 NotRun=20
 lane tree-sitter/tsx: Passed=15 Failed=5 Unsupported=0 NotRun=0
 lane tree-sitter/typescript: Passed=15 Failed=5 Unsupported=0 NotRun=0
 lane oxc/typescript: Passed=18 Failed=2 Unsupported=0 NotRun=0
-total 400: Passed=61 Failed=137 Unsupported=2 NotRun=200
+total 400: Passed=76 Failed=122 Unsupported=2 NotRun=200
