@@ -371,9 +371,11 @@ fn inert_conformance_files() {
             .collect();
         assert_eq!(declarations, [None, Some(17)]);
         assert_eq!(defs.len(), 20);
-        // Python: the module-level writes in cases.py still taint every
-        // function except owners 16 and 17; distinct_join's (owner 18)
-        // conditional assignments are confined to it and no longer gap 17. TypeScript: a function-local declaration
+        // Python: a bare except-type read of an import (`except
+        // AccessDenied:`) is no longer an escape of its module, so the
+        // Python functions are no longer gapped through the module; only
+        // the two try statements (owners 4 and 13) and distinct_join's
+        // (owner 18) conditional assignments gap their own functions. TypeScript: a function-local declaration
         // of the guard name stays local and a subscript callee is owned by its
         // function, so no function is gapped and only the module-level gap
         // remains. TSX matches TypeScript: its inert JSX banner is a value
@@ -381,7 +383,7 @@ fn inert_conformance_files() {
         // (cases.tsx line 120) no longer gaps and its three calls (38 to
         // 40) are mapped.
         let missing: &[usize] = match g {
-            Python => &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 18, 19],
+            Python => &[4, 13, 18],
             _ => &[],
         };
         assert_eq!(u.gaps.len(), missing.len() + 1);
@@ -391,8 +393,12 @@ fn inert_conformance_files() {
         }
         let lowered: Vec<usize> = (0..u.inventory.mapped.index.calls.len()).collect();
         let expected: &[usize] = if g == Python {
-            // dynamic_call (36, 37) and shadowed_check (38 to 40).
-            &[36, 37, 38, 39, 40]
+            // Every site but those of the gapped owners 4 (9, 10), 13 (28,
+            // 29) and 18 (41 to 43).
+            &[
+                0, 1, 2, 3, 4, 5, 6, 7, 8, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24,
+                25, 26, 27, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 44, 45,
+            ]
         } else {
             &lowered
         };

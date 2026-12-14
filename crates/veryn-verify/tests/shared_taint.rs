@@ -719,3 +719,196 @@ fn reach_tsx_intrinsic_value_keeps_straight() {
         );
     }
 }
+
+const PY_EXCEPT_HEAD: &str = "from docflow.auth import AccessDenied, require_publisher
+from docflow.store import db, pick, publish, registry
+
+
+def straight(user, doc):
+    require_publisher(user, doc)
+    publish(doc)
+";
+
+/// `failure_exits` as in the conformance corpus, with its except type
+/// replaced by `ty`.
+fn exits(ty: &str) -> String {
+    format!(
+        "
+
+def failure_exits(user, doc):
+    try:
+        require_publisher(user, doc)
+    except {ty}:
+        return
+    publish(doc)
+"
+    )
+}
+
+/// The head plus `body`, with `straight` and every function named in
+/// `entries` as entrypoints.
+fn except_run(body: &str, entries: &[&str]) -> Out {
+    let mut all = vec!["straight"];
+    all.extend_from_slice(entries);
+    run(Python, &format!("{PY_EXCEPT_HEAD}{body}"), &all)
+}
+
+/// The corpus verdict for tree-sitter/python failure_exits and
+/// failure_swallowed: the Python try statement is a gap confined to its own
+/// function (matrix.tsv: "verdict Unknown, expected ...").
+fn assert_try_gap(out: &Out, function: &str) {
+    assert!(!out.proves(function), "{function}");
+    assert_eq!(
+        causes(out, function),
+        vec![Cause::UnsupportedConstruct],
+        "{function}"
+    );
+}
+
+/// `straight` keeps the shared head's file-level outcome for a blocked
+/// guard module.
+fn assert_blocked(out: &Out, why: &str) {
+    assert!(!out.proves("straight"), "{why}");
+    assert_eq!(
+        causes(out, "straight"),
+        vec![Cause::UnsupportedConstruct],
+        "{why}"
+    );
+}
+
+#[test]
+fn except_type_import_keeps_straight() {
+    let out = except_run(&exits("AccessDenied"), &["failure_exits"]);
+    assert_eq!(out.state("straight"), &PROOF);
+    assert_try_gap(&out, "failure_exits");
+}
+
+#[test]
+fn except_type_as_binding_keeps_straight() {
+    let out = except_run(&exits("AccessDenied as err"), &["failure_exits"]);
+    assert_eq!(out.state("straight"), &PROOF);
+    assert_try_gap(&out, "failure_exits");
+}
+
+#[test]
+fn except_type_tuple_keeps_straight() {
+    for ty in [
+        "(AccessDenied, KeyError)",
+        "(AccessDenied,)",
+        "(AccessDenied)",
+    ] {
+        let out = except_run(&exits(ty), &["failure_exits"]);
+        assert_eq!(out.state("straight"), &PROOF, "{ty}");
+        assert_try_gap(&out, "failure_exits");
+    }
+}
+
+/// The packet expected StaticCandidate for `failure_swallowed`; the shared
+/// route measures the same Unknown as the corpus row (the try statement is
+/// a function-local gap). It is never proved either way.
+#[test]
+fn except_swallowed_never_proves() {
+    let body = "
+
+def failure_swallowed(user, doc):
+    try:
+        require_publisher(user, doc)
+    except AccessDenied:
+        pass
+    publish(doc)
+";
+    let out = except_run(body, &["failure_swallowed"]);
+    assert_eq!(out.state("straight"), &PROOF);
+    assert_try_gap(&out, "failure_swallowed");
+}
+
+#[test]
+fn except_type_guard_name_still_blocks() {
+    for ty in ["require_publisher", "(AccessDenied, require_publisher)"] {
+        let out = except_run(&exits(ty), &["failure_exits"]);
+        assert_blocked(&out, ty);
+        assert!(!out.proves("failure_exits"), "{ty}");
+    }
+}
+
+#[test]
+fn except_type_alias_still_blocks() {
+    let body = format!("{}\n\nx = AccessDenied\n", exits("AccessDenied"));
+    assert_blocked(&except_run(&body, &["failure_exits"]), "alias");
+    // A call argument is a non-call reference too.
+    let body = format!(
+        "{}\n\ndef h(user):\n    db(AccessDenied)\n",
+        exits("AccessDenied")
+    );
+    assert_blocked(&except_run(&body, &["failure_exits"]), "argument");
+}
+
+#[test]
+fn except_type_attribute_still_blocks() {
+    for (ty, tail) in [
+        ("AccessDenied.Nested", ""),
+        ("auth.AccessDenied", "\nimport docflow.auth as auth\n"),
+    ] {
+        let body = format!("{}{tail}", exits(ty));
+        assert_blocked(&except_run(&body, &["failure_exits"]), ty);
+    }
+}
+
+#[test]
+fn except_type_call_still_blocks() {
+    for ty in ["pick(AccessDenied)", "registry[AccessDenied]"] {
+        assert_blocked(&except_run(&exits(ty), &["failure_exits"]), ty);
+    }
+}
+
+/// `except*` parses as an `except_clause` with a `*` token, but its type has
+/// no `ExceptionType` role and the try statement stays a gap whose text
+/// names the import.
+#[test]
+fn except_group_still_blocks() {
+    let out = except_run(&exits("AccessDenied").replace("except ", "except* "), &[]);
+    assert_blocked(&out, "except*");
+}
+
+#[test]
+fn except_type_rebind_still_blocks() {
+    let body = format!("{}\nAccessDenied = registry\n", exits("AccessDenied"));
+    assert_blocked(&except_run(&body, &["failure_exits"]), "rebind");
+}
+
+/// Controls: an unrelated except type, and the same import with no except
+/// clause at all, leave `straight` proved.
+#[test]
+fn except_type_controls_keep_straight() {
+    let out = except_run(&exits("ValueError"), &["failure_exits"]);
+    assert_eq!(out.state("straight"), &PROOF);
+    let out = except_run(
+        &exits("X").replace(
+            "    except X:\n        return\n",
+            "    finally:\n        pass\n",
+        ),
+        &["failure_exits"],
+    );
+    assert!(!out.text.contains("except"));
+    assert_eq!(out.state("straight"), &PROOF);
+}
+
+/// An except type bound to a parameter of the same spelling is not a read
+/// of the import, so it keeps blocking as before.
+#[test]
+fn except_type_shadowed_name_still_blocks() {
+    let body = exits("AccessDenied").replace(
+        "def failure_exits(user, doc):",
+        "def failure_exits(user, doc, AccessDenied):",
+    );
+    assert_blocked(&except_run(&body, &["failure_exits"]), "parameter");
+}
+
+/// `as require_publisher` binds a function-local name, so `straight` keeps
+/// its module guard, and the handler's function is never proved.
+#[test]
+fn except_as_guard_name_never_proves() {
+    let out = except_run(&exits("Exception as require_publisher"), &["failure_exits"]);
+    assert!(!out.proves("failure_exits"));
+    assert_eq!(out.state("straight"), &PROOF);
+}
