@@ -131,7 +131,12 @@ fn wave1_registry_stays_inactive() {
             // unsupported list (28 before). SH-TAINT: the three subscript
             // callees inside function bodies are owned by their functions and
             // leave it too (13 before); every other count is unchanged.
-            assert_eq!(counts, (1006, 90, 46, 10));
+            // JS-TRY-FOR admits try/catch/finally/throw and for-in/for-of:
+            // the two for-of targets (`_channel`, `item`) now declare and the
+            // ten records from the two try and two loop functions leave the
+            // list (was
+            // (1006, 90, 46, 10)).
+            assert_eq!(counts, (1006, 92, 46, 0));
         } else {
             // The node-local fallback makes PHP member and scoped calls and
             // Ruby do blocks reject only the owner that contains them, so

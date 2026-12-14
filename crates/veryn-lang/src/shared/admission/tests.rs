@@ -135,12 +135,24 @@ const CANDIDATES: &[Adapter] = &[
             "function_declaration" => Function ["name": Name true, "parameters": Parameters true, "body": Body true],
             "formal_parameters" => Parameters,
             "unary_expression" => Not ["argument": Value true],
+            "try_statement" => Try ["body": Body true, "handler": Handler false, "finalizer": Finalizer false],
+            "catch_clause" => Handler ["parameter": Binding false, "body": Body true],
+            "finally_clause" => Transparent ["body": Body true],
+            "throw_statement" => Throw,
+            "for_in_statement" => Loop ["left": Target true, "right": Iterable true, "body": Body true],
         },
-        hooks: &[Hook {
-            node: "else_clause",
-            positions: &[(0, Role::Body)],
-            order: Order::Source,
-        }],
+        hooks: &[
+            Hook {
+                node: "else_clause",
+                positions: &[(0, Role::Body)],
+                order: Order::Source,
+            },
+            Hook {
+                node: "for_in_statement",
+                positions: &[],
+                order: Order::IterableFirst,
+            },
+        ],
     },
     Adapter {
         grammar: Php,
@@ -264,16 +276,11 @@ fn wave1_cross_grammar_productions_rejected() {
                 "await_expression",
                 "binary_expression",
                 "break_statement",
-                "catch_clause",
                 "continue_statement",
-                "finally_clause",
-                "for_in_statement",
                 "for_statement",
                 "function_expression",
                 "method_definition",
                 "ternary_expression",
-                "throw_statement",
-                "try_statement",
                 "while_statement",
             ],
         ),
@@ -343,7 +350,97 @@ fn wave1_cross_grammar_productions_rejected() {
             );
         }
     }
-    assert_eq!(count, 79);
+    // The JavaScript try, catch, finally, throw and for-in/for-of
+    // productions are admitted (79 before).
+    assert_eq!(count, 74);
+}
+
+/// `IterableFirst` is admitted for exactly one wave-1 production: the
+/// JavaScript `for_in_statement` loop, which must carry it. Any other grammar
+/// or JavaScript node with that order is rejected by the order check itself.
+#[test]
+fn admission_rejects_iterable_first_hook_elsewhere() {
+    use super::operands;
+    let hook = |node, order| Hook {
+        node,
+        positions: &[],
+        order,
+    };
+    let rule = |node, kind| Rule {
+        node,
+        kind,
+        fields: &[],
+    };
+    for (g, node, kind) in [
+        (Go, "for_statement", Kind::Loop),
+        (Java, "enhanced_for_statement", Kind::Loop),
+        (Csharp, "foreach_statement", Kind::Loop),
+        (Php, "foreach_statement", Kind::Loop),
+        (Ruby, "for", Kind::Loop),
+        (Javascript, "for_statement", Kind::Loop),
+        (Javascript, "while_statement", Kind::Loop),
+        (Javascript, "for_in_statement", Kind::Block),
+        (Javascript, "statement_block", Kind::Block),
+    ] {
+        let h = hook(node, Order::IterableFirst);
+        assert_eq!(
+            operands(g, &rule(node, kind), Some(&h)),
+            Err("invalid operand order"),
+            "{g:?} {node} {kind:?}"
+        );
+    }
+    let fields: &[Field] = &[
+        ("left", Role::Target, true),
+        ("right", Role::Iterable, true),
+        ("body", Role::Body, true),
+    ];
+    let js = Rule {
+        node: "for_in_statement",
+        kind: Kind::Loop,
+        fields,
+    };
+    let order = |h: Option<&Hook>| operands(Javascript, &js, h);
+    assert_eq!(
+        order(Some(&hook("for_in_statement", Order::IterableFirst))),
+        Ok(())
+    );
+    for o in [Order::Source, Order::ChainedValueFirst] {
+        assert_eq!(
+            order(Some(&hook("for_in_statement", o))),
+            Err("invalid operand order"),
+            "{o:?}"
+        );
+    }
+    // The loop must carry the hook: Source order would bind the target first.
+    assert_eq!(order(None), Err("invalid operand order"));
+    let positioned = Hook {
+        node: "for_in_statement",
+        positions: &[(0, Role::Body)],
+        order: Order::IterableFirst,
+    };
+    assert_eq!(
+        order(Some(&positioned)),
+        Err("missing or unexpected position")
+    );
+    // The same fields under another grammar are not an admitted layout.
+    for g in [Go, Java, Csharp, Php, Ruby] {
+        assert_eq!(
+            operands(
+                g,
+                &js,
+                Some(&hook("for_in_statement", Order::IterableFirst))
+            ),
+            Err("invalid or ambiguous field"),
+            "{g:?}"
+        );
+    }
+    // The published JavaScript table carries exactly that hook.
+    let a = adapter(Javascript).unwrap();
+    assert_eq!(
+        a.hook("for_in_statement"),
+        Some(&hook("for_in_statement", Order::IterableFirst))
+    );
+    assert_eq!(a.rule("for_in_statement").map(|r| r.fields), Some(fields));
 }
 pub(super) fn candidate(g: Grammar) -> &'static Adapter {
     CANDIDATES

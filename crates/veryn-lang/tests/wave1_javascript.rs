@@ -130,6 +130,38 @@ fn javascript_table_equals_admitted_set() {
             Kind::Not,
             &[("argument", Role::Value, true)],
         ),
+        (
+            "try_statement",
+            Kind::Try,
+            &[
+                ("body", Role::Body, true),
+                ("handler", Role::Handler, false),
+                ("finalizer", Role::Finalizer, false),
+            ],
+        ),
+        (
+            "catch_clause",
+            Kind::Handler,
+            &[
+                ("parameter", Role::Binding, false),
+                ("body", Role::Body, true),
+            ],
+        ),
+        (
+            "finally_clause",
+            Kind::Transparent,
+            &[("body", Role::Body, true)],
+        ),
+        ("throw_statement", Kind::Throw, &[]),
+        (
+            "for_in_statement",
+            Kind::Loop,
+            &[
+                ("left", Role::Target, true),
+                ("right", Role::Iterable, true),
+                ("body", Role::Body, true),
+            ],
+        ),
     ];
     let a = adapter(G).unwrap();
     let rows = a
@@ -138,10 +170,13 @@ fn javascript_table_equals_admitted_set() {
         .map(|r| (r.node, r.kind, r.fields))
         .collect::<Vec<_>>();
     assert_eq!(rows, admitted);
-    assert_eq!(a.hooks.len(), 1);
+    assert_eq!(a.hooks.len(), 2);
     assert_eq!(a.hooks[0].node, "else_clause");
     assert_eq!(a.hooks[0].positions, &[(0, Role::Body)]);
     assert_eq!(a.hooks[0].order, veryn_lang::shared::Order::Source);
+    assert_eq!(a.hooks[1].node, "for_in_statement");
+    assert_eq!(a.hooks[1].positions, &[]);
+    assert_eq!(a.hooks[1].order, veryn_lang::shared::Order::IterableFirst);
 }
 
 #[test]

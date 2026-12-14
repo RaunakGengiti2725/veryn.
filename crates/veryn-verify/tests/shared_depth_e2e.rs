@@ -191,7 +191,11 @@ fn shared_depth_sink_in_over_cap_function_is_unknown_in_report() {
             .iter()
             .map(|&g| {
                 let causes = match g {
-                    Grammar::Python | Grammar::Typescript | Grammar::Tsx => {
+                    // JS: the export binds; the cap removes the otherwise lowered publish.
+                    Grammar::Python
+                    | Grammar::Typescript
+                    | Grammar::Tsx
+                    | Grammar::Javascript => {
                         vec![DepthCap, UnsupportedConstruct]
                     }
                     // C#: deep is not bound as an export; potential finds publish without a lowered site.
@@ -200,8 +204,6 @@ fn shared_depth_sink_in_over_cap_function_is_unknown_in_report() {
                     | Grammar::Go
                     // Java: no matching export and no lowered site for the indexed publish.
                     | Grammar::Java
-                    // JS: the export does not bind; the cap removes the otherwise lowered publish.
-                    | Grammar::Javascript
                     // PHP: no matching export and no lowered site for the indexed publish.
                     | Grammar::Php
                     // Ruby: the export does not bind and the indexed publish lacks a lowered site.

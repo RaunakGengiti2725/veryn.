@@ -294,7 +294,7 @@ pub(super) fn build(
     let python = grammar == Grammar::Python;
     if !matches!(
         grammar,
-        Grammar::Python | Grammar::Typescript | Grammar::Tsx
+        Grammar::Python | Grammar::Typescript | Grammar::Tsx | Grammar::Javascript
     ) {
         // This grammar has no export model. The module itself is unsupported.
         if mapped.operations.is_empty() {
