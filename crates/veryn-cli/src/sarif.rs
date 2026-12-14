@@ -9,10 +9,7 @@ use serde_json::{Map, Value, json};
 use std::collections::BTreeSet;
 use veryn_core::{
     evidence::{EvidenceClass, Location},
-    report::{
-        Coverage, Finding, Report,
-        project::{ProjectObligation, ProjectReport},
-    },
+    report::{Coverage, Finding, Report, project::ProjectReport},
     task::{ResolvedClass, TaskState},
 };
 
@@ -398,6 +395,8 @@ pub fn render(report: &Report, pretty: bool) -> String {
 /// applies to each side, so a SARIF run without a gap result is exactly a side that
 /// `veryn diff` calls complete.
 fn incomplete_reasons(report: &ProjectReport) -> BTreeSet<&'static str> {
+    use veryn_core::report::project::ProjectObligation;
+
     let mut incomplete = BTreeSet::new();
     let c = report.coverage();
     let mut flag = |cond: bool, reason| {
