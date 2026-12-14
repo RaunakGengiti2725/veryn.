@@ -109,10 +109,7 @@ fn hostile_hints_are_refused_and_change_nothing() {
     let mut rig = Rig::trusted("hostile", &FILES);
     let root = rig.root().to_path_buf();
     // A file outside the root that a followed `..` would reach.
-    let outside = root.with_file_name(format!(
-        "{}-outside.ts",
-        root.file_name().unwrap().to_str().unwrap()
-    ));
+    let outside = rig.beside("outside.ts");
     fs::write(&outside, "outside\n").unwrap();
     let outside_name = outside.file_name().unwrap().to_str().unwrap().to_owned();
 
@@ -202,7 +199,6 @@ fn hostile_hints_are_refused_and_change_nothing() {
     assert!(found.changes.is_empty());
     assert_eq!(found.reliability, Reliability::Trusted);
     assert_fresh(&rig.watcher);
-    fs::remove_file(&outside).unwrap();
 }
 
 /// A flood of hints costs one full rescan, not memory.

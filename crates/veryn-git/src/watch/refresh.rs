@@ -57,6 +57,12 @@ impl Clock {
 
 /// A cold capture of the root.
 pub(super) fn full(target: &Target<'_>) -> Result<Tracked, CaptureError> {
+    // The root was canonical when the watcher was made. If a symlink has taken its
+    // place, capture would follow it into another directory, while events and hints
+    // are still placed by the old path.
+    if fs::symlink_metadata(target.root).is_ok_and(|meta| meta.file_type().is_symlink()) {
+        return Err(CaptureError::RootNotDirectory);
+    }
     let snapshot = capture::project(target.root, target.policy, target.options)?;
     let links = read_links(target.root, &snapshot);
     Ok(Tracked { snapshot, links })
@@ -144,6 +150,11 @@ pub(super) fn paths(
     pending: &BTreeSet<RepoPath>,
     clock: Clock,
 ) -> Option<(Tracked, BTreeSet<RepoPath>)> {
+    // A root that is gone, or is no longer a real directory, makes every pending path
+    // look absent, while a capture of it fails.
+    if !fs::symlink_metadata(target.root).is_ok_and(|meta| meta.file_type().is_dir()) {
+        return None;
+    }
     // Where the policy file is, so no pending path is listed in its place. Capture
     // finds it by resolving the policy path, which on a case-insensitive filesystem
     // matches an entry spelled differently.

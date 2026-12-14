@@ -46,8 +46,12 @@ pub trait ChangeSource {
     fn next_event(&mut self) -> Option<Sequenced>;
 }
 
-/// A bounded first-in first-out source. Tests script it; a backend would push into it
+/// A bounded first-in first-out source. Tests script it; a backend could push into it
 /// from its callback.
+///
+/// It has no synchronisation of its own: it is a plain value with `&mut` methods. A
+/// backend that pushes from another thread must wrap it (a `Mutex`, or a channel that
+/// feeds it on the watcher's thread).
 ///
 /// It never holds more than its capacity. A push into a full queue replaces the whole
 /// queue with one event that says as much as is still known: the latest
@@ -90,7 +94,8 @@ impl QueueSource {
     }
 
     /// Uses up a sequence number without queuing an event: an event lost on the way,
-    /// which leaves a gap the watcher can see.
+    /// which leaves a gap the watcher can see. Only tests have a use for it.
+    #[doc(hidden)]
     pub fn lose(&mut self) {
         self.take_sequence();
     }

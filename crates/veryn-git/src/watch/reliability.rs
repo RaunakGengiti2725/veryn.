@@ -4,10 +4,12 @@
 /// that reads less than everything.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reliability {
-    /// A full rescan completed, a source is live, and it reported no gap since.
+    /// A full rescan completed, a source is live, and it reported no gap since. This
+    /// says that no loss was signalled, not that the tracked state is fresh.
     Trusted,
     /// A source is live, but something may have been missed since the last full rescan.
-    /// The next reconcile is a full rescan and restores `Trusted`.
+    /// The next reconcile is a full rescan. It restores `Trusted` if it completes, the
+    /// source is still live, and no more racy files are found than may be pending.
     Degraded(DegradedReason),
     /// No full rescan has completed, or no source is live. Every reconcile is a full
     /// rescan, and without a live source the state stays `Unknown` after it.
@@ -37,6 +39,10 @@ pub enum DegradedReason {
     TooManyEvents,
     /// A reconcile was given a time earlier than the previous one.
     ClockWentBackwards,
+    /// As many reconciles in a row as the limit allows were answered without a full
+    /// capture. Nothing was reported lost; this bounds how long a loss that left no
+    /// trace can go unnoticed.
+    StalenessBound,
 }
 
 /// Why a watcher has nothing to build on.

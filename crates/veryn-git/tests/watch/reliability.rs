@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 
 use veryn_core::id::ContentDigest;
 use veryn_git::watch::{
-    ChangeSource, DegradedReason, QueueSource, Reliability, Scan, SourceEvent, UnknownReason,
-    WatchLimits, Watcher,
+    ChangeSource, DegradedReason, QueueSource, Reliability, Scan, Sequenced, SourceEvent,
+    UnknownReason, WatchLimits, Watcher,
 };
 use veryn_store::capture::{CaptureError, PolicyError};
 
@@ -292,10 +292,7 @@ fn relative_and_absolute_event_paths_name_the_same_file() {
     }
 
     // A root given through a symlink: events may use that spelling too.
-    let alias = root.with_file_name(format!(
-        "{}-alias",
-        root.file_name().unwrap().to_str().unwrap()
-    ));
+    let alias = rig.beside("alias");
     std::os::unix::fs::symlink(&root, &alias).unwrap();
     let mut watcher = Watcher::new(&alias, policy(), options(), WatchLimits::default()).unwrap();
     assert_eq!(watcher.root(), root);
@@ -309,7 +306,6 @@ fn relative_and_absolute_event_paths_name_the_same_file() {
     let found = watcher.reconcile(later()).unwrap();
     assert_eq!(found.scan, Scan::Paths(1));
     assert_eq!(summary(&found.changes), ["~src/app.ts"]);
-    fs::remove_file(&alias).unwrap();
 }
 
 #[test]
@@ -472,4 +468,252 @@ fn the_answer_does_not_depend_on_event_order() {
     edit(&three);
     assert_eq!(three.rescan().changes, first.changes);
     assert_eq!(one.watcher.snapshot(), three.watcher.snapshot());
+}
+
+/// A write whose event was lost without a trace is not found by an ordinary
+/// reconcile, but not forever: after the allowed number of reconciles without a full
+/// capture, the next one is a full capture.
+#[test]
+fn a_silent_loss_is_found_when_the_staleness_bound_is_reached() {
+    let limits = WatchLimits {
+        max_trusted_reconciles: 3,
+        ..WatchLimits::default()
+    };
+    let mut rig = Rig::cold("stale", &FILES, limits);
+    rig.source.push(SourceEvent::Started);
+    assert_eq!(rig.reconcile().scan, Scan::Full);
+
+    rig.write("src/app.ts", "export const app = 2;\n");
+    for _ in 0..3 {
+        let quiet = rig.reconcile();
+        assert_eq!(quiet.scan, Scan::Paths(0));
+        assert!(quiet.changes.is_empty());
+        assert_eq!(quiet.reliability, Reliability::Trusted);
+    }
+    let bound = rig.reconcile();
+    assert_eq!(bound.before, degraded(DegradedReason::StalenessBound));
+    assert_eq!(bound.scan, Scan::Full);
+    assert_eq!(summary(&bound.changes), ["~src/app.ts"]);
+    assert_eq!(bound.reliability, Reliability::Trusted);
+    assert_fresh(&rig.watcher);
+
+    // The count starts again after every full capture, and reconciles that read
+    // pending paths count like quiet ones.
+    rig.write("README.md", "lost again\n");
+    rig.write("src/lost.ts", "lost\n");
+    for n in 0..3 {
+        rig.write("src/lib.py", format!("lib = {n}\n"));
+        rig.changed("src/lib.py");
+        let partial = rig.reconcile();
+        assert_eq!(partial.scan, Scan::Paths(1));
+        assert_eq!(summary(&partial.changes), ["~src/lib.py"]);
+    }
+    let bound = rig.reconcile();
+    assert_eq!(bound.scan, Scan::Full);
+    assert_eq!(summary(&bound.changes), ["+src/lost.ts"]);
+    // A rescan asked for by the caller resets the count as well.
+    rig.reconcile();
+    rig.rescan();
+    for _ in 0..3 {
+        assert_eq!(rig.reconcile().scan, Scan::Paths(0));
+    }
+    assert_eq!(rig.reconcile().scan, Scan::Full);
+
+    // A bound of zero: no reconcile is ever answered without a full capture.
+    let always = WatchLimits {
+        max_trusted_reconciles: 0,
+        ..WatchLimits::default()
+    };
+    let mut rig = Rig::cold("stale0", &FILES, always);
+    rig.source.push(SourceEvent::Started);
+    for _ in 0..3 {
+        assert_eq!(rig.reconcile().scan, Scan::Full);
+    }
+}
+
+/// A source that starts again while the watcher is `Trusted` has an unknown past.
+#[test]
+fn a_restart_while_trusted_degrades_and_the_next_reconcile_rescans() {
+    let mut rig = Rig::trusted("restart", &FILES);
+    rig.write("src/app.ts", "export const app = 2;\n");
+    rig.changed("README.md");
+    rig.watcher.poll(&mut rig.source);
+    assert_eq!(rig.watcher.pending().len(), 1);
+    rig.source.push(SourceEvent::Started);
+    rig.watcher.poll(&mut rig.source);
+    assert_eq!(
+        rig.watcher.reliability(),
+        degraded(DegradedReason::SourceStarted)
+    );
+    assert!(rig.watcher.pending().is_empty());
+    let found = rig.reconcile();
+    assert_eq!(found.before, degraded(DegradedReason::SourceStarted));
+    assert_eq!(found.scan, Scan::Full);
+    assert_eq!(summary(&found.changes), ["~src/app.ts"]);
+    assert_eq!(found.reliability, Reliability::Trusted);
+}
+
+/// A root that is gone, or is no longer a real directory, is an error, as it is for a
+/// cold capture. It is never read as "every file was removed".
+#[test]
+fn a_root_that_is_gone_or_replaced_is_an_error_not_a_removal() {
+    let mut rig = Rig::trusted("rootgone", &FILES);
+    let root = rig.root().to_path_buf();
+    let other = rig.beside("other");
+    crate::support::write(&other, "src/app.ts", "another tree\n");
+    let failed = Reliability::Unknown(UnknownReason::RescanFailed);
+    let tracked = rig.watcher.snapshot().unwrap().clone();
+
+    type Break = fn(&std::path::Path, &std::path::Path);
+    let cases: [(Break, CaptureError); 3] = [
+        (
+            |root, _| fs::remove_dir_all(root).unwrap(),
+            CaptureError::Root(std::io::ErrorKind::NotFound),
+        ),
+        (
+            |root, _| {
+                fs::remove_dir_all(root).unwrap();
+                fs::write(root, "a file where the root was\n").unwrap();
+            },
+            CaptureError::RootNotDirectory,
+        ),
+        // A symlink to another directory: a capture would follow it into that tree.
+        (
+            |root, other| {
+                fs::remove_dir_all(root).unwrap();
+                std::os::unix::fs::symlink(other, root).unwrap();
+            },
+            CaptureError::RootNotDirectory,
+        ),
+    ];
+    for (break_root, expected) in cases {
+        assert_eq!(rig.watcher.reliability(), Reliability::Trusted);
+        break_root(&root, &other);
+        // By a look at a pending path, and again by a full rescan.
+        rig.changed("src/app.ts");
+        rig.watcher.poll(&mut rig.source);
+        assert_eq!(rig.watcher.reconcile(later()), Err(expected.clone()));
+        assert_eq!(rig.watcher.reliability(), failed);
+        assert_eq!(rig.watcher.rescan(later()), Err(expected));
+        assert_eq!(rig.watcher.reliability(), failed);
+        assert_eq!(rig.watcher.snapshot(), Some(&tracked));
+
+        if fs::symlink_metadata(&root).is_ok() {
+            fs::remove_file(&root).unwrap();
+        }
+        fs::create_dir(&root).unwrap();
+        for (rel, contents) in FILES {
+            rig.write(rel, contents);
+        }
+        let recovered = rig.reconcile();
+        assert_eq!(recovered.scan, Scan::Full);
+        assert!(recovered.changes.is_empty());
+        assert_eq!(recovered.reliability, Reliability::Trusted);
+    }
+    // The other tree was never written through the symlink's place.
+    assert_eq!(fs::read_dir(other.join("src")).unwrap().count(), 1);
+}
+
+/// Sequence numbers wrap: the event after `u64::MAX` carries zero and is no gap.
+#[test]
+fn sequence_numbers_wrap_without_a_gap() {
+    let mut rig = Rig::cold("wrap", &FILES, WatchLimits::default());
+    let event = |sequence, event| Sequenced { sequence, event };
+    let changed = |rel: &str| SourceEvent::Changed(PathBuf::from(rel));
+    rig.watcher
+        .observe(event(u64::MAX - 1, SourceEvent::Started));
+    assert_eq!(rig.reconcile().reliability, Reliability::Trusted);
+    rig.watcher.observe(event(u64::MAX, changed("a.ts")));
+    rig.watcher.observe(event(0, changed("b.ts")));
+    rig.watcher.observe(event(1, changed("c.ts")));
+    assert_eq!(rig.watcher.reliability(), Reliability::Trusted);
+    assert_eq!(rig.watcher.pending().len(), 3);
+    // A repeated number is as wrong as a skipped one.
+    rig.watcher.observe(event(1, changed("d.ts")));
+    assert_eq!(
+        rig.watcher.reliability(),
+        degraded(DegradedReason::SequenceGap)
+    );
+    // A start may carry any number and begins a new run.
+    rig.reconcile();
+    rig.watcher.observe(event(7, changed("a.ts")));
+    assert_eq!(
+        rig.watcher.reliability(),
+        degraded(DegradedReason::SequenceGap)
+    );
+    rig.watcher.observe(event(1000, SourceEvent::Started));
+    rig.reconcile();
+    rig.watcher.observe(event(1001, changed("a.ts")));
+    assert_eq!(rig.watcher.reliability(), Reliability::Trusted);
+}
+
+#[test]
+fn a_clock_that_runs_backwards_is_noticed_by_a_rescan_too() {
+    let mut rig = Rig::trusted("clockrescan", &FILES);
+    let earlier = later() - std::time::Duration::from_secs(1);
+    let rescanned = rig.watcher.rescan(earlier).unwrap();
+    assert_eq!(
+        rescanned.before,
+        degraded(DegradedReason::ClockWentBackwards)
+    );
+    assert_eq!(rescanned.scan, Scan::Full);
+    assert_eq!(rescanned.reliability, Reliability::Trusted);
+    // Forwards again is nothing special.
+    assert_eq!(
+        rig.watcher.rescan(later()).unwrap().before,
+        Reliability::Trusted
+    );
+}
+
+/// Events from a source that never said it started do not make it live.
+#[test]
+fn events_without_a_start_leave_the_watcher_without_a_source() {
+    let mut rig = Rig::cold("nostart", &FILES, WatchLimits::default());
+    let no_source = Reliability::Unknown(UnknownReason::NoSource);
+    rig.changed("src/app.ts");
+    rig.source.push(SourceEvent::Overflow);
+    assert_eq!(rig.reconcile().reliability, no_source);
+    for n in 0..3 {
+        rig.write("src/app.ts", format!("export const app = {n};\n"));
+        rig.changed("src/app.ts");
+        rig.source.push(SourceEvent::Unrecognized);
+        rig.watcher.poll(&mut rig.source);
+        assert!(rig.watcher.pending().is_empty());
+        let found = rig.reconcile();
+        assert_eq!(found.before, no_source);
+        assert_eq!(found.scan, Scan::Full);
+        assert_eq!(summary(&found.changes), ["~src/app.ts"]);
+        assert_eq!(found.reliability, no_source);
+    }
+}
+
+/// A directory that cannot be listed fails the capture: its files are not "removed".
+#[test]
+fn an_unreadable_directory_is_an_error() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut rig = Rig::trusted("unreadable", &FILES);
+    let src = rig.root().join("src");
+    fs::set_permissions(&src, fs::Permissions::from_mode(0o000)).unwrap();
+    if fs::read_dir(&src).is_ok() {
+        fs::set_permissions(&src, fs::Permissions::from_mode(0o755)).unwrap();
+        eprintln!("SKIPPED an_unreadable_directory_is_an_error: running as root");
+        return;
+    }
+    let expected = CaptureError::ReadDir {
+        path: key("src"),
+        kind: std::io::ErrorKind::PermissionDenied,
+    };
+    rig.changed("src/app.ts");
+    rig.watcher.poll(&mut rig.source);
+    assert_eq!(rig.watcher.reconcile(later()), Err(expected.clone()));
+    let failed = Reliability::Unknown(UnknownReason::RescanFailed);
+    assert_eq!(rig.watcher.reliability(), failed);
+    assert_eq!(rig.watcher.rescan(later()), Err(expected));
+    assert_eq!(rig.watcher.snapshot().unwrap().entries().len(), 3);
+
+    fs::set_permissions(&src, fs::Permissions::from_mode(0o755)).unwrap();
+    let recovered = rig.reconcile();
+    assert_eq!(recovered.scan, Scan::Full);
+    assert!(recovered.changes.is_empty());
+    assert_eq!(recovered.reliability, Reliability::Trusted);
 }

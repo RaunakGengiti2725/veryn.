@@ -29,10 +29,14 @@
 //!
 //! - [`Reliability::Trusted`]: the tracked state comes from a completed full rescan, a
 //!   source is live, and it has reported no gap since. A reconcile reads only the
-//!   pending paths. With none pending it reads nothing at all.
+//!   pending paths. With none pending it reads nothing at all. `Trusted` means "no
+//!   loss was signalled", not "fresh": see the staleness bound below.
 //! - [`Reliability::Degraded`]: a source is live, but something since the last full
 //!   rescan may have been missed (see [`DegradedReason`]). The next reconcile is a full
-//!   rescan, and its completion restores `Trusted`.
+//!   rescan. If it completes while the source is still live, and no more racy files
+//!   are found than may be pending, the state is `Trusted` again. If it fails the
+//!   state is `Unknown(RescanFailed)`, and if racy files exceed the cap it is
+//!   `Degraded(TooManyPaths)` until a later rescan finds them settled.
 //! - [`Reliability::Unknown`]: there is nothing to build on. Either no full rescan has
 //!   completed, or no source is live (see [`UnknownReason`]). Every reconcile is a full
 //!   rescan. While no source is live, a rescan gives a correct answer for that moment
@@ -49,6 +53,13 @@
 //! source delivering an event for every change. An event lost without a trace is found
 //! only by the next full rescan, which is why every sign of doubt forces one and why a
 //! caller that needs certainty (a publish check, CI) calls [`Watcher::rescan`].
+//!
+//! How long such a loss can go unnoticed is bounded by counting, not by a clock: after
+//! [`WatchLimits::max_trusted_reconciles`] reconciles in a row that were answered
+//! without a full capture, the next one is a full capture
+//! ([`DegradedReason::StalenessBound`]). Between two full captures, `Trusted` says only
+//! that no loss was signalled. A caller that must not publish a stale result calls
+//! [`Watcher::rescan`] first.
 //!
 //! # Stat data is never proof
 //!
@@ -71,10 +82,13 @@
 //! a single non-directory entry (route, symlinks never followed, non-regular files
 //! never opened, size cap, root boundary) and handles only cases it can prove equal to
 //! a fresh capture. Everything else is escalated to a full capture in the same call:
-//! a path that is or was reported as a directory (its subtree is unknown), the policy
-//! file or anything above it, a path spelled differently from its directory entry or
-//! reached through a symlink, and any I/O error that is not plain absence. Paths below
-//! an excluded directory name are dropped on arrival, as capture never enters them.
+//! a path that is a directory now (its subtree is unknown), an entry below a path that
+//! is tracked as a non-directory, the policy file or anything above it, a path spelled
+//! differently from its directory entry or reached through a symlink, a root that is
+//! no longer a real directory, and any I/O error that is not plain absence. A path
+//! that was a directory and is now a file or gone needs no escalation: everything
+//! tracked below it is removed. Paths below an excluded directory name are dropped on
+//! arrival, as capture never enters them.
 //!
 //! # Bounds
 //!
@@ -86,7 +100,7 @@
 //!
 //! A source is anything that implements [`ChangeSource`]. This step ships
 //! [`QueueSource`], a bounded in-memory queue: tests script it, and an operating-system
-//! backend would fill it from its callback. With no source at all the watcher is the
+//! backend could fill it from its callback, behind a lock of its own. With no source at all the watcher is the
 //! polling baseline: it stays `Unknown`, and every reconcile is a full rescan. That
 //! needs no dependency and is always available.
 //!
@@ -104,7 +118,8 @@
 //! - Git's builtin fsmonitor daemon. A repository's `core.fsmonitor` may name a program,
 //!   so honouring the repository's setting runs code the repository chose; B1 switches
 //!   it off for every git command. Using the daemon would mean starting it ourselves
-//!   and writing to the repository, and it exists only on macOS and Windows.
+//!   and writing to the repository, and git's documentation of `core.fsmonitor` (git
+//!   2.54) lists only Windows and macOS as supported platforms.
 //!
 //! A backend can be added behind [`ChangeSource`] without touching the core once one
 //! passes the licence check or is written against the system API directly.

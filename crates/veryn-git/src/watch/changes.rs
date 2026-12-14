@@ -103,3 +103,43 @@ fn lists(snapshot: &ProjectSnapshot, path: &CapturedPath) -> bool {
             .policy()
             .is_some_and(|policy| policy.path().as_str() == path.as_str())
 }
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use veryn_core::snapshot::Route;
+
+    use super::*;
+    use crate::overlay::{LinkTarget, LinkTargets};
+
+    /// No filesystem here lets a test make a symlink whose text is too long to keep
+    /// (the limit is at or above the longest text they accept), so this builds the
+    /// tracked state by hand.
+    #[test]
+    fn a_symlink_with_unknown_text_is_modified_in_every_change_set() {
+        let path = CapturedPath::from_bytes(b"link");
+        let entry = ProjectEntry::Symlink(Route::Unknown { suffix: None });
+        let entries: BTreeMap<_, _> = [(path.clone(), entry)].into();
+        let snapshot = ProjectSnapshot::new(None, entries, BTreeSet::new()).unwrap();
+        let unread = Tracked {
+            snapshot: snapshot.clone(),
+            links: LinkTargets::new(),
+        };
+        let read = Tracked {
+            snapshot,
+            links: [(path.clone(), LinkTarget::new(*b"target"))].into(),
+        };
+        assert!(ChangeSet::between(&read, &read).is_empty());
+        let changes = ChangeSet::between(&unread, &unread);
+        assert_eq!(changes.len(), 1);
+        let change = &changes.changes()[&path];
+        assert!(matches!(change, Change::Modified(_)));
+        assert_eq!(change.digest(), None);
+        let known = ChangeSet::between(&unread, &read);
+        assert_eq!(
+            known.changes()[&path].digest(),
+            Some(ContentDigest::of_bytes(b"target"))
+        );
+    }
+}

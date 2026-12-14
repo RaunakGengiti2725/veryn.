@@ -125,9 +125,11 @@ pub fn summary(changes: &ChangeSet) -> Vec<String> {
         .collect()
 }
 
-/// A root, its watcher and the source that feeds it.
+/// A root, its watcher and the source that feeds it. The root is a directory inside
+/// the guard, so a test can put things beside it that are removed with it.
 pub struct Rig {
     dir: Dir,
+    root: PathBuf,
     pub watcher: Watcher,
     pub source: QueueSource,
 }
@@ -137,12 +139,15 @@ impl Rig {
     /// that has not started.
     pub fn cold(label: &str, files: &[(&str, &str)], limits: WatchLimits) -> Self {
         let dir = Dir::new(label);
+        let root = dir.path().join("root");
+        fs::create_dir(&root).unwrap();
         for (rel, contents) in files {
-            write(dir.path(), rel, contents);
+            write(&root, rel, contents);
         }
-        let watcher = Watcher::new(dir.path(), policy(), options(), limits).unwrap();
+        let watcher = Watcher::new(&root, policy(), options(), limits).unwrap();
         Self {
             dir,
+            root,
             watcher,
             source: QueueSource::new(1024),
         }
@@ -160,7 +165,12 @@ impl Rig {
     }
 
     pub fn root(&self) -> &Path {
-        self.dir.path()
+        &self.root
+    }
+
+    /// A path beside the root, inside the guard.
+    pub fn beside(&self, name: &str) -> PathBuf {
+        self.dir.path().join(name)
     }
 
     pub fn write(&self, rel: &str, contents: impl AsRef<[u8]>) {

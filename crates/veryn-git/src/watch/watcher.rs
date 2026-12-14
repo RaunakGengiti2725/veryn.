@@ -26,18 +26,28 @@ pub struct WatchLimits {
     pub max_pending_paths: usize,
     /// Most events one [`Watcher::poll`] takes from its source.
     pub max_events_per_poll: usize,
+    /// Most reconciles in a row that may be answered without a full capture. The
+    /// next one is a full capture, which finds any change whose event was lost without
+    /// a trace. Zero makes every reconcile a full capture.
+    pub max_trusted_reconciles: usize,
     /// How long after its modification time a file is still read again without an
     /// event: at least the coarsest timestamp step of the filesystems in use.
     pub racy_window: Duration,
 }
 
 impl Default for WatchLimits {
-    /// 4,096 pending paths, 65,536 events per poll, and a two-second window (the
-    /// timestamp step of FAT, the coarsest in common use).
+    /// 4,096 pending paths, 65,536 events per poll, a full capture after 32 reconciles
+    /// without one, and a two-second window (the timestamp step of FAT, the coarsest in
+    /// common use).
+    ///
+    /// 32 is a guess on the careful side: with one reconcile per agent edit, a silent
+    /// loss is found within a few dozen edits, and at most one reconcile in 33 pays
+    /// for a full capture.
     fn default() -> Self {
         Self {
             max_pending_paths: 4096,
             max_events_per_poll: 65_536,
+            max_trusted_reconciles: 32,
             racy_window: Duration::from_secs(2),
         }
     }
@@ -118,6 +128,8 @@ pub struct Watcher {
     next_sequence: Option<u64>,
     /// Paths to look at in the next reconcile. Used only while `Trusted`.
     pending: BTreeSet<RepoPath>,
+    /// Reconciles answered without a full capture since the last one.
+    partial_reconciles: usize,
     last_now: Option<SystemTime>,
 }
 
@@ -148,6 +160,7 @@ impl Watcher {
             source: Source::Absent,
             next_sequence: None,
             pending: BTreeSet::new(),
+            partial_reconciles: 0,
             last_now: None,
         })
     }
@@ -245,16 +258,21 @@ impl Watcher {
     ///
     /// `now` is the current time of the clock that stamps files, taken before the call.
     /// While `Trusted`, only the pending paths are read, unless one of them needs a
-    /// full capture. In every other state the root is captured in full.
+    /// full capture or [`WatchLimits::max_trusted_reconciles`] is reached. In every
+    /// other state the root is captured in full.
     ///
     /// An error is that of the full capture. The tracked state then stays as it was
     /// and the reliability is `Unknown(RescanFailed)`.
     pub fn reconcile(&mut self, now: SystemTime) -> Result<Reconciled, CaptureError> {
         let clock = self.clock(now);
+        if self.partial_reconciles >= self.limits.max_trusted_reconciles {
+            self.degrade(DegradedReason::StalenessBound);
+        }
         let before = self.reliability;
         if before != Reliability::Trusted {
             return self.full(clock, before);
         }
+        self.partial_reconciles = self.partial_reconciles.saturating_add(1);
         if self.pending.is_empty() {
             return Ok(Reconciled {
                 changes: ChangeSet::default(),
@@ -320,6 +338,7 @@ impl Watcher {
         let changes = ChangeSet::between(&self.tracked, &tracked);
         self.tracked = tracked;
         self.reconciled = true;
+        self.partial_reconciles = 0;
         self.reliability = match self.source {
             Source::Live => Reliability::Trusted,
             Source::Absent => Reliability::Unknown(UnknownReason::NoSource),

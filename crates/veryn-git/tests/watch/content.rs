@@ -565,19 +565,23 @@ fn another_spelling_of_a_path_never_becomes_an_entry() {
         rig.changed(rel);
     }
     let found = rig.reconcile();
-    assert_fresh(&rig.watcher);
-    let entries = rig.watcher.snapshot().unwrap().entries();
-    for wrong in ["SRC/app.ts", "src/APP.ts", "Src/Deep/Util.ts", "readme.md"] {
-        assert!(!entries.contains_key(&key(wrong)), "{wrong}");
-    }
+    let wrong = ["SRC/app.ts", "src/APP.ts", "Src/Deep/Util.ts", "readme.md"];
     let insensitive = fs::symlink_metadata(rig.root().join("SRC/app.ts")).is_ok();
     if insensitive {
         // The file that was meant did change, and the rescan found it.
         assert_eq!(found.scan, Scan::Full);
         assert_eq!(summary(&found.changes), ["~src/app.ts"]);
     } else {
+        // The names are four files that do not exist. The edit to `src/app.ts` had no
+        // event of its own, so it is found by the rescan and not before.
         assert_eq!(found.scan, Scan::Paths(4));
         assert!(found.changes.is_empty());
+        assert_eq!(summary(&rig.rescan().changes), ["~src/app.ts"]);
+    }
+    assert_fresh(&rig.watcher);
+    let entries = rig.watcher.snapshot().unwrap().entries();
+    for wrong in wrong {
+        assert!(!entries.contains_key(&key(wrong)), "{wrong}");
     }
 }
 
@@ -612,4 +616,199 @@ fn link_texts_equal_those_of_git_capture() {
     assert_eq!(summary(&rig.rescan().changes), ["+.git"]);
     assert_eq!(rig.watcher.snapshot(), Some(git.snapshot()));
     assert_eq!(rig.watcher.link_targets(), Some(git.link_targets()));
+}
+
+/// A symlink has a timestamp too. One retargeted within the racy window is read again
+/// without an event, by the look at single paths as by the full capture.
+#[test]
+fn a_racy_symlink_is_read_again_while_trusted() {
+    let mut rig = Rig::cold("racylink", &FILES, WatchLimits::default());
+    let root = rig.root().to_path_buf();
+    let old = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+    for (rel, _) in FILES {
+        set_mtime(&root.join(rel), old);
+    }
+    symlink("src/app.ts", root.join("link.ts")).unwrap();
+    rig.source.push(SourceEvent::Started);
+    rig.watcher.poll(&mut rig.source);
+    // A scan "one second after" the link was made. Later links are racy all the more.
+    let now = mtime(&root.join("link.ts")) + Duration::from_secs(1);
+    rig.watcher.reconcile(now).unwrap();
+    let pending = |rig: &Rig| -> Vec<String> {
+        let paths = rig.watcher.pending().iter();
+        paths.map(|p| p.as_str().to_owned()).collect()
+    };
+    assert_eq!(pending(&rig), ["link.ts"]);
+
+    for target in ["README.md", "src/lib.py"] {
+        fs::remove_file(root.join("link.ts")).unwrap();
+        symlink(target, root.join("link.ts")).unwrap();
+        let found = rig.watcher.reconcile(now).unwrap();
+        assert_eq!(found.scan, Scan::Paths(1));
+        assert_eq!(summary(&found.changes), ["~link.ts"]);
+        assert_eq!(
+            found.changes.changes()[&key("link.ts")].digest(),
+            Some(ContentDigest::of_bytes(target.as_bytes()))
+        );
+        // Found by a look at one path, and still racy after it.
+        assert_eq!(pending(&rig), ["link.ts"]);
+    }
+}
+
+/// The racy window is inclusive: a file stamped exactly `window` before the scan may
+/// still share its tick with a later write.
+#[test]
+fn the_racy_window_includes_its_boundary() {
+    let limits = WatchLimits::default();
+    let stamp = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+    let mut rig = Rig::cold("boundary", &FILES, limits);
+    let root = rig.root().to_path_buf();
+    for (rel, _) in FILES {
+        set_mtime(&root.join(rel), stamp - Duration::from_secs(100));
+    }
+    set_mtime(&root.join("src/app.ts"), stamp);
+    assert_eq!(mtime(&root.join("src/app.ts")), stamp);
+    rig.source.push(SourceEvent::Started);
+    rig.watcher.poll(&mut rig.source);
+
+    let edge = stamp + limits.racy_window;
+    rig.watcher.reconcile(edge).unwrap();
+    assert_eq!(rig.watcher.pending().len(), 1);
+    // Still on the boundary after a look at the path.
+    assert_eq!(rig.watcher.reconcile(edge).unwrap().scan, Scan::Paths(1));
+    assert_eq!(rig.watcher.pending().len(), 1);
+    // One nanosecond past it the file has settled, for the look and for the capture.
+    let past = edge + Duration::from_nanos(1);
+    assert_eq!(rig.watcher.reconcile(past).unwrap().scan, Scan::Paths(1));
+    assert!(rig.watcher.pending().is_empty());
+    rig.watcher.rescan(edge + Duration::from_nanos(1)).unwrap();
+    assert!(rig.watcher.pending().is_empty());
+}
+
+/// A policy file in a subdirectory: an event for a directory above it is the policy's
+/// business, so capture decides. Here the directory is gone and capture fails.
+#[test]
+fn a_change_above_a_nested_policy_file_is_decided_by_capture() {
+    let dir = Dir::new("nestedpolicy");
+    let nested = veryn_core::id::RepoPath::new("config/policy.toml").unwrap();
+    write(dir.path(), "config/policy.toml", "version = 1\n");
+    write(dir.path(), "config/extra.ts", "extra\n");
+    write(dir.path(), "src/app.ts", "app\n");
+    let mut watcher = Watcher::new(
+        dir.path(),
+        nested.clone(),
+        options(),
+        WatchLimits::default(),
+    )
+    .unwrap();
+    let mut source = QueueSource::new(64);
+    source.push(SourceEvent::Started);
+    watcher.poll(&mut source);
+    watcher.reconcile(later()).unwrap();
+    let cold = |root: &Path| veryn_store::capture::project(root, &nested, &options());
+
+    // A file beside the policy is an ordinary path.
+    write(dir.path(), "config/extra.ts", "more\n");
+    source.push(SourceEvent::Changed("config/extra.ts".into()));
+    watcher.poll(&mut source);
+    let found = watcher.reconcile(later()).unwrap();
+    assert_eq!(found.scan, Scan::Paths(1));
+    assert_eq!(summary(&found.changes), ["~config/extra.ts"]);
+    assert_eq!(watcher.snapshot(), Some(&cold(dir.path()).unwrap()));
+
+    fs::remove_dir_all(dir.path().join("config")).unwrap();
+    source.push(SourceEvent::Changed("config".into()));
+    watcher.poll(&mut source);
+    let error = watcher.reconcile(later()).unwrap_err();
+    assert_eq!(Err(error), cold(dir.path()).map(|_| ()));
+    assert_ne!(watcher.reliability(), Reliability::Trusted);
+
+    // Back again: the policy and its neighbour return together.
+    write(dir.path(), "config/policy.toml", "version = 2\n");
+    let found = watcher.reconcile(later()).unwrap();
+    assert_eq!(
+        summary(&found.changes),
+        ["-config/extra.ts", "~config/policy.toml"]
+    );
+    assert_eq!(watcher.snapshot(), Some(&cold(dir.path()).unwrap()));
+}
+
+/// Capture finds the policy file by resolving its path, which on a case-insensitive
+/// filesystem matches an entry spelled differently. An event under the entry's own
+/// spelling must not list the policy file as an ordinary entry.
+#[test]
+fn a_policy_file_under_another_spelling_is_never_listed_as_an_entry() {
+    let dir = Dir::new("policyspelling");
+    write(dir.path(), "policy.toml", "version = 1\n");
+    write(dir.path(), "src/app.ts", "app\n");
+    if fs::symlink_metadata(dir.path().join("Policy.toml")).is_err() {
+        eprintln!(
+            "SKIPPED a_policy_file_under_another_spelling_is_never_listed_as_an_entry: \
+             the filesystem is case-sensitive"
+        );
+        return;
+    }
+    let requested = veryn_core::id::RepoPath::new("Policy.toml").unwrap();
+    let cold = || veryn_store::capture::project(dir.path(), &requested, &options()).unwrap();
+    let mut watcher = Watcher::new(
+        dir.path(),
+        requested.clone(),
+        options(),
+        WatchLimits::default(),
+    )
+    .unwrap();
+    let mut source = QueueSource::new(64);
+    source.push(SourceEvent::Started);
+    watcher.poll(&mut source);
+    watcher.reconcile(later()).unwrap();
+    assert!(watcher.snapshot().unwrap().policy().is_some());
+
+    write(dir.path(), "policy.toml", "version = 2\n");
+    source.push(SourceEvent::Changed("policy.toml".into()));
+    watcher.poll(&mut source);
+    let found = watcher.reconcile(later()).unwrap();
+    assert_eq!(found.scan, Scan::Full);
+    assert_eq!(summary(&found.changes), ["~Policy.toml"]);
+    assert_eq!(watcher.snapshot(), Some(&cold()));
+    assert!(
+        !watcher
+            .snapshot()
+            .unwrap()
+            .entries()
+            .contains_key(&key("policy.toml"))
+    );
+}
+
+/// A file became a directory and the only event is for a file inside it. The look
+/// finds a tracked file where it needs a directory, so the subtree is unknown.
+#[test]
+fn an_entry_below_a_tracked_file_becomes_a_full_capture() {
+    let mut files = FILES.to_vec();
+    files.push(("a", "a file\n"));
+    let mut rig = Rig::trusted("above", &files);
+    fs::remove_file(rig.root().join("a")).unwrap();
+    rig.write("a/b.ts", "b\n");
+    rig.write("a/c.ts", "c\n");
+    rig.changed("a/b.ts");
+    let found = rig.reconcile();
+    assert_eq!(found.scan, Scan::Full);
+    assert_eq!(summary(&found.changes), ["-a", "+a/b.ts", "+a/c.ts"]);
+    assert_fresh(&rig.watcher);
+
+    // The same below a tracked excluded directory that became an ordinary one is not
+    // possible: its name keeps it excluded. Below a tracked symlink it is.
+    fs::remove_dir_all(rig.root().join("a")).unwrap();
+    symlink("src", rig.root().join("a")).unwrap();
+    rig.changed("a");
+    assert_eq!(
+        summary(&rig.reconcile().changes),
+        ["+a", "-a/b.ts", "-a/c.ts"]
+    );
+    fs::remove_file(rig.root().join("a")).unwrap();
+    rig.write("a/d.ts", "d\n");
+    rig.changed("a/d.ts");
+    let found = rig.reconcile();
+    assert_eq!(found.scan, Scan::Full);
+    assert_eq!(summary(&found.changes), ["-a", "+a/d.ts"]);
+    assert_fresh(&rig.watcher);
 }
