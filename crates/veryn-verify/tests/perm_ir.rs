@@ -2635,6 +2635,7 @@ fn dm_projection_principal_resource_and_sql_key_base() {
     let mut ids = BTreeSet::new();
     for (name, placeholder) in [("id", 2), ("id", 3), ("other", 2)] {
         desc.resource = Resource::SqlKey {
+            alternate: false,
             index: 0,
             table: "workspaces".into(),
             column: name.into(),
@@ -3074,6 +3075,7 @@ fn dm_sql_key_requires_the_current_projection() {
         let f = f.finish();
         let mut sink = descriptor(&f);
         sink.resource = Resource::SqlKey {
+            alternate: false,
             index: 0,
             table: "workspaces".into(),
             column: "id".into(),

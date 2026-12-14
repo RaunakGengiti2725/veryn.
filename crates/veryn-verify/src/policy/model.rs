@@ -557,6 +557,8 @@ pub struct SinkTable {
     /// The parent-key column an `INSERT` is checked on (the new row has no
     /// key yet). Only valid with an `INSERT` entry in `action_for`.
     pub parent_key: Option<String>,
+    /// Reviewed unique identifiers for this resource, in fallback order.
+    pub alternate_keys: Vec<String>,
 }
 
 // Hand-written so that an absent optional key is omitted rather than written
@@ -570,12 +572,16 @@ impl veryn_core::canon::ToCanonical for SinkTable {
             key,
             action_for,
             parent_key,
+            alternate_keys,
         } = self;
         out.object(|members| {
             members.field("key", key);
             members.field("action_for", action_for);
             if let Some(parent_key) = parent_key {
                 members.field("parent_key", parent_key);
+            }
+            if !alternate_keys.is_empty() {
+                members.field("alternate_keys", alternate_keys);
             }
         })
     }
