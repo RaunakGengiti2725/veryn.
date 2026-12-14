@@ -2,6 +2,9 @@ use super::{Grammar, Kind, Role, Rule, VERSION, admission, rules};
 use std::{collections::BTreeSet, sync::OnceLock};
 use tree_sitter::Query;
 
+mod csharp;
+mod go;
+mod java;
 mod javascript;
 mod php;
 mod ruby;
@@ -98,6 +101,9 @@ pub fn adapter(grammar: Grammar) -> Option<&'static Adapter> {
                 Grammar::Typescript | Grammar::Tsx => baseline(TS)?,
                 Grammar::Python => baseline(PY)?,
                 // A language module adds one arm here, e.g. Grammar::Go => go::ADAPTER.
+                Grammar::Go => go::ADAPTER,
+                Grammar::Java => java::ADAPTER,
+                Grammar::Csharp => csharp::ADAPTER,
                 Grammar::Javascript => javascript::ADAPTER,
                 Grammar::Php => php::ADAPTER,
                 Grammar::Ruby => ruby::ADAPTER,
@@ -150,6 +156,7 @@ pub(super) fn production_allowed(grammar: Grammar, rule: &Rule) -> bool {
         | (Subscript, "subscript")
         | (Await, "await")
         | (Not, "not_operator") => py,
+        (Not, "unary_expression") => ts,
         (Module, "program") => ts,
         (Module, "module") | (Block, "block") => py,
         (Module, "source_file") => grammar == Kotlin,
@@ -489,6 +496,9 @@ mod tests {
         }
     }
 
+    // The shared route activates exactly these wave-1 grammars.
+    const WAVE1_ACTIVE: [Grammar; 3] = [Grammar::Go, Grammar::Java, Grammar::Csharp];
+
     pub(super) const JAVA: Adapter = Adapter {
         grammar: Grammar::Java,
         version: VERSION,
@@ -628,7 +638,13 @@ mod tests {
             (KOTLIN, "plain()", &[Role::Callee, Role::Arguments]),
         ] {
             check(&a).unwrap();
-            assert!(adapter(a.grammar).is_none());
+            if WAVE1_ACTIVE.contains(&a.grammar) {
+                // The private shape is never the published adapter.
+                assert_ne!(adapter(a.grammar), Some(&a));
+                assert!(private_shape(&a));
+            } else {
+                assert!(adapter(a.grammar).is_none());
+            }
             let p = RepoPath::new("demo").unwrap();
             let files = [(a.grammar, &p, bytes.as_bytes())];
             let results =

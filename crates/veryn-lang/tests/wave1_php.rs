@@ -213,6 +213,11 @@ fn php_table_equals_admitted_set() {
             ],
         ),
         ("formal_parameters", Kind::Parameters, &[]),
+        (
+            "unary_op_expression",
+            Kind::Not,
+            &[("argument", Role::Value, true)],
+        ),
     ];
     let a = adapter(G).unwrap();
     let rows = a
@@ -329,9 +334,9 @@ fn php_rejected_families_unsupported() {
             "assignment_expression@6..20 list_literal@6..17 list@6..10 $@11..12 $@14..15 $@18..19",
         ),
         (
-            "if(!check($user,$ws)){return;}",
+            "if(-check($user,$ws)){return;}",
             "unary_op_expression",
-            "unary_op_expression@9..26 !@9..10 $@16..17 $@22..23",
+            "unary_op_expression@9..26 -@9..10 $@16..17 $@22..23",
         ),
     ] {
         rejected(&format!("<?php {src}"), node, pins);
@@ -427,6 +432,56 @@ fn php_fieldless_operand_unsupported() {
             ("member_access_expression", span),
             bare,
             records,
+        );
+    }
+}
+
+#[test]
+fn php_negated_condition() {
+    use veryn_core::ir::{Operand, Terminator};
+    let m = mapped("<?php if(!check($user,$ws)){return;}");
+    let op = m
+        .operations
+        .iter()
+        .find(|o| o.syntax == "unary_op_expression")
+        .unwrap();
+    assert_eq!((op.kind, op.span.clone()), (Kind::Not, 9..26));
+    assert_eq!(
+        m.unsupported
+            .iter()
+            .map(|u| (u.syntax.as_str(), u.span.clone()))
+            .collect::<Vec<_>>(),
+        [("$", 16..17), ("$", 22..23)]
+    );
+    // Variable references and unqualified calls still have independent gaps.
+    // Exercise both successors using an operand the PHP route can lower.
+    use veryn_core::ir::ConstValue;
+    for (prefix, inverted) in [("", false), ("!", true), ("!!", false)] {
+        let l = lowered(&format!(
+            "<?php function f(){{if({prefix}1){{return;}}return 1;}}"
+        ));
+        assert!(l.gaps.is_empty(), "{:?}", l.gaps);
+        let ir = &l.bodies.iter().find(|b| b.owner == Some(0)).unwrap().ir;
+        let Terminator::Branch { cond, then_, else_ } = ir.block(ir.entry()).unwrap().terminator()
+        else {
+            panic!("{ir:?}")
+        };
+        assert_eq!(*cond, Operand::Const(ConstValue::Num("1".into())));
+        let (early, continuation) = if inverted {
+            (else_, then_)
+        } else {
+            (then_, else_)
+        };
+        assert_eq!(
+            ir.block(*early).unwrap().terminator(),
+            &Terminator::Return(None)
+        );
+        let Terminator::Goto(join) = ir.block(*continuation).unwrap().terminator() else {
+            panic!("{ir:?}")
+        };
+        assert_eq!(
+            ir.block(*join).unwrap().terminator(),
+            &Terminator::Return(Some(cond.clone()))
         );
     }
 }

@@ -10,8 +10,15 @@ fn mapped(g: Grammar, s: &str) -> shared::MappedUnit {
     map(g, &path(), s.as_bytes()).unwrap()
 }
 const SUPPORTED: [Grammar; 3] = [Grammar::Typescript, Grammar::Tsx, Grammar::Python];
-/// A-17T activates exactly these wave-1 grammars on the shared route.
-const WAVE1_ACTIVE: [Grammar; 3] = [Grammar::Javascript, Grammar::Php, Grammar::Ruby];
+/// The shared route activates exactly these wave-1 grammars.
+const WAVE1_ACTIVE: [Grammar; 6] = [
+    Grammar::Go,
+    Grammar::Java,
+    Grammar::Csharp,
+    Grammar::Javascript,
+    Grammar::Php,
+    Grammar::Ruby,
+];
 #[test]
 fn shared_dispatch() {
     for g in SUPPORTED {
@@ -346,6 +353,18 @@ fn shared_index_parity() {
         } else if WAVE1_ACTIVE.contains(&g) {
             assert!(u.mapping_version.is_some(), "{g:?}");
             assert_eq!(u.mapping_version, adapter(g).map(|a| a.version), "{g:?}");
+            if matches!(g, Grammar::Go | Grammar::Java | Grammar::Csharp) {
+                // Measured: a bare top-level call does not parse in these grammars.
+                assert!(!u.complete && !u.index.complete, "{g:?}");
+                assert_eq!(u.operations.len(), 7, "{g:?}");
+                assert_eq!(u.unsupported.len(), 7, "{g:?}");
+                assert!(
+                    u.unsupported
+                        .iter()
+                        .all(|x| x.cause == UnknownCause::ParseError),
+                    "{g:?}"
+                );
+            }
         }
     }
     for (g, s) in [

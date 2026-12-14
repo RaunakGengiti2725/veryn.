@@ -17,6 +17,9 @@ pub fn classify_project_path(path: &RepoPath) -> Option<SourceRoute> {
 
 mod inventory;
 mod legacy;
+mod promotion;
+mod shared;
+pub use promotion::{PROMOTED, Promotion, admit};
 
 use super::{Driver, Error, Phase};
 use crate::policy::{self, ProjectPolicy};
@@ -29,7 +32,17 @@ use veryn_lang::universal::{self, REGISTRY};
 
 /// Sequential reference. A present but malformed policy fails the run.
 pub fn analyze_project(snapshot: &ProjectSnapshot) -> Result<ProjectReport, Error> {
-    run(snapshot, None, |_, _| {})
+    let promoted = promotion::registry();
+    run(snapshot, None, &Promotion::explicit(&promoted), |_, _| {})
+}
+/// Sequential reference with an explicit promoted set. Tests only: the CLI
+/// never calls it, and nothing outside the registry promotes in production.
+#[doc(hidden)]
+pub fn analyze_project_promoted(
+    snapshot: &ProjectSnapshot,
+    promotion: &Promotion<'_>,
+) -> Result<ProjectReport, Error> {
+    run(snapshot, None, promotion, |_, _| {})
 }
 impl Driver {
     /// Analyze both views on this pool. The seed perturbs execution order only.
@@ -47,13 +60,27 @@ impl Driver {
         seed: Option<u64>,
         observe: impl Fn(Phase, &RepoPath) + Sync,
     ) -> Result<ProjectReport, Error> {
-        run(snapshot, Some((self, seed)), observe)
+        let promoted = promotion::registry();
+        let promotion = Promotion::explicit(&promoted);
+        run(snapshot, Some((self, seed)), &promotion, observe)
+    }
+    /// The pooled run with an explicit promoted set. Tests only.
+    #[doc(hidden)]
+    pub fn analyze_project_promoted(
+        &self,
+        snapshot: &ProjectSnapshot,
+        seed: Option<u64>,
+        promotion: &Promotion<'_>,
+        observe: impl Fn(Phase, &RepoPath) + Sync,
+    ) -> Result<ProjectReport, Error> {
+        run(snapshot, Some((self, seed)), promotion, observe)
     }
 }
 
 fn run(
     s: &ProjectSnapshot,
     parallel: Option<(&Driver, Option<u64>)>,
+    promotion: &Promotion<'_>,
     observe: impl Fn(Phase, &RepoPath) + Sync,
 ) -> Result<ProjectReport, Error> {
     let policy = s
@@ -141,6 +168,13 @@ fn run(
         outcomes.insert(path.as_str(), result);
     }
     inventory.collect(s, policy.as_ref(), outcomes)?;
+    // The third view. Bypassed entirely when nothing is promoted.
+    let shared = if promotion.is_empty() {
+        BTreeMap::new()
+    } else {
+        let text = s.policy().map(|p| &**p.text());
+        shared::apply(*s.digest(), text, &jobs, promotion, &mut inventory)?
+    };
     Ok(ProjectReport::new(
         inputs,
         analysis,
@@ -148,5 +182,6 @@ fn run(
         inventory.sinks,
         inventory.guards,
         eligible,
-    ))
+    )
+    .with_shared(shared))
 }

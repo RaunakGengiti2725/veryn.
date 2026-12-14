@@ -3,7 +3,9 @@
 mod driver;
 mod project;
 pub use driver::{Driver, Phase};
-pub use project::{analyze_project, classify_project_path};
+pub use project::{
+    PROMOTED, Promotion, admit, analyze_project, analyze_project_promoted, classify_project_path,
+};
 
 use crate::{
     bind,
