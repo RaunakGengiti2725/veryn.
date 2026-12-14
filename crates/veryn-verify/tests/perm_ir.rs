@@ -3332,6 +3332,19 @@ fn dm_phi_delayed_results_keep_their_edge_and_deferred_cause() {
             assert!(!result.must_proved);
             match mode {
                 "both" => unknown(&result, UnknownCause::UnsupportedConstruct),
+                "change" if kind.starts_with("async_") => {
+                    // The false arm shares the escaped VN at the common await.
+                    // The true arm still carries the deferred mutation note.
+                    let causes = [UnknownCause::DynamicCall, UnknownCause::MayMutation];
+                    assert_ne!(
+                        result.task.state,
+                        TaskState::Resolved(ResolvedClass::StaticCandidate)
+                    );
+                    assert_eq!(result.task.state, TaskState::Unknown(causes.to_vec()));
+                    assert_eq!(body(&result).unknown_causes, BTreeSet::from(causes));
+                    assert!(body(&result).path_witness.is_none());
+                    assert!(body(&result).fact_origins.is_empty());
+                }
                 "change" => unknown(&result, UnknownCause::MayMutation),
                 "conditional" => unknown(&result, UnknownCause::ContextUnsupported),
                 "unused" => {
