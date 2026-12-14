@@ -1,6 +1,9 @@
 //! Project inventory. Syntax observations never carry a verification task.
 use super::{CapturedPath, ContentDigest, Report, SiteKey, ToCanonical, ValueWriter, Written};
-use crate::{evidence::Location, id::SemanticKey};
+use crate::{
+    evidence::{Location, UnknownCause},
+    id::{RepoPath, SemanticKey},
+};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug)]
@@ -11,6 +14,8 @@ pub struct ProjectReport {
     syntax_sinks: Vec<SyntaxSink>,
     syntax_guards: Vec<Observation>,
     legacy: bool,
+    /// Files that took the shared route. Empty unless a grammar is promoted.
+    shared: BTreeMap<RepoPath, SharedFile>,
 }
 
 #[derive(Debug)]
@@ -192,6 +197,53 @@ impl ToCanonical for SyntaxSink {
     }
 }
 
+/// Why a promoted file has no shared report. Carries no message or path.
+#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+pub enum SharedFailure {
+    Compile,
+    Panic,
+}
+impl ToCanonical for SharedFailure {
+    fn write_canonical(&self, out: ValueWriter<'_>) -> Written {
+        out.str(match self {
+            Self::Compile => "Compile",
+            Self::Panic => "Panic",
+        })
+    }
+}
+
+/// An observed neutral sink that no shared finding covers. It keeps the
+/// original observation and its causes in order. It is never a task.
+#[derive(Debug, Eq, PartialEq)]
+pub struct LocatedSinkUnknown {
+    pub observation: Observation,
+    pub causes: Vec<UnknownCause>,
+}
+impl ToCanonical for LocatedSinkUnknown {
+    fn write_canonical(&self, out: ValueWriter<'_>) -> Written {
+        out.object(|o| {
+            self.observation.fields(o);
+            let causes = self.causes.iter().map(|c| c.as_str()).collect::<Vec<_>>();
+            o.field("causes", &causes);
+        })
+    }
+}
+
+/// One promoted file on the shared route.
+#[derive(Debug)]
+pub struct SharedFile {
+    pub grammar: String,
+    pub report: Option<Report>,
+    pub unmatched: Vec<LocatedSinkUnknown>,
+    pub failure: Option<SharedFailure>,
+}
+crate::canonical_struct!(SharedFile {
+    grammar,
+    report,
+    unmatched,
+    failure
+});
+
 impl ProjectReport {
     #[doc(hidden)]
     pub fn new(
@@ -218,7 +270,18 @@ impl ProjectReport {
             syntax_sinks,
             syntax_guards,
             legacy,
+            shared: BTreeMap::new(),
         }
+    }
+    /// Attach the shared-route view. Membership means the file took the
+    /// shared route.
+    #[doc(hidden)]
+    pub fn with_shared(mut self, shared: BTreeMap<RepoPath, SharedFile>) -> Self {
+        self.shared = shared;
+        self
+    }
+    pub fn shared(&self) -> &BTreeMap<RepoPath, SharedFile> {
+        &self.shared
     }
     pub fn inputs(&self) -> &ProjectInputs {
         &self.inputs
@@ -256,6 +319,10 @@ impl ToCanonical for ProjectReport {
             o.field("coverage", &self.coverage);
             o.field("syntax_sinks", &self.syntax_sinks);
             o.field("syntax_guards", &self.syntax_guards);
+            // Absent when empty, so unpromoted output keeps its bytes.
+            if !self.shared.is_empty() {
+                o.field("shared", &self.shared);
+            }
         })
     }
 }
