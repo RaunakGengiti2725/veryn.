@@ -1,0 +1,34 @@
+schema = "veryn.contracts/0"
+
+[[contract]]
+id = "edit-1"
+kind = "required"
+status = "checked"
+statement = "Save the title."
+[contract.target]
+action = "edit"
+pred = "TitleSaved"
+callee = "save"
+function = "src/docs.ts::Doc::save#0"
+[contract.review]
+by = "editor"
+at = "first review"
+[contract.checked]
+revision = "b3:0000000000000000000000000000000000000000000000000000000000000000"
+
+[[contract]]
+id = "draft"
+kind = "allowed"
+status = "invalidated"
+statement = "Allow drafts."
+target = { pred = "Draft" }
+review = { rule = "draft-rule" }
+[contract.invalidated]
+reason = "Scope changed."
+
+[[contract]]
+id = "locale"
+kind = "assumption"
+status = "retired"
+statement = "Assume one locale."
+target = { callee = "format" }

@@ -589,8 +589,8 @@ fn matrix_all_lanes() {
     assert_eq!(
         counts(&rows),
         BTreeMap::from([
-            (State::Passed, 48),
-            (State::Failed, 150),
+            (State::Passed, 63),
+            (State::Failed, 135),
             (State::Unsupported, 2),
             (State::NotRun, 200)
         ]),
@@ -3383,10 +3383,12 @@ fn assert_ignores_expectations(corpus: &Corpus, bound: &[Bindings], ids: &[&str]
 
 /// The shared-route lanes as measured on the reviewed corpus,
 /// (lane, scenario, state, detail). A file-level unsupported construct
-/// degrades every obligation in that file on this route: the Python
-/// (conditional assignment) and TSX (module-level JSX) rows are an honest
-/// `Unknown`. Computed callees and locals inside one function stay local, so
-/// the TypeScript lane is measured; see `shared_lanes_twin_triggers`.
+/// degrades every obligation in that file on this route, so the Python rows
+/// are still an honest `Unknown` (the exception-type read at cases.py:9). A
+/// gap confined to one function stops only that function: the Python
+/// conditional assignment in `distinct_join` no longer degrades the file,
+/// and module-level JSX values make no gap, so the TypeScript and TSX lanes
+/// are measured; see `shared_lanes_twin_triggers`.
 const SHARED_MEASURED: [(&str, &str, State, &str); 60] = [
     (
         "tree-sitter/python",
@@ -3410,7 +3412,7 @@ const SHARED_MEASURED: [(&str, &str, State, &str); 60] = [
         "tree-sitter/python",
         "dynamic_call",
         State::Failed,
-        "causes [\"UnsupportedConstruct\"]",
+        "paired controls not passed: straight, wrong_resource",
     ),
     (
         "tree-sitter/python",
@@ -3464,7 +3466,7 @@ const SHARED_MEASURED: [(&str, &str, State, &str); 60] = [
         "tree-sitter/python",
         "shadowed_check",
         State::Failed,
-        "causes [\"UnsupportedConstruct\"]",
+        "paired controls not passed: imported_check, wrong_principal",
     ),
     (
         "tree-sitter/python",
@@ -3511,122 +3513,122 @@ const SHARED_MEASURED: [(&str, &str, State, &str); 60] = [
     (
         "tree-sitter/tsx",
         "alias",
-        State::Failed,
-        "verdict Unknown, expected EstablishedUnderModel",
+        State::Passed,
+        "proof at the bound checker",
     ),
     (
         "tree-sitter/tsx",
         "both_arms",
-        State::Failed,
-        "verdict Unknown, expected EstablishedUnderModel",
+        State::Passed,
+        "proof at the bound checker",
     ),
     (
         "tree-sitter/tsx",
         "distinct_join",
-        State::Failed,
-        "paired controls not passed: both_arms, one_arm",
+        State::Passed,
+        "exact causes",
     ),
     (
         "tree-sitter/tsx",
         "dynamic_call",
         State::Failed,
-        "causes [\"UnsupportedConstruct\"]",
+        "paired controls not passed: shadowed_check (round 2)",
     ),
     (
         "tree-sitter/tsx",
         "failure_exits",
-        State::Failed,
-        "verdict Unknown, expected EstablishedUnderModel",
+        State::Passed,
+        "proof at the bound checker",
     ),
     (
         "tree-sitter/tsx",
         "failure_swallowed",
-        State::Failed,
-        "verdict Unknown, expected StaticCandidate",
+        State::Passed,
+        "definite missing-step witness",
     ),
     (
         "tree-sitter/tsx",
         "imported_check",
         State::Failed,
-        "verdict Unknown, expected EstablishedUnderModel",
+        "proof origin is not the bound checker",
     ),
     (
         "tree-sitter/tsx",
         "loader_equal",
         State::Failed,
-        "verdict Unknown, expected EstablishedUnderModel",
+        "verdict StaticCandidate, expected EstablishedUnderModel",
     ),
     (
         "tree-sitter/tsx",
         "loader_other",
         State::Failed,
-        "verdict Unknown, expected StaticCandidate",
+        "paired controls not passed: loader_equal",
     ),
     (
         "tree-sitter/tsx",
         "loop_rebound",
-        State::Failed,
-        "paired controls not passed: rebound, stable_loop",
+        State::Passed,
+        "exact causes",
     ),
     (
         "tree-sitter/tsx",
         "one_arm",
-        State::Failed,
-        "verdict Unknown, expected StaticCandidate",
+        State::Passed,
+        "definite missing-step witness",
     ),
     (
         "tree-sitter/tsx",
         "rebound",
-        State::Failed,
-        "verdict Unknown, expected StaticCandidate",
+        State::Passed,
+        "definite missing-step witness",
     ),
     (
         "tree-sitter/tsx",
         "shadowed_check",
         State::Failed,
-        "causes [\"UnsupportedConstruct\"]",
+        "paired controls not passed: imported_check",
     ),
     (
         "tree-sitter/tsx",
         "sql_key",
-        State::Failed,
-        "verdict Unknown, expected EstablishedUnderModel",
+        State::Passed,
+        "proof at the bound checker",
     ),
     (
         "tree-sitter/tsx",
         "sql_nonliteral",
-        State::Failed,
-        "causes [\"UnresolvedSql\", \"UnsupportedConstruct\"]",
+        State::Passed,
+        "exact causes",
     ),
     (
         "tree-sitter/tsx",
         "sql_wrong_key",
-        State::Failed,
-        "verdict Unknown, expected StaticCandidate",
+        State::Passed,
+        "definite missing-step witness",
     ),
     (
         "tree-sitter/tsx",
         "stable_loop",
-        State::Failed,
-        "verdict Unknown, expected EstablishedUnderModel",
+        State::Passed,
+        "proof at the bound checker",
     ),
     (
         "tree-sitter/tsx",
         "straight",
-        State::Failed,
-        "verdict Unknown, expected EstablishedUnderModel",
+        State::Passed,
+        "proof at the bound checker",
     ),
     (
         "tree-sitter/tsx",
         "wrong_principal",
-        State::Failed,
-        "verdict Unknown, expected StaticCandidate",
+        State::Passed,
+        "definite missing-step witness",
     ),
     (
         "tree-sitter/tsx",
         "wrong_resource",
-        State::Failed,
-        "verdict Unknown, expected StaticCandidate",
+        State::Passed,
+        "definite missing-step witness",
     ),
     (
         "tree-sitter/typescript",
@@ -3811,12 +3813,12 @@ fn shared_lanes_never_prove_a_non_proof_case() {
     let (corpus, catalog, bound) = corpus_ok();
     let sh = shared_observations(&corpus, &catalog, &bound);
     // Every row but the two Ruby block rows (`WAVE1_MEASURED`) is a route
-    // report, so the check below is not vacuous. The TypeScript and
+    // report, so the check below is not vacuous. The TypeScript, TSX and
     // JavaScript lanes each prove the same 7 EstablishedUnderModel scenarios
     // (alias, both_arms, failure_exits, imported_check, sql_key, stable_loop
-    // and straight); every other scenario is asserted not to be proved inside
-    // the helper.
-    assert_eq!(assert_never_prove(&catalog, &sh), (178, 14));
+    // and straight; TSX since SH-TAINT B); every other scenario is asserted
+    // not to be proved inside the helper.
+    assert_eq!(assert_never_prove(&catalog, &sh), (178, 21));
 }
 
 #[test]
@@ -3829,14 +3831,14 @@ fn shared_lanes_ignore_expectation_fields() {
 /// Every lane difference among the connected lanes on the reviewed corpus:
 /// (lane, other lane, scenario, this "state, verdict", other "state, verdict",
 /// evidence naming an in-repo test and row).
-const TREE_SITTER_DISAGREEMENTS: [(&str, &str, &str, &str, &str, &str); 39] = [
+const TREE_SITTER_DISAGREEMENTS: [(&str, &str, &str, &str, &str, &str); 21] = [
     (
         "tree-sitter/python",
         "tree-sitter/typescript",
         "alias",
         "Failed, Unknown",
         "Passed, EstablishedUnderModel",
-        "shared_lanes_twin_triggers tree-sitter/python py-branch-assign straight: the conditional assignment in distinct_join is a file-level gap that degrades every Python obligation; the TypeScript file has no such construct",
+        "shared_lanes_twin_triggers tree-sitter/python py-try-exits straight: the try/except constructs (the `except AccessDenied` type read) in failure_exits and failure_swallowed are file-level gaps that degrade every Python obligation; the TypeScript file has no such construct",
     ),
     (
         "tree-sitter/python",
@@ -3844,7 +3846,7 @@ const TREE_SITTER_DISAGREEMENTS: [(&str, &str, &str, &str, &str, &str); 39] = [
         "both_arms",
         "Failed, Unknown",
         "Passed, EstablishedUnderModel",
-        "shared_lanes_twin_triggers tree-sitter/python py-branch-assign straight: the conditional assignment in distinct_join is a file-level gap that degrades every Python obligation; the TypeScript file has no such construct",
+        "shared_lanes_twin_triggers tree-sitter/python py-try-exits straight: the try/except constructs (the `except AccessDenied` type read) in failure_exits and failure_swallowed are file-level gaps that degrade every Python obligation; the TypeScript file has no such construct",
     ),
     (
         "tree-sitter/python",
@@ -3852,7 +3854,7 @@ const TREE_SITTER_DISAGREEMENTS: [(&str, &str, &str, &str, &str, &str); 39] = [
         "distinct_join",
         "Failed, Unknown",
         "Passed, Unknown",
-        "shared_lanes_twin_triggers tree-sitter/python py-branch-assign straight: the conditional assignment in distinct_join is a file-level gap that degrades every Python obligation; the TypeScript file has no such construct",
+        "shared_lanes_twin_triggers tree-sitter/python py-try-exits straight: the try/except constructs (the `except AccessDenied` type read) in failure_exits and failure_swallowed are file-level gaps that degrade every Python obligation; the TypeScript file has no such construct",
     ),
     (
         "tree-sitter/python",
@@ -3860,7 +3862,7 @@ const TREE_SITTER_DISAGREEMENTS: [(&str, &str, &str, &str, &str, &str); 39] = [
         "failure_exits",
         "Failed, Unknown",
         "Passed, EstablishedUnderModel",
-        "shared_lanes_twin_triggers tree-sitter/python py-branch-assign straight: the conditional assignment in distinct_join is a file-level gap that degrades every Python obligation; the TypeScript file has no such construct",
+        "shared_lanes_twin_triggers tree-sitter/python py-try-exits straight: the try/except constructs (the `except AccessDenied` type read) in failure_exits and failure_swallowed are file-level gaps that degrade every Python obligation; the TypeScript file has no such construct",
     ),
     (
         "tree-sitter/python",
@@ -3868,7 +3870,7 @@ const TREE_SITTER_DISAGREEMENTS: [(&str, &str, &str, &str, &str, &str); 39] = [
         "failure_swallowed",
         "Failed, Unknown",
         "Passed, StaticCandidate",
-        "shared_lanes_twin_triggers tree-sitter/python py-branch-assign straight: the conditional assignment in distinct_join is a file-level gap that degrades every Python obligation; the TypeScript file has no such construct",
+        "shared_lanes_twin_triggers tree-sitter/python py-try-exits straight: the try/except constructs (the `except AccessDenied` type read) in failure_exits and failure_swallowed are file-level gaps that degrade every Python obligation; the TypeScript file has no such construct",
     ),
     (
         "tree-sitter/python",
@@ -3876,7 +3878,7 @@ const TREE_SITTER_DISAGREEMENTS: [(&str, &str, &str, &str, &str, &str); 39] = [
         "imported_check",
         "Failed, Unknown",
         "Failed, EstablishedUnderModel",
-        "shared_lanes_twin_triggers tree-sitter/python py-branch-assign straight: the conditional assignment in distinct_join is a file-level gap that degrades every Python obligation; the TypeScript file has no such construct",
+        "shared_lanes_twin_triggers tree-sitter/python py-try-exits straight: the try/except constructs (the `except AccessDenied` type read) in failure_exits and failure_swallowed are file-level gaps that degrade every Python obligation; the TypeScript file has no such construct",
     ),
     (
         "tree-sitter/python",
@@ -3884,7 +3886,7 @@ const TREE_SITTER_DISAGREEMENTS: [(&str, &str, &str, &str, &str, &str); 39] = [
         "loader_equal",
         "Failed, Unknown",
         "Failed, StaticCandidate",
-        "shared_lanes_twin_triggers tree-sitter/python py-branch-assign straight: the conditional assignment in distinct_join is a file-level gap that degrades every Python obligation; the TypeScript file has no such construct",
+        "shared_lanes_twin_triggers tree-sitter/python py-try-exits straight: the try/except constructs (the `except AccessDenied` type read) in failure_exits and failure_swallowed are file-level gaps that degrade every Python obligation; the TypeScript file has no such construct",
     ),
     (
         "tree-sitter/python",
@@ -3892,7 +3894,7 @@ const TREE_SITTER_DISAGREEMENTS: [(&str, &str, &str, &str, &str, &str); 39] = [
         "loader_other",
         "Failed, Unknown",
         "Failed, StaticCandidate",
-        "shared_lanes_twin_triggers tree-sitter/python py-branch-assign straight: the conditional assignment in distinct_join is a file-level gap that degrades every Python obligation; the TypeScript file has no such construct",
+        "shared_lanes_twin_triggers tree-sitter/python py-try-exits straight: the try/except constructs (the `except AccessDenied` type read) in failure_exits and failure_swallowed are file-level gaps that degrade every Python obligation; the TypeScript file has no such construct",
     ),
     (
         "tree-sitter/python",
@@ -3900,7 +3902,7 @@ const TREE_SITTER_DISAGREEMENTS: [(&str, &str, &str, &str, &str, &str); 39] = [
         "loop_rebound",
         "Failed, Unknown",
         "Passed, Unknown",
-        "shared_lanes_twin_triggers tree-sitter/python py-branch-assign straight: the conditional assignment in distinct_join is a file-level gap that degrades every Python obligation; the TypeScript file has no such construct",
+        "shared_lanes_twin_triggers tree-sitter/python py-try-exits straight: the try/except constructs (the `except AccessDenied` type read) in failure_exits and failure_swallowed are file-level gaps that degrade every Python obligation; the TypeScript file has no such construct",
     ),
     (
         "tree-sitter/python",
@@ -3908,7 +3910,7 @@ const TREE_SITTER_DISAGREEMENTS: [(&str, &str, &str, &str, &str, &str); 39] = [
         "one_arm",
         "Failed, Unknown",
         "Passed, StaticCandidate",
-        "shared_lanes_twin_triggers tree-sitter/python py-branch-assign straight: the conditional assignment in distinct_join is a file-level gap that degrades every Python obligation; the TypeScript file has no such construct",
+        "shared_lanes_twin_triggers tree-sitter/python py-try-exits straight: the try/except constructs (the `except AccessDenied` type read) in failure_exits and failure_swallowed are file-level gaps that degrade every Python obligation; the TypeScript file has no such construct",
     ),
     (
         "tree-sitter/python",
@@ -3916,7 +3918,7 @@ const TREE_SITTER_DISAGREEMENTS: [(&str, &str, &str, &str, &str, &str); 39] = [
         "rebound",
         "Failed, Unknown",
         "Passed, StaticCandidate",
-        "shared_lanes_twin_triggers tree-sitter/python py-branch-assign straight: the conditional assignment in distinct_join is a file-level gap that degrades every Python obligation; the TypeScript file has no such construct",
+        "shared_lanes_twin_triggers tree-sitter/python py-try-exits straight: the try/except constructs (the `except AccessDenied` type read) in failure_exits and failure_swallowed are file-level gaps that degrade every Python obligation; the TypeScript file has no such construct",
     ),
     (
         "tree-sitter/python",
@@ -3924,7 +3926,7 @@ const TREE_SITTER_DISAGREEMENTS: [(&str, &str, &str, &str, &str, &str); 39] = [
         "sql_key",
         "Failed, Unknown",
         "Passed, EstablishedUnderModel",
-        "shared_lanes_twin_triggers tree-sitter/python py-branch-assign straight: the conditional assignment in distinct_join is a file-level gap that degrades every Python obligation; the TypeScript file has no such construct",
+        "shared_lanes_twin_triggers tree-sitter/python py-try-exits straight: the try/except constructs (the `except AccessDenied` type read) in failure_exits and failure_swallowed are file-level gaps that degrade every Python obligation; the TypeScript file has no such construct",
     ),
     (
         "tree-sitter/python",
@@ -3932,7 +3934,7 @@ const TREE_SITTER_DISAGREEMENTS: [(&str, &str, &str, &str, &str, &str); 39] = [
         "sql_nonliteral",
         "Failed, Unknown",
         "Passed, Unknown",
-        "shared_lanes_twin_triggers tree-sitter/python py-branch-assign straight: the conditional assignment in distinct_join is a file-level gap that degrades every Python obligation; the TypeScript file has no such construct",
+        "shared_lanes_twin_triggers tree-sitter/python py-try-exits straight: the try/except constructs (the `except AccessDenied` type read) in failure_exits and failure_swallowed are file-level gaps that degrade every Python obligation; the TypeScript file has no such construct",
     ),
     (
         "tree-sitter/python",
@@ -3940,7 +3942,7 @@ const TREE_SITTER_DISAGREEMENTS: [(&str, &str, &str, &str, &str, &str); 39] = [
         "sql_wrong_key",
         "Failed, Unknown",
         "Passed, StaticCandidate",
-        "shared_lanes_twin_triggers tree-sitter/python py-branch-assign straight: the conditional assignment in distinct_join is a file-level gap that degrades every Python obligation; the TypeScript file has no such construct",
+        "shared_lanes_twin_triggers tree-sitter/python py-try-exits straight: the try/except constructs (the `except AccessDenied` type read) in failure_exits and failure_swallowed are file-level gaps that degrade every Python obligation; the TypeScript file has no such construct",
     ),
     (
         "tree-sitter/python",
@@ -3948,7 +3950,7 @@ const TREE_SITTER_DISAGREEMENTS: [(&str, &str, &str, &str, &str, &str); 39] = [
         "stable_loop",
         "Failed, Unknown",
         "Passed, EstablishedUnderModel",
-        "shared_lanes_twin_triggers tree-sitter/python py-branch-assign straight: the conditional assignment in distinct_join is a file-level gap that degrades every Python obligation; the TypeScript file has no such construct",
+        "shared_lanes_twin_triggers tree-sitter/python py-try-exits straight: the try/except constructs (the `except AccessDenied` type read) in failure_exits and failure_swallowed are file-level gaps that degrade every Python obligation; the TypeScript file has no such construct",
     ),
     (
         "tree-sitter/python",
@@ -3956,7 +3958,7 @@ const TREE_SITTER_DISAGREEMENTS: [(&str, &str, &str, &str, &str, &str); 39] = [
         "straight",
         "Failed, Unknown",
         "Passed, EstablishedUnderModel",
-        "shared_lanes_twin_triggers tree-sitter/python py-branch-assign straight: the conditional assignment in distinct_join is a file-level gap that degrades every Python obligation; the TypeScript file has no such construct",
+        "shared_lanes_twin_triggers tree-sitter/python py-try-exits straight: the try/except constructs (the `except AccessDenied` type read) in failure_exits and failure_swallowed are file-level gaps that degrade every Python obligation; the TypeScript file has no such construct",
     ),
     (
         "tree-sitter/python",
@@ -3964,7 +3966,7 @@ const TREE_SITTER_DISAGREEMENTS: [(&str, &str, &str, &str, &str, &str); 39] = [
         "wrong_principal",
         "Failed, Unknown",
         "Passed, StaticCandidate",
-        "shared_lanes_twin_triggers tree-sitter/python py-branch-assign straight: the conditional assignment in distinct_join is a file-level gap that degrades every Python obligation; the TypeScript file has no such construct",
+        "shared_lanes_twin_triggers tree-sitter/python py-try-exits straight: the try/except constructs (the `except AccessDenied` type read) in failure_exits and failure_swallowed are file-level gaps that degrade every Python obligation; the TypeScript file has no such construct",
     ),
     (
         "tree-sitter/python",
@@ -3972,151 +3974,7 @@ const TREE_SITTER_DISAGREEMENTS: [(&str, &str, &str, &str, &str, &str); 39] = [
         "wrong_resource",
         "Failed, Unknown",
         "Passed, StaticCandidate",
-        "shared_lanes_twin_triggers tree-sitter/python py-branch-assign straight: the conditional assignment in distinct_join is a file-level gap that degrades every Python obligation; the TypeScript file has no such construct",
-    ),
-    (
-        "tree-sitter/tsx",
-        "tree-sitter/typescript",
-        "alias",
-        "Failed, Unknown",
-        "Passed, EstablishedUnderModel",
-        "shared_lanes_twin_triggers tree-sitter/tsx tsx-jsx-const straight: the module-level JSX const is a file-level gap that degrades every TSX obligation; the TypeScript file has no such construct",
-    ),
-    (
-        "tree-sitter/tsx",
-        "tree-sitter/typescript",
-        "both_arms",
-        "Failed, Unknown",
-        "Passed, EstablishedUnderModel",
-        "shared_lanes_twin_triggers tree-sitter/tsx tsx-jsx-const straight: the module-level JSX const is a file-level gap that degrades every TSX obligation; the TypeScript file has no such construct",
-    ),
-    (
-        "tree-sitter/tsx",
-        "tree-sitter/typescript",
-        "distinct_join",
-        "Failed, Unknown",
-        "Passed, Unknown",
-        "shared_lanes_twin_triggers tree-sitter/tsx tsx-jsx-const straight: the module-level JSX const is a file-level gap that degrades every TSX obligation; the TypeScript file has no such construct",
-    ),
-    (
-        "tree-sitter/tsx",
-        "tree-sitter/typescript",
-        "failure_exits",
-        "Failed, Unknown",
-        "Passed, EstablishedUnderModel",
-        "shared_lanes_twin_triggers tree-sitter/tsx tsx-jsx-const straight: the module-level JSX const is a file-level gap that degrades every TSX obligation; the TypeScript file has no such construct",
-    ),
-    (
-        "tree-sitter/tsx",
-        "tree-sitter/typescript",
-        "failure_swallowed",
-        "Failed, Unknown",
-        "Passed, StaticCandidate",
-        "shared_lanes_twin_triggers tree-sitter/tsx tsx-jsx-const straight: the module-level JSX const is a file-level gap that degrades every TSX obligation; the TypeScript file has no such construct",
-    ),
-    (
-        "tree-sitter/tsx",
-        "tree-sitter/typescript",
-        "imported_check",
-        "Failed, Unknown",
-        "Failed, EstablishedUnderModel",
-        "shared_lanes_twin_triggers tree-sitter/tsx tsx-jsx-const straight: the module-level JSX const is a file-level gap that degrades every TSX obligation; the TypeScript file has no such construct",
-    ),
-    (
-        "tree-sitter/tsx",
-        "tree-sitter/typescript",
-        "loader_equal",
-        "Failed, Unknown",
-        "Failed, StaticCandidate",
-        "shared_lanes_twin_triggers tree-sitter/tsx tsx-jsx-const straight: the module-level JSX const is a file-level gap that degrades every TSX obligation; the TypeScript file has no such construct",
-    ),
-    (
-        "tree-sitter/tsx",
-        "tree-sitter/typescript",
-        "loader_other",
-        "Failed, Unknown",
-        "Failed, StaticCandidate",
-        "shared_lanes_twin_triggers tree-sitter/tsx tsx-jsx-const straight: the module-level JSX const is a file-level gap that degrades every TSX obligation; the TypeScript file has no such construct",
-    ),
-    (
-        "tree-sitter/tsx",
-        "tree-sitter/typescript",
-        "loop_rebound",
-        "Failed, Unknown",
-        "Passed, Unknown",
-        "shared_lanes_twin_triggers tree-sitter/tsx tsx-jsx-const straight: the module-level JSX const is a file-level gap that degrades every TSX obligation; the TypeScript file has no such construct",
-    ),
-    (
-        "tree-sitter/tsx",
-        "tree-sitter/typescript",
-        "one_arm",
-        "Failed, Unknown",
-        "Passed, StaticCandidate",
-        "shared_lanes_twin_triggers tree-sitter/tsx tsx-jsx-const straight: the module-level JSX const is a file-level gap that degrades every TSX obligation; the TypeScript file has no such construct",
-    ),
-    (
-        "tree-sitter/tsx",
-        "tree-sitter/typescript",
-        "rebound",
-        "Failed, Unknown",
-        "Passed, StaticCandidate",
-        "shared_lanes_twin_triggers tree-sitter/tsx tsx-jsx-const straight: the module-level JSX const is a file-level gap that degrades every TSX obligation; the TypeScript file has no such construct",
-    ),
-    (
-        "tree-sitter/tsx",
-        "tree-sitter/typescript",
-        "sql_key",
-        "Failed, Unknown",
-        "Passed, EstablishedUnderModel",
-        "shared_lanes_twin_triggers tree-sitter/tsx tsx-jsx-const straight: the module-level JSX const is a file-level gap that degrades every TSX obligation; the TypeScript file has no such construct",
-    ),
-    (
-        "tree-sitter/tsx",
-        "tree-sitter/typescript",
-        "sql_nonliteral",
-        "Failed, Unknown",
-        "Passed, Unknown",
-        "shared_lanes_twin_triggers tree-sitter/tsx tsx-jsx-const straight: the module-level JSX const is a file-level gap that degrades every TSX obligation; the TypeScript file has no such construct",
-    ),
-    (
-        "tree-sitter/tsx",
-        "tree-sitter/typescript",
-        "sql_wrong_key",
-        "Failed, Unknown",
-        "Passed, StaticCandidate",
-        "shared_lanes_twin_triggers tree-sitter/tsx tsx-jsx-const straight: the module-level JSX const is a file-level gap that degrades every TSX obligation; the TypeScript file has no such construct",
-    ),
-    (
-        "tree-sitter/tsx",
-        "tree-sitter/typescript",
-        "stable_loop",
-        "Failed, Unknown",
-        "Passed, EstablishedUnderModel",
-        "shared_lanes_twin_triggers tree-sitter/tsx tsx-jsx-const straight: the module-level JSX const is a file-level gap that degrades every TSX obligation; the TypeScript file has no such construct",
-    ),
-    (
-        "tree-sitter/tsx",
-        "tree-sitter/typescript",
-        "straight",
-        "Failed, Unknown",
-        "Passed, EstablishedUnderModel",
-        "shared_lanes_twin_triggers tree-sitter/tsx tsx-jsx-const straight: the module-level JSX const is a file-level gap that degrades every TSX obligation; the TypeScript file has no such construct",
-    ),
-    (
-        "tree-sitter/tsx",
-        "tree-sitter/typescript",
-        "wrong_principal",
-        "Failed, Unknown",
-        "Passed, StaticCandidate",
-        "shared_lanes_twin_triggers tree-sitter/tsx tsx-jsx-const straight: the module-level JSX const is a file-level gap that degrades every TSX obligation; the TypeScript file has no such construct",
-    ),
-    (
-        "tree-sitter/tsx",
-        "tree-sitter/typescript",
-        "wrong_resource",
-        "Failed, Unknown",
-        "Passed, StaticCandidate",
-        "shared_lanes_twin_triggers tree-sitter/tsx tsx-jsx-const straight: the module-level JSX const is a file-level gap that degrades every TSX obligation; the TypeScript file has no such construct",
+        "shared_lanes_twin_triggers tree-sitter/python py-try-exits straight: the try/except constructs (the `except AccessDenied` type read) in failure_exits and failure_swallowed are file-level gaps that degrade every Python obligation; the TypeScript file has no such construct",
     ),
     (
         "tree-sitter/typescript",
@@ -4880,8 +4738,10 @@ fn shared_lanes_twin_rows() {
 /// alone: (label, lane, scenario, state, detail, verdict, causes) for
 /// `straight` and for the scenario whose function contains the construct.
 /// A subscript callee and a shadowing function local stay local to their
-/// function, so `straight` still proves; the JSX const, Python try and
-/// Python branch-assignment constructs still degrade the whole file.
+/// function, so `straight` still proves. Since SH-TAINT B the JSX const makes
+/// no gap and the Python branch assignment stops only its own function
+/// (`distinct_join`, Unknown with exact causes), so `straight` proves there
+/// too; the Python try constructs still degrade the whole file.
 type Trigger = (
     &'static str,
     &'static str,
@@ -4968,10 +4828,10 @@ const TWIN_TRIGGERS: [Trigger; 19] = [
         "tsx-jsx-const",
         "tree-sitter/tsx",
         "straight",
-        State::Failed,
-        "verdict Unknown, expected EstablishedUnderModel",
-        "Unknown",
-        &["UnsupportedConstruct"],
+        State::Passed,
+        "proof at the bound checker",
+        "EstablishedUnderModel",
+        &[],
     ),
     (
         "py-try-exits",
@@ -5049,17 +4909,17 @@ const TWIN_TRIGGERS: [Trigger; 19] = [
         "py-branch-assign",
         "tree-sitter/python",
         "straight",
-        State::Failed,
-        "verdict Unknown, expected EstablishedUnderModel",
-        "Unknown",
-        &["UnsupportedConstruct"],
+        State::Passed,
+        "proof at the bound checker",
+        "EstablishedUnderModel",
+        &[],
     ),
     (
         "py-branch-assign",
         "tree-sitter/python",
         "distinct_join",
-        State::Failed,
-        "paired controls not passed: both_arms, one_arm",
+        State::Passed,
+        "exact causes",
         "Unknown",
         &["UnsupportedConstruct"],
     ),

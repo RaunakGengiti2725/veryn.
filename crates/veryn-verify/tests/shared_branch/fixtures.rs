@@ -108,6 +108,23 @@ pub const ONE_ARM_ELSE: Case = Case {
     ),
 };
 
+/// ONE_ARM_ELSE without the conditional assignment: Python `marker = 1`
+/// inside an arm is a lexical gap owned by `run`, which stops the function
+/// (SH-TAINT B rule 5). `pass` keeps the same lines and branch shape.
+pub const ONE_ARM_ELSE_GAP_FREE: Case = Case {
+    name: "E4 one_arm_else (gap-free)",
+    ts: ONE_ARM_ELSE.ts,
+    py: py!(
+        "user, doc, urgent",
+        "marker = 0",
+        "if urgent:",
+        "    pass",
+        "else:",
+        "    require_publisher(user, doc)",
+        "publish(doc)",
+    ),
+};
+
 pub const EARLY_EXIT: Case = Case {
     name: "E5 early_exit",
     ts: ts!(

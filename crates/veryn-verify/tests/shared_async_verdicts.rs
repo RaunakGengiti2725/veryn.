@@ -392,13 +392,15 @@ const ROWS: &[Row] = &[
         &[V::S],
         Ox::Same,
     ),
+    // SH-TAINT B rule 5: the Python `p = k()` inside the arm is a lexical
+    // gap owned by `run`, so the Python sink is a gap (no gap-free form).
     (
         "N14 promise_merged",
         K::AsyncThrows,
         Some("let p = requirePublisher(user, doc); if (x) { p = k(); }\n  await p; publish(doc);"),
         Some("p = require_publisher(user, doc)\nif x:\n    p = k()\nawait p\npublish(doc)"),
         &[V::S],
-        &[V::S],
+        &[V::G],
         Ox::Same,
     ),
     (
@@ -1478,12 +1480,14 @@ fn async_table_integrity() {
         ("N8", "py"),
         ("N12", "ts"),
         ("N12", "py"),
+        // SH-TAINT B rule 5 (conditional assignment in a Python arm).
+        ("N14", "py"),
         ("G1", "ts"),
         ("G1", "py"),
         ("G2", "ts"),
         ("G2", "py"),
     ]);
-    assert_eq!(expected_gaps.len(), 9);
+    assert_eq!(expected_gaps.len(), 10);
     assert_eq!(gaps, expected_gaps, "the slices with a gap");
 
     // (e) C14 is the only row with more than one sink.

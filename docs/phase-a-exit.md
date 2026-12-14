@@ -58,7 +58,7 @@ What would show it fails: Representing Python behavior requires Python-specific 
 
 Evidence: `docs/ir-python-sketch.md`, `fixtures/conformance/matrix.tsv`
 
-Result: PENDING(language-neutral-ir): List the Python cases and any changes they require in the shared IR.
+Result: Measured on commit 557768792e728bcf7d36a4de1032e58b1306d608, macos/aarch64, Rust 1.100.1, 2026-12-14 UTC. `crates/veryn-core/src/ir/mod.rs` defines `Instr` (8), `Terminator` (9), `Operand` (3), `Callee` (4), `LocalName` (2), `ConstValue` (5), `OpaqueReason` (2), `AllocKind` (3), `UnsupportedReason` (12), `Point` (2), `FunctionCoverage` (2), `ImportedName` (3) and `IrError` (22), plus re-exported `PendingKind` (5) in `crates/veryn-core/src/ir/finally.rs`. 6 non-merge commits (plus 1 merge commit) changed the IR after `docs/ir-python-sketch.md` was added at `398d6a0`; they added `Terminator::Completion` and 2 `IrError` variants (`3070d48`), `Terminator::Region` (`e894162`), `Instr::IsNullish` (`d7245fc`), the `Instr::fallible` method (`4d42da9`), `Terminator::EnterFinally`, `Terminator::ExitFinally`, `FunctionIr::finalizers`, `Finalizer`, `FinalizerId`, `PendingKind` and 9 `IrError` variants (`160f9b7`), and resume-chain validation (`db21a14`). Of the 5 added instruction and terminator variants, 1 (`Terminator::Region`) is emitted by both the Oxc TypeScript route and the shared route, 3 (`Instr::IsNullish`, `Terminator::EnterFinally`, `Terminator::ExitFinally`) only by the shared route outside language-gated code, 1 (`Terminator::Completion`) by neither frontend yet, and 0 only by Python-gated code (none). The IR source (excluding tests) mentions Python 1 time, in a doc comment (`crates/veryn-core/src/ir/mod.rs` line 5). In `fixtures/conformance/matrix.tsv`, lane `tree-sitter/python` has 0 scenarios that agree, 20 that differ (`alias`, `both_arms`, `failure_exits`, `failure_swallowed`, `imported_check`, `loader_equal`, `loader_other`, `one_arm`, `rebound`, `sql_key`, `sql_wrong_key`, `stable_loop`, `straight`, `wrong_principal`, `wrong_resource` report `Unknown` instead of their expected verdict; `dynamic_call`, `shadowed_check`, `sql_nonliteral` report Unknown with cause `UnsupportedConstruct` instead of their expected exact causes; `distinct_join` and `loop_rebound` differ because their paired controls did not agree), 0 not run and 0 unsupported. Open items 1 to 7 of the sketch: (1) `try` and `finally` exception edges handled by `3070d48`, `e894162` and `160f9b7` plus `Terminator::Unknown` cause recording in `crates/veryn-verify/src/bind.rs`, while `with` remains open; (2) item keys vs attributes open (`Field` un-namespaced); (3) implicit hooks open (`PropertyReadsPure` only in `crates/veryn-core/src/evidence.rs`); (4) keyword binding open (`NamedArgument` and `SpreadArgument`); (5) closure rebinding rejected rather than modeled (`crates/veryn-lang/src/ts/lower/mod.rs` and `crates/veryn-lang/src/shared/lower/closures.rs`); (6) non-literal strings open (no `NonLiteralString` flag); (7) free-variable reads open (`Operand` has `Local`, `Const`, `This` only; value-position reads stay `Unsupported`).
 
 ## Summaries agree with inlining
 
@@ -71,7 +71,7 @@ Result: Measured on commit 2495796fa41d609445c0073bb724dfcefe5dd222, macos/aarch
 ## Evidence before Phase B
 
 - Fixture matrix: `fixtures/conformance/matrix.tsv`
-- Determinism report: PENDING(evidence-before-phase-b)
+- Determinism report: `docs/determinism.md`
 - Identity stability report: `docs/identity-churn.md`
 - Unknown rate on real handlers: PENDING(evidence-before-phase-b)
 - Depth measurements on synthetic fixtures: `crates/veryn-verify/tests/shared_depth_e2e.rs`
@@ -92,7 +92,7 @@ What would show it fails: A new user cannot install `veryn` with one documented 
 
 Evidence: `docs/install.md`, `crates/veryn-cli/tests/install_path.rs`
 
-Result: PENDING(install): Record the command, platform, elapsed time and outcome.
+Result: Measured on commit 34afb0542258a6242e87ad6981dde4582ada19cc, macos/aarch64, Rust 1.100.1, 2026-12-14 UTC. `cargo test -p veryn-cli --test install_path` ran 4 tests with 0 failures. The documented command `cargo +1.100.1 install --locked --path crates/veryn-cli`, run with `--offline`, a scratch `--root` and `nice -n 10`, with every dependency already in the local Cargo cache and an empty build directory, exited 0 after 111.69 seconds of wall time on a 10-core machine shared with other work (1-minute load average 7.18 at the start). The installed `veryn`, run from another directory on `fixtures/ts/cp01_workspace_family`, exited 0 and reported three obligations: one established under the model, one static candidate and one unknown (0 conflicts, 0 unresolved). Download time, a machine without Rust, and other platforms are not measured at this commit.
 
 ### First result on your own repository
 
@@ -100,7 +100,7 @@ What would show it fails: The analyzer treats an unconfirmed proposal as proof o
 
 Evidence: `docs/init.md`, `docs/diagnostics.md`
 
-Result: PENDING(first-result-on-your-own-repository): Record the policy review steps and the first diagnostic on a user's repository.
+Result: Measured on commit d7e0fcae4f6147a54e8d50b28047663c319852cd, macos/aarch64, Rust 1.100.1, 2026-12-14 UTC. `veryn init` on a copy of `fixtures/ts/f03_alt_branch_join/src` without a policy proposed 1 entrypoint, 2 guards, 1 sink and 0 loaders, every one commented out and marked UNCONFIRMED. Analyzing with only the draft present gave policy_status "no policy", null analysis, 0 reported obligations, 0 EstablishedUnderModel and exit status 0. The default summary included `project coverage policy="no policy" matching=unavailable enumeration_complete=false lower_bound=true files=3 functions=6 sink_sites=0 unanalyzed_sink_sites=0 dynamic_calls=0 unmatched_calls=4 excluded_dirs=0 non_source=1`. After the 5 review steps of `docs/init.md` (checked all four proposals against the source, uncommented all four, set the principal and guard arguments and PostgreSQL sink mapping, added the predicate and loader and two implications, saved `policy.toml` and ran `veryn analyze`), the default view showed `EstablishedUnderModel src/workspace.ts::updateWorkspace sink=query#0 at=src/workspace.ts:9:9 need=Allowed(user#0,update,ws#0.id@0)` followed by `  via: requireServiceWrite#0 at=src/workspace.ts:7:27 ServiceWrite(user#0,ws#0)`, exit status 0, in 0.05 seconds. The first `--format gcc` diagnostic was `src/workspace.ts:9:9: note: veryn EstablishedUnderModel id=b3:272884bc6eb0701f2f730078e8b73c8b6639506ff3d8b86285a64e67cbfa6a0f`, exit status 0, in 0.01 seconds. The GCC view names the location, verdict and ID. As described in `docs/diagnostics.md`, it lists causes only for Unknown. The reviewed policy differs from the fixture policy in 5 lines.
 
 ### Compare two runs
 
@@ -116,7 +116,7 @@ What would show it fails: After setup, an edit triggers no check or the agent or
 
 Evidence: `docs/hooks.md`, `crates/veryn-cli/tests/hook_providers.rs` cover simulated events, not live integrations.
 
-Result: PENDING(in-the-agent-loop): Record setup and post-edit feedback for each agent separately from simulations.
+Result: Measured on commit d7e0fcae4f6147a54e8d50b28047663c319852cd, macos/aarch64, Rust 1.100.1, 2026-12-14 UTC. Setup: as documented in `docs/hooks.md`, `veryn hooks init <agent> --print` showed 2 events for Claude Code in `.claude/settings.json` (PreToolUse and PostToolUse), 2 for Cursor in `.cursor/hooks.json` (afterFileEdit and postToolUse) and 2 for Codex in `.codex/hooks.json` (PreToolUse and PostToolUse). Simulated events only (no live agent session): `hook_providers` ran 24 tests and `hook_contract` ran 23 tests with 0 failures. After removing the requireWorkspaceAdmin branch in `src/workspace.ts` of a scratch copy of `fixtures/ts/f03_alt_branch_join`, the post-edit hook printed `veryn. (advisory, not a review): coverage=complete Unknown=0 StaticCandidate=1@8:9 EstablishedUnderModel=0 "src/workspace.ts"` for Claude Code, Cursor and Codex. Each exited 0 in 0.01 seconds. Live integration with each agent is not measured at this commit.
 
 ### Demo on the front page
 
