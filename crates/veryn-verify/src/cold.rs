@@ -186,7 +186,19 @@ fn run_policy(
             policy,
             report.inputs.bounds.max_scc_iters,
         );
-        bind::collect(&lowered, policy, &model, digest, &mut report, &summaries)?;
+        let text = snapshot
+            .files()
+            .get(path)
+            .map_or(&[][..], |file| file.text().as_bytes());
+        bind::collect(
+            &lowered,
+            policy,
+            &model,
+            digest,
+            &mut report,
+            &summaries,
+            text,
+        )?;
         record(path, &lowered);
     }
     report.sort();

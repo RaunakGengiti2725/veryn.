@@ -74,6 +74,9 @@ pub fn report(
         &mut report,
         &mut scopes,
         &summaries,
+        // Python module functions are module attributes, reachable by name
+        // from any importer, so a helper-rooted row is always kept.
+        None,
     )?;
     potential(
         grammar,
