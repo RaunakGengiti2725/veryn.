@@ -80,6 +80,24 @@ const RULES: &[Rule] = &[
         ],
     },
     Rule {
+        node: "member_call_expression",
+        kind: Kind::Call,
+        fields: &[
+            ("object", Role::Receiver, true),
+            ("name", Role::Callee, true),
+            ("arguments", Role::Arguments, true),
+        ],
+    },
+    Rule {
+        node: "scoped_call_expression",
+        kind: Kind::Call,
+        fields: &[
+            ("scope", Role::Receiver, true),
+            ("name", Role::Callee, true),
+            ("arguments", Role::Arguments, true),
+        ],
+    },
+    Rule {
         node: "arguments",
         kind: Kind::Arguments,
         fields: &[],
