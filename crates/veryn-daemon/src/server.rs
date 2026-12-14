@@ -578,13 +578,23 @@ mod tests {
         let mut queued = connect(&path);
         protocol::write_request(&mut queued, &analyze("/fine")).unwrap();
         let mut third = connect(&path);
-        assert!(matches!(
-            protocol::read_response(&mut third),
-            Err(FrameError::Io(_))
-        ));
+        // Hung up on, not left waiting: a read that ran into the client's own timeout
+        // would mean the connection had been queued after all.
+        match protocol::read_response(&mut third) {
+            Err(FrameError::Io(error)) => assert!(
+                !matches!(
+                    error.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                ),
+                "{error}"
+            ),
+            other => panic!("{other:?}"),
+        }
         drop(gate);
         assert_eq!(protocol::read_response(&mut in_flight).unwrap(), done());
         assert_eq!(protocol::read_response(&mut queued).unwrap(), done());
+        // Overflowing the queue turned one client away; the daemon goes on serving.
+        assert_eq!(ask(&path, "/fine"), done());
         stop(daemon);
     }
 
