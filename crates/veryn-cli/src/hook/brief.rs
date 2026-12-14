@@ -28,6 +28,9 @@ impl Count {
 
 // Only a positively covered file with no observations can return Ok(None).
 pub(super) fn render(project: &ProjectReport, path: &RepoPath) -> Result<Option<String>, ()> {
+    if !project.shared().is_empty() {
+        return Err(());
+    }
     let coverage = project.coverage();
     let key = CapturedPath::from_bytes(path.as_str().as_bytes());
     if !project.inputs().policy_present
@@ -131,4 +134,21 @@ pub(super) fn render(project: &ProjectReport, path: &RepoPath) -> Result<Option<
         text.push_str(&label);
     }
     Ok(Some(text))
+}
+
+#[test]
+fn brief_refuses_shared_route() {
+    let (plain, promoted) = crate::shared_fixture::promoted();
+    assert!(
+        promoted
+            .coverage()
+            .files
+            .iter()
+            .any(|file| file.path.as_str().ends_with(".py"))
+    );
+    for file in &promoted.coverage().files {
+        let path = RepoPath::new(file.path.as_str()).unwrap();
+        assert!(matches!(render(&plain, &path), Ok(Some(_))), "{path:?}");
+        assert_eq!(render(&promoted, &path), Err(()));
+    }
 }

@@ -17,6 +17,8 @@ mod events;
 mod reference;
 #[path = "hook_contract/report.rs"]
 mod report;
+#[path = "support/shared_fixture.rs"]
+mod shared_fixture;
 
 // Replay the original simulator tests, including synthetic snapshots whose
 // paths exceed filesystem limits. Compare every projection before delivery.

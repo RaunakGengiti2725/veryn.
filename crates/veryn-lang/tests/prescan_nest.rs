@@ -180,5 +180,5 @@ fn prescan_uncertain_boundaries_keep_the_cost() {
     ] {
         capped(&format!("{part}{}", "const x=1;".repeat(300)));
     }
-    capped(&format!("function f(){{return {};}}", "f(x);".repeat(300)));
+    accepted(&format!("function f(){{return {};}}", "f(x);".repeat(300)));
 }

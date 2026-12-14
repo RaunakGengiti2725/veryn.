@@ -363,18 +363,20 @@ fn go_baseline_digests_unchanged() {
     // The Inventory Debug output later gained `export_diagnostics`; with that
     // field removed, these bytes still digest to the values measured before
     // activation (10317b49..., 14d3f6fb..., 172956fe...).
+    // With Body's `declared_async` field removed, these bytes digest to
+    // 9bb313c8..., 633f9f29... and 73eb75c5..., respectively.
     for (g, expected) in [
         (
             Grammar::Typescript,
-            "9bb313c89f3cc49fd815796818ac8619026883b4f147d4a7eb3fa267f70d5e46",
+            "25504ac14dbe4296104c0e971bb6a98d88689f3e822c9f00e4ff0013aa56e8b4",
         ),
         (
             Grammar::Tsx,
-            "633f9f29eaae06389726645e84a35af93fa1eca781b37de1cdca41c051389132",
+            "94ad254174c6fa70a7e2d24f59628c3cb411b690f06f97e06e5f86d5a92ab66d",
         ),
         (
             Grammar::Python,
-            "73eb75c58a2a9d1ad1fdb7a15b0b095bc1ac3480558cdc786873a6f2dc8b7b4d",
+            "0b70df46330e877db3c039e72484ddef5c702bb0d778a8257b27927724b9d7b3",
         ),
     ] {
         let pins = baseline_pins(g);

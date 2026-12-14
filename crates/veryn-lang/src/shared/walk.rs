@@ -533,6 +533,15 @@ pub(super) fn collect_with(
     index: &SyntaxIndex,
     root: Node<'_>,
 ) -> Result<Output, UnknownCause> {
+    collect_recording(a, index, root, &mut BTreeMap::new())
+}
+
+pub(super) fn collect_recording(
+    a: &Adapter,
+    index: &SyntaxIndex,
+    root: Node<'_>,
+    declared_async: &mut BTreeMap<usize, bool>,
+) -> Result<Output, UnknownCause> {
     if a.grammar != index.grammar {
         return Err(UnknownCause::UnsupportedConstruct);
     }
@@ -670,6 +679,12 @@ pub(super) fn collect_with(
             _ => None,
         };
         let asynchronous = definition.is_some() && async_declaration(node, &children);
+        if a.grammar == super::Grammar::Python
+            && node.kind() == "function_definition"
+            && let Some(i) = definition
+        {
+            declared_async.insert(i, asynchronous);
+        }
         let owner = definition.or(outer);
         let call = match node.kind() {
             _ if rule.is_some_and(|r| r.kind == Kind::Call) => calls.remove(&span(node)),

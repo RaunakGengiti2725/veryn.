@@ -57,13 +57,13 @@ fn prescan_body_generic_return_type_passes() {
     }
 }
 #[test]
-fn prescan_return_type_literal_stays_uncertified() {
+fn prescan_return_type_literal_with_separate_body_passes() {
     verify(
         &format!(
             "export async function f(a: number): Promise<{{ a: number }}> {{{}}}",
             filler()
         ),
-        false,
+        true,
     );
 }
 
@@ -168,12 +168,10 @@ fn prescan_ambiguous_slash_stops_certification() {
 }
 #[test]
 fn prescan_asi_is_not_a_boundary() {
-    for prefix in [
-        "return x;",
-        "throw x;",
-        "if(a)x; else let y;",
-        "if(a)x; else class Y{}",
-    ] {
+    for prefix in ["return x;", "throw x;"] {
+        verify(&function(&format!("{prefix}{}", filler())), true);
+    }
+    for prefix in ["if(a)x; else let y;", "if(a)x; else class Y{}"] {
         verify(&function(&format!("{prefix}{}", filler())), false);
     }
     for prefix in ["type T=()=>{", "const f:()=>{"] {

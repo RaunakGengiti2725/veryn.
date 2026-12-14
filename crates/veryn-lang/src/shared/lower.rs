@@ -43,6 +43,8 @@ pub struct Lowered {
 pub struct Body {
     /// Definition index, or None for the module.
     pub owner: Option<usize>,
+    /// Python def syntax only. This does not imply that calling executes the body.
+    pub declared_async: Option<bool>,
     pub ir: FunctionIr,
     pub locations: BTreeMap<Point, Source>,
 }
@@ -64,12 +66,31 @@ pub struct Gap {
 const UNSUPPORTED: UnknownCause = UnknownCause::UnsupportedConstruct;
 
 pub fn lower(grammar: Grammar, path: &RepoPath, bytes: &[u8]) -> Result<Lowered, UnknownCause> {
-    lower_with(scope::resolve(grammar, path, bytes)?, bytes)
+    // Keep declaration metadata local to lowering, outside the syntax inventory.
+    let mut flags = BTreeMap::new();
+    let mapped = crate::universal::with_index(&[(grammar, path, bytes)], |index, root| {
+        super::finish_with(index, root, |index, root| {
+            let adapter = super::adapter(index.grammar).ok_or(UNSUPPORTED)?;
+            super::walk::collect_recording(adapter, index, root, &mut flags)
+        })
+    })
+    .pop()
+    .ok_or(UnknownCause::FrontendPanic)??;
+    lower_recorded(scope::resolve_mapped(mapped, bytes)?, bytes, flags)
 }
 
+#[cfg(test)]
 pub(super) fn lower_with(
     inventory: scope::Inventory,
     bytes: &[u8],
+) -> Result<Lowered, UnknownCause> {
+    lower_recorded(inventory, bytes, BTreeMap::new())
+}
+
+fn lower_recorded(
+    inventory: scope::Inventory,
+    bytes: &[u8],
+    declared_async: BTreeMap<usize, bool>,
 ) -> Result<Lowered, UnknownCause> {
     let grammar = inventory.mapped.index.grammar;
     let mapped = &inventory.mapped;
@@ -170,6 +191,7 @@ pub(super) fn lower_with(
                 })
         });
     let mut tree = Tree {
+        declared_async,
         builtin_exception,
         closures: closures::Plan::new(&inventory, source)?,
         chains: chain::Chains::new(ops, &children),
@@ -423,6 +445,7 @@ fn slot(owner: Option<usize>) -> usize {
 }
 
 struct Tree<'a> {
+    declared_async: BTreeMap<usize, bool>,
     builtin_exception: bool,
     closures: closures::Plan,
     chains: chain::Chains,
@@ -590,6 +613,7 @@ impl<'a> State<'a> {
         self.end(t, i, self.block, Terminator::Unknown(reason))?;
         Ok(Body {
             owner,
+            declared_async: owner.and_then(|i| t.declared_async.get(&i).copied()),
             ir: self.builder.finish().map_err(|_| UNSUPPORTED)?,
             locations: self.locations,
         })

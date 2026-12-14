@@ -127,7 +127,7 @@ fn root_of_arg(vn: &ValueNumbering, arg: &Argument) -> Option<Root> {
     }
 }
 
-fn template(vn: &ValueNumbering, fact: &FactKey) -> Option<FactTemplate> {
+pub(crate) fn template(vn: &ValueNumbering, fact: &FactKey) -> Option<FactTemplate> {
     let args = fact
         .args
         .iter()
