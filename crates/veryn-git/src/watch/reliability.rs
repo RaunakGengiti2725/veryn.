@@ -1,0 +1,53 @@
+//! How far a watcher's answer can be trusted. See the module docs for the rules.
+
+/// The reliability of a [`Watcher`](super::Watcher). Only `Trusted` allows a reconcile
+/// that reads less than everything.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reliability {
+    /// A full rescan completed, a source is live, and it reported no gap since.
+    Trusted,
+    /// A source is live, but something may have been missed since the last full rescan.
+    /// The next reconcile is a full rescan and restores `Trusted`.
+    Degraded(DegradedReason),
+    /// No full rescan has completed, or no source is live. Every reconcile is a full
+    /// rescan, and without a live source the state stays `Unknown` after it.
+    Unknown(UnknownReason),
+}
+
+/// Why a watcher with a live source no longer trusts its pending paths. The first
+/// reason since the last full rescan is kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DegradedReason {
+    /// The source started or restarted: what happened before is not known.
+    SourceStarted,
+    /// The source reported that it lost events.
+    Overflow,
+    /// An event did not carry the sequence number that follows the previous one.
+    SequenceGap,
+    /// The source reported something it could not describe.
+    UnrecognizedEvent,
+    /// An event named a path outside the root.
+    PathOutsideRoot,
+    /// An event named the root itself or a path that is not a repository path (not
+    /// UTF-8, a backslash, a `.` or `..` segment, or too long).
+    UnusablePath,
+    /// More paths were pending than the limit allows.
+    TooManyPaths,
+    /// One poll took the limit of events and the source may hold more.
+    TooManyEvents,
+    /// A reconcile was given a time earlier than the previous one.
+    ClockWentBackwards,
+}
+
+/// Why a watcher has nothing to build on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnknownReason {
+    /// No full rescan has completed yet.
+    NeverReconciled,
+    /// No source has started. Every reconcile is a full rescan: the polling baseline.
+    NoSource,
+    /// The source reported that it failed and has not started again.
+    SourceFailed,
+    /// The last full rescan failed, so the tracked state is older than the root.
+    RescanFailed,
+}

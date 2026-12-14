@@ -1,0 +1,186 @@
+//! Where events come from: the [`ChangeSource`] trait and a bounded in-memory source.
+
+use std::collections::VecDeque;
+use std::path::PathBuf;
+
+/// What a source reports. Paths are absolute, or relative to the watched root.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SourceEvent {
+    /// The source is live from here on. Nothing is known about what happened before,
+    /// so this is also what a restart reports.
+    Started,
+    /// Something at this path was created, modified, removed or had its metadata
+    /// changed. The watcher looks at the path to find out which.
+    Changed(PathBuf),
+    /// An entry moved. Both paths are looked at, like two [`SourceEvent::Changed`].
+    Renamed {
+        /// The old path.
+        from: PathBuf,
+        /// The new path.
+        to: PathBuf,
+    },
+    /// The source lost events.
+    Overflow,
+    /// The source failed. It reports nothing more until it has [`Started`](Self::Started)
+    /// again.
+    Failed,
+    /// Something happened that the source could not describe.
+    Unrecognized,
+}
+
+/// An event with its position in the source's stream. Numbers of successive events
+/// differ by one (wrapping); the watcher treats any other step as lost events.
+/// [`SourceEvent::Started`] may carry any number and begins a new run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Sequenced {
+    /// The position in the stream.
+    pub sequence: u64,
+    /// The event.
+    pub event: SourceEvent,
+}
+
+/// A stream of events about one root.
+pub trait ChangeSource {
+    /// The oldest event not yet taken, or `None` when nothing is waiting. Must not
+    /// block.
+    fn next_event(&mut self) -> Option<Sequenced>;
+}
+
+/// A bounded first-in first-out source. Tests script it; a backend would push into it
+/// from its callback.
+///
+/// It never holds more than its capacity. A push into a full queue replaces the whole
+/// queue with one event that says as much as is still known: the latest
+/// [`SourceEvent::Started`] or [`SourceEvent::Failed`] among the discarded events and
+/// the new one, or else [`SourceEvent::Overflow`]. Each of the three makes the watcher
+/// rescan in full, so nothing the discarded events said is needed.
+#[derive(Debug, Clone)]
+pub struct QueueSource {
+    queue: VecDeque<Sequenced>,
+    capacity: usize,
+    next_sequence: u64,
+}
+
+impl QueueSource {
+    /// An empty queue that holds at most `capacity` events (at least one).
+    pub fn new(capacity: usize) -> Self {
+        Self {
+            queue: VecDeque::new(),
+            capacity: capacity.max(1),
+            next_sequence: 0,
+        }
+    }
+
+    /// Appends an event with the next sequence number.
+    pub fn push(&mut self, event: SourceEvent) {
+        let event = if self.queue.len() < self.capacity {
+            event
+        } else {
+            let mut summary = SourceEvent::Overflow;
+            let discarded = self.queue.drain(..).map(|queued| queued.event);
+            for event in discarded.chain([event]) {
+                if matches!(event, SourceEvent::Started | SourceEvent::Failed) {
+                    summary = event;
+                }
+            }
+            summary
+        };
+        let sequence = self.take_sequence();
+        self.queue.push_back(Sequenced { sequence, event });
+    }
+
+    /// Uses up a sequence number without queuing an event: an event lost on the way,
+    /// which leaves a gap the watcher can see.
+    pub fn lose(&mut self) {
+        self.take_sequence();
+    }
+
+    /// How many events are waiting.
+    pub fn len(&self) -> usize {
+        self.queue.len()
+    }
+
+    /// Whether nothing is waiting.
+    pub fn is_empty(&self) -> bool {
+        self.queue.is_empty()
+    }
+
+    fn take_sequence(&mut self) -> u64 {
+        let sequence = self.next_sequence;
+        self.next_sequence = sequence.wrapping_add(1);
+        sequence
+    }
+}
+
+impl ChangeSource for QueueSource {
+    fn next_event(&mut self) -> Option<Sequenced> {
+        self.queue.pop_front()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn changed(path: &str) -> SourceEvent {
+        SourceEvent::Changed(PathBuf::from(path))
+    }
+
+    fn drain(source: &mut QueueSource) -> Vec<(u64, SourceEvent)> {
+        std::iter::from_fn(|| source.next_event())
+            .map(|queued| (queued.sequence, queued.event))
+            .collect()
+    }
+
+    #[test]
+    fn events_come_out_in_order_with_successive_numbers() {
+        let mut source = QueueSource::new(8);
+        source.push(SourceEvent::Started);
+        source.push(changed("a"));
+        source.lose();
+        source.push(changed("b"));
+        assert_eq!(source.len(), 3);
+        assert_eq!(
+            drain(&mut source),
+            [
+                (0, SourceEvent::Started),
+                (1, changed("a")),
+                (3, changed("b"))
+            ]
+        );
+        assert!(source.is_empty());
+    }
+
+    #[test]
+    fn a_full_queue_collapses_to_what_is_still_known() {
+        let mut source = QueueSource::new(2);
+        source.push(changed("a"));
+        source.push(changed("b"));
+        source.push(changed("c"));
+        assert_eq!(drain(&mut source), [(2, SourceEvent::Overflow)]);
+
+        // A failure is never lost in an overflow, whether it was queued or arrives.
+        source.push(SourceEvent::Failed);
+        source.push(changed("a"));
+        source.push(changed("b"));
+        assert_eq!(drain(&mut source), [(5, SourceEvent::Failed)]);
+        source.push(changed("a"));
+        source.push(changed("b"));
+        source.push(SourceEvent::Failed);
+        assert_eq!(drain(&mut source), [(8, SourceEvent::Failed)]);
+
+        // The latest of a failure and a restart wins.
+        source.push(SourceEvent::Failed);
+        source.push(SourceEvent::Started);
+        source.push(changed("a"));
+        assert_eq!(drain(&mut source), [(11, SourceEvent::Started)]);
+
+        // Capacity zero is one: every push after the first collapses.
+        let mut source = QueueSource::new(0);
+        for _ in 0..100 {
+            source.push(changed("a"));
+            assert_eq!(source.len(), 1);
+        }
+        assert_eq!(drain(&mut source), [(99, SourceEvent::Overflow)]);
+    }
+}
