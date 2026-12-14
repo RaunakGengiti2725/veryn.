@@ -1,0 +1,60 @@
+# VerynBench
+
+## What VerynBench measures
+
+veryn checks whether a change preserves authorization behavior against a policy or a baseline. The report shows every `Unknown` with its cause and never hides one. VerynBench measures the accuracy, coverage and cost of these checks. veryn is not a general bug finder.
+
+## Metrics
+
+| id | metric | definition | unit | status |
+| --- | --- | --- | --- | --- |
+| S1 | False PASS rate | PASS means the report states that the property holds (`EstablishedUnderModel`). Divide the number of known authorization regressions that receive PASS by the total number of known authorization regressions. A regression reported as `Unknown` is not a PASS; it counts toward S2. Soundness requires 0 false passes. | percent | harness: none yet |
+| S2 | Unknown rate and visibility | Divide `Unknown` checks by all checks per language. Break the rate down by cause. Verify that the report shows each `Unknown` and its cause. | percent and count of missing reports | harness: none yet |
+| P1 | Edit-to-verdict latency | Time the interval from an edit through the hook to the verdict. Report p50, p95 and p99. | milliseconds | harness: none yet |
+| P2 | Tokens per check | veryn uses no model. It consumes exactly 0 model tokens per check by design. This is not a measurement. | model tokens per check | harness: none yet |
+| P3 | Determinism | Compare output bytes across N runs with different worker counts and input orders. Report N and whether all outputs match. | runs and byte equality | harness: none yet |
+| E1 | Detection quality | Score each external set under its own protocol. Keep the scores separate. | units from each protocol | harness: none yet |
+| P4 | Throughput and memory | Report files per second, peak resident memory and the time for the first run. | files per second, bytes and milliseconds | Cold timing harness: `crates/veryn-cli/benches/cold_baseline.rs`. See `docs/cold-baseline.md`. |
+| B1 | Language breadth | Count languages in each support tier using the generated matrix in the README. | languages per tier | harness: none yet |
+
+## Tracks
+
+- **S: Soundness.** Use synthetic fixtures only. Pair each changed case with its control.
+- **P: Performance.** Record the cost of a check and whether repeated runs agree.
+- **E: External sets (planned).** Use static analysis only. Never run target code.
+- **A: Agent loop (planned).** Set a spending cap before the run and stop at the cap.
+
+## Rules
+
+Publish a number only when a harness produces it. Keep the raw output with the result. Record the machine description, software versions, seeds and hashes of the inputs.
+
+Score every case in the suite, including failures. For each rate, report the sample size and a Wilson confidence interval. Keep the held-out split out of engine tuning. Publish ablations that show how the result changes when you remove a component.
+
+Give each competing tool its best documented configuration. If you cannot reproduce a number locally, cite the source and label it "published, not rerun".
+
+## Results format
+
+Every published number names its machine, commit and date. Write one JSON object per line. Use these top-level keys in order. If the harness cannot measure a value, write `null`, never `0`.
+
+| key | type | meaning |
+| --- | --- | --- |
+| `schema` | string | Always `verynbench/0`. |
+| `metric` | string | One id from the Metrics table. |
+| `harness` | string | Name of the harness that produced the result. |
+| `veryn_version` | string | Version of veryn under test. |
+| `commit` | string or null | Use the full 40-hex commit from `git rev-parse HEAD`. Append `+dirty` if `git status --porcelain` returns any entries. Use `null` if Git is unavailable. |
+| `date` | string | Run start in UTC, in RFC 3339 format with seconds and a `Z` suffix. |
+| `machine` | object | Record `os`, `arch`, `logical_cpus` and `load_average`. Use `null` for an unavailable load average. |
+| `params` | object | Settings specific to the harness. |
+| `results` | array of objects | Observations in the format for this harness. |
+| `raw` | string or null | Path to the saved raw output relative to the run directory, or `null` if no path exists. |
+
+## Measured results
+
+None yet. Numbers appear here only from a harness run, with its raw output.
+
+## Limits
+
+veryn checks only the behavior its model covers. It can miss defects outside the policy or changes that preserve a faulty baseline. An `Unknown` leaves the question open.
+
+Scores describe the cases in a suite, not the likelihood of a defect in another project. Timing and memory figures depend on the machine and workload.
