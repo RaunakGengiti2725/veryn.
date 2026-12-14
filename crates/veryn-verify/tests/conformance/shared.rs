@@ -9,7 +9,7 @@
 
 use veryn_core::id::RepoPath;
 use veryn_core::report::{Inputs, Report as RouteReport};
-use veryn_core::snapshot::{FileEntry, Language, PolicySource, Snapshot};
+use veryn_core::snapshot::{CapturedPath, FileEntry, Language, PolicySource, SkipReason, Snapshot};
 use veryn_lang::universal::Grammar;
 use veryn_verify::{bind::shared, cold, policy as route_policy};
 
@@ -23,19 +23,21 @@ use super::results::{Frontend, Lane, Observation, Outcome};
 pub(super) struct Shared {
     pub(super) lane: Lane,
     grammar: Grammar,
-    language: Language,
+    /// The snapshot language of the case file, or `None` where capture has
+    /// no frontend for its extension and lists it as skipped.
+    language: Option<Language>,
     modules: &'static Modules,
 }
 
-/// The three lanes this adapter fills, in matrix order.
-pub(super) const LANES: [Shared; 3] = [
+/// The nine lanes this adapter fills, in matrix order.
+pub(super) const LANES: [Shared; 9] = [
     Shared {
         lane: Lane {
             frontend: Frontend::TreeSitter,
             grammar: "typescript",
         },
         grammar: Grammar::Typescript,
-        language: Language::TypeScript,
+        language: Some(Language::TypeScript),
         modules: &policy::TYPESCRIPT,
     },
     Shared {
@@ -44,7 +46,7 @@ pub(super) const LANES: [Shared; 3] = [
             grammar: "tsx",
         },
         grammar: Grammar::Tsx,
-        language: Language::TypeScript,
+        language: Some(Language::TypeScript),
         modules: &policy::TYPESCRIPT,
     },
     Shared {
@@ -53,8 +55,62 @@ pub(super) const LANES: [Shared; 3] = [
             grammar: "python",
         },
         grammar: Grammar::Python,
-        language: Language::Python,
+        language: Some(Language::Python),
         modules: &policy::PYTHON,
+    },
+    Shared {
+        lane: Lane {
+            frontend: Frontend::TreeSitter,
+            grammar: "go",
+        },
+        grammar: Grammar::Go,
+        language: None,
+        modules: &policy::GO,
+    },
+    Shared {
+        lane: Lane {
+            frontend: Frontend::TreeSitter,
+            grammar: "java",
+        },
+        grammar: Grammar::Java,
+        language: None,
+        modules: &policy::JAVA,
+    },
+    Shared {
+        lane: Lane {
+            frontend: Frontend::TreeSitter,
+            grammar: "csharp",
+        },
+        grammar: Grammar::Csharp,
+        language: None,
+        modules: &policy::CSHARP,
+    },
+    Shared {
+        lane: Lane {
+            frontend: Frontend::TreeSitter,
+            grammar: "javascript",
+        },
+        grammar: Grammar::Javascript,
+        language: Some(Language::JavaScript),
+        modules: &policy::JAVASCRIPT,
+    },
+    Shared {
+        lane: Lane {
+            frontend: Frontend::TreeSitter,
+            grammar: "php",
+        },
+        grammar: Grammar::Php,
+        language: None,
+        modules: &policy::PHP,
+    },
+    Shared {
+        lane: Lane {
+            frontend: Frontend::TreeSitter,
+            grammar: "ruby",
+        },
+        grammar: Grammar::Ruby,
+        language: None,
+        modules: &policy::RUBY,
     },
 ];
 
@@ -91,9 +147,23 @@ pub(super) fn observe(corpus: &Corpus, bound: &[Bindings], ids: &[&str]) -> Vec<
 /// policy text. A function of the case bytes, its path and the policy only.
 fn inputs(s: &Shared, path: &RepoPath, text: &str, rules: &str) -> Result<Inputs, String> {
     let policy_path = RepoPath::new("policy.toml").map_err(|e| format!("{e:?}"))?;
+    let (files, skipped) = match s.language {
+        Some(language) => (
+            [(path.clone(), FileEntry::new(text, language))].into(),
+            Default::default(),
+        ),
+        None => (
+            Default::default(),
+            [(
+                CapturedPath::from_bytes(path.as_str().as_bytes()),
+                SkipReason::UnsupportedLanguage,
+            )]
+            .into(),
+        ),
+    };
     let case = Snapshot::new(
-        [(path.clone(), FileEntry::new(text, s.language))].into(),
-        Default::default(),
+        files,
+        skipped,
         Default::default(),
         PolicySource::new(policy_path.clone(), rules),
     );
@@ -110,12 +180,18 @@ fn inputs(s: &Shared, path: &RepoPath, text: &str, rules: &str) -> Result<Inputs
     Ok(inputs)
 }
 
+/// The policy text the route runs for one case: a function of the lane's
+/// module table and the case's file name, entry and model only.
+pub(super) fn rules(s: &Shared, case: &Case) -> Result<String, String> {
+    policy::text(s.modules, &case.source, &case.entry, &case.policy)
+        .ok_or_else(|| format!("no shared policy for model {}", case.policy))
+}
+
 /// Run the shared route on one case. Each error names its source; only an
 /// error from the entry itself reads "shared route error".
 fn run(s: &Shared, corpus: &Corpus, b: &Bindings, case: &Case) -> Result<RouteReport, String> {
     let text = oxc::source(corpus, b, case)?;
-    let rules = policy::text(s.modules, &case.source, &case.entry, &case.policy)
-        .ok_or_else(|| format!("no shared policy for model {}", case.policy))?;
+    let rules = rules(s, case)?;
     let parsed = route_policy::parse(&rules).map_err(|e| format!("policy error: {e}"))?;
     let path = RepoPath::new(case.source.as_str()).map_err(|e| format!("{e:?}"))?;
     let inputs = inputs(s, &path, text, &rules).map_err(|e| format!("inputs error: {e}"))?;
@@ -123,10 +199,30 @@ fn run(s: &Shared, corpus: &Corpus, b: &Bindings, case: &Case) -> Result<RouteRe
         .map_err(|e| format!("shared route error: {e}"))
 }
 
+/// The measured exceptions to the located-cause rules below, per lane on the
+/// reviewed corpus: (lane, entry obligations that carry
+/// InterproceduralNotSupported, unlocated `<module>` UnsupportedConstruct
+/// records). The wave-1 lanes lower no function body in these files, so each
+/// entry obligation is reported by name with InterproceduralNotSupported next
+/// to the UnsupportedConstruct that stopped lowering, and the PHP and Ruby
+/// files are rejected at the root without a location. Every such obligation
+/// is Unknown. A lane missing here gets the strict rules; any other lane,
+/// owner, cause or count fails.
+const UNLOWERED_ENTRY_CAUSES: [(&str, usize, usize); 6] = [
+    ("tree-sitter/go", 20, 0),
+    ("tree-sitter/java", 20, 0),
+    ("tree-sitter/csharp", 20, 0),
+    ("tree-sitter/javascript", 20, 0),
+    ("tree-sitter/php", 20, 20),
+    ("tree-sitter/ruby", 18, 20),
+];
+
 #[test]
 fn shared_route_unknowns_are_located() {
+    use std::collections::BTreeMap;
     use veryn_core::{evidence::UnknownCause, task::TaskState};
     let (corpus, catalog, bound) = super::corpus_ok();
+    let mut exceptions: BTreeMap<String, (usize, usize)> = BTreeMap::new();
     for s in &LANES {
         let b = bound.iter().find(|b| b.grammar == s.lane.grammar).unwrap();
         for id in catalog.sorted_ids() {
@@ -135,6 +231,13 @@ fn shared_route_unknowns_are_located() {
             // Another record with the same cause must not mask a missing location.
             // This corpus has no operation-less table failures.
             for unknown in &report.unknowns {
+                if unknown.at.is_none()
+                    && unknown.cause == UnknownCause::UnsupportedConstruct
+                    && unknown.function.as_ref().map(|f| f.qualified_symbol()) == Some("<module>")
+                {
+                    exceptions.entry(s.lane.name()).or_default().1 += 1;
+                    continue;
+                }
                 assert!(
                     unknown.at.is_some(),
                     "{} {id} missing location for {unknown:?}",
@@ -150,7 +253,16 @@ fn shared_route_unknowns_are_located() {
                     // Each case policy names only its own entry. No operation-less
                     // table failures (module ParseError or FrontendPanic) occur here.
                     if *cause == UnknownCause::InterproceduralNotSupported {
-                        assert_ne!(name, c.entry, "{} {id} targeted entry", s.lane.name());
+                        if name == c.entry {
+                            // Only next to the construct that stopped lowering,
+                            // which the next branch requires to be located.
+                            assert!(
+                                causes.contains(&UnknownCause::UnsupportedConstruct),
+                                "{} {id} targeted entry",
+                                s.lane.name()
+                            );
+                            exceptions.entry(s.lane.name()).or_default().0 += 1;
+                        }
                     } else {
                         assert!(
                             report
@@ -165,4 +277,75 @@ fn shared_route_unknowns_are_located() {
             }
         }
     }
+    let expected: BTreeMap<String, (usize, usize)> = UNLOWERED_ENTRY_CAUSES
+        .iter()
+        .map(|(l, a, b)| ((*l).to_owned(), (*a, *b)))
+        .collect();
+    assert_eq!(exceptions, expected, "the measured exceptions, exactly");
+}
+
+/// Independent of the judge and of which function owns an obligation: on a
+/// case whose catalog expectation is not a proof, no obligation owned by the
+/// entry or by a function nested in it (`<entry>::...`, such as a Ruby block)
+/// is `EstablishedUnderModel`. The judge reads only the entry's own
+/// obligation, so a block-owned proof would otherwise be invisible.
+#[test]
+fn shared_reports_never_prove_below_a_non_proof_entry() {
+    use super::catalog::Expected;
+    use veryn_core::evidence::EvidenceClass;
+    let (corpus, catalog, bound) = super::corpus_ok();
+    let (mut nested, mut checked) = (Vec::new(), 0);
+    for s in &LANES {
+        let b = bound.iter().find(|b| b.grammar == s.lane.grammar).unwrap();
+        for id in catalog.sorted_ids() {
+            let c = b.case(id).unwrap();
+            let report = run(s, &corpus, b, c).unwrap();
+            let below = format!("{}::", c.entry);
+            for f in &report.obligations {
+                let owner = f.task.obligation.site.function().qualified_symbol();
+                if owner != c.entry && !owner.starts_with(&below) {
+                    continue;
+                }
+                checked += 1;
+                if owner != c.entry {
+                    nested.push((
+                        s.lane.name(),
+                        id.to_owned(),
+                        owner.to_owned(),
+                        format!("{:?}", f.task.state),
+                    ));
+                }
+                if catalog.get(id).expect("scenario").expected != Expected::EstablishedUnderModel {
+                    assert_ne!(
+                        f.task.state.class(),
+                        Some(EvidenceClass::EstablishedUnderModel),
+                        "{} {id} {owner}: proof on a non-proof case",
+                        s.lane.name()
+                    );
+                }
+            }
+        }
+    }
+    // Every lane and scenario contributes, so the check is not vacuous.
+    assert!(checked >= LANES.len() * 20, "{checked} obligations checked");
+    // The only nested owners on the reviewed corpus are the two Ruby blocks,
+    // and both are honest Unknowns.
+    let both = "Unknown([InterproceduralNotSupported, UnsupportedConstruct])".to_owned();
+    assert_eq!(
+        nested,
+        vec![
+            (
+                "tree-sitter/ruby".to_owned(),
+                "loop_rebound".to_owned(),
+                "loop_rebound::<anon>".to_owned(),
+                both.clone(),
+            ),
+            (
+                "tree-sitter/ruby".to_owned(),
+                "stable_loop".to_owned(),
+                "stable_loop::<anon>".to_owned(),
+                both,
+            ),
+        ]
+    );
 }

@@ -188,7 +188,7 @@ fn oxc_observations_rejects_a_different_corpus() {
     oxc_observations(&twin_corpus(None), &catalog, &bound);
 }
 
-/// The three tree-sitter lanes' observations on the shared route, one route
+/// The shared-route tree-sitter lanes' observations, one route
 /// run per lane and scenario, shared by the tests that only read them.
 fn shared_observations(corpus: &Corpus, catalog: &Catalog, bound: &[Bindings]) -> Vec<Observation> {
     static RUN: OnceLock<(Corpus, Vec<Observation>)> = OnceLock::new();
@@ -590,10 +590,11 @@ fn matrix_all_lanes() {
         counts(&rows),
         BTreeMap::from([
             (State::Passed, 18),
-            (State::Failed, 62),
-            (State::NotRun, 320)
+            (State::Failed, 180),
+            (State::Unsupported, 2),
+            (State::NotRun, 200)
         ]),
-        "only the Oxc lane and the three shared-route lanes run"
+        "only the Oxc lane and the nine shared-route lanes run"
     );
     for l in &lanes {
         assert_eq!(
@@ -805,7 +806,7 @@ fn oxc_lane_runs_every_scenario() {
         .iter()
         .filter(|r| r.lane.frontend == Frontend::TreeSitter && !connected.contains(&r.lane))
         .collect();
-    assert_eq!(tree_sitter.len(), 320);
+    assert_eq!(tree_sitter.len(), 200);
     for r in tree_sitter {
         assert_eq!(r.state, State::NotRun, "{} {}", r.lane.name(), r.id);
         assert_eq!(
@@ -3175,7 +3176,8 @@ fn inert_line_terminators() {
     eprintln!("lead {lead}, rejected {rejected}, accepted {accepted}");
 }
 
-// The shared-route lanes: tree-sitter TypeScript, TSX and Python.
+// The shared-route lanes: tree-sitter TypeScript, TSX and Python, and the
+// wave-1 lanes Go, Java, C#, JavaScript, PHP and Ruby.
 
 /// The verdict class of an observation, for lane comparisons.
 fn verdict_class(o: &Observation) -> String {
@@ -3192,11 +3194,38 @@ fn observation<'a>(obs: &'a [Observation], lane: Lane, id: &str) -> &'a Observat
         .unwrap_or_else(|| panic!("no observation {} {id}", lane.name()))
 }
 
-/// The shared-route lanes' rows as (lane, scenario, state, detail).
+/// The TypeScript, TSX and Python shared-route lanes, whose rows
+/// `SHARED_MEASURED` and `TWIN_MEASURED` pin.
+const TS_PY_LANES: [&str; 3] = [
+    "tree-sitter/typescript",
+    "tree-sitter/tsx",
+    "tree-sitter/python",
+];
+
+/// The wave-1 shared-route lanes, whose rows `WAVE1_MEASURED` pins.
+const WAVE1_LANES: [&str; 6] = [
+    "tree-sitter/go",
+    "tree-sitter/java",
+    "tree-sitter/csharp",
+    "tree-sitter/javascript",
+    "tree-sitter/php",
+    "tree-sitter/ruby",
+];
+
+/// The rows of the named lanes as (lane, scenario, state, detail).
+fn lane_rows(rows: &[Row], lanes: &[&str]) -> Vec<(String, String, State, String)> {
+    rows.iter()
+        .filter(|r| lanes.contains(&r.lane.name().as_str()))
+        .map(|r| (r.lane.name(), r.id.clone(), r.state, r.detail.clone()))
+        .collect()
+}
+
+/// The TypeScript, TSX and Python shared-route lanes' rows as
+/// (lane, scenario, state, detail).
 fn shared_rows(rows: &[Row]) -> Vec<(String, String, State, String)> {
     let lanes = shared_lanes();
     rows.iter()
-        .filter(|r| lanes.contains(&r.lane))
+        .filter(|r| lanes.contains(&r.lane) && TS_PY_LANES.contains(&r.lane.name().as_str()))
         .map(|r| (r.lane.name(), r.id.clone(), r.state, r.detail.clone()))
         .collect()
 }
@@ -3306,12 +3335,37 @@ fn altered_expectations(bound: &[Bindings]) -> Vec<Bindings> {
 }
 
 /// The shared-route adapter reads only a case's text, file name, entry and
-/// model: changing every expectation field leaves every observation, before
-/// judging, byte-identical.
+/// model: changing every expectation field leaves every policy the route
+/// runs, and every observation before judging, byte-identical. The policy
+/// check matters where a lane's rows are all Unknown before the guard is
+/// read, so a policy built from an expectation field would not show in the
+/// observation.
 fn assert_ignores_expectations(corpus: &Corpus, bound: &[Bindings], ids: &[&str]) {
+    let altered_bound = altered_expectations(bound);
+    let mut policies = 0;
+    for s in &shared::LANES {
+        let plain = bound.iter().find(|b| b.grammar == s.lane.grammar);
+        let altered = altered_bound.iter().find(|b| b.grammar == s.lane.grammar);
+        let (Some(plain), Some(altered)) = (plain, altered) else {
+            panic!("{}: no bindings", s.lane.name())
+        };
+        for id in ids {
+            let (Some(p), Some(a)) = (plain.case(id), altered.case(id)) else {
+                panic!("{} {id}: no case", s.lane.name())
+            };
+            assert_eq!(
+                shared::rules(s, p),
+                shared::rules(s, a),
+                "{} {id}: an expectation field changed the policy",
+                s.lane.name()
+            );
+            policies += 1;
+        }
+    }
+    assert_eq!(policies, 180);
     let plain = shared::observe(corpus, bound, ids);
-    let altered = shared::observe(corpus, &altered_expectations(bound), ids);
-    assert_eq!(plain.len(), 60);
+    let altered = shared::observe(corpus, &altered_bound, ids);
+    assert_eq!(plain.len(), 180);
     for (p, a) in plain.iter().zip(&altered) {
         assert_eq!(
             format!("{p:?}"),
@@ -3695,7 +3749,7 @@ fn shared_lanes_run_every_scenario() {
     let (corpus, catalog, bound) = corpus_ok();
     let ids: Vec<&str> = catalog.sorted_ids().collect();
     let sh = shared_observations(&corpus, &catalog, &bound);
-    assert_eq!(sh.len(), 60);
+    assert_eq!(sh.len(), 180);
     for (k, l) in shared_lanes().into_iter().enumerate() {
         let lane_obs = &sh[k * 20..(k + 1) * 20];
         assert_eq!(
@@ -3725,7 +3779,7 @@ fn shared_lanes_run_every_scenario() {
         .iter()
         .filter(|r| r.lane.frontend == Frontend::TreeSitter && !connected.contains(&r.lane))
         .collect();
-    assert_eq!(others.len(), 320);
+    assert_eq!(others.len(), 200);
     assert!(others.iter().all(|r| r.state == State::NotRun
         && r.detail == "adapter not connected to the conformance harness"));
     let oxc_rows: Vec<(&str, State, &str)> = rows
@@ -3750,9 +3804,10 @@ fn shared_lanes_match_measured_states() {
 fn shared_lanes_never_prove_a_non_proof_case() {
     let (corpus, catalog, bound) = corpus_ok();
     let sh = shared_observations(&corpus, &catalog, &bound);
-    // Every row is a route report, so the check below is not vacuous; the
-    // twin corpus (`shared_lanes_twin_rows`) runs it where the route proves.
-    assert_eq!(assert_never_prove(&catalog, &sh), (60, 0));
+    // Every row but the two Ruby block rows (`WAVE1_MEASURED`) is a route
+    // report, so the check below is not vacuous; the twin corpus
+    // (`shared_lanes_twin_rows`) runs it where the route proves.
+    assert_eq!(assert_never_prove(&catalog, &sh), (178, 0));
 }
 
 #[test]
@@ -3941,6 +3996,7 @@ fn lane_differences(
     catalog: &Catalog,
     bound: &[Bindings],
     all: &[Observation],
+    pairs: &[(&str, &str)],
 ) -> BTreeSet<(String, String, String, String, String)> {
     let rows = results::evaluate(catalog, bound, all).expect("measured matrix evaluates");
     let by_name = |name: &str| {
@@ -3957,7 +4013,7 @@ fn lane_differences(
         )
     };
     let mut found = BTreeSet::new();
-    for (this, other) in COMPARISONS {
+    for &(this, other) in pairs {
         for id in catalog.sorted_ids() {
             let (a, b) = (key(by_name(this), id), key(by_name(other), id));
             if a != b {
@@ -3973,7 +4029,12 @@ fn shared_lanes_disagreements_are_listed() {
     let (corpus, catalog, bound) = corpus_ok();
     let oxc = oxc_observations(&corpus, &catalog, &bound);
     let sh = shared_observations(&corpus, &catalog, &bound);
-    let found = lane_differences(&catalog, &bound, &measured(&catalog, &bound, oxc, sh));
+    let found = lane_differences(
+        &catalog,
+        &bound,
+        &measured(&catalog, &bound, oxc, sh),
+        &COMPARISONS,
+    );
     let listed: BTreeSet<_> = TREE_SITTER_DISAGREEMENTS
         .iter()
         .map(|(l, o, id, a, b, _)| {
@@ -4621,7 +4682,7 @@ fn shared_lanes_twin_rows() {
         );
         sites += 1;
     }
-    assert_eq!(sites, 80, "every twin observation is a located report");
+    assert_eq!(sites, 198, "every twin observation is a located report");
     let rows = results::evaluate(
         &catalog,
         &bound,
@@ -4629,7 +4690,12 @@ fn shared_lanes_twin_rows() {
     )
     .expect("twin matrix evaluates");
     assert_eq!(shared_rows(&rows), owned_rows(&TWIN_MEASURED));
-    assert_eq!(assert_never_prove(&catalog, &sh), (60, TWIN_PROOFS));
+    assert_eq!(
+        lane_rows(&rows, &WAVE1_LANES),
+        owned_rows(&WAVE1_MEASURED),
+        "the twin edits leave the wave-1 files alone"
+    );
+    assert_eq!(assert_never_prove(&catalog, &sh), (178, TWIN_PROOFS));
     assert_ignores_expectations(&twin, &bound, &ids);
     // A shared-route TypeScript proof on the twin text is also an Oxc proof on
     // the same text.
@@ -4896,4 +4962,939 @@ fn shared_lanes_twin_triggers() {
         })
         .collect();
     assert_eq!(got, pinned);
+}
+
+const WAVE1_MEASURED: [(&str, &str, State, &str); 120] = [
+    (
+        "tree-sitter/csharp",
+        "alias",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/csharp",
+        "both_arms",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/csharp",
+        "distinct_join",
+        State::Failed,
+        "causes [\"InterproceduralNotSupported\", \"UnsupportedConstruct\"]",
+    ),
+    (
+        "tree-sitter/csharp",
+        "dynamic_call",
+        State::Failed,
+        "causes [\"InterproceduralNotSupported\", \"UnsupportedConstruct\"]",
+    ),
+    (
+        "tree-sitter/csharp",
+        "failure_exits",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/csharp",
+        "failure_swallowed",
+        State::Failed,
+        "verdict Unknown, expected StaticCandidate",
+    ),
+    (
+        "tree-sitter/csharp",
+        "imported_check",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/csharp",
+        "loader_equal",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/csharp",
+        "loader_other",
+        State::Failed,
+        "verdict Unknown, expected StaticCandidate",
+    ),
+    (
+        "tree-sitter/csharp",
+        "loop_rebound",
+        State::Failed,
+        "causes [\"InterproceduralNotSupported\", \"UnsupportedConstruct\"]",
+    ),
+    (
+        "tree-sitter/csharp",
+        "one_arm",
+        State::Failed,
+        "verdict Unknown, expected StaticCandidate",
+    ),
+    (
+        "tree-sitter/csharp",
+        "rebound",
+        State::Failed,
+        "verdict Unknown, expected StaticCandidate",
+    ),
+    (
+        "tree-sitter/csharp",
+        "shadowed_check",
+        State::Failed,
+        "causes [\"InterproceduralNotSupported\", \"UnsupportedConstruct\"]",
+    ),
+    (
+        "tree-sitter/csharp",
+        "sql_key",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/csharp",
+        "sql_nonliteral",
+        State::Failed,
+        "causes [\"InterproceduralNotSupported\", \"UnsupportedConstruct\"]",
+    ),
+    (
+        "tree-sitter/csharp",
+        "sql_wrong_key",
+        State::Failed,
+        "verdict Unknown, expected StaticCandidate",
+    ),
+    (
+        "tree-sitter/csharp",
+        "stable_loop",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/csharp",
+        "straight",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/csharp",
+        "wrong_principal",
+        State::Failed,
+        "verdict Unknown, expected StaticCandidate",
+    ),
+    (
+        "tree-sitter/csharp",
+        "wrong_resource",
+        State::Failed,
+        "verdict Unknown, expected StaticCandidate",
+    ),
+    (
+        "tree-sitter/go",
+        "alias",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/go",
+        "both_arms",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/go",
+        "distinct_join",
+        State::Failed,
+        "causes [\"InterproceduralNotSupported\", \"UnsupportedConstruct\"]",
+    ),
+    (
+        "tree-sitter/go",
+        "dynamic_call",
+        State::Failed,
+        "causes [\"InterproceduralNotSupported\", \"UnsupportedConstruct\"]",
+    ),
+    (
+        "tree-sitter/go",
+        "failure_exits",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/go",
+        "failure_swallowed",
+        State::Failed,
+        "verdict Unknown, expected StaticCandidate",
+    ),
+    (
+        "tree-sitter/go",
+        "imported_check",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/go",
+        "loader_equal",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/go",
+        "loader_other",
+        State::Failed,
+        "verdict Unknown, expected StaticCandidate",
+    ),
+    (
+        "tree-sitter/go",
+        "loop_rebound",
+        State::Failed,
+        "causes [\"InterproceduralNotSupported\", \"UnsupportedConstruct\"]",
+    ),
+    (
+        "tree-sitter/go",
+        "one_arm",
+        State::Failed,
+        "verdict Unknown, expected StaticCandidate",
+    ),
+    (
+        "tree-sitter/go",
+        "rebound",
+        State::Failed,
+        "verdict Unknown, expected StaticCandidate",
+    ),
+    (
+        "tree-sitter/go",
+        "shadowed_check",
+        State::Failed,
+        "causes [\"InterproceduralNotSupported\", \"UnsupportedConstruct\"]",
+    ),
+    (
+        "tree-sitter/go",
+        "sql_key",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/go",
+        "sql_nonliteral",
+        State::Failed,
+        "causes [\"InterproceduralNotSupported\", \"UnsupportedConstruct\"]",
+    ),
+    (
+        "tree-sitter/go",
+        "sql_wrong_key",
+        State::Failed,
+        "verdict Unknown, expected StaticCandidate",
+    ),
+    (
+        "tree-sitter/go",
+        "stable_loop",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/go",
+        "straight",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/go",
+        "wrong_principal",
+        State::Failed,
+        "verdict Unknown, expected StaticCandidate",
+    ),
+    (
+        "tree-sitter/go",
+        "wrong_resource",
+        State::Failed,
+        "verdict Unknown, expected StaticCandidate",
+    ),
+    (
+        "tree-sitter/java",
+        "alias",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/java",
+        "both_arms",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/java",
+        "distinct_join",
+        State::Failed,
+        "causes [\"InterproceduralNotSupported\", \"UnsupportedConstruct\"]",
+    ),
+    (
+        "tree-sitter/java",
+        "dynamic_call",
+        State::Failed,
+        "causes [\"InterproceduralNotSupported\", \"UnsupportedConstruct\"]",
+    ),
+    (
+        "tree-sitter/java",
+        "failure_exits",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/java",
+        "failure_swallowed",
+        State::Failed,
+        "verdict Unknown, expected StaticCandidate",
+    ),
+    (
+        "tree-sitter/java",
+        "imported_check",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/java",
+        "loader_equal",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/java",
+        "loader_other",
+        State::Failed,
+        "verdict Unknown, expected StaticCandidate",
+    ),
+    (
+        "tree-sitter/java",
+        "loop_rebound",
+        State::Failed,
+        "causes [\"InterproceduralNotSupported\", \"UnsupportedConstruct\"]",
+    ),
+    (
+        "tree-sitter/java",
+        "one_arm",
+        State::Failed,
+        "verdict Unknown, expected StaticCandidate",
+    ),
+    (
+        "tree-sitter/java",
+        "rebound",
+        State::Failed,
+        "verdict Unknown, expected StaticCandidate",
+    ),
+    (
+        "tree-sitter/java",
+        "shadowed_check",
+        State::Failed,
+        "causes [\"InterproceduralNotSupported\", \"UnsupportedConstruct\"]",
+    ),
+    (
+        "tree-sitter/java",
+        "sql_key",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/java",
+        "sql_nonliteral",
+        State::Failed,
+        "causes [\"InterproceduralNotSupported\", \"UnsupportedConstruct\"]",
+    ),
+    (
+        "tree-sitter/java",
+        "sql_wrong_key",
+        State::Failed,
+        "verdict Unknown, expected StaticCandidate",
+    ),
+    (
+        "tree-sitter/java",
+        "stable_loop",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/java",
+        "straight",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/java",
+        "wrong_principal",
+        State::Failed,
+        "verdict Unknown, expected StaticCandidate",
+    ),
+    (
+        "tree-sitter/java",
+        "wrong_resource",
+        State::Failed,
+        "verdict Unknown, expected StaticCandidate",
+    ),
+    (
+        "tree-sitter/javascript",
+        "alias",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/javascript",
+        "both_arms",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/javascript",
+        "distinct_join",
+        State::Failed,
+        "causes [\"InterproceduralNotSupported\", \"UnsupportedConstruct\"]",
+    ),
+    (
+        "tree-sitter/javascript",
+        "dynamic_call",
+        State::Failed,
+        "causes [\"InterproceduralNotSupported\", \"UnsupportedConstruct\"]",
+    ),
+    (
+        "tree-sitter/javascript",
+        "failure_exits",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/javascript",
+        "failure_swallowed",
+        State::Failed,
+        "verdict Unknown, expected StaticCandidate",
+    ),
+    (
+        "tree-sitter/javascript",
+        "imported_check",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/javascript",
+        "loader_equal",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/javascript",
+        "loader_other",
+        State::Failed,
+        "verdict Unknown, expected StaticCandidate",
+    ),
+    (
+        "tree-sitter/javascript",
+        "loop_rebound",
+        State::Failed,
+        "causes [\"InterproceduralNotSupported\", \"UnsupportedConstruct\"]",
+    ),
+    (
+        "tree-sitter/javascript",
+        "one_arm",
+        State::Failed,
+        "verdict Unknown, expected StaticCandidate",
+    ),
+    (
+        "tree-sitter/javascript",
+        "rebound",
+        State::Failed,
+        "verdict Unknown, expected StaticCandidate",
+    ),
+    (
+        "tree-sitter/javascript",
+        "shadowed_check",
+        State::Failed,
+        "causes [\"InterproceduralNotSupported\", \"UnsupportedConstruct\"]",
+    ),
+    (
+        "tree-sitter/javascript",
+        "sql_key",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/javascript",
+        "sql_nonliteral",
+        State::Failed,
+        "causes [\"InterproceduralNotSupported\", \"UnsupportedConstruct\"]",
+    ),
+    (
+        "tree-sitter/javascript",
+        "sql_wrong_key",
+        State::Failed,
+        "verdict Unknown, expected StaticCandidate",
+    ),
+    (
+        "tree-sitter/javascript",
+        "stable_loop",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/javascript",
+        "straight",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/javascript",
+        "wrong_principal",
+        State::Failed,
+        "verdict Unknown, expected StaticCandidate",
+    ),
+    (
+        "tree-sitter/javascript",
+        "wrong_resource",
+        State::Failed,
+        "verdict Unknown, expected StaticCandidate",
+    ),
+    (
+        "tree-sitter/php",
+        "alias",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/php",
+        "both_arms",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/php",
+        "distinct_join",
+        State::Failed,
+        "causes [\"InterproceduralNotSupported\", \"UnsupportedConstruct\"]",
+    ),
+    (
+        "tree-sitter/php",
+        "dynamic_call",
+        State::Failed,
+        "causes [\"InterproceduralNotSupported\", \"UnsupportedConstruct\"]",
+    ),
+    (
+        "tree-sitter/php",
+        "failure_exits",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/php",
+        "failure_swallowed",
+        State::Failed,
+        "verdict Unknown, expected StaticCandidate",
+    ),
+    (
+        "tree-sitter/php",
+        "imported_check",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/php",
+        "loader_equal",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/php",
+        "loader_other",
+        State::Failed,
+        "verdict Unknown, expected StaticCandidate",
+    ),
+    (
+        "tree-sitter/php",
+        "loop_rebound",
+        State::Failed,
+        "causes [\"InterproceduralNotSupported\", \"UnsupportedConstruct\"]",
+    ),
+    (
+        "tree-sitter/php",
+        "one_arm",
+        State::Failed,
+        "verdict Unknown, expected StaticCandidate",
+    ),
+    (
+        "tree-sitter/php",
+        "rebound",
+        State::Failed,
+        "verdict Unknown, expected StaticCandidate",
+    ),
+    (
+        "tree-sitter/php",
+        "shadowed_check",
+        State::Failed,
+        "causes [\"InterproceduralNotSupported\", \"UnsupportedConstruct\"]",
+    ),
+    (
+        "tree-sitter/php",
+        "sql_key",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/php",
+        "sql_nonliteral",
+        State::Failed,
+        "causes [\"InterproceduralNotSupported\", \"UnsupportedConstruct\"]",
+    ),
+    (
+        "tree-sitter/php",
+        "sql_wrong_key",
+        State::Failed,
+        "verdict Unknown, expected StaticCandidate",
+    ),
+    (
+        "tree-sitter/php",
+        "stable_loop",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/php",
+        "straight",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/php",
+        "wrong_principal",
+        State::Failed,
+        "verdict Unknown, expected StaticCandidate",
+    ),
+    (
+        "tree-sitter/php",
+        "wrong_resource",
+        State::Failed,
+        "verdict Unknown, expected StaticCandidate",
+    ),
+    (
+        "tree-sitter/ruby",
+        "alias",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/ruby",
+        "both_arms",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/ruby",
+        "distinct_join",
+        State::Failed,
+        "causes [\"InterproceduralNotSupported\", \"UnsupportedConstruct\"]",
+    ),
+    (
+        "tree-sitter/ruby",
+        "dynamic_call",
+        State::Failed,
+        "causes [\"InterproceduralNotSupported\", \"UnsupportedConstruct\"]",
+    ),
+    (
+        "tree-sitter/ruby",
+        "failure_exits",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/ruby",
+        "failure_swallowed",
+        State::Failed,
+        "verdict Unknown, expected StaticCandidate",
+    ),
+    (
+        "tree-sitter/ruby",
+        "imported_check",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/ruby",
+        "loader_equal",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/ruby",
+        "loader_other",
+        State::Failed,
+        "verdict Unknown, expected StaticCandidate",
+    ),
+    // The sink sits in a `do ... end` block, which the route owns as
+    // `loop_rebound::<anon>` with Unknown([InterproceduralNotSupported,
+    // UnsupportedConstruct]); the entry itself owns no obligation, so no
+    // proof is hidden. See `shared_reports_never_prove_below_a_non_proof_entry`.
+    (
+        "tree-sitter/ruby",
+        "loop_rebound",
+        State::Unsupported,
+        "shared route reported 0 obligations in entry loop_rebound",
+    ),
+    (
+        "tree-sitter/ruby",
+        "one_arm",
+        State::Failed,
+        "verdict Unknown, expected StaticCandidate",
+    ),
+    (
+        "tree-sitter/ruby",
+        "rebound",
+        State::Failed,
+        "verdict Unknown, expected StaticCandidate",
+    ),
+    (
+        "tree-sitter/ruby",
+        "shadowed_check",
+        State::Failed,
+        "causes [\"InterproceduralNotSupported\", \"UnsupportedConstruct\"]",
+    ),
+    (
+        "tree-sitter/ruby",
+        "sql_key",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/ruby",
+        "sql_nonliteral",
+        State::Failed,
+        "causes [\"InterproceduralNotSupported\", \"UnsupportedConstruct\"]",
+    ),
+    (
+        "tree-sitter/ruby",
+        "sql_wrong_key",
+        State::Failed,
+        "verdict Unknown, expected StaticCandidate",
+    ),
+    // The sink sits in a `do ... end` block, which the route owns as
+    // `stable_loop::<anon>` with Unknown([InterproceduralNotSupported,
+    // UnsupportedConstruct]); the entry itself owns no obligation, so no
+    // proof is hidden. See `shared_reports_never_prove_below_a_non_proof_entry`.
+    (
+        "tree-sitter/ruby",
+        "stable_loop",
+        State::Unsupported,
+        "shared route reported 0 obligations in entry stable_loop",
+    ),
+    (
+        "tree-sitter/ruby",
+        "straight",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/ruby",
+        "wrong_principal",
+        State::Failed,
+        "verdict Unknown, expected StaticCandidate",
+    ),
+    (
+        "tree-sitter/ruby",
+        "wrong_resource",
+        State::Failed,
+        "verdict Unknown, expected StaticCandidate",
+    ),
+];
+
+#[test]
+fn wave1_lanes_run_every_scenario() {
+    let (corpus, catalog, bound) = corpus_ok();
+    let ids: Vec<&str> = catalog.sorted_ids().collect();
+    let sh = shared_observations(&corpus, &catalog, &bound);
+    for name in WAVE1_LANES {
+        let lane_obs: Vec<&Observation> = sh.iter().filter(|o| o.lane.name() == name).collect();
+        assert_eq!(
+            lane_obs.iter().map(|o| o.id.as_str()).collect::<Vec<_>>(),
+            ids,
+            "{name}: one observation per scenario"
+        );
+        for o in lane_obs {
+            match &o.outcome {
+                Outcome::Reported(_) => {}
+                Outcome::Unsupported(reason) => {
+                    assert!(!reason.trim().is_empty(), "{name} {}", o.id)
+                }
+                Outcome::NotRun(reason) => panic!("{name} {}: wave-1 row not run: {reason}", o.id),
+            }
+        }
+    }
+    let oxc = oxc_observations(&corpus, &catalog, &bound);
+    let rows = results::evaluate(
+        &catalog,
+        &bound,
+        &measured(&catalog, &bound, oxc, sh.clone()),
+    )
+    .expect("measured matrix evaluates");
+    // The other ten tree-sitter lanes stay unconnected, with the unchanged reason.
+    let others: Vec<&Row> = rows
+        .iter()
+        .filter(|r| {
+            r.lane.frontend == Frontend::TreeSitter
+                && !TS_PY_LANES.contains(&r.lane.name().as_str())
+                && !WAVE1_LANES.contains(&r.lane.name().as_str())
+        })
+        .collect();
+    assert_eq!(others.len(), 200);
+    assert!(others.iter().all(|r| r.state == State::NotRun
+        && r.detail == "adapter not connected to the conformance harness"));
+    // The Oxc lane and the TypeScript, TSX and Python lanes are unchanged.
+    let oxc_rows: Vec<(&str, State, &str)> = rows
+        .iter()
+        .filter(|r| r.lane == OXC)
+        .map(|r| (r.id.as_str(), r.state, r.detail.as_str()))
+        .collect();
+    assert_eq!(oxc_rows, OXC_MEASURED, "the Oxc lane is unchanged");
+    assert_eq!(
+        lane_rows(&rows, &TS_PY_LANES),
+        owned_rows(&SHARED_MEASURED),
+        "the TypeScript, TSX and Python lanes are unchanged"
+    );
+}
+
+#[test]
+fn wave1_lanes_match_measured_states() {
+    let (corpus, catalog, bound) = corpus_ok();
+    let oxc = oxc_observations(&corpus, &catalog, &bound);
+    let sh = shared_observations(&corpus, &catalog, &bound);
+    let rows = results::evaluate(&catalog, &bound, &measured(&catalog, &bound, oxc, sh))
+        .expect("measured matrix evaluates");
+    assert_eq!(lane_rows(&rows, &WAVE1_LANES), owned_rows(&WAVE1_MEASURED));
+}
+
+/// The lanes connected to the conformance harness, derived from the
+/// observations: every lane with at least one observation that is not
+/// `NotRun`.
+fn connected_lanes(obs: &[Observation]) -> BTreeSet<Lane> {
+    obs.iter()
+        .filter(|o| !matches!(o.outcome, Outcome::NotRun(_)))
+        .map(|o| o.lane)
+        .collect()
+}
+
+#[test]
+fn connected_lanes_never_prove_a_non_proof_case() {
+    let (corpus, catalog, bound) = corpus_ok();
+    let oxc = oxc_observations(&corpus, &catalog, &bound);
+    let sh = shared_observations(&corpus, &catalog, &bound);
+    let all = measured(&catalog, &bound, oxc, sh);
+    let lanes = connected_lanes(&all);
+    let mut checked = 0;
+    for lane in &lanes {
+        let lane_obs: Vec<Observation> = all.iter().filter(|o| o.lane == *lane).cloned().collect();
+        let (reported, _) = assert_never_prove(&catalog, &lane_obs);
+        assert!(reported > 0, "{}: no route report to check", lane.name());
+        checked += 1;
+    }
+    // Computed independently of the observations: the Oxc lane plus every
+    // shared-route lane. A lane that stops running, or a lane set narrowed by
+    // hand, fails here rather than checking less.
+    let independent: BTreeSet<Lane> = std::iter::once(OXC).chain(shared_lanes()).collect();
+    assert_eq!(lanes, independent);
+    assert_eq!(checked, independent.len());
+    assert_eq!(checked, 10);
+}
+
+/// Every wave-1 lane difference against tree-sitter/typescript in state or
+/// verdict class: (lane, scenario, this "state, verdict", typescript
+/// "state, verdict", evidence naming an in-repo test and row).
+const WAVE1_DISAGREEMENTS: [(&str, &str, &str, &str, &str); 2] = [
+    (
+        "tree-sitter/ruby",
+        "loop_rebound",
+        "Unsupported, Unsupported",
+        "Failed, Unknown",
+        "shared_reports_never_prove_below_a_non_proof_entry tree-sitter/ruby loop_rebound: the route owns the sink obligation by the block loop_rebound::<anon>, an honest Unknown, and the entry owns none; neither side proves, the difference is block attribution",
+    ),
+    (
+        "tree-sitter/ruby",
+        "stable_loop",
+        "Unsupported, Unsupported",
+        "Failed, Unknown",
+        "shared_reports_never_prove_below_a_non_proof_entry tree-sitter/ruby stable_loop: the route owns the sink obligation by the block stable_loop::<anon>, an honest Unknown, and the entry owns none; neither side proves, the difference is block attribution",
+    ),
+];
+
+#[test]
+fn wave1_lanes_disagreements_are_listed() {
+    let (corpus, catalog, bound) = corpus_ok();
+    let oxc = oxc_observations(&corpus, &catalog, &bound);
+    let sh = shared_observations(&corpus, &catalog, &bound);
+    let pairs: Vec<(&str, &str)> = WAVE1_LANES
+        .iter()
+        .map(|l| (*l, "tree-sitter/typescript"))
+        .collect();
+    let found = lane_differences(
+        &catalog,
+        &bound,
+        &measured(&catalog, &bound, oxc, sh),
+        &pairs,
+    );
+    let listed: BTreeSet<_> = WAVE1_DISAGREEMENTS
+        .iter()
+        .map(|(l, id, a, b, _)| {
+            (
+                (*l).to_owned(),
+                "tree-sitter/typescript".to_owned(),
+                (*id).to_owned(),
+                (*a).to_owned(),
+                (*b).to_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        listed.len(),
+        WAVE1_DISAGREEMENTS.len(),
+        "each difference is listed once"
+    );
+    let unlisted: Vec<_> = found.difference(&listed).collect();
+    assert!(
+        unlisted.is_empty(),
+        "unlisted wave-1 difference: {unlisted:?}"
+    );
+    let stale: Vec<_> = listed.difference(&found).collect();
+    assert!(
+        stale.is_empty(),
+        "stale wave-1 disagreement entry: {stale:?}"
+    );
+    for (l, id, _, _, evidence) in WAVE1_DISAGREEMENTS {
+        assert!(!evidence.trim().is_empty(), "{l} {id}: evidence");
+        assert!(
+            evidence.starts_with(&format!(
+                "shared_reports_never_prove_below_a_non_proof_entry {l} {id}: "
+            )),
+            "{l} {id}: evidence cites no test and row: {evidence}"
+        );
+        assert!(
+            WAVE1_MEASURED
+                .iter()
+                .any(|(wl, wid, _, _)| *wl == l && *wid == id),
+            "{l} {id}: no pinned wave-1 row"
+        );
+    }
+}
+
+#[test]
+fn wave1_lanes_are_repeatable() {
+    let (corpus, catalog, bound) = corpus_ok();
+    let ids: Vec<&str> = catalog.sorted_ids().collect();
+    let mut reversed = ids.clone();
+    reversed.reverse();
+    let oxc = oxc_observations(&corpus, &catalog, &bound);
+    let rows = |sh: Vec<Observation>| {
+        results::evaluate(
+            &catalog,
+            &bound,
+            &measured(&catalog, &bound, oxc.clone(), sh),
+        )
+        .expect("measured matrix evaluates")
+    };
+    let first = rows(shared::observe(&corpus, &bound, &ids));
+    let second = rows(shared::observe(&corpus, &bound, &ids));
+    let backward = rows(shared::observe(&corpus, &bound, &reversed));
+    let text = results::render(&first);
+    assert_eq!(text, results::render(&second));
+    assert_eq!(text, results::render(&backward));
+    let wave1 = lane_rows(&first, &WAVE1_LANES);
+    assert_eq!(wave1.len(), 120);
+    assert_eq!(wave1, lane_rows(&second, &WAVE1_LANES));
+    assert_eq!(wave1, lane_rows(&backward, &WAVE1_LANES));
 }
