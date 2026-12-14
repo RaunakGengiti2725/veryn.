@@ -1,5 +1,7 @@
 //! Project inventory. Syntax observations never carry a verification task.
-use super::{CapturedPath, ContentDigest, Report, SiteKey, ToCanonical, ValueWriter, Written};
+use super::{
+    CapturedPath, ContentDigest, Finding, Report, SiteKey, ToCanonical, ValueWriter, Written,
+};
 use crate::{
     evidence::{Location, UnknownCause},
     id::{RepoPath, SemanticKey},
@@ -244,7 +246,57 @@ crate::canonical_struct!(SharedFile {
     failure
 });
 
+/// One project sink. Unmatched observations are always Unknown with their recorded causes.
+#[derive(Debug, Clone, Copy)]
+pub enum ProjectObligation<'a> {
+    Analysis(&'a Finding),
+    Shared {
+        path: &'a RepoPath,
+        finding: &'a Finding,
+    },
+    SharedUnmatched {
+        path: &'a RepoPath,
+        unknown: &'a LocatedSinkUnknown,
+    },
+}
+
+impl ProjectObligation<'_> {
+    pub fn class(self) -> Option<crate::evidence::EvidenceClass> {
+        match self {
+            Self::Analysis(finding) | Self::Shared { finding, .. } => finding.task.state.class(),
+            Self::SharedUnmatched { .. } => Some(crate::evidence::EvidenceClass::Unknown),
+        }
+    }
+}
+
 impl ProjectReport {
+    /// Analysis order, then shared files in path order, findings before unmatched sinks.
+    pub fn obligations(&self) -> impl Iterator<Item = ProjectObligation<'_>> + '_ {
+        let analysis = self
+            .analysis
+            .iter()
+            .flat_map(|r| &r.obligations)
+            .map(ProjectObligation::Analysis);
+        analysis.chain(self.shared.iter().flat_map(|(path, file)| {
+            file.report
+                .iter()
+                .flat_map(|r| &r.obligations)
+                .map(move |finding| ProjectObligation::Shared { path, finding })
+                .chain(
+                    file.unmatched
+                        .iter()
+                        .map(move |unknown| ProjectObligation::SharedUnmatched { path, unknown }),
+                )
+        }))
+    }
+
+    /// Failed shared runs in path order.
+    pub fn shared_failures(&self) -> impl Iterator<Item = (&RepoPath, &SharedFailure)> + '_ {
+        self.shared
+            .iter()
+            .filter_map(|(path, file)| Some((path, file.failure.as_ref()?)))
+    }
+
     #[doc(hidden)]
     pub fn new(
         inputs: ProjectInputs,
@@ -297,7 +349,7 @@ impl ProjectReport {
         self.analysis.as_ref()
     }
     pub fn legacy_output_eligible(&self) -> bool {
-        self.legacy && self.analysis.is_some()
+        self.legacy && self.analysis.is_some() && self.shared.is_empty()
     }
     pub fn coverage(&self) -> &ProjectCoverage {
         &self.coverage
@@ -324,5 +376,182 @@ impl ToCanonical for ProjectReport {
                 o.field("shared", &self.shared);
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        fact::PredicateKind,
+        id::SiteKind,
+        report::{Bounds, Inputs},
+        task::{
+            EvidenceLedger, Obligation, Requirement, StableRequirement, TaskState, VerificationTask,
+        },
+    };
+
+    fn sink(path: &str, n: u32) -> LocatedSinkUnknown {
+        let path = RepoPath::new(path).unwrap();
+        let owner = SemanticKey::new(path.clone(), "run", 0).unwrap();
+        LocatedSinkUnknown {
+            observation: Observation {
+                language: "python",
+                site: SiteKey::new(owner.clone(), SiteKind::Sink, "save", n),
+                owner,
+                at: Location::new(path, n.try_into().unwrap(), 1.try_into().unwrap()),
+                callee: "save".into(),
+                start: 0,
+                end: 1,
+                legacy_site: None,
+            },
+            causes: vec![UnknownCause::UnsupportedConstruct],
+        }
+    }
+    fn report(path: &str, count: u32) -> Report {
+        let digest = ContentDigest::of_bytes(b"");
+        let obligations = (1..=count)
+            .map(|n| {
+                let s = sink(path, n).observation;
+                let obligation = Obligation {
+                    slice_root: s.owner,
+                    site: s.site,
+                    stable_requirement: StableRequirement {
+                        pred: PredicateKind::Allowed,
+                        action: "save".into(),
+                        principal_role: String::new(),
+                        resource_binding: String::new(),
+                    },
+                };
+                let id = obligation.id();
+                Finding {
+                    task: VerificationTask {
+                        id,
+                        obligation,
+                        requirement: Requirement {
+                            pred: PredicateKind::Allowed,
+                            principal: None,
+                            action: "save".into(),
+                            resource: None,
+                            candidates: BTreeSet::new(),
+                        },
+                        policy_version: digest,
+                        state: TaskState::Unresolved,
+                        ledger: EvidenceLedger::new(id),
+                    },
+                    at: s.at,
+                    taints: BTreeSet::new(),
+                }
+            })
+            .collect();
+        Report {
+            inputs: Inputs {
+                snapshot: digest,
+                parser_ir_version: 1,
+                resolver_config_hash: String::new(),
+                package_resolution_hash: String::new(),
+                framework_pack_versions: BTreeSet::new(),
+                policy_version: digest,
+                rule_versions: BTreeSet::new(),
+                bounds: Bounds {
+                    max_transfers_per_fn: 1,
+                    max_dm_states: 1,
+                    max_scc_iters: 1,
+                    depth_cap: 1,
+                    vn_max_rounds: 1,
+                    prescan_max_bytes: 1,
+                    prescan_max_depth: 1,
+                    prescan_max_tokens: 1,
+                },
+            },
+            obligations,
+            functions: vec![],
+            coverage: Default::default(),
+            unknowns: BTreeSet::new(),
+        }
+    }
+    fn project() -> ProjectReport {
+        ProjectReport::new(
+            ProjectInputs {
+                project_digest: ContentDigest::of_bytes(b""),
+                policy_present: true,
+                policy_digest: None,
+                policy_version: None,
+                registry_version: 1,
+                parser_version: "test",
+                grammars: BTreeMap::new(),
+                bounds: ParserBounds {
+                    max_bytes: 1,
+                    max_depth: 1,
+                    max_nodes: 1,
+                    max_progress_checks: 1,
+                    max_key_bytes: 1,
+                },
+            },
+            Some(report("main.ts", 1)),
+            Default::default(),
+            vec![],
+            vec![],
+            true,
+        )
+    }
+    fn files() -> BTreeMap<RepoPath, SharedFile> {
+        BTreeMap::from([
+            (
+                RepoPath::new("z.py").unwrap(),
+                SharedFile {
+                    grammar: "python".into(),
+                    report: None,
+                    unmatched: vec![sink("z.py", 1)],
+                    failure: Some(SharedFailure::Panic),
+                },
+            ),
+            (
+                RepoPath::new("a.py").unwrap(),
+                SharedFile {
+                    grammar: "python".into(),
+                    report: Some(report("a.py", 2)),
+                    unmatched: vec![sink("a.py", 3)],
+                    failure: None,
+                },
+            ),
+        ])
+    }
+    #[test]
+    fn legacy_output_never_with_shared() {
+        let p = project();
+        assert!(p.legacy_output_eligible());
+        assert!(!p.with_shared(files()).legacy_output_eligible());
+    }
+    #[test]
+    fn project_obligations_cover_both_routes() {
+        use ProjectObligation::*;
+        let p = project().with_shared(files());
+        let rows = p
+            .obligations()
+            .map(|o| match o {
+                Analysis(f) => ("analysis", f.at.path().as_str(), f.at.line().get()),
+                Shared { path, finding } => ("shared", path.as_str(), finding.at.line().get()),
+                SharedUnmatched { path, unknown } => (
+                    "unmatched",
+                    path.as_str(),
+                    unknown.observation.at.line().get(),
+                ),
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            rows,
+            [
+                ("analysis", "main.ts", 1),
+                ("shared", "a.py", 1),
+                ("shared", "a.py", 2),
+                ("unmatched", "a.py", 3),
+                ("unmatched", "z.py", 1)
+            ]
+        );
+        assert_eq!(
+            p.shared_failures().collect::<Vec<_>>(),
+            [(&RepoPath::new("z.py").unwrap(), &SharedFailure::Panic)]
+        );
     }
 }

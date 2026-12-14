@@ -38,15 +38,39 @@ pub struct Stats {
     discovery: Discovery,
     deep: Option<Deep>,
     measurements: Measurements,
+    shared: BTreeMap<String, SharedCounts>,
+    obligations_by_state: Counts,
 }
-canonical_struct!(Stats {
-    schema,
-    policy,
-    enumeration_complete,
-    lower_bound,
-    discovery,
-    deep,
-    measurements
+impl ToCanonical for Stats {
+    fn write_canonical(&self, out: ValueWriter<'_>) -> Written {
+        out.object(|o| {
+            o.field("schema", self.schema);
+            o.field("policy", self.policy);
+            o.field("enumeration_complete", &self.enumeration_complete);
+            o.field("lower_bound", &self.lower_bound);
+            o.field("discovery", &self.discovery);
+            o.field("deep", &self.deep);
+            o.field("measurements", &self.measurements);
+            if !self.shared.is_empty() {
+                o.field("shared", &self.shared);
+                o.field("obligations_by_state", &self.obligations_by_state);
+            }
+        })
+    }
+}
+struct SharedCounts {
+    grammar: String,
+    failure: Option<veryn_core::report::project::SharedFailure>,
+    report: Option<Deep>,
+    unmatched: u64,
+    unmatched_by_cause: Counts,
+}
+canonical_struct!(SharedCounts {
+    grammar,
+    failure,
+    report,
+    unmatched,
+    unmatched_by_cause
 });
 
 struct Measurements {
@@ -362,9 +386,27 @@ canonical_struct!(Language {
 });
 
 pub fn from_report(report: &ProjectReport, root: &Path) -> Result<Stats, &'static str> {
-    if !report.shared().is_empty() {
-        return Err("stats do not count the shared route yet");
-    }
+    let shared = report
+        .shared()
+        .iter()
+        .map(|(path, f)| {
+            (
+                path.as_str().to_owned(),
+                SharedCounts {
+                    grammar: f.grammar.clone(),
+                    failure: f.failure,
+                    report: f.report.as_ref().map(deep_counts),
+                    unmatched: f.unmatched.len() as u64,
+                    unmatched_by_cause: grouped(
+                        f.unmatched
+                            .iter()
+                            .flat_map(|u| &u.causes)
+                            .map(|c| c.as_str()),
+                    ),
+                },
+            )
+        })
+        .collect();
     let c = report.coverage();
     let mut files_by_status = grouped(c.files.iter().map(|f| f.status));
     for status in ["indexed", "partial", "failed", "skipped"] {
@@ -412,19 +454,53 @@ pub fn from_report(report: &ProjectReport, root: &Path) -> Result<Stats, &'stati
         discovery,
         deep: report.analysis().map(deep_counts),
         measurements: measure(report, root),
+        shared,
+        obligations_by_state: if report.shared().is_empty() {
+            Counts::new()
+        } else {
+            state_counts(report.obligations().map(|o| o.class()))
+        },
     })
 }
 
 #[test]
-fn stats_refuse_shared_route() {
-    let (plain, promoted) = crate::shared_fixture::promoted();
-    let root =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../veryn-verify/tests/project_routing/mixed");
-    assert!(from_report(&plain, &root).is_ok());
+fn stats_count_shared_route() {
+    use crate::shared_fixture::{Case, injected};
+    use veryn_core::canon::to_compact_string;
+    let stats = |p: &ProjectReport| to_compact_string(&from_report(p, Path::new(".")).unwrap());
+    let p = injected(Case::Mixed);
+    let v: serde_json::Value = serde_json::from_str(&stats(&p)).unwrap();
+    let counts = &v["obligations_by_state"];
+    assert_eq!(counts["EstablishedUnderModel"], 1);
+    assert_eq!(counts["Unknown"], 2);
+    let file = &v["shared"]["src/a.py"];
+    assert_eq!(file["grammar"], "python");
+    assert_eq!(file["report"]["obligations"], 2);
     assert_eq!(
-        from_report(&promoted, &root).err(),
-        Some("stats do not count the shared route yet")
+        file["report"]["obligations_by_state"]["EstablishedUnderModel"],
+        1
     );
+    assert_eq!(
+        file["report"]["unknown_obligation_causes"]["DynamicCall"],
+        1
+    );
+    assert_eq!(file["unmatched"], 1);
+    assert_eq!(file["unmatched_by_cause"]["UnsupportedConstruct"], 1);
+    assert_eq!(v["shared"]["z.py"]["failure"], "Compile");
+    let plain = stats(&injected(Case::Plain));
+    assert!(!plain.contains("shared"));
+    assert_eq!(stats(&p.with_shared(BTreeMap::new())), plain);
+}
+
+#[test]
+fn shared_failure_never_passes() {
+    use crate::shared_fixture::{Case, injected};
+    let s = from_report(&injected(Case::Failure), Path::new(".")).unwrap();
+    assert!(matches!(
+        s.shared["z.py"].failure,
+        Some(veryn_core::report::project::SharedFailure::Compile)
+    ));
+    assert!(s.shared["z.py"].report.is_none());
 }
 
 struct Deep {
@@ -467,13 +543,9 @@ fn state_name(class: Option<EvidenceClass>) -> &'static str {
     }
 }
 
-fn deep_counts(a: &Report) -> Deep {
+fn state_counts(classes: impl Iterator<Item = Option<EvidenceClass>>) -> Counts {
     use EvidenceClass::*;
-    let mut obligations_by_state = grouped(
-        a.obligations
-            .iter()
-            .map(|f| state_name(f.task.state.class())),
-    );
+    let mut obligations_by_state = grouped(classes.map(state_name));
     for class in [
         None,
         Some(ReproducedRegression),
@@ -487,6 +559,10 @@ fn deep_counts(a: &Report) -> Deep {
     ] {
         obligations_by_state.entry(state_name(class)).or_default();
     }
+    obligations_by_state
+}
+fn deep_counts(a: &Report) -> Deep {
+    let obligations_by_state = state_counts(a.obligations.iter().map(|f| f.task.state.class()));
     let causes = a
         .obligations
         .iter()
