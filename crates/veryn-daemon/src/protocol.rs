@@ -19,7 +19,9 @@ use std::{
     path::PathBuf,
 };
 
+/// First four bytes of every frame.
 pub const MAGIC: [u8; 4] = *b"VRYN";
+/// The only protocol version this build speaks. Any other is refused.
 pub const VERSION: u16 = 1;
 /// A request is a few flags and a path.
 pub const MAX_REQUEST_BYTES: u32 = 1 << 20;
@@ -55,8 +57,10 @@ pub struct Analyze {
     pub threads: Option<usize>,
 }
 
+/// What a client may ask for. One per connection.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Request {
+    /// Capture the root afresh, analyze it cold, and answer with the document.
     Analyze(Analyze),
     /// Stop accepting, finish requests already being served, and exit.
     Shutdown,
@@ -72,28 +76,38 @@ pub enum ErrorKind {
     Protocol = 76,
 }
 
+/// The daemon's one answer to a request.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Response {
     /// The document, byte for byte what the CLI writes to stdout. Empty for a shutdown.
     Ok(Vec<u8>),
-    Err {
-        kind: ErrorKind,
-        message: String,
-    },
+    /// No document. For a failed analysis the message is the text the CLI prints
+    /// after `veryn: ` on stderr.
+    Err { kind: ErrorKind, message: String },
 }
 
+/// Why a frame could not be read or written. The daemon sends the display text of
+/// a read failure back to the peer as an [`ErrorKind::Protocol`] error.
 #[derive(Debug, thiserror::Error)]
 pub enum FrameError {
+    /// The stream failed, timed out, or ended inside a frame.
     #[error("i/o failure: {0}")]
     Io(#[from] io::Error),
+    /// The first four bytes are not [`MAGIC`]: the peer speaks something else.
     #[error("bad magic")]
     Magic,
+    /// A version other than [`VERSION`]. Nothing after it in the header is trusted.
     #[error("unsupported protocol version {0}")]
     Version(u16),
+    /// The declared (or, when writing, actual) payload is over the cap for its
+    /// direction. Decided from the header alone; the payload is never read.
     #[error("frame of {len} bytes exceeds the {max}-byte limit")]
     TooLarge { len: u64, max: u32 },
+    /// A kind this side does not accept: unknown, or a response where a request
+    /// belongs and the reverse.
     #[error("unexpected frame kind {0}")]
     Kind(u8),
+    /// A well-framed payload that does not decode.
     #[error("malformed frame: {0}")]
     Malformed(&'static str),
 }
@@ -153,6 +167,8 @@ fn read_frame(reader: &mut impl Read, max: u32) -> Result<(u8, Vec<u8>), FrameEr
     Ok((kind, payload))
 }
 
+/// Writes one request frame. A root too long for [`MAX_REQUEST_BYTES`] is refused
+/// before any byte is written.
 pub fn write_request(writer: &mut impl Write, request: &Request) -> Result<(), FrameError> {
     match request {
         Request::Shutdown => write_frame(writer, KIND_SHUTDOWN, &[], MAX_REQUEST_BYTES),
@@ -176,6 +192,7 @@ pub fn write_request(writer: &mut impl Write, request: &Request) -> Result<(), F
     }
 }
 
+/// Reads one request frame, allocating no more than the bytes that arrive.
 pub fn read_request(reader: &mut impl Read) -> Result<Request, FrameError> {
     let (kind, payload) = read_frame(reader, MAX_REQUEST_BYTES)?;
     match kind {
@@ -216,17 +233,30 @@ pub fn read_request(reader: &mut impl Read) -> Result<Request, FrameError> {
     }
 }
 
+/// Writes one response frame. A document over [`MAX_RESPONSE_BYTES`] is refused with
+/// [`FrameError::TooLarge`] before any byte is written.
 pub fn write_response(writer: &mut impl Write, response: &Response) -> Result<(), FrameError> {
+    write_response_capped(writer, response, MAX_RESPONSE_BYTES)
+}
+
+/// [`write_response`] with the cap chosen by the caller, so that the daemon's answer
+/// to an oversized document can be tested without building a gigabyte.
+pub(crate) fn write_response_capped(
+    writer: &mut impl Write,
+    response: &Response,
+    max: u32,
+) -> Result<(), FrameError> {
     match response {
-        Response::Ok(document) => write_frame(writer, KIND_OK, document, MAX_RESPONSE_BYTES),
+        Response::Ok(document) => write_frame(writer, KIND_OK, document, max),
         Response::Err { kind, message } => {
             let mut payload = vec![*kind as u8];
             payload.extend_from_slice(message.as_bytes());
-            write_frame(writer, KIND_ERR, &payload, MAX_RESPONSE_BYTES)
+            write_frame(writer, KIND_ERR, &payload, max)
         }
     }
 }
 
+/// Reads one response frame, allocating no more than the bytes that arrive.
 pub fn read_response(reader: &mut impl Read) -> Result<Response, FrameError> {
     let (kind, payload) = read_frame(reader, MAX_RESPONSE_BYTES)?;
     match kind {

@@ -21,22 +21,33 @@ use std::{
 const STALE_PROBES: u32 = 5;
 const STALE_PROBE_PAUSE: Duration = Duration::from_millis(20);
 
+/// Why [`crate::serve`] did not start a daemon. A refusal leaves nothing behind
+/// except, at most, the lock file.
 #[derive(Debug, thiserror::Error)]
 pub enum ServeError {
     /// Too long for a socket address (about 104 bytes on macOS, 108 on Linux), or it
     /// has no file name or contains a NUL byte.
     #[error("invalid socket path: {0}")]
     SocketPath(#[source] io::Error),
+    /// The socket's directory is a symlink or not a directory, grants something to
+    /// group or other, or belongs to another user. (The owner comparison cannot be
+    /// exercised by a test without a second user; it is verified by review.)
     #[error("socket directory must be a real directory owned by this user with mode 0700")]
     InsecureDirectory,
+    /// A symlink, regular file, directory, or anything else that is not a socket is
+    /// at the socket path. It is left untouched.
     #[error("socket path exists and is not a socket")]
     NotASocket,
+    /// `<socket>.lock` is a symlink or not a regular file. It is never followed.
     #[error("lock path exists and is not a regular file")]
     NotALockFile,
+    /// Another daemon holds the lock, or something accepts connections at the path.
     #[error("a daemon is already serving this socket")]
     AlreadyRunning,
+    /// A zero in [`crate::Config`].
     #[error("worker count, pending limit, and i/o timeout must all be non-zero")]
     Config,
+    /// The filesystem or the socket layer refused a step, or a thread did not start.
     #[error("daemon i/o failure: {0}")]
     Io(#[from] io::Error),
 }

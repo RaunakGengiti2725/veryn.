@@ -4,12 +4,18 @@ use std::{io, os::unix::net::UnixStream, path::Path, time::Duration};
 
 use crate::protocol::{self, FrameError, Request, Response};
 
+/// Why [`request`] returned no [`Response`]. A response that is itself an error (a
+/// failed analysis, a busy daemon) is not one of these.
 #[derive(Debug, thiserror::Error)]
 pub enum ClientError {
+    /// A relative root could not be resolved, because the working directory is gone.
     #[error("could not make the root absolute: {0}")]
     Root(#[source] io::Error),
+    /// Nothing is listening at the socket path, or it could not be reached.
     #[error("could not connect to the daemon: {0}")]
     Connect(#[source] io::Error),
+    /// The exchange failed after connecting: the request does not fit a frame, the
+    /// daemon hung up or timed out, or its answer does not decode.
     #[error(transparent)]
     Frame(#[from] FrameError),
 }

@@ -49,27 +49,30 @@ impl AnalyzeError {
     }
 }
 
+/// The analysis worker count: the requested one if the driver supports it, as the
+/// CLI's `--threads`, and otherwise the machine's available parallelism. The document
+/// is the same for every width, so this choice is only observable here.
+fn width(threads: Option<usize>) -> Result<usize, AnalyzeError> {
+    match threads {
+        Some(n) if cold::Driver::supports_threads(n) => Ok(n),
+        Some(n) => Err(AnalyzeError::Threads(n)),
+        None => Ok(thread::available_parallelism()
+            .map_err(AnalyzeError::Parallelism)?
+            .get()),
+    }
+}
+
 /// Captures `request.root` afresh and returns the document the CLI would print.
 pub fn document(request: &Analyze) -> Result<String, AnalyzeError> {
     if !request.root.is_absolute() {
         return Err(AnalyzeError::RelativeRoot);
     }
-    if let Some(n) = request.threads
-        && !cold::Driver::supports_threads(n)
-    {
-        return Err(AnalyzeError::Threads(n));
-    }
+    let threads = width(request.threads)?;
     let snapshot = capture::project(
         &request.root,
         &RepoPath::new("policy.toml")?,
         &ProjectOptions::new(Arc::new(cold::classify_project_path)),
     )?;
-    let threads = match request.threads {
-        Some(n) => n,
-        None => thread::available_parallelism()
-            .map_err(AnalyzeError::Parallelism)?
-            .get(),
-    };
     let report =
         cold::Driver::new(threads)?.analyze_project_observed(&snapshot, None, |_, _| {})?;
     let pretty = request.format == Format::JsonPretty;
@@ -89,4 +92,25 @@ pub fn document(request: &Analyze) -> Result<String, AnalyzeError> {
             to_compact_document(&report)
         },
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_requested_width_is_the_one_used() {
+        for n in [1, 2, 3, 17] {
+            assert_eq!(width(Some(n)).unwrap(), n);
+        }
+        let default = thread::available_parallelism().unwrap().get();
+        assert_eq!(width(None).unwrap(), default);
+        for n in [0, usize::MAX] {
+            let error = width(Some(n)).unwrap_err();
+            assert!(matches!(error, AnalyzeError::Threads(m) if m == n));
+            assert_eq!(error.kind(), ErrorKind::Usage);
+            assert_eq!(error.to_string(), format!("invalid worker count {n}"));
+        }
+        assert_eq!(AnalyzeError::RelativeRoot.kind(), ErrorKind::Usage);
+    }
 }

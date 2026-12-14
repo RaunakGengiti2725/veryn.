@@ -21,10 +21,20 @@ use crate::{
     socket::{Bound, ServeError},
 };
 
-/// How long the accept thread rests when no connection is waiting (or `accept` failed,
-/// on descriptor exhaustion, say) before it looks again and re-reads the stop flag.
-/// This is the most a shutdown waits for the accept thread to notice it.
-const ACCEPT_POLL: Duration = Duration::from_millis(20);
+/// Shortest and longest rest of the accept thread when no connection is waiting (or
+/// `accept` failed, on descriptor exhaustion, say). After every connection it takes
+/// all that are waiting and then rests the shortest time, doubling while nothing
+/// comes, so requests arriving one after another wait about a millisecond each and an
+/// idle daemon wakes fifty times a second. The longest rest is also the most a
+/// shutdown waits for the accept thread to notice it.
+///
+/// What polling costs: connections that arrive during one rest wait in the listen
+/// backlog, which std fixes at 128 on macOS (the system maximum on Linux). A burst of
+/// more than that from idle is refused by the kernel with `ConnectionRefused`, before
+/// the daemon can answer "daemon is busy".
+const ACCEPT_POLL: (Duration, Duration) = (Duration::from_millis(1), Duration::from_millis(20));
+/// How long the accept thread will try to hand a refused peer its "daemon is busy".
+const BUSY_TIMEOUT: Duration = Duration::from_millis(20);
 /// How long a refused peer gets to finish sending before the connection is closed.
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(1);
 /// First and longest pause while a peer's receive buffer is full. The pause doubles
@@ -32,6 +42,7 @@ const DRAIN_TIMEOUT: Duration = Duration::from_secs(1);
 /// peer that reads promptly costs microseconds and one that does not costs no CPU.
 const WRITE_PAUSE: (Duration, Duration) = (Duration::from_micros(50), Duration::from_millis(5));
 
+/// Limits of one daemon. None may be zero.
 #[derive(Clone, Debug)]
 pub struct Config {
     /// Threads that serve connections, and so the most analyses that run at once. Each
@@ -63,6 +74,7 @@ struct Shared {
     path: PathBuf,
     config: Config,
     handler: Handler,
+    max_response: u32,
     stop: AtomicBool,
     pending: AtomicUsize,
 }
@@ -79,8 +91,9 @@ impl Daemon {
     }
 
     /// Stops accepting, lets requests already being served finish, removes the socket,
-    /// and joins every thread. Connections still waiting for a worker are closed
-    /// unanswered.
+    /// and joins every thread. A request a worker has already taken is answered in
+    /// full. Connections still waiting for a worker are closed unanswered (the client
+    /// sees the stream end): no analysis starts after shutdown has begun.
     ///
     /// An analysis in flight cannot be cancelled, so this waits for the longest one,
     /// plus at most [`Config::io_timeout`] for its response to be taken. Nothing else
@@ -127,10 +140,21 @@ impl Drop for Daemon {
 /// leaves its socket and lock file behind. The kernel releases the lock with the
 /// process, so the next `serve` on the path finds a stale socket and replaces it.
 pub fn serve(socket_path: &Path, config: Config) -> Result<Daemon, ServeError> {
-    serve_with(socket_path, config, analysis::document)
+    serve_with(
+        socket_path,
+        config,
+        analysis::document,
+        protocol::MAX_RESPONSE_BYTES,
+    )
 }
 
-fn serve_with(socket_path: &Path, config: Config, handler: Handler) -> Result<Daemon, ServeError> {
+/// [`serve`] with the analysis and the response cap replaced, for tests.
+fn serve_with(
+    socket_path: &Path,
+    config: Config,
+    handler: Handler,
+    max_response: u32,
+) -> Result<Daemon, ServeError> {
     if config.workers == 0 || config.max_pending == 0 || config.io_timeout.is_zero() {
         return Err(ServeError::Config);
     }
@@ -145,6 +169,7 @@ fn serve_with(socket_path: &Path, config: Config, handler: Handler) -> Result<Da
         path: socket_path.to_owned(),
         config,
         handler,
+        max_response,
         stop: AtomicBool::new(false),
         pending: AtomicUsize::new(0),
     });
@@ -180,15 +205,19 @@ fn serve_with(socket_path: &Path, config: Config, handler: Handler) -> Result<Da
 }
 
 fn accept(bound: Bound, shared: &Shared, sender: Sender<UnixStream>, workers: Vec<JoinHandle<()>>) {
+    let mut rest = ACCEPT_POLL.0;
     loop {
         let accepted = bound.listener.accept();
         if shared.stop.load(Ordering::SeqCst) {
             break;
         }
         let Ok((stream, _)) = accepted else {
-            thread::sleep(ACCEPT_POLL);
+            thread::sleep(rest);
+            rest = (rest * 2).min(ACCEPT_POLL.1);
             continue;
         };
+        // No rest between connections: everything waiting is taken before the next.
+        rest = ACCEPT_POLL.0;
         // On the BSDs and macOS an accepted socket inherits the listener's
         // non-blocking mode. Workers rely on blocking reads with a timeout.
         if stream.set_nonblocking(false).is_err() {
@@ -198,7 +227,7 @@ fn accept(bound: Bound, shared: &Shared, sender: Sender<UnixStream>, workers: Ve
             shared.pending.fetch_sub(1, Ordering::SeqCst);
             // A frame this small fits the empty send buffer of a fresh socket, so the
             // accept thread does not wait on the peer here.
-            respond(&stream, ACCEPT_POLL, ErrorKind::Runtime, "daemon is busy");
+            respond(&stream, BUSY_TIMEOUT, ErrorKind::Runtime, "daemon is busy");
         } else if sender.send(stream).is_err() {
             break;
         }
@@ -332,7 +361,12 @@ fn serve_connection(shared: &Shared, stream: &UnixStream) {
     };
     // A peer too slow to take its response is cut off at the deadline and gets a
     // short read; there is nothing more useful to tell it.
-    let written = protocol::write_response(&mut Timed::new(stream, limit), &response);
+    let written = protocol::write_response_capped(
+        &mut Timed::new(stream, limit),
+        &response,
+        shared.max_response,
+    );
+    // Nothing was written for a document over the cap, so the peer can still be told.
     if let Err(error @ FrameError::TooLarge { .. }) = written {
         respond(stream, limit, ErrorKind::Runtime, &error.to_string());
     }
@@ -342,10 +376,64 @@ fn serve_connection(shared: &Shared, stream: &UnixStream) {
 mod tests {
     use super::*;
     use crate::protocol::Format;
-    use std::{fs, os::unix::fs::DirBuilderExt};
+    use std::{
+        fs,
+        os::unix::fs::DirBuilderExt,
+        sync::{Barrier, MutexGuard, PoisonError},
+    };
 
     const TIMEOUT: Duration = Duration::from_secs(30);
+    const CAP: u32 = protocol::MAX_RESPONSE_BYTES;
+    /// Held by a test to keep a `/gate` request inside the handler. Tests that use it
+    /// run one at a time, since each holds it for its whole body.
     static GATE: Mutex<()> = Mutex::new(());
+    /// How many `/gate` requests have reached the handler.
+    static ENTERED: AtomicUsize = AtomicUsize::new(0);
+
+    /// A failed test must not poison the gate for the others.
+    fn gate() -> MutexGuard<'static, ()> {
+        GATE.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Every read in these tests is bounded, so a regression fails its own test
+    /// instead of hanging the run.
+    fn connect(path: &Path) -> UnixStream {
+        let stream = UnixStream::connect(path).unwrap();
+        stream.set_read_timeout(Some(TIMEOUT)).unwrap();
+        stream
+    }
+
+    fn eventually(what: &str, done: impl Fn() -> bool) {
+        let started = Instant::now();
+        while !done() {
+            assert!(
+                started.elapsed() < TIMEOUT,
+                "timed out waiting until {what}"
+            );
+            thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    /// Sends a `/gate` request and returns once a worker is inside the handler.
+    fn gated_request(path: &Path) -> UnixStream {
+        let before = ENTERED.load(Ordering::SeqCst);
+        let mut stream = connect(path);
+        protocol::write_request(&mut stream, &analyze("/gate")).unwrap();
+        eventually("the gated request is in flight", || {
+            ENTERED.load(Ordering::SeqCst) > before
+        });
+        stream
+    }
+
+    /// Runs `finish` on its own thread; the receiver hears when it has returned.
+    fn in_background(finish: impl FnOnce() + Send + 'static) -> Receiver<()> {
+        let (sender, receiver) = mpsc::channel();
+        thread::spawn(move || {
+            finish();
+            let _ = sender.send(());
+        });
+        receiver
+    }
 
     /// A private directory for one test's socket, removed even when the test fails.
     struct Dir(PathBuf);
@@ -383,7 +471,10 @@ mod tests {
     fn handler(request: &Analyze) -> Result<String, AnalyzeError> {
         match request.root.to_str() {
             Some("/panic") => panic!("handler panic under test"),
-            Some("/gate") => drop(GATE.lock().unwrap()),
+            Some("/gate") => {
+                ENTERED.fetch_add(1, Ordering::SeqCst);
+                drop(gate());
+            }
             Some("/big") => return Ok("x".repeat(BIG)),
             _ => {}
         }
@@ -402,7 +493,7 @@ mod tests {
             workers: 1,
             ..Config::default()
         };
-        let daemon = serve_with(&path, config, handler).unwrap();
+        let daemon = serve_with(&path, config, handler, CAP).unwrap();
         for _ in 0..2 {
             assert_eq!(
                 crate::request(&path, &analyze("/panic"), TIMEOUT).unwrap(),
@@ -428,13 +519,12 @@ mod tests {
             max_pending: 1,
             ..Config::default()
         };
-        let daemon = serve_with(&path, config, handler).unwrap();
-        let gate = GATE.lock().unwrap();
-        let mut first = UnixStream::connect(&path).unwrap();
-        protocol::write_request(&mut first, &analyze("/gate")).unwrap();
+        let daemon = serve_with(&path, config, handler, CAP).unwrap();
+        let gate = gate();
+        let mut first = gated_request(&path);
         // The first connection holds the only slot until the gate opens. The second
         // is answered without having sent anything.
-        let mut second = UnixStream::connect(&path).unwrap();
+        let mut second = connect(&path);
         assert_eq!(
             protocol::read_response(&mut second).unwrap(),
             Response::Err {
@@ -479,6 +569,143 @@ mod tests {
         assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 0);
     }
 
+    #[test]
+    fn shutdown_answers_the_request_in_flight_and_closes_queued_ones_unanswered() {
+        let dir = Dir::new("queued");
+        let path = dir.socket();
+        let config = Config {
+            workers: 1,
+            ..Config::default()
+        };
+        let daemon = serve_with(&path, config, handler, CAP).unwrap();
+        let gate = gate();
+        let mut in_flight = gated_request(&path);
+        // The only worker is busy, so this one waits in the queue with its request.
+        let mut queued = connect(&path);
+        protocol::write_request(&mut queued, &analyze("/fine")).unwrap();
+        eventually("both connections are accepted", || {
+            daemon.shared.pending.load(Ordering::SeqCst) == 2
+        });
+
+        let stopped = in_background(move || daemon.shutdown());
+        eventually("shutdown has begun", || !path.exists());
+        // It cannot finish while a request is in flight.
+        assert!(stopped.recv_timeout(Duration::from_millis(200)).is_err());
+        drop(gate);
+
+        assert_eq!(protocol::read_response(&mut in_flight).unwrap(), done());
+        // No analysis starts once shutdown has begun: the queued connection is closed
+        // without a document, and without an answer of any kind.
+        assert!(matches!(
+            protocol::read_response(&mut queued),
+            Err(FrameError::Io(_))
+        ));
+        stopped.recv_timeout(TIMEOUT).unwrap();
+    }
+
+    #[test]
+    fn wait_returns_only_after_every_worker_has_finished() {
+        let dir = Dir::new("join");
+        let path = dir.socket();
+        let config = Config {
+            workers: 2,
+            ..Config::default()
+        };
+        let daemon = serve_with(&path, config, handler, CAP).unwrap();
+        let gate = gate();
+        let mut in_flight = gated_request(&path);
+        // The second worker takes the shutdown request while the first is gated.
+        assert_eq!(
+            crate::request(&path, &Request::Shutdown, TIMEOUT).unwrap(),
+            Response::Ok(Vec::new())
+        );
+        let waited = in_background(move || daemon.wait());
+        eventually("the socket is removed", || !path.exists());
+        // A `wait` that did not join the workers would return here, with one of them
+        // still inside a request.
+        assert!(waited.recv_timeout(Duration::from_millis(200)).is_err());
+        drop(gate);
+        assert_eq!(protocol::read_response(&mut in_flight).unwrap(), done());
+        waited.recv_timeout(TIMEOUT).unwrap();
+    }
+
+    #[test]
+    fn a_document_over_the_response_cap_gets_a_typed_error_instead() {
+        let dir = Dir::new("cap");
+        let path = dir.socket();
+        let daemon = serve_with(&path, Config::default(), handler, 4).unwrap();
+        // "done" is exactly at the cap; the big document is over it.
+        assert_eq!(
+            crate::request(&path, &analyze("/fine"), TIMEOUT).unwrap(),
+            done()
+        );
+        assert_eq!(
+            crate::request(&path, &analyze("/big"), TIMEOUT).unwrap(),
+            Response::Err {
+                kind: ErrorKind::Runtime,
+                message: format!("frame of {BIG} bytes exceeds the 4-byte limit"),
+            }
+        );
+        daemon.shutdown();
+    }
+
+    /// The accept thread polls. Whatever arrives while it rests must still be taken
+    /// and answered, as long as it fits the listen backlog (128 on macOS).
+    #[test]
+    fn a_burst_within_the_backlog_is_answered_and_never_refused() {
+        const CLIENTS: usize = 100;
+        let dir = Dir::new("burst");
+        let path = dir.socket();
+        let config = Config {
+            workers: 2,
+            max_pending: 4,
+            ..Config::default()
+        };
+        let daemon = serve_with(&path, config, handler, CAP).unwrap();
+        let busy = Response::Err {
+            kind: ErrorKind::Runtime,
+            message: "daemon is busy".to_owned(),
+        };
+        // Let the accept thread reach its longest rest, then connect all at once.
+        thread::sleep(ACCEPT_POLL.1 * 8);
+        let start = Barrier::new(CLIENTS);
+        let answers: Vec<_> = thread::scope(|scope| {
+            let clients: Vec<_> = (0..CLIENTS)
+                .map(|_| {
+                    scope.spawn(|| {
+                        start.wait();
+                        crate::request(&path, &analyze("/fine"), TIMEOUT)
+                    })
+                })
+                .collect();
+            clients.into_iter().map(|c| c.join().unwrap()).collect()
+        });
+        let mut served = 0;
+        for answer in answers {
+            // A connection error here would mean the kernel refused a client.
+            let answer = answer.unwrap();
+            if answer == done() {
+                served += 1;
+            } else {
+                assert_eq!(answer, busy);
+            }
+        }
+        assert!(served > 0);
+
+        // One after another, nothing is ever turned away. (Each waits about one short
+        // rest of the accept thread; no timing is asserted.)
+        eventually("the burst's slots are released", || {
+            daemon.shared.pending.load(Ordering::SeqCst) == 0
+        });
+        for _ in 0..50 {
+            assert_eq!(
+                crate::request(&path, &analyze("/fine"), TIMEOUT).unwrap(),
+                done()
+            );
+        }
+        daemon.shutdown();
+    }
+
     const IO_TIMEOUT: Duration = Duration::from_millis(250);
     /// Generous for a loaded machine, and far below what a slow peer would take if
     /// only each read or write were timed: the peers below keep going for a minute.
@@ -512,7 +739,7 @@ mod tests {
     /// minute, or until told to stop. Then takes whatever is left at full speed and
     /// returns how many bytes the daemon sent in all.
     fn slow_reader(path: &Path) -> (Arc<AtomicBool>, JoinHandle<usize>) {
-        let mut reader = UnixStream::connect(path).unwrap();
+        let mut reader = connect(path);
         protocol::write_request(&mut reader, &analyze("/big")).unwrap();
         let stop = Arc::new(AtomicBool::new(false));
         let stopped = Arc::clone(&stop);
@@ -544,7 +771,7 @@ mod tests {
     fn a_trickling_writer_is_cut_off_at_the_deadline() {
         let dir = Dir::new("trickle");
         let path = dir.socket();
-        let daemon = serve_with(&path, slow_config(), handler).unwrap();
+        let daemon = serve_with(&path, slow_config(), handler, CAP).unwrap();
 
         let started = Instant::now();
         let (mut stream, peer) = trickling_writer(&path);
@@ -578,7 +805,7 @@ mod tests {
     fn a_slow_reader_is_cut_off_at_the_deadline() {
         let dir = Dir::new("slowread");
         let path = dir.socket();
-        let daemon = serve_with(&path, slow_config(), handler).unwrap();
+        let daemon = serve_with(&path, slow_config(), handler, CAP).unwrap();
 
         let started = Instant::now();
         let (first_stop, first) = slow_reader(&path);
