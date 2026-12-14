@@ -53,12 +53,18 @@ impl Project {
     }
 
     pub fn new(provider: &str) -> io::Result<Self> {
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
         let id = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_err(io::Error::other)?
             .as_nanos();
-        let path =
-            std::env::temp_dir().join(format!("veryn-hook-{provider}-{}-{id}", std::process::id()));
+        let path = std::env::temp_dir().join(format!(
+            "veryn-hook-{provider}-{}-{sequence}-{id}",
+            std::process::id()
+        ));
         fs::create_dir(&path)?;
         let project = Self(path);
         let basic = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/basic");
