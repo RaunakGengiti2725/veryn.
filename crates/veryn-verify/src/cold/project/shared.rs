@@ -8,7 +8,7 @@ use crate::{
     budget::Limits,
     cold::{Error, IR_VERSION},
     perm::{compile, verdict},
-    policy::{Policy, ProjectPolicy},
+    policy::{Policy, PolicyError, ProjectPolicy, selectors},
     vn,
 };
 use std::{
@@ -22,6 +22,7 @@ use veryn_core::{
         Bounds, Inputs, Report,
         project::{LocatedSinkUnknown, SharedFailure, SharedFile, SyntaxSink},
     },
+    snapshot::ProjectSnapshot,
     task::TaskState,
 };
 use veryn_lang::{prescan, universal::Grammar};
@@ -78,6 +79,7 @@ pub(super) fn apply(
     jobs: &BTreeMap<RepoPath, (Grammar, &[u8])>,
     promotion: &Promotion<'_>,
     inventory: &mut Inventory,
+    snapshot: &ProjectSnapshot,
 ) -> Result<BTreeMap<RepoPath, SharedFile>, Error> {
     let mut out = BTreeMap::new();
     // Without a policy nothing is observed and nothing can bind.
@@ -109,7 +111,7 @@ pub(super) fn apply(
         inventory.sinks = rest;
         let policy = policies
             .entry(grammar)
-            .or_insert_with(|| ProjectPolicy::project_grammar(text, grammar));
+            .or_insert_with(|| restricted(ProjectPolicy::project_grammar(text, grammar), snapshot));
         let file = match policy {
             Err(_) => failed(grammar, observed, SharedFailure::Compile),
             Ok(policy) => {
@@ -128,6 +130,19 @@ pub(super) fn apply(
         out.insert(path.clone(), file);
     }
     Ok(out)
+}
+
+/// Relative selectors keep only the rules that denote one module, checked over
+/// every captured source of the project, as on the legacy route.
+fn restricted(
+    policy: Result<Policy, PolicyError>,
+    snapshot: &ProjectSnapshot,
+) -> Result<Policy, PolicyError> {
+    let policy = policy?;
+    Ok(match snapshot.policy() {
+        Some(source) => selectors::restrict_project(&policy, snapshot, source).0,
+        None => policy,
+    })
 }
 
 fn failed(grammar: Grammar, observed: Vec<SyntaxSink>, failure: SharedFailure) -> SharedFile {
