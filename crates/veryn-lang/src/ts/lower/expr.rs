@@ -1,5 +1,6 @@
 use super::*;
 mod calls;
+mod chain;
 
 fn text<'a>(expr: &Expression<'a>) -> Option<&'a str> {
     match expr.get_inner_expression() {
@@ -154,6 +155,7 @@ impl Context<'_, '_, '_> {
                 }
             }
             E::AssignmentExpression(a) if a.operator.is_assign() => self.assignment(a),
+            E::LogicalExpression(l) if l.operator.is_coalesce() => self.nullish(l),
             E::LogicalExpression(_) | E::ConditionalExpression(_) => self.choice(e),
             E::UnaryExpression(u) if u.operator.is_not() => self.choice(e),
             E::FunctionExpression(f) => self.closure(f.node_id.get(), span, None),
@@ -177,19 +179,29 @@ impl Context<'_, '_, '_> {
             E::BinaryExpression(b) => {
                 let left = self.before(&b.left, span.end)?;
                 let right = self.expr(&b.right)?;
-                if b.operator.as_str() == "+" {
-                    self.non_literal(vec![left, right], span)
-                } else {
-                    self.unsupported(Reason::Expression, vec![left, right], span)
+                match b.operator.as_str() {
+                    "+" => self.non_literal(vec![left, right], span),
+                    // Keep evaluation and its effects, but the operation itself
+                    // does not pass either value to unknown code.
+                    "-" | "*" | "/" | "%" | "**" | "<" | ">" | "<=" | ">=" | "==" | "!="
+                    | "===" | "!==" | "&" | "|" | "^" | "<<" | ">>" | ">>>" => {
+                        self.unsupported(Reason::Expression, vec![], span)
+                    }
+                    _ => self.unsupported(Reason::Expression, vec![left, right], span),
                 }
             }
             E::UnaryExpression(u) if u.operator.is_delete() => Err(bad),
             E::UnaryExpression(u) => {
                 let arg = self.expr(&u.argument)?;
-                self.unsupported(Reason::Expression, vec![arg], span)
+                match u.operator.as_str() {
+                    "-" | "+" | "~" | "typeof" | "void" => {
+                        self.unsupported(Reason::Expression, vec![], span)
+                    }
+                    _ => self.unsupported(Reason::Expression, vec![arg], span),
+                }
             }
             E::YieldExpression(_) => Err((Reason::Generator, span)),
-            E::ChainExpression(_) => Err((Reason::ControlFlow, span)),
+            E::ChainExpression(c) => self.chain(c),
             _ => Err(bad),
         }
     }

@@ -216,9 +216,9 @@ fn unsupported_control_keeps_indexed_sinks() {
             "switch(x){default: let y; case y: break}",
             Reason::ControlFlow,
         ),
-        ("label: {x?.run()}", Reason::ControlFlow),
+        ("label: {delete x.y}", Reason::Expression),
         ("try{}catch{}finally{}", Reason::ExceptionHandling),
-        ("x?.run();", Reason::ControlFlow),
+        ("x ??= 1;", Reason::Expression),
         ("const {a}=x;", Reason::Destructuring),
     ] {
         let s = format!("import {{save}} from 'db';function f(x){{{statement} save(x)}}");
@@ -509,14 +509,14 @@ fn typed_assignment_and_array_index_are_static() {
 
 #[test]
 fn unsupported_choice_keeps_earlier_effects_and_closes_open_arms() {
-    let output = lower("function f(x){start(); if(x){const y=x ? x?.m() : x;} save(x)}");
+    let output = lower("function f(x){start(); if(x){const y=x ? x?.m(x ??= 1) : x;} save(x)}");
     let f = &output.module.functions()[0];
     assert!(
         matches!(&f.blocks()[0].instrs()[0],Instr::Call{site,..} if site.callee_hint()=="start")
     );
     assert!(f.blocks().iter().all(|b| matches!(
         b.terminator(),
-        Terminator::Branch { .. } | Terminator::Unknown(Reason::ControlFlow)
+        Terminator::Branch { .. } | Terminator::Unknown(Reason::Expression)
     )));
     assert!(
         output.locations[f.key()]
