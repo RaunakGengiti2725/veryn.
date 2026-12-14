@@ -92,7 +92,7 @@ What would show it fails: A new user cannot install `veryn` with one documented 
 
 Evidence: `docs/install.md`, `crates/veryn-cli/tests/install_path.rs`
 
-Result: PENDING(install): Record the command, platform, elapsed time and outcome.
+Result: Measured on commit 34afb0542258a6242e87ad6981dde4582ada19cc, macos/aarch64, Rust 1.100.1, 2026-12-14 UTC. `cargo test -p veryn-cli --test install_path` ran 4 tests with 0 failures. The documented command `cargo +1.100.1 install --locked --path crates/veryn-cli`, run with `--offline`, a scratch `--root` and `nice -n 10`, with every dependency already in the local Cargo cache and an empty build directory, exited 0 after 111.69 seconds of wall time on a 10-core machine shared with other work (1-minute load average 7.18 at the start). The installed `veryn`, run from another directory on `fixtures/ts/cp01_workspace_family`, exited 0 and reported three obligations: one established under the model, one static candidate and one unknown (0 conflicts, 0 unresolved). Download time, a machine without Rust, and other platforms are not measured at this commit.
 
 ### First result on your own repository
 
