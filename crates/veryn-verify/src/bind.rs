@@ -1,6 +1,8 @@
 //! Sink discovery and binding. The source index can retain sites
 //! absent from the CFG. Only an emitted, resolved call can justify a proof.
 
+mod input;
+pub mod shared;
 mod sql;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -15,9 +17,11 @@ use veryn_core::{
     task::{Obligation, StableRequirement},
 };
 use veryn_lang::{
-    symbols::{Call, Symbols},
-    ts::lower::{self, Lowered, SourceMap},
+    symbols::Call,
+    ts::lower::{self, Lowered},
 };
+
+use input::{BindingInput, CallRecord, Coord, FunctionInput};
 
 use crate::{
     budget::Limits,
@@ -52,13 +56,25 @@ pub(crate) fn location(path: &RepoPath, loc: &lower::Location) -> Result<Locatio
     Ok(Location::new(path.clone(), line, column))
 }
 
+fn coord(path: &RepoPath, at: Coord) -> Result<Location, compile::Error> {
+    let line = u32::try_from(at.line)
+        .ok()
+        .and_then(NonZeroU32::new)
+        .ok_or(compile::Error::InvalidCoordinate)?;
+    let column = u32::try_from(at.column)
+        .ok()
+        .and_then(NonZeroU32::new)
+        .ok_or(compile::Error::InvalidCoordinate)?;
+    Ok(Location::new(path.clone(), line, column))
+}
+
 #[derive(Default)]
 struct Entry {
     principal: Option<ParamRole>,
     causes: BTreeSet<UnknownCause>,
 }
 
-fn entry(policy: &Policy, symbols: &Symbols, key: &SemanticKey) -> Entry {
+fn entry(policy: &Policy, input: &BindingInput<'_>, key: &SemanticKey) -> Entry {
     let mut result = Entry::default();
     let mut roles = BTreeSet::new();
     for rule in policy
@@ -67,12 +83,12 @@ fn entry(policy: &Policy, symbols: &Symbols, key: &SemanticKey) -> Entry {
         .filter(|r| r.file == *key.repo_path())
     {
         match &rule.target {
-            EntryTarget::Export(name) if symbols.exports.get(name) == Some(key) => {}
+            EntryTarget::Export(name) if input.exports.get(name.as_str()) == Some(&key) => {}
             EntryTarget::Symbol(name) if name == key.qualified_symbol() => {
-                if symbols
-                    .functions
+                if input
+                    .function_keys
                     .iter()
-                    .filter(|f| f.key.qualified_symbol() == name)
+                    .filter(|k| k.qualified_symbol() == name)
                     .count()
                     != 1
                 {
@@ -98,8 +114,8 @@ fn entry(policy: &Policy, symbols: &Symbols, key: &SemanticKey) -> Entry {
 
 // Only the specific downgrade emitted for a verified spread import can
 // preserve pre-spread roles. An arbitrary opaque call at that site cannot.
-fn spread_import(call: &Call, callee: &Callee) -> bool {
-    call.import_eligibility.has_runtime_origin()
+fn spread_import(call: &CallRecord<'_>, callee: &Callee) -> bool {
+    call.runtime_origin
         && matches!(call.resolved, Some(Callee::Import { .. }))
         && matches!(callee, Callee::Opaque {
             reason: OpaqueReason::UnresolvedGlobal,
@@ -108,11 +124,15 @@ fn spread_import(call: &Call, callee: &Callee) -> bool {
         } if name == call.site.callee_hint())
 }
 
-fn callee_issue(call: &Call, callee: &Callee, allow_spread: bool) -> Option<UnknownCause> {
+fn callee_issue(
+    call: &CallRecord<'_>,
+    callee: &Callee,
+    allow_spread: bool,
+) -> Option<UnknownCause> {
     if matches!(callee, Callee::Dynamic(_)) {
         return Some(UnknownCause::DynamicCall);
     }
-    if (call.import_eligibility.has_runtime_origin() && Some(callee) == call.resolved.as_ref())
+    if (call.runtime_origin && Some(callee) == call.resolved)
         || (allow_spread && spread_import(call, callee))
     {
         return None;
@@ -125,7 +145,7 @@ struct Scope<'a> {
     inputs: ContentDigest,
     function: Option<&'a FunctionIr>,
     entry: Entry,
-    map: &'a SourceMap,
+    func: &'a FunctionInput<'a>,
     points: Locations,
     calls: BTreeMap<&'a SiteKey, (InstrRef, &'a Callee, usize)>,
     loader_spreads: compile::LoaderSpreads<'a>,
@@ -133,23 +153,22 @@ struct Scope<'a> {
 
 impl<'a> Scope<'a> {
     fn new(
-        lowered: &'a Lowered,
+        input: &'a BindingInput<'a>,
         key: &SemanticKey,
         policy: &'a Policy,
         model: &CallModel<'a>,
         inputs: ContentDigest,
     ) -> Result<Self, compile::Error> {
-        let map = lowered
-            .locations
+        let func = input
+            .functions
             .get(key)
             .ok_or(compile::Error::InvalidCoordinate)?;
-        let mut entry = entry(policy, &lowered.symbols, key);
-        let module = &lowered.module;
-        let function = module.functions().iter().find(|f| f.key() == key);
-        let points = map
+        let mut entry = entry(policy, input, key);
+        let function = func.ir;
+        let points = func
             .points
             .iter()
-            .map(|(&p, loc)| Ok((p, location(key.repo_path(), loc)?)))
+            .map(|&(p, at)| Ok((p, coord(key.repo_path(), at)?)))
             .collect::<Result<_, compile::Error>>()?;
         let mut calls = BTreeMap::new();
         if let Some(f) = function {
@@ -173,27 +192,22 @@ impl<'a> Scope<'a> {
                     }
                 }
             }
+        } else if func.not_lowered.is_empty() {
+            entry.causes.insert(UnknownCause::UnsupportedConstruct);
         } else {
-            entry.causes.insert(
-                module
-                    .coverage()
-                    .not_lowered
-                    .get(key)
-                    .copied()
-                    .unwrap_or(UnknownCause::UnsupportedConstruct),
-            );
+            entry.causes.extend(func.not_lowered.iter().copied());
         }
         // A spread import is opaque in the IR. Keep exact indexed identity
         // solely for key-position and context diagnostics on its awaited row.
         let mut loader_spreads = BTreeMap::new();
-        if !map.spread.is_empty() {
-            for call in &lowered.symbols.calls {
+        if !func.spread.is_empty() {
+            for call in &input.calls {
                 if call.site.function() == key
                     && !call.construction
-                    && let Some(target) = &call.resolved
+                    && let Some(target) = call.resolved
                     && let CallClass::Loader(rule) = model.classify(target)
-                    && let Some(spreads) = map.spread.get(&call.site)
-                    && let Some((_, callee, _)) = calls.get(&call.site)
+                    && let Some(spreads) = func.spread.get(call.site)
+                    && let Some((_, callee, _)) = calls.get(call.site)
                     && spread_import(call, callee)
                 {
                     let shifted = spreads
@@ -208,15 +222,19 @@ impl<'a> Scope<'a> {
             inputs,
             function,
             entry,
-            map,
+            func,
             points,
             calls,
             loader_spreads,
         })
     }
 
-    fn evaluate(&self, call: &Call, rule: &ExplicitSink) -> Result<Evaluation, compile::Error> {
-        let site = &call.site;
+    fn evaluate(
+        &self,
+        call: &CallRecord<'_>,
+        rule: &ExplicitSink,
+    ) -> Result<Evaluation, compile::Error> {
+        let site = call.site;
         let mut causes = self.entry.causes.clone();
         causes.extend(rule.unsupported_cause());
         if call.optional_import.is_some() {
@@ -225,7 +243,7 @@ impl<'a> Scope<'a> {
         let ArgRole::Arg { index, field } = &rule.resource else {
             return Err(compile::Error::InvalidSink);
         };
-        let spread = self.map.spread.get(site);
+        let spread = self.func.spread.get(site);
         let shifted =
             spread.is_some_and(|positions| positions.iter().any(|&i| i <= *index as usize));
         if shifted {
@@ -315,12 +333,49 @@ pub(crate) fn collect(
     inputs: ContentDigest,
     report: &mut Report,
 ) -> Result<(), compile::Error> {
-    let mut scopes = BTreeMap::new();
-    for call in &lowered.symbols.calls {
+    collect_input(
+        &BindingInput::from_oxc(lowered),
+        policy,
+        model,
+        inputs,
+        report,
+        &mut BTreeMap::new(),
+    )
+}
+
+type Scopes<'a> = BTreeMap<&'a SemanticKey, Scope<'a>>;
+
+fn scope<'s, 'a>(
+    scopes: &'s mut Scopes<'a>,
+    input: &'a BindingInput<'a>,
+    key: &'a SemanticKey,
+    policy: &'a Policy,
+    model: &CallModel<'a>,
+    inputs: ContentDigest,
+) -> Result<&'s Scope<'a>, compile::Error> {
+    Ok(match scopes.entry(key) {
+        std::collections::btree_map::Entry::Occupied(e) => e.into_mut(),
+        std::collections::btree_map::Entry::Vacant(e) => {
+            e.insert(Scope::new(input, key, policy, model, inputs)?)
+        }
+    })
+}
+
+/// Every call whose trusted target is a sink yields exactly one finding or
+/// one unmodeled entry, whatever function owns it. An owner that is not an
+/// entry gets the entry causes instead of being skipped.
+fn collect_input<'a>(
+    input: &'a BindingInput<'a>,
+    policy: &'a Policy,
+    model: &CallModel<'a>,
+    inputs: ContentDigest,
+    report: &mut Report,
+    scopes: &mut Scopes<'a>,
+) -> Result<(), compile::Error> {
+    for call in &input.calls {
         let Some(target) = call
             .resolved
-            .as_ref()
-            .or(call.optional_import.as_ref())
+            .or(call.optional_import)
             .filter(|_| !call.construction)
         else {
             continue;
@@ -330,18 +385,13 @@ pub(crate) fn collect(
             continue;
         }
         let key = call.site.function();
-        let scope = match scopes.entry(key) {
-            std::collections::btree_map::Entry::Occupied(e) => e.into_mut(),
-            std::collections::btree_map::Entry::Vacant(e) => {
-                e.insert(Scope::new(lowered, key, policy, model, inputs)?)
-            }
-        };
+        let scope = scope(scopes, input, key, policy, model, inputs)?;
         let source = scope
-            .map
+            .func
             .sites
-            .get(&call.site)
+            .get(call.site)
             .ok_or(compile::Error::InvalidCoordinate)?;
-        let at = location(key.repo_path(), source)?;
+        let at = coord(key.repo_path(), *source)?;
         let result = match class {
             CallClass::Explicit(rule) => Some(scope.evaluate(call, rule)?),
             CallClass::Sink(rule) => scope.sql(call, rule)?,
@@ -354,22 +404,26 @@ pub(crate) fn collect(
             });
             continue;
         };
-        let taints = result
-            .dm
-            .into_iter()
-            .flat_map(|outcome| outcome.taints)
-            .map(|t| Taint {
-                cause: t.cause,
-                at: t.at,
-                site: t.site,
-                reached: t.reached,
-            })
-            .collect();
-        report.obligations.push(Finding {
-            task: result.task,
-            at,
-            taints,
-        });
+        push(report, result, at);
     }
     Ok(())
+}
+
+fn push(report: &mut Report, result: Evaluation, at: Location) {
+    let taints = result
+        .dm
+        .into_iter()
+        .flat_map(|outcome| outcome.taints)
+        .map(|t| Taint {
+            cause: t.cause,
+            at: t.at,
+            site: t.site,
+            reached: t.reached,
+        })
+        .collect();
+    report.obligations.push(Finding {
+        task: result.task,
+        at,
+        taints,
+    });
 }
