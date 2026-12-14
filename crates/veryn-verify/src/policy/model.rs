@@ -544,8 +544,32 @@ pub struct SinkTable {
     pub key: String,
     /// The action each statement kind performs on the table.
     pub action_for: BTreeMap<StatementKind, String>,
+    /// The parent-key column an `INSERT` is checked on (the new row has no
+    /// key yet). Only valid with an `INSERT` entry in `action_for`.
+    pub parent_key: Option<String>,
 }
-veryn_core::canonical_struct!(SinkTable { key, action_for });
+
+// Hand-written so that an absent optional key is omitted rather than written
+// as null: every policy that does not use it keeps its canonical form.
+impl veryn_core::canon::ToCanonical for SinkTable {
+    fn write_canonical(
+        &self,
+        out: veryn_core::canon::ValueWriter<'_>,
+    ) -> veryn_core::canon::Written {
+        let SinkTable {
+            key,
+            action_for,
+            parent_key,
+        } = self;
+        out.object(|members| {
+            members.field("key", key);
+            members.field("action_for", action_for);
+            if let Some(parent_key) = parent_key {
+                members.field("parent_key", parent_key);
+            }
+        })
+    }
+}
 
 /// An explicit sink names one required action and one argument role.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -581,8 +605,11 @@ pub struct SqlSink {
     pub callee: CalleePattern,
     /// The argument holding the SQL text.
     pub sql_arg: u32,
-    /// The argument holding the placeholder values.
-    pub params_arg: u32,
+    /// The argument holding the placeholder values. Exactly one of this and
+    /// `params_from_arg` is set.
+    pub params_arg: Option<u32>,
+    /// Varargs form: placeholder `$k` is call argument `params_from_arg + k - 1`.
+    pub params_from_arg: Option<u32>,
     /// The SQL dialect.
     pub dialect: Dialect,
     /// The modeled tables, by name.
@@ -592,15 +619,39 @@ pub struct SqlSink {
     /// Context predicates the rule needs (unsupported in Phase A).
     pub context: BTreeSet<String>,
 }
-veryn_core::canonical_struct!(SqlSink {
-    callee,
-    sql_arg,
-    params_arg,
-    dialect,
-    tables,
-    arity,
-    context
-});
+// Hand-written for the same reason as `SinkTable`: `params_arg` keeps its
+// place and bytes when set, and `params_from_arg` is appended only when set.
+impl veryn_core::canon::ToCanonical for SqlSink {
+    fn write_canonical(
+        &self,
+        out: veryn_core::canon::ValueWriter<'_>,
+    ) -> veryn_core::canon::Written {
+        let SqlSink {
+            callee,
+            sql_arg,
+            params_arg,
+            params_from_arg,
+            dialect,
+            tables,
+            arity,
+            context,
+        } = self;
+        out.object(|members| {
+            members.field("callee", callee);
+            members.field("sql_arg", sql_arg);
+            if let Some(params_arg) = params_arg {
+                members.field("params_arg", params_arg);
+            }
+            members.field("dialect", dialect);
+            members.field("tables", tables);
+            members.field("arity", arity);
+            members.field("context", context);
+            if let Some(params_from_arg) = params_from_arg {
+                members.field("params_from_arg", params_from_arg);
+            }
+        })
+    }
+}
 
 /// A stable reference to one rule: its section and its identity key. Within a section
 /// no two rules share a key (duplicates are rejected), so the reference is unique and

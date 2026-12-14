@@ -30,7 +30,7 @@
 //! | `loader` | `callee`; `returns_row = { table, key_arg }`; `arity?`; `context?` |
 //! | `non_guard` | `callee`; `pure?` (default `false`); `context?` |
 //! | sink (explicit) | callee, action, resource, arity?, context? |
-//! | sink (SQL) | `callee`; `sql_arg`; `params_arg`; `dialect`; `tables.<name> = { key, action_for }`; `arity?`; `context?` |
+//! | sink (SQL) | `callee`; `sql_arg`; `params_arg` or `params_from_arg`; `dialect`; `tables.<name> = { key, action_for, parent_key? }`; `arity?`; `context?` |
 //!
 //! A callee is `{ import, name, method? }`. Guard roles are `arg:N`, `arg:N.field`, and
 //! `ret`. An implication is one premise and one conclusion; terms are variables or
@@ -217,6 +217,8 @@ pub enum PolicyError {
     },
     /// A role that is not `arg:N`, `arg:N.field`, `ret` (guards) or `param:N`,
     /// `param:N.field` (entrypoints).
+    #[error("{at}: {reason}")]
+    InvalidSinkKey { at: String, reason: &'static str },
     #[error("{at}: malformed role `{value}`")]
     MalformedRole {
         /// The value.
@@ -495,8 +497,13 @@ mod tests {
         };
         assert_eq!(sink.callee.to_string(), "import(\"./db\").db.query");
         assert_eq!(
-            (sink.sql_arg, sink.params_arg, sink.dialect),
-            (0, 1, Dialect::Postgres)
+            (
+                sink.sql_arg,
+                sink.params_arg,
+                sink.params_from_arg,
+                sink.dialect
+            ),
+            (0, Some(1), None, Dialect::Postgres)
         );
         let expected_tables = BTreeMap::from([(
             "workspaces".to_owned(),
@@ -506,6 +513,7 @@ mod tests {
                     (StatementKind::Delete, "delete".to_owned()),
                     (StatementKind::Update, "update".to_owned()),
                 ]),
+                parent_key: None,
             },
         )]);
         assert_eq!(sink.tables, expected_tables);

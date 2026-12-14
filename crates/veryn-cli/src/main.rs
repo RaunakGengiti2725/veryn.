@@ -6,6 +6,7 @@ mod hook;
 mod init;
 mod project;
 mod receipts;
+mod sarif;
 mod stats;
 mod summary;
 
@@ -30,6 +31,7 @@ enum Format {
     Json { pretty: bool },
     Summary,
     Gcc,
+    Sarif { pretty: bool },
 }
 
 struct Options<'a> {
@@ -72,6 +74,7 @@ fn parse(args: &[OsString]) -> Option<Options<'_>> {
         }
         [flag, rest @ ..] if flag == "--format=gcc" => ("gcc", rest),
         [flag, rest @ ..] if flag == "--format=json" => ("json", rest),
+        [flag, rest @ ..] if flag == "--format=sarif" => ("sarif", rest),
         _ => return None,
     };
     let (mut pretty, mut threads, mut seed) = (false, None, None);
@@ -103,6 +106,7 @@ fn parse(args: &[OsString]) -> Option<Options<'_>> {
         "json" => Format::Json { pretty },
         "summary" => Format::Summary,
         "gcc" if !pretty => Format::Gcc,
+        "sarif" => Format::Sarif { pretty },
         _ => return None,
     };
     Some(Options {
@@ -139,6 +143,7 @@ fn analyze(
             Format::Json { pretty: false } => to_compact_document(inner),
             Format::Summary => summary::render(inner),
             Format::Gcc => gcc::render(inner),
+            Format::Sarif { pretty } => sarif::render(inner, pretty),
         }
     } else {
         match options.format {
@@ -146,6 +151,7 @@ fn analyze(
             Format::Json { pretty: false } => to_compact_document(&report),
             Format::Summary => project::render(&report, false),
             Format::Gcc => project::render(&report, true),
+            Format::Sarif { pretty } => sarif::render_project(&report, pretty),
         }
     };
     if let Some(path) = options.stats_out {
@@ -184,7 +190,7 @@ fn main() -> ExitCode {
     }
     let Some(options) = parse(&args) else {
         eprintln!(
-            "usage: veryn analyze <dir> [--coverage] [--format <json|summary|gcc> [--pretty] [--threads <n>] [--stats-out <path>]]"
+            "usage: veryn analyze <dir> [--coverage] [--format <json|summary|gcc|sarif> [--pretty] [--threads <n>] [--stats-out <path>]]"
         );
         eprintln!("{}", diff::USAGE);
         eprintln!("{}", init::USAGE);

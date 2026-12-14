@@ -11,8 +11,8 @@ scenario changes one semantic detail of that workflow. Every frontend must reach
 the same outcome for it.
 
 This directory holds data only. A test-side harness checks its structure (see
-[Harness](#harness)). Nothing here claims that any frontend currently reaches
-the expected outcomes.
+[Harness](#harness)). What each frontend currently reaches is measured, not
+claimed: `matrix.tsv` is the generated record of every lane and scenario.
 
 ## Files
 

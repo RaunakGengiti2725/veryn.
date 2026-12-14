@@ -69,7 +69,7 @@ pub fn parse(dialect: Dialect, text: &str) -> Result<Parsed, Error> {
     };
     let table = components(name)?;
     let slots = markers.as_ref().map_or(0, |m| m.slots);
-    let equalities = if kind == Kind::Insert || double_eq {
+    let equalities = if double_eq {
         Err(UnsupportedSql)
     } else {
         markers.and_then(|m| extract::equalities(statement, &table, alias, m))

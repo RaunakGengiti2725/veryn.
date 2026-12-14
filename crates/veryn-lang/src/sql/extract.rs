@@ -1,19 +1,38 @@
 use super::{
-    Dialect, Error, Parsed,
+    Dialect, Error, Kind, Parsed,
     parse::{components, ident},
 };
 use Error::{MissingKey, UnsupportedMarker, UnsupportedSql};
 use sqlparser::{
     ast::{
         AssignmentTarget, BinaryOperator as Op, Expr, FunctionArg, FunctionArgExpr,
-        FunctionArguments, GroupByExpr, SelectItem, SetExpr, Statement, Value,
+        FunctionArguments, GroupByExpr, Insert, LockClause, LockType, Query, SelectItem, SetExpr,
+        Statement, Value, Values,
     },
     tokenizer::{Span, Token, TokenWithSpan},
 };
 use std::collections::BTreeMap;
 
 /// Return the zero-based parameter slot of the sole direct key equality.
+/// An INSERT has no existing row to key, so it never binds here; see
+/// [`extract_parent`].
 pub fn extract(parsed: &Parsed, key: &str) -> Result<usize, Error> {
+    if parsed.kind == Kind::Insert {
+        return Err(UnsupportedSql);
+    }
+    sole(parsed, key)
+}
+
+/// Return the zero-based parameter slot of the value an INSERT writes into
+/// the parent-key column. Any other statement kind is unsupported here.
+pub fn extract_parent(parsed: &Parsed, column: &str) -> Result<usize, Error> {
+    if parsed.kind != Kind::Insert {
+        return Err(UnsupportedSql);
+    }
+    sole(parsed, column)
+}
+
+fn sole(parsed: &Parsed, key: &str) -> Result<usize, Error> {
     let pairs = parsed.equalities.as_ref().map_err(|e| *e)?;
     let mut matches = pairs.iter().filter(|(column, _)| column == key);
     let (_, slot) = matches.next().ok_or(MissingKey)?;
@@ -172,6 +191,7 @@ impl Scope<'_> {
                     | Op::Minus
                     | Op::Multiply
                     | Op::Divide
+                    | Op::Modulo
                     | Op::StringConcat
                     | Op::Gt
                     | Op::GtEq
@@ -221,6 +241,147 @@ impl Scope<'_> {
     }
 }
 
+/// No lock, or exactly one bare `FOR UPDATE`. A lock does not change which
+/// rows the WHERE clause selects; the variants with a table list or a
+/// non-blocking mode stay unsupported.
+fn row_lock(locks: &[LockClause]) -> bool {
+    match locks {
+        [] => true,
+        [lock] => matches!(
+            lock,
+            LockClause {
+                lock_type: LockType::Update,
+                of: None,
+                nonblock: None,
+            }
+        ),
+        _ => false,
+    }
+}
+
+/// The single-row `INSERT (columns) VALUES (values)` form, as one
+/// (column, marker) pair per written column. Upserts, replacement, INSERT
+/// SELECT, multi-row VALUES, DEFAULT VALUES, a missing column list and a
+/// repeated column are unsupported: each can write a row other than the one
+/// the column values describe.
+fn inserted(scope: &mut Scope<'_>, insert: &Insert) -> Result<Vec<(String, Option<usize>)>, Error> {
+    // Exhaustive on purpose: a new clause in a later sqlparser fails to
+    // compile here instead of being ignored.
+    let Insert {
+        insert_token: _,
+        optimizer_hints,
+        or,
+        ignore,
+        into: _,
+        table: _,
+        table_alias,
+        columns,
+        by_name,
+        overwrite,
+        source,
+        assignments,
+        partitioned,
+        after_columns,
+        overriding,
+        has_table_keyword,
+        on,
+        returning,
+        output,
+        replace_into,
+        priority,
+        insert_alias,
+        settings,
+        format_clause,
+        multi_table_insert_type,
+        multi_table_into_clauses,
+        multi_table_when_clauses,
+        multi_table_else_clause,
+    } = insert;
+    if !optimizer_hints.is_empty()
+        || or.is_some()
+        || *ignore
+        || table_alias.is_some()
+        || *by_name
+        || *overwrite
+        || !assignments.is_empty()
+        || partitioned.is_some()
+        || !after_columns.is_empty()
+        || overriding.is_some()
+        || *has_table_keyword
+        || on.is_some()
+        || output.is_some()
+        || *replace_into
+        || priority.is_some()
+        || insert_alias.is_some()
+        || settings.is_some()
+        || format_clause.is_some()
+        || multi_table_insert_type.is_some()
+        || !multi_table_into_clauses.is_empty()
+        || !multi_table_when_clauses.is_empty()
+        || multi_table_else_clause.is_some()
+        || columns.is_empty()
+    {
+        return Err(UnsupportedSql);
+    }
+    let Some(source) = source else {
+        return Err(UnsupportedSql);
+    };
+    let Query {
+        with: None,
+        body,
+        order_by: None,
+        limit_clause: None,
+        fetch: None,
+        locks,
+        for_clause: None,
+        settings: None,
+        format_clause: None,
+        pipe_operators,
+    } = source.as_ref()
+    else {
+        return Err(UnsupportedSql);
+    };
+    if !locks.is_empty() || !pipe_operators.is_empty() {
+        return Err(UnsupportedSql);
+    }
+    let SetExpr::Values(Values {
+        explicit_row: false,
+        rows,
+        ..
+    }) = body.as_ref()
+    else {
+        return Err(UnsupportedSql);
+    };
+    let [row] = rows.as_slice() else {
+        return Err(UnsupportedSql);
+    };
+    if row.content.len() != columns.len() {
+        return Err(UnsupportedSql);
+    }
+    let mut pairs: Vec<(String, Option<usize>)> = Vec::new();
+    for (name, value) in columns.iter().zip(&row.content) {
+        let [column] = components(name)?.try_into().map_err(|_| UnsupportedSql)?;
+        // SQLite matches column names ASCII-case-insensitively, accepts a
+        // case-variant duplicate and stores the first occurrence, so any
+        // case-variant repeat is unsupported in every dialect.
+        if pairs
+            .iter()
+            .any(|(seen, _)| seen.eq_ignore_ascii_case(&column))
+        {
+            return Err(UnsupportedSql);
+        }
+        let slot = match scope.operand(value)? {
+            Operand::Marker(i) => Some(i),
+            Operand::Column(_) | Operand::Other => None,
+        };
+        pairs.push((column, slot));
+    }
+    if let Some(items) = returning {
+        scope.projection(items)?;
+    }
+    Ok(pairs)
+}
+
 pub(super) fn equalities(
     statement: &Statement,
     table: &[String],
@@ -267,11 +428,18 @@ pub(super) fn equalities(
             }
             &d.selection
         }
+        Statement::Insert(insert) => {
+            let pairs = inserted(&mut scope, insert)?;
+            if !scope.markers.by_span.is_empty() {
+                return Err(UnsupportedSql);
+            }
+            return Ok(pairs);
+        }
         Statement::Query(q)
             if q.order_by.is_none()
                 && q.limit_clause.is_none()
                 && q.fetch.is_none()
-                && q.locks.is_empty()
+                && row_lock(&q.locks)
                 && q.for_clause.is_none()
                 && q.settings.is_none()
                 && q.format_clause.is_none() =>

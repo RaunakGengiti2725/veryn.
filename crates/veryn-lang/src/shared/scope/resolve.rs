@@ -3,7 +3,8 @@ use crate::shared::{Kind, Operation, Role};
 use std::collections::BTreeMap;
 
 pub(super) struct Tree<'a> {
-    ops: &'a [Operation],
+    pub(super) grammar: Grammar,
+    pub(super) ops: &'a [Operation],
     source: &'a str,
     pub(super) python: bool,
     pub(super) children: Vec<Vec<usize>>,
@@ -30,7 +31,7 @@ impl<'a> Tree<'a> {
         self.remaining -= s.len();
         Some(Arc::from(s))
     }
-    fn child(&self, i: usize, role: Role) -> Option<usize> {
+    pub(super) fn child(&self, i: usize, role: Role) -> Option<usize> {
         self.children[i]
             .iter()
             .copied()
@@ -39,6 +40,7 @@ impl<'a> Tree<'a> {
     fn new(m: &'a MappedUnit, bytes: &'a [u8]) -> Result<Self, UnknownCause> {
         let ops = &m.operations;
         let mut tree = Self {
+            grammar: m.index.grammar,
             ops,
             source: std::str::from_utf8(bytes).map_err(|_| UnknownCause::ParseError)?,
             python: m.index.grammar == Grammar::Python,
@@ -53,13 +55,16 @@ impl<'a> Tree<'a> {
                 tree.children[p].push(i);
             }
             if o.kind != Kind::Trivia
-                && matches!(
+                && (matches!(
                     tree.syntax(i),
                     "identifier"
                         | "property_identifier"
                         | "shorthand_property_identifier"
                         | "shorthand_property_identifier_pattern"
-                )
+                ) || matches!(
+                    (tree.grammar, tree.syntax(i)),
+                    (Grammar::Php, "name") | (Grammar::Go, "package_identifier")
+                ))
             {
                 count += 1;
                 if count > MAX_NAMES {
@@ -173,16 +178,39 @@ impl Table {
 
     // Resolve only after collecting the whole file. Later lexical declarations
     // shadow earlier reads, and one write invalidates even earlier associations.
-    fn bind(&mut self) -> Result<(), UnknownCause> {
+    fn bind(&mut self, t: &Tree<'_>, directives: &imports::Directives) -> Result<(), UnknownCause> {
+        let mut exclusions = BTreeMap::new();
         for (r, &scope) in self.referenced_in.iter().enumerate() {
             let reference = &self.out.references[r];
             let name = &reference.key.name;
-            let Some(d) = self.lookup(Some(scope), name) else {
+            let folded = (t.grammar == Grammar::Php).then(|| name.to_ascii_lowercase());
+            let id = self
+                .lookup(Some(scope), name)
+                .or_else(|| self.lookup(Some(scope), directives.php_names.get(folded.as_ref()?)?));
+            // Resolve duplicate imports as a conflict in either source order,
+            // even when the first one is a type and the use is a call.
+            if matches!(
+                t.grammar,
+                Grammar::Java | Grammar::Csharp | Grammar::Go | Grammar::Php | Grammar::Javascript
+            ) && id.is_some_and(|d| {
+                self.groups[self.declared_in[d]][&self.out.declarations[d].key.name].declarations
+                    > 1
+            }) {
+                exclusions.insert(r, Reason::Conflict);
+                continue;
+            }
+            if let Some(reason) =
+                t.exclusion(reference, id.map(|d| &self.out.declarations[d]), directives)
+            {
+                exclusions.insert(r, reason);
+                continue;
+            }
+            let Some(d) = id else {
                 continue;
             };
             let outer = self.declared_in[d];
             let group = self.groups[outer]
-                .get_mut(name)
+                .get_mut(&self.out.declarations[d].key.name)
                 .ok_or(UnknownCause::UnsupportedConstruct)?;
             group.written |= reference.write;
             if !Arc::ptr_eq(
@@ -203,7 +231,12 @@ impl Table {
             let group = &self.groups[scope][name];
             let decl = &mut self.out.declarations[d];
             decl.shadows = shadows;
-            decl.invalid = if group.declarations > 1 {
+            decl.invalid = if group.declarations > 1
+                || (t.grammar == Grammar::Php
+                    && directives
+                        .conflicts
+                        .contains(&decl.key.name.to_ascii_lowercase()))
+            {
                 Some(Reason::Conflict)
             } else if group.written {
                 Some(Reason::Written)
@@ -215,8 +248,10 @@ impl Table {
                 None
             };
         }
-        for r in &mut self.out.references {
-            if let Ok(d) = r.binding {
+        for (i, r) in self.out.references.iter_mut().enumerate() {
+            if let Some(&reason) = exclusions.get(&i) {
+                r.binding = Err(reason);
+            } else if let Ok(d) = r.binding {
                 if let Some(reason) = self.out.declarations[d].invalid {
                     r.binding = Err(reason);
                 } else if r.location.offset < self.ready[d] {
@@ -225,6 +260,23 @@ impl Table {
             } else if !self.out.unsupported.is_empty() {
                 r.binding = Err(Reason::Unsupported);
             }
+        }
+        if matches!(
+            t.grammar,
+            Grammar::Go
+                | Grammar::Java
+                | Grammar::Csharp
+                | Grammar::Php
+                | Grammar::Javascript
+                | Grammar::Ruby
+        ) {
+            self.out.captures.retain(|c| {
+                let d = &self.out.declarations[c.declaration];
+                !matches!(d.origin, Origin::Import { .. })
+                    || (d.invalid == Some(Reason::Captured)
+                        && self.out.references[c.reference].location.offset
+                            >= self.ready[c.declaration])
+            });
         }
         Ok(())
     }
@@ -252,11 +304,22 @@ pub(super) fn collect(m: &MappedUnit, bytes: &[u8]) -> Result<Lexical, UnknownCa
     }
     let mut t = Tree::new(m, bytes)?;
     let mut table = Table::default();
-    if !m.index.complete
+    let incomplete = !m.index.complete
         || m.unsupported
             .iter()
-            .any(|u| u.cause == UnknownCause::ParseError)
-    {
+            .any(|u| u.cause == UnknownCause::ParseError);
+    let mut directives = if incomplete {
+        imports::Directives::default()
+    } else {
+        t.directives()
+    };
+    for &i in &directives.rejected {
+        table.gap(i, Reason::Unsupported);
+    }
+    if t.exhausted {
+        return Err(UnknownCause::BudgetExceeded);
+    }
+    if incomplete {
         table.gap(0, Reason::Unsupported);
     }
     let root = ScopeKey {
@@ -351,6 +414,19 @@ pub(super) fn collect(m: &MappedUnit, bytes: &[u8]) -> Result<Lexical, UnknownCa
             imported[i] = true;
             continue;
         }
+        if let Some(bindings) = directives.roots.remove(&i) {
+            imported[i] = true;
+            for (j, origin) in bindings {
+                table.declare(
+                    0,
+                    t.name(j).ok_or(UnknownCause::UnsupportedConstruct)?,
+                    j,
+                    origin,
+                    0,
+                );
+            }
+            continue;
+        }
         if matches!(t.syntax(i), "import_statement" | "import_from_statement") {
             imported[i] = true;
             if (!t.python && p != 0)
@@ -441,7 +517,8 @@ pub(super) fn collect(m: &MappedUnit, bytes: &[u8]) -> Result<Lexical, UnknownCa
         if o.role == Role::Target && t.syntax(i) != "identifier" {
             table.gap(i, Reason::Written);
         }
-        if matches!(t.syntax(i), "identifier" | "import")
+        if !directives.loaders.contains(&i)
+            && matches!(t.syntax(i), "identifier" | "import")
             && o.role != Role::Property
             && matches!(
                 t.text(i),
@@ -478,6 +555,21 @@ pub(super) fn collect(m: &MappedUnit, bytes: &[u8]) -> Result<Lexical, UnknownCa
                 }
                 _ => binding[p].clone(),
             };
+        }
+        if t.grammar == Grammar::Php
+            && t.syntax(i) == "name"
+            && t.syntax(p) == "function_call_expression"
+            && o.role == Role::Callee
+        {
+            refs[i] = Some(table.out.references.len());
+            table.reference(
+                outer,
+                t.name(i).ok_or(UnknownCause::UnsupportedConstruct)?,
+                i,
+                o.location.clone(),
+                false,
+            );
+            continue;
         }
         let shorthand = t.syntax(i) == "shorthand_property_identifier";
         let pattern = t.syntax(i) == "shorthand_property_identifier_pattern";
@@ -575,7 +667,13 @@ pub(super) fn collect(m: &MappedUnit, bytes: &[u8]) -> Result<Lexical, UnknownCa
                 } else {
                     parent.span.end
                 };
-                table.declare(scope, name, i, origin, ready);
+                table.declare(
+                    scope,
+                    name,
+                    i,
+                    directives.common.remove(&i).unwrap_or(origin),
+                    ready,
+                );
             }
             _ => {
                 refs[i] = Some(table.out.references.len());
@@ -583,7 +681,7 @@ pub(super) fn collect(m: &MappedUnit, bytes: &[u8]) -> Result<Lexical, UnknownCa
             }
         }
     }
-    table.bind()?;
+    table.bind(&t, &directives)?;
     for (i, o) in t.ops.iter().enumerate() {
         if let Some(site) = o.call {
             table
@@ -651,5 +749,120 @@ impl Tree<'_> {
             property,
             target,
         }
+    }
+}
+
+impl Tree<'_> {
+    // Reject an association before constructing a capture. A capture can
+    // supply provenance even if the reference is later marked invalid.
+    fn exclusion(
+        &self,
+        r: &Reference,
+        d: Option<&Declaration>,
+        directives: &imports::Directives,
+    ) -> Option<Reason> {
+        use Grammar::*;
+        let i = r.operation;
+        let name = &*r.key.name;
+        let direct = self.ops[i].role == Role::Callee;
+        let import = d.filter(|d| matches!(d.origin, Origin::Import { .. }));
+        if self.grammar == Php && directives.conflicts.contains(&name.to_ascii_lowercase()) {
+            return Some(Reason::Conflict);
+        }
+        if d.is_some() && import.is_none() {
+            return None;
+        }
+        if let Some(decl) = import {
+            if directives
+                .restricted
+                .get(&decl.operation)
+                .is_some_and(|span| !span.contains(&r.location.offset))
+                || (direct && directives.types.contains(&decl.operation))
+            {
+                return Some(Reason::Dynamic);
+            }
+            if self.grammar == Java
+                && direct
+                && (!self.java_static_allowed(i, name)
+                    || self.ops[i]
+                        .parent
+                        .is_some_and(|p| self.children[p].iter().any(|&j| self.syntax(j) == ".")))
+            {
+                return Some(Reason::Dynamic);
+            }
+            if matches!(self.grammar, Go | Csharp | Java)
+                && directives.shadows.get(name).is_some_and(|sites| {
+                    let mut parent = self.ops[i].parent;
+                    while let Some(j) = parent {
+                        if sites.contains(&j) {
+                            return true;
+                        }
+                        parent = self.ops[j].parent;
+                    }
+                    false
+                })
+            {
+                return Some(Reason::Dynamic);
+            }
+            if self.grammar == Go && directives.poisoned.contains(name) {
+                return Some(Reason::Unsupported);
+            }
+        } else if directives.open || directives.multiple {
+            return Some(Reason::Dynamic);
+        } else if directives.unknown_package {
+            return Some(Reason::Unsupported);
+        }
+        match self.grammar {
+            Php if direct
+                && (import.is_none()
+                    || directives.poisoned.contains(&name.to_ascii_lowercase())) =>
+            {
+                Some(Reason::Dynamic)
+            }
+            Csharp if direct => Some(Reason::Dynamic),
+            Ruby if self.ops[i].parent.is_some_and(|p| {
+                self.syntax(p) == "call" && self.children[p].first() == Some(&i)
+            }) =>
+            {
+                Some(Reason::Dynamic)
+            }
+            _ => None,
+        }
+    }
+    fn java_static_allowed(&self, i: usize, name: &str) -> bool {
+        if matches!(
+            name,
+            "equals"
+                | "hashCode"
+                | "toString"
+                | "getClass"
+                | "clone"
+                | "finalize"
+                | "notify"
+                | "notifyAll"
+                | "wait"
+        ) {
+            return false;
+        }
+        let mut current = self.ops[i].parent;
+        while let Some(j) = current {
+            if self.syntax(j) == "class_declaration" {
+                return self.ops[j].parent == Some(0)
+                    && !self.children[j]
+                        .iter()
+                        .any(|&c| matches!(self.syntax(c), "superclass" | "super_interfaces"));
+            }
+            if matches!(
+                self.syntax(j),
+                "object_creation_expression"
+                    | "interface_declaration"
+                    | "enum_declaration"
+                    | "record_declaration"
+            ) {
+                return false;
+            }
+            current = self.ops[j].parent;
+        }
+        false
     }
 }
