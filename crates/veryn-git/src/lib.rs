@@ -34,9 +34,9 @@
 //! - `packed-refs` is mapped when larger than 32 KiB, except on Windows
 //!   (`gix-ref-0.70.0/src/store/packed/buffer.rs:77-95`,
 //!   `src/store/file/loose/mod.rs:112-114`). The threshold is a runtime setting
-//!   (`set_packed_buffer_mmap_threshold`, `src/store/file/mod.rs:53`), not a feature.
-//! - No cargo feature turns any of this off: `memmap2` is an unconditional dependency
-//!   of `gix-pack`, `gix-odb`, `gix-ref`, `gix-commitgraph` and `gix-index`.
+//!   (a setter on the ref store, `src/store/file/mod.rs:53`), not a feature.
+//! - No cargo feature turns any of this off: the mapping crate is an unconditional
+//!   dependency of `gix-pack`, `gix-odb`, `gix-ref`, `gix-commitgraph` and `gix-index`.
 //!
 //! So `gix` can be kept away from the index and from a mapped `packed-refs`, but never
 //! from mapping: every object read maps a pack or a loose object file. Those files are
