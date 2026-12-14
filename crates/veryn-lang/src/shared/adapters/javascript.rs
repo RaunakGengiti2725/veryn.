@@ -105,6 +105,11 @@ const RULES: &[Rule] = &[
         fields: &[],
     },
     Rule {
+        node: "array",
+        kind: Kind::Arguments,
+        fields: &[],
+    },
+    Rule {
         node: "member_expression",
         kind: Kind::Member,
         fields: &[

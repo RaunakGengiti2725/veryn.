@@ -55,7 +55,9 @@ fn wave1_registry_stays_inactive() {
             assert_eq!(counts, pinned, "{g:?}");
         } else if g == Javascript {
             assert!(!v.mapped.operations.is_empty());
-            assert_eq!(counts, (1006, 90, 46, 28));
+            // JS-ARRAY admits array literals: 15 array records leave the
+            // unsupported list (28 before); every other count is unchanged.
+            assert_eq!(counts, (1006, 90, 46, 13));
         } else {
             // The PHP and Ruby case files hold shapes the tables do not admit
             // (scoped and member calls, do blocks), so the whole file stays an
