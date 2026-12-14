@@ -1,5 +1,6 @@
 //! Offline, single-directory analysis. Only a complete report goes to stdout.
 
+mod comment;
 mod diff;
 mod gcc;
 mod hook;
@@ -189,6 +190,9 @@ fn main() -> ExitCode {
     if args.first().is_some_and(|command| command == "view") {
         return view::main(&args[1..]);
     }
+    if args.first().is_some_and(|command| command == "comment") {
+        return comment::main(&args[1..]);
+    }
     if matches!(
         args.first().and_then(|a| a.to_str()),
         Some("hook" | "hooks")
@@ -213,6 +217,7 @@ fn main() -> ExitCode {
         );
         eprintln!("{}", diff::USAGE);
         eprintln!("{}", view::USAGE);
+        eprintln!("{}", comment::USAGE);
         eprintln!("{}", init::USAGE);
         eprintln!("{}", links::USAGE);
         eprintln!("{}", receipts::USAGE);
