@@ -1,13 +1,23 @@
 //! Compact counts from the project report, independent of the stdout projection.
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, fs, io::Read, path::Path};
 use veryn_core::{
+    canon::{ToCanonical, ValueWriter, Written},
     canonical_struct,
     evidence::EvidenceClass,
+    id::RepoPath,
     report::{
         Coverage, Report,
         project::{ProjectReport, SyntaxState},
     },
     task::TaskState,
+};
+use veryn_lang::{
+    frontend::UastFrontend,
+    prescan::MAX_BYTES,
+    ts::{
+        TypeScript,
+        depth::{DEPTH_CAP, function_depths, over_cap},
+    },
 };
 
 type Counts = BTreeMap<&'static str, u64>;
@@ -27,6 +37,7 @@ pub struct Stats {
     lower_bound: bool,
     discovery: Discovery,
     deep: Option<Deep>,
+    measurements: Measurements,
 }
 canonical_struct!(Stats {
     schema,
@@ -34,8 +45,159 @@ canonical_struct!(Stats {
     enumeration_complete,
     lower_bound,
     discovery,
-    deep
+    deep,
+    measurements
 });
+
+struct Measurements {
+    source: &'static str,
+    prescan: &'static str,
+    function_depth: BTreeMap<String, DepthStatus>,
+}
+canonical_struct!(Measurements {
+    source,
+    prescan,
+    function_depth
+});
+
+enum DepthStatus {
+    Unmeasured,
+    Measured(Depth),
+}
+impl ToCanonical for DepthStatus {
+    fn write_canonical(&self, out: ValueWriter<'_>) -> Written {
+        match self {
+            Self::Unmeasured => out.str("unmeasured"),
+            Self::Measured(depth) => depth.write_canonical(out),
+        }
+    }
+}
+
+const BUCKETS: [&str; 9] = [
+    "0-7", "8-15", "16-23", "24-31", "32-39", "40-47", "48-55", "56-63", "64+",
+];
+#[derive(Default)]
+struct Depth {
+    cap: u32,
+    files: u64,
+    files_measured: u64,
+    files_not_measured: u64,
+    files_not_on_route: u64,
+    not_measured: Counts,
+    functions: u64,
+    over_cap: u64,
+    max: u32,
+    histogram: Counts,
+}
+canonical_struct!(Depth {
+    cap,
+    files,
+    files_measured,
+    files_not_measured,
+    files_not_on_route,
+    not_measured,
+    functions,
+    over_cap,
+    max,
+    histogram
+});
+
+fn read_source(root: &Path, path: &RepoPath) -> Option<Vec<u8>> {
+    let mut source = root.to_owned();
+    for part in path.as_str().split('/') {
+        source.push(part);
+        if fs::symlink_metadata(&source).ok()?.is_symlink() {
+            return None;
+        }
+    }
+    if !fs::symlink_metadata(&source).ok()?.is_file() {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    fs::File::open(source)
+        .ok()?
+        .take(MAX_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    Some(bytes)
+}
+
+fn measure(report: &ProjectReport, root: &Path) -> Measurements {
+    let coverage = report.coverage();
+    let mut function_depth: BTreeMap<_, _> = coverage
+        .languages
+        .iter()
+        .map(|row| {
+            let status = if row.language == "typescript" {
+                DepthStatus::Measured(Depth {
+                    cap: DEPTH_CAP,
+                    histogram: BUCKETS.into_iter().map(|key| (key, 0)).collect(),
+                    ..Depth::default()
+                })
+            } else {
+                DepthStatus::Unmeasured
+            };
+            (row.language.clone(), status)
+        })
+        .collect();
+    for file in &coverage.files {
+        let Some(DepthStatus::Measured(stats)) = function_depth.get_mut(&file.language) else {
+            continue;
+        };
+        stats.record(root, RepoPath::from_bytes(&file.path.to_bytes()).ok());
+    }
+    Measurements {
+        source: "separate_pass",
+        prescan: "unmeasured",
+        function_depth,
+    }
+}
+
+impl Depth {
+    fn record(&mut self, root: &Path, path: Option<RepoPath>) {
+        if path.as_ref().is_some_and(|path| !TypeScript.handles(path)) {
+            self.files_not_on_route += 1;
+            return;
+        }
+        self.files += 1;
+        let result = path.ok_or("ReadError").and_then(|path| {
+            let bytes = read_source(root, &path).ok_or("ReadError")?;
+            // function_depths isolates each parse on a frontend worker.
+            function_depths(&path, &bytes).map_err(|cause| cause.as_str())
+        });
+        let depths = match result {
+            Ok(depths) => depths,
+            Err(cause) => {
+                self.files_not_measured += 1;
+                *self.not_measured.entry(cause).or_default() += 1;
+                return;
+            }
+        };
+        self.files_measured += 1;
+        for (_, depth) in depths {
+            self.functions += 1;
+            self.max = self.max.max(depth);
+            self.over_cap += u64::from(over_cap(depth));
+            let label = BUCKETS[(depth.min(DEPTH_CAP) / 8) as usize];
+            *self.histogram.entry(label).or_default() += 1;
+        }
+    }
+}
+
+#[test]
+fn measurements_count_read_errors() {
+    let mut depth = Depth::default();
+    // A regular file cannot contain a child, regardless of process permissions.
+    depth.record(
+        Path::new("Cargo.toml"),
+        Some(RepoPath::new("missing.ts").unwrap()),
+    );
+    assert_eq!(
+        (depth.files, depth.files_measured, depth.files_not_measured),
+        (1, 0, 1)
+    );
+    assert_eq!(depth.not_measured, Counts::from([("ReadError", 1)]));
+}
 
 struct Discovery {
     files: u64,
@@ -85,7 +247,7 @@ canonical_struct!(Language {
     enumeration_complete
 });
 
-pub fn from_report(report: &ProjectReport) -> Stats {
+pub fn from_report(report: &ProjectReport, root: &Path) -> Stats {
     let c = report.coverage();
     let mut files_by_status = grouped(c.files.iter().map(|f| f.status));
     for status in ["indexed", "partial", "failed", "skipped"] {
@@ -132,6 +294,7 @@ pub fn from_report(report: &ProjectReport) -> Stats {
         lower_bound: c.lower_bound,
         discovery,
         deep: report.analysis().map(deep_counts),
+        measurements: measure(report, root),
     }
 }
 
