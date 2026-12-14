@@ -598,7 +598,9 @@ fn a_write_whose_shard_is_deleted_reports_the_rename_not_a_removed_temp_file() {
             let name = format!("fresh shard {n}");
             match store.put(&key(&name), b"value") {
                 Ok(()) => assert_eq!(store.get(&key(&name)), Lookup::Hit(b"value".to_vec())),
-                Err(StoreError::Rename(io::ErrorKind::NotFound)) => {}
+                // macOS reports a rename into a directory that is being removed as
+                // invalid input, not as not found.
+                Err(StoreError::Rename(io::ErrorKind::NotFound | io::ErrorKind::InvalidInput)) => {}
                 Err(other) => panic!("put {n} failed with {other:?}"),
             }
         }

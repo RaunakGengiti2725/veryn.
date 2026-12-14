@@ -280,9 +280,9 @@ impl Store {
             if fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.is_dir()) {
                 let _ = fs::remove_dir(&path);
             }
-            // The name must still lead to the file just written. If cleanup deleted it
-            // before it was locked, the name is gone, or another writer has since
-            // created a file of its own there, which must not be moved. Write again.
+            // Best effort, verified by review only: if another writer has taken this
+            // name since cleanup deleted the file, do not move its file. The name can
+            // still change before the rename; a reader then rejects the record.
             if !is_file_at(&temp, &temp_path) {
                 continue;
             }
@@ -455,7 +455,8 @@ fn is_temp_name(name: &str) -> bool {
 /// never opened: debris from a crashed process whose id was reused, or the file of a
 /// writer with the same id in another process namespace, makes this writer move on to
 /// the next counter value. It does not stop such a writer from creating the same name
-/// later, after cleanup removed this one; `put` checks for that before it renames.
+/// later, after cleanup removed this one. `put` checks for that before it renames, as
+/// a best effort; the backstop is that every read verifies the record's key and digest.
 ///
 /// The lock is what tells cleanup that the file belongs to a writer that is still
 /// running. The kernel drops it when the handle closes, including when the process
