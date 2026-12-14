@@ -437,6 +437,7 @@ fn loader_synthetic_sql_requires_both_table_and_column_in_either_direction() {
                 action: "update".into(),
                 principal: rules.entrypoints()[0].principal.clone(),
                 resource: Resource::SqlKey {
+                    alternate: false,
                     index: 0,
                     table: table.into(),
                     column: column.into(),
