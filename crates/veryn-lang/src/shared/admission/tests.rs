@@ -420,8 +420,8 @@ fn wave1_missing_required_operand_rejected() {
     invalid(|r| r.fields = &r.fields[1..], "missing required operand");
 }
 
-// A-17T activates exactly the grammars in WAVE1_ACTIVE, with the candidate tables.
-const WAVE1_ACTIVE: [Grammar; 3] = [Javascript, Php, Ruby];
+// The shared route activates exactly the grammars in WAVE1_ACTIVE, with the candidate tables.
+const WAVE1_ACTIVE: [Grammar; 6] = [Go, Java, Csharp, Javascript, Php, Ruby];
 
 #[test]
 fn wave1_inactive_until_tables() {

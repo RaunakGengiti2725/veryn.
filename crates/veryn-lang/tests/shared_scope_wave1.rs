@@ -11,8 +11,8 @@ macro_rules! cases {
     };
 }
 
-// A-17T activates exactly the grammars in WAVE1_ACTIVE.
-const WAVE1_ACTIVE: [veryn_lang::universal::Grammar; 3] = [Javascript, Php, Ruby];
+// The shared route activates exactly the grammars in WAVE1_ACTIVE.
+const WAVE1_ACTIVE: [veryn_lang::universal::Grammar; 6] = [Go, Java, Csharp, Javascript, Php, Ruby];
 
 #[test]
 fn wave1_registry_stays_inactive() {
@@ -42,7 +42,18 @@ fn wave1_registry_stays_inactive() {
             v.lexical.calls.len(),
             v.lexical.unsupported.len(),
         );
-        if g == Javascript {
+        if matches!(g, Go | Java | Csharp) {
+            // Measured on the merged base: (operations, declarations, calls,
+            // lexical unsupported) for the grammar's cases file.
+            let pinned = match g {
+                Go => (1932, 1, 46, 568),
+                Java => (1320, 10, 52, 295),
+                Csharp => (1351, 1, 46, 313),
+                _ => unreachable!("{g:?}"),
+            };
+            assert!(!v.mapped.operations.is_empty());
+            assert_eq!(counts, pinned, "{g:?}");
+        } else if g == Javascript {
             assert!(!v.mapped.operations.is_empty());
             assert_eq!(counts, (1006, 90, 46, 28));
         } else {
