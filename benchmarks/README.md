@@ -115,35 +115,35 @@ The harness continues with the remaining directories and exits with an error.
 ## Measured results
 
 <!-- veryn:bench:begin -->
-Measured on macos/aarch64, 10 logical CPUs, at commit 8d14364528ba (2026-12-14T13:50:40Z to 2026-12-14T13:57:12Z, UTC). Raw output: `benchmarks/results/raw/2026-12-14T134033Z/s.txt`, `benchmarks/results/raw/2026-12-14T134033Z/p3.txt`, `benchmarks/results/raw/2026-12-14T134033Z/p4.txt`.
+Measured on macos/aarch64, 10 logical CPUs, at commit 3d41554aeb24 (2026-12-14T19:11:01Z to 2026-12-14T19:50:23Z, UTC). Raw output: `benchmarks/results/raw/2026-12-14T190048Z/s.txt`, `benchmarks/results/raw/2026-12-14T190048Z/s2.txt`, `benchmarks/results/raw/2026-12-14T190048Z/p3.txt`, `benchmarks/results/raw/2026-12-14T190048Z/p4.txt`.
 
 S1: `veryn-verify/benches/soundness`
 
-S1 corpus: `fixtures/conformance`
+S1 corpus: `fixtures/soundness`
 
 | lane | n | credible n | families | false passes | credible Wilson upper bound |
 | --- | --- | --- | --- | --- | --- |
 | tree-sitter/bash | 0 | 0 | 0 | not measured | - |
 | tree-sitter/c | 0 | 0 | 0 | not measured | - |
 | tree-sitter/cpp | 0 | 0 | 0 | not measured | - |
-| tree-sitter/csharp | 12 | 0 | 0 | 0 | - |
+| tree-sitter/csharp | 0 | 0 | 0 | not measured | - |
 | tree-sitter/dart | 0 | 0 | 0 | not measured | - |
 | tree-sitter/elixir | 0 | 0 | 0 | not measured | - |
-| tree-sitter/go | 12 | 0 | 0 | 0 | - |
-| tree-sitter/java | 12 | 0 | 0 | 0 | - |
-| tree-sitter/javascript | 12 | 0 | 0 | 0 | - |
+| tree-sitter/go | 0 | 0 | 0 | not measured | - |
+| tree-sitter/java | 0 | 0 | 0 | not measured | - |
+| tree-sitter/javascript | 0 | 0 | 0 | not measured | - |
 | tree-sitter/kotlin | 0 | 0 | 0 | not measured | - |
 | tree-sitter/lua | 0 | 0 | 0 | not measured | - |
-| tree-sitter/php | 12 | 0 | 0 | 0 | - |
-| tree-sitter/python | 12 | 0 | 0 | 0 | - |
-| tree-sitter/ruby | 12 | 0 | 0 | 0 | - |
+| tree-sitter/php | 0 | 0 | 0 | not measured | - |
+| tree-sitter/python | 0 | 0 | 0 | not measured | - |
+| tree-sitter/ruby | 0 | 0 | 0 | not measured | - |
 | tree-sitter/rust | 0 | 0 | 0 | not measured | - |
 | tree-sitter/scala | 0 | 0 | 0 | not measured | - |
 | tree-sitter/swift | 0 | 0 | 0 | not measured | - |
-| tree-sitter/tsx | 12 | 10 | 10 | 0 | 0.2775 |
-| tree-sitter/typescript | 12 | 10 | 10 | 0 | 0.2775 |
-| oxc/typescript | 12 | 11 | 11 | 0 | 0.2588 |
-| all | 120 | 31 | 11 | 0 | - |
+| tree-sitter/tsx | 0 | 0 | 0 | not measured | - |
+| tree-sitter/typescript | 101 | 88 | 11 | 0 | 0.0418 |
+| oxc/typescript | 101 | 89 | 11 | 0 | 0.0414 |
+| all | 202 | 177 | 11 | 0 | - |
 
 S2: `veryn-verify/benches/soundness`
 
@@ -157,11 +157,11 @@ S2: `veryn-verify/benches/soundness`
 | tree-sitter/elixir | 0 | 20 | not measured | 0 |
 | tree-sitter/go | 20 | 0 | 1.0 | 0 |
 | tree-sitter/java | 20 | 0 | 1.0 | 0 |
-| tree-sitter/javascript | 20 | 0 | 1.0 | 0 |
+| tree-sitter/javascript | 20 | 0 | 0.25 | 0 |
 | tree-sitter/kotlin | 0 | 20 | not measured | 0 |
 | tree-sitter/lua | 0 | 20 | not measured | 0 |
 | tree-sitter/php | 20 | 0 | 1.0 | 0 |
-| tree-sitter/python | 20 | 0 | 1.0 | 0 |
+| tree-sitter/python | 20 | 0 | 0.35 | 0 |
 | tree-sitter/ruby | 20 | 0 | 1.0 | 0 |
 | tree-sitter/rust | 0 | 20 | not measured | 0 |
 | tree-sitter/scala | 0 | 20 | not measured | 0 |
@@ -169,13 +169,13 @@ S2: `veryn-verify/benches/soundness`
 | tree-sitter/tsx | 20 | 0 | 0.25 | 0 |
 | tree-sitter/typescript | 20 | 0 | 0.25 | 0 |
 | oxc/typescript | 20 | 0 | 0.25 | 0 |
-| all | 200 | 200 | 0.775 | 0 |
+| all | 200 | 200 | 0.635 | 0 |
 
 P1: `veryn-cli/benches/hook_latency`
 
 | provider | p50 ms | p95 ms | p99 ms | load average | date |
 | --- | --- | --- | --- | --- | --- |
-| claude | 9.4 | 11.4 | 14.6 | 6.15 | 2026-12-14T13:57:12Z |
+| claude | 5.9 | 6.2 | 6.2 | 6.2 | 2026-12-14T19:50:23Z |
 
 P3: `veryn-cli/benches/determinism`
 
@@ -189,9 +189,9 @@ P4: `veryn-cli/benches/perf`
 
 | dir | files | functions | deep | first ms | p50 ms | p95 ms | p99 ms | files per second | peak RSS bytes | load average |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| fixtures | 190 | 521 | no | 55.2 | 70.7 | 78.0 | 78.0 | 2687.4115983026873 | 27918336 | 6.19 |
-| fixtures/ts/cp01_workspace_family | 3 | 7 | yes | 10.1 | 9.9 | 10.5 | 10.5 | 303.030303030303 | 9502720 | 6.19 |
-| crates | 482 | 10062 | no | 332.0 | 361.2 | 402.3 | 402.3 | 1334.4407530454043 | 73859072 | 6.19 |
+| fixtures | 256 | 784 | no | 98.2 | 96.9 | 108.5 | 108.5 | 2641.8988648090813 | 31899648 | 15.58 |
+| fixtures/ts/cp01_workspace_family | 3 | 7 | yes | 11.9 | 12.4 | 22.7 | 22.7 | 241.93548387096777 | 9535488 | 15.13 |
+| crates | 512 | 10974 | no | 452.2 | 442.9 | 562.9 | 562.9 | 1156.0171596297132 | 70795264 | 15.13 |
 
 B1: `veryn-cli/benches/breadth`
 
@@ -205,6 +205,8 @@ deep `no`: the directory has no policy, so only discovery and syntax ran.
 <!-- veryn:bench:end -->
 
 ## Limits
+
+The S1 and S2 false-pass counts of 0 apply to the published corpora; one false `EstablishedUnderModel` is known outside them at this commit when a write through a value read back from an object field fails to invalidate the stored object, and its fix is pending. The Python lane's S1 counts are as measured on this commit, and Python scenario expectations and Python name-resolution work were still being merged.
 
 veryn checks only the behavior its model covers. It can miss defects outside the policy or changes that preserve a faulty baseline. An `Unknown` leaves the question open.
 
