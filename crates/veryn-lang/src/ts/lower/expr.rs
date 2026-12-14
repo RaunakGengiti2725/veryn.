@@ -217,8 +217,10 @@ impl Context<'_, '_, '_> {
                             .push(self.index.location(scopes.symbol_span(id)));
                         if self.index.capture_readable(id, i) {
                             // Its value at this read is unknown here: a fresh
-                            // escaped result, equal to no other read.
-                            return self.unsupported(Reason::Expression, vec![], span);
+                            // escaped result, equal to no other read. Reading a
+                            // declared binding runs no code and writes no state,
+                            // so it is a captured read, not a heap clobber.
+                            return self.unsupported(Reason::CapturedRead, vec![], span);
                         }
                         return Err(bad);
                     }

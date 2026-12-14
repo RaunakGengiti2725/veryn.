@@ -5,10 +5,92 @@ use std::collections::BTreeMap;
 
 const SCRIPT: &str = include_str!("view3d/viewer.js");
 const STYLE: &str = include_str!("view3d/viewer.css");
-const SCRIPT_HASH: &str = "V/wmf5szLRpg4rN3Hh8CxffbJNZZtwXZAXkvvyaRBfI=";
-const STYLE_HASH: &str = "ACwWK/tDi2v9i6JrFNgX1Uj5VG4FeUY1F/EA0Pzd95s=";
+const SCRIPT_HASH: &str = "ejcHWscQL8VjbF9m98VW+M0E6LXUfgrE5ZU2Lm1mg5g=";
+const STYLE_HASH: &str = "YwsQkzjjv6bPp3dT3xQfCrAUAxAhbh4UikIc34sGTD8=";
 
 pub struct Report(Graph);
+
+pub struct Diff {
+    comparable: bool,
+    complete: bool,
+    policy_changed: bool,
+    entries: Vec<Mark>,
+}
+
+struct Mark {
+    id: String,
+    class: String,
+    attention: bool,
+}
+
+pub fn diff(bytes: &[u8]) -> Result<Diff, String> {
+    let value: Value = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+    if value["schema"] != "veryn.diff/0" {
+        return Err("expected veryn.diff/0".into());
+    }
+    let flag = |key: &str| {
+        value[key]
+            .as_bool()
+            .ok_or_else(|| format!("expected boolean {key}"))
+    };
+    let mut entries = Vec::new();
+    for item in value["entries"]
+        .as_array()
+        .ok_or("expected an entries array")?
+    {
+        let id = item["id"].as_str().ok_or("expected string entry id")?;
+        let class = item["class"]
+            .as_str()
+            .ok_or("expected string entry class")?;
+        let state = match item.get("head") {
+            Some(Value::Null) => None,
+            Some(head) => Some(head["state"].as_str().ok_or("expected string head state")?),
+            None => return Err("missing entry head".into()),
+        };
+        let attention = matches!(class, "lost" | "removed" | "new_unknown")
+            || (class == "added" && state != Some("EstablishedUnderModel"));
+        entries.push(Mark {
+            id: id.into(),
+            class: class.into(),
+            attention,
+        });
+    }
+    // A duplicate ID must not let a gained mark hide a loss on the same path.
+    entries.sort_unstable_by(|a, b| {
+        (&a.id, !a.attention, &a.class).cmp(&(&b.id, !b.attention, &b.class))
+    });
+    Ok(Diff {
+        comparable: flag("comparable")?,
+        complete: flag("complete")?,
+        policy_changed: flag("policy_changed")?,
+        entries,
+    })
+}
+
+impl Diff {
+    fn annotate(&self, edges: &mut [Value]) -> Vec<Value> {
+        // A single obligation can have multiple paths, including advisory paths.
+        let mut first = BTreeMap::new();
+        let mut placed = vec![false; self.entries.len()];
+        for (index, mark) in self.entries.iter().enumerate() {
+            first.entry(mark.id.as_str()).or_insert(index);
+        }
+        for edge in edges {
+            let mark = first.get(edge["id"].as_str().unwrap()).map(|&index| {
+                placed[index] = true;
+                &self.entries[index]
+            });
+            edge["diff"] = json!(mark.map_or("", |m| m.class.as_str()));
+            edge["attention"] = json!(mark.is_some_and(|m| m.attention));
+        }
+        self.entries
+            .iter()
+            .zip(placed)
+            .filter(|(_, used)| !used)
+            .map(|(m, _)| json!({"id":m.id,"class":m.class,"attention":m.attention}))
+            .collect()
+    }
+}
 
 pub fn report(bytes: &[u8]) -> Result<Report, String> {
     let value: Value = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
@@ -70,6 +152,10 @@ fn weaker(old: EdgeClass, new: EdgeClass) -> bool {
 }
 
 pub fn model(after: &Report, before: Option<&Report>) -> Value {
+    model_with_diff(after, before, None)
+}
+
+pub fn model_with_diff(after: &Report, before: Option<&Report>, diff: Option<&Diff>) -> Value {
     let mut labels: BTreeMap<&Node, &[String; 2]> = BTreeMap::new();
     if let Some(before) = before {
         labels.extend(&before.0.labels);
@@ -108,21 +194,37 @@ pub fn model(after: &Report, before: Option<&Report>) -> Value {
             None if before.is_some() => "gained",
             _ => "",
         };
-        edges.push(
-            json!({"id":key.0, "path":key.1, "class":format!("{class:?}"),
+        let mut edge = json!({"id":key.0, "path":key.1, "class":format!("{class:?}"),
             "label":label, "change":change, "beforeOnly":false,
-            "previous":previous.map(|(_, state)| state)}),
-        );
+            "previous":previous.map(|(_, state)| state)});
+        if before.is_some() {
+            edge["previousClass"] = json!(previous.map(|(prior, _)| format!("{prior:?}")));
+        }
+        edges.push(edge);
     }
     for ((id, path, _), (_, label)) in old {
         edges.push(json!({"id":id, "path":path, "class":"Removed",
             "previous":label, "change":"lost", "beforeOnly":true}));
     }
-    json!({"nodes":nodes,"edges":edges})
+    let comparison = diff.map(|d| {
+        json!({"comparable":d.comparable,"complete":d.complete,
+        "policy_changed":d.policy_changed})
+    });
+    let unplaced = diff.map(|d| d.annotate(&mut edges)).unwrap_or_default();
+    json!({"nodes":nodes,"edges":edges,"comparison":comparison,"unplaced":unplaced})
 }
 
 pub fn html(after: &Report, before: Option<&Report>) -> String {
-    let data = model(after, before)
+    html_with_diff(after, before, None)
+}
+
+pub fn html_with_diff(after: &Report, before: Option<&Report>, diff: Option<&Diff>) -> String {
+    let toggle = if before.is_some() {
+        r#"<div><button id="show-after" aria-pressed="true">After</button><button id="show-before" aria-pressed="false">Before</button></div>"#
+    } else {
+        ""
+    };
+    let data = model_with_diff(after, before, diff)
         .to_string()
         .replace('<', "\\u003c")
         .replace('>', "\\u003e")
@@ -135,10 +237,11 @@ pub fn html(after: &Report, before: Option<&Report>) -> String {
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-{SCRIPT_HASH}'; style-src 'sha256-{STYLE_HASH}'; img-src 'none'; connect-src 'none'; form-action 'none'; base-uri 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>WhyFlow | 3D view</title><style>{STYLE}</style><script>{SCRIPT}</script></head>
-<body><header><h1>WhyFlow <small>3D</small></h1><button id="reset">Reset view</button></header>
+<body><header><h1>WhyFlow <small>3D</small></h1>{toggle}<button id="reset">Reset view</button></header>
 <main><section><canvas tabindex="0" aria-label="Obligation paths" aria-describedby="help"></canvas>
 <p id="help">Drag to rotate. Scroll or press + and - to zoom. Select a node or use the arrow keys.</p></section>
 <aside><div><button id="prev" aria-label="Previous node">Back</button><button id="next">Next node</button></div>
+<p id="notice"></p><pre id="unplaced"></pre>
 <article aria-live="polite"><small id="kind"></small><h2 id="name"></h2><p id="location"></p><pre id="details"></pre></article></aside></main>
 <script type="application/json" id="veryn-data">{data}</script></body></html>"#
     )

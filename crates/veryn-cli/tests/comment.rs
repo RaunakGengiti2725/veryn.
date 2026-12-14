@@ -1149,3 +1149,132 @@ fn comment_size_cap_keeps_behavior_delta() {
         );
     }
 }
+
+#[test]
+fn comment_controls_and_bidi_are_spaces() {
+    let hostile = "a\u{7f}b\u{85}c\u{9b}d\u{202e}e\u{2066}f\u{200f}g\u{b}h";
+    let clean = "a b c d e f g h";
+
+    let doc_attention = diff_doc(
+        true,
+        true,
+        false,
+        vec![entry_json(
+            "lost",
+            "b3:cc1",
+            hostile,
+            state_json("EstablishedUnderModel", &[], "src/c.ts:1:1", &[]),
+            state_json("StaticCandidate", &[], "src/c.ts:1:1", &[hostile]),
+        )],
+    );
+    let out_attention = run_comment_json("controls_bidi_attention", &doc_attention);
+    let attention_sec = section_slice(&out_attention, "### Needs attention");
+    let attention_rows: Vec<&str> = attention_sec
+        .lines()
+        .filter(|l| l.starts_with("- "))
+        .collect();
+    assert_eq!(
+        attention_rows.len(),
+        1,
+        "expected one Needs attention row:\n{attention_sec}"
+    );
+    let attention_spans = parse_code_spans(attention_rows[0]);
+    assert_eq!(attention_spans[2], clean);
+
+    let doc_delta = diff_doc(
+        true,
+        true,
+        false,
+        vec![entry_with_effect(
+            "lost",
+            "b3:cc2",
+            "query",
+            hostile,
+            Some(hostile),
+            state_json("EstablishedUnderModel", &[], "src/c.ts:1:1", &[]),
+            state_json("StaticCandidate", &[], "src/c.ts:1:1", &[]),
+        )],
+    );
+    let out_delta = run_comment_json("controls_bidi_delta", &doc_delta);
+    let delta_sec = section_slice(&out_delta, "### Behavior delta");
+    let delta_rows: Vec<&str> = delta_sec.lines().filter(|l| l.starts_with("- ")).collect();
+    assert_eq!(
+        delta_rows.len(),
+        1,
+        "expected one Behavior delta row:\n{delta_sec}"
+    );
+    let delta_spans = parse_code_spans(delta_rows[0]);
+    assert_eq!(delta_spans.len(), 2);
+    assert_eq!(delta_spans[0], clean);
+    assert_eq!(delta_spans[1], clean);
+
+    for out in [&out_attention, &out_delta] {
+        for forbidden in [
+            '\u{007f}', '\u{0085}', '\u{009b}', '\u{202e}', '\u{2066}', '\u{200f}', '\u{000b}',
+        ] {
+            assert!(
+                !out.contains(forbidden),
+                "forbidden char U+{:04X} leaked into output:\n{out}",
+                forbidden as u32
+            );
+        }
+        assert_eq!(out.lines().next(), Some(MARKER));
+        assert_eq!(out.matches(MARKER).count(), 1);
+    }
+}
+
+#[test]
+fn comment_every_bidi_format_char_is_space() {
+    let chars = [
+        '\u{061C}', '\u{200E}', '\u{200F}', '\u{202A}', '\u{202B}', '\u{202C}', '\u{202D}',
+        '\u{202E}', '\u{2066}', '\u{2067}', '\u{2068}', '\u{2069}', '\u{2028}', '\u{2029}',
+    ];
+    let letters: Vec<char> = ('a'..='o').collect();
+    assert_eq!(letters.len(), chars.len() + 1);
+    let mut hostile = String::new();
+    let mut clean = String::new();
+    for (idx, &letter) in letters.iter().enumerate() {
+        if idx > 0 {
+            hostile.push(chars[idx - 1]);
+            clean.push(' ');
+        }
+        hostile.push(letter);
+        clean.push(letter);
+    }
+
+    let doc = diff_doc(
+        true,
+        true,
+        false,
+        vec![entry_json(
+            "lost",
+            "b3:cc3",
+            &hostile,
+            state_json("EstablishedUnderModel", &[], "src/c.ts:1:1", &[]),
+            state_json("StaticCandidate", &[], "src/c.ts:1:1", &[]),
+        )],
+    );
+    let out = run_comment_json("every_bidi_format_char", &doc);
+    let attention_sec = section_slice(&out, "### Needs attention");
+    let attention_rows: Vec<&str> = attention_sec
+        .lines()
+        .filter(|l| l.starts_with("- "))
+        .collect();
+    assert_eq!(
+        attention_rows.len(),
+        1,
+        "expected one Needs attention row:\n{attention_sec}"
+    );
+    let attention_spans = parse_code_spans(attention_rows[0]);
+    assert_eq!(attention_spans[2], clean);
+
+    for ch in chars {
+        assert!(
+            !out.contains(ch),
+            "forbidden bidi/line-sep char U+{:04X} leaked into output:\n{out}",
+            ch as u32
+        );
+    }
+    assert_eq!(out.lines().next(), Some(MARKER));
+    assert_eq!(out.matches(MARKER).count(), 1);
+}

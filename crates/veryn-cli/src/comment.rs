@@ -371,11 +371,22 @@ fn parse_diff(bytes: &[u8]) -> Result<DiffDoc, String> {
     })
 }
 
-/// Replaces C0 controls (including CR, LF, tab) and U+2028/U+2029 with a single space.
+/// Replaces control characters (Unicode Cc: C0, DEL, C1), U+2028, U+2029 and bidi formatting characters with a single space.
 fn sanitize_controls(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     for ch in raw.chars() {
-        if ch <= '\u{001F}' || matches!(ch, '\u{2028}' | '\u{2029}') {
+        if ch.is_control()
+            || matches!(
+                ch,
+                '\u{2028}'
+                    | '\u{2029}'
+                    | '\u{061C}'
+                    | '\u{200E}'
+                    | '\u{200F}'
+                    | '\u{202A}'..='\u{202E}'
+                    | '\u{2066}'..='\u{2069}'
+            )
+        {
             out.push(' ');
         } else {
             out.push(ch);

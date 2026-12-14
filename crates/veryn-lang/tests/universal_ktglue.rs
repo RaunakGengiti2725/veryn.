@@ -76,14 +76,19 @@ fn mapped(name: &str, grammar: Grammar, path: &RepoPath, src: &str) -> SyntaxInd
         .unwrap()
         .unwrap();
     assert_eq!(unit.index, result, "{src}");
-    // Kotlin has no shared mapping rules; activated wave-1 control grammars do.
     if WAVE1_ACTIVE.contains(&grammar) {
         // Activated wave-1 control grammars have shared mapping rules.
         assert!(unit.mapping_version.is_some(), "{src}");
         // Measured: the Java control declares a field, which stays unmapped.
         assert!(!unit.complete, "{src}");
+    } else if grammar == Grammar::Kotlin {
+        // Kotlin has only its legacy-admitted rules (module, call, arguments,
+        // name, member). Measured: every example here declares a function or
+        // other unmapped node, so the mapping stays incomplete.
+        assert!(unit.mapping_version.is_some(), "{src}");
+        assert!(!unit.complete, "{src}");
     } else {
-        // Kotlin and the other control grammars have no shared mapping rules yet.
+        // The other control grammars have no shared mapping rules yet.
         assert_eq!(unit.mapping_version, None, "{src}");
         assert!(!unit.complete, "{src}");
     }

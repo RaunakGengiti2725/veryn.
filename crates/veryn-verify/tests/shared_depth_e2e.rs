@@ -86,6 +86,11 @@ fn reports(g: Grammar, pairs: Option<usize>) -> (Report, Option<Report>) {
             ),
             "def shallow(x)\n publish(x)\nend\n",
         ),
+        Grammar::Kotlin => (
+            "import db.publish\n",
+            format!("fun deep(x: Any): Any {{ publish(x); return {x} }}\n"),
+            "fun shallow(x: Any) { publish(x) }\n",
+        ),
         _ => panic!("no depth fixture for {g:?}"),
     };
     let source = format!(
@@ -162,12 +167,13 @@ fn shared_depth_sink_in_over_cap_function_is_unknown_in_report() {
     for g in [Grammar::Python, Grammar::Typescript, Grammar::Tsx] {
         assert!(active.contains(&g));
     }
-    const NO_COLD_ROUTE: [Grammar; 5] = [
+    const NO_COLD_ROUTE: [Grammar; 6] = [
         Grammar::Go,
         Grammar::Java,
         Grammar::Csharp,
         Grammar::Php,
         Grammar::Ruby,
+        Grammar::Kotlin,
     ];
     let mut cases = Vec::new();
     for &g in &active {
@@ -176,6 +182,7 @@ fn shared_depth_sink_in_over_cap_function_is_unknown_in_report() {
             Grammar::Go => 60,
             Grammar::Php => 61,
             Grammar::Ruby => 31,
+            Grammar::Kotlin => 61,
             _ => 62,
         };
         let (report, cold) = reports(g, Some(n));
@@ -207,7 +214,9 @@ fn shared_depth_sink_in_over_cap_function_is_unknown_in_report() {
                     // PHP: no matching export and no lowered site for the indexed publish.
                     | Grammar::Php
                     // Ruby: the export does not bind and the indexed publish lacks a lowered site.
-                    | Grammar::Ruby => {
+                    | Grammar::Ruby
+                    // Kotlin: functions are unmapped, so the export does not bind and publish has no lowered site.
+                    | Grammar::Kotlin => {
                         vec![DepthCap, InterproceduralNotSupported, UnsupportedConstruct]
                     }
                     _ => panic!("no depth fixture for {g:?}"),

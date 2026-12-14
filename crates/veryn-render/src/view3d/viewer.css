@@ -7,7 +7,12 @@
 }
 body, h1, h2 { margin: 0; }
 header, aside div { display: flex; justify-content: space-between; align-items: center; }
-header { padding: 12px 5vw; border-bottom: 1px solid var(--line); }
+header { padding: 12px 5vw; border-bottom: 1px solid var(--line); gap: 8px; flex-wrap: wrap; }
+header div { display: flex; gap: 4px; }
+button[aria-pressed="true"] { background: var(--ink); color: white; font-weight: bold; }
+#notice, #unplaced { margin: 16px 18px; }
+#notice:empty, #unplaced:empty { display: none; }
+#unplaced { max-height: 12rem; overflow: auto; }
 h1 { letter-spacing: -1px; font-size: 26px; }
 small { font: bold 13px monospace; color: var(--accent); letter-spacing: 1px; }
 main { display: grid; grid-template-columns: minmax(0, 1fr) min(34%, 26rem); }
@@ -37,6 +42,8 @@ button {
 button:hover { color: white; background: var(--ink); }
 :focus-visible { outline: 3px solid var(--accent); outline-offset: -3px; }
 @media (max-width: 740px) {
+  header div { order: 1; width: 100%; }
+  header div button { flex: 1; }
   main { display: block; }
   section { height: 55dvh; }
   aside { border: 0; }

@@ -42,3 +42,22 @@ class, requirement and both states with locations, causes and missing
 evidence. `--max-entries` limits each list separately (default 50). Use
 zero for counts only. Markdown also stops at whole lines within 32,000
 bytes. Counts always cover the full comparison.
+
+## Behavior delta
+
+The brief groups changes by action and resource, just like the PR comment.
+It leaves out unchanged entries. Groups with more entries needing attention
+come first, then groups with more changes overall. Ties sort by action and
+then resource, both in ascending order, with missing resources last.
+JSON lists the groups in `data.behavior_delta`.
+
+## Fix recipes
+
+Only entries under **Needs attention** get a recipe. For a StaticCandidate,
+ReproducedViolation or ReproducedRegression, the recipe restates the
+requirement and the head location where the check must hold. It adds no
+analysis. Rerun `veryn diff` to see whether the change worked.
+
+An Unknown head gets `none` until you resolve its causes. An absent head
+or any other head state also gets `none`. In JSON, `data.fix_recipes`
+matches `data.needs_attention` by position and has the same omitted count.

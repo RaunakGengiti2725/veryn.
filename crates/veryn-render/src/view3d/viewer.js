@@ -1,6 +1,6 @@
 "use strict";
 document.addEventListener("DOMContentLoaded", () => {
-  const {nodes, edges} = JSON.parse(document.getElementById("veryn-data").textContent);
+  const {nodes, edges, comparison, unplaced} = JSON.parse(document.getElementById("veryn-data").textContent);
   const colors = {
     Established: "#00765f", Bounded: "#126383", Observed: "#ad3d35",
     Possible: "#a05c0c", Convention: "#715092", Conflict: "#b62356",
@@ -11,6 +11,20 @@ document.addEventListener("DOMContentLoaded", () => {
   const byId = id => document.getElementById(id);
   let yaw = -0.38, pitch = 0.24, zoom = 1, selected = 0;
   let points = [], drag;
+  let before = false;
+  const visible = edge => before ? edge.beforeOnly || edge.previousClass != null : !edge.beforeOnly;
+  const mark = entry => `diff: ${entry.diff ?? entry.class}${entry.attention ? " / needs attention" : ""}`;
+  if (comparison) {
+    let notice = "Red marks follow veryn diff. An edge without a red mark is not shown to be protected; Unknown stays Unknown.";
+    if (!comparison.comparable || !comparison.complete || comparison.policy_changed) {
+      notice += " This comparison is incomplete, not comparable or made under a changed policy, so marks may be missing.";
+    }
+    if (unplaced.length) {
+      notice += ` ${unplaced.length} diff entries have no edge in this map.`;
+      byId("unplaced").textContent = unplaced.map(e => `${e.id}\n${mark(e)}`).join("\n\n");
+    }
+    byId("notice").textContent = notice;
+  }
 
   function draw() {
     const w = canvas.clientWidth, h = canvas.clientHeight;
@@ -27,17 +41,35 @@ document.addEventListener("DOMContentLoaded", () => {
       return {i, x: w / 2 + size * horizontal * scale,
         y: h / 2 - size * vertical * scale, scale};
     });
+    const markers = [];
     for (const edge of edges) {
-      const offset = edge.class === "Convention" ? 6 : 0;
-      pen.strokeStyle = colors[edge.class];
-      pen.lineWidth = edge.change === "gained" ? 4 : 2;
-      pen.setLineDash(edge.change === "lost" ? [6, 5] : offset ? [2, 4] : []);
+      if (!visible(edge)) continue;
+      const kind = before ? edge.previousClass ?? "Removed" : edge.class;
+      const offset = kind === "Convention" ? 6 : 0;
+      const attention = !before && edge.attention;
+      const gained = !before && edge.diff === "gained";
+      const lost = before ? edge.beforeOnly : edge.change === "lost";
+      pen.strokeStyle = attention ? "#d01928" : colors[kind];
+      pen.shadowColor = "#d01928";
+      pen.shadowBlur = attention ? 12 : 0;
+      pen.lineWidth = gained || (!before && !comparison && edge.change === "gained") ? 4 : 2;
+      pen.setLineDash(lost ? [6, 5] : offset ? [2, 4] : []);
       pen.beginPath();
       for (const index of edge.path) {
         const p = points[index];
         pen.lineTo(p.x + offset, p.y);
       }
       pen.stroke();
+      pen.shadowBlur = 0;
+      if (gained) {
+        // Center the marker along the projected path, not between its endpoints.
+        const [a, b, c] = edge.path.map(i => points[i]);
+        const left = Math.hypot(a.x - b.x, a.y - b.y);
+        const right = Math.hypot(c.x - b.x, c.y - b.y);
+        const end = left > right ? a : c;
+        const t = Math.abs(left - right) / (2 * Math.max(left, right) || 1);
+        markers.push({x: b.x + offset + t * (end.x - b.x), y: b.y + t * (end.y - b.y), color: pen.strokeStyle});
+      }
     }
     pen.setLineDash([]);
     points.sort((a, b) => a.scale - b.scale);
@@ -58,6 +90,16 @@ document.addEventListener("DOMContentLoaded", () => {
       pen.strokeText(caption, x, y - 18);
       pen.fillText(caption, x, y - 18);
     }
+    // The midpoint can coincide with the guard, so paint dots above nodes.
+    for (const {x, y, color} of markers) {
+      pen.beginPath();
+      pen.arc(x, y, 4, 0, Math.PI * 2);
+      pen.fillStyle = color;
+      pen.fill();
+      pen.strokeStyle = "#fff";
+      pen.lineWidth = 1.5;
+      pen.stroke();
+    }
   }
 
   function select(index) {
@@ -66,10 +108,12 @@ document.addEventListener("DOMContentLoaded", () => {
     byId("kind").textContent = `${node.kind} / ${selected + 1} of ${nodes.length}`;
     byId("name").textContent = node.label[0];
     byId("location").textContent = node.label[1];
-    byId("details").textContent = edges.filter(e => e.path.includes(selected)).map(e => {
-      if (e.beforeOnly) return `lost (before only)\nBefore: ${e.previous}\n${e.id}`;
+    byId("details").textContent = edges.filter(e => visible(e) && e.path.includes(selected)).map(e => {
+      const annotation = e.diff ? `\n${mark(e)}` : "";
+      if (e.beforeOnly) return `lost (before only)\nBefore: ${e.previous}\n${e.id}${annotation}`;
+      if (before) return `${e.previousClass}\n${e.previous}\n${e.id}${annotation}`;
       const prior = e.previous && e.previous !== e.label ? `\nBefore: ${e.previous}` : "";
-      return `${e.change ? e.change + " / " : ""}${e.class}\n${e.label}${prior}\n${e.id}`;
+      return `${e.change ? e.change + " / " : ""}${e.class}\n${e.label}${prior}\n${e.id}${annotation}`;
     }).join("\n\n") || "No obligations in this report.";
     draw();
   }
@@ -114,6 +158,14 @@ document.addEventListener("DOMContentLoaded", () => {
     }
     e.preventDefault();
   });
+  for (const id of ["show-after", "show-before"]) {
+    byId(id)?.addEventListener("click", () => {
+      before = id === "show-before";
+      byId("show-before").setAttribute("aria-pressed", String(before));
+      byId("show-after").setAttribute("aria-pressed", String(!before));
+      select(selected);
+    });
+  }
   byId("next").addEventListener("click", () => select(selected + 1));
   byId("prev").addEventListener("click", () => select(selected - 1));
   byId("reset").addEventListener("click", () => {

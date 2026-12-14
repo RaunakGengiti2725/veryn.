@@ -212,6 +212,116 @@ impl Entry {
     }
 }
 
+struct Recipe<'a>(&'a Entry);
+
+enum Advice<'a> {
+    AddCheck(&'a str),
+    Absent,
+    Unknown,
+    Other,
+}
+
+impl Recipe<'_> {
+    fn advice(&self) -> Advice<'_> {
+        match &self.0.head {
+            None => Advice::Absent,
+            Some(head) => match head.state.as_str() {
+                "StaticCandidate" | "ReproducedViolation" | "ReproducedRegression" => {
+                    Advice::AddCheck(&head.at)
+                }
+                "Unknown" => Advice::Unknown,
+                _ => Advice::Other,
+            },
+        }
+    }
+
+    fn markdown(&self) -> String {
+        match self.advice() {
+            Advice::Absent => "none; the head records no obligation for this requirement".into(),
+            Advice::Unknown => {
+                "none; resolve the Unknown causes first, then rerun veryn diff".into()
+            }
+            Advice::Other => "none for this head state".into(),
+            Advice::AddCheck(at) => {
+                let req = &self.0.requirement;
+                let principal = req["principal"]
+                    .as_deref()
+                    .map(|p| format!(" by {}", span(p)))
+                    .unwrap_or_default();
+                let resource = req["resource"]
+                    .as_deref()
+                    .map_or_else(|| "(no resource)".into(), span);
+                format!(
+                    "add a check of {} for {}{principal} on {resource} on every path to {}, then rerun veryn diff",
+                    span(req["pred"].as_deref().expect("required predicate")),
+                    span(req["action"].as_deref().expect("required action")),
+                    span(at)
+                )
+            }
+        }
+    }
+}
+
+impl ToCanonical for Recipe<'_> {
+    fn write_canonical(&self, out: ValueWriter<'_>) -> Written {
+        let (before, reason) = match self.advice() {
+            Advice::AddCheck(at) => (Some(at), None),
+            Advice::Absent => (None, Some("head_absent")),
+            Advice::Unknown => (None, Some("head_unknown")),
+            Advice::Other => (None, Some("head_other")),
+        };
+        out.object(|o| {
+            o.field("id", &self.0.id);
+            o.field(
+                "kind",
+                if before.is_some() {
+                    "add_check"
+                } else {
+                    "none"
+                },
+            );
+            o.field("reason", &reason);
+            for key in ["pred", "principal", "action", "resource"] {
+                o.field(key, &before.and(self.0.requirement[key].as_deref()));
+            }
+            o.field("before", &before);
+        })
+    }
+}
+
+struct BehaviorGroup {
+    action: String,
+    resource: Option<String>,
+    attention: u64,
+    total: u64,
+    counts: BTreeMap<String, u64>,
+}
+veryn_core::canonical_struct!(BehaviorGroup {
+    action,
+    resource,
+    attention,
+    total,
+    counts
+});
+
+impl BehaviorGroup {
+    fn markdown(&self) -> String {
+        let resource = self
+            .resource
+            .as_deref()
+            .map_or_else(|| "(no resource)".into(), span);
+        let counts = CLASSES
+            .into_iter()
+            .filter_map(|class| {
+                let count = self.counts[class];
+                (count > 0).then(|| format!("{class} {count}"))
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!("- {} on {resource}: {counts}", span(&self.action))
+    }
+}
+
 struct FileCount {
     path: String,
     count: u64,
@@ -219,6 +329,7 @@ struct FileCount {
 veryn_core::canonical_struct!(FileCount { path, count });
 
 struct Brief {
+    behavior_delta: Vec<BehaviorGroup>,
     comparison: String,
     comparable: bool,
     complete: bool,
@@ -242,9 +353,26 @@ impl Brief {
             .collect::<Option<Vec<_>>>()?;
         let mut counts: BTreeMap<_, _> = CLASSES.map(|c| (c.to_owned(), 0)).into();
         let mut paths = BTreeMap::new();
+        let mut groups = BTreeMap::new();
         let mut attention = 0;
         for entry in &entries {
             *counts.get_mut(&entry.class)? += 1;
+            if entry.class != "unchanged" {
+                let action = entry.requirement["action"].as_deref()?;
+                let resource = entry.requirement["resource"].as_deref();
+                let group = groups
+                    .entry((action, resource.is_none(), resource))
+                    .or_insert_with(|| BehaviorGroup {
+                        action: action.to_owned(),
+                        resource: resource.map(str::to_owned),
+                        attention: 0,
+                        total: 0,
+                        counts: CLASSES.map(|c| (c.to_owned(), 0)).into(),
+                    });
+                group.total += 1;
+                group.attention += u64::from(entry.attention());
+                *group.counts.get_mut(&entry.class)? += 1;
+            }
             let site = entry.head.as_ref().or(entry.base.as_ref())?;
             if entry.attention() {
                 attention += 1;
@@ -264,7 +392,11 @@ impl Brief {
             .map(|(path, count)| FileCount { path, count })
             .collect();
         files.sort_by_key(|file| Reverse(file.count));
+        let mut behavior_delta: Vec<_> = groups.into_values().collect();
+        // The stable sort preserves the map's lexical order within each tie.
+        behavior_delta.sort_by_key(|g| (Reverse(g.attention), Reverse(g.total)));
         Some(Self {
+            behavior_delta,
             comparison: doc["comparison"].as_str()?.into(),
             comparable: doc["comparable"].as_bool()?,
             complete: doc["complete"].as_bool()?,
@@ -327,11 +459,10 @@ impl Brief {
         ];
         // Reserve the headings and full omission lines before admitting any entry.
         let mut remaining = LIMIT.checked_sub(out.len())?;
-        for (title, n) in sections
-            .iter()
-            .map(|(t, v)| (*t, v.len()))
-            .chain([("Reading order", self.files.len())])
-        {
+        for (title, n) in sections.iter().map(|(t, v)| (*t, v.len())).chain([
+            ("Behavior delta", self.behavior_delta.len()),
+            ("Reading order", self.files.len()),
+        ]) {
             remaining = remaining.checked_sub(heading(title, n).len() + omission(n).len())?;
         }
         let mut section = |title: &str, n: usize, lines: &mut dyn Iterator<Item = String>| {
@@ -348,11 +479,23 @@ impl Brief {
             }
             out.push_str(&omission(n - shown));
         };
+        section(
+            "Behavior delta",
+            self.behavior_delta.len(),
+            &mut self.behavior_delta.iter().map(BehaviorGroup::markdown),
+        );
         for (title, entries) in sections {
             section(
                 title,
                 entries.len(),
-                &mut entries.iter().map(|e| e.markdown()),
+                &mut entries.iter().map(|e| {
+                    let mut line = e.markdown();
+                    if title == "Needs attention" {
+                        line.push_str(" recipe: ");
+                        line.push_str(&Recipe(e).markdown());
+                    }
+                    line
+                }),
             );
         }
         section(
@@ -394,9 +537,12 @@ impl ToCanonical for Data<'_> {
     fn write_canonical(&self, out: ValueWriter<'_>) -> Written {
         let b = self.0;
         let [needs, gained, unknown] = b.lists();
+        let recipes: Vec<_> = needs.iter().copied().map(Recipe).collect();
         out.object(|o| {
             o.field("comparison", &b.comparison);
+            o.field("behavior_delta", &List(&b.behavior_delta, b.max));
             o.field("needs_attention", &List(&needs, b.max));
+            o.field("fix_recipes", &List(&recipes, b.max));
             o.field("gained", &List(&gained, b.max));
             o.field("open_unknowns", &List(&unknown, b.max));
             o.field("reading_order", &List(&b.files, b.max));
