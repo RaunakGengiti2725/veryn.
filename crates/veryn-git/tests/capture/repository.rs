@@ -207,3 +207,57 @@ fn a_branch_named_like_an_option_is_a_branch() {
         matches!(repository.head(), Head::Commit { branch: Some(branch), .. } if branch == "refs/heads/--help")
     );
 }
+
+/// What git itself says can contradict the layout found on disk, through the
+/// repository's configuration. Git's answer is checked, not assumed.
+#[test]
+fn configuration_that_changes_what_git_reports_is_refused() {
+    let sandbox = Sandbox::new("contradiction");
+    let root = sandbox.init("r");
+    write(&root, "a.ts", "a");
+    sandbox.commit_all(&root, "one");
+    let elsewhere = sandbox.path("elsewhere");
+    fs::create_dir(&elsewhere).unwrap();
+
+    sandbox.git(&root, &["config", "core.bare", "true"]);
+    assert_eq!(
+        Repository::open(&root).unwrap_err(),
+        GitError::BareRepository
+    );
+    sandbox.git(&root, &["config", "core.bare", "false"]);
+    sandbox.git(
+        &root,
+        &["config", "core.worktree", elsewhere.to_str().unwrap()],
+    );
+    assert_eq!(
+        Repository::open(&root).unwrap_err(),
+        GitError::NotWorktreeRoot
+    );
+}
+
+/// Git prints the directories it uses one per line, so a root whose path holds a
+/// newline cannot be read back and is refused.
+#[test]
+fn a_root_with_a_newline_in_its_path_is_refused() {
+    let sandbox = Sandbox::new("newline");
+    let root = sandbox.init("two\nlines");
+    write(&root, "a.ts", "a");
+    sandbox.commit_all(&root, "one");
+    assert_eq!(
+        Repository::open(&root).unwrap_err(),
+        GitError::MalformedOutput {
+            operation: "rev-parse (locate)"
+        }
+    );
+}
+
+/// A `.git` file that is not a pointer to a git directory.
+#[test]
+fn a_dot_git_file_that_is_not_a_pointer_is_not_a_repository() {
+    let sandbox = Sandbox::new("odd-dot-git");
+    write(&sandbox.path("odd"), ".git", "garbage\n");
+    assert_eq!(
+        Repository::open(&sandbox.path("odd")).unwrap_err(),
+        GitError::NotARepository
+    );
+}

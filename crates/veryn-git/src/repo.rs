@@ -2,16 +2,16 @@
 
 use std::fmt;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use veryn_store::capture::CaptureError;
 
 use crate::confine::{self, Layout, path_from_bytes};
 use crate::error::GitError;
-use crate::git::{Bound, Git, Runtime};
+use crate::git::{Git, Runtime};
 
 /// A git object name: 40 (SHA-1) or 64 (SHA-256) lowercase hex digits.
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ObjectId(String);
 
 impl ObjectId {
@@ -36,12 +36,6 @@ impl ObjectId {
 impl fmt::Display for ObjectId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
-    }
-}
-
-impl fmt::Debug for ObjectId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "ObjectId({})", self.0)
     }
 }
 
@@ -101,11 +95,10 @@ impl Repository {
             return Err(CaptureError::RootNotDirectory.into());
         }
         // Before any git process: git must not read a repository this crate refuses.
-        let layout = confine::inspect(&root)?;
+        let layout = confine::inspect(&root, confine::MAX_CHECKED_ENTRIES)?;
         let git = Git::new(root, runtime)?;
         git.check_version()?;
-        locate(&git)?;
-        cross_check(&git, &layout)?;
+        locate(&git, &layout)?;
         let head = resolve_head(&git)?;
         Ok(Self { git, head })
     }
@@ -125,10 +118,19 @@ impl Repository {
     }
 }
 
-/// Checks that the root is the top of a worktree. Git searches parent directories, so
-/// a plain directory inside some other repository is reported as not being a top.
-fn locate(git: &Git) -> Result<(), GitError> {
+/// Asks git, in one command, whether the root is the top of a worktree and which git
+/// directory and common directory it uses, and requires the answers of the
+/// inspection made before git ran. They can differ only if git was steered by
+/// something the inspection does not read (`core.bare`, `core.worktree`), which is
+/// refused.
+///
+/// The five answers are five lines. A root whose path holds a newline prints more
+/// and is refused as unintelligible output.
+fn locate(git: &Git, layout: &Layout) -> Result<(), GitError> {
     const OPERATION: &str = "rev-parse (locate)";
+    let malformed = GitError::MalformedOutput {
+        operation: OPERATION,
+    };
     let located = git.run(
         OPERATION,
         &[
@@ -136,77 +138,41 @@ fn locate(git: &Git) -> Result<(), GitError> {
             "--is-bare-repository",
             "--is-inside-work-tree",
             "--show-prefix",
+            "--absolute-git-dir",
+            "--path-format=absolute",
+            "--git-common-dir",
         ],
-        Bound::Short,
     )?;
     if located.code != Some(0) {
         return Err(GitError::NotARepository);
     }
-    // Three lines: bare, inside a worktree, and the root's path below the top, which
-    // is empty exactly at the top.
-    let mut lines = located.stdout.splitn(3, |&b| b == b'\n');
-    let (Some(bare), Some(inside), Some(prefix)) = (lines.next(), lines.next(), lines.next())
-    else {
-        return Err(GitError::MalformedOutput {
-            operation: OPERATION,
-        });
+    let lines: Vec<&[u8]> = located.stdout.split(|&b| b == b'\n').collect();
+    let [bare, inside, prefix, git_dir, common, b""] = lines.as_slice() else {
+        return Err(malformed);
     };
-    match (bare, inside) {
+    let same = |printed: &[u8], inspected: &Path| {
+        path_from_bytes(printed)
+            .and_then(|path| fs::canonicalize(path).ok())
+            .is_some_and(|path| path == inspected)
+    };
+    match (*bare, *inside) {
         (b"true", _) => Err(GitError::BareRepository),
-        (b"false", b"true") if prefix == b"\n" => Ok(()),
+        (b"false", b"true") if prefix.is_empty() => {
+            if same(git_dir, &layout.git_dir) && same(common, &layout.common) {
+                Ok(())
+            } else {
+                Err(GitError::ExternalGitDir)
+            }
+        }
         (b"false", b"true" | b"false") => Err(GitError::NotWorktreeRoot),
-        _ => Err(GitError::MalformedOutput {
-            operation: OPERATION,
-        }),
+        _ => Err(malformed),
     }
-}
-
-/// Checks that git resolved the same git directory and common directory as the
-/// inspection made before it ran. They can differ only if git was steered by
-/// something the inspection does not read, which is refused.
-fn cross_check(git: &Git, layout: &Layout) -> Result<(), GitError> {
-    let git_dir = reported_directory(git, &["rev-parse", "--absolute-git-dir"])?;
-    let common = reported_directory(
-        git,
-        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
-    )?;
-    if git_dir == layout.git_dir && common == layout.common {
-        Ok(())
-    } else {
-        Err(GitError::ExternalGitDir)
-    }
-}
-
-/// A directory git prints on one line, canonicalized. A directory that does not
-/// resolve is not this worktree's.
-fn reported_directory(git: &Git, args: &[&str]) -> Result<PathBuf, GitError> {
-    const OPERATION: &str = "rev-parse (git directory)";
-    let printed = git.run(OPERATION, args, Bound::Short)?;
-    if printed.code != Some(0) {
-        return Err(GitError::Command {
-            operation: OPERATION,
-            code: printed.code,
-        });
-    }
-    let line = printed
-        .stdout
-        .strip_suffix(b"\n")
-        .ok_or(GitError::MalformedOutput {
-            operation: OPERATION,
-        })?;
-    path_from_bytes(line)
-        .and_then(|path| fs::canonicalize(path).ok())
-        .ok_or(GitError::ExternalGitDir)
 }
 
 /// Resolves `HEAD`. A branch is unborn only when git says its ref does not exist; a
 /// ref that exists but is broken, or names a missing object, is an error.
 fn resolve_head(git: &Git) -> Result<Head, GitError> {
-    let symbolic = git.run(
-        "symbolic-ref",
-        &["symbolic-ref", "-q", "HEAD"],
-        Bound::Short,
-    )?;
+    let symbolic = git.run("symbolic-ref", &["symbolic-ref", "-q", "HEAD"])?;
     let branch = match symbolic.code {
         Some(0) => Some(first_line(&symbolic.stdout)),
         // Exit code 1 with `-q`: `HEAD` is not a symbolic ref.
@@ -216,7 +182,6 @@ fn resolve_head(git: &Git) -> Result<Head, GitError> {
     let commit = git.run(
         "rev-parse (HEAD)",
         &["rev-parse", "-q", "--verify", "HEAD^{commit}"],
-        Bound::Short,
     )?;
     if commit.code == Some(0) {
         let id =
@@ -234,7 +199,6 @@ fn resolve_head(git: &Git) -> Result<Head, GitError> {
         .run(
             "show-ref",
             &["show-ref", "--exists", "--end-of-options", branch],
-            Bound::Short,
         )?
         .code
     {

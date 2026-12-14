@@ -1,9 +1,7 @@
 //! The `HEAD` tree and its blobs, read from the object database.
 
-use veryn_core::snapshot::CapturedPath;
-
 use crate::error::GitError;
-use crate::git::{Batch, Bound, Git};
+use crate::git::{Batch, Git};
 use crate::repo::ObjectId;
 
 /// What a tree entry is, from its mode.
@@ -33,7 +31,7 @@ const LIST: &str = "ls-tree";
 
 /// Every non-directory entry below `commit`'s tree, in git's order.
 pub(crate) fn list(git: &Git, commit: &ObjectId) -> Result<Vec<TreeEntry>, GitError> {
-    let listed = git.run(
+    let listed = git.run_listing(
         LIST,
         &[
             "ls-tree",
@@ -44,7 +42,6 @@ pub(crate) fn list(git: &Git, commit: &ObjectId) -> Result<Vec<TreeEntry>, GitEr
             "--end-of-options",
             commit.as_str(),
         ],
-        Bound::Listing,
     )?;
     if listed.code != Some(0) {
         return Err(GitError::Command {
@@ -83,12 +80,8 @@ pub(crate) fn parse(output: &[u8]) -> Result<Vec<TreeEntry>, GitError> {
             b"100644" | b"100755" => EntryKind::File,
             b"120000" => EntryKind::Symlink,
             b"160000" => EntryKind::Gitlink,
-            _ => {
-                return Err(GitError::UnsupportedTreeEntry {
-                    path: CapturedPath::from_bytes(path),
-                    mode: String::from_utf8_lossy(mode).into_owned(),
-                });
-            }
+            // Git prints no other mode for a recursive listing.
+            _ => return Err(malformed()),
         };
         let id = ObjectId::from_hex(id).ok_or_else(malformed)?;
         // Git prints a placeholder instead of a size for a blob it cannot read.
@@ -111,9 +104,9 @@ pub(crate) fn parse(output: &[u8]) -> Result<Vec<TreeEntry>, GitError> {
 
 /// Reads blobs through one `git cat-file --batch` process, one request at a time.
 ///
-/// Each blob is a pipe round-trip, which dominates the base of a large repository
-/// (about 40 s for 200,000 files in a debug build). Sending requests ahead of the
-/// answers is the obvious follow-up; it is not done yet.
+/// shortcut: one pipe round-trip per blob (about 40 s for 200,000 files in a debug
+/// build), send requests ahead of the answers when the base of a large repository
+/// is too slow.
 pub(crate) struct Blobs(Batch);
 
 impl Blobs {
@@ -189,12 +182,6 @@ mod tests {
                 "{size}"
             );
         }
-        assert_eq!(
-            parse(&record("040000", "tree", "-", b"dir")),
-            Err(GitError::UnsupportedTreeEntry {
-                path: CapturedPath::from_bytes(b"dir"),
-                mode: "040000".to_owned(),
-            })
-        );
+        assert_eq!(parse(&record("040000", "tree", "-", b"dir")), malformed);
     }
 }

@@ -385,15 +385,13 @@ fn output_that_is_not_understood_is_an_error() {
             operation: "ls-tree"
         }
     );
-    // Real git prints only four modes for a recursive listing, so any other can only
-    // come from a git that is not git; it is still a typed error.
+    // A mode real git never prints for a recursive listing.
     let odd = r"printf '100600 blob 587be6b4c3f93f93c489c0111bba5596147a26cb       2\todd.ts\0'";
     let runtime = git_except(&sandbox, "mode", "ls-tree", odd);
     assert_eq!(
         capture_with(&root, &runtime).unwrap_err(),
-        GitError::UnsupportedTreeEntry {
-            path: crate::support::key("odd.ts"),
-            mode: "100600".to_owned()
+        GitError::MalformedOutput {
+            operation: "ls-tree"
         }
     );
     let runtime = git_except(&sandbox, "head", "HEAD^{commit}", "echo not-an-object-name");

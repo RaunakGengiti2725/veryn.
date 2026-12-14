@@ -345,23 +345,24 @@ fn symlinked_refs_head_and_configuration_are_refused() {
     refused("link-head", external.clone(), &|git, theirs| {
         relink(&theirs.join("HEAD"), &git.join("HEAD"));
     });
+    // `HEAD` as a symlink is how repositories before 2006 wrote a symbolic ref. Git
+    // resolves the text as a path, so it can leave the repository; both forms are
+    // refused like any other link.
+    refused("link-head-legacy", external.clone(), &|git, _| {
+        relink(Path::new("refs/heads/main"), &git.join("HEAD"));
+    });
+    refused("link-head-traversal", external.clone(), &|git, _| {
+        relink(
+            Path::new("refs/heads/../../../../outside"),
+            &git.join("HEAD"),
+        );
+    });
     refused("link-config", external.clone(), &|git, theirs| {
         relink(&theirs.join("config"), &git.join("config"));
     });
     refused("link-config-worktree", external, &|git, theirs| {
         relink(&theirs.join("config"), &git.join("config.worktree"));
     });
-}
-
-/// The one symlink that is accepted: `HEAD` as old repositories wrote a symbolic ref,
-/// a link whose text is the ref name.
-#[test]
-fn a_legacy_symbolic_ref_head_is_accepted() {
-    let sandbox = Sandbox::new("legacy-head");
-    let root = repository(&sandbox);
-    let clean = capture(&root).unwrap();
-    relink(Path::new("refs/heads/main"), &root.join(".git/HEAD"));
-    assert_eq!(capture(&root).unwrap(), clean);
 }
 
 /// The back-pointer of a linked worktree must name exactly `<root>/.git`, in a small
@@ -567,37 +568,6 @@ fn a_wrong_linked_layout_is_refused_before_git_runs() {
     refused("commondir is missing");
     write(&admin, "commondir", "../..\n");
     assert!(capture(&linked).is_ok());
-}
-
-/// The legacy `HEAD` symlink is accepted only as a plain ref name: a text that climbs
-/// out of the git directory is refused before git can follow it.
-#[test]
-fn a_head_symlink_that_leaves_the_git_directory_is_refused() {
-    let sandbox = Sandbox::new("head-traversal");
-    let root = repository(&sandbox);
-    write(
-        &sandbox.path(""),
-        "x",
-        "0000000000000000000000000000000000000000\n",
-    );
-    for text in [
-        "refs/../../../x",
-        "refs/heads/../../../../x",
-        "refs//heads/main",
-        "refs/./heads/main",
-        "refs/",
-        "refs",
-        "../x",
-        "/etc/passwd",
-        "HEAD",
-    ] {
-        relink(Path::new(text), &root.join(".git/HEAD"));
-        let (result, ran) = counted(&root);
-        assert_eq!(result.unwrap_err(), GitError::ExternalGitDir, "{text}");
-        assert_eq!(ran, 0, "{text}");
-    }
-    relink(Path::new("refs/heads/main"), &root.join(".git/HEAD"));
-    assert!(capture(&root).is_ok());
 }
 
 /// A directory git would read that cannot be listed is named in the error, not

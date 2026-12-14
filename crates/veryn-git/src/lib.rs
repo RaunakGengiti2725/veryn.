@@ -128,6 +128,7 @@
 //!   which killing git causes unless another process still holds it.
 //! - The worktree snapshot never depends on git: this crate reads it itself, inside
 //!   the canonical root.
+#![cfg(unix)]
 #![cfg_attr(
     not(test),
     deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)

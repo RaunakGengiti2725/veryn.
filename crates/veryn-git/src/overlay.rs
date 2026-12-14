@@ -35,7 +35,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::Arc;
 
-use veryn_core::id::ContentDigest;
 use veryn_core::snapshot::{
     CapturedPath, PolicySource, ProjectEntry, ProjectSnapshot, ProjectSnapshotError,
 };
@@ -56,11 +55,6 @@ impl LinkTarget {
     /// The link text.
     pub fn bytes(&self) -> &[u8] {
         &self.0
-    }
-
-    /// Plain BLAKE3 of the link text.
-    pub fn digest(&self) -> ContentDigest {
-        ContentDigest::of_bytes(&self.0)
     }
 }
 
@@ -314,7 +308,6 @@ mod tests {
             panic!("{overlay:?}");
         };
         assert_eq!(link.bytes(), b"new");
-        assert_eq!(link.digest(), ContentDigest::of_bytes(b"new"));
         // Unreadable text is a difference: on one side, and on both.
         let unread = LinkTargets::new();
         for base in [&old, &unread] {

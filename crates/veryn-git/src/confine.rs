@@ -21,9 +21,9 @@
 //!
 //! - A **symlink** there would let git follow it into another repository:
 //!   [`GitError::ExternalGitDir`], or [`GitError::ExternalObjectStore`] below
-//!   `objects`. The one exception is a `HEAD` that is a symlink whose text is a ref
-//!   name below `refs/` with only ordinary segments, the form old repositories use
-//!   for a symbolic ref.
+//!   `objects`. That includes a symlinked `HEAD`, the form repositories from before
+//!   2006 used for a symbolic ref: git resolves its text as a path, so it can name a
+//!   file outside the repository.
 //! - A **FIFO, socket or device**, or a directory that cannot be listed, would make
 //!   git wait forever or fail obscurely: [`GitError::UnsupportedGitDirEntry`], which
 //!   names the entry.
@@ -75,12 +75,9 @@ pub(crate) struct Layout {
     pub(crate) common: PathBuf,
 }
 
-/// Inspects the canonical `root`. See the module docs for what is accepted.
-pub(crate) fn inspect(root: &Path) -> Result<Layout, GitError> {
-    inspect_within(root, MAX_CHECKED_ENTRIES)
-}
-
-pub(crate) fn inspect_within(root: &Path, max_entries: u64) -> Result<Layout, GitError> {
+/// Inspects the canonical `root`, checking at most `max_entries` entries
+/// ([`MAX_CHECKED_ENTRIES`] outside tests). See the module docs for what is accepted.
+pub(crate) fn inspect(root: &Path, max_entries: u64) -> Result<Layout, GitError> {
     let dot_git = root.join(".git");
     let Ok(meta) = fs::symlink_metadata(&dot_git) else {
         return Err(without_dot_git(root));
@@ -228,20 +225,11 @@ fn unsupported(common: &Path, path: &Path) -> GitError {
     }
 }
 
-/// Whether the text of a `HEAD` symlink is a ref name as old repositories wrote it:
-/// below `refs/`, every segment an ordinary name. Anything else (`refs/../../x`)
-/// would be followed out of the repository.
-fn is_legacy_symbolic_ref(text: &[u8]) -> bool {
-    text.starts_with(b"refs/")
-        && text
-            .split(|&byte| byte == b'/')
-            .all(|segment| !matches!(segment, b"" | b"." | b".."))
-}
-
-/// Files git reads from a git directory for a capture, besides `HEAD`. Each must be
-/// absent or a regular file. `shallow` and `info/grafts` rewrite commit parents; git
-/// opens them whenever it reads a commit.
-const READ_FILES: [&str; 5] = [
+/// Files git reads from a git directory for a capture. Each must be absent or a
+/// regular file; a missing or malformed `HEAD` is git's to report. `shallow` and
+/// `info/grafts` rewrite commit parents; git opens them whenever it reads a commit.
+const READ_FILES: [&str; 6] = [
+    "HEAD",
     "config",
     "config.worktree",
     "packed-refs",
@@ -249,24 +237,11 @@ const READ_FILES: [&str; 5] = [
     "info/grafts",
 ];
 
-/// Checks `HEAD`, the files of [`READ_FILES`] and everything below `refs` and
+/// Checks the files of [`READ_FILES`] and everything below `refs` and
 /// `reftable` in `directory`: the common directory, or the administrative directory
 /// of a linked worktree, which holds that worktree's own `HEAD` and refs.
 fn check_references(directory: &Path, common: &Path, budget: &mut u64) -> Result<(), GitError> {
     let external = GitError::ExternalGitDir;
-    // A missing or malformed `HEAD` is git's to report.
-    let head = directory.join("HEAD");
-    match kind_of(&head) {
-        Kind::Absent | Kind::File => {}
-        Kind::Link => {
-            let legacy = fs::read_link(&head)
-                .is_ok_and(|text| is_legacy_symbolic_ref(text.as_os_str().as_encoded_bytes()));
-            if !legacy {
-                return Err(external);
-            }
-        }
-        Kind::Directory | Kind::Special => return Err(unsupported(common, &head)),
-    }
     // `info` first, so `info/grafts` is not examined through a link.
     match kind_of(&directory.join("info")) {
         Kind::Absent | Kind::Directory => {}
@@ -333,15 +308,9 @@ fn walk_real(top: &Path, common: &Path, budget: &mut u64, link: &GitError) -> Re
     Ok(())
 }
 
-#[cfg(unix)]
 pub(crate) fn path_from_bytes(bytes: &[u8]) -> Option<PathBuf> {
     use std::os::unix::ffi::OsStrExt;
     Some(PathBuf::from(std::ffi::OsStr::from_bytes(bytes)))
-}
-
-#[cfg(not(unix))]
-pub(crate) fn path_from_bytes(bytes: &[u8]) -> Option<PathBuf> {
-    std::str::from_utf8(bytes).ok().map(PathBuf::from)
 }
 
 #[cfg(test)]
@@ -405,47 +374,14 @@ mod tests {
             git_dir: dot_git.clone(),
             common: dot_git,
         };
-        assert_eq!(inspect_within(&root, 8), Ok(accepted.clone()));
-        assert_eq!(inspect(&root), Ok(accepted));
+        assert_eq!(inspect(&root, 8), Ok(accepted.clone()));
         for too_few in [0, 1, 4, 7] {
             assert_eq!(
-                inspect_within(&root, too_few),
+                inspect(&root, too_few),
                 Err(GitError::GitDirTooLarge),
                 "{too_few}"
             );
         }
-    }
-
-    #[test]
-    fn a_root_without_dot_git_is_classified_without_git() {
-        let scratch = main_worktree();
-        let root = scratch.0.join("r");
-        fs::create_dir_all(root.join("src/deep")).unwrap();
-        for below in ["src", "src/deep", ".git", ".git/objects", ".git/refs/heads"] {
-            assert_eq!(
-                inspect(&root.join(below)),
-                Err(GitError::NotWorktreeRoot),
-                "{below}"
-            );
-        }
-        scratch.file("bare.git/HEAD", "ref: refs/heads/main\n");
-        fs::create_dir_all(scratch.0.join("bare.git/objects")).unwrap();
-        fs::create_dir_all(scratch.0.join("bare.git/refs")).unwrap();
-        assert_eq!(
-            inspect(&scratch.0.join("bare.git")),
-            Err(GitError::BareRepository)
-        );
-        fs::create_dir(scratch.0.join("plain")).unwrap();
-        assert_eq!(
-            inspect(&scratch.0.join("plain")),
-            Err(GitError::NotARepository)
-        );
-        // A `.git` file that is not a pointer.
-        scratch.file("odd/.git", "garbage\n");
-        assert_eq!(
-            inspect(&scratch.0.join("odd")),
-            Err(GitError::NotARepository)
-        );
     }
 
     /// A relative back-pointer is relative to the file holding it.

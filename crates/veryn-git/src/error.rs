@@ -90,14 +90,6 @@ pub enum GitError {
     /// segment, or the same path twice.
     #[error("tree entry '{0}' has a path no checkout can create")]
     TreePath(CapturedPath),
-    /// The `HEAD` tree has an entry that is not a file, a symlink or a submodule.
-    #[error("tree entry '{path}' has unsupported mode {mode}")]
-    UnsupportedTreeEntry {
-        /// The entry.
-        path: CapturedPath,
-        /// Its mode, as git prints it.
-        mode: String,
-    },
     /// An object the `HEAD` tree lists is missing, corrupt, not a blob, or not of the
     /// listed size.
     #[error("object {0} cannot be read as the blob its tree lists")]

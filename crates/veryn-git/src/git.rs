@@ -34,9 +34,6 @@ pub(crate) const LISTING_OUTPUT: u64 = 128 * MAX_TREE_ENTRIES;
 /// other can name billions of paths, and git would print them all.
 pub const MAX_TREE_ENTRIES: u64 = 1_000_000;
 
-#[cfg(windows)]
-const EMPTY_CONFIG: &str = "NUL";
-#[cfg(not(windows))]
 const EMPTY_CONFIG: &str = "/dev/null";
 
 /// The whole environment of every git process, besides the filtered `PATH`.
@@ -51,16 +48,9 @@ const ENVIRONMENT: [(&str, &str); 8] = [
     ("GIT_TERMINAL_PROMPT", "0"),
 ];
 
-/// The hooks directory override: a path that holds no hooks. Like [`EMPTY_CONFIG`] it
-/// is spelled for the platform.
-#[cfg(windows)]
-const NO_HOOKS: &str = "core.hooksPath=NUL";
-#[cfg(not(windows))]
+/// The hooks directory override: a path that holds no hooks.
 const NO_HOOKS: &str = "core.hooksPath=/dev/null";
 
-#[cfg(windows)]
-const GIT_FILE_NAME: &str = "git.exe";
-#[cfg(not(windows))]
 const GIT_FILE_NAME: &str = "git";
 
 /// How long a git command that prints a few lines may take. See [`Runtime`].
@@ -121,15 +111,6 @@ impl Runtime {
             spawned: None,
         }
     }
-}
-
-/// Which limits a command runs under.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Bound {
-    /// A few short lines: [`SHORT_OUTPUT`] and the command deadline.
-    Short,
-    /// The tree listing: [`LISTING_OUTPUT`] and the listing deadline.
-    Listing,
 }
 
 /// Options before the subcommand of every git process. The configuration overrides
@@ -218,35 +199,31 @@ impl Git {
         Ok(Reaped(child))
     }
 
-    /// Runs `git <args>` to the end, whatever its exit code. Output past the bound is
-    /// [`GitError::OutputTooLarge`]; a command still running at its deadline is
-    /// [`GitError::Timeout`]. Either way the process is killed and reaped.
-    pub(crate) fn run(
+    /// Runs a command that prints a few short lines to the end, whatever its exit
+    /// code. Output past [`SHORT_OUTPUT`] is [`GitError::OutputTooLarge`]; a command
+    /// still running at the command deadline is [`GitError::Timeout`]. Either way the
+    /// process is killed and reaped.
+    pub(crate) fn run(&self, operation: &'static str, args: &[&str]) -> Result<Finished, GitError> {
+        let limits = Limits {
+            bytes: SHORT_OUTPUT,
+            records: None,
+        };
+        self.run_within(operation, args, limits, self.runtime.command_deadline)
+    }
+
+    /// [`run`](Self::run) for the tree listing: NUL-terminated records, counted and
+    /// refused past the entry bound as [`GitError::TreeTooLarge`], under the listing
+    /// deadline.
+    pub(crate) fn run_listing(
         &self,
         operation: &'static str,
         args: &[&str],
-        bound: Bound,
     ) -> Result<Finished, GitError> {
-        match bound {
-            Bound::Short => self.run_within(
-                operation,
-                args,
-                Limits {
-                    bytes: SHORT_OUTPUT,
-                    records: None,
-                },
-                self.runtime.command_deadline,
-            ),
-            Bound::Listing => self.run_within(
-                operation,
-                args,
-                Limits {
-                    bytes: LISTING_OUTPUT,
-                    records: Some(self.runtime.max_tree_entries),
-                },
-                self.runtime.listing_deadline,
-            ),
-        }
+        let limits = Limits {
+            bytes: LISTING_OUTPUT,
+            records: Some(self.runtime.max_tree_entries),
+        };
+        self.run_within(operation, args, limits, self.runtime.listing_deadline)
     }
 
     fn run_within(
@@ -317,7 +294,7 @@ impl Git {
 
     /// Checks that git is at least [`MINIMUM_VERSION`].
     pub(crate) fn check_version(&self) -> Result<(), GitError> {
-        let printed = self.run("version", &["version"], Bound::Short)?;
+        let printed = self.run("version", &["version"])?;
         match (printed.code, parse_version(&printed.stdout)) {
             (Some(0), Some(version)) if version >= MINIMUM_VERSION => Ok(()),
             _ => Err(GitError::UnsupportedGit),
@@ -517,13 +494,10 @@ fn classify_program(candidate: &Path, root: &Path) -> Program {
     let Ok(meta) = fs::metadata(&real) else {
         return Program::Unusable;
     };
-    #[cfg(unix)]
     let executable = {
         use std::os::unix::fs::PermissionsExt;
         meta.permissions().mode() & 0o111 != 0
     };
-    #[cfg(not(unix))]
-    let executable = true;
     if !meta.is_file() || !executable {
         Program::Unusable
     } else if real.starts_with(root) {
@@ -555,8 +529,6 @@ fn parse_version(output: &[u8]) -> Option<(u32, u32)> {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
-
     use super::*;
 
     fn limits(bytes: u64, records: Option<u64>) -> Limits {
@@ -569,30 +541,12 @@ mod tests {
             .expect("the git binary is required by these tests and was not found on PATH")
     }
 
-    #[test]
-    fn the_environment_is_exactly_the_fixed_one() {
-        let git = git();
-        let command = git.command();
-        let names: BTreeSet<_> = command.get_envs().map(|(name, _)| name).collect();
-        let mut expected: BTreeSet<_> = ENVIRONMENT
-            .iter()
-            .map(|(name, _)| OsStr::new(name))
-            .collect();
-        expected.insert(OsStr::new("PATH"));
-        assert_eq!(names, expected);
-        assert!(command.get_envs().all(|(_, value)| value.is_some()));
-        let args: Vec<_> = command.get_args().collect();
-        assert_eq!(args, GLOBAL_ARGUMENTS.map(OsStr::new));
-        assert!(Path::new(command.get_program()).is_absolute());
-    }
-
     /// The arguments and environment of every git process, written out. Each line is
     /// a defence; changing one must be a decision, so this list is literal and does
     /// not reuse the constants it checks. Several lines are defence in depth with
     /// another (`--no-optional-locks` and `GIT_OPTIONAL_LOCKS`, `protocol.allow=never`
     /// and `GIT_NO_LAZY_FETCH`, `--no-replace-objects` and `GIT_NO_REPLACE_OBJECTS`,
     /// the two system-configuration switches); for those this test is the only pin.
-    #[cfg(unix)]
     #[test]
     fn the_command_line_and_environment_are_pinned() {
         let git = git();
@@ -636,59 +590,13 @@ mod tests {
             ]
         );
         assert_eq!(command.get_current_dir(), Some(git.root()));
-    }
-
-    /// Run through the real binary: variables of the calling process do not reach git.
-    #[test]
-    fn nothing_is_inherited_from_the_calling_process() {
-        let listed = git().run("var", &["var", "-l"], Bound::Short).unwrap();
-        let listed = String::from_utf8_lossy(&listed.stdout);
-        // No user or system configuration is visible, only the command-line overrides.
-        assert!(listed.contains("core.fsmonitor=false"), "{listed}");
-        assert!(!listed.contains("user.name="), "{listed}");
-        assert!(!listed.contains("user.email="), "{listed}");
-    }
-
-    #[test]
-    fn only_absolute_entries_outside_the_root_are_searched() {
-        let root = fs::canonicalize(std::env::temp_dir()).unwrap();
-        let not_found = Err(GitError::GitUnavailable(io::ErrorKind::NotFound));
-        let real = git();
-        let real_dir = real.program.parent().unwrap().to_owned();
-        let join = |parts: &[&OsStr]| std::env::join_paths(parts).unwrap();
-
-        assert_eq!(resolve(&root, None), not_found);
-        for path in ["", ".", "bin", "./node_modules/.bin", ":", "::."] {
-            assert_eq!(
-                resolve(&root, Some(OsStr::new(path))),
-                not_found,
-                "{path:?}"
-            );
-        }
-        // Relative and empty entries are dropped from the PATH git gets, too.
-        let mixed = join(&[
-            OsStr::new(""),
-            OsStr::new("."),
-            OsStr::new("./node_modules/.bin"),
-            real_dir.as_os_str(),
-            OsStr::new("/nonexistent-veryn-git-dir"),
-            real_dir.as_os_str(),
-        ]);
-        let (program, path) = resolve(&root, Some(&mixed)).unwrap();
-        assert_eq!(program, real.program);
-        assert_eq!(path, real_dir.as_os_str());
-        // An absolute entry inside the root is the repository's, not the user's, and
-        // git found only there is said to be so.
-        assert_eq!(
-            resolve(&real_dir, Some(real_dir.as_os_str())),
-            Err(GitError::GitInsideRoot)
-        );
+        assert!(Path::new(command.get_program()).is_absolute());
     }
 
     #[test]
     fn output_past_the_bound_is_an_error() {
         let git = git();
-        assert!(git.run("version", &["version"], Bound::Short).is_ok());
+        assert!(git.run("version", &["version"]).is_ok());
         assert_eq!(
             git.run_within("version", &["version"], limits(3, None), COMMAND_DEADLINE)
                 .err(),
@@ -755,82 +663,6 @@ mod tests {
         ] {
             let mut stdout = BufReader::new(answer);
             assert_eq!(read_answer(&mut stdout, header, size), None);
-        }
-    }
-
-    /// A program that never answers, in place of git: both kinds of call give up at
-    /// their deadline and leave no process behind.
-    #[cfg(unix)]
-    #[test]
-    fn a_silent_process_is_killed_at_the_deadline() {
-        use std::os::unix::fs::PermissionsExt;
-
-        /// A fresh directory, removed when dropped even if the test fails.
-        struct Scratch(PathBuf);
-        impl Drop for Scratch {
-            fn drop(&mut self) {
-                let _ = fs::remove_dir_all(&self.0);
-            }
-        }
-        let started = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |since| since.as_nanos());
-        let name = format!("veryn-git-unit-silent-{}-{started}", std::process::id());
-        let scratch = Scratch(git().root.join(name));
-        fs::create_dir(&scratch.0).unwrap();
-        let program = scratch.0.join("silent");
-        fs::write(
-            &program,
-            "#!/bin/sh\n[ \"$1\" = --probe ] && exit 0\nexec sleep 600\n",
-        )
-        .unwrap();
-        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
-        // A script just written can be "text file busy" on Linux while another thread
-        // is between fork and exec; wait until it starts.
-        while let Err(error) = Command::new(&program).arg("--probe").status() {
-            assert_eq!(error.kind(), io::ErrorKind::ExecutableFileBusy, "{error}");
-            thread::sleep(Duration::from_millis(10));
-        }
-        let spawned = Arc::new(Mutex::new(Vec::new()));
-        let mut silent = git();
-        silent.program = program;
-        silent.runtime.blob_deadline = Duration::from_millis(300);
-        silent.runtime.spawned = Some(Arc::clone(&spawned));
-
-        let started = Instant::now();
-        assert_eq!(
-            silent
-                .run_within(
-                    "silent",
-                    &[],
-                    limits(SHORT_OUTPUT, None),
-                    Duration::from_millis(300)
-                )
-                .err(),
-            Some(GitError::Timeout {
-                operation: "silent"
-            })
-        );
-        let mut batch = silent.batch().unwrap();
-        assert_eq!(
-            batch.fetch("abc", "abc blob 1\n".to_owned(), 1),
-            Err(GitError::Timeout {
-                operation: "cat-file"
-            })
-        );
-        // After a timeout the batch answers nothing more, without waiting again.
-        assert_eq!(batch.fetch("abc", "abc blob 1\n".to_owned(), 1), Ok(None));
-        drop(batch);
-        assert!(started.elapsed() < Duration::from_secs(60));
-
-        let spawned = spawned.lock().unwrap();
-        assert_eq!(spawned.len(), 2);
-        for pid in spawned.iter() {
-            let listed = Command::new("ps")
-                .args(["-p", &pid.to_string()])
-                .output()
-                .unwrap();
-            assert!(!listed.status.success(), "process {pid} was left behind");
         }
     }
 

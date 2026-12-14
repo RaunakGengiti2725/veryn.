@@ -156,15 +156,13 @@ impl Listing {
     ) -> Result<(), GitError> {
         let key = CapturedPath::from_bytes(&entry.path);
         let segments: Vec<&[u8]> = entry.path.split(|&b| b == b'/').collect();
-        let Some((name, directories)) = segments.split_last() else {
+        let ordinary = |segment: &&[u8]| !matches!(*segment, b"" | b"." | b"..");
+        let Some((name, directories)) = segments
+            .split_last()
+            .filter(|_| segments.iter().all(ordinary))
+        else {
             return Err(GitError::TreePath(key));
         };
-        if segments
-            .iter()
-            .any(|segment| matches!(*segment, b"" | b"." | b".."))
-        {
-            return Err(GitError::TreePath(key));
-        }
         let excluded = |name: &[u8]| {
             options
                 .excluded_dir_names
