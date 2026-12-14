@@ -1,0 +1,29 @@
+"fixtures" warmup 1 54.9
+"fixtures" timed 2 52.8
+"fixtures" timed 3 55.2
+"fixtures" timed 4 52.1
+"fixtures" timed 5 55.4
+"fixtures" timed 6 55.0
+"fixtures" timed 7 54.8
+"fixtures" timed 8 50.1
+"fixtures" timed 9 46.6
+"fixtures" timed 10 48.5
+"fixtures" timed 11 51.5
+        0.04 real         0.05 user         0.03 sys
+            28426240  maximum resident set size
+                   0  average shared memory size
+                   0  average unshared data size
+                   0  average unshared stack size
+                2522  page reclaims
+                   0  page faults
+                   0  swaps
+                   0  block input operations
+                   0  block output operations
+                   0  messages sent
+                   0  messages received
+                   0  signals received
+                   0  voluntary context switches
+                1053  involuntary context switches
+           497290590  instructions retired
+           212037459  cycles elapsed
+             5980664  peak memory footprint
