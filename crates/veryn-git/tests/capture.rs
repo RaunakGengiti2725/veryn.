@@ -1,6 +1,8 @@
 //! Tests against real repositories built with the `git` binary.
 #![cfg(unix)]
 
+#[path = "capture/overlay.rs"]
+mod overlay;
 #[path = "capture/parity.rs"]
 mod parity;
 #[path = "capture/repository.rs"]

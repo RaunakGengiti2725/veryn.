@@ -10,7 +10,8 @@
 //!    any other. Only the worktree decides whether a capture fails.
 //! 3. A path that is not valid UTF-8, or has a backslash, is listed as invalid.
 //! 4. Every other entry gets its route from the same classifier and fixed layers.
-//! 5. A symlink entry is listed with its route.
+//! 5. A symlink entry is listed with its route. Its blob, the link text, is read when
+//!    it is at most [`MAX_LINK_TARGET_BYTES`] and kept beside the snapshot.
 //! 6. A grammar-route file over the size cap is listed as too large from the size the
 //!    tree reports; its blob is not read. Otherwise its blob is read once.
 //! 7. Every other route is listed and its blob is never read.
@@ -37,20 +38,23 @@ use veryn_store::capture::ProjectOptions;
 
 use crate::error::GitError;
 use crate::git::Git;
+use crate::overlay::{LinkTarget, LinkTargets, MAX_LINK_TARGET_BYTES};
 use crate::repo::Head;
 use crate::tree::{self, Blobs, EntryKind, TreeEntry};
 
-/// The base snapshot and the submodule entries of the `HEAD` tree.
+/// The base snapshot, its link texts, and the submodule entries of the `HEAD` tree.
 pub(crate) struct Base {
     pub(crate) snapshot: ProjectSnapshot,
+    pub(crate) links: LinkTargets,
     pub(crate) gitlinks: BTreeSet<CapturedPath>,
 }
 
-/// Builds the base for `head`. `worktree` supplies only the administrative `.git` entry.
+/// Builds the base for `head`. The worktree capture supplies only the administrative
+/// `.git` entry.
 pub(crate) fn build(
     git: &Git,
     head: &Head,
-    worktree: &ProjectSnapshot,
+    (worktree, worktree_links): (&ProjectSnapshot, &LinkTargets),
     policy: &RepoPath,
     options: &ProjectOptions,
 ) -> Result<Base, GitError> {
@@ -64,6 +68,9 @@ pub(crate) fn build(
     }
     let admin = CapturedPath::from_bytes(b".git");
     if let Some(entry) = worktree.entries().get(&admin) {
+        if let Some(link) = worktree_links.get(&admin) {
+            listing.links.insert(admin.clone(), link.clone());
+        }
         listing.entries.insert(admin, entry.clone());
     } else if worktree.excluded_dirs().contains(&admin) {
         listing.excluded_dirs.insert(admin);
@@ -72,6 +79,7 @@ pub(crate) fn build(
         .map_err(GitError::BaseTree)?;
     Ok(Base {
         snapshot,
+        links: listing.links,
         gitlinks: listing.gitlinks,
     })
 }
@@ -81,6 +89,7 @@ struct Listing {
     policy: Option<PolicySource>,
     entries: BTreeMap<CapturedPath, ProjectEntry>,
     excluded_dirs: BTreeSet<CapturedPath>,
+    links: LinkTargets,
     gitlinks: BTreeSet<CapturedPath>,
 }
 
@@ -154,7 +163,13 @@ impl Listing {
                         }
                     }
                     (EntryKind::File, route) => ProjectEntry::NotOpened(route),
-                    (_, route) => ProjectEntry::Symlink(route),
+                    (_, route) => {
+                        if entry.size <= MAX_LINK_TARGET_BYTES {
+                            let text = blobs.read(&entry.id, entry.size)?;
+                            self.links.insert(key.clone(), LinkTarget::new(text));
+                        }
+                        ProjectEntry::Symlink(route)
+                    }
                 }
             }
         };

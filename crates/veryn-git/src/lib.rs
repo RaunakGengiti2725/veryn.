@@ -1,5 +1,21 @@
 //! veryn-git: project snapshots captured from a git worktree (B1).
 //!
+//! [`project`] returns a [`GitCapture`] with three parts:
+//! - the **snapshot**: the worktree as it is on disk now. It is produced by
+//!   [`veryn_store::capture::project`] itself, so it equals directory capture of the
+//!   same directory on every tree, with every rule of that capture (exclusions, size
+//!   cap, root boundary, policy rules, invalid paths, nothing but grammar-route regular
+//!   files opened). Untracked and ignored files are part of it: `.gitignore` hides
+//!   nothing, because hiding a file from analysis must never be silent.
+//! - the **base**: the `HEAD` tree as a snapshot, built from git objects alone. On a
+//!   clean checkout it equals the snapshot.
+//! - the **overlay**: the replacements and tombstones that turn the base into the
+//!   snapshot, computed by comparing captured content, never stat data.
+//!
+//! Symlinks are captured as their link text and never followed. The snapshot type
+//! lists a symlink by route only, so the text is kept beside it
+//! ([`GitCapture::link_targets`]) and compared in the overlay.
+//!
 //! # How git is read: the `git` binary, not `gix`
 //!
 //! Invariant I2 forbids memory-mapping mutable files, and spec §10.4 asks for none at
@@ -72,9 +88,13 @@ mod base;
 mod capture;
 mod error;
 mod git;
+mod overlay;
 mod repo;
 mod tree;
 
 pub use capture::{GitCapture, capture, project};
 pub use error::GitError;
+pub use overlay::{
+    LinkTarget, LinkTargets, MAX_LINK_TARGET_BYTES, Overlay, OverlayError, Replacement,
+};
 pub use repo::{Head, ObjectId, Repository};
