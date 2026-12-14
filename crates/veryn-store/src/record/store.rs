@@ -1,6 +1,6 @@
 //! The on-disk store: one file per record, written atomically, verified on every read.
 
-use std::fs::{self, File, OpenOptions, TryLockError};
+use std::fs::{self, DirBuilder, File, OpenOptions, TryLockError};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -51,10 +51,10 @@ pub enum Lookup {
 /// produce this: a read problem is [`Lookup::Invalid`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum StoreError {
-    /// The root could not be created or resolved.
+    /// The root could not be inspected, created, or resolved.
     #[error("store root cannot be created or resolved: {0}")]
     Root(io::ErrorKind),
-    /// The root is not a directory.
+    /// The root exists and is not a directory.
     #[error("store root is not a directory")]
     RootNotDirectory,
     /// The lock file path is a symlink, a directory, or a special file.
@@ -96,13 +96,15 @@ pub enum StoreError {
     /// Something other than this store is deleting files in its temp directory.
     #[error("temp file was removed before the record could be moved into place")]
     TempRemoved,
-    /// The record bytes could not be written or flushed to disk.
+    /// The record bytes could not be written or flushed to disk. Producing this needs
+    /// a failing disk, so no test does; the path is covered by review only.
     #[error("cannot write record: {0}")]
     Write(io::ErrorKind),
     /// The temp file could not be renamed over the record path.
     #[error("cannot move record into place: {0}")]
     Rename(io::ErrorKind),
-    /// A directory could not be flushed to disk after its entry changed.
+    /// A directory could not be flushed to disk after its entry changed. Like
+    /// [`StoreError::Write`], covered by review only.
     #[error("cannot flush directory: {0}")]
     SyncDir(io::ErrorKind),
 }
@@ -124,22 +126,26 @@ impl Store {
     /// Opens the store at `root`, creating the directory if needed, for a build with
     /// this analyzer version.
     ///
+    /// Everything the store creates is private to its owner: directories with mode
+    /// `0700` and files with mode `0600` on Unix. An existing root keeps its mode.
+    ///
     /// Takes the store lock shared and keeps it. If no other process or `Store` has the
     /// store open at that moment, temp files left by crashed writers are removed first.
     /// Blocks only while another opener is doing that cleanup.
     pub fn open(root: &Path, analyzer_version: AnalyzerVersion) -> Result<Self, StoreError> {
-        let kind = |error: io::Error| error.kind();
-        fs::create_dir_all(root)
-            .map_err(kind)
-            .map_err(StoreError::Root)?;
-        let root = root
-            .canonicalize()
-            .map_err(kind)
-            .map_err(StoreError::Root)?;
-        if !root.is_dir() {
-            return Err(StoreError::RootNotDirectory);
+        let root_error = |error: io::Error| StoreError::Root(error.kind());
+        match fs::metadata(root) {
+            Ok(metadata) if metadata.is_dir() => {}
+            Ok(_) => return Err(StoreError::RootNotDirectory),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                private_dir_builder()
+                    .recursive(true)
+                    .create(root)
+                    .map_err(root_error)?;
+            }
+            Err(error) => return Err(root_error(error)),
         }
-
+        let root = root.canonicalize().map_err(root_error)?;
         let lock = open_lock(&root)?;
         Ok(Self {
             root,
@@ -276,27 +282,31 @@ impl Store {
         Err(StoreError::TempRemoved)
     }
 
-    /// The payload for `key`: the stored one if it verifies, otherwise the result of
-    /// `compute`, which is then written so the next lookup hits.
+    /// The payload for `key`, and whether it is now stored: the stored payload if it
+    /// verifies, otherwise the result of `compute`, which is then written so the next
+    /// lookup hits.
     ///
     /// `compute` runs on a miss and on every kind of invalid record, including one
     /// written by another schema or analyzer version.
+    ///
+    /// The payload is always returned. The store is a cache, so failing to write to it
+    /// must not cost the caller a result it has already computed: the write outcome
+    /// comes back beside the payload, for the caller to report or ignore.
     pub fn get_or_rebuild(
         &self,
         key: &ContentDigest,
         compute: impl FnOnce() -> Vec<u8>,
-    ) -> Result<Vec<u8>, StoreError> {
+    ) -> (Vec<u8>, Result<(), StoreError>) {
         if let Lookup::Hit(payload) = self.get(key) {
-            return Ok(payload);
+            return (payload, Ok(()));
         }
         let payload = compute();
-        self.put(key, &payload)?;
-        Ok(payload)
+        let stored = self.put(key, &payload);
+        (payload, stored)
     }
 
     fn max_record_bytes(&self) -> u64 {
-        (header_len(self.analyzer_version.as_bytes().len()) as u64)
-            .saturating_add(self.max_payload_bytes)
+        (header_len(&self.analyzer_version) as u64).saturating_add(self.max_payload_bytes)
     }
 
     /// Makes sure `shard` is a real directory, creating it if absent.
@@ -307,7 +317,7 @@ impl Store {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(StoreError::CreateShard(error.kind())),
         }
-        match fs::create_dir(shard) {
+        match private_dir_builder().create(shard) {
             Ok(()) => sync_dir(&self.root),
             // Another writer created it first. Check what it created.
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
@@ -333,6 +343,23 @@ fn hex(bytes: &[u8; 32]) -> String {
     out
 }
 
+/// A builder for directories only their owner can enter (mode `0700` on Unix).
+fn private_dir_builder() -> DirBuilder {
+    let mut builder = DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder
+}
+
+/// Options for files only their owner can read or write (mode `0600` on Unix). A
+/// record keeps the mode of the temp file it was written as.
+fn private_file_options() -> OpenOptions {
+    let mut options = OpenOptions::new();
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options
+}
+
 /// Opens and locks the store's lock file, removing stale temp files if nobody else
 /// has the store open. Returns the handle holding the shared lock.
 fn open_lock(root: &Path) -> Result<File, StoreError> {
@@ -345,7 +372,7 @@ fn open_lock(root: &Path) -> Result<File, StoreError> {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(lock_error(error)),
         }
-        let lock = OpenOptions::new()
+        let lock = private_file_options()
             .read(true)
             .write(true)
             .create(true)
@@ -395,7 +422,7 @@ fn is_file_at(_file: &File, _path: &Path) -> bool {
 /// Makes sure `<root>/tmp` is a real directory, creating it if absent.
 fn ensure_temp_dir(root: &Path) -> Result<PathBuf, StoreError> {
     let temp_dir = root.join(TEMP_DIR);
-    match fs::create_dir(&temp_dir) {
+    match private_dir_builder().create(&temp_dir) {
         Ok(()) => {}
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
         Err(error) => return Err(StoreError::CreateTempDir(error.kind())),
@@ -433,7 +460,11 @@ fn create_temp(temp_dir: &Path) -> Result<(PathBuf, File), StoreError> {
     for _ in 0..TEMP_NAME_ATTEMPTS {
         let n = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
         let path = temp_dir.join(format!("{}-{n}", std::process::id()));
-        match OpenOptions::new().write(true).create_new(true).open(&path) {
+        match private_file_options()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
             Ok(file) => {
                 if let Err(error) = file.lock() {
                     let _ = fs::remove_file(&path);

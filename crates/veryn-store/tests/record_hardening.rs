@@ -69,7 +69,7 @@ fn is_invalid(lookup: &Lookup) -> bool {
 fn assert_rebuilds(store: &Store, key: &ContentDigest) {
     assert_eq!(
         store.get_or_rebuild(key, || b"rebuilt".to_vec()),
-        Ok(b"rebuilt".to_vec())
+        (b"rebuilt".to_vec(), Ok(()))
     );
     assert_eq!(store.get(key), Lookup::Hit(b"rebuilt".to_vec()));
 }
@@ -295,7 +295,7 @@ fn a_symlinked_shard_directory_is_neither_read_nor_written_through() {
     );
     assert_eq!(
         store.get_or_rebuild(&key("k"), || b"x".to_vec()),
-        Err(StoreError::ShardNotDirectory)
+        (b"x".to_vec(), Err(StoreError::ShardNotDirectory))
     );
     assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 1);
     assert_eq!(temp_file_count(dir.path()), 0);
@@ -536,7 +536,10 @@ proptest! {
             Lookup::Miss => prop_assert!(false, "a file is present, so this is not a miss"),
         }
         // Whatever the damage, the rebuild path restores the record.
-        prop_assert_eq!(store.get_or_rebuild(&key("k"), || payload.clone()), Ok(payload.clone()));
+        prop_assert_eq!(
+            store.get_or_rebuild(&key("k"), || payload.clone()),
+            (payload.clone(), Ok(()))
+        );
         prop_assert_eq!(store.get(&key("k")), Lookup::Hit(payload));
     }
 

@@ -1,13 +1,15 @@
 //! Regression tests for defects found in review of the record store: what opening a
-//! store may delete, and what happens when the lock file is removed under a live store.
+//! store may delete, what happens when the lock file is removed under a live store,
+//! the modes of what the store creates, each write error, and the lock across two
+//! processes.
 //!
 //! Each test works in its own new directory under the system temp directory and
 //! removes it when done.
 #![cfg(unix)]
 
 use std::fs;
-use std::io;
-use std::os::unix::fs::symlink;
+use std::io::{self, BufRead, Write};
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -202,4 +204,217 @@ fn a_live_writer_loses_no_write_when_the_lock_file_is_deleted_and_the_store_reop
             Lookup::Hit(payload.clone())
         );
     }
+}
+
+fn mode(path: &Path) -> u32 {
+    fs::symlink_metadata(path).unwrap().permissions().mode() & 0o777
+}
+
+/// The store asks for 0700 directories and 0600 files. A umask can only clear bits, so
+/// whatever umask this test runs under, no group or other bit may be set. What this
+/// does not show is behavior under a umask that clears owner bits.
+#[test]
+fn what_the_store_creates_is_private_to_its_owner() {
+    let dir = TempDir::new("modes");
+    let root = dir.path().join("parent").join("store");
+    let store = open(&root);
+    store.put(&key("k"), b"value").unwrap();
+    let record = store.record_path(&key("k"));
+
+    let directories = [
+        dir.path().join("parent"),
+        root.clone(),
+        root.join("tmp"),
+        record.parent().unwrap().to_path_buf(),
+    ];
+    for directory in &directories {
+        assert_eq!(mode(directory) & !0o700, 0, "{}", directory.display());
+    }
+    for file in [&root.join("LOCK"), &record] {
+        assert_eq!(mode(file) & !0o600, 0, "{}", file.display());
+    }
+}
+
+#[test]
+fn an_existing_root_keeps_its_mode() {
+    let dir = TempDir::new("modes-existing");
+    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o755)).unwrap();
+    drop(open(dir.path()));
+    assert_eq!(mode(dir.path()), 0o755);
+}
+
+/// Sets a directory's mode for the life of the guard, then restores it so the test
+/// directory can be removed.
+struct ModeGuard(PathBuf, u32);
+
+impl ModeGuard {
+    fn set(path: &Path, new_mode: u32) -> Self {
+        let old = mode(path);
+        fs::set_permissions(path, fs::Permissions::from_mode(new_mode)).unwrap();
+        Self(path.to_path_buf(), old)
+    }
+}
+
+impl Drop for ModeGuard {
+    fn drop(&mut self) {
+        let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(self.1));
+    }
+}
+
+/// Whether this process can still create files in a read-only directory, as root can.
+/// The permission tests below prove nothing in that case and return early.
+fn ignores_permissions(read_only_dir: &Path) -> bool {
+    let probe = read_only_dir.join("probe");
+    let created = fs::write(&probe, b"").is_ok();
+    let _ = fs::remove_file(&probe);
+    created
+}
+
+#[test]
+fn a_read_only_root_without_a_lock_file_is_a_lock_error() {
+    let dir = TempDir::new("ro-root-open");
+    let _guard = ModeGuard::set(dir.path(), 0o500);
+    if ignores_permissions(dir.path()) {
+        return;
+    }
+    assert_eq!(
+        Store::open(dir.path(), version()).err(),
+        Some(StoreError::Lock(io::ErrorKind::PermissionDenied))
+    );
+}
+
+#[test]
+fn a_read_only_root_cannot_take_a_new_shard() {
+    let dir = TempDir::new("ro-root-put");
+    let store = open(dir.path());
+    let _guard = ModeGuard::set(dir.path(), 0o500);
+    if ignores_permissions(dir.path()) {
+        return;
+    }
+    assert_eq!(
+        store.put(&key("k"), b"value"),
+        Err(StoreError::CreateShard(io::ErrorKind::PermissionDenied))
+    );
+    assert_eq!(store.get(&key("k")), Lookup::Miss);
+}
+
+#[test]
+fn a_read_only_temp_directory_cannot_take_a_temp_file() {
+    let dir = TempDir::new("ro-tmp");
+    let store = open(dir.path());
+    store.put(&key("k"), b"old").unwrap();
+    let _guard = ModeGuard::set(&dir.path().join("tmp"), 0o500);
+    if ignores_permissions(&dir.path().join("tmp")) {
+        return;
+    }
+    assert_eq!(
+        store.put(&key("k"), b"new"),
+        Err(StoreError::CreateTemp(io::ErrorKind::PermissionDenied))
+    );
+    // The failed write left the old record in place.
+    assert_eq!(store.get(&key("k")), Lookup::Hit(b"old".to_vec()));
+}
+
+/// The cache write failing must not cost the caller the result it computed.
+#[test]
+fn a_failed_cache_write_still_returns_the_computed_payload() {
+    let dir = TempDir::new("rebuild-unwritable");
+    let store = open(dir.path());
+    store.put(&key("k"), b"old").unwrap();
+    fs::write(store.record_path(&key("k")), b"corrupt").unwrap();
+    let _guard = ModeGuard::set(&dir.path().join("tmp"), 0o500);
+    if ignores_permissions(&dir.path().join("tmp")) {
+        return;
+    }
+    let (payload, stored) = store.get_or_rebuild(&key("k"), || b"computed".to_vec());
+    assert_eq!(payload, b"computed");
+    assert_eq!(
+        stored,
+        Err(StoreError::CreateTemp(io::ErrorKind::PermissionDenied))
+    );
+}
+
+/// Environment variable that turns [`child_process_holds_the_store_open`] from a no-op
+/// into the body of a child process. Its value is the store root.
+const CHILD_ROOT: &str = "VERYN_RECORD_TEST_CHILD_ROOT";
+
+/// What the child prints once it holds the store open.
+const CHILD_READY: &str = "STORE-HELD";
+
+/// Not a test of its own. The two-process test below runs this test binary again with
+/// [`CHILD_ROOT`] set, selecting only this function; in a normal run it returns at once.
+#[test]
+fn child_process_holds_the_store_open() {
+    let Some(root) = std::env::var_os(CHILD_ROOT) else {
+        return;
+    };
+    let _store = open(Path::new(&root));
+    let mut stdout = io::stdout();
+    writeln!(stdout, "{CHILD_READY}").unwrap();
+    stdout.flush().unwrap();
+    // The parent kills this process. The sleep is bounded so that a parent that dies
+    // first does not leave a child behind for long.
+    std::thread::sleep(Duration::from_secs(30));
+}
+
+/// Kills and reaps the child on drop, so a failing assertion cannot orphan it.
+struct ChildGuard(std::process::Child);
+
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// The store lock works between processes: while another process has the store open,
+/// an opener does not clean up; once that process is killed, the kernel releases its
+/// lock and the next opener does.
+#[test]
+fn another_process_holding_the_store_open_suppresses_cleanup_until_it_dies() {
+    let dir = TempDir::new("two-process");
+    drop(open(dir.path()));
+
+    let child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "child_process_holds_the_store_open",
+            "--exact",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env(CHILD_ROOT, dir.path())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut child = ChildGuard(child);
+    let output = io::BufReader::new(child.0.stdout.take().unwrap());
+    let ready = output
+        .lines()
+        .map_while(Result::ok)
+        .any(|line| line.contains(CHILD_READY));
+    assert!(ready, "the child exited without opening the store");
+
+    // Planted now, because the child, opening alone, would have removed it.
+    let stale = dir.path().join("tmp").join("1-1");
+    fs::write(&stale, b"half a rec").unwrap();
+
+    // The child is alive and holds the lock shared: no cleanup.
+    let store = open(dir.path());
+    assert!(
+        stale.exists(),
+        "cleanup ran while another process had the store open"
+    );
+    store
+        .put(&key("k"), b"written beside the other process")
+        .unwrap();
+    drop(store);
+
+    // SIGKILL: the child runs no cleanup code, so only the kernel can release its lock.
+    drop(child);
+    drop(open(dir.path()));
+    assert!(
+        !stale.exists(),
+        "cleanup did not run after the other process died"
+    );
 }

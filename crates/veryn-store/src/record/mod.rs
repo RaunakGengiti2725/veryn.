@@ -1,5 +1,5 @@
 //! Immutable records on plain files, looked up by key and verified on every read
-//! (IMPLEMENTATION_PLAN.md Phase B, B2).
+//! (IMPLEMENTATION_PLAN.md Phase B).
 //!
 //! # What a record is
 //!
@@ -42,9 +42,29 @@
 //! file's size is checked against the store's limit before a byte is read, and the read
 //! itself is bounded, so a hostile file cannot make the store allocate more than the
 //! limit. Bytes are read once into memory through `File`; nothing is memory-mapped.
-//! The checks before the open can be raced by someone who can write to the store
-//! directory; the size and file-type checks are repeated on the open handle, and the
-//! digest check does not depend on the path at all.
+//!
+//! Two stores open on one root with different analyzer versions share record paths.
+//! Each sees the other's records as a version skew and overwrites them, so the last
+//! writer wins and the other rebuilds on its next lookup. That is correct but wasteful;
+//! callers that run two versions side by side should give each its own root.
+//!
+//! # Who is trusted
+//!
+//! The store defends against bad *contents*: any bytes in a record file are either
+//! verified or rejected. It does not defend against a hostile party who can *write to
+//! the store directory*. The path checks above (no symlinks, no special files) are made
+//! before the file is opened, and `std` offers no way to make the check and the open
+//! one step, so someone who can rename files in the store at the right moment can still
+//! make a reader open a FIFO and block, or make an opener create its lock file through
+//! a symlink. Such a party can also do simpler damage: plant a correctly formed record
+//! with a wrong payload, delete records, or make writes fail. All of that is out of
+//! scope. The store directory must be writable only by users who are trusted with the
+//! analysis results.
+//!
+//! To keep it that way by default, everything the store creates is private to its
+//! owner on Unix: directories are created with mode `0700` and files with mode `0600`,
+//! whatever the process umask allows. The store does not change the mode of a root
+//! directory, or of anything else, that already exists.
 //!
 //! # Layout
 //!
@@ -107,7 +127,15 @@
 //! of times before reporting [`StoreError::TempRemoved`]. An opener also checks that
 //! the file it locked is still the one at the lock path, and starts over if not.
 //!
-//! # Plain files or redb (decision L7)
+//! # Known limits
+//!
+//! * Durability of a new shard directory: the root is flushed after a shard is created
+//!   and the shard after a record is moved in, but a power loss between the two can lose
+//!   the newest record. It then reads as a miss and is rebuilt.
+//! * Flushing a directory is done on Unix only. Elsewhere the rename is the last step.
+//! * Every write costs two flushes, one for the file and one for its directory.
+//!
+//! # Why plain files and not redb
 //!
 //! Recommendation: **plain files**, as built here. redb is not a dependency.
 //!
@@ -141,8 +169,9 @@
 //!   the verification.
 //! * Its file format is a second on-disk format we would have to version and rebuild
 //!   across, and damage is no longer confined to one record's file.
-//! * It commits the persistence format before the query-engine decision (B0). Plain
-//!   files commit to nothing: the layout is a directory of self-describing records.
+//! * It would fix the persistence format before the query engine that will use this
+//!   store has been chosen. Plain files commit to nothing: the layout is a directory of
+//!   self-describing records.
 //!
 //! When to revisit: if profiling shows directory or inode overhead with millions of
 //! small records, or a later step needs atomic multi-record commits. The API here
@@ -154,6 +183,6 @@ mod store;
 
 pub use envelope::{
     AnalyzerVersion, AnalyzerVersionTooLong, InvalidReason, MAGIC, MAX_ANALYZER_VERSION_BYTES,
-    SCHEMA, decode, encode, header_len,
+    SCHEMA, decode, encode,
 };
 pub use store::{DEFAULT_MAX_PAYLOAD_BYTES, Lookup, Store, StoreError};

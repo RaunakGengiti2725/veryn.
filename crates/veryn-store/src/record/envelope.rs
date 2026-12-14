@@ -16,9 +16,10 @@ pub const SCHEMA: u32 = 1;
 /// Longest accepted analyzer version, in bytes.
 pub const MAX_ANALYZER_VERSION_BYTES: usize = 255;
 
-/// Bytes of envelope in front of the payload, for an analyzer version of this length.
-pub const fn header_len(analyzer_version_len: usize) -> usize {
-    MAGIC.len() + 4 + 2 + analyzer_version_len + 32 + 8 + 32
+/// Bytes of envelope in front of the payload. The version is at most
+/// [`MAX_ANALYZER_VERSION_BYTES`], so this cannot overflow.
+pub(super) fn header_len(analyzer_version: &AnalyzerVersion) -> usize {
+    MAGIC.len() + 4 + 2 + analyzer_version.as_bytes().len() + 32 + 8 + 32
 }
 
 /// Identifies the build that wrote a record: every byte of it must match for a record
@@ -52,9 +53,10 @@ impl AnalyzerVersion {
         &self.0
     }
 
-    /// The length as the envelope stores it. `new` keeps it within a `u16`.
+    /// The length as the envelope stores it. `new` caps it at
+    /// [`MAX_ANALYZER_VERSION_BYTES`], so the cast keeps every bit.
     fn len_u16(&self) -> u16 {
-        u16::try_from(self.0.len()).unwrap_or(u16::MAX)
+        self.0.len() as u16
     }
 }
 
@@ -122,7 +124,7 @@ pub enum InvalidReason {
 /// The bytes depend only on the three arguments: no time, host, or path goes in.
 pub fn encode(key: &ContentDigest, analyzer_version: &AnalyzerVersion, payload: &[u8]) -> Vec<u8> {
     let version = analyzer_version.as_bytes();
-    let mut out = Vec::with_capacity(header_len(version.len()) + payload.len());
+    let mut out = Vec::with_capacity(header_len(analyzer_version) + payload.len());
     out.extend_from_slice(&MAGIC);
     out.extend_from_slice(&SCHEMA.to_le_bytes());
     out.extend_from_slice(&analyzer_version.len_u16().to_le_bytes());
@@ -205,7 +207,7 @@ mod tests {
     #[test]
     fn header_len_matches_encoding_of_an_empty_payload() {
         let bytes = encode(&key(), &version(), b"");
-        assert_eq!(bytes.len(), header_len(version().as_bytes().len()));
+        assert_eq!(bytes.len(), header_len(&version()));
         assert_eq!(decode(&bytes, &key(), &version()), Ok(&b""[..]));
     }
 
@@ -239,7 +241,7 @@ mod tests {
     #[test]
     fn a_huge_declared_length_is_a_mismatch_not_an_allocation() {
         let mut bytes = encode(&key(), &version(), b"abc");
-        let at = header_len(version().as_bytes().len()) - 40;
+        let at = header_len(&version()) - 40;
         bytes[at..at + 8].copy_from_slice(&u64::MAX.to_le_bytes());
         assert_eq!(
             decode(&bytes, &key(), &version()),

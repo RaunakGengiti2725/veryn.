@@ -3,9 +3,7 @@
 
 use proptest::prelude::*;
 use veryn_core::id::ContentDigest;
-use veryn_store::record::{
-    AnalyzerVersion, InvalidReason, MAGIC, SCHEMA, decode, encode, header_len,
-};
+use veryn_store::record::{AnalyzerVersion, InvalidReason, MAGIC, SCHEMA, decode, encode};
 
 const VERSION: &[u8] = b"veryn 0.0.0 test";
 
@@ -35,8 +33,70 @@ const DIGEST_AT: usize = PAYLOAD_LEN_AT + 8;
 const PAYLOAD_AT: usize = DIGEST_AT + 32;
 
 #[test]
-fn offsets_agree_with_header_len() {
-    assert_eq!(PAYLOAD_AT, header_len(VERSION.len()));
+fn the_header_is_as_long_as_the_documented_fields() {
+    assert_eq!(record(b"").len(), PAYLOAD_AT);
+    assert_eq!(record(b"abc").len(), PAYLOAD_AT + 3);
+}
+
+/// Bytes from hex text; spaces and line breaks are ignored.
+fn unhex(text: &str) -> Vec<u8> {
+    let digits: Vec<u8> = text
+        .bytes()
+        .filter(|c| !c.is_ascii_whitespace())
+        .map(|c| match c {
+            b'0'..=b'9' => c - b'0',
+            b'a'..=b'f' => c - b'a' + 10,
+            other => panic!("not a hex digit: {other}"),
+        })
+        .collect();
+    assert_eq!(digits.len() % 2, 0);
+    digits
+        .chunks(2)
+        .map(|pair| pair[0] << 4 | pair[1])
+        .collect()
+}
+
+/// A whole record written out by hand, digest included, so the expectation does not
+/// come from the code under test. The digest is the published BLAKE3 of "abc".
+const HAND_ASSEMBLED: &str = "
+    56 45 52 59 4e 52 45 43
+    01 00 00 00
+    02 00
+    76 31
+    11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11
+    11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11
+    03 00 00 00 00 00 00 00
+    64 37 b3 ac 38 46 51 33 ff b6 3b 75 27 3a 8d b5
+    48 c5 58 46 5d 79 db 03 fd 35 9c 6c d5 bd 9d 85
+    61 62 63
+";
+
+#[test]
+fn a_hand_assembled_record_decodes_and_is_what_encode_writes() {
+    let bytes = unhex(HAND_ASSEMBLED);
+    let key = ContentDigest::from_bytes([0x11; 32]);
+    let version = AnalyzerVersion::new(b"v1").unwrap();
+    assert_eq!(decode(&bytes, &key, &version), Ok(&b"abc"[..]));
+    assert_eq!(encode(&key, &version, b"abc"), bytes);
+}
+
+#[test]
+fn the_digest_field_holds_the_published_blake3_of_the_payload() {
+    let vectors: [(&[u8], &str); 2] = [
+        (
+            b"",
+            "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262",
+        ),
+        (
+            b"abc",
+            "6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85",
+        ),
+    ];
+    for (payload, digest) in vectors {
+        let bytes = record(payload);
+        assert_eq!(&bytes[DIGEST_AT..PAYLOAD_AT], &unhex(digest)[..]);
+        assert_eq!(check(&bytes), Ok(payload));
+    }
 }
 
 #[test]

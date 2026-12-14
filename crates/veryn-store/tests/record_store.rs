@@ -180,12 +180,12 @@ fn get_or_rebuild_computes_once_then_hits() {
         calls += 1;
         b"computed".to_vec()
     });
-    assert_eq!(first, Ok(b"computed".to_vec()));
+    assert_eq!(first, (b"computed".to_vec(), Ok(())));
     let second = store.get_or_rebuild(&key("k"), || {
         calls += 1;
         b"never used".to_vec()
     });
-    assert_eq!(second, Ok(b"computed".to_vec()));
+    assert_eq!(second, (b"computed".to_vec(), Ok(())));
     assert_eq!(calls, 1);
 }
 
@@ -204,7 +204,7 @@ fn a_corrupt_record_is_rebuilt_and_the_next_read_hits() {
         Lookup::Invalid(InvalidReason::PayloadDigestMismatch)
     );
     let rebuilt = store.get_or_rebuild(&key("k"), || b"good payload".to_vec());
-    assert_eq!(rebuilt, Ok(b"good payload".to_vec()));
+    assert_eq!(rebuilt, (b"good payload".to_vec(), Ok(())));
     assert_eq!(store.get(&key("k")), Lookup::Hit(b"good payload".to_vec()));
 }
 
@@ -220,7 +220,7 @@ fn an_analyzer_version_skew_is_a_rebuild_not_an_error() {
         Lookup::Invalid(InvalidReason::AnalyzerVersionSkew)
     );
     let rebuilt = new.get_or_rebuild(&key("k"), || b"new result".to_vec());
-    assert_eq!(rebuilt, Ok(b"new result".to_vec()));
+    assert_eq!(rebuilt, (b"new result".to_vec(), Ok(())));
     assert_eq!(new.get(&key("k")), Lookup::Hit(b"new result".to_vec()));
     // The skew is symmetric: the old build does not trust the new record either.
     assert_eq!(
@@ -245,7 +245,7 @@ fn a_schema_skew_is_a_rebuild_not_an_error() {
     );
     assert_eq!(
         store.get_or_rebuild(&key("k"), || b"result".to_vec()),
-        Ok(b"result".to_vec())
+        (b"result".to_vec(), Ok(()))
     );
     assert_eq!(store.get(&key("k")), Lookup::Hit(b"result".to_vec()));
 }
@@ -382,10 +382,56 @@ fn a_root_that_is_a_file_is_an_error() {
     let dir = TempDir::new("rootfile");
     let file = dir.path().join("not-a-dir");
     fs::write(&file, b"").unwrap();
+    assert_eq!(
+        Store::open(&file, version("v")).err(),
+        Some(StoreError::RootNotDirectory)
+    );
+    // Nothing was created beside or inside it.
+    assert_eq!(fs::read(&file).unwrap(), b"");
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+
+#[test]
+fn a_root_below_a_file_is_a_root_error() {
+    let dir = TempDir::new("rootbelowfile");
+    let file = dir.path().join("not-a-dir");
+    fs::write(&file, b"").unwrap();
     assert!(matches!(
-        Store::open(&file, version("v")),
-        Err(StoreError::Root(_) | StoreError::RootNotDirectory)
+        Store::open(&file.join("store"), version("v")),
+        Err(StoreError::Root(_))
     ));
+}
+
+#[test]
+fn a_missing_root_is_created_with_its_parents() {
+    let dir = TempDir::new("rootnew");
+    let root = dir.path().join("a").join("b");
+    let store = Store::open(&root, version("v")).unwrap();
+    store.put(&key("k"), b"v").unwrap();
+    assert_eq!(store.get(&key("k")), Lookup::Hit(b"v".to_vec()));
+}
+
+/// Two stores on one root with different analyzer versions share record paths: each
+/// overwrites the other's record and rebuilds, and neither ever reads the other's.
+#[test]
+fn two_analyzer_versions_on_one_root_overwrite_each_other_and_stay_correct() {
+    let dir = TempDir::new("pingpong");
+    let a = Store::open(dir.path(), version("1.2")).unwrap();
+    let b = Store::open(dir.path(), version("1.20")).unwrap();
+    let mut computes = 0;
+    for _ in 0..3 {
+        let (payload, stored) = a.get_or_rebuild(&key("k"), || {
+            computes += 1;
+            b"from a".to_vec()
+        });
+        assert_eq!((payload, stored), (b"from a".to_vec(), Ok(())));
+        let (payload, stored) = b.get_or_rebuild(&key("k"), || {
+            computes += 1;
+            b"from b".to_vec()
+        });
+        assert_eq!((payload, stored), (b"from b".to_vec(), Ok(())));
+    }
+    assert_eq!(computes, 6);
 }
 
 #[test]
