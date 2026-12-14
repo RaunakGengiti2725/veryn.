@@ -1,0 +1,212 @@
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::Path;
+
+use super::bindings::{self, Bindings};
+use super::catalog::{self, Catalog, Expected};
+use super::mutations::Corpus;
+use super::oxc;
+use super::results::{self, Frontend, Lane, Observation, Outcome, State};
+use super::score::{
+    ExpectedVerdict, ObservedOutcome, RunMeta, ScoreRow, ScoreSummary, first_disagreement_line,
+    render_raw_tsv, render_s1_line, render_s2_line, score_rows,
+};
+use super::shared;
+
+// Copied from tests/conformance.rs::CORPUS
+pub const CORPUS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/conformance");
+
+// Copied from tests/conformance.rs::OXC
+const OXC: Lane = Lane {
+    frontend: Frontend::Oxc,
+    grammar: "typescript",
+};
+
+// Copied from tests/conformance.rs::load_corpus
+pub fn load_corpus() -> Corpus {
+    let mut corpus = Corpus::new();
+    let mut stack = vec![Path::new(CORPUS).to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        for item in fs::read_dir(&dir).expect("read corpus directory") {
+            let path = item.expect("corpus entry").path();
+            if path.is_dir() {
+                stack.push(path);
+                continue;
+            }
+            let rel = path
+                .strip_prefix(CORPUS)
+                .expect("corpus-relative path")
+                .components()
+                .map(|c| c.as_os_str().to_str().expect("UTF-8 path").to_owned())
+                .collect::<Vec<_>>()
+                .join("/");
+            corpus.insert(rel, fs::read(&path).expect("read corpus file"));
+        }
+    }
+    corpus
+}
+
+// Copied from tests/conformance.rs::check (without the catalog digest pin)
+pub fn check(corpus: &Corpus) -> Result<(Catalog, Vec<Bindings>), String> {
+    let scenarios = corpus
+        .get("scenarios.toml")
+        .ok_or("missing path \"scenarios.toml\" in the corpus")?;
+    let text = std::str::from_utf8(scenarios).map_err(|e| format!("scenarios.toml: {e}"))?;
+    let catalog = catalog::parse(text)?;
+    let bound = bindings::parse_corpus(corpus, &catalog)?;
+    Ok((catalog, bound))
+}
+
+// Copied from tests/conformance.rs::oxc_observations (direct without OnceLock)
+fn oxc_observations(corpus: &Corpus, catalog: &Catalog, bound: &[Bindings]) -> Vec<Observation> {
+    let ids: Vec<&str> = catalog.sorted_ids().collect();
+    oxc::observe(corpus, bound, &ids)
+}
+
+// Copied from tests/conformance.rs::shared_observations (direct without OnceLock)
+fn shared_observations(corpus: &Corpus, catalog: &Catalog, bound: &[Bindings]) -> Vec<Observation> {
+    let ids: Vec<&str> = catalog.sorted_ids().collect();
+    shared::observe(corpus, bound, &ids)
+}
+
+// Copied from tests/conformance.rs::shared_lanes
+fn shared_lanes() -> Vec<Lane> {
+    shared::LANES.iter().map(|s| s.lane).collect()
+}
+
+// Copied from tests/conformance.rs::measured
+fn measured(
+    catalog: &Catalog,
+    bound: &[Bindings],
+    oxc: Vec<Observation>,
+    shared: Vec<Observation>,
+) -> Vec<Observation> {
+    let replaced = shared_lanes();
+    results::inventory(catalog, bound)
+        .into_iter()
+        .filter(|o| o.lane != OXC && !replaced.contains(&o.lane))
+        .chain(oxc)
+        .chain(shared)
+        .collect()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PipelineError {
+    MatrixDisagreement { line: usize },
+    Other(String),
+}
+
+impl std::fmt::Display for PipelineError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::MatrixDisagreement { line } => write!(f, "matrix disagreement at line {line}"),
+            Self::Other(msg) => f.write_str(msg),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct PipelineOutput {
+    pub s1_line: String,
+    pub s2_line: String,
+    pub raw_tsv: String,
+    pub rows: Vec<ScoreRow>,
+    pub summary: ScoreSummary,
+    pub lanes: usize,
+    pub scenarios: usize,
+    pub exit_code: i32,
+}
+
+fn map_expected(e: Expected) -> ExpectedVerdict {
+    match e {
+        Expected::EstablishedUnderModel => ExpectedVerdict::EstablishedUnderModel,
+        Expected::StaticCandidate => ExpectedVerdict::StaticCandidate,
+        Expected::Unknown => ExpectedVerdict::Unknown,
+    }
+}
+
+pub fn run_pipeline(
+    corpus: &Corpus,
+    matrix_bytes: &[u8],
+    meta_template: &RunMeta,
+) -> Result<PipelineOutput, PipelineError> {
+    let (catalog, bound) = check(corpus).map_err(PipelineError::Other)?;
+    let oxc_obs = oxc_observations(corpus, &catalog, &bound);
+    let shared_obs = shared_observations(corpus, &catalog, &bound);
+    let observations = measured(&catalog, &bound, oxc_obs, shared_obs);
+
+    let evaluated =
+        results::evaluate(&catalog, &bound, &observations).map_err(PipelineError::Other)?;
+    let rendered = results::render(&evaluated);
+    if let Some(line) = first_disagreement_line(matrix_bytes, rendered.as_bytes()) {
+        return Err(PipelineError::MatrixDisagreement { line });
+    }
+
+    let state_by_key: BTreeMap<(Lane, &str), State> = evaluated
+        .iter()
+        .map(|r| ((r.lane, r.id.as_str()), r.state))
+        .collect();
+    let obs_by_key: BTreeMap<(Lane, &str), &Observation> = observations
+        .iter()
+        .map(|o| ((o.lane, o.id.as_str()), o))
+        .collect();
+
+    let all_lanes = results::lanes();
+    let lane_names: Vec<String> = all_lanes.iter().map(|l| l.name()).collect();
+    let scenario_ids: Vec<&str> = catalog.sorted_ids().collect();
+
+    let mut rows = Vec::with_capacity(all_lanes.len() * scenario_ids.len());
+    for lane in &all_lanes {
+        let lane_name = lane.name();
+        for &id in &scenario_ids {
+            let scenario = catalog
+                .get(id)
+                .ok_or_else(|| PipelineError::Other(format!("missing scenario {id}")))?;
+            let obs = obs_by_key.get(&(*lane, id)).ok_or_else(|| {
+                PipelineError::Other(format!("missing observation {lane_name} {id}"))
+            })?;
+            let state = state_by_key
+                .get(&(*lane, id))
+                .copied()
+                .ok_or_else(|| PipelineError::Other(format!("missing state {lane_name} {id}")))?;
+            let observed = match &obs.outcome {
+                Outcome::NotRun(_) => ObservedOutcome::NotRun,
+                Outcome::Unsupported(_) => ObservedOutcome::Unsupported,
+                Outcome::Reported(report) => ObservedOutcome::Reported {
+                    verdict: report.verdict,
+                    causes: report.causes.clone(),
+                },
+            };
+            rows.push(ScoreRow {
+                lane: lane_name.clone(),
+                scenario: id.to_owned(),
+                expected: map_expected(scenario.expected),
+                observed,
+                conformance_state: state.as_str(),
+            });
+        }
+    }
+
+    let matrix_blake3 = blake3::hash(matrix_bytes).to_hex().to_string();
+    let mut meta = meta_template.clone();
+    meta.lanes = all_lanes.len();
+    meta.scenarios = scenario_ids.len();
+    meta.matrix_blake3 = matrix_blake3;
+
+    let summary = score_rows(&lane_names, &rows, meta.z);
+    let s1_line = render_s1_line(&meta, &summary.s1);
+    let s2_line = render_s2_line(&meta, &summary.s2);
+    let raw_tsv = render_raw_tsv(&rows);
+    let exit_code = summary.exit_code;
+
+    Ok(PipelineOutput {
+        s1_line,
+        s2_line,
+        raw_tsv,
+        rows,
+        summary,
+        lanes: meta.lanes,
+        scenarios: meta.scenarios,
+        exit_code,
+    })
+}
