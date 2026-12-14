@@ -148,21 +148,20 @@
 //!
 //! # Event sources
 //!
-//! A source is anything that implements [`ChangeSource`]. This step ships
-//! [`QueueSource`], a bounded in-memory queue: tests script it, and an operating-system
-//! backend could fill it from its callback, behind a lock of its own. With no source at all the watcher is the
-//! polling baseline: it stays `Unknown`, and every reconcile is a full rescan. That
-//! needs no dependency and is always available.
+//! A source is anything that implements [`ChangeSource`]:
+//! - [`NotifySource`] watches the root through the operating system (FSEvents on
+//!   macOS, inotify on Linux, `ReadDirectoryChangesW` on Windows) by way of the
+//!   `notify` crate. Its module docs say what each backend reports when it loses
+//!   events and what it cannot see at all.
+//! - [`QueueSource`] is a bounded in-memory queue: tests script it, and
+//!   `NotifySource` is one behind a lock.
+//! - With no source at all the watcher is the polling baseline: it stays `Unknown`,
+//!   and every reconcile is a full rescan. That is always available.
 //!
-//! No operating-system backend is included. What was examined (December 2026):
-//! - `notify` 9.0.0 (declared MSRV 1.91, builds on Rust 1.98.0). It always depends on
-//!   `xxhash-rust` (BSL-1.0), and on Linux on `inotify` and `inotify-sys` (ISC). Neither
-//!   licence is on this workspace's allow list. Every backend runs its own thread, and
-//!   events arrive through a callback or channel, so a test of it waits on real time.
-//!   The macOS backend binds the FSEvents C API through `objc2-core-services`. Lost
-//!   events are reported as an event flagged for rescan on FSEvents (`MustScanSubDirs`,
-//!   user or kernel dropped), inotify (`IN_Q_OVERFLOW`) and Windows; the kqueue backend
-//!   reports none. That flag maps to [`SourceEvent::Overflow`].
+//! What else was examined (December 2026):
+//! - `notify` 9.0.0 always depends on `xxhash-rust` (BSL-1.0), which is not on this
+//!   workspace's licence allow list. 8.2.2 does not; on Linux it needs `inotify` and
+//!   `inotify-sys` (ISC), which the allow list gained for it.
 //! - `watchman_client` 0.9.0 requires `tokio` with all features, which Tier-0 forbids,
 //!   and needs a Watchman server that is not installed by default.
 //! - Git's builtin fsmonitor daemon. A repository's `core.fsmonitor` may name a program,
@@ -170,17 +169,16 @@
 //!   it off for every git command. Using the daemon would mean starting it ourselves
 //!   and writing to the repository, and git's documentation of `core.fsmonitor` (git
 //!   2.54) lists only Windows and macOS as supported platforms.
-//!
-//! A backend can be added behind [`ChangeSource`] without touching the core once one
-//! passes the licence check or is written against the system API directly.
 
 mod changes;
+mod notify_source;
 mod refresh;
 mod reliability;
 mod source;
 mod watcher;
 
 pub use changes::{Change, ChangeSet};
+pub use notify_source::{DEFAULT_QUEUE_EVENTS, NotifyError, NotifySource};
 pub use reliability::{DegradedReason, Reliability, UnknownReason};
 pub use source::{ChangeSource, QueueSource, Sequenced, SourceEvent};
 pub use watcher::{MAX_PATH_BYTES, PathRejected, Reconciled, Scan, WatchLimits, Watcher};
