@@ -23,6 +23,7 @@ harness = false
 serde_json.workspace = true
 veryn-core.workspace = true
 veryn-lang.workspace = true
+veryn-render.workspace = true
 veryn-store.workspace = true
 veryn-verify.workspace = true
 
