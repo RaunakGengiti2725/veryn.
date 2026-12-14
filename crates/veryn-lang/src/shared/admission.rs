@@ -45,6 +45,8 @@ pub(super) fn production(g: Grammar, r: &Rule) -> bool {
                 Transparent,
                 "lexical_declaration" | "variable_declaration"
             )
+            | (Javascript, Not, "unary_expression")
+            | (Php, Not, "unary_op_expression")
             | (Go | Javascript, Call, "call_expression")
             | (Java, Call, "method_invocation")
             | (Csharp, Call, "invocation_expression")
@@ -91,6 +93,7 @@ pub(super) fn production(g: Grammar, r: &Rule) -> bool {
 pub(super) fn operands(g: Grammar, r: &Rule, hook: Option<&Hook>) -> Result<(), &'static str> {
     use Role::*;
     let fields: &[Field] = match (g, r.kind, r.node) {
+        (Javascript | Php, Kind::Not, _) => &[("argument", Value, true)],
         (Go | Csharp | Javascript | Php, Kind::Call, _) => {
             &[("function", Callee, true), ("arguments", Arguments, true)]
         }
