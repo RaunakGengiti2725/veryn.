@@ -17,7 +17,7 @@ use veryn_core::id::ContentDigest;
 const ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures");
 
 /// Every fixture directory under `fixtures/sql/`, in sorted order.
-const FIXTURES: [&str; 15] = [
+const FIXTURES: [&str; 17] = [
     "sql_delete_correct",
     "sql_delete_wrong",
     "sql_dialect_mismatch",
@@ -28,6 +28,8 @@ const FIXTURES: [&str; 15] = [
     "sql_insert_without_parent",
     "sql_insert_wrong_parent",
     "sql_mixed_styles",
+    "sql_select_clauses_guarded",
+    "sql_select_clauses_wrong_row",
     "sql_select_for_update",
     "sql_styles",
     "sql_update_from_and_cte",
@@ -221,6 +223,19 @@ fn sql_insert_returning_checks_parent_key() {
 }
 
 // 4. Row locks.
+
+#[test]
+fn sql_select_clauses_guarded_establishes() {
+    expect("sql_select_clauses_guarded", &[(6, "readGuarded", PROOF)]);
+}
+
+#[test]
+fn sql_select_clauses_wrong_row_is_candidate() {
+    expect(
+        "sql_select_clauses_wrong_row",
+        &[(6, "readWrongRow", CANDIDATE)],
+    );
+}
 
 #[test]
 fn sql_select_for_update_binds_like_select() {

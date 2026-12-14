@@ -323,11 +323,43 @@ fn py_typed_except_dispatch() {
         f.blocks()[4].terminator(),
         &Terminator::Throw(Operand::Local(*payload))
     );
-    try_gap(Python, "def run():\n try: a()\n except KeyError: return");
-    try_gap(
-        Python,
+    // A type name that is not a local (a builtin or an import) is read only
+    // by the two-way match: it gets an infallible opaque token, while the
+    // payload and the match stay fallible Unsupported instructions.
+    for s in [
+        "def run():\n try: a()\n except KeyError: return",
         "from docflow.auth import AccessDenied\ndef run():\n try: a()\n except AccessDenied: return",
-    );
+    ] {
+        let f = py(s);
+        graph(&f, &[&[2, 1], &[3, 4], &[5], &[], &[], &[]]);
+        let [
+            Instr::Unsupported {
+                dst: Some(payload),
+                reason: UnsupportedReason::ExceptionHandling,
+                ..
+            },
+            Instr::Alloc {
+                dst: ty,
+                kind: AllocKind::Object,
+            },
+            Instr::Unsupported {
+                dst: Some(m),
+                reason: UnsupportedReason::ExceptionHandling,
+                operands,
+            },
+        ] = f.blocks()[1].instrs()
+        else {
+            panic!("{f}")
+        };
+        assert_eq!(operands, &[Operand::Local(*ty)]);
+        assert!(
+            matches!(f.blocks()[1].terminator(),Terminator::Branch{cond:Operand::Local(c),..} if c==m)
+        );
+        assert_eq!(
+            f.blocks()[4].terminator(),
+            &Terminator::Throw(Operand::Local(*payload))
+        );
+    }
 }
 #[test]
 fn py_except_chain_order() {
@@ -584,13 +616,10 @@ fn py_unresolved_type_marker_is_inert() {
             "{prefix}from m import check\ndef f(x):\n try: # eval\n  raise x\n except {ty}: return\ndef h(): check()"
         );
         let u = unit(Python, "", &s);
-        let problem = u.gaps.iter().find(|x| x.owner == Some(0)).unwrap();
-        assert_eq!(problem.cause, UnknownCause::UnsupportedConstruct);
-        assert_eq!(problem.location.offset, s.find("try").unwrap());
-        assert_eq!(
-            u.inventory.mapped.operations[problem.operation.unwrap()].kind,
-            veryn_lang::shared::Kind::Try
-        );
+        // The non-local handler type now lowers (opaque type token), so the
+        // marker comment leaves no gap at all in f.
+        assert!(u.gaps.iter().all(|x| x.owner != Some(0)), "{:?}", u.gaps);
+        assert!(u.bodies.iter().any(|b| b.owner == Some(0)));
         resolved(
             &u,
             0,

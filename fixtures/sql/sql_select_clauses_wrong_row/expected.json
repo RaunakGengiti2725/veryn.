@@ -1,0 +1,128 @@
+{
+  "schema": "veryn.analysis/0",
+  "analyzer": {
+    "name": "veryn-cold",
+    "version": "0.0.0",
+    "ir_version": 2,
+    "deps": {
+      "oxc": "0.162.0"
+    }
+  },
+  "inputs": {
+    "snapshot": "b3:71ac85a66ddf47dfcbf39aa2a16591a997b7514cd383a9b5fcaeec707b960955",
+    "parser_ir_version": 2,
+    "resolver_config_hash": "none",
+    "package_resolution_hash": "none",
+    "framework_pack_versions": [],
+    "policy_version": "b3:832c870a2e7b2794ceccfeff4b03602d4ece2f466bd76060807f8fe16637c868",
+    "rule_versions": [
+      "perm-dataflow/0"
+    ],
+    "bounds": {
+      "max_transfers_per_fn": 100000,
+      "max_dm_states": 64,
+      "max_scc_iters": 64,
+      "depth_cap": 64,
+      "vn_max_rounds": 64,
+      "prescan_max_bytes": 2097152,
+      "prescan_max_depth": 1024,
+      "prescan_max_tokens": 2049
+    }
+  },
+  "obligations": [
+    {
+      "id": "b3:64798145d4bf089ad0df96cc89b5cbda72cf0bbf9831131258799aba8cd78ebb",
+      "stable_requirement": {
+        "pred": "Allowed",
+        "action": "read",
+        "principal_role": "param:0",
+        "resource_binding": "sql-key:documents.id<-$1"
+      },
+      "requirement": {
+        "pred": "Allowed",
+        "principal": "u#0",
+        "action": "read",
+        "resource": "otherId#0",
+        "candidates": [
+          "otherId#0"
+        ]
+      },
+      "slice_root": {
+        "repo_path": "src/main.ts",
+        "qualified_symbol": "readWrongRow",
+        "disambiguator": 0
+      },
+      "site": {
+        "kind": "sink",
+        "callee_hint": "query",
+        "ordinal": 0,
+        "at": "src/main.ts:6:9"
+      },
+      "state": {
+        "Resolved": "StaticCandidate"
+      },
+      "evidence": [
+        {
+          "id": "b3:eb7cf3d4a13ec7bc71d52506781aef94f4d0c85b554500ae04bc5d865a33075b",
+          "obligation": "b3:64798145d4bf089ad0df96cc89b5cbda72cf0bbf9831131258799aba8cd78ebb",
+          "class": "StaticCandidate",
+          "checker": "perm-dataflow/0",
+          "inputs_digest": "b3:96eb24977834108992076e289aa005fc3208163762abbf03f23e33975f760154",
+          "assumptions": [],
+          "assumption_checks": {},
+          "bounds": null,
+          "witness_extent": null,
+          "witness_trace": null,
+          "coverage": "None",
+          "fact_origins": [],
+          "path_witness": {
+            "steps": [
+              {
+                "at": "src/main.ts:6:9",
+                "note": "no derivation for otherId#0"
+              }
+            ]
+          },
+          "near_misses": [
+            {
+              "at": "src/main.ts:5:3",
+              "guard": {
+                "function": {
+                  "repo_path": "src/main.ts",
+                  "qualified_symbol": "readWrongRow",
+                  "disambiguator": 0
+                },
+                "kind": "guard",
+                "callee_hint": "reader",
+                "ordinal": 0
+              },
+              "covers": "docId#0"
+            }
+          ],
+          "unknown_causes": []
+        }
+      ],
+      "taints": []
+    }
+  ],
+  "functions": [
+    {
+      "key": {
+        "repo_path": "src/main.ts",
+        "qualified_symbol": "readWrongRow",
+        "disambiguator": 0
+      },
+      "coverage": "Complete"
+    }
+  ],
+  "coverage": {
+    "files": [
+      "src/main.ts"
+    ],
+    "skipped_files": [],
+    "excluded_dirs": [],
+    "unmodeled_sinks": [],
+    "unknown_functions": []
+  },
+  "unknowns": []
+}

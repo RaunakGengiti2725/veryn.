@@ -344,24 +344,70 @@ fn bind<'a>(
         _ => value,
     };
     candidates.insert(resource);
+    let mut partners = BTreeSet::new();
     for fact in state.facts.keys() {
         if fact.predicate == PredicateKind::Equal
             && let [Value(a), Value(b)] = fact.args.as_slice()
         {
             if *a == resource {
-                candidates.insert(*b);
+                partners.insert(*b);
             }
             if *b == resource {
-                candidates.insert(*a);
+                partners.insert(*a);
             }
         }
     }
+    // A row whose entry key projection is MUST-equal to the SQL key is a
+    // resource candidate, as the key's own base is above, provided nothing in
+    // the function can change that row's key (see `row_key_is_stable`). One
+    // step only: no second hop over Equal and no Argument resources.
+    if let Resource::SqlKey { column, .. } = &sink.resource {
+        for &partner in &partners {
+            if let Some(ValueKey::Proj {
+                base,
+                field,
+                epoch: crate::vn::Epoch::Entry,
+            }) = vn.value_key(partner)
+                && field.as_str() == column
+                && row_key_is_stable(cx.function, vn, *base, field)
+            {
+                candidates.insert(*base);
+            }
+        }
+    }
+    candidates.extend(partners);
     Some(Goal {
         read: (at, local),
         principal,
         resource,
         candidates,
         action: &sink.action,
+    })
+}
+
+/// Whether no instruction of the function can change `base.field`: none
+/// clobbers `base` and none writes `(base, field)`. This is the event
+/// predicate that retires a current projection in the transfer
+/// (`clobbered` or `field_writes`), applied to every reachable instruction
+/// rather than to one path, so it over-approximates the writes on any path to
+/// the sink. It does not depend on the policy's Equal invalidation triggers.
+fn row_key_is_stable(
+    function: &FunctionIr,
+    vn: &ValueNumbering,
+    base: ValueId,
+    field: &Field,
+) -> bool {
+    vn.cfg().rpo().iter().all(|&block| {
+        (0..function.blocks()[block.index()].instrs().len()).all(|index| {
+            let at = InstrRef {
+                block,
+                index: index as u32,
+            };
+            vn.instr(at).is_none_or(|events| {
+                !events.clobbered.contains(&base)
+                    && !events.field_writes.contains(&(base, field.clone()))
+            })
+        })
     })
 }
 
