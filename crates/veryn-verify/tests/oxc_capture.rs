@@ -247,7 +247,7 @@ fn capture_reads_never_equal() {
             .filter_map(|i| match i {
                 Instr::Unsupported {
                     dst: Some(dst),
-                    reason: UnsupportedReason::Expression,
+                    reason: UnsupportedReason::CapturedRead,
                     operands,
                 } if operands.is_empty() => Some(*dst),
                 _ => None,

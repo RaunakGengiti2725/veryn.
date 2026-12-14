@@ -466,7 +466,8 @@ impl Display for TerminatorText<'_> {
     }
 }
 
-/// The printed name of an unsupported reason: the variant name.
+/// The printed name of an unsupported reason: the variant name, except that a captured
+/// read prints as the `Expression` it refines, so no rendered text changes.
 pub fn reason_text(reason: UnsupportedReason) -> &'static str {
     match reason {
         UnsupportedReason::ComputedCallee => "ComputedCallee",
@@ -480,7 +481,7 @@ pub fn reason_text(reason: UnsupportedReason) -> &'static str {
         UnsupportedReason::Generator => "Generator",
         UnsupportedReason::DynamicCode => "DynamicCode",
         UnsupportedReason::ControlFlow => "ControlFlow",
-        UnsupportedReason::Expression => "Expression",
+        UnsupportedReason::Expression | UnsupportedReason::CapturedRead => "Expression",
     }
 }
 
