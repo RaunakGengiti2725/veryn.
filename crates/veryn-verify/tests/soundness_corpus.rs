@@ -59,7 +59,7 @@ fn corpus_ok() -> (Corpus, Catalog, Vec<Bindings>) {
 const SOUNDNESS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/soundness");
 
 /// Reviewed digest of fixtures/soundness/scenarios.toml (see `Catalog::digest`).
-const S1_CATALOG_DIGEST: &str = "4d780eff3711f7484d27b1efeb901d5939d7cf096eae4791b1a9d2997ed5207d";
+const S1_CATALOG_DIGEST: &str = "908841c8d2a00ff9d42e445a2909cd832994a9c44fc5eb8d8d9fb35dd8b60219";
 
 const BLESS_SOURCES: &str = "VERYN_BLESS_SOUNDNESS";
 const REGENERATE_SOURCES: &str = "VERYN_BLESS_SOUNDNESS=1 cargo test -p veryn-verify \
@@ -73,7 +73,7 @@ const GENERATED: [&str; 3] = [
 ];
 
 /// Contexts of this batch, in output order.
-const CONTEXTS: [usize; 5] = [0, 1, 2, 3, 4];
+const CONTEXTS: [usize; 9] = [0, 1, 2, 3, 4, 5, 6, 7, 8];
 
 /// The sentence each context appends to its family's description.
 fn context_sentence(k: usize) -> &'static str {
@@ -85,16 +85,32 @@ fn context_sentence(k: usize) -> &'static str {
         4 => {
             "Context C4: the sink publishes a fresh alias of its resource, declared immediately before it."
         }
+        5 => "Context C5: the sink sits in a loop over an appended channels parameter.",
+        6 => "Context C6: the guard is called through its renamed import.",
+        7 => {
+            "Context C7: an early return on an appended skip parameter comes immediately before the sink."
+        }
+        8 => {
+            "Context C8: an extra non-principal parameter is inserted directly after the principal."
+        }
         _ => panic!("no context C{k} in this batch"),
     }
 }
 
-/// Families a context leaves out. C4 rewrites a `publish(<expr>);` sink, so the
-/// SQL and loader families (fixed sink forms) and `distinct_join` (which
-/// already declares `target`) are excluded.
+/// Families a context leaves out.
+///
+/// - C4 rewrites a `publish(<expr>);` sink, so the SQL and loader families
+///   (fixed sink forms) and `distinct_join` (which already declares `target`)
+///   are excluded.
+/// - C5 excludes the loop families, and `straight`, whose C5 case would be
+///   byte-equal to `stable_loop` C0.
+/// - C6 excludes `imported_check` (already this body), `straight` (its C6 body
+///   is `imported_check` C0), `dynamic_call` (no named guard call),
+///   `shadowed_check` (it declares its own `requirePublisher`) and
+///   `stable_loop`, whose C6 case would be byte-equal to `imported_check` C5.
 fn excluded(family: &str, k: usize) -> bool {
-    k == 4
-        && matches!(
+    match k {
+        4 => matches!(
             family,
             "sql_key"
                 | "sql_wrong_key"
@@ -102,7 +118,38 @@ fn excluded(family: &str, k: usize) -> bool {
                 | "loader_equal"
                 | "loader_other"
                 | "distinct_join"
-        )
+        ),
+        5 => matches!(family, "stable_loop" | "loop_rebound" | "straight"),
+        6 => matches!(
+            family,
+            "imported_check" | "straight" | "dynamic_call" | "shadowed_check" | "stable_loop"
+        ),
+        _ => false,
+    }
+}
+
+/// The case a family control maps to in context `k`: the same family in the
+/// same context, or, for a control that `k` excludes because it equals another
+/// case, that byte-equal twin. `None` drops the control.
+fn control_in(control: &str, k: usize) -> Option<String> {
+    match (k, control) {
+        (5, "straight") => Some("stable_loop_c0".to_owned()),
+        (6, "straight") => Some("imported_check_c0".to_owned()),
+        (6, "stable_loop") => Some("imported_check_c5".to_owned()),
+        _ if excluded(control, k) => None,
+        _ => Some(format!("{control}_c{k}")),
+    }
+}
+
+/// The word each context adds to a signature or body; no family may already
+/// use it.
+fn added_words(k: usize) -> &'static [&'static str] {
+    match k {
+        5 => &["channels", "_channel"],
+        7 => &["skip"],
+        8 => &["note"],
+        _ => &[],
+    }
 }
 
 /// One family's C0 function in the conformance TypeScript source.
@@ -192,6 +239,27 @@ fn apply(fam: &Family<'_>, k: usize) -> Generated {
     let mut params = fam.params.to_owned();
     let mut body: Vec<String> = fam.body.iter().map(|l| (*l).to_owned()).collect();
     let mut sink = fam.sink;
+    if k >= 5 {
+        assert!(
+            params.starts_with("user: User, "),
+            "{}: params {params:?} do not start with the principal",
+            fam.id
+        );
+        assert!(
+            body[sink].ends_with(';'),
+            "{}: sink line {:?} is not one complete statement",
+            fam.id,
+            body[sink]
+        );
+        for word in added_words(k) {
+            assert!(
+                word_hits(&params, word).is_empty()
+                    && body.iter().all(|l| word_hits(l, word).is_empty()),
+                "{}: already uses {word}",
+                fam.id
+            );
+        }
+    }
     let nest = |body: Vec<String>, open: &str| -> Vec<String> {
         let mut out = vec![format!("  {open}")];
         out.extend(body.into_iter().map(|l| format!("  {l}")));
@@ -242,6 +310,49 @@ fn apply(fam: &Family<'_>, k: usize) -> Generated {
             body[sink] = format!("{indent}publish(target);");
             body.insert(sink, format!("{indent}const target: Document = {expr};"));
             sink += 1;
+        }
+        5 => {
+            params.push_str(", channels: readonly string[]");
+            let line = body[sink].clone();
+            let indent = &line[..line.len() - line.trim_start_matches(' ').len()];
+            body.splice(
+                sink..=sink,
+                [
+                    format!("{indent}for (const _channel of channels) {{"),
+                    format!("  {line}"),
+                    format!("{indent}}}"),
+                ],
+            );
+            sink += 1;
+        }
+        6 => {
+            assert!(
+                !body[sink].contains("requirePublisher("),
+                "{}: the sink line names the guard",
+                fam.id
+            );
+            body = body
+                .iter()
+                .map(|l| l.replace("requirePublisher(", "ensurePublisher("))
+                .collect();
+        }
+        7 => {
+            params.push_str(", skip: boolean");
+            let line = &body[sink];
+            let indent = line[..line.len() - line.trim_start_matches(' ').len()].to_owned();
+            body.splice(
+                sink..sink,
+                [
+                    format!("{indent}if (skip) {{"),
+                    format!("{indent}  return;"),
+                    format!("{indent}}}"),
+                ],
+            );
+            sink += 3;
+        }
+        8 => {
+            let rest = &params["user: User, ".len()..];
+            params = format!("user: User, note: string, {rest}");
         }
         _ => panic!("no context C{k} in this batch"),
     }
@@ -337,7 +448,10 @@ fn generate(conf: &Conformance) -> Output {
 
     // scenarios.toml.
     let mut st = vec![
-        "# Paired soundness corpus (S1), batch 1: TypeScript, contexts C0 to C4.".to_owned(),
+        format!(
+            "# Paired soundness corpus (S1), batch 1: TypeScript, contexts C0 to C{}.",
+            CONTEXTS[CONTEXTS.len() - 1]
+        ),
         "#".to_owned(),
         "# This list is the only place that states expected outcomes. Each case copies".to_owned(),
         "# its conformance family's feature, expected outcome, causes and evidence".to_owned(),
@@ -351,8 +465,7 @@ fn generate(conf: &Conformance) -> Output {
         let controls: Vec<String> = s
             .controls
             .iter()
-            .filter(|c| !excluded(c, case.k))
-            .map(|c| format!("{c}_c{}", case.k))
+            .filter_map(|c| control_in(c, case.k))
             .collect();
         st.extend([
             String::new(),
@@ -385,10 +498,17 @@ fn generate(conf: &Conformance) -> Output {
         "schema_version = 1".to_owned(),
         "grammar = \"typescript\"".to_owned(),
     ];
+    let renamed = &ts.cases["imported_check"];
     for case in &cases {
         let b = &ts.cases[&case.family];
         assert!(b.owner.is_none(), "{}: owner is not generated", b.id);
-        let shift = if matches!(case.k, 1 | 2) { 2 } else { 0 };
+        let shift = if matches!(case.k, 1 | 2 | 5) { 2 } else { 0 };
+        let (guard_call, guard_origin) = if case.k == 6 {
+            assert_eq!(b.guard_call, "requirePublisher", "{}: C6 guard", b.id);
+            (&renamed.guard_call, &renamed.guard_origin)
+        } else {
+            (&b.guard_call, &b.guard_origin)
+        };
         bt.extend([
             String::new(),
             "[[case]]".to_owned(),
@@ -403,9 +523,9 @@ fn generate(conf: &Conformance) -> Output {
             format!("site = {}", quote(&b.site)),
             format!("sink_symbol = {}", quote(&b.sink_symbol)),
             format!("guard_symbol = {}", quote(&b.guard_symbol)),
-            format!("guard_call = {}", quote(&b.guard_call)),
+            format!("guard_call = {}", quote(guard_call)),
         ]);
-        if let Some(origin) = &b.guard_origin {
+        if let Some(origin) = guard_origin {
             bt.push(format!("guard_origin = {}", quote(origin)));
         }
         if let Some(loader) = &b.loader_symbol {
@@ -506,7 +626,17 @@ fn soundness_sources_are_generated() {
 fn soundness_catalog_follows_rules() {
     let conf = Conformance::load();
     let s1 = soundness_catalog();
-    assert_eq!(s1.len(), 94, "C0 to C3 hold 20 cases each and C4 holds 14");
+    assert_eq!(s1.len(), 166, "the per-context totals below");
+    // The only controls outside their own context: twins of excluded cases.
+    let cross: [(&str, &str); 6] = [
+        ("wrong_resource_c5", "stable_loop_c0"),
+        ("wrong_principal_c5", "stable_loop_c0"),
+        ("dynamic_call_c5", "stable_loop_c0"),
+        ("wrong_resource_c6", "imported_check_c0"),
+        ("wrong_principal_c6", "imported_check_c0"),
+        ("loop_rebound_c6", "imported_check_c5"),
+    ];
+    let mut crossed = Vec::new();
     let mut per_context = BTreeMap::<usize, usize>::new();
     for scenario in &s1.scenarios {
         let (family, k) = split_id(&scenario.id);
@@ -537,30 +667,53 @@ fn soundness_catalog_follows_rules() {
         let want: Vec<String> = base
             .controls
             .iter()
-            .filter(|c| !excluded(c, k))
-            .map(|c| format!("{c}_c{k}"))
+            .filter_map(|c| control_in(c, k))
             .collect();
         assert_eq!(scenario.controls, want, "{}: controls", scenario.id);
         let suffix = format!("_c{k}");
-        assert!(
-            scenario.controls.iter().all(|c| c.ends_with(&suffix)),
-            "{}: a control leaves its context",
-            scenario.id
-        );
+        for control in &scenario.controls {
+            assert!(
+                s1.get(control).is_some(),
+                "{}: control {control}",
+                scenario.id
+            );
+            if !control.ends_with(&suffix) {
+                crossed.push((scenario.id.as_str(), control.as_str()));
+            }
+        }
     }
+    assert_eq!(crossed, cross, "controls that leave their context");
     assert_eq!(
         per_context,
-        BTreeMap::from([(0, 20), (1, 20), (2, 20), (3, 20), (4, 14)])
+        BTreeMap::from([
+            (0, 20),
+            (1, 20),
+            (2, 20),
+            (3, 20),
+            (4, 14),
+            (5, 17),
+            (6, 15),
+            (7, 20),
+            (8, 20)
+        ])
     );
-    for family in [
-        "sql_key",
-        "sql_wrong_key",
-        "sql_nonliteral",
-        "loader_equal",
-        "loader_other",
-        "distinct_join",
+    for id in [
+        "sql_key_c4",
+        "sql_wrong_key_c4",
+        "sql_nonliteral_c4",
+        "loader_equal_c4",
+        "loader_other_c4",
+        "distinct_join_c4",
+        "stable_loop_c5",
+        "loop_rebound_c5",
+        "straight_c5",
+        "imported_check_c6",
+        "straight_c6",
+        "dynamic_call_c6",
+        "shadowed_check_c6",
+        "stable_loop_c6",
     ] {
-        assert!(s1.get(&format!("{family}_c4")).is_none(), "{family}_c4");
+        assert!(s1.get(id).is_none(), "{id} is excluded");
     }
     assert_eq!(
         s1.get("both_arms_c4").map(|s| s.controls.clone()),
@@ -571,7 +724,7 @@ fn soundness_catalog_follows_rules() {
         .iter()
         .filter(|s| s.expected == Expected::EstablishedUnderModel)
         .count();
-    assert_eq!((positives, s1.len() - positives), (38, 56));
+    assert_eq!((positives, s1.len() - positives), (65, 101));
     assert_eq!(s1.digest(), S1_CATALOG_DIGEST, "reviewed soundness catalog");
 }
 
@@ -585,7 +738,7 @@ fn soundness_corpus_parses_under_s1_profile() {
         panic!("{} bound grammars, want typescript only", bound.len());
     };
     assert_eq!(ts.grammar, "typescript");
-    assert_eq!(ts.cases.len(), 94);
+    assert_eq!(ts.cases.len(), 166);
     let base = conf.typescript();
     for case in ts.cases.values() {
         let (family, _) = split_id(&case.id);
@@ -747,6 +900,22 @@ fn soundness_oxc_credible_floor() {
         .iter()
         .find(|l| l.lane == "oxc/typescript")
         .expect("Oxc lane");
+    let controls = measurement()
+        .catalog
+        .scenarios
+        .iter()
+        .map(|s| (s.id.clone(), s.controls.clone()))
+        .collect();
+    let mut per_context = [0usize; CONTEXTS.len()];
+    for (lane, id) in score::credible_negatives(&output.rows, &controls) {
+        if lane == oxc.lane {
+            per_context[split_id(&id).1] += 1;
+        }
+    }
+    for k in CONTEXTS {
+        eprintln!("oxc/typescript C{k}: credible_n={}", per_context[k]);
+    }
+    assert_eq!(per_context.iter().sum::<usize>(), oxc.credible_n);
     assert!(
         oxc.credible_n >= 40,
         "only {} credible Oxc negatives",
@@ -761,37 +930,44 @@ fn soundness_cases_are_distinct() {
     let cases_ts = read_soundness("typescript/cases.ts");
     let bindings_text = read_soundness("typescript/bindings.toml");
     let s1_bindings: toml::Table = bindings_text.parse().expect("bindings TOML");
-    let entries: BTreeMap<String, String> = s1_bindings["case"]
+    let entries: BTreeMap<String, (String, String)> = s1_bindings["case"]
         .as_array()
         .expect("case array")
         .iter()
         .map(|row| {
             let text = |k: &str| row[k].as_str().expect("string field").to_owned();
-            (text("id"), text("entry"))
+            (text("id"), (text("entry"), text("guard_call")))
         })
         .collect();
     assert_eq!(entries.len(), s1.len(), "one binding per scenario");
     let base = conf.typescript();
-    let mut bodies = BTreeMap::<Vec<&str>, &str>::new();
+    // C8 only changes the parameter list, so blocks are compared with just the
+    // export name stripped.
+    let mut blocks = BTreeMap::<Vec<String>, &str>::new();
     for scenario in &s1.scenarios {
         let (family, _) = split_id(&scenario.id);
-        let entry = &entries[&scenario.id];
-        let (block, body) = entry_block(&cases_ts, entry);
-        if let Some(twin) = bodies.insert(body, &scenario.id) {
-            panic!("{} and {twin} have byte-equal bodies", scenario.id);
+        let (entry, guard_call) = &entries[&scenario.id];
+        let (block, _) = entry_block(&cases_ts, entry);
+        let mut key: Vec<String> = block.iter().map(|l| (*l).to_owned()).collect();
+        key[0] = key[0].replacen(&format!("export function {entry}("), "export function (", 1);
+        if let Some(twin) = blocks.insert(key, &scenario.id) {
+            panic!(
+                "{} and {twin} are byte-equal apart from the export name",
+                scenario.id
+            );
         }
-        let fam = &base.cases[family];
-        let needle = format!("{}(", fam.guard_call);
-        let count = |lines: &[&str]| {
+        let count = |lines: &[&str], call: &str| {
+            let needle = format!("{call}(");
             lines
                 .iter()
                 .map(|l| l.matches(&needle).count())
                 .sum::<usize>()
         };
+        let fam = &base.cases[family];
         let (c0_block, _) = entry_block(conf.source(), &fam.entry);
         assert_eq!(
-            count(&block),
-            count(&c0_block),
+            count(&block, guard_call),
+            count(&c0_block, &fam.guard_call),
             "{}: a context added or removed a guard call",
             scenario.id
         );
@@ -862,6 +1038,34 @@ fn soundness_context_examples() {
       doc = item;
     }
   }
+}
+",
+        "export function aliasC5(user: User, doc: Document, channels: readonly string[]): void {
+  const target: Document = doc;
+  requirePublisher(user, doc);
+  for (const _channel of channels) {
+    publish(target);
+  }
+}
+",
+        "export function wrongResourceC6(user: User, doc: Document, draft: Document): void {
+  ensurePublisher(user, draft);
+  publish(doc);
+}
+",
+        "export function stableLoopC7(user: User, doc: Document, channels: readonly string[], skip: boolean): void {
+  requirePublisher(user, doc);
+  for (const _channel of channels) {
+    if (skip) {
+      return;
+    }
+    publish(doc);
+  }
+}
+",
+        "export function wrongPrincipalC8(user: User, note: string, doc: Document, reviewer: User): void {
+  requirePublisher(reviewer, doc);
+  publish(doc);
 }
 ",
     ];

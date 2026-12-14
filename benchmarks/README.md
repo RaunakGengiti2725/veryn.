@@ -18,8 +18,8 @@ veryn checks whether a change preserves authorization behavior against a policy 
 | B1 | Language breadth | Count conformance lanes (one route plus grammar each) in each status of the generated matrix in the README. Lanes are not languages: several lanes can share one language. | lanes per matrix status | Breadth line: `crates/veryn-cli/benches/breadth.rs`. |
 
 **Corpora.** S1 measures the grammars bound in `fixtures/soundness`, listed in
-`fixtures/soundness/README.md`. The catalog contains 94 cases from 20 families
-across contexts C0 to C4. S2 measures `fixtures/conformance`.
+`fixtures/soundness/README.md`. The catalog contains 166 cases from 20 families
+across contexts C0 to C8. S2 measures `fixtures/conformance`.
 The harness fails if either corpus has a false PASS or differs from its
 reviewed matrix. Earlier runs measured both metrics on `fixtures/conformance`.
 The S1 caption identifies the corpus used for the displayed run.

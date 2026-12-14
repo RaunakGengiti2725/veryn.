@@ -595,3 +595,63 @@ impl Tree<'_> {
         }
     }
 }
+
+impl Tree<'_> {
+    // A call through an accepted import target is named by the imported
+    // binding (the called member, else the imported name), so a local alias
+    // does not change its site identity. Optional calls are never trusted
+    // targets and keep their token. Occurrence ordinals are recounted in
+    // physical order within every function whose names change.
+    pub(super) fn import_keys(&self) -> Result<Vec<veryn_core::id::SiteKey>, UnknownCause> {
+        use veryn_core::id::SiteKey;
+        let calls = &self.inventory.mapped.index.calls;
+        let mut keys: Vec<SiteKey> = calls.iter().map(|c| c.key.clone()).collect();
+        let optional = self.chains.linked_calls(self.ops);
+        let mut renamed = BTreeMap::new();
+        let mut remaining = scope::MAX_NAME_BYTES;
+        for (&i, target) in &self.proof.targets {
+            let Callee::Import {
+                imported_name,
+                member_path,
+                ..
+            } = target
+            else {
+                continue;
+            };
+            let Some(c) = self.ops[i].call else { continue };
+            if self.proof.shadowed.contains(&i) || optional.contains(&c) {
+                continue;
+            }
+            let hint = member_path.last().map_or(&**imported_name, |f| f.as_str());
+            if hint == keys[c].callee_hint() {
+                continue;
+            }
+            remaining = remaining.checked_sub(hint.len()).ok_or(UNSUPPORTED)?;
+            renamed.insert(c, hint);
+        }
+        if renamed.is_empty() {
+            return Ok(keys);
+        }
+        let touched: BTreeSet<_> = renamed
+            .keys()
+            .map(|&c| keys[c].function().clone())
+            .collect();
+        let mut ordinals: BTreeMap<(_, String), u32> = BTreeMap::new();
+        for (c, key) in keys.iter_mut().enumerate() {
+            if !touched.contains(key.function()) {
+                continue;
+            }
+            let hint = renamed
+                .get(&c)
+                .copied()
+                .unwrap_or(key.callee_hint())
+                .to_owned();
+            let ordinal = ordinals
+                .entry((key.function().clone(), hint.clone()))
+                .or_insert(0);
+            *key = SiteKey::new(key.function().clone(), key.kind(), &hint, *ordinal);
+            *ordinal += 1;
+        }
+        Ok(keys)
+    }
+}

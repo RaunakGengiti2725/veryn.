@@ -89,7 +89,7 @@ pub(super) fn lower_with(
 }
 
 fn lower_recorded(
-    inventory: scope::Inventory,
+    mut inventory: scope::Inventory,
     bytes: &[u8],
     declared_async: BTreeMap<usize, bool>,
 ) -> Result<Lowered, UnknownCause> {
@@ -197,6 +197,7 @@ fn lower_recorded(
         closures: closures::Plan::new(&inventory, source)?,
         chains: chain::Chains::new(ops, &children),
         proof: Default::default(),
+        keys: Vec::new(),
         unbound,
         ops,
         source,
@@ -204,6 +205,7 @@ fn lower_recorded(
         inventory: &inventory,
     };
     tree.prove(&mut unsafe_names);
+    tree.keys = tree.import_keys()?;
     let displaced: BTreeSet<_> = mapped
         .unsupported
         .iter()
@@ -478,6 +480,10 @@ fn lower_recorded(
         .map(|(i, _)| i)
         .collect();
     let optional_calls = tree.chains.optional_calls(ops, &sites);
+    let keys = std::mem::take(&mut tree.keys);
+    for (call, key) in inventory.mapped.index.calls.iter_mut().zip(keys) {
+        call.key = key;
+    }
     Ok(Lowered {
         inventory,
         bodies,
@@ -517,6 +523,7 @@ struct Tree<'a> {
     closures: closures::Plan,
     chains: chain::Chains,
     proof: provenance::Provenance,
+    keys: Vec<veryn_core::id::SiteKey>,
     unbound: Vec<Option<usize>>,
     ops: &'a [Operation],
     source: &'a str,
@@ -1067,9 +1074,7 @@ impl<'a> State<'a> {
             .parts(arguments, Role::Argument)
             .map(|j| self.take(j))
             .collect::<Result<Vec<_>, _>>()?;
-        let site = t.inventory.mapped.index.calls[t.ops[i].call.ok_or(UNSUPPORTED)?]
-            .key
-            .clone();
+        let site = t.keys[t.ops[i].call.ok_or(UNSUPPORTED)?].clone();
         let dst = self.builder.temp();
         self.emit(
             t,

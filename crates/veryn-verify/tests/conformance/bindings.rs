@@ -61,7 +61,7 @@ pub(super) const S1_SOURCES: [(&str, &str); 1] = [("typescript", "cases.ts")];
 #[allow(dead_code)]
 pub(super) const S1_PINS: [(&str, &str); 1] = [(
     "typescript",
-    "c236d7f7be2c3735b7e87fa8f6884c99464df7508bfed997d32c37fab4563f1c",
+    "4d16591e8eef3f163abd45abeefe6d339ff9959bb0b67d3bf478625a44b9a063",
 )];
 
 /// The paired soundness corpus.

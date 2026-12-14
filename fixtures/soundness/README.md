@@ -12,7 +12,7 @@ and applies exactly one context rule. Every case copies its family's `feature`,
 `expected`, `causes` and `evidence` exactly, so a context never changes the
 expected outcome.
 
-Only the TypeScript grammar is bound, with contexts C0 to C4. Python and TSX
+Only the TypeScript grammar is bound, with contexts C0 to C8. Python and TSX
 follow in a later batch.
 
 ## Files
@@ -45,10 +45,32 @@ stays at parameter 0.
 | C2 | Parameter `flag: boolean` is appended, and the whole body is wrapped in `if (flag) {` and `}`. |
 | C3 | Parameter `skip: boolean` is appended, and `if (skip) {`, `return;`, `}` are the first three lines of the body. |
 | C4 | `const target: Document = <resource>;` is inserted immediately before the sink line, at its indentation, and the sink becomes `publish(target);`. The `alias` family first renames its own `target` to `first`. |
+| C5 | Parameter `channels: readonly string[]` is appended, and only the sink line is wrapped in `for (const _channel of channels) {` and `}`. |
+| C6 | Every checker call `requirePublisher(` becomes `ensurePublisher(`, the renamed import of the same checker. |
+| C7 | Parameter `skip: boolean` is appended, and `if (skip) {`, `return;`, `}` are inserted immediately before the sink line, at its indentation. |
+| C8 | Parameter `note: string` is inserted directly after the principal. The body is unchanged. |
 
-C4 excludes the SQL and loader families, whose sink forms are fixed, and
-`distinct_join`, which already declares `target`. A control that a context
-excludes is dropped from that context's control list.
+Exclusions:
+
+- C4 excludes the SQL and loader families, whose sink forms are fixed, and
+  `distinct_join`, which already declares `target`.
+- C5 excludes `stable_loop` and `loop_rebound`, which are already loops, and
+  `straight`, whose C5 case would equal `stable_loop` C0.
+- C6 excludes `imported_check`, which already uses the renamed import;
+  `straight`, whose C6 case would equal `imported_check` C0; `dynamic_call`,
+  which has no named checker call; `shadowed_check`, which declares its own
+  `requirePublisher`; and `stable_loop`, whose C6 case would equal
+  `imported_check` C5.
+
+A control that a context excludes is dropped from that context's control list,
+with two substitutions. Where an excluded control equals another case, the
+control is that equal case instead:
+
+- `straight` in C5 becomes `stable_loop_c0`, and `straight` in C6 becomes
+  `imported_check_c0`;
+- `stable_loop` in C6 becomes `imported_check_c5`.
+
+These are the only controls outside their own context.
 
 Contexts never add, move or remove a checker call.
 
@@ -56,7 +78,8 @@ Contexts never add, move or remove a checker call.
 
 A case id is `<family>_c<k>`, for example `wrong_resource_c4`. Its export is the
 family's export plus `C<k>`, for example `wrongResourceC4`. Each case's controls
-are its family's controls in the same context.
+are its family's controls in the same context, apart from the substitutions
+above.
 
 ## Measurement
 
