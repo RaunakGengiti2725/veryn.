@@ -332,7 +332,7 @@ fn java_table_equals_admitted_set() {
 
 #[test]
 fn java_guard_walk_pins() {
-    let prefix = "Module/Root Unsupported/Statement Unsupported/Token Name/Other Unsupported/Other T Unsupported/Other Unsupported/Other Name/Name Parameters/Parameters T T Block/Body T Conditional/Statement T Transparent/Test T Call/Value Name/Callee Arguments/Arguments T Name/Argument T Name/Argument T T Block/Then T";
+    let prefix = "Module/Root Block/Statement Trivia/Other Trivia/Other Block/Other T Function/Statement Trivia/Other Trivia/Other Parameters/Parameters T T Block/Body T Conditional/Statement T Transparent/Test T Call/Value Name/Callee Arguments/Arguments T Name/Argument T Name/Argument T T Block/Then T";
     let tails = [
         "Transparent/Statement Call/Value Name/Callee Arguments/Arguments T Member/Argument Name/Receiver T Name/Property T T T T T",
         "Return/Statement T T T Transparent/Statement Call/Value Name/Callee Arguments/Arguments T Member/Argument Name/Receiver T Name/Property T T T T",
@@ -347,13 +347,10 @@ fn java_guard_walk_pins() {
 fn java_guard_lowering_pins() {
     for src in &guards(false) {
         let l = lowered(src);
-        assert_eq!(
-            gap_pins(&l),
-            [(None, 6, "method_declaration"), (Some(0), 7, "void_type")],
-            "{src}"
-        );
+        assert_eq!(gap_pins(&l), [(Some(0), 22, "identifier")], "{src}");
         assert_eq!(l.sites, [None, None]);
-        assert!(l.bodies.iter().all(|b| b.owner.is_none()));
+        assert_eq!(l.bodies.iter().map(|b| b.owner).collect::<Vec<_>>(), [None]);
+        assert_eq!(l.gaps[0].location.offset, 28);
     }
     // This parser-level control makes no claim about legal Java compilation units.
     // It pins the edges: the sink only on the true edge, Then and Else not swapped.

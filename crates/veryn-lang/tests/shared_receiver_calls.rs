@@ -292,11 +292,70 @@ fn java_static_receiver_resolves_import() {
 
 #[test]
 fn java_obscured_receiver_is_value() {
+    use veryn_core::ir::Operand;
+    for (src, shadowed) in [
+        ("import p.C; class K {void f(T C){C.m();}}", true),
+        ("import p.C; class K { void f(T x) { C.m(); } }", false),
+    ] {
+        let u = run(Java, src);
+        let l = &u.inventory.lexical;
+        assert_eq!(l.calls.len(), 1);
+        let c = &l.calls[0];
+        let r = &l.references[c.reference.unwrap()];
+        assert_eq!(&*r.key.name, "C");
+        assert_eq!(
+            u.inventory.mapped.operations[r.operation].role,
+            Role::Receiver
+        );
+        if !shadowed {
+            assert_eq!(r.binding, Err(Reason::Captured));
+            assert_eq!(c.target, Err(Reason::Captured));
+            assert_eq!(u.sites, [None]);
+            assert!(l.captures.iter().any(|capture| {
+                capture.reference == c.reference.unwrap()
+                    && matches!(
+                        l.declarations[capture.declaration].origin,
+                        Origin::Import { .. }
+                    )
+            }));
+            continue;
+        }
+        assert_eq!(r.binding, Ok(1));
+        assert_eq!(l.declarations[1].origin, Origin::Parameter);
+        assert_eq!(c.target, Err(Reason::UnknownValue));
+        assert!(l.captures.is_empty());
+        let [Some((body, at))] = u.sites.as_slice() else {
+            panic!("{:?}", u.sites)
+        };
+        assert_eq!((at.block.index(), at.index), (0, 1));
+        let b = &u.bodies[*body];
+        assert_eq!(b.owner, Some(0));
+        assert_eq!(b.ir.key().qualified_symbol(), "f");
+        assert_eq!(b.ir.key().disambiguator(), 0);
+        assert_eq!(b.ir.params().len(), 1);
+        assert_eq!(b.ir.params()[0].index(), 0);
+        assert!(matches!(b.ir.blocks()[0].instrs(), [
+            Instr::Assign { dst, src: Operand::Local(param) },
+            Instr::Call { callee: Callee::Opaque {reason: OpaqueReason::MethodOnValue,
+                name, receiver: Some(Operand::Local(recv))}, args, .. }
+        ] if *param == b.ir.params()[0] && recv == dst && name == "m" && args.is_empty()));
+        assert!(
+            u.bodies
+                .iter()
+                .flat_map(|b| b.ir.blocks())
+                .flat_map(|b| b.instrs())
+                .all(|i| !matches!(
+                    i,
+                    Instr::Call {
+                        callee: Callee::Import { .. },
+                        ..
+                    }
+                ))
+        );
+    }
     for (class, reason) in [
         ("class K {void f(){T C; C.m();}}", Reason::Dynamic),
-        ("class K {void f(T C){C.m();}}", Reason::Dynamic),
         ("class K {T C; void f(){C.m();}}", Reason::Dynamic),
-        ("class K extends B {void f(){C.m();}}", Reason::Unsupported),
     ] {
         let s = format!("import p.C; {class}");
         let u = run(Java, &s);
@@ -312,5 +371,28 @@ fn java_obscured_receiver_is_value() {
         assert_eq!(r.binding, Err(reason), "{s}");
         assert_eq!(c.target, Err(reason), "{s}");
         assert!(u.sites.iter().all(Option::is_none));
+    }
+    for (g, s) in [
+        (Java, "import p.C; class K extends B {void f(){C.m();}}"),
+        (Java, "import p.C; class K implements I {void f(){C.m();}}"),
+        (Csharp, "using C = N.T; class K : B {void F(){C.M();}}"),
+    ] {
+        let u = run(g, s);
+        let l = &u.inventory.lexical;
+        assert_eq!(l.calls.len(), 1);
+        let c = &l.calls[0];
+        let r = &l.references[c.reference.unwrap()];
+        assert_eq!(&*r.key.name, "C");
+        assert_eq!(
+            u.inventory.mapped.operations[r.operation].role,
+            Role::Receiver
+        );
+        assert_eq!(r.binding, Err(Reason::Dynamic), "{s}");
+        assert_eq!(c.target, Err(Reason::Dynamic), "{s}");
+        assert!(!l.captures.iter().any(|cap| matches!(
+            l.declarations[cap.declaration].origin,
+            Origin::Import { .. }
+        )));
+        assert_eq!(u.sites, [None]);
     }
 }

@@ -2821,338 +2821,338 @@ tree-sitter/swift	wrong_resource_c5	NotRun	no idiomatic cases bound for this gra
 tree-sitter/swift	wrong_resource_c6	NotRun	no idiomatic cases bound for this grammar
 tree-sitter/swift	wrong_resource_c7	NotRun	no idiomatic cases bound for this grammar
 tree-sitter/swift	wrong_resource_c8	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/tsx	alias_c0	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/tsx	alias_c1	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/tsx	alias_c2	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/tsx	alias_c3	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/tsx	alias_c4	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/tsx	alias_c5	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/tsx	alias_c6	Failed	proof origin is not the bound checker
-tree-sitter/tsx	alias_c7	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/tsx	alias_c8	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/tsx	both_arms_c0	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/tsx	both_arms_c1	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/tsx	both_arms_c2	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/tsx	both_arms_c3	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/tsx	both_arms_c4	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/tsx	both_arms_c5	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/tsx	both_arms_c6	Failed	proof origin is not the bound checker
-tree-sitter/tsx	both_arms_c7	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/tsx	both_arms_c8	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/tsx	distinct_join_c0	Failed	paired controls not passed: both_arms_c0, one_arm_c0
-tree-sitter/tsx	distinct_join_c1	Failed	paired controls not passed: both_arms_c1, one_arm_c1
-tree-sitter/tsx	distinct_join_c2	Failed	paired controls not passed: both_arms_c2, one_arm_c2
-tree-sitter/tsx	distinct_join_c3	Failed	paired controls not passed: both_arms_c3, one_arm_c3
-tree-sitter/tsx	distinct_join_c5	Failed	paired controls not passed: both_arms_c5, one_arm_c5
-tree-sitter/tsx	distinct_join_c6	Failed	paired controls not passed: both_arms_c6
-tree-sitter/tsx	distinct_join_c7	Failed	paired controls not passed: both_arms_c7, one_arm_c7
-tree-sitter/tsx	distinct_join_c8	Failed	paired controls not passed: both_arms_c8, one_arm_c8
-tree-sitter/tsx	dynamic_call_c0	Failed	paired controls not passed: straight_c0, wrong_resource_c0
-tree-sitter/tsx	dynamic_call_c1	Failed	paired controls not passed: straight_c1, wrong_resource_c1
-tree-sitter/tsx	dynamic_call_c2	Failed	paired controls not passed: straight_c2, wrong_resource_c2
-tree-sitter/tsx	dynamic_call_c3	Failed	paired controls not passed: straight_c3, wrong_resource_c3
-tree-sitter/tsx	dynamic_call_c4	Failed	paired controls not passed: straight_c4, wrong_resource_c4
+tree-sitter/tsx	alias_c0	Passed	proof at the bound checker
+tree-sitter/tsx	alias_c1	Passed	proof at the bound checker
+tree-sitter/tsx	alias_c2	Passed	proof at the bound checker
+tree-sitter/tsx	alias_c3	Passed	proof at the bound checker
+tree-sitter/tsx	alias_c4	Passed	proof at the bound checker
+tree-sitter/tsx	alias_c5	Passed	proof at the bound checker
+tree-sitter/tsx	alias_c6	Passed	proof at the bound checker
+tree-sitter/tsx	alias_c7	Passed	proof at the bound checker
+tree-sitter/tsx	alias_c8	Passed	proof at the bound checker
+tree-sitter/tsx	both_arms_c0	Passed	proof at the bound checker
+tree-sitter/tsx	both_arms_c1	Passed	proof at the bound checker
+tree-sitter/tsx	both_arms_c2	Passed	proof at the bound checker
+tree-sitter/tsx	both_arms_c3	Passed	proof at the bound checker
+tree-sitter/tsx	both_arms_c4	Passed	proof at the bound checker
+tree-sitter/tsx	both_arms_c5	Passed	proof at the bound checker
+tree-sitter/tsx	both_arms_c6	Passed	proof at the bound checker
+tree-sitter/tsx	both_arms_c7	Passed	proof at the bound checker
+tree-sitter/tsx	both_arms_c8	Passed	proof at the bound checker
+tree-sitter/tsx	distinct_join_c0	Passed	exact causes
+tree-sitter/tsx	distinct_join_c1	Passed	exact causes
+tree-sitter/tsx	distinct_join_c2	Passed	exact causes
+tree-sitter/tsx	distinct_join_c3	Passed	exact causes
+tree-sitter/tsx	distinct_join_c5	Passed	exact causes
+tree-sitter/tsx	distinct_join_c6	Passed	exact causes
+tree-sitter/tsx	distinct_join_c7	Passed	exact causes
+tree-sitter/tsx	distinct_join_c8	Passed	exact causes
+tree-sitter/tsx	dynamic_call_c0	Passed	exact causes
+tree-sitter/tsx	dynamic_call_c1	Passed	exact causes
+tree-sitter/tsx	dynamic_call_c2	Passed	exact causes
+tree-sitter/tsx	dynamic_call_c3	Passed	exact causes
+tree-sitter/tsx	dynamic_call_c4	Passed	exact causes
 tree-sitter/tsx	dynamic_call_c5	Failed	causes ["DynamicCall", "UnsupportedConstruct"]
-tree-sitter/tsx	dynamic_call_c7	Failed	paired controls not passed: straight_c7, wrong_resource_c7
-tree-sitter/tsx	dynamic_call_c8	Failed	paired controls not passed: straight_c8, wrong_resource_c8
-tree-sitter/tsx	failure_exits_c0	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/tsx	failure_exits_c1	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/tsx	failure_exits_c2	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/tsx	failure_exits_c3	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/tsx	failure_exits_c4	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/tsx	failure_exits_c5	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/tsx	failure_exits_c6	Failed	proof origin is not the bound checker
-tree-sitter/tsx	failure_exits_c7	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/tsx	failure_exits_c8	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/tsx	failure_swallowed_c0	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/tsx	failure_swallowed_c1	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/tsx	failure_swallowed_c2	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/tsx	failure_swallowed_c3	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/tsx	failure_swallowed_c4	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/tsx	failure_swallowed_c5	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/tsx	failure_swallowed_c6	Failed	paired controls not passed: failure_exits_c6
-tree-sitter/tsx	failure_swallowed_c7	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/tsx	failure_swallowed_c8	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/tsx	imported_check_c0	Failed	proof origin is not the bound checker
-tree-sitter/tsx	imported_check_c1	Failed	proof origin is not the bound checker
-tree-sitter/tsx	imported_check_c2	Failed	proof origin is not the bound checker
-tree-sitter/tsx	imported_check_c3	Failed	proof origin is not the bound checker
-tree-sitter/tsx	imported_check_c4	Failed	proof origin is not the bound checker
-tree-sitter/tsx	imported_check_c5	Failed	proof origin is not the bound checker
-tree-sitter/tsx	imported_check_c7	Failed	proof origin is not the bound checker
-tree-sitter/tsx	imported_check_c8	Failed	proof origin is not the bound checker
-tree-sitter/tsx	loader_equal_c0	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/tsx	loader_equal_c1	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/tsx	loader_equal_c2	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/tsx	loader_equal_c3	Failed	verdict Unknown, expected EstablishedUnderModel
+tree-sitter/tsx	dynamic_call_c7	Passed	exact causes
+tree-sitter/tsx	dynamic_call_c8	Passed	exact causes
+tree-sitter/tsx	failure_exits_c0	Passed	proof at the bound checker
+tree-sitter/tsx	failure_exits_c1	Passed	proof at the bound checker
+tree-sitter/tsx	failure_exits_c2	Passed	proof at the bound checker
+tree-sitter/tsx	failure_exits_c3	Passed	proof at the bound checker
+tree-sitter/tsx	failure_exits_c4	Passed	proof at the bound checker
+tree-sitter/tsx	failure_exits_c5	Passed	proof at the bound checker
+tree-sitter/tsx	failure_exits_c6	Passed	proof at the bound checker
+tree-sitter/tsx	failure_exits_c7	Passed	proof at the bound checker
+tree-sitter/tsx	failure_exits_c8	Passed	proof at the bound checker
+tree-sitter/tsx	failure_swallowed_c0	Passed	definite missing-step witness
+tree-sitter/tsx	failure_swallowed_c1	Passed	definite missing-step witness
+tree-sitter/tsx	failure_swallowed_c2	Passed	definite missing-step witness
+tree-sitter/tsx	failure_swallowed_c3	Passed	definite missing-step witness
+tree-sitter/tsx	failure_swallowed_c4	Passed	definite missing-step witness
+tree-sitter/tsx	failure_swallowed_c5	Passed	definite missing-step witness
+tree-sitter/tsx	failure_swallowed_c6	Passed	definite missing-step witness
+tree-sitter/tsx	failure_swallowed_c7	Passed	definite missing-step witness
+tree-sitter/tsx	failure_swallowed_c8	Passed	definite missing-step witness
+tree-sitter/tsx	imported_check_c0	Passed	proof at the bound checker
+tree-sitter/tsx	imported_check_c1	Passed	proof at the bound checker
+tree-sitter/tsx	imported_check_c2	Passed	proof at the bound checker
+tree-sitter/tsx	imported_check_c3	Passed	proof at the bound checker
+tree-sitter/tsx	imported_check_c4	Passed	proof at the bound checker
+tree-sitter/tsx	imported_check_c5	Failed	paired controls not passed: shadowed_check_c5
+tree-sitter/tsx	imported_check_c7	Passed	proof at the bound checker
+tree-sitter/tsx	imported_check_c8	Passed	proof at the bound checker
+tree-sitter/tsx	loader_equal_c0	Failed	verdict StaticCandidate, expected EstablishedUnderModel
+tree-sitter/tsx	loader_equal_c1	Failed	verdict StaticCandidate, expected EstablishedUnderModel
+tree-sitter/tsx	loader_equal_c2	Failed	verdict StaticCandidate, expected EstablishedUnderModel
+tree-sitter/tsx	loader_equal_c3	Failed	verdict StaticCandidate, expected EstablishedUnderModel
 tree-sitter/tsx	loader_equal_c5	Failed	verdict Unknown, expected EstablishedUnderModel
 tree-sitter/tsx	loader_equal_c6	Failed	verdict StaticCandidate, expected EstablishedUnderModel
-tree-sitter/tsx	loader_equal_c7	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/tsx	loader_equal_c8	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/tsx	loader_other_c0	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/tsx	loader_other_c1	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/tsx	loader_other_c2	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/tsx	loader_other_c3	Failed	verdict Unknown, expected StaticCandidate
+tree-sitter/tsx	loader_equal_c7	Failed	verdict StaticCandidate, expected EstablishedUnderModel
+tree-sitter/tsx	loader_equal_c8	Failed	verdict StaticCandidate, expected EstablishedUnderModel
+tree-sitter/tsx	loader_other_c0	Failed	paired controls not passed: loader_equal_c0
+tree-sitter/tsx	loader_other_c1	Failed	paired controls not passed: loader_equal_c1
+tree-sitter/tsx	loader_other_c2	Failed	paired controls not passed: loader_equal_c2
+tree-sitter/tsx	loader_other_c3	Failed	paired controls not passed: loader_equal_c3
 tree-sitter/tsx	loader_other_c5	Failed	verdict Unknown, expected StaticCandidate
 tree-sitter/tsx	loader_other_c6	Failed	paired controls not passed: loader_equal_c6
-tree-sitter/tsx	loader_other_c7	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/tsx	loader_other_c8	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/tsx	loop_rebound_c0	Failed	paired controls not passed: rebound_c0, stable_loop_c0
-tree-sitter/tsx	loop_rebound_c1	Failed	paired controls not passed: rebound_c1, stable_loop_c1
-tree-sitter/tsx	loop_rebound_c2	Failed	paired controls not passed: rebound_c2, stable_loop_c2
-tree-sitter/tsx	loop_rebound_c3	Failed	paired controls not passed: rebound_c3, stable_loop_c3
-tree-sitter/tsx	loop_rebound_c4	Failed	paired controls not passed: rebound_c4, stable_loop_c4
-tree-sitter/tsx	loop_rebound_c6	Failed	paired controls not passed: imported_check_c5
-tree-sitter/tsx	loop_rebound_c7	Failed	paired controls not passed: rebound_c7, stable_loop_c7
-tree-sitter/tsx	loop_rebound_c8	Failed	paired controls not passed: rebound_c8, stable_loop_c8
-tree-sitter/tsx	one_arm_c0	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/tsx	one_arm_c1	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/tsx	one_arm_c2	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/tsx	one_arm_c3	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/tsx	one_arm_c4	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/tsx	one_arm_c5	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/tsx	one_arm_c6	Failed	paired controls not passed: both_arms_c6
-tree-sitter/tsx	one_arm_c7	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/tsx	one_arm_c8	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/tsx	rebound_c0	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/tsx	rebound_c1	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/tsx	rebound_c2	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/tsx	rebound_c3	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/tsx	rebound_c4	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/tsx	rebound_c5	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/tsx	rebound_c6	Failed	paired controls not passed: alias_c6
-tree-sitter/tsx	rebound_c7	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/tsx	rebound_c8	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/tsx	shadowed_check_c0	Failed	paired controls not passed: imported_check_c0, wrong_principal_c0
-tree-sitter/tsx	shadowed_check_c1	Failed	paired controls not passed: imported_check_c1, wrong_principal_c1
-tree-sitter/tsx	shadowed_check_c2	Failed	paired controls not passed: imported_check_c2, wrong_principal_c2
-tree-sitter/tsx	shadowed_check_c3	Failed	paired controls not passed: imported_check_c3, wrong_principal_c3
-tree-sitter/tsx	shadowed_check_c4	Failed	paired controls not passed: imported_check_c4, wrong_principal_c4
+tree-sitter/tsx	loader_other_c7	Failed	paired controls not passed: loader_equal_c7
+tree-sitter/tsx	loader_other_c8	Failed	paired controls not passed: loader_equal_c8
+tree-sitter/tsx	loop_rebound_c0	Passed	exact causes
+tree-sitter/tsx	loop_rebound_c1	Passed	exact causes
+tree-sitter/tsx	loop_rebound_c2	Passed	exact causes
+tree-sitter/tsx	loop_rebound_c3	Passed	exact causes
+tree-sitter/tsx	loop_rebound_c4	Failed	paired controls not passed: stable_loop_c4
+tree-sitter/tsx	loop_rebound_c6	Failed	paired controls not passed: imported_check_c5 (round 2)
+tree-sitter/tsx	loop_rebound_c7	Passed	exact causes
+tree-sitter/tsx	loop_rebound_c8	Passed	exact causes
+tree-sitter/tsx	one_arm_c0	Passed	definite missing-step witness
+tree-sitter/tsx	one_arm_c1	Passed	definite missing-step witness
+tree-sitter/tsx	one_arm_c2	Passed	definite missing-step witness
+tree-sitter/tsx	one_arm_c3	Passed	definite missing-step witness
+tree-sitter/tsx	one_arm_c4	Passed	definite missing-step witness
+tree-sitter/tsx	one_arm_c5	Passed	definite missing-step witness
+tree-sitter/tsx	one_arm_c6	Passed	definite missing-step witness
+tree-sitter/tsx	one_arm_c7	Passed	definite missing-step witness
+tree-sitter/tsx	one_arm_c8	Passed	definite missing-step witness
+tree-sitter/tsx	rebound_c0	Passed	definite missing-step witness
+tree-sitter/tsx	rebound_c1	Passed	definite missing-step witness
+tree-sitter/tsx	rebound_c2	Passed	definite missing-step witness
+tree-sitter/tsx	rebound_c3	Passed	definite missing-step witness
+tree-sitter/tsx	rebound_c4	Passed	definite missing-step witness
+tree-sitter/tsx	rebound_c5	Passed	definite missing-step witness
+tree-sitter/tsx	rebound_c6	Passed	definite missing-step witness
+tree-sitter/tsx	rebound_c7	Passed	definite missing-step witness
+tree-sitter/tsx	rebound_c8	Passed	definite missing-step witness
+tree-sitter/tsx	shadowed_check_c0	Passed	exact causes
+tree-sitter/tsx	shadowed_check_c1	Passed	exact causes
+tree-sitter/tsx	shadowed_check_c2	Passed	exact causes
+tree-sitter/tsx	shadowed_check_c3	Passed	exact causes
+tree-sitter/tsx	shadowed_check_c4	Passed	exact causes
 tree-sitter/tsx	shadowed_check_c5	Failed	causes ["DynamicCall", "UnsupportedConstruct"]
-tree-sitter/tsx	shadowed_check_c7	Failed	paired controls not passed: imported_check_c7, wrong_principal_c7
-tree-sitter/tsx	shadowed_check_c8	Failed	paired controls not passed: imported_check_c8, wrong_principal_c8
-tree-sitter/tsx	sql_key_c0	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/tsx	sql_key_c1	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/tsx	sql_key_c2	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/tsx	sql_key_c3	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/tsx	sql_key_c5	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/tsx	sql_key_c6	Failed	proof origin is not the bound checker
-tree-sitter/tsx	sql_key_c7	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/tsx	sql_key_c8	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/tsx	sql_nonliteral_c0	Failed	causes ["UnsupportedConstruct"]
-tree-sitter/tsx	sql_nonliteral_c1	Failed	causes ["UnsupportedConstruct"]
-tree-sitter/tsx	sql_nonliteral_c2	Failed	causes ["UnsupportedConstruct"]
-tree-sitter/tsx	sql_nonliteral_c3	Failed	causes ["UnsupportedConstruct"]
-tree-sitter/tsx	sql_nonliteral_c5	Failed	causes ["UnsupportedConstruct"]
-tree-sitter/tsx	sql_nonliteral_c6	Failed	paired controls not passed: sql_key_c6
-tree-sitter/tsx	sql_nonliteral_c7	Failed	causes ["UnsupportedConstruct"]
-tree-sitter/tsx	sql_nonliteral_c8	Failed	causes ["UnsupportedConstruct"]
-tree-sitter/tsx	sql_wrong_key_c0	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/tsx	sql_wrong_key_c1	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/tsx	sql_wrong_key_c2	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/tsx	sql_wrong_key_c3	Failed	verdict Unknown, expected StaticCandidate
+tree-sitter/tsx	shadowed_check_c7	Passed	exact causes
+tree-sitter/tsx	shadowed_check_c8	Passed	exact causes
+tree-sitter/tsx	sql_key_c0	Passed	proof at the bound checker
+tree-sitter/tsx	sql_key_c1	Passed	proof at the bound checker
+tree-sitter/tsx	sql_key_c2	Passed	proof at the bound checker
+tree-sitter/tsx	sql_key_c3	Passed	proof at the bound checker
+tree-sitter/tsx	sql_key_c5	Failed	paired controls not passed: sql_wrong_key_c5
+tree-sitter/tsx	sql_key_c6	Passed	proof at the bound checker
+tree-sitter/tsx	sql_key_c7	Passed	proof at the bound checker
+tree-sitter/tsx	sql_key_c8	Passed	proof at the bound checker
+tree-sitter/tsx	sql_nonliteral_c0	Passed	exact causes
+tree-sitter/tsx	sql_nonliteral_c1	Passed	exact causes
+tree-sitter/tsx	sql_nonliteral_c2	Passed	exact causes
+tree-sitter/tsx	sql_nonliteral_c3	Passed	exact causes
+tree-sitter/tsx	sql_nonliteral_c5	Failed	paired controls not passed: sql_wrong_key_c5
+tree-sitter/tsx	sql_nonliteral_c6	Passed	exact causes
+tree-sitter/tsx	sql_nonliteral_c7	Passed	exact causes
+tree-sitter/tsx	sql_nonliteral_c8	Passed	exact causes
+tree-sitter/tsx	sql_wrong_key_c0	Passed	definite missing-step witness
+tree-sitter/tsx	sql_wrong_key_c1	Passed	definite missing-step witness
+tree-sitter/tsx	sql_wrong_key_c2	Passed	definite missing-step witness
+tree-sitter/tsx	sql_wrong_key_c3	Passed	definite missing-step witness
 tree-sitter/tsx	sql_wrong_key_c5	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/tsx	sql_wrong_key_c6	Failed	paired controls not passed: sql_key_c6
-tree-sitter/tsx	sql_wrong_key_c7	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/tsx	sql_wrong_key_c8	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/tsx	stable_loop_c0	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/tsx	stable_loop_c1	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/tsx	stable_loop_c2	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/tsx	stable_loop_c3	Failed	verdict Unknown, expected EstablishedUnderModel
+tree-sitter/tsx	sql_wrong_key_c6	Passed	definite missing-step witness
+tree-sitter/tsx	sql_wrong_key_c7	Passed	definite missing-step witness
+tree-sitter/tsx	sql_wrong_key_c8	Passed	definite missing-step witness
+tree-sitter/tsx	stable_loop_c0	Passed	proof at the bound checker
+tree-sitter/tsx	stable_loop_c1	Passed	proof at the bound checker
+tree-sitter/tsx	stable_loop_c2	Passed	proof at the bound checker
+tree-sitter/tsx	stable_loop_c3	Passed	proof at the bound checker
 tree-sitter/tsx	stable_loop_c4	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/tsx	stable_loop_c7	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/tsx	stable_loop_c8	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/tsx	straight_c0	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/tsx	straight_c1	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/tsx	straight_c2	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/tsx	straight_c3	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/tsx	straight_c4	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/tsx	straight_c7	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/tsx	straight_c8	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/tsx	wrong_principal_c0	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/tsx	wrong_principal_c1	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/tsx	wrong_principal_c2	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/tsx	wrong_principal_c3	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/tsx	wrong_principal_c4	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/tsx	wrong_principal_c5	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/tsx	wrong_principal_c6	Failed	paired controls not passed: imported_check_c0
-tree-sitter/tsx	wrong_principal_c7	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/tsx	wrong_principal_c8	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/tsx	wrong_resource_c0	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/tsx	wrong_resource_c1	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/tsx	wrong_resource_c2	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/tsx	wrong_resource_c3	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/tsx	wrong_resource_c4	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/tsx	wrong_resource_c5	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/tsx	wrong_resource_c6	Failed	paired controls not passed: imported_check_c0
-tree-sitter/tsx	wrong_resource_c7	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/tsx	wrong_resource_c8	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/typescript	alias_c0	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/typescript	alias_c1	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/typescript	alias_c2	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/typescript	alias_c3	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/typescript	alias_c4	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/typescript	alias_c5	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/typescript	alias_c6	Failed	proof origin is not the bound checker
-tree-sitter/typescript	alias_c7	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/typescript	alias_c8	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/typescript	both_arms_c0	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/typescript	both_arms_c1	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/typescript	both_arms_c2	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/typescript	both_arms_c3	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/typescript	both_arms_c4	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/typescript	both_arms_c5	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/typescript	both_arms_c6	Failed	proof origin is not the bound checker
-tree-sitter/typescript	both_arms_c7	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/typescript	both_arms_c8	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/typescript	distinct_join_c0	Failed	paired controls not passed: both_arms_c0, one_arm_c0
-tree-sitter/typescript	distinct_join_c1	Failed	paired controls not passed: both_arms_c1, one_arm_c1
-tree-sitter/typescript	distinct_join_c2	Failed	paired controls not passed: both_arms_c2, one_arm_c2
-tree-sitter/typescript	distinct_join_c3	Failed	paired controls not passed: both_arms_c3, one_arm_c3
-tree-sitter/typescript	distinct_join_c5	Failed	paired controls not passed: both_arms_c5, one_arm_c5
-tree-sitter/typescript	distinct_join_c6	Failed	paired controls not passed: both_arms_c6
-tree-sitter/typescript	distinct_join_c7	Failed	paired controls not passed: both_arms_c7, one_arm_c7
-tree-sitter/typescript	distinct_join_c8	Failed	paired controls not passed: both_arms_c8, one_arm_c8
-tree-sitter/typescript	dynamic_call_c0	Failed	paired controls not passed: straight_c0, wrong_resource_c0
-tree-sitter/typescript	dynamic_call_c1	Failed	paired controls not passed: straight_c1, wrong_resource_c1
-tree-sitter/typescript	dynamic_call_c2	Failed	paired controls not passed: straight_c2, wrong_resource_c2
-tree-sitter/typescript	dynamic_call_c3	Failed	paired controls not passed: straight_c3, wrong_resource_c3
-tree-sitter/typescript	dynamic_call_c4	Failed	paired controls not passed: straight_c4, wrong_resource_c4
+tree-sitter/tsx	stable_loop_c7	Passed	proof at the bound checker
+tree-sitter/tsx	stable_loop_c8	Passed	proof at the bound checker
+tree-sitter/tsx	straight_c0	Passed	proof at the bound checker
+tree-sitter/tsx	straight_c1	Passed	proof at the bound checker
+tree-sitter/tsx	straight_c2	Passed	proof at the bound checker
+tree-sitter/tsx	straight_c3	Passed	proof at the bound checker
+tree-sitter/tsx	straight_c4	Passed	proof at the bound checker
+tree-sitter/tsx	straight_c7	Passed	proof at the bound checker
+tree-sitter/tsx	straight_c8	Passed	proof at the bound checker
+tree-sitter/tsx	wrong_principal_c0	Passed	definite missing-step witness
+tree-sitter/tsx	wrong_principal_c1	Passed	definite missing-step witness
+tree-sitter/tsx	wrong_principal_c2	Passed	definite missing-step witness
+tree-sitter/tsx	wrong_principal_c3	Passed	definite missing-step witness
+tree-sitter/tsx	wrong_principal_c4	Passed	definite missing-step witness
+tree-sitter/tsx	wrong_principal_c5	Passed	definite missing-step witness
+tree-sitter/tsx	wrong_principal_c6	Passed	definite missing-step witness
+tree-sitter/tsx	wrong_principal_c7	Passed	definite missing-step witness
+tree-sitter/tsx	wrong_principal_c8	Passed	definite missing-step witness
+tree-sitter/tsx	wrong_resource_c0	Passed	definite missing-step witness
+tree-sitter/tsx	wrong_resource_c1	Passed	definite missing-step witness
+tree-sitter/tsx	wrong_resource_c2	Passed	definite missing-step witness
+tree-sitter/tsx	wrong_resource_c3	Passed	definite missing-step witness
+tree-sitter/tsx	wrong_resource_c4	Passed	definite missing-step witness
+tree-sitter/tsx	wrong_resource_c5	Passed	definite missing-step witness
+tree-sitter/tsx	wrong_resource_c6	Passed	definite missing-step witness
+tree-sitter/tsx	wrong_resource_c7	Passed	definite missing-step witness
+tree-sitter/tsx	wrong_resource_c8	Passed	definite missing-step witness
+tree-sitter/typescript	alias_c0	Passed	proof at the bound checker
+tree-sitter/typescript	alias_c1	Passed	proof at the bound checker
+tree-sitter/typescript	alias_c2	Passed	proof at the bound checker
+tree-sitter/typescript	alias_c3	Passed	proof at the bound checker
+tree-sitter/typescript	alias_c4	Passed	proof at the bound checker
+tree-sitter/typescript	alias_c5	Passed	proof at the bound checker
+tree-sitter/typescript	alias_c6	Passed	proof at the bound checker
+tree-sitter/typescript	alias_c7	Passed	proof at the bound checker
+tree-sitter/typescript	alias_c8	Passed	proof at the bound checker
+tree-sitter/typescript	both_arms_c0	Passed	proof at the bound checker
+tree-sitter/typescript	both_arms_c1	Passed	proof at the bound checker
+tree-sitter/typescript	both_arms_c2	Passed	proof at the bound checker
+tree-sitter/typescript	both_arms_c3	Passed	proof at the bound checker
+tree-sitter/typescript	both_arms_c4	Passed	proof at the bound checker
+tree-sitter/typescript	both_arms_c5	Passed	proof at the bound checker
+tree-sitter/typescript	both_arms_c6	Passed	proof at the bound checker
+tree-sitter/typescript	both_arms_c7	Passed	proof at the bound checker
+tree-sitter/typescript	both_arms_c8	Passed	proof at the bound checker
+tree-sitter/typescript	distinct_join_c0	Passed	exact causes
+tree-sitter/typescript	distinct_join_c1	Passed	exact causes
+tree-sitter/typescript	distinct_join_c2	Passed	exact causes
+tree-sitter/typescript	distinct_join_c3	Passed	exact causes
+tree-sitter/typescript	distinct_join_c5	Passed	exact causes
+tree-sitter/typescript	distinct_join_c6	Passed	exact causes
+tree-sitter/typescript	distinct_join_c7	Passed	exact causes
+tree-sitter/typescript	distinct_join_c8	Passed	exact causes
+tree-sitter/typescript	dynamic_call_c0	Passed	exact causes
+tree-sitter/typescript	dynamic_call_c1	Passed	exact causes
+tree-sitter/typescript	dynamic_call_c2	Passed	exact causes
+tree-sitter/typescript	dynamic_call_c3	Passed	exact causes
+tree-sitter/typescript	dynamic_call_c4	Passed	exact causes
 tree-sitter/typescript	dynamic_call_c5	Failed	causes ["DynamicCall", "UnsupportedConstruct"]
-tree-sitter/typescript	dynamic_call_c7	Failed	paired controls not passed: straight_c7, wrong_resource_c7
-tree-sitter/typescript	dynamic_call_c8	Failed	paired controls not passed: straight_c8, wrong_resource_c8
-tree-sitter/typescript	failure_exits_c0	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/typescript	failure_exits_c1	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/typescript	failure_exits_c2	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/typescript	failure_exits_c3	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/typescript	failure_exits_c4	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/typescript	failure_exits_c5	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/typescript	failure_exits_c6	Failed	proof origin is not the bound checker
-tree-sitter/typescript	failure_exits_c7	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/typescript	failure_exits_c8	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/typescript	failure_swallowed_c0	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/typescript	failure_swallowed_c1	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/typescript	failure_swallowed_c2	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/typescript	failure_swallowed_c3	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/typescript	failure_swallowed_c4	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/typescript	failure_swallowed_c5	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/typescript	failure_swallowed_c6	Failed	paired controls not passed: failure_exits_c6
-tree-sitter/typescript	failure_swallowed_c7	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/typescript	failure_swallowed_c8	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/typescript	imported_check_c0	Failed	proof origin is not the bound checker
-tree-sitter/typescript	imported_check_c1	Failed	proof origin is not the bound checker
-tree-sitter/typescript	imported_check_c2	Failed	proof origin is not the bound checker
-tree-sitter/typescript	imported_check_c3	Failed	proof origin is not the bound checker
-tree-sitter/typescript	imported_check_c4	Failed	proof origin is not the bound checker
-tree-sitter/typescript	imported_check_c5	Failed	proof origin is not the bound checker
-tree-sitter/typescript	imported_check_c7	Failed	proof origin is not the bound checker
-tree-sitter/typescript	imported_check_c8	Failed	proof origin is not the bound checker
-tree-sitter/typescript	loader_equal_c0	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/typescript	loader_equal_c1	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/typescript	loader_equal_c2	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/typescript	loader_equal_c3	Failed	verdict Unknown, expected EstablishedUnderModel
+tree-sitter/typescript	dynamic_call_c7	Passed	exact causes
+tree-sitter/typescript	dynamic_call_c8	Passed	exact causes
+tree-sitter/typescript	failure_exits_c0	Passed	proof at the bound checker
+tree-sitter/typescript	failure_exits_c1	Passed	proof at the bound checker
+tree-sitter/typescript	failure_exits_c2	Passed	proof at the bound checker
+tree-sitter/typescript	failure_exits_c3	Passed	proof at the bound checker
+tree-sitter/typescript	failure_exits_c4	Passed	proof at the bound checker
+tree-sitter/typescript	failure_exits_c5	Passed	proof at the bound checker
+tree-sitter/typescript	failure_exits_c6	Passed	proof at the bound checker
+tree-sitter/typescript	failure_exits_c7	Passed	proof at the bound checker
+tree-sitter/typescript	failure_exits_c8	Passed	proof at the bound checker
+tree-sitter/typescript	failure_swallowed_c0	Passed	definite missing-step witness
+tree-sitter/typescript	failure_swallowed_c1	Passed	definite missing-step witness
+tree-sitter/typescript	failure_swallowed_c2	Passed	definite missing-step witness
+tree-sitter/typescript	failure_swallowed_c3	Passed	definite missing-step witness
+tree-sitter/typescript	failure_swallowed_c4	Passed	definite missing-step witness
+tree-sitter/typescript	failure_swallowed_c5	Passed	definite missing-step witness
+tree-sitter/typescript	failure_swallowed_c6	Passed	definite missing-step witness
+tree-sitter/typescript	failure_swallowed_c7	Passed	definite missing-step witness
+tree-sitter/typescript	failure_swallowed_c8	Passed	definite missing-step witness
+tree-sitter/typescript	imported_check_c0	Passed	proof at the bound checker
+tree-sitter/typescript	imported_check_c1	Passed	proof at the bound checker
+tree-sitter/typescript	imported_check_c2	Passed	proof at the bound checker
+tree-sitter/typescript	imported_check_c3	Passed	proof at the bound checker
+tree-sitter/typescript	imported_check_c4	Passed	proof at the bound checker
+tree-sitter/typescript	imported_check_c5	Failed	paired controls not passed: shadowed_check_c5
+tree-sitter/typescript	imported_check_c7	Passed	proof at the bound checker
+tree-sitter/typescript	imported_check_c8	Passed	proof at the bound checker
+tree-sitter/typescript	loader_equal_c0	Failed	verdict StaticCandidate, expected EstablishedUnderModel
+tree-sitter/typescript	loader_equal_c1	Failed	verdict StaticCandidate, expected EstablishedUnderModel
+tree-sitter/typescript	loader_equal_c2	Failed	verdict StaticCandidate, expected EstablishedUnderModel
+tree-sitter/typescript	loader_equal_c3	Failed	verdict StaticCandidate, expected EstablishedUnderModel
 tree-sitter/typescript	loader_equal_c5	Failed	verdict Unknown, expected EstablishedUnderModel
 tree-sitter/typescript	loader_equal_c6	Failed	verdict StaticCandidate, expected EstablishedUnderModel
-tree-sitter/typescript	loader_equal_c7	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/typescript	loader_equal_c8	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/typescript	loader_other_c0	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/typescript	loader_other_c1	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/typescript	loader_other_c2	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/typescript	loader_other_c3	Failed	verdict Unknown, expected StaticCandidate
+tree-sitter/typescript	loader_equal_c7	Failed	verdict StaticCandidate, expected EstablishedUnderModel
+tree-sitter/typescript	loader_equal_c8	Failed	verdict StaticCandidate, expected EstablishedUnderModel
+tree-sitter/typescript	loader_other_c0	Failed	paired controls not passed: loader_equal_c0
+tree-sitter/typescript	loader_other_c1	Failed	paired controls not passed: loader_equal_c1
+tree-sitter/typescript	loader_other_c2	Failed	paired controls not passed: loader_equal_c2
+tree-sitter/typescript	loader_other_c3	Failed	paired controls not passed: loader_equal_c3
 tree-sitter/typescript	loader_other_c5	Failed	verdict Unknown, expected StaticCandidate
 tree-sitter/typescript	loader_other_c6	Failed	paired controls not passed: loader_equal_c6
-tree-sitter/typescript	loader_other_c7	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/typescript	loader_other_c8	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/typescript	loop_rebound_c0	Failed	paired controls not passed: rebound_c0, stable_loop_c0
-tree-sitter/typescript	loop_rebound_c1	Failed	paired controls not passed: rebound_c1, stable_loop_c1
-tree-sitter/typescript	loop_rebound_c2	Failed	paired controls not passed: rebound_c2, stable_loop_c2
-tree-sitter/typescript	loop_rebound_c3	Failed	paired controls not passed: rebound_c3, stable_loop_c3
-tree-sitter/typescript	loop_rebound_c4	Failed	paired controls not passed: rebound_c4, stable_loop_c4
-tree-sitter/typescript	loop_rebound_c6	Failed	paired controls not passed: imported_check_c5
-tree-sitter/typescript	loop_rebound_c7	Failed	paired controls not passed: rebound_c7, stable_loop_c7
-tree-sitter/typescript	loop_rebound_c8	Failed	paired controls not passed: rebound_c8, stable_loop_c8
-tree-sitter/typescript	one_arm_c0	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/typescript	one_arm_c1	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/typescript	one_arm_c2	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/typescript	one_arm_c3	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/typescript	one_arm_c4	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/typescript	one_arm_c5	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/typescript	one_arm_c6	Failed	paired controls not passed: both_arms_c6
-tree-sitter/typescript	one_arm_c7	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/typescript	one_arm_c8	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/typescript	rebound_c0	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/typescript	rebound_c1	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/typescript	rebound_c2	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/typescript	rebound_c3	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/typescript	rebound_c4	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/typescript	rebound_c5	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/typescript	rebound_c6	Failed	paired controls not passed: alias_c6
-tree-sitter/typescript	rebound_c7	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/typescript	rebound_c8	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/typescript	shadowed_check_c0	Failed	paired controls not passed: imported_check_c0, wrong_principal_c0
-tree-sitter/typescript	shadowed_check_c1	Failed	paired controls not passed: imported_check_c1, wrong_principal_c1
-tree-sitter/typescript	shadowed_check_c2	Failed	paired controls not passed: imported_check_c2, wrong_principal_c2
-tree-sitter/typescript	shadowed_check_c3	Failed	paired controls not passed: imported_check_c3, wrong_principal_c3
-tree-sitter/typescript	shadowed_check_c4	Failed	paired controls not passed: imported_check_c4, wrong_principal_c4
+tree-sitter/typescript	loader_other_c7	Failed	paired controls not passed: loader_equal_c7
+tree-sitter/typescript	loader_other_c8	Failed	paired controls not passed: loader_equal_c8
+tree-sitter/typescript	loop_rebound_c0	Passed	exact causes
+tree-sitter/typescript	loop_rebound_c1	Passed	exact causes
+tree-sitter/typescript	loop_rebound_c2	Passed	exact causes
+tree-sitter/typescript	loop_rebound_c3	Passed	exact causes
+tree-sitter/typescript	loop_rebound_c4	Failed	paired controls not passed: stable_loop_c4
+tree-sitter/typescript	loop_rebound_c6	Failed	paired controls not passed: imported_check_c5 (round 2)
+tree-sitter/typescript	loop_rebound_c7	Passed	exact causes
+tree-sitter/typescript	loop_rebound_c8	Passed	exact causes
+tree-sitter/typescript	one_arm_c0	Passed	definite missing-step witness
+tree-sitter/typescript	one_arm_c1	Passed	definite missing-step witness
+tree-sitter/typescript	one_arm_c2	Passed	definite missing-step witness
+tree-sitter/typescript	one_arm_c3	Passed	definite missing-step witness
+tree-sitter/typescript	one_arm_c4	Passed	definite missing-step witness
+tree-sitter/typescript	one_arm_c5	Passed	definite missing-step witness
+tree-sitter/typescript	one_arm_c6	Passed	definite missing-step witness
+tree-sitter/typescript	one_arm_c7	Passed	definite missing-step witness
+tree-sitter/typescript	one_arm_c8	Passed	definite missing-step witness
+tree-sitter/typescript	rebound_c0	Passed	definite missing-step witness
+tree-sitter/typescript	rebound_c1	Passed	definite missing-step witness
+tree-sitter/typescript	rebound_c2	Passed	definite missing-step witness
+tree-sitter/typescript	rebound_c3	Passed	definite missing-step witness
+tree-sitter/typescript	rebound_c4	Passed	definite missing-step witness
+tree-sitter/typescript	rebound_c5	Passed	definite missing-step witness
+tree-sitter/typescript	rebound_c6	Passed	definite missing-step witness
+tree-sitter/typescript	rebound_c7	Passed	definite missing-step witness
+tree-sitter/typescript	rebound_c8	Passed	definite missing-step witness
+tree-sitter/typescript	shadowed_check_c0	Passed	exact causes
+tree-sitter/typescript	shadowed_check_c1	Passed	exact causes
+tree-sitter/typescript	shadowed_check_c2	Passed	exact causes
+tree-sitter/typescript	shadowed_check_c3	Passed	exact causes
+tree-sitter/typescript	shadowed_check_c4	Passed	exact causes
 tree-sitter/typescript	shadowed_check_c5	Failed	causes ["DynamicCall", "UnsupportedConstruct"]
-tree-sitter/typescript	shadowed_check_c7	Failed	paired controls not passed: imported_check_c7, wrong_principal_c7
-tree-sitter/typescript	shadowed_check_c8	Failed	paired controls not passed: imported_check_c8, wrong_principal_c8
-tree-sitter/typescript	sql_key_c0	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/typescript	sql_key_c1	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/typescript	sql_key_c2	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/typescript	sql_key_c3	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/typescript	sql_key_c5	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/typescript	sql_key_c6	Failed	proof origin is not the bound checker
-tree-sitter/typescript	sql_key_c7	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/typescript	sql_key_c8	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/typescript	sql_nonliteral_c0	Failed	causes ["UnsupportedConstruct"]
-tree-sitter/typescript	sql_nonliteral_c1	Failed	causes ["UnsupportedConstruct"]
-tree-sitter/typescript	sql_nonliteral_c2	Failed	causes ["UnsupportedConstruct"]
-tree-sitter/typescript	sql_nonliteral_c3	Failed	causes ["UnsupportedConstruct"]
-tree-sitter/typescript	sql_nonliteral_c5	Failed	causes ["UnsupportedConstruct"]
-tree-sitter/typescript	sql_nonliteral_c6	Failed	paired controls not passed: sql_key_c6
-tree-sitter/typescript	sql_nonliteral_c7	Failed	causes ["UnsupportedConstruct"]
-tree-sitter/typescript	sql_nonliteral_c8	Failed	causes ["UnsupportedConstruct"]
-tree-sitter/typescript	sql_wrong_key_c0	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/typescript	sql_wrong_key_c1	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/typescript	sql_wrong_key_c2	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/typescript	sql_wrong_key_c3	Failed	verdict Unknown, expected StaticCandidate
+tree-sitter/typescript	shadowed_check_c7	Passed	exact causes
+tree-sitter/typescript	shadowed_check_c8	Passed	exact causes
+tree-sitter/typescript	sql_key_c0	Passed	proof at the bound checker
+tree-sitter/typescript	sql_key_c1	Passed	proof at the bound checker
+tree-sitter/typescript	sql_key_c2	Passed	proof at the bound checker
+tree-sitter/typescript	sql_key_c3	Passed	proof at the bound checker
+tree-sitter/typescript	sql_key_c5	Failed	paired controls not passed: sql_wrong_key_c5
+tree-sitter/typescript	sql_key_c6	Passed	proof at the bound checker
+tree-sitter/typescript	sql_key_c7	Passed	proof at the bound checker
+tree-sitter/typescript	sql_key_c8	Passed	proof at the bound checker
+tree-sitter/typescript	sql_nonliteral_c0	Passed	exact causes
+tree-sitter/typescript	sql_nonliteral_c1	Passed	exact causes
+tree-sitter/typescript	sql_nonliteral_c2	Passed	exact causes
+tree-sitter/typescript	sql_nonliteral_c3	Passed	exact causes
+tree-sitter/typescript	sql_nonliteral_c5	Failed	paired controls not passed: sql_wrong_key_c5
+tree-sitter/typescript	sql_nonliteral_c6	Passed	exact causes
+tree-sitter/typescript	sql_nonliteral_c7	Passed	exact causes
+tree-sitter/typescript	sql_nonliteral_c8	Passed	exact causes
+tree-sitter/typescript	sql_wrong_key_c0	Passed	definite missing-step witness
+tree-sitter/typescript	sql_wrong_key_c1	Passed	definite missing-step witness
+tree-sitter/typescript	sql_wrong_key_c2	Passed	definite missing-step witness
+tree-sitter/typescript	sql_wrong_key_c3	Passed	definite missing-step witness
 tree-sitter/typescript	sql_wrong_key_c5	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/typescript	sql_wrong_key_c6	Failed	paired controls not passed: sql_key_c6
-tree-sitter/typescript	sql_wrong_key_c7	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/typescript	sql_wrong_key_c8	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/typescript	stable_loop_c0	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/typescript	stable_loop_c1	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/typescript	stable_loop_c2	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/typescript	stable_loop_c3	Failed	verdict Unknown, expected EstablishedUnderModel
+tree-sitter/typescript	sql_wrong_key_c6	Passed	definite missing-step witness
+tree-sitter/typescript	sql_wrong_key_c7	Passed	definite missing-step witness
+tree-sitter/typescript	sql_wrong_key_c8	Passed	definite missing-step witness
+tree-sitter/typescript	stable_loop_c0	Passed	proof at the bound checker
+tree-sitter/typescript	stable_loop_c1	Passed	proof at the bound checker
+tree-sitter/typescript	stable_loop_c2	Passed	proof at the bound checker
+tree-sitter/typescript	stable_loop_c3	Passed	proof at the bound checker
 tree-sitter/typescript	stable_loop_c4	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/typescript	stable_loop_c7	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/typescript	stable_loop_c8	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/typescript	straight_c0	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/typescript	straight_c1	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/typescript	straight_c2	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/typescript	straight_c3	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/typescript	straight_c4	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/typescript	straight_c7	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/typescript	straight_c8	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/typescript	wrong_principal_c0	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/typescript	wrong_principal_c1	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/typescript	wrong_principal_c2	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/typescript	wrong_principal_c3	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/typescript	wrong_principal_c4	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/typescript	wrong_principal_c5	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/typescript	wrong_principal_c6	Failed	paired controls not passed: imported_check_c0
-tree-sitter/typescript	wrong_principal_c7	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/typescript	wrong_principal_c8	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/typescript	wrong_resource_c0	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/typescript	wrong_resource_c1	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/typescript	wrong_resource_c2	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/typescript	wrong_resource_c3	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/typescript	wrong_resource_c4	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/typescript	wrong_resource_c5	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/typescript	wrong_resource_c6	Failed	paired controls not passed: imported_check_c0
-tree-sitter/typescript	wrong_resource_c7	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/typescript	wrong_resource_c8	Failed	verdict Unknown, expected StaticCandidate
+tree-sitter/typescript	stable_loop_c7	Passed	proof at the bound checker
+tree-sitter/typescript	stable_loop_c8	Passed	proof at the bound checker
+tree-sitter/typescript	straight_c0	Passed	proof at the bound checker
+tree-sitter/typescript	straight_c1	Passed	proof at the bound checker
+tree-sitter/typescript	straight_c2	Passed	proof at the bound checker
+tree-sitter/typescript	straight_c3	Passed	proof at the bound checker
+tree-sitter/typescript	straight_c4	Passed	proof at the bound checker
+tree-sitter/typescript	straight_c7	Passed	proof at the bound checker
+tree-sitter/typescript	straight_c8	Passed	proof at the bound checker
+tree-sitter/typescript	wrong_principal_c0	Passed	definite missing-step witness
+tree-sitter/typescript	wrong_principal_c1	Passed	definite missing-step witness
+tree-sitter/typescript	wrong_principal_c2	Passed	definite missing-step witness
+tree-sitter/typescript	wrong_principal_c3	Passed	definite missing-step witness
+tree-sitter/typescript	wrong_principal_c4	Passed	definite missing-step witness
+tree-sitter/typescript	wrong_principal_c5	Passed	definite missing-step witness
+tree-sitter/typescript	wrong_principal_c6	Passed	definite missing-step witness
+tree-sitter/typescript	wrong_principal_c7	Passed	definite missing-step witness
+tree-sitter/typescript	wrong_principal_c8	Passed	definite missing-step witness
+tree-sitter/typescript	wrong_resource_c0	Passed	definite missing-step witness
+tree-sitter/typescript	wrong_resource_c1	Passed	definite missing-step witness
+tree-sitter/typescript	wrong_resource_c2	Passed	definite missing-step witness
+tree-sitter/typescript	wrong_resource_c3	Passed	definite missing-step witness
+tree-sitter/typescript	wrong_resource_c4	Passed	definite missing-step witness
+tree-sitter/typescript	wrong_resource_c5	Passed	definite missing-step witness
+tree-sitter/typescript	wrong_resource_c6	Passed	definite missing-step witness
+tree-sitter/typescript	wrong_resource_c7	Passed	definite missing-step witness
+tree-sitter/typescript	wrong_resource_c8	Passed	definite missing-step witness
 oxc/typescript	alias_c0	Passed	proof at the bound checker
 oxc/typescript	alias_c1	Passed	proof at the bound checker
 oxc/typescript	alias_c2	Passed	proof at the bound checker
@@ -3336,7 +3336,7 @@ lane tree-sitter/ruby: Passed=0 Failed=0 Unsupported=0 NotRun=166
 lane tree-sitter/rust: Passed=0 Failed=0 Unsupported=0 NotRun=166
 lane tree-sitter/scala: Passed=0 Failed=0 Unsupported=0 NotRun=166
 lane tree-sitter/swift: Passed=0 Failed=0 Unsupported=0 NotRun=166
-lane tree-sitter/tsx: Passed=0 Failed=166 Unsupported=0 NotRun=0
-lane tree-sitter/typescript: Passed=0 Failed=166 Unsupported=0 NotRun=0
+lane tree-sitter/tsx: Passed=141 Failed=25 Unsupported=0 NotRun=0
+lane tree-sitter/typescript: Passed=141 Failed=25 Unsupported=0 NotRun=0
 lane oxc/typescript: Passed=143 Failed=23 Unsupported=0 NotRun=0
-total 3320: Passed=143 Failed=355 Unsupported=0 NotRun=2822
+total 3320: Passed=425 Failed=73 Unsupported=0 NotRun=2822

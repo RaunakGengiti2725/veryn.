@@ -117,8 +117,8 @@ fn wave1_registry_stays_inactive() {
                 // Go parameters declare and the package clause, `func` and
                 // type identifiers no longer report (was (1932, 1, 46, 568)).
                 Go => (1932, 61, 46, 398),
-                Java => (1338, 10, 52, 277),
-                Csharp => (1351, 1, 46, 313),
+                Java => (1338, 74, 52, 39),
+                Csharp => (1351, 66, 46, 73),
                 _ => unreachable!("{g:?}"),
             };
             assert!(!v.mapped.operations.is_empty());
