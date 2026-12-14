@@ -76,7 +76,7 @@ enum Source {
 }
 
 /// Where a path named by an event or a hint lies.
-pub(super) enum Located {
+enum Located {
     /// A path capture may list.
     Inside(RepoPath),
     /// Below an excluded directory name: capture never lists it.
@@ -208,6 +208,24 @@ impl Watcher {
                 self.touched(&to);
             }
         }
+    }
+
+    /// Takes in a path that an agent says it edited, absolute or relative to the root.
+    ///
+    /// A hint is advice: it adds the path to those the next reconcile looks at, and
+    /// that is all it can do. It never marks anything clean and never improves the
+    /// reliability. A path below an excluded directory is accepted and ignored, as
+    /// capture never lists it. A path that cannot name anything under the root is
+    /// refused and changes nothing; unlike such a path in an event, it says nothing
+    /// about the source. More hints than may be pending lower the reliability, like
+    /// any other pending path.
+    pub fn hint(&mut self, path: &Path) -> Result<(), PathRejected> {
+        match self.locate(path) {
+            Located::Inside(path) => self.mark(path),
+            Located::Excluded => {}
+            Located::Rejected(rejected) => return Err(rejected),
+        }
+        Ok(())
     }
 
     /// Takes in every event the source has waiting, up to
@@ -350,7 +368,7 @@ impl Watcher {
     }
 
     /// Adds a path to look at. Below `Trusted` everything is looked at anyway.
-    pub(super) fn mark(&mut self, path: RepoPath) {
+    fn mark(&mut self, path: RepoPath) {
         if self.reliability != Reliability::Trusted || self.pending.contains(&path) {
             return;
         }
@@ -363,7 +381,7 @@ impl Watcher {
 
     /// Turns a named path into a repository path, by its text alone: nothing is
     /// resolved on disk, so `..` is refused, not followed.
-    pub(super) fn locate(&self, path: &Path) -> Located {
+    fn locate(&self, path: &Path) -> Located {
         let relative = if path.is_absolute() {
             let stripped = path
                 .strip_prefix(&self.root)
