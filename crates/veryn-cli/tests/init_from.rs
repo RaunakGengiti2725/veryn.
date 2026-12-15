@@ -692,3 +692,106 @@ fn init_from_summary_line() {
         "Migrated from CodeRabbit: 2 path filters, 1 review instructions, 2 settings not migrated. None of them changes a veryn result; see the end of policy.draft.toml."
     );
 }
+
+#[test]
+fn init_from_draft_stays_valid_policy() {
+    let tmp = TempDir::new("valid-policy");
+    let proj = tmp.0.join("proj");
+    fs::create_dir_all(proj.join("src")).unwrap();
+    fs::write(proj.join("src/a.ts"), "export const x = 1;\n").unwrap();
+
+    let cfg = tmp.write(
+        ".coderabbit.yaml",
+        concat!(
+            "reviews:\n",
+            "  path_instructions:\n",
+            "    - path: \"src/**\"\n",
+            "      instructions: \"keep\\u007f\\u009bclean\"\n",
+        )
+        .as_bytes(),
+    );
+
+    let out = veryn(&[
+        "init",
+        proj.to_str().unwrap(),
+        "--from",
+        "coderabbit",
+        cfg.to_str().unwrap(),
+    ]);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "init stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let draft_path = proj.join("policy.draft.toml");
+    let draft = fs::read_to_string(&draft_path).unwrap();
+    assert!(
+        draft.contains("\\u007f\\u009b"),
+        "expected \\u007f\\u009b in draft:\n{draft}"
+    );
+    fs::copy(&draft_path, proj.join("policy.toml")).unwrap();
+
+    let analyzed = veryn(&["analyze", proj.to_str().unwrap()]);
+    let stderr = String::from_utf8_lossy(&analyzed.stderr);
+    assert_eq!(
+        analyzed.status.code(),
+        Some(0),
+        "analyze failed; stderr: {stderr}"
+    );
+    assert!(
+        !stderr.to_ascii_lowercase().contains("toml"),
+        "unexpected TOML message on stderr: {stderr}"
+    );
+}
+
+#[test]
+fn init_from_error_stays_on_one_line() {
+    let tmp = TempDir::new("err-one-line");
+    let proj = tmp.0.join("proj");
+    fs::create_dir_all(proj.join("src")).unwrap();
+    fs::write(proj.join("src/a.ts"), "export const x = 1;\n").unwrap();
+
+    let cfg = tmp.write(
+        ".coderabbit.yaml",
+        b"\"a\\u202e\\nb\": 1\n\"a\\u202e\\nb\": 2\n",
+    );
+
+    let out = veryn(&[
+        "init",
+        proj.to_str().unwrap(),
+        "--from",
+        "coderabbit",
+        cfg.to_str().unwrap(),
+    ]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(out.stdout.is_empty());
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert_eq!(
+        stderr.lines().count(),
+        1,
+        "expected 1 stderr line: {stderr:?}"
+    );
+    let is_hidden = |c: char| {
+        c.is_control()
+            || matches!(
+                c,
+                '\u{061C}'
+                    | '\u{200E}'
+                    | '\u{200F}'
+                    | '\u{2028}'
+                    | '\u{2029}'
+                    | '\u{202A}'..='\u{202E}'
+                    | '\u{2066}'..='\u{2069}'
+            )
+    };
+    let line = stderr.strip_suffix('\n').unwrap_or(&stderr);
+    for c in line.chars() {
+        assert!(
+            !is_hidden(c),
+            "stderr contained raw hidden char U+{:04X}: {stderr:?}",
+            c as u32
+        );
+    }
+}
