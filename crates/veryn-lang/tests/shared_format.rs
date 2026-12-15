@@ -218,6 +218,15 @@ fn adapter_grammar_parity() {
 #[test]
 fn adapter_unavailable() {
     let p = path();
+    // Swift has no adapter at this base, so the unavailable path stays
+    // exercised by name even as more grammars activate.
+    assert!(adapter(Grammar::Swift).is_none());
+    let swift = map(Grammar::Swift, &p, b"run()").unwrap();
+    assert!(!swift.complete && swift.operations.is_empty());
+    assert_eq!(
+        swift.unsupported[0].cause,
+        UnknownCause::UnsupportedConstruct
+    );
     for &g in REGISTRY
         .iter()
         .filter(|g| !ACTIVE.contains(g) && !WAVE1_ACTIVE.contains(g))
@@ -230,6 +239,20 @@ fn adapter_unavailable() {
             assert_eq!(unit.mapping_version, Some(shared::VERSION));
             assert!(unit.complete && unit.unsupported.is_empty(), "{unit:?}");
             assert_eq!(unit.operations.len(), 6, "{unit:?}");
+        } else if g == Grammar::Rust {
+            // Rust is active with its admitted table only; a top-level
+            // `run()` is a parse error there, so the unit stays incomplete.
+            assert_eq!(adapter(g).map(|a| a.grammar), Some(g));
+            let unit = map(g, &p, b"run()").unwrap();
+            assert_eq!(unit.mapping_version, Some(shared::VERSION));
+            assert!(!unit.complete && !unit.index.complete, "{unit:?}");
+            assert_eq!(unit.operations.len(), 7, "{unit:?}");
+            assert_eq!(unit.unsupported.len(), 7, "{unit:?}");
+            assert!(
+                unit.unsupported
+                    .iter()
+                    .all(|d| d.cause == UnknownCause::ParseError)
+            );
         } else {
             assert!(adapter(g).is_none());
         }
@@ -240,7 +263,7 @@ fn adapter_unavailable() {
             })
             .is_err()
         );
-        if g == Grammar::Kotlin {
+        if g == Grammar::Kotlin || g == Grammar::Rust {
             continue;
         }
         let unit = map(g, &p, b"run()").unwrap();
