@@ -96,8 +96,9 @@ Coming, with no date promised: prebuilt binaries (the release workflow exists, b
 
 ## Honest limits
 
-- Deep analysis today covers TypeScript only, and only for a project with a `policy.toml`. Without a policy, veryn. reports an inventory and says `no policy`; zero matches then tell you nothing.
-- veryn. parses 19 pinned grammars. The other 18 are syntax-only, and so is TypeScript outside that analysis: each sensitive call the policy matches there is reported as `Unknown(UnsupportedLanguage)`. Syntax matches use names and do not resolve scope, and a nearby guard is a hint, not evidence. A file with no grammar stays visible and makes the inventory incomplete.
+- Deep analysis covers TypeScript, JavaScript, TSX and Python, each only for a project with policy.toml. On JavaScript and TSX, a guard defined in a JavaScript or TSX file of the analyzed project does not bind yet; on Python, a relatively imported guard is not modeled; on all three, a row loader is not modeled. Those obligations stay Unknown.
+- Without a policy, veryn. reports an inventory and says `no policy`; zero matches then tell you nothing.
+- veryn. parses 19 pinned grammars. The other 15 pinned grammars are syntax-only, and so are the four deep-analysis languages outside that analysis: each sensitive call the policy matches there is reported as `Unknown(UnsupportedLanguage)`. Syntax matches use names and do not resolve scope, and a nearby guard is a hint, not evidence. A file with no grammar stays visible and makes the inventory incomplete.
 - There is no Git integration yet. `veryn diff` compares two directories; check out each revision into its own directory.
 - Agent hook adapters ([docs/hooks.md](docs/hooks.md)) give advisory context only and do not approve or block edits. They are tested only with simulated events, never with a live agent, and no support for any agent provider is claimed.
 - Unknown is never a pass. A skipped, unsupported or incomplete check is reported as such.

@@ -851,3 +851,109 @@ fn view3d_pane_keys_stay_raw() {
         assert!(script.contains(raw), "missing raw operation: {raw}");
     }
 }
+
+fn root(path: &str, symbol: &str, d: Value) -> Value {
+    json!({"repo_path":path,"qualified_symbol":symbol,"disambiguator":d})
+}
+
+fn root_texts(data: &Value) -> Vec<&str> {
+    let mut texts: Vec<_> = data["roots"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["text"].as_str().unwrap())
+        .collect();
+    texts.sort_unstable();
+    texts
+}
+
+#[test]
+fn view3d_roots_listed() {
+    let mut items = sample();
+    items.truncate(3);
+    items[0]["slice_root"] = root("src/b.ts", "h", json!(0));
+    items[1]["slice_root"] = root("src/a.ts", "registerRoutes::<anon>", json!(1));
+    items[2]["slice_root"] = root("src/a.ts", "registerRoutes::<anon>", json!(0));
+    let data = model(&parsed(&items), None);
+    let indices: Vec<_> = data["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .enumerate()
+        .filter(|(_, n)| n["kind"] == "Entrypoint")
+        .map(|(i, _)| json!(i))
+        .collect();
+    let values: Vec<_> = data["roots"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["value"].clone())
+        .collect();
+    assert_eq!(values, indices);
+    assert_eq!(
+        root_texts(&data),
+        [
+            "h in src/b.ts #0",
+            "registerRoutes::<anon> in src/a.ts #0",
+            "registerRoutes::<anon> in src/a.ts #1"
+        ]
+    );
+}
+
+#[test]
+fn view3d_roots_text_is_data() {
+    let mut items = sample();
+    items.truncate(1);
+    items[0]["slice_root"] = root("p\u{85}q", "a\u{2028}b\u{202e}c\nd", json!(2));
+    assert_eq!(
+        root_texts(&model(&parsed(&items), None)),
+        ["a b c d in p q #2"]
+    );
+}
+
+#[test]
+fn view3d_roots_without_disambiguator() {
+    let mut items = sample();
+    items.truncate(2);
+    items[0]["slice_root"] = json!({"repo_path":"x","qualified_symbol":"f"});
+    items[1]["slice_root"] = root("y", "g", json!("1"));
+    assert_eq!(
+        root_texts(&model(&parsed(&items), None)),
+        ["f in x", "g in y"]
+    );
+}
+
+#[test]
+fn view3d_roots_include_before_only() {
+    let mut items = sample();
+    items.truncate(2);
+    items[0]["slice_root"] = root("old.ts", "gone", json!(0));
+    items[1]["slice_root"] = root("a.ts", "kept", json!(0));
+    let before = parsed(&items);
+    let after = parsed(&items[1..]);
+    assert_eq!(
+        root_texts(&model(&after, Some(&before))),
+        ["gone in old.ts #0", "kept in a.ts #0"]
+    );
+}
+
+#[test]
+fn view3d_root_filter_controls_static() {
+    let page = html(&parsed(&sample()), None);
+    for marker in [
+        r#"<label>Entrypoint <select id="root"></select></label>"#,
+        r#"createElement("option")"#,
+        "<option",
+    ] {
+        assert_eq!(page.matches(marker).count(), 1);
+    }
+    for marker in [
+        r#"{value: "", text: "All entrypoints"}"#,
+        "String(edge.path[0]) === rootFilter",
+        "from ${rootText}",
+        "Choose All checks and All entrypoints to clear the filters.",
+        "Hidden obligations are not passes.",
+    ] {
+        assert!(page.contains(marker), "missing {marker}");
+    }
+}

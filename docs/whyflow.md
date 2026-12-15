@@ -64,6 +64,12 @@ Choose a predicate in **Check** to show only matching paths. The count
 includes each obligation once, even if it has several paths. Hiding an
 obligation does not make it pass. Choose **All checks** to clear the filter.
 
+Choose a function in **Entrypoint** to show only the paths that start at
+that slice root. Sibling handlers with the same name are told apart by
+their disambiguator (`#n`). The Check and Entrypoint filters combine.
+Hiding an obligation does not make it pass. Choose **All entrypoints** to
+clear this filter.
+
 Every report string the 3D view displays (labels, ids, states, diff marks
 and details) is shown on one line: control characters, line and paragraph
 separators and bidirectional formatting characters are shown as spaces.
