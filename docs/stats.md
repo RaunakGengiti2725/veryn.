@@ -101,3 +101,53 @@ measured file. Each body contributes its maximum syntax depth to one
 depth observed, or zero for an empty sample. `over_cap` counts depths at
 or above `cap` (64), exactly the `64+` bucket. A file rejected before
 indexing is missing from this sample, not a file with zero deep functions.
+
+## Shared route
+
+When a project report has a nonempty `shared` map, the writer in
+[crates/veryn-cli/src/stats.rs](../crates/veryn-cli/src/stats.rs)
+(`Stats::write_canonical` and `from_report`) emits two extra top-level keys
+together: `shared` and `obligations_by_state`. Both keys are omitted when
+`shared` is empty.
+
+Top-level `obligations_by_state` sums obligation states across the whole
+report: `deep`, every shared file `report`, and every `unmatched` site
+(counted as `Unknown`). By contrast, `deep.obligations_by_state` covers deep
+analysis only, and each `shared.<path>.report.obligations_by_state` covers
+that single file's report only.
+
+`shared` is keyed by relative repository path. Each file entry has `grammar`,
+`failure` (`null` or a failure kind such as `"Compile"` or `"Panic"`),
+`report` (`null` or the same counts object as `deep`), `unmatched`, and
+`unmatched_by_cause`. `unmatched` counts unmatched sink sites, while
+`unmatched_by_cause` counts cause occurrences across those sites; one site
+can record more than one cause.
+
+The following explicitly partial JSON excerpt shows only the tested fields
+from `stats_count_shared_route` in `crates/veryn-cli/src/stats.rs`. Omitted
+top-level keys, per-file keys, and state buckets are not shown and are not
+implied to be zero:
+
+```json
+{
+  "obligations_by_state": {
+    "EstablishedUnderModel": 1,
+    "Unknown": 2
+  },
+  "shared": {
+    "src/a.py": {
+      "grammar": "python",
+      "report": {
+        "obligations": 2
+      },
+      "unmatched": 1,
+      "unmatched_by_cause": {
+        "UnsupportedConstruct": 1
+      }
+    },
+    "z.py": {
+      "failure": "Compile"
+    }
+  }
+}
+```
