@@ -406,3 +406,47 @@ fn sql_pyformat_normalizes_only_exact_markers() {
         assert_eq!(normalize(text).map(|n| n.text), Err(err), "{text}");
     }
 }
+
+#[test]
+fn plain_read_requires_every_condition() {
+    let plain = |sql: &str| parse(Postgres, sql).unwrap().plain_read();
+    for sql in [
+        "SELECT id FROM t WHERE slug = $1 ORDER BY name LIMIT 5",
+        "SELECT Count(id), lower(CAST(name AS text)) FROM t",
+        "SELECT id::varchar(10) FROM t",
+    ] {
+        assert!(plain(sql), "{sql}");
+    }
+    for sql in [
+        // Not a SELECT.
+        "UPDATE t SET name = $1 WHERE id = $2",
+        "DELETE FROM t WHERE id = $1",
+        "INSERT INTO t (id) VALUES ($1)",
+        // A join.
+        "SELECT t.id FROM t JOIN u ON u.id = t.id",
+        // An unsupported shape.
+        "SELECT id FROM t LIMIT ALL",
+        "SELECT id FROM t WHERE id == $1",
+        "SELECT id FROM t WHERE id = $1 OR active",
+        // A row lock.
+        "SELECT id FROM t FOR UPDATE",
+        // A function outside the list, wherever it is written.
+        "SELECT f(id) FROM t",
+        "SELECT id FROM t WHERE f(id)",
+        "SELECT id FROM t ORDER BY f(id)",
+        "SELECT id FROM t LIMIT f($1)",
+        "SELECT id FROM t LIMIT 1 OFFSET f($1)",
+        "SELECT CAST(f(id) AS text) FROM t",
+        "SELECT lower(f(name)) FROM t",
+        // A listed name that is qualified or quoted.
+        "SELECT priv.lower(name) FROM t",
+        "SELECT \"lower\"(name) FROM t",
+        // A cast outside the list.
+        "SELECT name::owner_type FROM t",
+        "SELECT CAST(name AS priv.owner_type) FROM t",
+        "SELECT name::regclass FROM t",
+        "SELECT name::owner_type[] FROM t",
+    ] {
+        assert!(!plain(sql), "{sql}");
+    }
+}

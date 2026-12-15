@@ -108,6 +108,11 @@ The end of the draft may list:
    that each column uniquely identifies a row and the guard accepts that identifier.
    The binder tries `key` first, then the listed columns in order. A guard on a
    different value does not cover the lookup. INSERT still uses only `parent_key`.
+   For a table every user may read, such as a public catalogue, set
+   `reference = { kinds = ["SELECT"], reason = "..." }` after review: its SELECTs
+   then resolve under assumption A5 without a key or guard. Writes stay keyed.
+   This applies only to a SELECT that reads just that table, with no join, no row lock,
+   and no SQL function or type cast outside a short list of built-ins.
    For an entrypoint, set the parameter that holds the acting user.
 4. Add the predicates, loaders and implications your project needs. init never proposes
    them.
