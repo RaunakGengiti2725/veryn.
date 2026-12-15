@@ -657,6 +657,9 @@ fn protected_catch_callable_capture_requires_a_stable_definition() {
         );
     }
     assert!(captured.module.to_text().contains("captures (k$1)"));
+    // Only implicit failures reach these handlers, so `k` holds an unknown
+    // escaped payload (F5-CONSTRUCT-2) until a `var` initializer may have
+    // run. The call is never resolved to the closure: it stays dynamic.
     for body in [
         "try{get()}catch(k){if(z){var k=()=>x;}k();}",
         "try{get()}catch(k){k();var k=()=>x;}",
@@ -664,20 +667,17 @@ fn protected_catch_callable_capture_requires_a_stable_definition() {
     ] {
         let out = sample(body);
         let f = &out.module.functions()[0];
-        let reason = if body.contains("const f") {
-            Reason::Expression
-        } else {
-            Reason::ControlFlow
-        };
         assert!(
-            f.blocks()
-                .iter()
-                .any(|b| matches!(b.terminator(),Terminator::Unknown(r) if *r==reason)),
+            instructions(f).any(|i| matches!(i, Instr::Unsupported { reason: Reason::ExceptionHandling, operands, .. } if operands.is_empty())),
             "{body}"
         );
-        assert!(
-            !instructions(f).any(|i| matches!(i,Instr::Call{site,..} if site.callee_hint()=="k"))
-        );
+        for func in out.module.functions() {
+            assert!(
+                !instructions(func).any(|i| matches!(i, Instr::Call { site, callee: Callee::Local(_), .. } if site.callee_hint() == "k")),
+                "{body}\n{}",
+                out.module.to_text()
+            );
+        }
     }
 }
 

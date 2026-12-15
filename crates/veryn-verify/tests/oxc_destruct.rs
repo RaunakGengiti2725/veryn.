@@ -185,7 +185,6 @@ fn destruct_rejected_shapes_unchanged() {
         (PARAMS, "const { b: { a } } = src;", Destructuring, "3:7"),
         (PARAMS, "const { ['a']: a } = src;", Destructuring, "3:7"),
         (PARAMS, "const { 0: a } = src;", Destructuring, "3:7"),
-        (PARAMS, "const [a] = arr;", Destructuring, "3:7"),
         (PARAMS, "var { a } = src;", Destructuring, "3:5"),
         (PARAMS, "for (const { a } of xs) {}", ControlFlow, "3:6"),
         (
@@ -224,23 +223,20 @@ fn destruct_rejected_shapes_unchanged() {
 
 #[test]
 fn destruct_mixed_declaration_list() {
-    let report = analyze(&source(PARAMS, "const { a } = src, [b] = arr;", "a"));
-    assert_eq!(
-        report.obligations[0].task.state,
-        TaskState::Unknown(vec![UnknownCause::UnsupportedConstruct])
-    );
-    assert_eq!(
-        report
-            .unknowns
-            .iter()
-            .next()
-            .unwrap()
-            .at
-            .as_ref()
-            .unwrap()
-            .to_string(),
-        "app.ts:3:20"
-    );
+    // Array-pattern declarations lower element by element, so an unguarded
+    // read is a candidate instead of a stop. Each element is still an opaque
+    // destructuring result, so the report keeps one unknown at the element.
+    for (body, key, at) in [
+        ("const [a] = arr;", "src.id", "app.ts:3:8"),
+        ("const { a } = src, [b] = arr;", "a", "app.ts:3:21"),
+    ] {
+        let report = analyze(&source(PARAMS, body, key));
+        assert_eq!(report.obligations[0].task.state, MISS, "{body}");
+        assert_eq!(report.unknowns.len(), 1, "{body}");
+        let unknown = report.unknowns.iter().next().unwrap();
+        assert_eq!(unknown.cause, UnknownCause::UnsupportedConstruct, "{body}");
+        assert_eq!(unknown.at.as_ref().unwrap().to_string(), at, "{body}");
+    }
 }
 
 #[test]
