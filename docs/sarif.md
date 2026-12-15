@@ -113,3 +113,5 @@ result is one location-free `veryn.IncompleteCoverage` result (kind `open`, leve
   `IncompleteCoverage(lower_bound,no_deep_analysis,unanalyzed_sink_sites)`. It is emitted
   exactly when `veryn diff` would call the same input incomplete, so a project report
   without policy, without deep analysis or with only a lower bound is never an empty run.
+  `no_deep_analysis` means that neither the TypeScript analysis nor any file on
+  the shared route (JavaScript, TSX, Python) produced a deep report.
