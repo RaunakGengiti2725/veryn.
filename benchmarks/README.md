@@ -74,7 +74,7 @@ Every published number names its machine, commit and date. Write one JSON object
 | `machine` | object | Record `os`, `arch`, `logical_cpus` and `load_average`. Use `null` for an unavailable load average. |
 | `params` | object | Settings specific to the harness. |
 | `results` | array of objects | Observations in the format for this harness. |
-| `raw` | string or null | Path to the saved raw output relative to the run directory, or `null` if no path exists. |
+| `raw` | string or null | Path to the saved raw output relative to the repository root, or `null` if no path exists. |
 
 Each S1 result adds `credible_n` and `families` (integer counts) after
 `wilson_high`, then `credible_rate`, `credible_wilson_low` and
@@ -268,13 +268,13 @@ P3: `veryn-cli/benches/determinism`
 
 P4: `veryn-cli/benches/perf`
 
-`first ms` is the first timed run, not a cold start. The harness excludes the warmup runs (`params.warmup` in the results line) from every timing column; the raw file keeps their times.
+`first ms` is the first timed run, not a cold start. The harness excludes the warmup runs (`params.warmup` in the results line) from every timing column; the raw file keeps their times. The table rounds files per second to one decimal place and shows positive rates below 0.05 as `<0.1`.
 
 | dir | files | functions | deep | first ms | p50 ms | p95 ms | p99 ms | files per second | peak RSS bytes | load average |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| fixtures | 256 | 784 | no | 98.2 | 96.9 | 108.5 | 108.5 | 2641.8988648090813 | 31899648 | 15.58 |
-| fixtures/ts/cp01_workspace_family | 3 | 7 | yes | 11.9 | 12.4 | 22.7 | 22.7 | 241.93548387096777 | 9535488 | 15.13 |
-| crates | 512 | 10974 | no | 452.2 | 442.9 | 562.9 | 562.9 | 1156.0171596297132 | 70795264 | 15.13 |
+| fixtures | 256 | 784 | no | 98.2 | 96.9 | 108.5 | 108.5 | 2641.9 | 31899648 | 15.58 |
+| fixtures/ts/cp01_workspace_family | 3 | 7 | yes | 11.9 | 12.4 | 22.7 | 22.7 | 241.9 | 9535488 | 15.13 |
+| crates | 512 | 10974 | no | 452.2 | 442.9 | 562.9 | 562.9 | 1156.0 | 70795264 | 15.13 |
 
 B1: `veryn-cli/benches/breadth`
 
