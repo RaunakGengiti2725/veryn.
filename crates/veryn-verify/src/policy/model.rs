@@ -859,6 +859,26 @@ impl Policy {
         &self.sink
     }
 
+    /// Every action name the policy declares: explicit sink actions, SQL
+    /// sink table actions and the action constants of implications.
+    pub fn declared_actions(&self) -> BTreeSet<&str> {
+        let explicit = self.explicit.iter().map(|sink| sink.action.as_str());
+        let tables = self
+            .sink
+            .iter()
+            .flat_map(|sink| sink.tables.values())
+            .flat_map(|table| table.action_for.values().map(String::as_str));
+        let constants = self
+            .implies
+            .iter()
+            .flat_map(|rule| rule.from.args.iter().chain(&rule.to.args))
+            .filter_map(|term| match term {
+                Term::Const(action) => Some(action.as_str()),
+                Term::Var(_) => None,
+            });
+        explicit.chain(tables).chain(constants).collect()
+    }
+
     /// A copy without the guard, loader and non-guard rules whose callee is in
     /// `removed`. Entrypoints, implications, predicates, sinks, explicit sinks
     /// and the stored version are those of the policy as written. The copy is

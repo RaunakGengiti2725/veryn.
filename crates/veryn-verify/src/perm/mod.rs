@@ -57,6 +57,9 @@ pub enum Unsupported {
     LoaderKey { site: SiteKey },
     /// No argument at that position or no known current projection.
     Unbound { site: SiteKey, role: ArgRole },
+    /// The guard call carries a literal action, and this permission names a
+    /// different one. The fact is withheld; a consumer reports the mismatch.
+    ActionMismatch { site: SiteKey, fact: FactKey },
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

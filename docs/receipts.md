@@ -19,7 +19,7 @@ Find IDs in the report's `obligations` array. Supply a full ID or a unique
 prefix with at least eight characters after `b3:`. If the prefix matches
 several obligations, use more characters. The explanation includes the state,
 one `cause:` line with the meaning of each Unknown cause, requirement, stable
-requirement, slice root, site, evidence IDs, classes, checkers and taints.
+requirement, slice root, site, evidence IDs, classes, checkers, taints and a closing fix hint.
 
 ## Read the group counts
 
@@ -60,6 +60,17 @@ retrieve the obligation's `state` and `evidence` values copied verbatim from
 the report file alongside a `source_note`. Exit `0` means the lookup succeeded,
 even on an `EstablishedUnderModel` obligation; it is not a pass signal from
 this command.
+
+## Read the fix hint
+
+`veryn explain` suggests a check only for `StaticCandidate`,
+`ReproducedRegression` and `ReproducedViolation`. The hint restates fields
+from the saved report, including any near misses and the first recorded path.
+It displays report values as escaped, quoted strings. `Unknown` never gets
+a suggestion. Read the cause lines instead.
+
+The hint is advisory, never a pass. Rerun `veryn analyze` after a change
+to see the new verdict.
 
 ## Exit codes
 
