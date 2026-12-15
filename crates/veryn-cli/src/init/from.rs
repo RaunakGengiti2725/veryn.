@@ -147,7 +147,9 @@ pub fn load(bot: Bot, path: &Path) -> Result<Migration, String> {
         String::from_utf8(bytes).map_err(|_| format!("{prefix}: file is not valid UTF-8"))?;
 
     let (filters, instructions, not_migrated) = match bot {
-        Bot::CodeRabbit => parse_coderabbit(&text).map_err(|e| format!("{prefix}: {e}"))?,
+        Bot::CodeRabbit => {
+            parse_coderabbit(&text).map_err(|e| format!("{prefix}: {}", super::clean(&e)))?
+        }
         Bot::Greptile => parse_greptile(&text).map_err(|e| format!("{prefix}: {e}"))?,
     };
 
@@ -164,18 +166,10 @@ fn q(s: &str) -> String {
     let json = serde_json::to_string(s).expect("string serialization cannot fail");
     let mut out = String::with_capacity(json.len());
     for ch in json.chars() {
-        match ch {
-            '\u{0085}'
-            | '\u{2028}'
-            | '\u{2029}'
-            | '\u{061C}'
-            | '\u{200E}'
-            | '\u{200F}'
-            | '\u{202A}'..='\u{202E}'
-            | '\u{2066}'..='\u{2069}' => {
-                let _ = write!(out, "\\u{:04x}", ch as u32);
-            }
-            _ => out.push(ch),
+        if super::hidden(ch) {
+            let _ = write!(out, "\\u{:04x}", ch as u32);
+        } else {
+            out.push(ch);
         }
     }
     out
