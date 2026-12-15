@@ -303,6 +303,17 @@ impl Context<'_, '_, '_> {
             }
             E::YieldExpression(_) => Err((Reason::Generator, span)),
             E::ChainExpression(c) => self.chain(c),
+            E::RegExpLiteral(r) => {
+                let dst = self.builder.temp();
+                self.emit(
+                    Instr::Alloc {
+                        dst,
+                        kind: AllocKind::Object,
+                    },
+                    r.span,
+                )?;
+                Ok(Operand::Local(dst))
+            }
             _ => Err(bad),
         }
     }

@@ -1,0 +1,130 @@
+name: Comment with veryn
+description: Compare two checkouts and update one pull request comment.
+inputs:
+  version:
+    description: Release tag, such as v0.1.0.
+    required: true
+  pr:
+    description: Pull request number.
+    required: true
+  base:
+    description: Base checkout directory.
+    required: true
+  head:
+    description: Head checkout directory.
+    default: .
+  repository:
+    description: Repository that publishes the release archives.
+    default: RaunakGengiti2725/veryn
+  author:
+    description: Login whose comments the action can update.
+    default: github-actions[bot]
+runs:
+  using: composite
+  steps:
+    - name: version
+      shell: bash
+      env:
+        VERSION: ${{ inputs.version }}
+      run: |
+        set -euo pipefail
+        export LC_ALL=C
+        case "$VERSION" in
+          ''|latest|[!0-9A-Za-z]*|*[!0-9A-Za-z._-]*)
+            echo "veryn action: version must be a release tag such as v0.1.0" >&2
+            exit 2 ;;
+        esac
+    - name: pr
+      shell: bash
+      env:
+        PR: ${{ inputs.pr }}
+      run: |
+        set -euo pipefail
+        export LC_ALL=C
+        if ! [[ "$PR" =~ ^[1-9][0-9]{0,9}$ && "${GITHUB_REPOSITORY:-}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
+          echo "veryn comment action: expected a pull request number and owner/repository" >&2
+          exit 2
+        fi
+    - name: target
+      id: target
+      shell: bash
+      run: |
+        set -euo pipefail
+        case "$RUNNER_OS/$RUNNER_ARCH" in
+          Linux/X64) target=x86_64-unknown-linux-gnu ;;
+          Linux/ARM64) target=aarch64-unknown-linux-gnu ;;
+          macOS/ARM64) target=aarch64-apple-darwin ;;
+          macOS/X64) target=x86_64-apple-darwin ;;
+          *) echo "veryn action: unsupported runner $RUNNER_OS/$RUNNER_ARCH" >&2
+             exit 1 ;;
+        esac
+        echo "target=$target" >> "$GITHUB_OUTPUT"
+    - name: download
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        VERSION: ${{ inputs.version }}
+        REPOSITORY: ${{ inputs.repository }}
+        TARGET: ${{ steps.target.outputs.target }}
+      run: |
+        set -euo pipefail
+        mkdir "$RUNNER_TEMP/veryn"
+        gh release download "$VERSION" --repo "$REPOSITORY" --pattern "veryn-$VERSION-$TARGET.tar.gz" --pattern "veryn-$VERSION-$TARGET.tar.gz.sha256" --dir "$RUNNER_TEMP/veryn"
+    - name: verify
+      shell: bash
+      env:
+        VERSION: ${{ inputs.version }}
+        TARGET: ${{ steps.target.outputs.target }}
+      run: |
+        set -euo pipefail
+        cd "$RUNNER_TEMP/veryn"
+        checksum="veryn-$VERSION-$TARGET.tar.gz.sha256"
+        if [[ "$RUNNER_OS" == macOS ]]; then
+          shasum -a 256 -c "$checksum"
+        else
+          sha256sum -c "$checksum"
+        fi
+    - name: extract
+      shell: bash
+      env:
+        VERSION: ${{ inputs.version }}
+        TARGET: ${{ steps.target.outputs.target }}
+      run: |
+        set -euo pipefail
+        cd "$RUNNER_TEMP/veryn"
+        tar -xzf "veryn-$VERSION-$TARGET.tar.gz" veryn
+    - name: diff
+      id: diff
+      shell: bash
+      env:
+        BASE: ${{ inputs.base }}
+        HEAD_PATH: ${{ inputs.head }}
+      run: |
+        set -euo pipefail
+        status=0
+        "$RUNNER_TEMP/veryn/veryn" diff "$BASE" "$HEAD_PATH" --format json > "$RUNNER_TEMP/veryn/diff.json" || status=$?
+        case "$status" in
+          0|3) echo "status=$status" >> "$GITHUB_OUTPUT" ;;
+          *) exit "$status" ;;
+        esac
+    - name: render
+      shell: bash
+      run: |
+        set -euo pipefail
+        "$RUNNER_TEMP/veryn/veryn" comment "$RUNNER_TEMP/veryn/diff.json" --out "$RUNNER_TEMP/veryn/comment.md"
+    - name: post
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        PR: ${{ inputs.pr }}
+        AUTHOR: ${{ inputs.author }}
+      run: |
+        set -euo pipefail
+        bash "$GITHUB_ACTION_PATH/sticky.sh" "$PR" "$RUNNER_TEMP/veryn/comment.md"
+    - name: verdict
+      shell: bash
+      env:
+        STATUS: ${{ steps.diff.outputs.status }}
+      run: |
+        set -euo pipefail
+        exit "$STATUS"

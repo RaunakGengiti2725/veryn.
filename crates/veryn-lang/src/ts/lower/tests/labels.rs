@@ -628,7 +628,8 @@ fn label_patterns_distinguish_writes_from_reads_and_shadows() {
                 &format!("if(x){{{stmt}}}L:{{{capture}}}"),
                 true,
                 false,
-                stmt != "let {run}=o;",
+                // Plain object and array patterns lower without a stop.
+                !matches!(stmt, "let {run}=o;" | "const [run]=o;"),
             );
         }
         for stmt in [
