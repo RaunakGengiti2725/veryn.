@@ -167,6 +167,7 @@ fn taints(r: &Run) -> BTreeSet<(Cause, u32, u32)> {
             index: *index,
             field: field.clone(),
         },
+        opaque_sql: false,
     };
     let evaluation = compile::check_with_dm(
         &r.lowered.bodies[b].ir,
