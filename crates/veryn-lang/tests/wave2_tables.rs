@@ -1,0 +1,282 @@
+//! Syntax recognition does not imply function or call-site admission.
+use veryn_core::{
+    evidence::UnknownCause::{ParseError, UnsupportedConstruct},
+    id::{ContentDigest, RepoPath},
+};
+use veryn_lang::{
+    shared::{
+        Kind, Role, adapter,
+        lower::{Lowered, lower},
+        map, validate_adapter,
+    },
+    universal::Grammar::{self, *},
+};
+const LANGS: [Grammar; 5] = [Scala, C, Cpp, Lua, Dart];
+fn run(g: Grammar, src: &str) -> Lowered {
+    lower(g, &RepoPath::new("test").unwrap(), src.as_bytes()).unwrap()
+}
+
+#[test]
+fn wave2_tables_equal_admitted_set() {
+    use Kind::*;
+    for (g, module, call, args, member, callee, receiver, property) in [
+        (
+            Scala,
+            "compilation_unit",
+            "call_expression",
+            "arguments",
+            "field_expression",
+            "function",
+            "value",
+            "field",
+        ),
+        (
+            C,
+            "translation_unit",
+            "call_expression",
+            "argument_list",
+            "field_expression",
+            "function",
+            "argument",
+            "field",
+        ),
+        (
+            Cpp,
+            "translation_unit",
+            "call_expression",
+            "argument_list",
+            "field_expression",
+            "function",
+            "argument",
+            "field",
+        ),
+        (
+            Lua,
+            "chunk",
+            "function_call",
+            "arguments",
+            "dot_index_expression",
+            "name",
+            "table",
+            "field",
+        ),
+        (
+            Dart,
+            "source_file",
+            "call_expression",
+            "arguments",
+            "member_expression",
+            "function",
+            "object",
+            "property",
+        ),
+    ] {
+        let a = adapter(g).unwrap_or_else(|| panic!("{g:?}"));
+        validate_adapter(a).unwrap();
+        assert!(a.hooks.is_empty());
+        let mut rows = vec![
+            (module, Module),
+            (call, Call),
+            (args, Arguments),
+            (member, Member),
+            ("identifier", Name),
+        ];
+        if matches!(g, C | Cpp) {
+            rows.push(("field_identifier", Name));
+        }
+        assert_eq!(a.rules.len(), rows.len());
+        for (node, kind) in rows {
+            let rule = a.rules.iter().find(|r| r.node == node).unwrap();
+            assert_eq!(rule.kind, kind);
+            let expected: &[(&str, Role, bool)] = match kind {
+                Call => &[
+                    (callee, Role::Callee, true),
+                    ("arguments", Role::Arguments, true),
+                ],
+                Member => &[
+                    (receiver, Role::Receiver, true),
+                    (property, Role::Property, true),
+                ],
+                _ => &[],
+            };
+            assert_eq!(rule.fields, expected);
+        }
+    }
+}
+
+#[test]
+fn wave2_top_level_shapes() {
+    for g in LANGS {
+        for src in ["run(x)", "a.run(x)"] {
+            let u = run(g, src).inventory.mapped;
+            if matches!(g, C | Cpp | Dart) {
+                assert!(!u.complete);
+                assert!(
+                    u.unsupported
+                        .iter()
+                        .any(|x| x.cause == ParseError && x.span == (0..src.len())),
+                    "{g:?}"
+                );
+                assert!(!u.operations.iter().any(|o| o.kind == Kind::Call));
+                continue;
+            }
+            assert!(u.complete && u.unsupported.is_empty());
+            let mut expected = vec![
+                (Kind::Module, Role::Root, src),
+                (Kind::Call, Role::Statement, src),
+            ];
+            if src.starts_with("a.") {
+                expected.extend([
+                    (Kind::Member, Role::Callee, "a.run"),
+                    (Kind::Name, Role::Receiver, "a"),
+                    (Kind::Name, Role::Property, "run"),
+                ]);
+            } else {
+                expected.push((Kind::Name, Role::Callee, "run"));
+            }
+            expected.extend([
+                (Kind::Arguments, Role::Arguments, "(x)"),
+                (Kind::Name, Role::Argument, "x"),
+            ]);
+            assert_eq!(
+                u.operations
+                    .iter()
+                    .filter(|o| o.kind != Kind::Trivia)
+                    .map(|o| (o.kind, o.role, &src[o.span.clone()]))
+                    .collect::<Vec<_>>(),
+                expected,
+                "{g:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn wave2_function_bodies_are_unsupported() {
+    for g in LANGS {
+        let src = match g {
+            Scala => "def f(u:Int,x:Int) = { check(u,x); sink(x) }",
+            Lua => "function f(u,x) check(u,x); sink(x) end",
+            _ => "void f(int u,int x){check(u,x);sink(x);}",
+        };
+        let l = run(g, src);
+        assert!(l.bodies.is_empty() && l.sites.iter().all(Option::is_none));
+        assert_eq!(l.inventory.mapped.index.definitions.len(), 1);
+        assert!(
+            l.gaps.iter().any(|gap| gap.owner == Some(0)
+                && gap.cause == UnsupportedConstruct
+                && gap.location.offset < src.len()),
+            "{g:?}"
+        );
+    }
+}
+
+#[test]
+fn wave2_excluded_shapes_stay_gaps() {
+    for (g, src, node) in [
+        (Scala, "a check b", "compilation_unit"),
+        (
+            C,
+            "#define CHECK(u,x) check(u,x)\nvoid f(){CHECK(u,x);}",
+            "preproc_function_def",
+        ),
+        (Cpp, "void f(){ns::check(u,x);}", "qualified_identifier"),
+        (Cpp, "void f(){check<T>(u,x);}", "template_function"),
+        (Lua, "a:check(x)", "method_index_expression"),
+        (
+            Dart,
+            "void f(){a?.check(x);}",
+            "null_aware_member_expression",
+        ),
+        (Dart, "void f(){a..check(x);}", "source_file"),
+    ] {
+        let l = run(g, src);
+        let u = &l.inventory.mapped;
+        assert!(
+            u.unsupported
+                .iter()
+                .any(|x| x.cause == UnsupportedConstruct && x.syntax == node),
+            "{src} {:?}",
+            u.unsupported
+        );
+        assert!(
+            l.sites.iter().all(Option::is_none) && l.bodies.is_empty(),
+            "{src}"
+        );
+        assert!(
+            l.gaps.iter().any(|gap| gap.cause == UnsupportedConstruct),
+            "{src}"
+        );
+        assert!(
+            !u.operations.iter().any(|op| op.role == Role::Callee
+                && matches!(op.kind, Kind::Name | Kind::Member)
+                && !(g == C && &src[op.span.clone()] == "CHECK")),
+            "{src}"
+        );
+    }
+}
+
+#[test]
+fn wave2_parse_error_is_not_mapped() {
+    for g in LANGS {
+        let u = run(g, "check(").inventory.mapped;
+        assert!(
+            !u.complete && u.unsupported.iter().any(|x| x.cause == ParseError),
+            "{g:?}"
+        );
+        assert!(!u.operations.iter().any(|o| o.kind == Kind::Call));
+    }
+}
+
+const BASELINE_CASES: [&str; 6] = [
+    "if (check(user,ws)) {sink(ws.id)} else {fallback()}",
+    "function f(x){const g=()=>x;try{return g()}finally{done()}}",
+    "def f(x):\n try:\n  return check(x)\n except Exception:\n  return x",
+    "if check(user,ws):\n sink(ws.id)\nelse:\n return",
+    "if x:\n",
+    "",
+];
+
+fn baseline_pins(g: Grammar) -> String {
+    let p = RepoPath::new("test").unwrap();
+    BASELINE_CASES
+        .iter()
+        .map(|src| {
+            format!(
+                "PIN {g:?} {:?} {:?}\n",
+                map(g, &p, src.as_bytes()),
+                lower(g, &p, src.as_bytes())
+            )
+        })
+        .collect()
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+#[test]
+fn wave2_baseline_digests_unchanged() {
+    for (g, expected) in [
+        (
+            Grammar::Typescript,
+            "fc577c240f6094cf21c6482704358310bf617696b8c19fb5782fecc2d7cf59a2",
+        ),
+        (
+            Grammar::Tsx,
+            "070b135bfde8863d7289505305340e0a400ef6083e8f07cb7bed1d04fb28a994",
+        ),
+        (
+            Grammar::Python,
+            "da69d1cafdd5ee285d7037b8505ece74d8de2caced0ec4c3327390a0717eee7c",
+        ),
+    ] {
+        let pins = baseline_pins(g);
+        assert_eq!(pins.lines().count(), BASELINE_CASES.len(), "{g:?}");
+        assert_eq!(
+            hex(ContentDigest::of_bytes(pins.as_bytes()).as_bytes()),
+            expected,
+            "{g:?}"
+        );
+    }
+}

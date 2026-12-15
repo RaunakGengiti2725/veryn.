@@ -2,14 +2,19 @@ use super::{Grammar, Kind, Role, Rule, VERSION, admission, rules};
 use std::{collections::BTreeSet, sync::OnceLock};
 use tree_sitter::Query;
 
+mod c;
+mod cpp;
 mod csharp;
+mod dart;
 mod go;
 mod java;
 mod javascript;
 mod kotlin;
+mod lua;
 mod php;
 mod ruby;
 mod rust;
+mod scala;
 
 /// Static mapping format. A language module under `shared/adapters/<id>.rs`
 /// exports `pub(super) static ADAPTER: Adapter`. Only the engine registers it.
@@ -109,6 +114,11 @@ pub fn adapter(grammar: Grammar) -> Option<&'static Adapter> {
                 Grammar::Javascript => javascript::ADAPTER,
                 Grammar::Php => php::ADAPTER,
                 Grammar::Ruby => ruby::ADAPTER,
+                Grammar::Scala => scala::ADAPTER,
+                Grammar::C => c::ADAPTER,
+                Grammar::Cpp => cpp::ADAPTER,
+                Grammar::Lua => lua::ADAPTER,
+                Grammar::Dart => dart::ADAPTER,
                 Grammar::Rust => rust::ADAPTER,
                 Grammar::Kotlin => kotlin::ADAPTER,
                 _ => return None,
@@ -146,8 +156,27 @@ pub(super) fn production_allowed(grammar: Grammar, rule: &Rule) -> bool {
     if admission::wave(grammar) {
         return admission::production(grammar, rule);
     }
+    use Grammar::{C, Cpp, Dart, Lua, Scala};
     use Grammar::{Kotlin, Python, Tsx, Typescript};
     use Kind::*;
+    if matches!(grammar, Scala | C | Cpp | Lua | Dart) {
+        return matches!(
+            (grammar, rule.kind, rule.node),
+            (_, Name, "identifier")
+                | (Scala, Module, "compilation_unit")
+                | (C | Cpp, Module, "translation_unit")
+                | (Lua, Module, "chunk")
+                | (Dart, Module, "source_file")
+                | (Scala | C | Cpp | Dart, Call, "call_expression")
+                | (Lua, Call, "function_call")
+                | (Scala | Lua | Dart, Arguments, "arguments")
+                | (C | Cpp, Arguments, "argument_list")
+                | (C | Cpp, Name, "field_identifier")
+                | (Scala | C | Cpp, Member, "field_expression")
+                | (Lua, Member, "dot_index_expression")
+                | (Dart, Member, "member_expression")
+        );
+    }
     let ts = matches!(grammar, Typescript | Tsx);
     let py = grammar == Python;
     let common = ts || py;
@@ -276,9 +305,17 @@ fn operands(grammar: Grammar, rule: &Rule, hook: Option<&Hook>) -> Result<(), &'
     for &(field, role, _) in rule.fields {
         let default_field = rule.node == "default_parameter"
             && matches!((field, role), ("name", Parameter) | ("value", Value));
+        let member_receiver = rule.kind == Kind::Member
+            && role == Receiver
+            && matches!(
+                (grammar, rule.node, field),
+                (Grammar::Scala, "field_expression", "value")
+                    | (Grammar::C | Grammar::Cpp, "field_expression", "argument")
+                    | (Grammar::Lua, "dot_index_expression", "table")
+            );
         if !fields.insert(field)
             || roles.contains(&role)
-            || !(default_field || field_allowed(rule.kind, field, role))
+            || !(member_receiver || default_field || field_allowed(rule.kind, field, role))
         {
             return Err("invalid or ambiguous field");
         }
