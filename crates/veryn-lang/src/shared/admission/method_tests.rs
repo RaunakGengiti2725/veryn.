@@ -747,3 +747,408 @@ fn e1d_baseline_unchanged() {
         assert_eq!((w.as_str(), l.as_str()), expected, "{g:?}");
     }
 }
+
+/// The binding of a reference, if one was found.
+type Binding = Option<Result<usize, scope::Reason>>;
+
+/// The `Callee::Import` targets in lowering order, and the binding of the
+/// first reference spelled `name`.
+fn static_import(g: Grammar, src: &str, name: &str) -> (Vec<(String, String)>, Binding) {
+    let l = lowered(g, src);
+    let targets = l
+        .bodies
+        .iter()
+        .flat_map(|b| b.ir.blocks())
+        .flat_map(|b| b.instrs())
+        .filter_map(|i| match i {
+            Instr::Call {
+                callee:
+                    Callee::Import {
+                        specifier,
+                        imported_name,
+                        member_path,
+                    },
+                ..
+            } => {
+                assert!(member_path.is_empty(), "{src}");
+                Some((specifier.clone(), imported_name.to_string()))
+            }
+            _ => None,
+        })
+        .collect();
+    let binding = l
+        .inventory
+        .lexical
+        .references
+        .iter()
+        .find(|r| &*r.key.name == name)
+        .map(|r| r.binding);
+    (targets, binding)
+}
+
+const IMPORT_M: &str = "import static p.C.m;";
+const STATIC_F: &str = "static void f(int a){ m(a); }";
+
+fn admitted(src: &str) {
+    assert_eq!(
+        static_import(Java, src, "m").0,
+        [("p.C".to_owned(), "m".to_owned())],
+        "{src}"
+    );
+}
+
+#[test]
+fn wave1_s_java_import_identity() {
+    let src = "import static p.q.A.check; import static p.r.B.publish; \
+        final class T { static void f(U u, D d){ check(u, d); publish(d); } }";
+    let l = lowered(Java, src);
+    assert!(l.gaps.is_empty(), "{:?}", l.gaps);
+    let calls: Vec<(&Callee, &Vec<veryn_core::ir::Operand>)> = l
+        .bodies
+        .iter()
+        .flat_map(|b| b.ir.blocks())
+        .flat_map(|b| b.instrs())
+        .filter_map(|i| match i {
+            Instr::Call { callee, args, .. } => Some((callee, args)),
+            _ => None,
+        })
+        .collect();
+    let [(check, check_args), (publish, publish_args)] = calls.as_slice() else {
+        panic!("{calls:?}");
+    };
+    assert!(
+        matches!(check, Callee::Import { specifier, imported_name, member_path }
+        if specifier == "p.q.A" && &**imported_name == "check" && member_path.is_empty())
+    );
+    assert!(
+        matches!(publish, Callee::Import { specifier, imported_name, member_path }
+        if specifier == "p.r.B" && &**imported_name == "publish" && member_path.is_empty())
+    );
+    // Arity and argument order: check(u, d) reads two distinct values.
+    assert_eq!(check_args.len(), 2);
+    assert_eq!(publish_args.len(), 1);
+    assert_ne!(check_args[0], check_args[1]);
+    // `check(u, d)` and `publish(d)`: the second argument of the first call and
+    // the only argument of the second call read the same parameter.
+    let read = |arg: &veryn_core::ir::Operand| {
+        l.bodies
+            .iter()
+            .flat_map(|b| b.ir.blocks())
+            .flat_map(|b| b.instrs())
+            .find_map(|i| match i {
+                Instr::Assign { dst, src } if *arg == veryn_core::ir::Operand::Local(*dst) => {
+                    Some(src.clone())
+                }
+                _ => None,
+            })
+            .expect("an argument reads a parameter")
+    };
+    assert_eq!(read(&check_args[1]), read(&publish_args[0]));
+    assert_ne!(read(&check_args[0]), read(&publish_args[0]));
+    for (site, offset) in l.sites.iter().zip([
+        src.find("check(u").unwrap(),
+        src.find("publish(d)").unwrap(),
+    ]) {
+        let (b, at) = site.unwrap();
+        assert_eq!(l.bodies[b].owner, Some(0));
+        let Instr::Call { .. } =
+            &l.bodies[b].ir.block(at.block).unwrap().instrs()[at.index as usize]
+        else {
+            panic!("{src}");
+        };
+        assert!(
+            l.inventory
+                .mapped
+                .operations
+                .iter()
+                .any(|o| o.syntax == "method_invocation" && o.span.start == offset)
+        );
+    }
+    // The imported owner is part of the identity.
+    assert_eq!(
+        static_import(Java, &src.replace("p.q.A.check", "p.q.Z.check"), "check").0,
+        [
+            ("p.q.Z".to_owned(), "check".to_owned()),
+            ("p.r.B".to_owned(), "publish".to_owned())
+        ]
+    );
+}
+
+#[test]
+fn wave1_s_java_scope_barriers() {
+    use scope::Reason::*;
+    admitted(&format!("{IMPORT_M} final class T {{ {STATIC_F} }}"));
+    admitted(&format!(
+        "{IMPORT_M} public final class T {{ static void g(){{}} {STATIC_F} }}"
+    ));
+    // Every field declaration is a member-level gap: the file stays gapped.
+    assert_eq!(
+        static_import(
+            Java,
+            &format!("{IMPORT_M} final class T {{ static int k; {STATIC_F} }}"),
+            "m"
+        ),
+        (vec![], Some(Err(Unsupported)))
+    );
+    for (src, binding) in [
+        // instance-method twin
+        (format!("{IMPORT_M} final class T {{ void f(int a){{ m(a); }} }}"), Some(Err(Captured))),
+        // sibling overload, same-name field
+        (format!("{IMPORT_M} final class T {{ static void m(int x, int y){{}} {STATIC_F} }}"), Some(Err(Dynamic))),
+        (format!("{IMPORT_M} final class T {{ static int m; {STATIC_F} }}"), Some(Err(Dynamic))),
+        // local and parameter of that spelling
+        (format!("{IMPORT_M} final class T {{ static void f(int a){{ int m = 1; m(a); }} }}"), Some(Err(Dynamic))),
+        (format!("{IMPORT_M} final class T {{ static void f(int m){{ m(m); }} }}"), Some(Ok(1))),
+        // nested host, extends host, implements host, type parameters
+        (format!("{IMPORT_M} final class O {{ static final class T {{ {STATIC_F} }} }}"), Some(Err(Dynamic))),
+        (format!("{IMPORT_M} final class T extends B {{ {STATIC_F} }}"), Some(Err(Dynamic))),
+        (format!("{IMPORT_M} final class T implements I {{ {STATIC_F} }}"), Some(Err(Dynamic))),
+        (format!("{IMPORT_M} final class T<X> {{ {STATIC_F} }}"), Some(Err(Unsupported))),
+        // Object method name
+        ("import static p.C.toString; final class T { static void f(int a){ m(a); toString(a); } }".to_owned(), Some(Err(Unbound))),
+        // star import alone, star beside the single import
+        (format!("import static p.C.*; final class T {{ {STATIC_F} }}"), Some(Err(Dynamic))),
+        (format!("{IMPORT_M} import static p.D.*; final class T {{ {STATIC_F} }}"), Some(Err(Captured))),
+        // duplicate import, type-import collision
+        (format!("{IMPORT_M} import static p.D.m; final class T {{ {STATIC_F} }}"), Some(Err(Conflict))),
+        (format!("{IMPORT_M} import q.m; final class T {{ {STATIC_F} }}"), Some(Err(Conflict))),
+        // Unicode escape, malformed qualifier
+        (format!("import static p.\\u0043.m; final class T {{ {STATIC_F} }}"), Some(Err(Unsupported))),
+        (format!("import static p..C.m; final class T {{ {STATIC_F} }}"), Some(Err(Unsupported))),
+        // record host with a component of that name, enum host
+        (format!("{IMPORT_M} record T(int m) {{ {STATIC_F} }}"), Some(Err(Dynamic))),
+        (format!("{IMPORT_M} enum T {{ A; {STATIC_F} }}"), Some(Err(Dynamic))),
+        // anonymous class body that declares the name, lambda body
+        (format!("{IMPORT_M} final class T {{ static void f(int a){{ new Object(){{ void m(int x){{}} void g(){{ m(1); }} }}; }} }}"), Some(Err(Dynamic))),
+        (format!("{IMPORT_M} final class T {{ static void f(int a){{ Runnable r = () -> m(a); }} }}"), Some(Err(Captured))),
+    ] {
+        assert_eq!(static_import(Java, &src, "m"), (vec![], binding), "{src}");
+    }
+}
+
+#[test]
+fn java_static_import_same_name_member_blocks() {
+    for member in [
+        "static void m(int x, int y, int z){}",
+        "void m(){}",
+        "private static int m(String s){ return 0; }",
+    ] {
+        let src = format!("{IMPORT_M} final class T {{ {member} {STATIC_F} }}");
+        assert_eq!(static_import(Java, &src, "m").0, vec![], "{src}");
+    }
+}
+
+/// One use that cannot be admitted leaves every use of the import opaque.
+#[test]
+fn java_static_import_mixed_uses_block() {
+    for other in [
+        "void g(int a){ m(a); }",
+        "static void g(int a){ Runnable r = () -> m(a); }",
+    ] {
+        for body in [format!("{STATIC_F} {other}"), format!("{other} {STATIC_F}")] {
+            let src = format!("{IMPORT_M} final class T {{ {body} }}");
+            assert_eq!(static_import(Java, &src, "m").0, vec![], "{src}");
+        }
+    }
+    // An anonymous class body in a sibling method cannot change what the call
+    // in `f` means, and the call inside that body gets no target of its own.
+    admitted(&format!(
+        "{IMPORT_M} final class T {{ {STATIC_F} static void g(int a){{ new Object(){{ void h(){{ m(1); }} }}; }} }}"
+    ));
+}
+
+#[test]
+fn java_static_import_sibling_body_gap_admits() {
+    admitted(&format!(
+        "{IMPORT_M} final class T {{ static void g(){{ try {{ }} catch (E e) {{ }} }} {STATIC_F} }}"
+    ));
+    admitted(&format!(
+        "{IMPORT_M} final class T {{ static void g(){{ for (String s : xs) {{ }} }} {STATIC_F} }}"
+    ));
+    // A constructor body is not a `block`; its gaps keep the file gapped.
+    assert_eq!(
+        static_import(
+            Java,
+            &format!(
+                "{IMPORT_M} final class T {{ T(){{ for (String s : xs) {{ }} }} {STATIC_F} }}"
+            ),
+            "m"
+        )
+        .0,
+        vec![]
+    );
+}
+
+#[test]
+fn java_static_import_local_class_same_name_admits() {
+    admitted(&format!(
+        "{IMPORT_M} final class T {{ static void g(){{ class L {{ void m(int x){{}} }} }} {STATIC_F} }}"
+    ));
+}
+
+#[test]
+fn java_static_import_gap_placements_block() {
+    use scope::Reason::Unsupported;
+    for other in [
+        // field initializer, initializer block, member-level nested class,
+        // class header, member header
+        "final class O { static String k = \"x\"; }",
+        "final class O { static { g(\"x\"); } }",
+        "final class O { static class N { void g(){ try { } catch (E e) { } } } }",
+        "@A(\"x\") final class O { }",
+        "final class O { static void g(@A(\"x\") int y){} }",
+    ] {
+        let src = format!("{IMPORT_M} {other} final class T {{ {STATIC_F} }}");
+        assert_eq!(
+            static_import(Java, &src, "m"),
+            (vec![], Some(Err(Unsupported))),
+            "{src}"
+        );
+    }
+    admitted(&format!(
+        "{IMPORT_M} final class O {{ static void g(){{ String k = \"x\"; }} }} final class T {{ {STATIC_F} }}"
+    ));
+}
+
+/// Java decodes a Unicode escape before it recognizes comments, so the text
+/// after one can be code that the parse shows as a comment. No static import
+/// binds in a file that contains a backslash followed by `u`.
+#[test]
+fn java_static_import_unicode_escape_blocks() {
+    use scope::Reason::Unsupported;
+    let file = |before: &str, member: &str, tail: &str| {
+        format!(
+            "{before}{IMPORT_M}\nfinal class T {{\n{member}\nstatic void f(int a, int b){{ m(a); {tail}\n }}\n}}\n"
+        )
+    };
+    for src in [
+        // A hidden member of the same name.
+        file("", r"// \u000a static void m(int x){}", ""),
+        // A hidden write after the call: line feed, carriage return, several u.
+        file("", "", r"// \u000a a = b;"),
+        file("", "", r"// \u000d a = b;"),
+        file("", "", r"// \uuu000a a = b;"),
+        // A block comment closed by an escaped asterisk.
+        file("", "", r"/* \u002a/ a = b; /* */"),
+        // A hidden import above the package line.
+        file("// \\u000a import static p.D.m;\npackage q;\n", "", ""),
+        // An escape in a string, and an escaped backslash, are refused too.
+        file("", "", r#"String s = "caf\u00e9";"#),
+        file("", "", r"// \\u000a a = b;"),
+    ] {
+        assert!(src.contains(r"\u"), "{src}");
+        assert_eq!(
+            static_import(Java, &src, "m"),
+            (vec![], Some(Err(Unsupported))),
+            "{src}"
+        );
+    }
+    // Controls: no escape, an ordinary comment in each place, CRLF endings.
+    let plain = file("", "", "");
+    let comments = file(
+        "// import static p.D.m;\npackage q;\n",
+        "// static void m(int x){}",
+        "/* a = b; */ // a = b;",
+    );
+    admitted(&plain);
+    admitted(&comments);
+    admitted(&comments.replace('\n', "\r\n"));
+}
+
+#[test]
+fn wave1_s_csharp_static_boundary() {
+    use scope::Reason::*;
+    let call = "class T { static void f(int a){ m(a); } }";
+    let l = lowered(Csharp, call);
+    let (b, _) = l.sites[0].unwrap();
+    assert_eq!((l.bodies[b].owner, l.sites.len()), (Some(0), 1));
+    for (usings, binding) in [
+        ("", Err(Dynamic)),
+        ("using static N.T;", Err(Dynamic)),
+        ("using static N.T; using static N.U;", Err(Dynamic)),
+        ("using X = N.T;", Err(Dynamic)),
+        ("global using static N.T;", Err(Dynamic)),
+    ] {
+        let src = format!("{usings} {call}");
+        assert_eq!(
+            static_import(Csharp, &src, "m"),
+            (vec![], Some(binding)),
+            "{src}"
+        );
+        let l = lowered(Csharp, &src);
+        let (b, at) = l.sites[0].unwrap();
+        assert!(
+            matches!(&l.bodies[b].ir.blocks()[0].instrs()[at.index as usize],
+                Instr::Call { callee: Callee::Opaque { reason: OpaqueReason::MethodOnValue, name, .. }, .. } if name == "m"),
+            "{src}"
+        );
+    }
+}
+
+/// Python decodes a file with the encoding that a comment on line 1 or 2
+/// declares, and some encodings turn text in a comment into code. The whole
+/// file is then one gap, unless the encoding reads the same text as UTF-8.
+#[test]
+fn python_source_encoding_blocks() {
+    let gaps = |src: &str| {
+        lowered(Python, src)
+            .inventory
+            .lexical
+            .unsupported
+            .iter()
+            .filter(|g| g.operation.is_none())
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    let file_gap = [scope::Gap {
+        operation: None,
+        reason: scope::Reason::Unsupported,
+        reach: scope::Reach::File,
+    }];
+    let body = "def f(a):\n    g(a)\n";
+    let accent = "def f(a):\n    g(a, 'caf\u{e9}')\n";
+    let refused = [
+        // Names, in any spelling. Harmless unknown names are refused too.
+        format!("# -*- coding: utf-7 -*-\n{body}"),
+        format!("# -*- coding: UTF_7 -*-\n{body}"),
+        format!("# coding=u7\n{body}"),
+        format!("# coding: unicode_escape\n{body}"),
+        format!("# coding: raw_unicode_escape\n{body}"),
+        format!("# coding: cp1252\n{body}"),
+        format!("# coding: utf-8-unix\n{body}"),
+        // Line 2, after a comment, an empty line and a docstring.
+        format!("#!/usr/bin/env python3\n# coding: utf-7\n{body}"),
+        format!("\n# coding: utf-7\n{body}"),
+        format!("\"\"\"d\"\"\"\n# coding: utf-7\n{body}"),
+        // Other forms of the comment line.
+        format!("# vim: set fileencoding=utf-7 :\n{body}"),
+        format!("\x0c\t# coding: utf-7\n{body}"),
+        format!("# coding:\t utf-7\n{body}"),
+        format!("# coding: ! coding: utf-7\n{body}"),
+        format!("\u{feff}# coding: utf-7\n{body}"),
+        format!("#\n# coding: utf-7\n{body}").replace('\n', "\r\n"),
+        // These agree with UTF-8 on ASCII text only.
+        format!("# coding: latin-1\n{accent}"),
+        format!("# coding: ascii\n{accent}"),
+    ];
+    for src in &refused {
+        assert_eq!(gaps(src), file_gap, "{src:?}");
+    }
+    let admitted = [
+        body.to_owned(),
+        accent.to_owned(),
+        format!("# coding: utf-8\n{accent}"),
+        format!("# coding: UTF8\n{body}"),
+        format!("# coding: utf_8\n{body}"),
+        format!("# coding: latin-1\n{body}"),
+        format!("# coding: ISO_8859-1\n{body}"),
+        format!("# coding=us-ascii\n{body}"),
+        format!("# coding standards apply\n{body}"),
+        format!("#\n#\n# coding: utf-7\n{body}"),
+        format!("#\n#\n# coding: utf-7\n{body}").replace('\n', "\r\n"),
+        format!("x = dict(encoding=\"utf-7\")\n{body}"),
+    ];
+    for src in &admitted {
+        assert_eq!(gaps(src), [], "{src:?}");
+    }
+}

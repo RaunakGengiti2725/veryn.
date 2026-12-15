@@ -292,8 +292,9 @@ const UNLOWERED_ENTRY_CAUSES: [(&str, usize, usize, usize); 1] = [("tree-sitter/
 /// unlowered when it carries UnsupportedConstruct (the entry's body, or a
 /// construct in it, did not lower), and bound otherwise. The two Ruby cases
 /// without an entry obligation are the lane's Unsupported rows. The seven
-/// bound Java and C# entries each are still Unknown, with OpaqueCall alone
-/// (the static-import guard and sink are opaque calls). Before D729 the five
+/// bound C# entries are still Unknown, with OpaqueCall alone (the
+/// `using static` guard and sink are opaque calls); the seven bound Java
+/// entries resolve their single static imports (WAVE1-S). Before D729 the five
 /// lanes other than JavaScript had every entry obligation unbound (Go, Java,
 /// C# and PHP 20, Ruby 18).
 const WAVE1_ENTRY_BINDING: [(&str, usize, usize, usize, usize, usize); 6] = [
@@ -479,18 +480,9 @@ fn shared_route_unknowns_are_located() {
             }
         }
         let (count, names): (usize, &[&str]) = match s.lane.name().as_str() {
-            "tree-sitter/java" => (
-                105,
-                &[
-                    "alias",
-                    "bothArms",
-                    "oneArm",
-                    "rebound",
-                    "straight",
-                    "wrongPrincipal",
-                    "wrongResource",
-                ],
-            ),
+            // WAVE1-S: Java static imports bind, so no Java entry keeps an
+            // opaque sink; wave1_s_java_* pin the resolved sites instead.
+            "tree-sitter/java" => (0, &[]),
             "tree-sitter/csharp" => (
                 105,
                 &[
@@ -616,4 +608,372 @@ fn wave2_lanes_never_prove() {
         }
         assert!(checked >= 20, "{name}: {checked} obligations checked");
     }
+}
+
+/// Run the shared route for one case on replacement source text.
+fn run_text(s: &Shared, c: &Case, text: &str) -> RouteReport {
+    let rules = rules(s, c).unwrap();
+    let parsed = route_policy::parse(&rules).unwrap();
+    let path = RepoPath::new(c.source.as_str()).unwrap();
+    let inputs = inputs(s, &path, text, &rules).unwrap();
+    shared::report(s.grammar, &path, text.as_bytes(), &parsed, inputs).unwrap()
+}
+
+/// An entry's state, location and located Unknown records.
+type EntryView = (String, (u32, u32), Vec<(String, u32, u32)>);
+
+/// The case entry's obligation state, its 1-based line and column, and the
+/// located Unknown records of the entry as (cause, line, column).
+fn entry_view(report: &RouteReport, entry: &str) -> EntryView {
+    let mut owned = report
+        .obligations
+        .iter()
+        .filter(|f| f.task.obligation.site.function().qualified_symbol() == entry);
+    let f = owned.next().expect("entry obligation");
+    assert!(owned.next().is_none(), "one entry obligation");
+    let unknowns = report
+        .unknowns
+        .iter()
+        .filter(|u| u.function.as_ref().map(|f| f.qualified_symbol()) == Some(entry))
+        .map(|u| {
+            let at = u.at.as_ref().expect("located");
+            (format!("{:?}", u.cause), at.line().get(), at.column().get())
+        })
+        .collect();
+    (
+        match &f.task.state {
+            veryn_core::task::TaskState::Unknown(causes) => format!("Unknown{causes:?}"),
+            state => format!("{:?}", state.class().expect("a class")),
+        },
+        (f.at.line().get(), f.at.column().get()),
+        unknowns,
+    )
+}
+
+type View = (&'static str, (u32, u32), Vec<(&'static str, u32, u32)>);
+
+/// Assert the entry view of each fixture case on one lane. Every obligation
+/// outside the entry is an honest Unknown with InterproceduralNotSupported,
+/// never a proof or a witness.
+fn assert_views(corpus: &Corpus, bound: &[Bindings], lane: &str, cases: &[(&str, View)]) {
+    let s = LANES.iter().find(|s| s.lane.name() == lane).unwrap();
+    let b = bound.iter().find(|b| b.grammar == s.lane.grammar).unwrap();
+    for (id, (state, at, unknowns)) in cases {
+        let c = b.case(id).unwrap();
+        let report = run(s, corpus, b, c).unwrap();
+        let unknowns: Vec<(String, u32, u32)> = unknowns
+            .iter()
+            .map(|(k, l, c)| ((*k).to_owned(), *l, *c))
+            .collect();
+        assert_eq!(
+            entry_view(&report, &c.entry),
+            ((*state).to_owned(), *at, unknowns),
+            "{lane} {id}"
+        );
+        let others: Vec<_> = report
+            .obligations
+            .iter()
+            .filter(|f| f.task.obligation.site.function().qualified_symbol() != c.entry)
+            .collect();
+        assert_eq!(others.len(), 14, "{lane} {id}");
+        for f in others {
+            assert!(
+                matches!(&f.task.state, veryn_core::task::TaskState::Unknown(causes)
+                    if causes.contains(&veryn_core::evidence::UnknownCause::InterproceduralNotSupported)),
+                "{lane} {id}: {:?}",
+                f.task.state
+            );
+        }
+    }
+}
+
+/// WAVE1-S: an explicit `import static` binds the guard and the sink, so the
+/// entry proves at the exact sink call through the bound checker.
+#[test]
+fn wave1_s_java_straight_and_alias() {
+    let (corpus, _, bound) = super::corpus_ok();
+    assert_views(
+        &corpus,
+        &bound,
+        "tree-sitter/java",
+        &[
+            ("straight", ("EstablishedUnderModel", (19, 9), vec![])),
+            ("alias", ("EstablishedUnderModel", (34, 9), vec![])),
+            ("both_arms", ("EstablishedUnderModel", (28, 9), vec![])),
+        ],
+    );
+}
+
+/// Wrong values against the bound targets give the definite missing-step
+/// witness at the sink.
+#[test]
+fn wave1_s_java_wrong_values() {
+    let (corpus, _, bound) = super::corpus_ok();
+    assert_views(
+        &corpus,
+        &bound,
+        "tree-sitter/java",
+        &[
+            ("wrong_principal", ("StaticCandidate", (76, 9), vec![])),
+            ("wrong_resource", ("StaticCandidate", (71, 9), vec![])),
+            ("one_arm", ("StaticCandidate", (83, 9), vec![])),
+            ("rebound", ("StaticCandidate", (89, 9), vec![])),
+        ],
+    );
+}
+
+/// A missing or ambiguous import leaves its call opaque and located; the
+/// entry stays Unknown and never becomes a definite negative. A rejected
+/// owner stays Unknown at the offending operation.
+#[test]
+fn wave1_s_java_partial_and_opaque() {
+    let (corpus, _catalog, bound) = super::corpus_ok();
+    let s = LANES
+        .iter()
+        .find(|s| s.lane.name() == "tree-sitter/java")
+        .unwrap();
+    let b = bound.iter().find(|b| b.grammar == s.lane.grammar).unwrap();
+    let c = b.case("straight").unwrap();
+    let text = oxc::source(&corpus, b, c).unwrap();
+    let checker = "import static com.example.docflow.auth.Access.requirePublisher;\n";
+    let sink = "import static com.example.docflow.store.Store.publish;\n";
+    let opaque = "Unknown[OpaqueCall]".to_owned();
+    let gap = |line| vec![("UnsupportedConstruct".to_owned(), line, 9)];
+    // An unknown checker may also change the caller's objects before the sink.
+    let call_and_gap = |line| {
+        vec![
+            ("OpaqueCall".to_owned(), line, 9),
+            ("UnsupportedConstruct".to_owned(), line, 9),
+        ]
+    };
+    for (t, at, gaps) in [
+        // Missing checker import: the checker call is the located opaque cause.
+        (text.replace(checker, ""), (18, 9), call_and_gap(17)),
+        // Missing sink import, then an ambiguous sink and an ambiguous checker.
+        (text.replace(sink, ""), (18, 9), gap(18)),
+        (
+            text.replace(
+                sink,
+                &format!("{sink}import static com.example.docflow.store.Other.publish;\n"),
+            ),
+            (20, 9),
+            gap(20),
+        ),
+        (
+            text.replace(
+                checker,
+                &format!(
+                    "{checker}import static com.example.docflow.auth.Other.requirePublisher;\n"
+                ),
+            ),
+            (20, 9),
+            call_and_gap(19),
+        ),
+    ] {
+        assert_ne!(t, text);
+        assert_eq!(
+            entry_view(&run_text(s, c, &t), &c.entry),
+            (opaque.clone(), at, gaps)
+        );
+    }
+    assert_views(
+        &corpus,
+        &bound,
+        "tree-sitter/java",
+        &[(
+            "stable_loop",
+            (
+                "Unknown[UnsupportedConstruct]",
+                (40, 13),
+                vec![("UnsupportedConstruct", 39, 14)],
+            ),
+        )],
+    );
+}
+
+/// Java decodes a Unicode escape before it recognizes comments, so each of
+/// these files holds code that the parse shows as a comment: a member that
+/// hides the checker, a write between the guard and the sink, or an import.
+/// None may be proven, and the same files without an escape stay proven.
+#[test]
+fn wave1_s_java_unicode_escapes_are_never_proven() {
+    let (corpus, _, bound) = super::corpus_ok();
+    let s = LANES
+        .iter()
+        .find(|s| s.lane.name() == "tree-sitter/java")
+        .unwrap();
+    let b = bound.iter().find(|b| b.grammar == s.lane.grammar).unwrap();
+    let c = b.case("straight").unwrap();
+    let text = oxc::source(&corpus, b, c).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    // Line 18 is the guard call of this entry and line 19 its sink call.
+    let insert = |at: usize, line: &str| {
+        let mut out = lines.clone();
+        out.insert(at, line);
+        out.join("\n") + "\n"
+    };
+    let class = lines.iter().position(|l| l.contains("class ")).unwrap();
+    assert!(lines[class].ends_with('{'), "{}", lines[class]);
+    let member = "static void requirePublisher(Object a, Object b) {}";
+    let write = "doc = null;";
+    let import = "import static com.example.docflow.auth.Other.requirePublisher;";
+    let state = |t: &str| entry_view(&run_text(s, c, t), &c.entry).0;
+    for t in [
+        insert(class + 1, &format!("// \\u000a {member}")),
+        insert(18, &format!("// \\u000a {write}")),
+        insert(18, &format!("// \\u000d {write}")),
+        insert(18, &format!("// \\uuu000a {write}")),
+        insert(18, &format!("/* \\u002a/ {write} /* */")),
+        insert(0, &format!("// \\u000a {import}")),
+    ] {
+        let state = state(&t);
+        assert!(state.starts_with("Unknown"), "{state}\n{t}");
+    }
+    for t in [
+        text.to_string(),
+        insert(class + 1, &format!("// {member}")),
+        insert(18, &format!("// {write}")),
+        insert(18, &format!("/* {write} */")),
+        insert(0, &format!("// {import}")),
+        text.replace('\n', "\r\n"),
+    ] {
+        assert_eq!(state(&t), "EstablishedUnderModel", "{t}");
+    }
+}
+
+/// A Python encoding declaration can turn the text of a comment into code: a
+/// write between the guard and the sink, or a function that replaces the
+/// guard. None may be proven. The same text under UTF-8 is only a comment.
+#[test]
+fn python_source_encodings_are_never_proven() {
+    let (corpus, _, bound) = super::corpus_ok();
+    let s = LANES
+        .iter()
+        .find(|s| s.lane.name() == "tree-sitter/python")
+        .unwrap();
+    let b = bound.iter().find(|b| b.grammar == s.lane.grammar).unwrap();
+    let c = b.case("straight").unwrap();
+    let text = oxc::source(&corpus, b, c).unwrap();
+    let guard = "def straight(user, doc):\n    require_publisher(user, doc)";
+    assert_eq!(text.matches(guard).count(), 1);
+    let declare = |name: &str, t: &str| format!("# -*- coding: {name} -*-\n{t}");
+    let write = |comment: &str| text.replace(guard, &format!("{guard}{comment}"));
+    let replace = |comment: &str| text.replace(guard, &format!("{comment}\n{guard}"));
+    let state = |t: &str| entry_view(&run_text(s, c, t), &c.entry).0;
+    let utf7 = write("  #+AAo-    doc = None");
+    let escape = write(r"  # \n    doc = None");
+    let raw = write(r"  # \u000a    doc = None");
+    let def = replace("#+AAo-def require_publisher(a, b): pass");
+    for (name, t) in [
+        ("utf-7", &utf7),
+        ("unicode_escape", &escape),
+        ("raw_unicode_escape", &raw),
+        ("utf-7", &def),
+    ] {
+        let t = declare(name, t);
+        assert_eq!(state(&t), "Unknown[UnsupportedConstruct]", "{t}");
+    }
+    assert_eq!(state(text), "EstablishedUnderModel");
+    for name in ["utf-8", "latin-1", "ascii"] {
+        assert_eq!(
+            state(&declare(name, text)),
+            "EstablishedUnderModel",
+            "{name}"
+        );
+    }
+    for t in [&utf7, &escape, &raw, &def] {
+        let t = declare("utf-8", t);
+        assert_eq!(state(&t), "EstablishedUnderModel", "{t}");
+    }
+}
+
+/// C# binds no `using static` member: the positive-intent rows stay Unknown
+/// with the opaque guard and sink calls located.
+#[test]
+fn wave1_s_csharp_straight_and_alias() {
+    let g = "UnsupportedConstruct";
+    let (corpus, _, bound) = super::corpus_ok();
+    assert_views(
+        &corpus,
+        &bound,
+        "tree-sitter/csharp",
+        &[
+            (
+                "straight",
+                ("Unknown[OpaqueCall]", (17, 9), vec![(g, 16, 9), (g, 17, 9)]),
+            ),
+            (
+                "alias",
+                ("Unknown[OpaqueCall]", (37, 9), vec![(g, 36, 9), (g, 37, 9)]),
+            ),
+            (
+                "both_arms",
+                (
+                    "Unknown[OpaqueCall]",
+                    (30, 9),
+                    vec![(g, 24, 13), (g, 28, 13), (g, 30, 9)],
+                ),
+            ),
+        ],
+    );
+}
+
+/// Negative-intent C# rows stay Unknown too: no witness from guessed targets.
+#[test]
+fn wave1_s_csharp_wrong_values() {
+    let g = "UnsupportedConstruct";
+    let (corpus, _, bound) = super::corpus_ok();
+    assert_views(
+        &corpus,
+        &bound,
+        "tree-sitter/csharp",
+        &[
+            (
+                "wrong_principal",
+                ("Unknown[OpaqueCall]", (90, 9), vec![(g, 89, 9), (g, 90, 9)]),
+            ),
+            (
+                "wrong_resource",
+                ("Unknown[OpaqueCall]", (84, 9), vec![(g, 83, 9), (g, 84, 9)]),
+            ),
+            (
+                "one_arm",
+                (
+                    "Unknown[OpaqueCall]",
+                    (99, 9),
+                    vec![(g, 97, 13), (g, 99, 9)],
+                ),
+            ),
+            (
+                "rebound",
+                (
+                    "Unknown[OpaqueCall]",
+                    (106, 9),
+                    vec![(g, 104, 9), (g, 106, 9)],
+                ),
+            ),
+        ],
+    );
+}
+
+/// Typed catch and foreach owners stay Unknown at their located gaps.
+#[test]
+fn wave1_s_csharp_unsupported() {
+    let g = "UnsupportedConstruct";
+    let (corpus, _, bound) = super::corpus_ok();
+    assert_views(
+        &corpus,
+        &bound,
+        "tree-sitter/csharp",
+        &[
+            (
+                "stable_loop",
+                ("Unknown[UnsupportedConstruct]", (45, 13), vec![(g, 43, 9)]),
+            ),
+            (
+                "failure_exits",
+                ("Unknown[UnsupportedConstruct]", (59, 9), vec![(g, 51, 9)]),
+            ),
+        ],
+    );
 }
