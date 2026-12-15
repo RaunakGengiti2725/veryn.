@@ -55,6 +55,8 @@ enum S {
     Plain(&'static str),
     /// `doc.tenantId = other` through an alias of doc.
     AliasWrite,
+    /// `alias.tenantId = 1`.
+    AliasWriteNumber,
     /// `doc = other`.
     Reassign,
     /// `alias = doc`.
@@ -322,6 +324,16 @@ impl Lower {
                         obj: Operand::Local(self.alias),
                         field: Field::new("tenantId"),
                         val: Operand::Local(self.other),
+                    },
+                );
+            }
+            AliasWriteNumber => {
+                self.b.push(
+                    self.at,
+                    Instr::FieldWrite {
+                        obj: Operand::Local(self.alias),
+                        field: Field::new("tenantId"),
+                        val: Operand::Const(ConstValue::Num("1".to_owned())),
                     },
                 );
             }
@@ -598,6 +610,7 @@ fn sink(f: &FunctionIr, name: &str) -> Sink {
             index: 0,
             field: None,
         },
+        opaque_sql: false,
     }
 }
 
@@ -1229,16 +1242,28 @@ fn finally_iterator_cleanup_representable() {
 #[test]
 fn finally_witness_note_order() {
     let text = payload_policy();
-    let program = [
-        Alias,
-        G,
-        AliasWrite,
-        While(vec![
-            try_finally(vec![when(vec![G])], cleanup()),
-            Sink("sink"),
-        ]),
-    ];
-    let f = build(&program, "sink");
+    let program = |write| {
+        [
+            Alias,
+            G,
+            write,
+            While(vec![
+                try_finally(vec![when(vec![G])], cleanup()),
+                Sink("sink"),
+            ]),
+        ]
+    };
+    // Storing `other` gives it away, so the opaque calls in the loop may change
+    // `doc`. Storing a number gives nothing away.
+    let f = build(&program(AliasWrite), "sink");
+    let (out, _) = evaluate(&f, &text, "sink", Limits::default());
+    assert_eq!(
+        out.state,
+        TaskState::Unknown(vec![UnknownCause::OpaqueCall]),
+        "{}",
+        f.to_text()
+    );
+    let f = build(&program(AliasWriteNumber), "sink");
     let (out, _) = evaluate(&f, &text, "sink", Limits::default());
     assert_eq!(out.state, CANDIDATE, "{}", f.to_text());
     let notes = out.notes.unwrap();
@@ -2150,21 +2175,28 @@ fn correlated_sites(project: bool, mutation: Mutation) {
             assert_eq!(v.value_key(after), Some(&projection(vn::Epoch::Write(at))));
         }
     }
+    // The caller may pass objects that reach each other, so once one of them is
+    // given away, a change may reach all of them, and the receiver. The guard's
+    // result is never read again, so it is not tracked here.
+    let mut reached: std::collections::BTreeSet<_> = (0..).map_while(|n| v.param(n)).collect();
+    let receiver = v.lookup(&vn::ValueKey::This).unwrap();
+    reached.extend([a, b, phi, receiver]);
     match mutation {
         Mutation::None => {}
         Mutation::Opaque => {
             let effects = v.instr(at).unwrap();
             assert!(effects.clobbered.contains(&a));
             if !project {
-                assert_eq!(effects.clobbered, [a, b, phi].into());
+                assert_eq!(effects.clobbered, reached);
             }
         }
         Mutation::Field => {
             let effects = v.instr(at).unwrap();
-            assert_eq!(
-                effects.field_writes,
-                [a, b, phi].map(|base| (base, Field::new("owner"))).into()
-            );
+            if project {
+                reached.insert(def(sites[0], 1));
+            }
+            let written = reached.into_iter().map(|base| (base, Field::new("owner")));
+            assert_eq!(effects.field_writes, written.collect());
         }
     }
     // A non-pure non-guard may invalidate the live fact on a itself.

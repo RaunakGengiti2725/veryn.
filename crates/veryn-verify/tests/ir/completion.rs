@@ -386,10 +386,8 @@ fn escapes_clobbers_and_possible_mutation_reach_both_edges() {
             );
             // The later opaque sink itself escapes the argument.
             assert!(vn.is_escaped_at_exit(sink_block, base));
-            assert_eq!(
-                vn.is_escaped_at_exit(sink_block, op.def.unwrap()),
-                success && escaped
-            );
+            // It also gives away the caller objects, and a checker's result may be one.
+            assert_eq!(vn.is_escaped_at_exit(sink_block, op.def.unwrap()), success);
             assert_eq!(
                 at_end(&a, f.entry()).facts.contains_key(&requirement(&a)),
                 !escaped
@@ -898,40 +896,46 @@ fn failed_assignment_preserves_old_key_and_applies_suspension() {
 
 #[test]
 fn saved_projection_and_current_key_have_independent_lifetimes() {
-    for mode in ["unchanged", "distinct", "saved", "current"] {
-        let (mut f, u, i) = basic();
-        let j = f.b.param("j");
-        let p = fetch(&mut f, &[i]);
-        let first = f.wait(p);
-        take(&mut f, true);
-        let saved = key_of(&mut f, first);
-        if mode != "unchanged" {
-            let obj = if mode == "distinct" {
-                let q = fetch(&mut f, &[j]);
-                f.wait(q)
-            } else {
-                first
-            };
-            f.write(obj, "id", j);
-        }
-        let second = f.wait(p);
-        take(&mut f, true);
-        let current = key_of(&mut f, second);
-        f.guard("admin", &[u, i]);
-        save_call(&mut f, if mode == "saved" { saved } else { current });
-        let f = f.finish();
-        for keep in [false, true] {
-            let mut text = format!("{ADMIN}{CALLS}");
-            if keep {
-                text.push_str("\n[[predicate]]\nname=\"Equal\"\ninvalidated_by=[]");
+    for caller in [false, true] {
+        for mode in ["unchanged", "distinct", "saved", "current"] {
+            let (mut f, u, i) = basic();
+            let j = object(&mut f, "j", caller);
+            let p = fetch(&mut f, &[i]);
+            let first = f.wait(p);
+            take(&mut f, true);
+            let saved = key_of(&mut f, first);
+            if mode != "unchanged" {
+                let obj = if mode == "distinct" {
+                    let q = fetch(&mut f, &[j]);
+                    f.wait(q)
+                } else {
+                    first
+                };
+                f.write(obj, "id", j);
             }
-            let result = check(&f, &text);
-            let linked = matches!(mode, "unchanged" | "distinct") || (keep && mode == "saved");
-            candidates(&result, linked.then_some("ws#0"));
-            if linked {
-                proof(&result);
-            } else {
-                candidate(&result);
+            let second = f.wait(p);
+            take(&mut f, true);
+            let current = key_of(&mut f, second);
+            f.guard("admin", &[u, i]);
+            save_call(&mut f, if mode == "saved" { saved } else { current });
+            let f = f.finish();
+            for keep in [false, true] {
+                let mut text = format!("{ADMIN}{CALLS}");
+                if keep {
+                    text.push_str("\n[[predicate]]\nname=\"Equal\"\ninvalidated_by=[]");
+                }
+                let result = check(&f, &text);
+                // Storing `j` gives away the caller objects, so the second await may change
+                // `i`. That ends the loader's equality unless the policy keeps it.
+                let linked = mode == "unchanged"
+                    || (mode == "distinct" && (keep || !caller))
+                    || (keep && mode == "saved");
+                candidates(&result, linked.then_some("ws#0"));
+                if linked {
+                    proof(&result);
+                } else {
+                    candidate(&result);
+                }
             }
         }
     }
@@ -1856,79 +1860,88 @@ fn saved_rows_and_keys_remember_their_own_fulfillment() {
         "{ADMIN}{}",
         CALLS.replace("[[loader]]", "[[loader]]\ncontext=[\"region\"]")
     );
-    for early in [false, true] {
-        for mode in [
-            "prior",
-            "later",
-            "unrelated",
-            "replaced",
-            "never",
-            "unbound",
-        ] {
-            let (mut f, u, w) = basic();
-            let other = f.b.param("other_pending");
-            let fallback = f.b.param("fallback");
-            let p = if mode == "unbound" {
-                fetch(&mut f, &[])
-            } else {
-                fetch(&mut f, &[w])
-            };
-            let current = f.b.local("current");
-            let saved = f.b.local("saved");
-            assign(
-                &mut f,
-                current,
-                if matches!(mode, "later" | "never") {
-                    other
+    for caller in [false, true] {
+        for early in [false, true] {
+            for mode in [
+                "prior",
+                "later",
+                "unrelated",
+                "replaced",
+                "never",
+                "unbound",
+            ] {
+                let (mut f, u, _) = basic();
+                // The request needs context, so it gives its key away.
+                let w = object(&mut f, "key", caller);
+                let p = if mode == "unbound" {
+                    fetch(&mut f, &[])
                 } else {
-                    p
-                },
-            );
-            let initial = if early {
-                key_of(&mut f, fallback)
-            } else {
-                fallback
-            };
-            assign(&mut f, saved, initial);
-            let header = f.b.block();
-            f.end(Terminator::Goto(header));
-            f.at = header;
-            let row = f.wait(current);
-            let (back, err) = split(&mut f);
-            f.at = back;
-            let value = if early { key_of(&mut f, row) } else { row };
-            let alias = copy(&mut f, value);
-            assign(
-                &mut f,
-                saved,
-                if mode == "unrelated" { initial } else { alias },
-            );
-            if mode == "replaced" {
-                f.write(row, "id", u);
-            }
-            assign(&mut f, current, if mode == "later" { p } else { other });
-            f.end(Terminator::Goto(header));
-            f.at = err;
-            let id = if early { saved } else { key_of(&mut f, saved) };
-            f.guard("admin", &[u, id]);
-            save_call(&mut f, id);
-            let r = check(&f.finish(), &rules);
-            let dm = r.dm.as_ref().unwrap();
-            assert!(r.must_proved && !dm.definitely_missing());
-            if matches!(mode, "unrelated" | "never") || (mode == "replaced" && !early) {
-                proof(&r);
-                assert!(dm.taints.is_empty());
-            } else {
-                let mut causes = BTreeSet::from([UnknownCause::ContextUnsupported]);
-                if mode == "unbound" {
-                    causes.insert(UnknownCause::UnboundResource);
-                }
-                assert_eq!(body(&r).unknown_causes, causes);
-                assert_eq!(
-                    dm.taints.iter().map(|t| t.cause).collect::<BTreeSet<_>>(),
-                    causes
+                    fetch(&mut f, &[w])
+                };
+                let other = object(&mut f, "other_pending", caller);
+                let fallback = object(&mut f, "fallback", caller);
+                let current = f.b.local("current");
+                let saved = f.b.local("saved");
+                assign(
+                    &mut f,
+                    current,
+                    if matches!(mode, "later" | "never") {
+                        other
+                    } else {
+                        p
+                    },
                 );
-                assert!(dm.taints.iter().all(|t| t.at == location(100, 5)));
+                let initial = if early {
+                    key_of(&mut f, fallback)
+                } else {
+                    fallback
+                };
+                assign(&mut f, saved, initial);
+                let header = f.b.block();
+                f.end(Terminator::Goto(header));
+                f.at = header;
+                let row = f.wait(current);
+                let (back, err) = split(&mut f);
+                f.at = back;
+                let value = if early { key_of(&mut f, row) } else { row };
+                let alias = copy(&mut f, value);
+                assign(
+                    &mut f,
+                    saved,
+                    if mode == "unrelated" { initial } else { alias },
+                );
+                if mode == "replaced" {
+                    f.write(row, "id", u);
+                }
+                assign(&mut f, current, if mode == "later" { p } else { other });
+                f.end(Terminator::Goto(header));
+                f.at = err;
+                let id = if early { saved } else { key_of(&mut f, saved) };
+                f.guard("admin", &[u, id]);
+                save_call(&mut f, id);
+                let r = check(&f.finish(), &rules);
+                let dm = r.dm.as_ref().unwrap();
+                assert!(r.must_proved && !dm.definitely_missing());
+                // The request also gives the caller objects away when its key is one.
+                let untouched =
+                    matches!(mode, "unrelated" | "never") || (mode == "replaced" && !early);
+                if untouched && !caller {
+                    proof(&r);
+                    assert!(dm.taints.is_empty());
+                } else {
+                    let mut causes = BTreeSet::from([UnknownCause::ContextUnsupported]);
+                    if mode == "unbound" {
+                        causes.insert(UnknownCause::UnboundResource);
+                    }
+                    assert_eq!(body(&r).unknown_causes, causes);
+                    assert_eq!(
+                        dm.taints.iter().map(|t| t.cause).collect::<BTreeSet<_>>(),
+                        causes
+                    );
+                    // A local key is allocated before the request.
+                    let line = if caller { 100 } else { 101 };
+                    assert!(dm.taints.iter().all(|t| t.at == location(line, 5)));
+                }
             }
         }
     }
@@ -2100,13 +2113,14 @@ fn only_a_write_through_the_guarded_invocation_kills_its_permission() {
             "saved",
             "reawait",
             "independent",
+            "independent parameter",
             "none",
             "unguarded",
         ] {
             let (mut f, u, w) = basic();
             let other = f.b.param("other");
             let fallback = f.b.param("fallback");
-            let independent = f.b.param("independent");
+            let independent = object(&mut f, "independent", mode != "independent");
             let request = f.b.local("request");
             let saved = f.b.local("saved");
             assign(&mut f, request, w);
@@ -2132,7 +2146,7 @@ fn only_a_write_through_the_guarded_invocation_kills_its_permission() {
             let guard = if prior { saved } else { row };
             let target = match mode {
                 "saved" => saved,
-                "independent" => independent,
+                "independent" | "independent parameter" => independent,
                 "reawait" => f.wait(p),
                 _ => row,
             };
@@ -2148,7 +2162,10 @@ fn only_a_write_through_the_guarded_invocation_kills_its_permission() {
             save_call(&mut f, subject);
             let r = check(&f.finish(), &rules);
             let dm = r.dm.as_ref().unwrap();
-            if mode == "unguarded" {
+            if mode == "independent parameter" {
+                // It may be the row a promise already held, so nothing is known.
+                unknown(&r, UnknownCause::UnsupportedConstruct);
+            } else if mode == "unguarded" {
                 let steps = candidate(&r);
                 assert!(steps.last().unwrap().note.starts_with("no derivation for "));
                 assert!(!steps.iter().any(|s| s.note.contains("invalidated")));

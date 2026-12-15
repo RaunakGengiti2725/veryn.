@@ -59,15 +59,19 @@ fn corpus_ok() -> (Corpus, Catalog, Vec<Bindings>) {
 const SOUNDNESS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/soundness");
 
 /// Reviewed digest of fixtures/soundness/scenarios.toml (see `Catalog::digest`).
-const S1_CATALOG_DIGEST: &str = "908841c8d2a00ff9d42e445a2909cd832994a9c44fc5eb8d8d9fb35dd8b60219";
+const S1_CATALOG_DIGEST: &str = "1331d7a14a9a8f0a92416ba4bf07f06b6af887cd5fc93100f8529b47aab417bc";
 
 const BLESS_SOURCES: &str = "VERYN_BLESS_SOUNDNESS";
 const REGENERATE_SOURCES: &str = "VERYN_BLESS_SOUNDNESS=1 cargo test -p veryn-verify \
      --test soundness_corpus soundness_sources_are_generated, then rerun without the variable";
 
 /// The generated corpus files, relative to [`SOUNDNESS`].
-const GENERATED: [&str; 5] = [
+const GENERATED: [&str; 9] = [
+    "javascript/cases.js",
+    "javascript/bindings.toml",
     "scenarios.toml",
+    "python/cases.py",
+    "python/bindings.toml",
     "tsx/cases.tsx",
     "tsx/bindings.toml",
     "typescript/cases.ts",
@@ -425,6 +429,17 @@ impl Conformance {
             .expect("conformance binds typescript")
     }
 
+    fn python(&self) -> &Bindings {
+        self.bound
+            .iter()
+            .find(|b| b.grammar == "python")
+            .expect("conformance binds python")
+    }
+
+    fn python_source(&self) -> &str {
+        std::str::from_utf8(&self.corpus["python/cases.py"]).expect("cases.py is UTF-8")
+    }
+
     fn source(&self) -> &str {
         std::str::from_utf8(&self.corpus["typescript/cases.ts"]).expect("cases.ts is UTF-8")
     }
@@ -467,6 +482,140 @@ fn tsx_bindings(ts: &str, count: usize) -> String {
     }
     assert_eq!((grammar, sources), (1, count));
     out
+}
+
+fn python_block<'a>(src: &'a str, entry: &str) -> (usize, Vec<&'a str>) {
+    let lines: Vec<_> = src.lines().collect();
+    let head = format!("def {entry}(");
+    let awaited = format!("async {head}");
+    let mut defs = lines
+        .iter()
+        .enumerate()
+        .filter(|(_, l)| l.starts_with(&head) || l.starts_with(&awaited));
+    let (start, def) = defs.next().expect("Python definition");
+    assert!(defs.next().is_none() && def.ends_with("):"), "{entry}");
+    let end = (start + 1..lines.len())
+        .find(|&i| lines[i].is_empty())
+        .unwrap_or(lines.len());
+    assert!(
+        end > start + 1 && lines[start + 1..end].iter().all(|l| l.starts_with("    ")),
+        "{entry}"
+    );
+    if end < lines.len() {
+        assert_eq!(&lines[end..end + 2], &["", ""]);
+        assert!(lines[end + 2].starts_with("def ") || lines[end + 2].starts_with("async def "));
+    }
+    (start + 1, lines[start..end].to_vec())
+}
+
+fn python_case(src: &str, base: &Case, k: usize) -> Generated {
+    let (def, block) = python_block(src, &base.entry);
+    let mut params = block[0]
+        .split_once('(')
+        .unwrap()
+        .1
+        .strip_suffix("):")
+        .unwrap()
+        .to_owned();
+    assert!(params.starts_with("user, "));
+    let mut body: Vec<_> = block[1..].iter().map(|s| (*s).to_owned()).collect();
+    let mut sink = base.line - def - 1;
+    let stmt = body[sink].trim_start().to_owned();
+    let indent = " ".repeat(body[sink].len() - stmt.len());
+    let words: &[&str] = match k {
+        2 => &["flag"],
+        3 | 7 => &["skip"],
+        5 => &["channels", "_channel"],
+        8 => &["note"],
+        _ => &[],
+    };
+    for word in words {
+        assert!(
+            word_hits(&params, word).is_empty()
+                && body.iter().all(|l| word_hits(l, word).is_empty()),
+            "{}: {word}",
+            base.id
+        );
+    }
+    let prefix = |line: &mut String| {
+        let spaces = line.len() - line.trim_start().len();
+        line.insert_str(0, "    ");
+        assert_eq!(line.len() - line.trim_start().len(), spaces + 4);
+    };
+    match k {
+        0 => {}
+        1 | 2 => {
+            body.iter_mut().for_each(prefix);
+            let condition = if k == 1 {
+                "True"
+            } else {
+                params.push_str(", flag");
+                "flag"
+            };
+            body.insert(0, format!("    if {condition}:"));
+            sink += 1;
+        }
+        3 | 7 => {
+            params.push_str(", skip");
+            let (at, pad) = if k == 3 {
+                (0, "    ")
+            } else {
+                (sink, indent.as_str())
+            };
+            body.splice(
+                at..at,
+                [format!("{pad}if skip:"), format!("{pad}    return")],
+            );
+            sink += 2;
+        }
+        4 => {
+            for line in &mut body {
+                if base.id == "alias" {
+                    *line = rename_word(line, "target", "first");
+                } else {
+                    assert!(word_hits(line, "target").is_empty(), "{}", base.id);
+                }
+            }
+            let expr = body[sink]
+                .trim_start()
+                .strip_prefix("publish(")
+                .and_then(|s| s.strip_suffix(')'))
+                .expect("C4 publish sink");
+            let assignment = format!("{indent}target = {expr}");
+            body[sink] = format!("{indent}publish(target)");
+            body.insert(sink, assignment);
+            sink += 1;
+        }
+        5 => {
+            params.push_str(", channels");
+            prefix(&mut body[sink]);
+            body.insert(sink, format!("{indent}for _channel in channels:"));
+            sink += 1;
+        }
+        6 => {
+            assert!(!stmt.contains("require_publisher("));
+            for line in &mut body {
+                *line = line.replace("require_publisher(", "ensure_publisher(");
+            }
+        }
+        8 => params.insert_str("user, ".len(), "note, "),
+        _ => unreachable!(),
+    }
+    let id = format!("{}_c{k}", base.id);
+    let prefix = if block[0].starts_with("async def ") {
+        "async "
+    } else {
+        ""
+    };
+    body.insert(0, format!("{prefix}def {id}({params}):"));
+    Generated {
+        entry: id.clone(),
+        id,
+        family: base.id.clone(),
+        k,
+        block: body,
+        sink: sink + 1,
+    }
 }
 
 fn generate(conf: &Conformance) -> Output {
@@ -545,21 +694,79 @@ fn generate(conf: &Conformance) -> Output {
     }
     let scenarios_toml = st.join("\n") + "\n";
 
-    // bindings.toml.
+    let bindings_toml = render_bindings(ts, &cases, &sink_lines);
+    let (cases_tsx, bindings_tsx) = generate_tsx(conf, &cases_ts, &bindings_toml, cases.len());
+    let py = conf.python();
+    let src = conf.python_source();
+    let mut out: Vec<_> = src
+        .lines()
+        .take_while(|l| !l.starts_with("def ") && !l.starts_with("async def "))
+        .map(str::to_owned)
+        .collect();
+    let mut lines = BTreeMap::new();
+    let mut python = Vec::new();
+    for case in &cases {
+        let generated = python_case(src, &py.cases[&case.family], case.k);
+        assert_eq!(generated.id, case.id);
+        if !python.is_empty() {
+            out.extend([String::new(), String::new()]);
+        }
+        lines.insert(generated.id.clone(), out.len() + generated.sink + 1);
+        out.extend(generated.block.iter().cloned());
+        python.push(generated);
+    }
+    let files = BTreeMap::from([
+        ("scenarios.toml", scenarios_toml),
+        ("javascript/cases.js", erase_types(&cases_ts)),
+        (
+            "javascript/bindings.toml",
+            js_bindings(&bindings_toml, true),
+        ),
+        ("tsx/cases.tsx", cases_tsx),
+        ("tsx/bindings.toml", bindings_tsx),
+        ("typescript/cases.ts", cases_ts),
+        ("typescript/bindings.toml", bindings_toml),
+        ("python/cases.py", out.join("\n") + "\n"),
+        ("python/bindings.toml", render_bindings(py, &python, &lines)),
+    ]);
+    Output { files }
+}
+
+fn render_bindings(
+    base: &Bindings,
+    cases: &[Generated],
+    sink_lines: &BTreeMap<String, usize>,
+) -> String {
+    let python = base.grammar == "python";
+    let language = if python { "Python" } else { "TypeScript" };
     let mut bt = vec![
-        "# Bindings of the soundness scenarios to their TypeScript cases.".to_owned(),
+        format!("# Bindings of the soundness scenarios to their {language} cases."),
         "# Expected outcomes live only in ../scenarios.toml.".to_owned(),
         String::new(),
         "schema_version = 1".to_owned(),
-        "grammar = \"typescript\"".to_owned(),
+        format!("grammar = {}", quote(&base.grammar)),
     ];
-    let renamed = &ts.cases["imported_check"];
-    for case in &cases {
-        let b = &ts.cases[&case.family];
+    let renamed = &base.cases["imported_check"];
+    for case in cases {
+        let b = &base.cases[&case.family];
         assert!(b.owner.is_none(), "{}: owner is not generated", b.id);
-        let shift = if matches!(case.k, 1 | 2 | 5) { 2 } else { 0 };
+        let width = if python { 4 } else { 2 };
+        let shift = if matches!(case.k, 1 | 2 | 5) {
+            width
+        } else {
+            0
+        };
         let (guard_call, guard_origin) = if case.k == 6 {
-            assert_eq!(b.guard_call, "requirePublisher", "{}: C6 guard", b.id);
+            assert_eq!(
+                b.guard_call,
+                if python {
+                    "require_publisher"
+                } else {
+                    "requirePublisher"
+                },
+                "{}: C6 guard",
+                b.id
+            );
             (&renamed.guard_call, &renamed.guard_origin)
         } else {
             (&b.guard_call, &b.guard_origin)
@@ -587,8 +794,16 @@ fn generate(conf: &Conformance) -> Output {
             bt.push(format!("loader_symbol = {}", quote(loader)));
         }
     }
-    let bindings_toml = bt.join("\n") + "\n";
+    bt.join("\n") + "\n"
+}
 
+fn generate_tsx(
+    conf: &Conformance,
+    cases_ts: &str,
+    bindings_toml: &str,
+    count: usize,
+) -> (String, String) {
+    let src = conf.source();
     // Reuse the case bodies only while the conformance corpora differ solely
     // in the inert JSX tail and the grammar and source fields.
     let text = |path: &str| std::str::from_utf8(&conf.corpus[path]).expect("UTF-8");
@@ -603,20 +818,24 @@ fn generate(conf: &Conformance) -> Output {
     assert_eq!(tsx.strip_prefix(src), Some(tail.as_str()));
     assert_eq!(
         text("tsx/bindings.toml"),
-        tsx_bindings(text("typescript/bindings.toml"), ts.cases.len())
+        tsx_bindings(
+            text("typescript/bindings.toml"),
+            conf.typescript().cases.len()
+        )
     );
 
     let cases_tsx = format!("{cases_ts}{tail}");
-    assert_eq!(bt[0].matches("TypeScript").count(), 1);
-    let bindings_tsx = tsx_bindings(&bindings_toml, cases.len()).replacen("TypeScript", "TSX", 1);
-    let files = BTreeMap::from([
-        ("scenarios.toml", scenarios_toml),
-        ("tsx/cases.tsx", cases_tsx),
-        ("tsx/bindings.toml", bindings_tsx),
-        ("typescript/cases.ts", cases_ts),
-        ("typescript/bindings.toml", bindings_toml),
-    ]);
-    Output { files }
+    assert_eq!(
+        bindings_toml
+            .lines()
+            .next()
+            .expect("header")
+            .matches("TypeScript")
+            .count(),
+        1
+    );
+    let bindings_tsx = tsx_bindings(bindings_toml, count).replacen("TypeScript", "TSX", 1);
+    (cases_tsx, bindings_tsx)
 }
 
 fn read_soundness(rel: &str) -> String {
@@ -814,8 +1033,11 @@ fn soundness_corpus_parses_under_s1_profile() {
     let soundness = load_soundness();
     let (_, bound) = pipeline::check_with(&bindings::S1, &soundness)
         .unwrap_or_else(|e| panic!("soundness corpus: {e}"));
-    assert_eq!(bound.len(), 2);
-    for (binding, grammar) in bound.iter().zip(["tsx", "typescript"]) {
+    assert_eq!(bound.len(), 4);
+    for (binding, grammar) in bound
+        .iter()
+        .zip(["javascript", "python", "tsx", "typescript"])
+    {
         assert_eq!(binding.grammar, grammar);
         assert_eq!(binding.cases.len(), 166);
         let base = conf
@@ -887,6 +1109,38 @@ fn soundness_profiles_do_not_cross() {
         &conf.catalog,
     ));
     assert!(e.contains("not the reviewed pin"), "(vi) {e}");
+    let e = err(one(
+        &bindings::CONFORMANCE,
+        "python",
+        &soundness["python/bindings.toml"],
+        &soundness["python/cases.py"],
+        &s1,
+    ));
+    assert!(e.contains("not the reviewed pin"), "(vii) {e}");
+    let e = err(one(
+        &bindings::S1,
+        "python",
+        &conf.corpus["python/bindings.toml"],
+        &conf.corpus["python/cases.py"],
+        &conf.catalog,
+    ));
+    assert!(e.contains("not the reviewed pin"), "(viii) {e}");
+    let e = err(one(
+        &bindings::CONFORMANCE,
+        "javascript",
+        &soundness["javascript/bindings.toml"],
+        &soundness["javascript/cases.js"],
+        &s1,
+    ));
+    assert!(e.contains("not the reviewed pin"), "(ix) {e}");
+    let e = err(one(
+        &bindings::S1,
+        "javascript",
+        &conf.corpus["javascript/bindings.toml"],
+        &conf.corpus["javascript/cases.js"],
+        &conf.catalog,
+    ));
+    assert!(e.contains("not the reviewed pin"), "(x) {e}");
 }
 
 #[test]
@@ -950,7 +1204,11 @@ fn soundness_matrix_file_is_current() {
     for obs in &run.observations {
         if !matches!(
             obs.lane.name().as_str(),
-            "oxc/typescript" | "tree-sitter/tsx" | "tree-sitter/typescript"
+            "oxc/typescript"
+                | "tree-sitter/javascript"
+                | "tree-sitter/python"
+                | "tree-sitter/tsx"
+                | "tree-sitter/typescript"
         ) {
             assert!(
                 matches!(obs.outcome, Outcome::NotRun(_)),
@@ -1114,55 +1372,171 @@ fn soundness_oxc_credible_floor() {
 fn soundness_cases_are_distinct() {
     let conf = Conformance::load();
     let s1 = soundness_catalog();
-    let cases_ts = read_soundness("typescript/cases.ts");
-    let bindings_text = read_soundness("typescript/bindings.toml");
-    let s1_bindings: toml::Table = bindings_text.parse().expect("bindings TOML");
-    let entries: BTreeMap<String, (String, String)> = s1_bindings["case"]
-        .as_array()
-        .expect("case array")
-        .iter()
-        .map(|row| {
-            let text = |k: &str| row[k].as_str().expect("string field").to_owned();
-            (text("id"), (text("entry"), text("guard_call")))
-        })
-        .collect();
-    assert_eq!(entries.len(), s1.len(), "one binding per scenario");
-    let base = conf.typescript();
-    // C8 only changes the parameter list, so blocks are compared with just the
-    // export name stripped.
-    let mut blocks = BTreeMap::<Vec<String>, &str>::new();
-    for scenario in &s1.scenarios {
-        let (family, _) = split_id(&scenario.id);
-        let (entry, guard_call) = &entries[&scenario.id];
-        let (block, _) = entry_block(&cases_ts, entry);
-        let mut key: Vec<String> = block.iter().map(|l| (*l).to_owned()).collect();
-        key[0] = key[0].replacen(&format!("export function {entry}("), "export function (", 1);
-        if let Some(twin) = blocks.insert(key, &scenario.id) {
-            panic!(
-                "{} and {twin} are byte-equal apart from the export name",
+    for (base, source, file) in [
+        (conf.typescript(), conf.source(), "typescript/cases.ts"),
+        (conf.python(), conf.python_source(), "python/cases.py"),
+    ] {
+        let cases = read_soundness(file);
+        let bindings_text = read_soundness(&format!("{}/bindings.toml", base.grammar));
+        let s1_bindings: toml::Table = bindings_text.parse().expect("bindings TOML");
+        let entries: BTreeMap<String, (String, String)> = s1_bindings["case"]
+            .as_array()
+            .expect("case array")
+            .iter()
+            .map(|row| {
+                let text = |k: &str| row[k].as_str().expect("string field").to_owned();
+                (text("id"), (text("entry"), text("guard_call")))
+            })
+            .collect();
+        assert_eq!(entries.len(), s1.len(), "one binding per scenario");
+        let python = base.grammar == "python";
+        let block_for = |src, name: &str| {
+            if python {
+                python_block(src, name).1
+            } else {
+                entry_block(src, name).0
+            }
+        };
+        // C8 only changes the parameter list, so blocks are compared with just the
+        // function name stripped.
+        let mut blocks = BTreeMap::<Vec<String>, &str>::new();
+        for scenario in &s1.scenarios {
+            let (family, _) = split_id(&scenario.id);
+            let (entry, guard_call) = &entries[&scenario.id];
+            let block = block_for(&cases, entry);
+            let mut key: Vec<String> = block.iter().map(|l| (*l).to_owned()).collect();
+            let prefix = if python { "def" } else { "export function" };
+            key[0] = key[0].replacen(&format!("{prefix} {entry}("), &format!("{prefix} ("), 1);
+            if let Some(twin) = blocks.insert(key, &scenario.id) {
+                panic!(
+                    "{} and {twin} are byte-equal apart from the function name",
+                    scenario.id
+                );
+            }
+            let count = |lines: &[&str], call: &str| {
+                let needle = format!("{call}(");
+                lines
+                    .iter()
+                    .map(|l| l.matches(&needle).count())
+                    .sum::<usize>()
+            };
+            let fam = &base.cases[family];
+            let c0_block = block_for(source, &fam.entry);
+            assert_eq!(
+                count(&block, guard_call),
+                count(&c0_block, &fam.guard_call),
+                "{}: a context added or removed a guard call",
                 scenario.id
             );
         }
-        let count = |lines: &[&str], call: &str| {
-            let needle = format!("{call}(");
-            lines
-                .iter()
-                .map(|l| l.matches(&needle).count())
-                .sum::<usize>()
+    }
+}
+
+#[test]
+fn soundness_python_mirrors_typescript() {
+    let ts = read_soundness("typescript/cases.ts");
+    let py = read_soundness("python/cases.py");
+    let bindings = |grammar: &str| {
+        read_soundness(&format!("{grammar}/bindings.toml"))
+            .parse::<toml::Table>()
+            .unwrap()
+    };
+    let ts_bindings = bindings("typescript");
+    let py_bindings = bindings("python");
+    let left = ts_bindings["case"].as_array().unwrap();
+    let right = py_bindings["case"].as_array().unwrap();
+    assert_eq!(left.len(), right.len());
+    for (a, b) in left.iter().zip(right) {
+        assert_eq!(a["id"], b["id"]);
+        assert_eq!(b["entry"], b["id"]);
+        let head = entry_block(&ts, a["entry"].as_str().unwrap()).0[0];
+        let params = head.split_once('(').unwrap().1.split_once(')').unwrap().0;
+        let mut depth = 0usize;
+        let mut names = Vec::new();
+        for arg in params.split(|c| match c {
+            '<' | '[' | '{' | '(' => {
+                depth += 1;
+                false
+            }
+            '>' | ']' | '}' | ')' => {
+                depth -= 1;
+                false
+            }
+            ',' => depth == 0,
+            _ => false,
+        }) {
+            let mut name = String::new();
+            for c in arg.trim().split_once(':').unwrap().0.chars() {
+                if c.is_ascii_uppercase() {
+                    name.push('_');
+                }
+                name.push(c.to_ascii_lowercase());
+            }
+            names.push(name);
+        }
+        assert_eq!(depth, 0);
+        let entry = b["entry"].as_str().unwrap();
+        let prefix = if head.starts_with("export async function ") {
+            "async "
+        } else {
+            ""
         };
-        let fam = &base.cases[family];
-        let (c0_block, _) = entry_block(conf.source(), &fam.entry);
         assert_eq!(
-            count(&block, guard_call),
-            count(&c0_block, &fam.guard_call),
-            "{}: a context added or removed a guard call",
-            scenario.id
+            python_block(&py, entry).1[0],
+            format!("{prefix}def {entry}({}):", names.join(", "))
         );
     }
 }
 
 #[test]
 fn soundness_context_examples() {
+    let python = read_soundness("python/cases.py");
+    for example in [
+        "def alias_c1(user, doc):
+    if True:
+        target = doc
+        require_publisher(user, doc)
+        publish(target)",
+        "def loop_rebound_c2(user, doc, queue, flag):
+    if flag:
+        require_publisher(user, doc)
+        for item in queue:
+            publish(doc)
+            doc = item",
+        "def one_arm_c3(user, doc, urgent, skip):
+    if skip:
+        return
+    if urgent:
+        require_publisher(user, doc)
+    publish(doc)",
+        "def rebound_c4(user, doc, draft):
+    require_publisher(user, doc)
+    doc = draft
+    target = doc
+    publish(target)",
+        "def alias_c5(user, doc, channels):
+    target = doc
+    require_publisher(user, doc)
+    for _channel in channels:
+        publish(target)",
+        "def stable_loop_c7(user, doc, channels, skip):
+    require_publisher(user, doc)
+    for _channel in channels:
+        if skip:
+            return
+        publish(doc)",
+        "def wrong_principal_c8(user, note, doc, reviewer):
+    require_publisher(reviewer, doc)
+    publish(doc)",
+    ] {
+        assert!(
+            python
+                .trim_end()
+                .split("\n\n\n")
+                .any(|block| block == example),
+            "missing block: {example}"
+        );
+    }
     let cases_ts = read_soundness("typescript/cases.ts");
     let examples = [
         "export function reboundC4(user: User, doc: Document, draft: Document): void {
@@ -1278,5 +1652,330 @@ fn soundness_shared_loop_const_rows_are_pinned() {
         "tree-sitter/tsx\tloop_rebound_c4\tPassed\texact causes",
     ] {
         assert!(run.matrix.lines().any(|l| l == row), "{row}");
+    }
+}
+
+#[test]
+fn soundness_python_credible_floor() {
+    let output = scores();
+    let python = output
+        .summary
+        .s1
+        .iter()
+        .find(|lane| lane.lane == "tree-sitter/python")
+        .expect("Python lane");
+    let controls = measurement()
+        .catalog
+        .scenarios
+        .iter()
+        .map(|s| (s.id.clone(), s.controls.clone()))
+        .collect();
+    let mut per_context = [0usize; CONTEXTS.len()];
+    let mut families = std::collections::BTreeSet::new();
+    for (lane, id) in score::credible_negatives(&output.rows, &controls) {
+        if lane == python.lane {
+            let (family, k) = split_id(&id);
+            families.insert(family.to_owned());
+            per_context[k] += 1;
+        }
+    }
+    eprintln!(
+        "Python credible negatives: {per_context:?}, {} families, Wilson upper bound {:?}",
+        families.len(),
+        python.credible_wilson_high
+    );
+    assert_eq!(per_context.iter().sum::<usize>(), python.credible_n);
+    assert!(
+        python.credible_n >= 40,
+        "only {} credible Python negatives",
+        python.credible_n
+    );
+}
+
+#[test]
+fn soundness_python_c0_matches_conformance() {
+    const DIFFERENCES: [(&str, &str, &str); 0] = [];
+    fn python_rows(matrix: &str) -> BTreeMap<&str, (&str, &str)> {
+        matrix
+            .lines()
+            .filter_map(|line| {
+                let mut fields = line.strip_prefix("tree-sitter/python\t")?.splitn(3, '\t');
+                Some((
+                    fields.next().unwrap(),
+                    (fields.next().unwrap(), fields.next().unwrap()),
+                ))
+            })
+            .collect()
+    }
+    let conf = Conformance::load();
+    let baseline = python_rows(std::str::from_utf8(&conf.corpus["matrix.tsv"]).unwrap());
+    let measured = python_rows(&measurement().matrix);
+    let mut differences = Vec::new();
+    for family in &conf.catalog.scenarios {
+        let id = &family.id;
+        let expected = baseline[id.as_str()];
+        let actual = measured[format!("{id}_c0").as_str()];
+        if actual.0 != expected.0 {
+            differences.push((id.as_str(), expected.0, actual.0));
+        }
+    }
+    differences.sort_unstable();
+    assert_eq!(
+        differences, DIFFERENCES,
+        "measured differences: {differences:?}"
+    );
+}
+
+// Only the declaration forms used by the paired fixtures are supported.
+fn erase_types(text: &str) -> String {
+    let mut lines = text.lines();
+    let mut out = Vec::new();
+    let mut hits = [0; 7];
+    while let Some(line) = lines.next() {
+        if line.starts_with("import type ") {
+            hits[0] += 1;
+            continue;
+        }
+        if line.starts_with("type ") {
+            hits[1] += 1;
+            assert_eq!(lines.next(), Some(""));
+            continue;
+        }
+        let js = if line.starts_with("import {") {
+            assert!(line.contains(" from \"./"));
+            hits[2] += 1;
+            format!("{}.js\";", line.strip_suffix("\";").unwrap())
+        } else if line.starts_with("export ") {
+            let tail = if line.starts_with("export async function ") {
+                hits[3] += 1;
+                "): Promise<void> {"
+            } else {
+                assert!(line.starts_with("export function "), "{line}");
+                hits[4] += 1;
+                "): void {"
+            };
+            let (head, params) = line.strip_suffix(tail).unwrap().split_once('(').unwrap();
+            let mut stack = Vec::new();
+            let names: Vec<_> = params
+                .split(|c| {
+                    match c {
+                        '<' => stack.push('>'),
+                        '(' => stack.push(')'),
+                        '[' => stack.push(']'),
+                        '{' => stack.push('}'),
+                        '>' | ')' | ']' | '}' => assert_eq!(stack.pop(), Some(c)),
+                        ',' => return stack.is_empty(),
+                        _ => {}
+                    }
+                    false
+                })
+                .map(|arg| arg.trim().split_once(": ").unwrap().0)
+                .collect();
+            assert!(stack.is_empty());
+            format!("{head}({}) {{", names.join(", "))
+        } else if line.starts_with(' ') && line.trim_start().starts_with("const ") {
+            hits[5] += 1;
+            let (name, rest) = line.split_once(": ").unwrap();
+            let (_, value) = rest.split_once(" = ").unwrap();
+            format!("{name} = {value}")
+        } else if line.starts_with(' ') && line.trim_start().starts_with("let ") {
+            hits[6] += 1;
+            let (name, ty) = line.strip_suffix(';').unwrap().split_once(": ").unwrap();
+            assert!(!ty.contains('='));
+            format!("{name};")
+        } else {
+            assert!(!line.trim_start().starts_with("function "), "{line}");
+            line.to_owned()
+        };
+        out.push(js);
+    }
+    assert!(hits.iter().all(|&n| n > 0), "{hits:?}");
+    assert_eq!(hits[0] + 2 * hits[1], 3);
+    out.join("\n") + "\n"
+}
+
+fn js_bindings(text: &str, soundness: bool) -> String {
+    let mut grammar = 0;
+    let mut sources = 0;
+    let mut offsets = 0;
+    let mut cases = 0;
+    let mut out = Vec::new();
+    for (i, line) in text.lines().enumerate() {
+        let js = if i == 0 && soundness {
+            assert_eq!(line.matches("TypeScript").count(), 1);
+            line.replace("TypeScript", "JavaScript")
+        } else if line == "grammar = \"typescript\"" {
+            grammar += 1;
+            "grammar = \"javascript\"".to_owned()
+        } else if line == "source = \"cases.ts\"" {
+            sources += 1;
+            "source = \"cases.js\"".to_owned()
+        } else if let Some(n) = line.strip_prefix("line = ") {
+            offsets += 1;
+            format!(
+                "line = {}",
+                n.parse::<usize>().unwrap().checked_sub(3).unwrap()
+            )
+        } else if ["sink_symbol", "guard_symbol", "loader_symbol"]
+            .iter()
+            .any(|field| line.starts_with(&format!("{field} = \"./")))
+        {
+            line.replacen('#', ".js#", 1)
+        } else if line.starts_with("guard_origin = ") {
+            assert!(line.contains(" from \\\"./"));
+            line.replace("\\\";", ".js\\\";")
+        } else {
+            cases += usize::from(line == "[[case]]");
+            line.to_owned()
+        };
+        out.push(js);
+    }
+    assert!(cases > 0);
+    assert_eq!((grammar, sources, offsets), (1, cases, cases));
+    out.join("\n") + "\n"
+}
+
+#[test]
+fn soundness_js_erasure_matches_conformance() {
+    let conf = Conformance::load();
+    let text = |path: &str| std::str::from_utf8(&conf.corpus[path]).unwrap();
+    assert_eq!(
+        erase_types(text("typescript/cases.ts")),
+        text("javascript/cases.js")
+    );
+    assert_eq!(
+        js_bindings(text("typescript/bindings.toml"), false),
+        text("javascript/bindings.toml")
+    );
+}
+
+#[test]
+fn soundness_javascript_mirrors_typescript() {
+    let ts = read_soundness("typescript/cases.ts");
+    let js = read_soundness("javascript/cases.js");
+    for token in [
+        ": User",
+        ": Document",
+        ": void",
+        "readonly",
+        "import type",
+        "Promise<",
+    ] {
+        assert!(!js.contains(token), "{token}");
+    }
+    let bindings = |grammar: &str| {
+        read_soundness(&format!("{grammar}/bindings.toml"))
+            .parse::<toml::Table>()
+            .unwrap()
+    };
+    let left = bindings("typescript");
+    let right = bindings("javascript");
+    let typescript = left["case"].as_array().unwrap();
+    let javascript = right["case"].as_array().unwrap();
+    assert_eq!(typescript.len(), javascript.len());
+    for (a, b) in typescript.iter().zip(javascript) {
+        assert_eq!(a["id"], b["id"]);
+        assert_eq!(a["entry"], b["entry"]);
+        let name = a["entry"].as_str().unwrap();
+        let (typed, ts_body) = entry_block(&ts, name);
+        let (plain, js_body) = entry_block(&js, name);
+        assert_eq!(ts_body.len(), js_body.len(), "{name}");
+        for (line, actual) in ts_body.into_iter().zip(js_body) {
+            let stmt = line.trim_start();
+            if stmt.starts_with("const ") || stmt.starts_with("let ") {
+                let (declaration, typed) = line.split_once(": ").unwrap();
+                let suffix = actual.strip_prefix(declaration).expect("same declaration");
+                if let Some(offset) = typed.find(" = ") {
+                    assert_eq!(suffix, &typed[offset..], "{name}: {line}");
+                } else {
+                    assert!(
+                        stmt.starts_with("let ") && typed.ends_with(';'),
+                        "{name}: {line}"
+                    );
+                    assert_eq!(suffix, ";", "{name}: {line}");
+                }
+            } else {
+                assert_eq!(actual, line, "{name}");
+            }
+        }
+        // Read identifiers before colons, independently of the generator's type splitter.
+        let names: Vec<_> = typed[0]
+            .split_once('(')
+            .unwrap()
+            .1
+            .split(')')
+            .next()
+            .unwrap()
+            .split(", ")
+            .filter_map(|arg| arg.split_once(": ").map(|(id, _)| id))
+            .collect();
+        let args = plain[0]
+            .split_once('(')
+            .unwrap()
+            .1
+            .strip_suffix(") {")
+            .unwrap();
+        assert_eq!(args, names.join(", "), "{name}");
+    }
+}
+
+#[test]
+fn soundness_javascript_credible_floor() {
+    let output = scores();
+    let js = output
+        .summary
+        .s1
+        .iter()
+        .find(|lane| lane.lane == "tree-sitter/javascript")
+        .expect("JavaScript lane");
+    let controls = measurement()
+        .catalog
+        .scenarios
+        .iter()
+        .map(|s| (s.id.clone(), s.controls.clone()))
+        .collect();
+    let mut per_context = [0usize; CONTEXTS.len()];
+    let mut families = std::collections::BTreeSet::new();
+    for (lane, id) in score::credible_negatives(&output.rows, &controls) {
+        if lane == js.lane {
+            let (family, k) = split_id(&id);
+            families.insert(family.to_owned());
+            per_context[k] += 1;
+        }
+    }
+    eprintln!(
+        "JavaScript credible negatives: {per_context:?}, {} families, Wilson upper bound {:?}",
+        families.len(),
+        js.credible_wilson_high
+    );
+    assert_eq!(per_context.iter().sum::<usize>(), js.credible_n);
+    assert!(
+        js.credible_n >= 40,
+        "only {} credible JavaScript negatives",
+        js.credible_n
+    );
+}
+
+#[test]
+fn soundness_javascript_c0_matches_conformance() {
+    fn states(matrix: &str) -> BTreeMap<&str, &str> {
+        matrix
+            .lines()
+            .filter_map(|row| {
+                let mut fields = row.strip_prefix("tree-sitter/javascript\t")?.split('\t');
+                Some((fields.next().unwrap(), fields.next().unwrap()))
+            })
+            .collect()
+    }
+    let conf = Conformance::load();
+    let baseline = states(std::str::from_utf8(&conf.corpus["matrix.tsv"]).unwrap());
+    let actual = states(&measurement().matrix);
+    for family in &conf.catalog.scenarios {
+        let id = &family.id;
+        assert_eq!(
+            actual[format!("{id}_c0").as_str()],
+            baseline[id.as_str()],
+            "{id}"
+        );
     }
 }

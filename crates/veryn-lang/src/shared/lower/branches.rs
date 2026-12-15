@@ -266,7 +266,6 @@ impl<'a> State<'a> {
                     }
                 }
                 Test(node, header, condition) => {
-                    use veryn_core::ir::UnsupportedReason;
                     *current = Some(node);
                     let iterable = t.parts(node, Role::Iterable).next();
                     let (test, inverted) = iterable
@@ -275,7 +274,7 @@ impl<'a> State<'a> {
                         .ok_or(UNSUPPORTED)?;
                     let value = self.take(test)?;
                     let cond = if iterable.is_some() {
-                        self.iterator_read(t, node, value.clone(), UnsupportedReason::ControlFlow)?
+                        self.iterator_read(t, node, value.clone())?
                     } else {
                         value.clone()
                     };
@@ -309,12 +308,7 @@ impl<'a> State<'a> {
                         {
                             return Err(UNSUPPORTED);
                         }
-                        let src = self.iterator_read(
-                            t,
-                            target,
-                            value.clone(),
-                            UnsupportedReason::Expression,
-                        )?;
+                        let src = self.iterator_read(t, target, value.clone())?;
                         self.flush(t, node)?;
                         let mut h = self.handler();
                         h.iterator = Some(value);
@@ -782,7 +776,6 @@ impl State<'_> {
         t: &Tree<'_>,
         node: usize,
         iterable: Operand,
-        reason: veryn_core::ir::UnsupportedReason,
     ) -> Result<Operand, UnknownCause> {
         let dst = self.builder.temp();
         self.emit(
@@ -790,7 +783,7 @@ impl State<'_> {
             node,
             Instr::Unsupported {
                 dst: Some(dst),
-                reason,
+                reason: veryn_core::ir::UnsupportedReason::Iteration,
                 operands: vec![iterable],
             },
         )?;

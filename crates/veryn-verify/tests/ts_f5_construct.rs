@@ -153,6 +153,34 @@ fn states(ext: &str, bodies: &[&str]) -> (Vec<TaskState>, Report) {
     (rows.into_iter().map(|(_, s)| s).collect(), report)
 }
 
+/// The state of one handler under a guard that is not awaited.
+fn sync_guard_state(body: &str) -> TaskState {
+    let text = routes("ts", &[body]);
+    let auth = AUTH.replace("async ", "").replace("Promise<void>", "void");
+    let mut files = BTreeMap::new();
+    for (name, text) in [("auth", auth.as_str()), ("db", DB), ("r", &text)] {
+        files.insert(
+            RepoPath::new(&format!("src/{name}.ts")).unwrap(),
+            FileEntry::new(text, Language::TypeScript),
+        );
+    }
+    let policy = policy(1, "ts").replace("\"async_throws\"", "\"throws\"");
+    let report = cold::analyze(&Snapshot::new(
+        files,
+        Default::default(),
+        Default::default(),
+        PolicySource::new(RepoPath::new("policy.toml").unwrap(), policy),
+    ))
+    .unwrap();
+    let mut rows = rows(&report);
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    rows.pop().unwrap().1
+}
+
+fn unknowns(causes: &[UnknownCause]) -> TaskState {
+    TaskState::Unknown(causes.to_vec())
+}
+
 fn unknown(cause: UnknownCause) -> TaskState {
     TaskState::Unknown(vec![cause])
 }
@@ -166,8 +194,16 @@ const CATCH_GUARDED: &str = "try { await risky(); } catch (err) { log(err); } co
 
 #[test]
 fn f5c_array_pattern_proves_when_guarded() {
-    let (states, report) = states("ts", &[ARRAY_GUARDED]);
-    assert_eq!(states, vec![EUM], "{:?}", causes(&report, 0));
+    // `loadPair` is given a part of the request, and it may change any other
+    // part while the guard is awaited.
+    let local = ARRAY_GUARDED.replace("request.params.id", "\"1\"");
+    let (states, report) = states("ts", &[ARRAY_GUARDED, &local]);
+    let given = unknowns(&[UnknownCause::OpaqueCall, UnknownCause::UnsupportedConstruct]);
+    assert_eq!(states, vec![given, EUM], "{:?}", causes(&report, 1));
+    // With the values saved first and a guard that does not suspend, nothing
+    // can change between the guard and the read.
+    let saved = "const user = request; const pool = request.pool; const doc = request.doc; const [x, y] = await loadPair(request.params.id); requireOwner(user, doc); await one(pool, SQL, [doc]);";
+    assert_eq!(sync_guard_state(saved), EUM);
 }
 
 #[test]
@@ -176,9 +212,17 @@ fn f5c_array_pattern_missing_guard_is_candidate() {
         "ts",
         &[
             "const [x, y] = await loadPair(request.params.id); const doc = request.doc; await one(request.pool, SQL, [doc]);",
+            // Nothing of the caller is given away here.
+            "const [x, y] = await loadPair(\"1\"); const doc = request.doc; await one(request.pool, SQL, [doc]);",
         ],
     );
-    assert_eq!(states, vec![CANDIDATE]);
+    assert_eq!(
+        states,
+        vec![
+            unknowns(&[UnknownCause::OpaqueCall, UnknownCause::UnsupportedConstruct]),
+            CANDIDATE
+        ]
+    );
 }
 
 #[test]
@@ -187,9 +231,17 @@ fn f5c_array_pattern_wrong_resource_is_candidate() {
         "ts",
         &[
             "const [x, y] = await loadPair(request.params.id); const doc = request.doc; await requireOwner(request, request.other); await one(request.pool, SQL, [doc]);",
+            // Nothing of the caller is given away here.
+            "const [x, y] = await loadPair(\"1\"); const doc = request.doc; await requireOwner(request, request.other); await one(request.pool, SQL, [doc]);",
         ],
     );
-    assert_eq!(states, vec![CANDIDATE]);
+    assert_eq!(
+        states,
+        vec![
+            unknowns(&[UnknownCause::OpaqueCall, UnknownCause::UnsupportedConstruct]),
+            CANDIDATE
+        ]
+    );
 }
 
 #[test]
@@ -209,8 +261,13 @@ fn f5c_array_pattern_values_never_equal() {
 
 #[test]
 fn f5c_catch_implicit_proves_when_guarded() {
-    let (states, report) = states("ts", &[CATCH_GUARDED]);
-    assert_eq!(states, vec![EUM], "{:?}", causes(&report, 0));
+    // The caught value may hold a caller object, and `log` is given it.
+    let local = CATCH_GUARDED.replace("log(err)", "log(\"failed\")");
+    let (states, report) = states("ts", &[CATCH_GUARDED, &local]);
+    let given = unknowns(&[UnknownCause::DynamicCall, UnknownCause::OpaqueCall]);
+    assert_eq!(states, vec![given, EUM], "{:?}", causes(&report, 1));
+    let saved = "const user = request; const pool = request.pool; const doc = request.doc; try { await risky(); } catch (err) { log(err); } requireOwner(user, doc); await one(pool, SQL, [doc]);";
+    assert_eq!(sync_guard_state(saved), EUM);
 }
 
 #[test]
@@ -244,10 +301,12 @@ fn f5c_catch_reassignment_invalidates() {
         "ts",
         &[
             "let doc = request.doc; await requireOwner(request, doc); try { await risky(); } catch (err) { log(err); doc = request.other; } await one(request.pool, SQL, [doc]);",
+            // Nothing of the caller is given away here.
+            "let doc = request.doc; await requireOwner(request, doc); try { await risky(); } catch (err) { log(\"failed\"); doc = request.other; } await one(request.pool, SQL, [doc]);",
         ],
     );
     never_established(&states);
-    assert_eq!(states, vec![CANDIDATE]);
+    assert_eq!(states, vec![unknown(UnknownCause::OpaqueCall), CANDIDATE]);
 }
 
 #[test]

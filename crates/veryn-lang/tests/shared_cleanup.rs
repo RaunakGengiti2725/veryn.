@@ -10,6 +10,13 @@ use veryn_lang::{
 const ALL: [Grammar; 3] = [Typescript, Tsx, Python];
 type Set = BTreeSet<String>;
 
+/// Whether a loop step tests for a next element: only that result decides a branch.
+fn decides(ir: &FunctionIr, dst: LocalId) -> bool {
+    ir.blocks().iter().any(|b| {
+        matches!(b.terminator(), Terminator::Branch { cond: Operand::Local(c), .. } if *c == dst)
+    })
+}
+
 fn tokens(ir: &FunctionIr, p: &Path) -> Vec<String> {
     let mut out = vec![];
     for (step, &id) in p.blocks.iter().enumerate() {
@@ -22,10 +29,10 @@ fn tokens(ir: &FunctionIr, p: &Path) -> Vec<String> {
                     ..
                 } => format!("{} {name}", if fail { "fail" } else { "call" }),
                 Instr::Unsupported {
-                    reason: UnsupportedReason::ControlFlow,
+                    reason: UnsupportedReason::Iteration,
                     dst,
                     operands,
-                } => {
+                } if dst.is_none_or(|d| decides(ir, d)) => {
                     assert_eq!(operands.len(), 1);
                     format!(
                         "{}{}",
@@ -46,7 +53,7 @@ fn tokens(ir: &FunctionIr, p: &Path) -> Vec<String> {
                     )
                 }
                 Instr::Unsupported {
-                    reason: UnsupportedReason::Expression,
+                    reason: UnsupportedReason::Iteration,
                     dst: Some(_),
                     operands,
                 } if operands.len() == 1 => {

@@ -512,6 +512,16 @@ fn ir_unsupported_reasons_map_to_unknown_causes() {
         UnsupportedReason::ExceptionHandling.unknown_cause(),
         UnknownCause::UnsupportedConstruct
     );
+    assert_eq!(
+        UnsupportedReason::Iteration.unknown_cause(),
+        UnknownCause::UnsupportedConstruct
+    );
+    assert_eq!(reason_text(UnsupportedReason::Iteration), "Iteration");
+    assert_eq!(
+        UnsupportedReason::Operator.unknown_cause(),
+        UnknownCause::UnsupportedConstruct
+    );
+    assert_eq!(reason_text(UnsupportedReason::Operator), "Operator");
 }
 
 #[test]
@@ -1653,7 +1663,7 @@ fn finally_validator_forward_cycle() {
 fn iterator_close() -> Instr {
     Instr::Unsupported {
         dst: None,
-        reason: UnsupportedReason::ControlFlow,
+        reason: UnsupportedReason::Iteration,
         operands: vec![Operand::This],
     }
 }
@@ -1728,15 +1738,15 @@ fn chain_case(mode: &str) -> Result<FunctionIr, IrError> {
                 throw
             }
         }
-        "dst" | "zero" | "two" | "reason" => {
+        "dst" | "zero" | "two" | "reason" | "control_flow" => {
             b.push(
                 resume,
                 Instr::Unsupported {
                     dst: (mode == "dst").then_some(slot),
-                    reason: if mode == "reason" {
-                        UnsupportedReason::Expression
-                    } else {
-                        UnsupportedReason::ControlFlow
+                    reason: match mode {
+                        "reason" => UnsupportedReason::Expression,
+                        "control_flow" => UnsupportedReason::ControlFlow,
+                        _ => UnsupportedReason::Iteration,
                     },
                     operands: vec![
                         Operand::This;
@@ -1871,7 +1881,12 @@ chain_rejected!(
     "zero",
     "two"
 );
-chain_rejected!(finally_chain_close_reason, IrError::ResumeKind(2), "reason");
+chain_rejected!(
+    finally_chain_close_reason,
+    IrError::ResumeKind(2),
+    "reason",
+    "control_flow"
+);
 chain_rejected!(finally_chain_call, IrError::ResumeKind(3), "call");
 chain_rejected!(
     finally_chain_copy_in_return,

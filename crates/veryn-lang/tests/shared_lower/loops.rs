@@ -203,7 +203,7 @@ fn lower_loop_iterator() {
         };
         let Instr::Unsupported {
             dst: Some(cond),
-            reason: UnsupportedReason::ControlFlow,
+            reason: UnsupportedReason::Iteration,
             operands,
         } = &blocks[1].instrs()[0]
         else {
@@ -216,7 +216,7 @@ fn lower_loop_iterator() {
         let [
             Instr::Unsupported {
                 dst: Some(item),
-                reason: UnsupportedReason::Expression,
+                reason: UnsupportedReason::Iteration,
                 operands,
             },
             Instr::Assign {
@@ -416,7 +416,7 @@ fn iterator(u: &Lowered, owner: usize) -> &FunctionIr {
     let [
         Instr::Unsupported {
             dst: Some(cond),
-            reason: UnsupportedReason::ControlFlow,
+            reason: UnsupportedReason::Iteration,
             operands,
         },
     ] = ir.blocks()[1].instrs()
@@ -427,7 +427,7 @@ fn iterator(u: &Lowered, owner: usize) -> &FunctionIr {
         matches!(ir.blocks()[1].terminator(),Terminator::Branch{cond:Operand::Local(c),..} if c==cond)
     );
     assert!(matches!(ir.blocks()[2].instrs(),
-        [Instr::Unsupported{dst:Some(value),reason:UnsupportedReason::Expression,operands:source},
+        [Instr::Unsupported{dst:Some(value),reason:UnsupportedReason::Iteration,operands:source},
         Instr::Assign{dst,src:Operand::Local(v)},..] if value==v && dst!=v && operands==source));
     ir
 }

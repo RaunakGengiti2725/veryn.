@@ -640,6 +640,7 @@ fn hand_built_ir_near_miss_uses_the_live_guard_site() {
             index: 0,
             field: None,
         },
+        opaque_sql: false,
     };
     let check = compile::check(
         &f,
@@ -713,7 +714,8 @@ fn projected_aliases_invalidate_symmetrically_without_creating_proofs() {
                         // field write through one bumps the other (VN-2 now
                         // covers parameters and non-escaped locals, not
                         // heap-read projections). An opaque call on the sibling
-                        // projection still does not clobber it.
+                        // projection may do the same, because both parameters
+                        // belong to the caller.
                         let heap_write =
                             selection == "other" && !reguard && effect == "obj.id=other;";
                         if heap_write {
@@ -722,6 +724,17 @@ fn projected_aliases_invalidate_symmetrically_without_creating_proofs() {
                             } else {
                                 assert_eq!(result.task.state, MISS, "{role} {code}");
                             }
+                            continue;
+                        }
+                        let given = selection == "other" && !reguard && effect.contains("touch");
+                        if given {
+                            unknown(&result, Cause::OpaqueCall);
+                            // A local object is nothing the caller can reach.
+                            let local = format!(
+                                "const p={{row:{{info:{{}}}}}}; admin(user,ws.{path}); {} save(ws.{path})",
+                                effect.replace("obj", &format!("p.{path}"))
+                            );
+                            assert_eq!(run(&local, "arg:0").task.state, PROOF, "{local}");
                             continue;
                         }
                         assert_eq!(result.task.state == PROOF, expected, "{role} {code}");
@@ -746,11 +759,22 @@ fn projected_aliases_survive_a_join_but_do_not_cross_siblings() {
         let code = format!("admin(user,ws.row.id); const p=flag ? ws : other; {op}; save(ws.row)");
         assert_ne!(run(&code, "arg:0.id").task.state, PROOF);
     }
-    // An opaque call on a sibling projection does not clobber a projection
-    // that never escaped.
+    // The caller may pass objects that reach each other, so an opaque call on
+    // a projection of another parameter may change the guarded one.
     for op in ["touch(other.row)", "touch(p.different)"] {
         let code = format!("const p=flag ? ws : other; admin(user,ws.row.id); {op}; save(ws.row)");
-        assert_eq!(run(&code, "arg:0.id").task.state, PROOF, "{code}");
+        unknown(&run(&code, "arg:0.id"), Cause::OpaqueCall);
+    }
+    // A call on a projection of a local object does not clobber a projection
+    // that never escaped.
+    for setup in [
+        "const p=flag ? ws : other; const o={row:{}}",
+        "const o={row:{}}; const p=o",
+    ] {
+        for op in ["touch(o.row)", "touch({row:1})"] {
+            let code = format!("{setup}; admin(user,ws.row.id); {op}; save(ws.row)");
+            assert_eq!(run(&code, "arg:0.id").task.state, PROOF, "{code}");
+        }
     }
     // D724: a direct field write through a heap-read projection may reach
     // any other heap-read projection, so it bumps the guarded one.
@@ -1185,7 +1209,13 @@ fn protected_catch_var_never_inherits_a_hoisted_value() {
             MISS,
         ),
         (
+            // The thrown value may hold a caller object, so calling it may
+            // change `ws`. A call that is given nothing keeps the proof.
             "admin(user,ws);try{admin(user,other)}catch(k){k();var k=()=>ws;save(ws)}",
+            TaskState::Unknown(vec![Cause::DynamicCall]),
+        ),
+        (
+            "admin(user,ws);try{admin(user,other)}catch(k){touch();var k=()=>ws;save(ws)}",
             PROOF,
         ),
         (

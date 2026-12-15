@@ -212,6 +212,13 @@ pub enum UnsupportedReason {
     /// A read of a binding captured from an enclosing function or the module that is never
     /// written; it runs no code and writes no state. Operands: none.
     CapturedRead,
+    /// A step of a loop over a collection: the test for a next element, the read of that
+    /// element, or the close on an early exit. Operands: the collection. Only the loop's
+    /// own steps have this reason, never a call in its body or an explicit iterator call.
+    Iteration,
+    /// An operator whose result is always a primitive value, never an object. Operands:
+    /// the values whose own conversion it may run.
+    Operator,
 }
 
 impl UnsupportedReason {
