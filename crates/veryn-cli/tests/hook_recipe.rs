@@ -67,8 +67,11 @@ impl Project {
         ));
         fs::create_dir(&root).unwrap();
         fs::write(root.join("policy.toml"), policy).unwrap();
-        fs::write(root.join(file), source).unwrap();
-        fs::copy(Path::new(BASIC).join("b.ts"), root.join("lib.ts")).unwrap();
+        let path = root.join(file);
+        let parent = path.parent().unwrap();
+        fs::create_dir_all(parent).unwrap();
+        fs::write(&path, source).unwrap();
+        fs::copy(Path::new(BASIC).join("b.ts"), parent.join("lib.ts")).unwrap();
         Self(root)
     }
 }
@@ -146,7 +149,7 @@ fn hook_recipe_text_is_data() {
     assert_eq!(brief.lines().count(), 2);
     assert_eq!(
         brief.lines().nth(1).unwrap(),
-        FIX.replace("a.ts", "a\\r\\n\\u0085\\u2028\\u2029\u{202e}\\\".ts")
+        FIX.replace("a.ts", "a\\r\\n\\u0085\\u2028\\u2029\\u202e\\\".ts")
     );
     fs::write(project.0.join("bad\\path.ts"), source()).unwrap();
     let out = hook(&project.0, "bad\\path.ts", Some(OsStr::new("1")));
@@ -157,6 +160,31 @@ fn hook_recipe_text_is_data() {
     let out = hook(&invalid.0, file, Some(OsStr::new("1")));
     assert!(out.stdout.is_empty());
     assert_eq!(out.stderr, b"veryn: no advisory available for this file\n");
+}
+
+#[test]
+fn hook_recipe_label_counts_escaped_bytes() {
+    let advisory = "veryn. (advisory, not a review): ";
+    let counts = COUNTS
+        .strip_prefix(advisory)
+        .unwrap()
+        .strip_suffix(" \"a.ts\"")
+        .unwrap();
+    let prefix = format!("{}/", "d".repeat(140));
+    let padding = "x".repeat(400 - counts.len() - prefix.len() - " \"abc.ts\"".len());
+    let plain = format!("{prefix}{padding}abc.ts");
+    let bidi = format!("{prefix}{padding}\u{202e}.ts");
+    assert_eq!(plain.len(), bidi.len());
+    let labeled = format!("{counts} \"{plain}\"");
+    assert_eq!(labeled.len(), 400);
+    for (file, expected) in [(&plain, labeled.as_str()), (&bidi, counts)] {
+        let project = Project::new(file, &source(), &policy().replace("a.ts", file));
+        let brief = enabled(&project.0, file);
+        assert_eq!(
+            brief.lines().next().unwrap(),
+            format!("{advisory}{expected}")
+        );
+    }
 }
 
 #[test]
