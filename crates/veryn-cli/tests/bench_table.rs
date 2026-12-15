@@ -44,7 +44,7 @@ fn parse(line: &str) -> Value {
     assert_eq!(v["schema"], "verynbench/0");
     assert!(matches!(
         v["metric"].as_str().unwrap(),
-        "S1" | "S2" | "P1" | "P2" | "P3" | "E1" | "P4" | "B1" | "F5"
+        "S1" | "S2" | "P1" | "P2" | "P3" | "E1" | "P4" | "B1" | "F5" | "B2"
     ));
     assert!(clean_commit(&v["commit"]));
     if v["metric"] == "P1" {
@@ -140,7 +140,7 @@ fn render(lines: &[Value]) -> String {
         }
     );
     let mut shallow = false;
-    for metric in ["S1", "S2", "P1", "P3", "P4", "B1", "F5"] {
+    for metric in ["S1", "S2", "P1", "P3", "P4", "B1", "F5", "B2"] {
         let group: Vec<_> = lines.iter().filter(|l| l["metric"] == metric).collect();
         let Some(line) = group.first() else { continue };
         writeln!(out, "\n{metric}: `{}`\n", line["harness"].as_str().unwrap()).unwrap();
@@ -179,6 +179,19 @@ fn render(lines: &[Value]) -> String {
                 "date",
             ],
             "B1" => &["status", "lanes"],
+            "B2" => &[
+                "pairs",
+                "calls",
+                "tp",
+                "fn",
+                "fp",
+                "tn",
+                "agreement_permille",
+                "kappa_permille",
+                "judge_unparsed",
+                "judge_failed",
+                "passed",
+            ],
             "P3" => &[
                 "roots",
                 "total_runs",
@@ -593,4 +606,17 @@ fn bench_table_rejects_duplicate_f5_label() {
         f5_sample("Repeat", Value::Null),
         f5_sample("Repeat", json!(830)),
     ]);
+}
+
+#[test]
+fn bench_table_renders_b2() {
+    let line = sample(
+        "B2",
+        json!({"pairs":200,"calls":200,"tp":80,"fn":20,"fp":20,
+        "tn":80,"agreement_permille":800,"kappa_permille":600,"judge_unparsed":0,
+        "judge_failed":0,"passed":true}),
+    );
+    let text = render(&[line]);
+    assert!(text.contains("B2:"));
+    assert!(text.contains("| 200 | 200 | 80 | 20 | 20 | 80 | 800 | 600 | 0 | 0 | yes |"));
 }
