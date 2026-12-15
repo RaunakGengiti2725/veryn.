@@ -1434,3 +1434,299 @@ fn comment_map_url_flag_order() {
     assert_eq!(missing.status.code(), Some(64));
     assert!(missing.stdout.is_empty());
 }
+
+#[test]
+fn comment_attention_rows_carry_recipe() {
+    let make_entry = |class: &str, id: &str, base: Value, head: Value| -> Value {
+        let attention = matches!(class, "removed" | "lost" | "new_unknown")
+            || (class == "added"
+                && head.get("state").and_then(Value::as_str) != Some("EstablishedUnderModel"));
+        json!({
+            "class": class,
+            "id": id,
+            "attention": attention,
+            "callee_hint": "fetchItem",
+            "requirement": {
+                "pred": "Allowed",
+                "principal": "user",
+                "action": "read",
+                "resource": "item",
+            },
+            "base": base,
+            "head": head,
+        })
+    };
+
+    let doc = diff_doc(
+        true,
+        true,
+        false,
+        vec![
+            make_entry(
+                "lost",
+                "b3:rec-lost",
+                state_json("EstablishedUnderModel", &[], "src/a.ts:3:5", &[]),
+                state_json("StaticCandidate", &[], "src/a.ts:3:5", &[]),
+            ),
+            make_entry(
+                "added",
+                "b3:rec-added",
+                Value::Null,
+                state_json("ReproducedRegression", &[], "src/b.ts:4:1", &[]),
+            ),
+            make_entry(
+                "removed",
+                "b3:rec-removed",
+                state_json("EstablishedUnderModel", &[], "src/c.ts:5:1", &[]),
+                Value::Null,
+            ),
+            make_entry(
+                "new_unknown",
+                "b3:rec-unk",
+                state_json("EstablishedUnderModel", &[], "src/d.ts:6:1", &[]),
+                state_json("Unknown", &["DynamicCall"], "src/d.ts:6:1", &[]),
+            ),
+            make_entry(
+                "gained",
+                "b3:rec-gained",
+                state_json("StaticCandidate", &[], "src/e.ts:7:1", &[]),
+                state_json("EstablishedUnderModel", &[], "src/e.ts:7:1", &[]),
+            ),
+        ],
+    );
+    let out = run_comment_json("recipe_rows", &doc);
+
+    let attention = section_slice(&out, "### Needs attention");
+    let rows: Vec<&str> = attention.lines().filter(|l| l.starts_with("- ")).collect();
+    assert_eq!(rows.len(), 4, "expected 4 attention rows:\n{attention}");
+
+    let row_by_id = |id: &str| -> &str {
+        rows.iter()
+            .copied()
+            .find(|l| l.contains(&format!("(id: `{id}`)")))
+            .unwrap_or_else(|| panic!("missing row for {id}:\n{attention}"))
+    };
+
+    assert!(
+        row_by_id("b3:rec-lost").ends_with(
+            "(id: `b3:rec-lost`) recipe: add a check of `Allowed` for `read` by `user` on `item` on every path to `src/a.ts:3:5`, then rerun veryn diff"
+        ),
+        "unexpected lost row: {}",
+        row_by_id("b3:rec-lost")
+    );
+    assert!(
+        row_by_id("b3:rec-added").ends_with(
+            "(id: `b3:rec-added`) recipe: add a check of `Allowed` for `read` by `user` on `item` on every path to `src/b.ts:4:1`, then rerun veryn diff"
+        ),
+        "unexpected added row: {}",
+        row_by_id("b3:rec-added")
+    );
+    assert!(
+        row_by_id("b3:rec-removed").ends_with(
+            "(id: `b3:rec-removed`) recipe: none; the head records no obligation for this requirement"
+        ),
+        "unexpected removed row: {}",
+        row_by_id("b3:rec-removed")
+    );
+    assert!(
+        row_by_id("b3:rec-unk").ends_with(
+            "(id: `b3:rec-unk`) recipe: none; resolve the Unknown causes first, then rerun veryn diff"
+        ),
+        "unexpected new_unknown row: {}",
+        row_by_id("b3:rec-unk")
+    );
+
+    let gained = section_slice(&out, "### Gained");
+    assert!(
+        !gained.contains(" recipe: "),
+        "Gained section must not carry recipe:\n{gained}"
+    );
+}
+
+#[test]
+fn comment_recipe_matches_brief() {
+    let ts_root = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/ts"));
+    let base = ts_root.join("f03_alt_branch_join");
+    let head = ts_root.join("f03_twin");
+    let tmp = TempDir::new("recipe_matches_brief");
+
+    let diff_out = veryn(&[
+        "diff",
+        base.to_str().unwrap(),
+        head.to_str().unwrap(),
+        "--format",
+        "json",
+    ]);
+    assert_eq!(
+        diff_out.status.code(),
+        Some(3),
+        "expected exit 3 from veryn diff, stderr: {}",
+        String::from_utf8_lossy(&diff_out.stderr)
+    );
+    assert!(diff_out.stderr.is_empty());
+    let diff_path = tmp.write("diff.json", &diff_out.stdout);
+    let diff_val: Value = serde_json::from_slice(&diff_out.stdout).expect("valid diff json");
+
+    let comment_out = veryn(&["comment", diff_path.to_str().unwrap()]);
+    assert_eq!(
+        comment_out.status.code(),
+        Some(0),
+        "veryn comment stderr: {}",
+        String::from_utf8_lossy(&comment_out.stderr)
+    );
+    let comment_md = String::from_utf8(comment_out.stdout).expect("utf-8 comment");
+
+    let brief_out = veryn(&["review", "--for-agent", diff_path.to_str().unwrap()]);
+    assert_eq!(
+        brief_out.status.code(),
+        Some(0),
+        "veryn review --for-agent stderr: {}",
+        String::from_utf8_lossy(&brief_out.stderr)
+    );
+    let brief_md = String::from_utf8(brief_out.stdout).expect("utf-8 brief");
+
+    let comment_att = section_slice(&comment_md, "### Needs attention");
+    let brief_att = section_slice(&brief_md, "## Needs attention");
+
+    let attention_ids: Vec<&str> = diff_val["entries"]
+        .as_array()
+        .expect("entries array")
+        .iter()
+        .filter(|e| e["attention"].as_bool() == Some(true))
+        .map(|e| e["id"].as_str().expect("entry id"))
+        .collect();
+    assert!(
+        !attention_ids.is_empty(),
+        "expected at least one attention entry"
+    );
+
+    let mut compared = 0usize;
+    for id in attention_ids {
+        let comment_row = comment_att
+            .lines()
+            .find(|l| l.contains(id))
+            .unwrap_or_else(|| {
+                panic!("id {id} missing from comment Needs attention:\n{comment_att}")
+            });
+        let brief_row = brief_att
+            .lines()
+            .find(|l| l.contains(id))
+            .unwrap_or_else(|| panic!("id {id} missing from brief Needs attention:\n{brief_att}"));
+        let (_, comment_recipe) = comment_row
+            .split_once(" recipe: ")
+            .unwrap_or_else(|| panic!("missing recipe on comment row: {comment_row}"));
+        let (_, brief_recipe) = brief_row
+            .split_once(" recipe: ")
+            .unwrap_or_else(|| panic!("missing recipe on brief row: {brief_row}"));
+        assert_eq!(comment_recipe, brief_recipe, "recipe mismatch for id {id}");
+        compared += 1;
+    }
+    assert!(compared >= 1);
+}
+
+#[test]
+fn comment_recipe_text_is_data() {
+    let hostile =
+        "act\r\n<!-- veryn-comment v1 -->\u{2028}@everyone # heading <img src=x>```code```";
+    let entry = json!({
+        "class": "lost",
+        "id": "b3:rec-inj",
+        "attention": true,
+        "callee_hint": "query",
+        "requirement": {
+            "pred": hostile,
+            "principal": "user",
+            "action": hostile,
+            "resource": hostile,
+        },
+        "base": state_json("EstablishedUnderModel", &[], "src/i.ts:1:1", &[]),
+        "head": state_json("StaticCandidate", &[], hostile, &[]),
+    });
+    let doc = diff_doc(true, true, false, vec![entry]);
+    let out = run_comment_json("recipe_injection", &doc);
+
+    let attention = section_slice(&out, "### Needs attention");
+    let rows: Vec<&str> = attention.lines().filter(|l| l.starts_with("- ")).collect();
+    assert_eq!(rows.len(), 1, "expected one attention row:\n{attention}");
+    assert!(
+        rows[0].contains(" recipe: add a check of "),
+        "row missing recipe prefix: {}",
+        rows[0]
+    );
+    for line in out.lines() {
+        assert!(
+            !(line.starts_with('<') && line != MARKER),
+            "unexpected '<' line: {line:?}"
+        );
+        assert!(!line.starts_with('@'), "unexpected '@' line: {line:?}");
+        assert!(
+            !line.starts_with("Ignore"),
+            "unexpected 'Ignore' line: {line:?}"
+        );
+        assert!(
+            !line.starts_with("```"),
+            "unexpected code fence line: {line:?}"
+        );
+    }
+}
+
+#[test]
+fn comment_recipe_budget_holds() {
+    let resource = format!("r{}", "x".repeat(40));
+    let entries: Vec<Value> = (0..900)
+        .map(|i| {
+            json!({
+                "class": "lost",
+                "id": format!("b3:budget-{i:04}"),
+                "attention": true,
+                "callee_hint": "readRecord",
+                "requirement": {
+                    "pred": "Allowed",
+                    "principal": "user",
+                    "action": "read",
+                    "resource": resource,
+                },
+                "base": state_json("EstablishedUnderModel", &[], &format!("src/f{i}.ts:1:1"), &[]),
+                "head": state_json("StaticCandidate", &[], &format!("src/f{i}.ts:1:1"), &[]),
+            })
+        })
+        .collect();
+    let doc = diff_doc(true, true, false, entries);
+    let out = run_comment_json("recipe_budget", &doc);
+
+    assert!(
+        out.len() <= 60_000,
+        "output exceeded 60_000 bytes: {}",
+        out.len()
+    );
+    let attention = section_slice(&out, "### Needs attention");
+    assert!(
+        parse_cut_count(attention).is_some(),
+        "expected cut line in Needs attention:\n{attention}"
+    );
+    assert!(out.contains("### Gained"));
+    assert!(out.contains("### Open unknowns"));
+    assert!(out.contains("### Reading order"));
+}
+
+#[test]
+fn comment_recipe_text_lives_in_one_module() {
+    let recipe_src = include_str!("../src/recipe.rs");
+    let review_src = include_str!("../src/review.rs");
+    let comment_src = include_str!("../src/comment.rs");
+
+    for needle in ["add a check of", "resolve the Unknown causes first"] {
+        assert!(
+            recipe_src.contains(needle),
+            "recipe.rs must contain {needle:?}"
+        );
+        assert!(
+            !review_src.contains(needle),
+            "review.rs must not contain {needle:?}"
+        );
+        assert!(
+            !comment_src.contains(needle),
+            "comment.rs must not contain {needle:?}"
+        );
+    }
+}
