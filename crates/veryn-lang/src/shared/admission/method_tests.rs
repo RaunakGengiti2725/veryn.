@@ -1084,3 +1084,71 @@ fn wave1_s_csharp_static_boundary() {
         );
     }
 }
+
+/// Python decodes a file with the encoding that a comment on line 1 or 2
+/// declares, and some encodings turn text in a comment into code. The whole
+/// file is then one gap, unless the encoding reads the same text as UTF-8.
+#[test]
+fn python_source_encoding_blocks() {
+    let gaps = |src: &str| {
+        lowered(Python, src)
+            .inventory
+            .lexical
+            .unsupported
+            .iter()
+            .filter(|g| g.operation.is_none())
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    let file_gap = [scope::Gap {
+        operation: None,
+        reason: scope::Reason::Unsupported,
+        reach: scope::Reach::File,
+    }];
+    let body = "def f(a):\n    g(a)\n";
+    let accent = "def f(a):\n    g(a, 'caf\u{e9}')\n";
+    let refused = [
+        // Names, in any spelling. Harmless unknown names are refused too.
+        format!("# -*- coding: utf-7 -*-\n{body}"),
+        format!("# -*- coding: UTF_7 -*-\n{body}"),
+        format!("# coding=u7\n{body}"),
+        format!("# coding: unicode_escape\n{body}"),
+        format!("# coding: raw_unicode_escape\n{body}"),
+        format!("# coding: cp1252\n{body}"),
+        format!("# coding: utf-8-unix\n{body}"),
+        // Line 2, after a comment, an empty line and a docstring.
+        format!("#!/usr/bin/env python3\n# coding: utf-7\n{body}"),
+        format!("\n# coding: utf-7\n{body}"),
+        format!("\"\"\"d\"\"\"\n# coding: utf-7\n{body}"),
+        // Other forms of the comment line.
+        format!("# vim: set fileencoding=utf-7 :\n{body}"),
+        format!("\x0c\t# coding: utf-7\n{body}"),
+        format!("# coding:\t utf-7\n{body}"),
+        format!("# coding: ! coding: utf-7\n{body}"),
+        format!("\u{feff}# coding: utf-7\n{body}"),
+        format!("#\n# coding: utf-7\n{body}").replace('\n', "\r\n"),
+        // These agree with UTF-8 on ASCII text only.
+        format!("# coding: latin-1\n{accent}"),
+        format!("# coding: ascii\n{accent}"),
+    ];
+    for src in &refused {
+        assert_eq!(gaps(src), file_gap, "{src:?}");
+    }
+    let admitted = [
+        body.to_owned(),
+        accent.to_owned(),
+        format!("# coding: utf-8\n{accent}"),
+        format!("# coding: UTF8\n{body}"),
+        format!("# coding: utf_8\n{body}"),
+        format!("# coding: latin-1\n{body}"),
+        format!("# coding: ISO_8859-1\n{body}"),
+        format!("# coding=us-ascii\n{body}"),
+        format!("# coding standards apply\n{body}"),
+        format!("#\n#\n# coding: utf-7\n{body}"),
+        format!("#\n#\n# coding: utf-7\n{body}").replace('\n', "\r\n"),
+        format!("x = dict(encoding=\"utf-7\")\n{body}"),
+    ];
+    for src in &admitted {
+        assert_eq!(gaps(src), [], "{src:?}");
+    }
+}
