@@ -56,10 +56,12 @@ A side is incomplete when any of these hold. JSON lists the reasons under
   `functions_not_complete`
 - `duplicate_obligation_id`
 
-The two sides are `comparable` only when both have a deep analysis. Without a
-policy, or for a language that has no frontend yet, the summary prints each
-side's syntax sink count labeled `Unknown(UnsupportedLanguage)` and no class
-counts.
+The two sides are `comparable` only when each has at least one deep report
+from the TypeScript analysis or the shared route (JavaScript, TSX, Python).
+A shared file that failed analysis contributes no report. Another file can
+still make that side comparable, but `shared_route_failure` keeps it incomplete.
+If either side has no deep report, the summary prints each side's syntax sink
+count labeled `Unknown(UnsupportedLanguage)` and no class counts.
 
 ## Exit status
 

@@ -66,7 +66,9 @@ const REGENERATE_SOURCES: &str = "VERYN_BLESS_SOUNDNESS=1 cargo test -p veryn-ve
      --test soundness_corpus soundness_sources_are_generated, then rerun without the variable";
 
 /// The generated corpus files, relative to [`SOUNDNESS`].
-const GENERATED: [&str; 5] = [
+const GENERATED: [&str; 7] = [
+    "javascript/cases.js",
+    "javascript/bindings.toml",
     "scenarios.toml",
     "tsx/cases.tsx",
     "tsx/bindings.toml",
@@ -611,12 +613,126 @@ fn generate(conf: &Conformance) -> Output {
     let bindings_tsx = tsx_bindings(&bindings_toml, cases.len()).replacen("TypeScript", "TSX", 1);
     let files = BTreeMap::from([
         ("scenarios.toml", scenarios_toml),
+        ("javascript/cases.js", erase_types(&cases_ts)),
+        (
+            "javascript/bindings.toml",
+            js_bindings(&bindings_toml, true),
+        ),
         ("tsx/cases.tsx", cases_tsx),
         ("tsx/bindings.toml", bindings_tsx),
         ("typescript/cases.ts", cases_ts),
         ("typescript/bindings.toml", bindings_toml),
     ]);
     Output { files }
+}
+
+// Only the declaration forms used by the paired fixtures are supported.
+fn erase_types(text: &str) -> String {
+    let mut lines = text.lines();
+    let mut out = Vec::new();
+    let mut hits = [0; 7];
+    while let Some(line) = lines.next() {
+        if line.starts_with("import type ") {
+            hits[0] += 1;
+            continue;
+        }
+        if line.starts_with("type ") {
+            hits[1] += 1;
+            assert_eq!(lines.next(), Some(""));
+            continue;
+        }
+        let js = if line.starts_with("import {") {
+            assert!(line.contains(" from \"./"));
+            hits[2] += 1;
+            format!("{}.js\";", line.strip_suffix("\";").unwrap())
+        } else if line.starts_with("export ") {
+            let tail = if line.starts_with("export async function ") {
+                hits[3] += 1;
+                "): Promise<void> {"
+            } else {
+                assert!(line.starts_with("export function "), "{line}");
+                hits[4] += 1;
+                "): void {"
+            };
+            let (head, params) = line.strip_suffix(tail).unwrap().split_once('(').unwrap();
+            let mut stack = Vec::new();
+            let names: Vec<_> = params
+                .split(|c| {
+                    match c {
+                        '<' => stack.push('>'),
+                        '(' => stack.push(')'),
+                        '[' => stack.push(']'),
+                        '{' => stack.push('}'),
+                        '>' | ')' | ']' | '}' => assert_eq!(stack.pop(), Some(c)),
+                        ',' => return stack.is_empty(),
+                        _ => {}
+                    }
+                    false
+                })
+                .map(|arg| arg.trim().split_once(": ").unwrap().0)
+                .collect();
+            assert!(stack.is_empty());
+            format!("{head}({}) {{", names.join(", "))
+        } else if line.starts_with(' ') && line.trim_start().starts_with("const ") {
+            hits[5] += 1;
+            let (name, rest) = line.split_once(": ").unwrap();
+            let (_, value) = rest.split_once(" = ").unwrap();
+            format!("{name} = {value}")
+        } else if line.starts_with(' ') && line.trim_start().starts_with("let ") {
+            hits[6] += 1;
+            let (name, ty) = line.strip_suffix(';').unwrap().split_once(": ").unwrap();
+            assert!(!ty.contains('='));
+            format!("{name};")
+        } else {
+            assert!(!line.trim_start().starts_with("function "), "{line}");
+            line.to_owned()
+        };
+        out.push(js);
+    }
+    assert!(hits.iter().all(|&n| n > 0), "{hits:?}");
+    assert_eq!(hits[0] + 2 * hits[1], 3);
+    out.join("\n") + "\n"
+}
+
+fn js_bindings(text: &str, soundness: bool) -> String {
+    let mut grammar = 0;
+    let mut sources = 0;
+    let mut offsets = 0;
+    let mut cases = 0;
+    let mut out = Vec::new();
+    for (i, line) in text.lines().enumerate() {
+        let js = if i == 0 && soundness {
+            assert_eq!(line.matches("TypeScript").count(), 1);
+            line.replace("TypeScript", "JavaScript")
+        } else if line == "grammar = \"typescript\"" {
+            grammar += 1;
+            "grammar = \"javascript\"".to_owned()
+        } else if line == "source = \"cases.ts\"" {
+            sources += 1;
+            "source = \"cases.js\"".to_owned()
+        } else if let Some(n) = line.strip_prefix("line = ") {
+            offsets += 1;
+            format!(
+                "line = {}",
+                n.parse::<usize>().unwrap().checked_sub(3).unwrap()
+            )
+        } else if ["sink_symbol", "guard_symbol", "loader_symbol"]
+            .iter()
+            .any(|field| line.starts_with(&format!("{field} = \"./")))
+        {
+            line.replacen('#', ".js#", 1)
+        } else if line.starts_with("guard_origin = ") {
+            assert!(line.contains(" from \\\"./"));
+            line.replace("\\\";", ".js\\\";")
+        } else {
+            cases += usize::from(line == "[[case]]");
+            line.to_owned()
+        };
+        out.push(js);
+    }
+    assert!(cases > 0);
+    assert_eq!((grammar, sources, offsets), (1, cases, cases));
+    out.join("\n") + "\n"
 }
 
 fn read_soundness(rel: &str) -> String {
@@ -814,8 +930,8 @@ fn soundness_corpus_parses_under_s1_profile() {
     let soundness = load_soundness();
     let (_, bound) = pipeline::check_with(&bindings::S1, &soundness)
         .unwrap_or_else(|e| panic!("soundness corpus: {e}"));
-    assert_eq!(bound.len(), 2);
-    for (binding, grammar) in bound.iter().zip(["tsx", "typescript"]) {
+    assert_eq!(bound.len(), 3);
+    for (binding, grammar) in bound.iter().zip(["javascript", "tsx", "typescript"]) {
         assert_eq!(binding.grammar, grammar);
         assert_eq!(binding.cases.len(), 166);
         let base = conf
@@ -887,6 +1003,22 @@ fn soundness_profiles_do_not_cross() {
         &conf.catalog,
     ));
     assert!(e.contains("not the reviewed pin"), "(vi) {e}");
+    let e = err(one(
+        &bindings::CONFORMANCE,
+        "javascript",
+        &soundness["javascript/bindings.toml"],
+        &soundness["javascript/cases.js"],
+        &s1,
+    ));
+    assert!(e.contains("not the reviewed pin"), "(vii) {e}");
+    let e = err(one(
+        &bindings::S1,
+        "javascript",
+        &conf.corpus["javascript/bindings.toml"],
+        &conf.corpus["javascript/cases.js"],
+        &conf.catalog,
+    ));
+    assert!(e.contains("not the reviewed pin"), "(viii) {e}");
 }
 
 #[test]
@@ -950,7 +1082,10 @@ fn soundness_matrix_file_is_current() {
     for obs in &run.observations {
         if !matches!(
             obs.lane.name().as_str(),
-            "oxc/typescript" | "tree-sitter/tsx" | "tree-sitter/typescript"
+            "oxc/typescript"
+                | "tree-sitter/javascript"
+                | "tree-sitter/tsx"
+                | "tree-sitter/typescript"
         ) {
             assert!(
                 matches!(obs.outcome, Outcome::NotRun(_)),
@@ -1278,5 +1413,150 @@ fn soundness_shared_loop_const_rows_are_pinned() {
         "tree-sitter/tsx\tloop_rebound_c4\tPassed\texact causes",
     ] {
         assert!(run.matrix.lines().any(|l| l == row), "{row}");
+    }
+}
+
+#[test]
+fn soundness_js_erasure_matches_conformance() {
+    let conf = Conformance::load();
+    let text = |path: &str| std::str::from_utf8(&conf.corpus[path]).unwrap();
+    assert_eq!(
+        erase_types(text("typescript/cases.ts")),
+        text("javascript/cases.js")
+    );
+    assert_eq!(
+        js_bindings(text("typescript/bindings.toml"), false),
+        text("javascript/bindings.toml")
+    );
+}
+
+#[test]
+fn soundness_javascript_mirrors_typescript() {
+    let ts = read_soundness("typescript/cases.ts");
+    let js = read_soundness("javascript/cases.js");
+    for token in [
+        ": User",
+        ": Document",
+        ": void",
+        "readonly",
+        "import type",
+        "Promise<",
+    ] {
+        assert!(!js.contains(token), "{token}");
+    }
+    let bindings = |grammar: &str| {
+        read_soundness(&format!("{grammar}/bindings.toml"))
+            .parse::<toml::Table>()
+            .unwrap()
+    };
+    let left = bindings("typescript");
+    let right = bindings("javascript");
+    let typescript = left["case"].as_array().unwrap();
+    let javascript = right["case"].as_array().unwrap();
+    assert_eq!(typescript.len(), javascript.len());
+    for (a, b) in typescript.iter().zip(javascript) {
+        assert_eq!(a["id"], b["id"]);
+        assert_eq!(a["entry"], b["entry"]);
+        let name = a["entry"].as_str().unwrap();
+        let (typed, ts_body) = entry_block(&ts, name);
+        let (plain, js_body) = entry_block(&js, name);
+        assert_eq!(ts_body.len(), js_body.len(), "{name}");
+        for (line, actual) in ts_body.into_iter().zip(js_body) {
+            let stmt = line.trim_start();
+            if stmt.starts_with("const ") || stmt.starts_with("let ") {
+                let (declaration, typed) = line.split_once(": ").unwrap();
+                let suffix = actual.strip_prefix(declaration).expect("same declaration");
+                if let Some(offset) = typed.find(" = ") {
+                    assert_eq!(suffix, &typed[offset..], "{name}: {line}");
+                } else {
+                    assert!(
+                        stmt.starts_with("let ") && typed.ends_with(';'),
+                        "{name}: {line}"
+                    );
+                    assert_eq!(suffix, ";", "{name}: {line}");
+                }
+            } else {
+                assert_eq!(actual, line, "{name}");
+            }
+        }
+        // Read identifiers before colons, independently of the generator's type splitter.
+        let names: Vec<_> = typed[0]
+            .split_once('(')
+            .unwrap()
+            .1
+            .split(')')
+            .next()
+            .unwrap()
+            .split(", ")
+            .filter_map(|arg| arg.split_once(": ").map(|(id, _)| id))
+            .collect();
+        let args = plain[0]
+            .split_once('(')
+            .unwrap()
+            .1
+            .strip_suffix(") {")
+            .unwrap();
+        assert_eq!(args, names.join(", "), "{name}");
+    }
+}
+
+#[test]
+fn soundness_javascript_credible_floor() {
+    let output = scores();
+    let js = output
+        .summary
+        .s1
+        .iter()
+        .find(|lane| lane.lane == "tree-sitter/javascript")
+        .expect("JavaScript lane");
+    let controls = measurement()
+        .catalog
+        .scenarios
+        .iter()
+        .map(|s| (s.id.clone(), s.controls.clone()))
+        .collect();
+    let mut per_context = [0usize; CONTEXTS.len()];
+    let mut families = std::collections::BTreeSet::new();
+    for (lane, id) in score::credible_negatives(&output.rows, &controls) {
+        if lane == js.lane {
+            let (family, k) = split_id(&id);
+            families.insert(family.to_owned());
+            per_context[k] += 1;
+        }
+    }
+    eprintln!(
+        "JavaScript credible negatives: {per_context:?}, {} families, Wilson upper bound {:?}",
+        families.len(),
+        js.credible_wilson_high
+    );
+    assert_eq!(per_context.iter().sum::<usize>(), js.credible_n);
+    assert!(
+        js.credible_n >= 40,
+        "only {} credible JavaScript negatives",
+        js.credible_n
+    );
+}
+
+#[test]
+fn soundness_javascript_c0_matches_conformance() {
+    fn states(matrix: &str) -> BTreeMap<&str, &str> {
+        matrix
+            .lines()
+            .filter_map(|row| {
+                let mut fields = row.strip_prefix("tree-sitter/javascript\t")?.split('\t');
+                Some((fields.next().unwrap(), fields.next().unwrap()))
+            })
+            .collect()
+    }
+    let conf = Conformance::load();
+    let baseline = states(std::str::from_utf8(&conf.corpus["matrix.tsv"]).unwrap());
+    let actual = states(&measurement().matrix);
+    for family in &conf.catalog.scenarios {
+        let id = &family.id;
+        assert_eq!(
+            actual[format!("{id}_c0").as_str()],
+            baseline[id.as_str()],
+            "{id}"
+        );
     }
 }

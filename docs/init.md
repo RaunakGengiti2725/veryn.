@@ -89,7 +89,8 @@ agreed name yet.
 
 The only active line in the draft is `schema_version = 0`. Every proposal is commented
 out, and each one says why it was proposed, how many call sites it has and where the
-first one is. Values marked `EDIT` are placeholders.
+first one is. Values marked `EDIT` are placeholders. Control characters, U+2028, U+2029
+and bidirectional formatting characters in names and paths are written as escapes.
 
 The end of the draft may list:
 
