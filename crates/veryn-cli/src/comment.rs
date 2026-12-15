@@ -462,27 +462,10 @@ fn parse_diff(bytes: &[u8]) -> Result<DiffDoc, String> {
     })
 }
 
-/// Replaces control characters (Unicode Cc: C0, DEL, C1), U+2028, U+2029 and bidi formatting characters with a single space.
+/// Replace each control character, Unicode line separator or bidirectional
+/// formatting mark with one space before breaking up embedded markers.
 fn sanitize_controls(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len());
-    for ch in raw.chars() {
-        if ch.is_control()
-            || matches!(
-                ch,
-                '\u{2028}'
-                    | '\u{2029}'
-                    | '\u{061C}'
-                    | '\u{200E}'
-                    | '\u{200F}'
-                    | '\u{202A}'..='\u{202E}'
-                    | '\u{2066}'..='\u{2069}'
-            )
-        {
-            out.push(' ');
-        } else {
-            out.push(ch);
-        }
-    }
+    let mut out = raw.replace(crate::summary::is_hidden, " ");
     while out.contains(MARKER) {
         out = out.replace(MARKER, MARKER_BROKEN);
     }

@@ -510,20 +510,6 @@ fn upper_first(name: &str) -> String {
         .unwrap_or_default()
 }
 
-fn hidden(c: char) -> bool {
-    c.is_control()
-        || matches!(
-            c,
-            '\u{061C}'
-                | '\u{200E}'
-                | '\u{200F}'
-                | '\u{2028}'
-                | '\u{2029}'
-                | '\u{202A}'..='\u{202E}'
-                | '\u{2066}'..='\u{2069}'
-        )
-}
-
 /// A TOML basic string. Control characters are escaped, so a proposal line can never
 /// break out of its comment.
 fn quote(text: &str) -> String {
@@ -532,7 +518,7 @@ fn quote(text: &str) -> String {
         match c {
             '"' => out.push_str("\\\""),
             '\\' => out.push_str("\\\\"),
-            c if hidden(c) => {
+            c if crate::summary::is_hidden(c) => {
                 let _ = write!(out, "\\u{:04X}", c as u32);
             }
             c => out.push(c),
@@ -546,7 +532,7 @@ fn quote(text: &str) -> String {
 fn clean(text: &str) -> String {
     text.chars()
         .map(|c| {
-            if hidden(c) {
+            if crate::summary::is_hidden(c) {
                 c.escape_default().to_string()
             } else {
                 c.to_string()
@@ -631,7 +617,7 @@ mod tests {
         assert_eq!(classify("loadUser"), None);
     }
 
-    const HIDDEN_CASES: [(char, &str, &str); 20] = [
+    const HIDDEN_CASES: [(char, &str, &str); 22] = [
         ('\u{0000}', "\\u0000", "\\u{0}"),
         ('\u{001F}', "\\u001F", "\\u{1f}"),
         ('\u{007F}', "\\u007F", "\\u{7f}"),
@@ -652,6 +638,8 @@ mod tests {
         ('\u{2067}', "\\u2067", "\\u{2067}"),
         ('\u{2068}', "\\u2068", "\\u{2068}"),
         ('\u{2069}', "\\u2069", "\\u{2069}"),
+        ('\u{206A}', "\\u206A", "\\u{206a}"),
+        ('\u{206F}', "\\u206F", "\\u{206f}"),
     ];
 
     #[test]
@@ -681,8 +669,7 @@ mod tests {
     #[test]
     fn quote_and_clean_keep_other_text() {
         for ch in [
-            '\u{00A0}', '\u{00E9}', '\u{200D}', '\u{2027}', '\u{202F}', '\u{2065}', '\u{206A}',
-            '\u{96EA}',
+            '\u{00A0}', '\u{00E9}', '\u{200D}', '\u{2027}', '\u{202F}', '\u{2065}', '\u{96EA}',
         ] {
             let input = format!("a{ch}b");
             assert_eq!(quote(&input), format!("\"{input}\""), "U+{:04X}", ch as u32);
