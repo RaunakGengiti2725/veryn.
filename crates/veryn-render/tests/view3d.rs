@@ -1112,3 +1112,128 @@ fn view3d_project_complete_requires_deep_clean() {
         );
     }
 }
+
+fn sliced_diff(entries: Value) -> Result<veryn_render::view3d::Diff, String> {
+    let doc = json!({"schema":"veryn.diff/0","comparable":true,"complete":true,
+        "policy_changed":false,"entries":entries});
+    veryn_render::view3d::diff(doc.to_string().as_bytes())
+}
+
+fn with_slice(slice: Value) -> Value {
+    json!({"state":"Unknown","slice":slice})
+}
+
+fn unplaced(entries: Value) -> Value {
+    let diff = sliced_diff(entries).unwrap();
+    veryn_render::view3d::model_with_diff(&parsed(&[]), None, Some(&diff))["unplaced"].take()
+}
+
+#[test]
+fn view3d_unplaced_root_from_head() {
+    let base = with_slice(root("src/a.ts", "baseHandler", json!(0)));
+    let head = with_slice(root("src/b.ts", "headHandler", json!(0)));
+    let rows = unplaced(json!([{"id":"x","class":"lost","base":base,"head":head}]));
+    assert_eq!(
+        rows[0]["root"],
+        json!({"side":"head","text":"headHandler in src/b.ts #0"})
+    );
+    assert!(!rows.to_string().contains("baseHandler"));
+}
+
+#[test]
+fn view3d_unplaced_root_from_base_when_head_null() {
+    let base = with_slice(root("src/c.ts", "removedHandler", json!(2)));
+    let rows = unplaced(json!([{"id":"x","class":"removed","base":base,"head":null}]));
+    assert_eq!(
+        rows[0]["root"],
+        json!({"side":"base","text":"removedHandler in src/c.ts #2"})
+    );
+}
+
+#[test]
+fn view3d_unplaced_root_absent_not_borrowed() {
+    let base = with_slice(root("src/a.ts", "baseHandler", json!(0)));
+    let rows = unplaced(json!([
+        {"id":"a","class":"lost","base":base,"head":with_slice(Value::Null)},
+        {"id":"b","class":"gained","base":{"state":"Unknown"},"head":{"state":"EstablishedUnderModel"}}
+    ]));
+    assert_eq!(
+        rows,
+        json!([{"id":"a","class":"lost","attention":true},
+        {"id":"b","class":"gained","attention":false}])
+    );
+}
+
+#[test]
+fn view3d_unplaced_root_rejects_malformed_slice() {
+    for bad in [
+        json!("src/a.ts"),
+        json!({"repo_path":"a","qualified_symbol":"b"}),
+        json!({"repo_path":"a","qualified_symbol":"b","disambiguator":1,"other":true}),
+        json!({"repo_path":1,"qualified_symbol":"b","disambiguator":0}),
+        json!({"repo_path":"a","qualified_symbol":false,"disambiguator":0}),
+        root("a", "b", json!(-1)),
+        root("a", "b", json!(1.5)),
+        root("a", "b", json!(4294967296_u64)),
+    ] {
+        let result = sliced_diff(json!([{"id":"x","class":"lost","head":with_slice(bad.clone())}]));
+        assert!(
+            matches!(result,Err(e) if e.starts_with("invalid slice")),
+            "{bad}"
+        );
+    }
+    let head = with_slice(root("a", "b", json!(u32::MAX)));
+    let result =
+        sliced_diff(json!([{"id":"x","class":"gained","base":with_slice(json!(7)),"head":head}]));
+    assert!(matches!(result,Err(e) if e.starts_with("invalid slice")));
+    assert!(sliced_diff(json!([{"id":"x","class":"gained","head":head}])).is_ok());
+}
+
+#[test]
+fn view3d_unplaced_root_text_is_line_safe() {
+    let head = with_slice(root("src/\nx.ts", "sym\u{202e}\u{2028}x", json!(0)));
+    let rows = unplaced(json!([{"id":"x","class":"lost","head":head}]));
+    assert_eq!(
+        rows[0]["root"],
+        json!({"side":"head","text":"sym  x in src/ x.ts #0"})
+    );
+}
+
+#[test]
+fn view3d_unplaced_root_placed_entries_unchanged() {
+    let after = parsed(&[item("x", json!("Unresolved"))]);
+    let render = |side: Value| {
+        let diff = sliced_diff(json!([{"id":"x","class":"lost","base":side,"head":side}])).unwrap();
+        veryn_render::view3d::model_with_diff(&after, None, Some(&diff))
+    };
+    let plain = render(json!({"state":"Unknown"}));
+    let data = render(with_slice(root("a", "b", json!(0))));
+    assert_eq!(data["edges"], plain["edges"]);
+    assert_eq!(data["edges"][0]["diff"], "lost");
+    assert_eq!(data["edges"][0]["attention"], true);
+    assert!(
+        data["edges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|e| e.get("root").is_none())
+    );
+    assert_eq!(data["unplaced"], json!([]));
+}
+
+#[test]
+fn view3d_unplaced_root_viewer_text() {
+    for report in [parsed(&sample()), project_report(&project_document())] {
+        let page = html(&report, None);
+        let script = page
+            .split_once("<script>")
+            .unwrap()
+            .1
+            .split_once("</script>")
+            .unwrap()
+            .0;
+        assert!(script.lines().any(|line|line.trim()==r#"const rootLine = e => e.root ? `entrypoint (${e.root.side}): ${oneLine(e.root.text)}` : "entrypoint: not recorded";"#));
+        assert!(script.lines().any(|line|line.trim()==r#"byId("unplaced").textContent = unplaced.map(e => `${oneLine(e.id)}\n${oneLine(mark(e))}\n${rootLine(e)}`).join("\n\n");"#));
+        assert!(page.contains(&format!("script-src 'sha256-{}'", hash(script))));
+    }
+}
