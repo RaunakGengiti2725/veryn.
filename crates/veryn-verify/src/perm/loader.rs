@@ -125,6 +125,14 @@ impl Loaders {
                 {
                     causes.insert(UnknownCause::ContextUnsupported);
                 }
+                // A closure given to the loader may get the row and change it
+                // before the handler does, so the row's key is not known.
+                if causes.is_empty()
+                    && !opaque
+                    && vn.instr(at).is_some_and(|events| events.opaque_call)
+                {
+                    causes.insert(UnknownCause::OpaqueCall);
+                }
                 // Even a later spread makes the emitted call opaque. Its
                 // indexed identity can diagnose context but never prove a link.
                 if opaque && causes.is_empty() {

@@ -8,7 +8,7 @@ mod fixtures;
 
 use adapter::Outcome;
 use veryn_core::{
-    evidence::UnknownCause::{DynamicCall, UnsupportedConstruct},
+    evidence::UnknownCause::{DynamicCall, OpaqueCall, UnsupportedConstruct},
     task::{ResolvedClass, TaskState},
 };
 use veryn_lang::universal::Grammar::{self, Python, Tsx, Typescript};
@@ -77,6 +77,8 @@ impl Case {
     }
 }
 
+// The parameter `x` is called with a closure, so `x` may hold it and may be the same
+// object as `doc`. The later sink is given a part of `doc` and may run that closure.
 fn escapes() -> Vec<Case> {
     let mut cases = vec![];
     for g in [Typescript, Tsx] {
@@ -96,9 +98,9 @@ fn escapes() -> Vec<Case> {
                 ""
             };
             let causes = if in_loop {
-                vec![DynamicCall, UnsupportedConstruct]
+                vec![DynamicCall, OpaqueCall, UnsupportedConstruct]
             } else {
-                vec![DynamicCall]
+                vec![DynamicCall, OpaqueCall]
             };
             cases.push(Case::new(
                 g,
@@ -117,7 +119,7 @@ fn escapes() -> Vec<Case> {
         cases.push(Case::new(
             Python,
             body,
-            Some(TaskState::Unknown(vec![DynamicCall])),
+            Some(TaskState::Unknown(vec![DynamicCall, OpaqueCall])),
         ));
     }
     cases

@@ -57,7 +57,8 @@ pub fn report(
     let mut input = BindingInput::from_shared(&lowered, bytes);
     input.record_export_gaps(&lowered.inventory, policy, &mut report)?;
     functions(&lowered, &input, path, &mut report)?;
-    // Helper summaries apply on the Python route only.
+    // Helper summaries apply on the Python route only. Every route needs to know
+    // which closures are inert.
     let summaries = match grammar {
         Grammar::Python => {
             let declared_async = interproc::summary::shared_declared_async(&lowered.bodies);
@@ -68,7 +69,10 @@ pub fn report(
                 report.inputs.bounds.max_scc_iters,
             )
         }
-        _ => Summaries::default(),
+        _ => {
+            let functions: Vec<_> = input.functions.values().filter_map(|f| f.ir).collect();
+            interproc::summary::inert_only(&functions)
+        }
     };
     let model = CallModel::with_summaries(policy, &summaries);
     let mut scopes = Scopes::new();
