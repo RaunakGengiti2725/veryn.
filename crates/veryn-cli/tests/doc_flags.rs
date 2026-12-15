@@ -144,27 +144,105 @@ fn walk_markdown(root: &Path) -> Vec<PathBuf> {
     files
 }
 
+fn inline_span(text: &str, width: usize) -> Option<(&str, &str)> {
+    let body = &text[width..];
+    let mut rest = body;
+    while let Some(index) = rest.find('`') {
+        let run = &rest[index..];
+        rest = run.trim_start_matches('`');
+        if run.len() - rest.len() == width {
+            return Some((&body[..body.len() - run.len()], rest));
+        }
+    }
+    None
+}
+
+fn heading(line: &str) -> bool {
+    let title = line.trim_start_matches('#');
+    (1..=6).contains(&(line.len() - title.len()))
+        && (title.is_empty() || title.starts_with([' ', '\t']))
+}
+
+fn ends_paragraph(raw: &str) -> bool {
+    let line = raw.trim_start_matches(' ');
+    if line.trim().is_empty() {
+        return true;
+    }
+    if raw.len() - line.len() > 3 || line.starts_with('\t') {
+        return false;
+    }
+    line.starts_with("<!--")
+        || line.starts_with("~~~")
+        || (line.starts_with("```") && !line.trim_start_matches('`').contains('`'))
+        || heading(line)
+        || line
+            .strip_prefix(['-', '*', '+'])
+            .is_some_and(|tail| tail.is_empty() || tail.starts_with([' ', '\t']))
+}
+
 fn code(text: &str) -> Vec<(usize, String)> {
     let mut out = Vec::new();
-    let mut in_fence = false;
-    for (idx, line) in text.lines().enumerate() {
-        let line_no = idx + 1;
-        if line.trim_start().starts_with("```") {
-            in_fence = !in_fence;
+    let mut lines = text.lines().enumerate().peekable();
+    while let Some((idx, line)) = lines.next() {
+        let start = line.trim_start_matches(' ');
+        if line.len() - start.len() > 3 || start.starts_with('\t') {
             continue;
         }
-        if in_fence {
-            out.push((line_no, line.to_string()));
+        if let Some(after) = start.strip_prefix("<!--") {
+            if !after.contains("-->") {
+                lines.by_ref().find(|(_, l)| l.contains("-->"));
+            }
             continue;
         }
-        let mut rest = line;
-        while let Some(open) = rest.find('`') {
-            let after_open = &rest[open + 1..];
-            let Some(close) = after_open.find('`') else {
-                break;
-            };
-            out.push((line_no, after_open[..close].to_string()));
-            rest = &after_open[close + 1..];
+        if start.starts_with("```") || start.starts_with("~~~") {
+            let marker = start.as_bytes()[0] as char;
+            let info = start.trim_start_matches(marker);
+            let width = start.len() - info.len();
+            if marker == '~' || !info.contains('`') {
+                for (i, body) in lines.by_ref() {
+                    let close = body.trim_start_matches(' ');
+                    let suffix = close.trim_start_matches(marker);
+                    if body.len() - close.len() <= 3
+                        && close.len() - suffix.len() >= width
+                        && suffix.trim().is_empty()
+                    {
+                        break;
+                    }
+                    out.push((i + 1, body.to_owned()));
+                }
+                continue;
+            }
+        }
+        if start.is_empty() {
+            continue;
+        }
+        // Keep line breaks until each span has been attributed to its opening line.
+        let mut paragraph = start.to_owned();
+        if !heading(start) {
+            while let Some((_, next)) = lines.next_if(|(_, s)| !ends_paragraph(s)) {
+                paragraph.push('\n');
+                paragraph.push_str(next.trim_start());
+            }
+        }
+        let mut rest = paragraph.as_str();
+        while let Some(open) = rest.find(['`', '<']) {
+            rest = &rest[open..];
+            if let Some(after) = rest.strip_prefix("<!--") {
+                rest = after.split_once("-->").map_or(after, |(_, tail)| tail);
+            } else if let Some(after) = rest.strip_prefix('<') {
+                rest = after;
+            } else {
+                let after = rest.trim_start_matches('`');
+                let width = rest.len() - after.len();
+                if let Some((span, tail)) = inline_span(rest, width) {
+                    let before = &paragraph[..paragraph.len() - rest.len()];
+                    let number = idx + 1 + before.matches('\n').count();
+                    out.push((number, span.replace('\n', " ")));
+                    rest = tail;
+                } else {
+                    rest = after;
+                }
+            }
         }
     }
     out
@@ -458,6 +536,122 @@ $ ./target/release/veryn diff a b --pretty | jq --raw-output .
         },
     ];
     assert_eq!(commands(text), expected);
+}
+
+#[test]
+fn doc_flags_paragraph_boundaries() {
+    for boundary in [
+        "",
+        "### heading",
+        "- item",
+        "* item",
+        "+ item",
+        "<!-- block -->",
+    ] {
+        let doc = format!("Text <!--\n{boundary}\n`visible` -->");
+        assert_eq!(code(&doc), [(3, "visible".into())], "{boundary}");
+    }
+    for marker in ["~~~", "```"] {
+        let doc = format!("Text <!--\n{marker}sh\nveryn analyze . --bad\n{marker}\n`visible` -->");
+        assert_eq!(
+            code(&doc),
+            [(3, "veryn analyze . --bad".into()), (5, "visible".into())]
+        );
+    }
+    assert_eq!(
+        code("Text <!-- hidden\n`fake` --> `visible`"),
+        [(2, "visible".into())]
+    );
+}
+
+#[test]
+fn doc_flags_wrapped_spans() {
+    let tmp = TempDir::new("wrapped");
+    let path = tmp.0.join("wrapped.md");
+    let help = Cli::from([("analyze".to_owned(), entry(&["--pretty"], &[]))]);
+    let wrong = "See `veryn analyze .\n--bad` and `after`";
+    let fixed = "See ``veryn analyze .\n--pretty`` and `after`";
+    assert_eq!(
+        code(wrong),
+        [(1, "veryn analyze . --bad".into()), (2, "after".into())]
+    );
+    fs::write(&path, wrong).unwrap();
+    let (_, count, errors) = check(&tmp.0, &help);
+    assert_eq!(count, 1);
+    assert!(
+        errors
+            .iter()
+            .any(|e| e == "wrapped.md:1: veryn analyze: unknown flag --bad")
+    );
+    fs::write(path, fixed).unwrap();
+    assert_eq!(check(&tmp.0, &help), (1, 1, vec![]));
+    for tail in ["\n--bad`", "# --bad`", "- --bad`", "~~~\n--bad`\n~~~"] {
+        assert!(commands(&format!("See `veryn analyze .\n{tail}")).is_empty());
+    }
+}
+
+#[test]
+fn doc_flags_delimited_examples() {
+    let tmp = TempDir::new("delimiters");
+    let help = Cli::from([("analyze".to_owned(), entry(&["--pretty"], &[]))]);
+    let doc = "~~~sh\nveryn analyze . --bad-block\n~~~\nSee ``veryn analyze . --bad-span``.\n`veryn analyze . --pretty`";
+    let path = tmp.0.join("examples.md");
+    fs::write(&path, doc).unwrap();
+    let (_, count, errors) = check(&tmp.0, &help);
+    assert_eq!(
+        errors,
+        [
+            "examples.md:2: veryn analyze: unknown flag --bad-block",
+            "examples.md:4: veryn analyze: unknown flag --bad-span",
+        ]
+    );
+    assert_eq!(count, 3);
+    fs::write(
+        path,
+        doc.replace("--bad-block", "--pretty")
+            .replace("--bad-span", "--pretty"),
+    )
+    .unwrap();
+    assert_eq!(check(&tmp.0, &help), (1, 3, vec![]));
+}
+
+#[test]
+fn doc_flags_fence_widths() {
+    let doc = "veryn prose\n   ~~~~sh\n~~~\n~~~~ suffix\n````\n    ~~~~\n# <!--\n   ~~~~~ \n`after`\n```sh\n  body  \n```\nveryn prose";
+    let expected = [
+        (3, "~~~"),
+        (4, "~~~~ suffix"),
+        (5, "````"),
+        (6, "    ~~~~"),
+        (7, "# <!--"),
+        (9, "after"),
+        (11, "  body  "),
+    ];
+    assert_eq!(code(doc), expected.map(|(n, s)| (n, s.to_string())));
+    for prefix in ["    ~~~", "\t```", "  \t~~~", "```bad`info"] {
+        assert!(code(&format!("{prefix}\nveryn prose")).is_empty());
+    }
+    assert_eq!(code("~~~\nveryn body"), [(2, "veryn body".into())]);
+}
+
+#[test]
+fn doc_flags_inline_widths() {
+    let doc = "`one` ``two ` shorter``\n<!-- `fake` --> `hidden`\nSee <!-- `fake` --> `three`\n<!--\n`fake`\n--> `hidden`\n`<!--` ``four``\nText <!-- `fake`\nmore --> `five`\nText <!-- `six`\n\n--> `seven`\n` unmatched ``eight``";
+    let expected = [
+        (1, "one"),
+        (1, "two ` shorter"),
+        (3, "three"),
+        (7, "<!--"),
+        (7, "four"),
+        (9, "five"),
+        (10, "six"),
+        (12, "seven"),
+        (13, "eight"),
+    ];
+    assert_eq!(code(doc), expected.map(|(n, s)| (n, s.to_string())));
+    assert!(code("<!--\n`never visible`").is_empty());
+    assert_eq!(code("`veryn`<!-- note -->` analyze`").len(), 2);
+    assert!(commands("`veryn`<!-- note -->` analyze`").is_empty());
 }
 
 #[test]
