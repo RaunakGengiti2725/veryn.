@@ -188,6 +188,7 @@ struct State {
     name: String,
     causes: Vec<&'static str>,
     at: String,
+    slice: Option<veryn_core::id::SemanticKey>,
     /// What the report says is missing, for a StaticCandidate.
     missing: Vec<String>,
 }
@@ -201,6 +202,7 @@ impl State {
                     name: "Unknown".into(),
                     causes: unknown.causes.iter().map(|c| c.as_str()).collect(),
                     at: unknown.observation.at.to_string(),
+                    slice: None,
                     missing: vec![],
                 };
             }
@@ -224,6 +226,7 @@ impl State {
             name,
             causes,
             at: finding.at.to_string(),
+            slice: Some(task.obligation.slice_root.clone()),
             missing,
         }
     }
@@ -253,6 +256,7 @@ impl ToCanonical for State {
             o.field("state", &self.name);
             o.field("causes", &self.causes);
             o.field("at", &self.at);
+            o.field("slice", &self.slice);
             o.field("missing", &self.missing);
         })
     }
@@ -731,6 +735,36 @@ fn diff_counts_shared_route() {
         to_compact_document(&Diff::new(&plain, &stripped)),
         to_compact_document(&Diff::new(&plain, &plain))
     );
+}
+
+#[test]
+fn diff_shared_unmatched_slice_is_null() {
+    use crate::shared_fixture::{Case, injected};
+    use serde_json::Value;
+
+    let report = injected(Case::Mixed);
+    let diff = Diff::new(&report, &report);
+    let doc: Value = serde_json::from_str(&to_compact_document(&diff)).unwrap();
+    let mut counts = (0, 0);
+    for entry in doc["entries"].as_array().unwrap() {
+        let id = entry["id"].as_str().unwrap();
+        let expected = match diff.head.obligations[id] {
+            ProjectObligation::Shared { finding, .. } => {
+                counts.0 += 1;
+                serde_json::from_str(&to_compact_document(&finding.task.obligation.slice_root))
+                    .unwrap()
+            }
+            ProjectObligation::SharedUnmatched { .. } => {
+                counts.1 += 1;
+                Value::Null
+            }
+            ProjectObligation::Analysis(_) => panic!("unexpected analysis entry"),
+        };
+        for side in ["base", "head"] {
+            assert_eq!(entry[side].get("slice"), Some(&expected), "{id} {side}");
+        }
+    }
+    assert_eq!(counts, (2, 1));
 }
 
 #[test]

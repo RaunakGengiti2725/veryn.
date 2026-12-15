@@ -92,7 +92,11 @@ input digests (`project_digest`, `policy_digest`, `policy_version`,
 `snapshot`), its completeness reasons and its sink counts. Entries are ordered
 by class in the table order, then by id. Each entry carries the id, class,
 callee hint, requirement (pred, principal, action and resource) and, per side,
-the state, Unknown causes, site and missing explanation. The bytes are the same
+the state, Unknown causes, site, slice root and missing explanation. The slice
+root is the obligation's `slice_root` from the analysis report (`repo_path`,
+`qualified_symbol` and `disambiguator`); it says which function the obligation
+belongs to and is never used for matching. For an unmatched shared sink,
+`slice` is null. The bytes are the same
 for every `--threads` value and every run.
 
 `policy_changed` is true when the policy presence, file digest or policy
