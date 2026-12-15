@@ -2,7 +2,8 @@ use super::{Dialect, Error, Kind, Parsed, extract};
 use Error::UnsupportedSql;
 use sqlparser::{
     ast::{
-        FromTable, Ident, ObjectName, SetExpr, Statement, TableFactor, TableObject, TableWithJoins,
+        FromTable, Ident, JoinConstraint, JoinOperator, ObjectName, SetExpr, Statement,
+        TableFactor, TableObject, TableWithJoins,
     },
     dialect::{PostgreSqlDialect, SQLiteDialect},
     keywords::Keyword,
@@ -40,6 +41,7 @@ pub fn parse(dialect: Dialect, text: &str) -> Result<Parsed, Error> {
     let [statement] = statements.as_slice() else {
         return Err(UnsupportedSql);
     };
+    let mut joins = Vec::new();
     let (kind, name, alias) = match statement {
         Statement::Update(u) if u.from.is_none() => target(Kind::Update, &u.table)?,
         Statement::Delete(d) if d.tables.is_empty() && d.using.is_none() => {
@@ -61,7 +63,9 @@ pub fn parse(dialect: Dialect, text: &str) -> Result<Parsed, Error> {
             if s.into.is_some() || !q.pipe_operators.is_empty() {
                 return Err(UnsupportedSql);
             }
-            target(Kind::Select, table)?
+            joins = joined(table)?;
+            let (name, alias) = plain(&table.relation)?;
+            (Kind::Select, name, alias)
         }
         Statement::Insert(i) => {
             let TableObject::TableName(name) = &i.table else {
@@ -72,21 +76,96 @@ pub fn parse(dialect: Dialect, text: &str) -> Result<Parsed, Error> {
         _ => return Err(UnsupportedSql),
     };
     let table = components(name)?;
+    distinct_names(&table, alias, &joins)?;
     let slots = markers.as_ref().map_or(0, |m| m.slots);
     let equalities = if double_eq || limit_all {
         Err(UnsupportedSql)
     } else {
-        markers.and_then(|m| extract::equalities(statement, &table, alias, m))
+        markers.and_then(|m| extract::equalities(statement, &table, alias, &joins, m))
     };
     Ok(Parsed {
         kind,
         table,
+        joined: joins.into_iter().map(|j| j.table).collect(),
         slots,
         equalities,
     })
 }
 
+/// UPDATE and DELETE name exactly one plain table and no join.
 fn target(kind: Kind, table: &TableWithJoins) -> Result<(Kind, &ObjectName, Option<&str>), Error> {
+    if !table.joins.is_empty() {
+        return Err(UnsupportedSql);
+    }
+    let (name, alias) = plain(&table.relation)?;
+    Ok((kind, name, alias))
+}
+
+/// The joins of a SELECT. Only `JOIN`, `INNER JOIN` and `LEFT [OUTER] JOIN`
+/// with an `ON` condition onto a plain table are admitted. RIGHT, FULL,
+/// CROSS, NATURAL, `USING`, a missing constraint, derived tables and LATERAL
+/// stay unsupported.
+fn joined(table: &TableWithJoins) -> Result<Vec<extract::Joined<'_>>, Error> {
+    table
+        .joins
+        .iter()
+        .map(|join| {
+            let (JoinOperator::Join(JoinConstraint::On(on))
+            | JoinOperator::Inner(JoinConstraint::On(on))
+            | JoinOperator::Left(JoinConstraint::On(on))
+            | JoinOperator::LeftOuter(JoinConstraint::On(on))) = &join.join_operator
+            else {
+                return Err(UnsupportedSql);
+            };
+            if join.global {
+                return Err(UnsupportedSql);
+            }
+            let (name, alias) = plain(&join.relation)?;
+            Ok(extract::Joined {
+                table: components(name)?,
+                alias,
+                on,
+            })
+        })
+        .collect()
+}
+
+/// The names a relation can be referred to by: its alias, or else its full
+/// name and its last component.
+fn names(table: &[String], alias: Option<&str>) -> Vec<Vec<String>> {
+    match alias {
+        Some(alias) => vec![vec![alias.to_owned()]],
+        None => {
+            let mut names = vec![table.to_vec()];
+            if table.len() > 1 {
+                names.extend(table.last().map(|last| vec![last.clone()]));
+            }
+            names
+        }
+    }
+}
+
+/// Every relation of a join must be reachable by its own names only, so a
+/// qualifier can never be attributed to the wrong side.
+fn distinct_names(
+    table: &[String],
+    alias: Option<&str>,
+    joins: &[extract::Joined<'_>],
+) -> Result<(), Error> {
+    let mut seen = names(table, alias);
+    for join in joins {
+        for name in names(&join.table, join.alias) {
+            if seen.contains(&name) {
+                return Err(UnsupportedSql);
+            }
+            seen.push(name);
+        }
+    }
+    Ok(())
+}
+
+/// A plain table reference with an optional simple alias.
+fn plain(factor: &TableFactor) -> Result<(&ObjectName, Option<&str>), Error> {
     let TableFactor::Table {
         name,
         alias,
@@ -99,15 +178,11 @@ fn target(kind: Kind, table: &TableWithJoins) -> Result<(Kind, &ObjectName, Opti
         sample: None,
         index_directives,
         inheritance: None,
-    } = &table.relation
+    } = factor
     else {
         return Err(UnsupportedSql);
     };
-    if !table.joins.is_empty()
-        || !with_hints.is_empty()
-        || !partitions.is_empty()
-        || !index_directives.is_empty()
-    {
+    if !with_hints.is_empty() || !partitions.is_empty() || !index_directives.is_empty() {
         return Err(UnsupportedSql);
     }
     let visible = match alias {
@@ -115,7 +190,7 @@ fn target(kind: Kind, table: &TableWithJoins) -> Result<(Kind, &ObjectName, Opti
         Some(a) if a.columns.is_empty() && a.at.is_none() => Some(ident(&a.name)?),
         _ => return Err(UnsupportedSql),
     };
-    Ok((kind, name, visible))
+    Ok((name, visible))
 }
 
 pub(super) fn ident(id: &Ident) -> Result<&str, Error> {

@@ -1490,6 +1490,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "veryn-daemon"
+version = "0.0.0"
+dependencies = [
+ "thiserror",
+ "veryn-core",
+ "veryn-store",
+ "veryn-verify",
+]
+
+[[package]]
 name = "veryn-git"
 version = "0.0.0"
 dependencies = [
