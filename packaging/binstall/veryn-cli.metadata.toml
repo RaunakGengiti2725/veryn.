@@ -1,0 +1,11 @@
+# PROPOSAL, not applied. This table belongs in crates/veryn-cli/Cargo.toml.
+# See packaging/README.md for what else must be true before
+# `cargo binstall` can use it. Check it against the release workflow with
+#   sh packaging/binstall/check.sh
+
+[package.metadata.binstall]
+# The release tag is "v" plus the crate version, and the archive name repeats the tag.
+pkg-url = "https://github.com/RaunakGengiti2725/veryn./releases/download/v{ version }/veryn-v{ version }-{ target }.tar.gz"
+pkg-fmt = "tgz"
+# The binary sits at the top of the archive, not in a directory.
+bin-dir = "{ bin }{ binary-ext }"
