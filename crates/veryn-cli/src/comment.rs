@@ -84,11 +84,19 @@ impl Class {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct SliceDoc {
+    repo_path: String,
+    qualified_symbol: String,
+    disambiguator: u32,
+}
+
 struct StateDoc {
     state: String,
     causes: Vec<String>,
     at: String,
     missing: Vec<String>,
+    slice: Option<SliceDoc>,
 }
 
 impl StateDoc {
@@ -341,6 +349,31 @@ fn parse_side_incomplete(
     }
 }
 
+fn parse_slice(value: Option<&Value>) -> Result<Option<SliceDoc>, String> {
+    match value {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Object(obj)) => {
+            if obj.len() != 3 {
+                return Err(
+                    "`slice` object must have exactly `repo_path`, `qualified_symbol`, and `disambiguator`"
+                        .to_owned(),
+                );
+            }
+            let repo_path = req_str(obj, "repo_path")?.to_owned();
+            let qualified_symbol = req_str(obj, "qualified_symbol")?.to_owned();
+            let disambiguator_u64 = req_u64(obj, "disambiguator")?;
+            let disambiguator = u32::try_from(disambiguator_u64)
+                .map_err(|_| "`slice.disambiguator` out of range".to_owned())?;
+            Ok(Some(SliceDoc {
+                repo_path,
+                qualified_symbol,
+                disambiguator,
+            }))
+        }
+        Some(_) => Err("invalid `slice` field".to_owned()),
+    }
+}
+
 fn parse_state(value: &Value, key: &str) -> Result<Option<StateDoc>, String> {
     match value {
         Value::Null => Ok(None),
@@ -349,6 +382,7 @@ fn parse_state(value: &Value, key: &str) -> Result<Option<StateDoc>, String> {
             causes: req_str_array(obj, "causes")?,
             at: req_str(obj, "at")?.to_owned(),
             missing: req_str_array(obj, "missing")?,
+            slice: parse_slice(obj.get("slice"))?,
         })),
         _ => Err(format!("invalid state object `{key}`")),
     }
@@ -649,6 +683,45 @@ fn behavior_delta_lines(entries: &[EntryDoc]) -> Vec<String> {
         .collect()
 }
 
+fn entrypoint_lines(entries: &[EntryDoc]) -> Vec<String> {
+    let mut counts: BTreeMap<&SliceDoc, usize> = BTreeMap::new();
+    let mut no_entrypoint = 0usize;
+    for entry in entries.iter().filter(|e| e.needs_attention()) {
+        let side = entry.head.as_ref().or(entry.base.as_ref());
+        match side.and_then(|s| s.slice.as_ref()) {
+            Some(slice) => *counts.entry(slice).or_insert(0) += 1,
+            None => no_entrypoint += 1,
+        }
+    }
+    let mut rows: Vec<(&SliceDoc, usize)> = counts.into_iter().collect();
+    rows.sort_by(|a, b| (Reverse(a.1), a.0).cmp(&(Reverse(b.1), b.0)));
+
+    let mut lines: Vec<String> = rows
+        .into_iter()
+        .map(|(slice, count)| {
+            let noun = if count == 1 { "item" } else { "items" };
+            let disambig = if slice.disambiguator == 0 {
+                String::new()
+            } else {
+                format!(" #{}", slice.disambiguator)
+            };
+            format!(
+                "- {} {}{} ({count} attention {noun})\n",
+                code_span(&slice.repo_path),
+                code_span(&slice.qualified_symbol),
+                disambig,
+            )
+        })
+        .collect();
+    if no_entrypoint > 0 {
+        let noun = if no_entrypoint == 1 { "item" } else { "items" };
+        lines.push(format!(
+            "- no entrypoint recorded ({no_entrypoint} attention {noun})\n"
+        ));
+    }
+    lines
+}
+
 fn cut_line(remaining: usize) -> String {
     format!("… and {remaining} more (see the full veryn diff JSON)\n")
 }
@@ -760,17 +833,20 @@ fn render(doc: &DiffDoc, map_url: Option<&str>) -> String {
         })
         .collect();
 
+    let entrypoint_items = entrypoint_lines(&doc.entries);
+
     let mut out = header;
     let mut remaining = MAX_BYTES.saturating_sub(out.len() + footer.len());
 
-    let sections: [(&str, &[String]); 5] = [
+    let sections: [(&str, &[String]); 6] = [
         ("", &behavior_delta_items),
         ("\n### Needs attention\n\n", &attention_items),
         ("\n### Gained\n\n", &gained_items),
         ("\n### Open unknowns\n\n", &unknown_items),
         ("\n### Reading order\n\n", &reading_items),
+        ("\n### Entrypoints\n\n", &entrypoint_items),
     ];
-    let min_sizes: [usize; 5] = sections.map(|(h, items)| section_min_bytes(h, items));
+    let min_sizes: [usize; 6] = sections.map(|(h, items)| section_min_bytes(h, items));
 
     for (sec_idx, (sec_header, items)) in sections.into_iter().enumerate() {
         let reserve_after: usize = min_sizes[sec_idx + 1..].iter().sum();
