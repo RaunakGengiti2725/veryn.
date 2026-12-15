@@ -49,8 +49,24 @@ pub(super) fn draw(graph: &Graph, cards: &BTreeMap<&Node, Card>, summary: Option
     use EdgeClass::*;
     let h = cards.values().map(|c| c.y).max().unwrap_or(162) + HEIGHT + 36;
     let width = PITCH * 3;
+    let count = cards.len() - usize::from(cards.contains_key(&Node::NoData));
+    let obligations = graph.edges.len();
+    let mut description = format!(
+        "From left to right, the columns show entrypoints, guards or assumptions, and sinks. \
+         This drawing shows {count} card{} and {obligations} obligation{}.",
+        if count == 1 { "" } else { "s" },
+        if obligations == 1 { "" } else { "s" },
+    );
+    if graph.edges.is_empty() {
+        write!(description, " There is {}.", super::NO_DATA).unwrap();
+    }
+    if let Some(summary) = summary {
+        description.push(' ');
+        description.push_str(summary);
+    }
+    let description = escape(&description);
     let mut out = format!(
-        r##"<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{h}" viewBox="0 0 {width} {h}" font-family="monospace" font-size="12" fill="#183249"><title>WhyFlow</title><rect width="100%" height="100%" fill="#f3f7fa"/><text x="56" y="57" font-size="26" font-weight="bold">WhyFlow</text>"##
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{h}" viewBox="0 0 {width} {h}" font-family="monospace" font-size="12" fill="#183249"><title>WhyFlow</title><desc>{description}</desc><rect width="100%" height="100%" fill="#f3f7fa"/><text x="56" y="57" font-size="26" font-weight="bold">WhyFlow</text>"##
     );
     if let Some(summary) = summary {
         let mut lines = summary.splitn(2, " | Shared files: ");
