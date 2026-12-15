@@ -5,9 +5,18 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 
 export type ReportEvent =
-  /** `asOfMs` is the latest moment the analysed files are known to match the report. */
-  | { text: string; asOfMs: number }
-  | { error: string };
+  | {
+      text: string;
+      /** The latest moment the analysed files are known to match the report. */
+      asOfMs: number;
+      /**
+       * True when `asOfMs` is only the report file's own time. That is when the
+       * analysis ended, so a file saved while it ran looks older than the report.
+       */
+      byFileTime: boolean;
+    }
+  /** `stale` is set when earlier results may stay on screen, marked stale for that reason. */
+  | { error: string; stale?: string };
 
 /**
  * The one seam between the extension and whatever produces reports. Today a
@@ -16,19 +25,28 @@ export type ReportEvent =
  */
 export type ReportSource = (signal: AbortSignal) => Promise<ReportEvent>;
 
-/** Reads at most `maxBytes` of a file. A larger file is an error, never a truncated read. */
+/**
+ * Reads a regular file of at most `maxBytes`. A larger file is an error,
+ * never a truncated read. Anything that is not a regular file is not opened,
+ * so a named pipe cannot block the read.
+ */
 export async function readBounded(file: string, maxBytes: number): Promise<string | undefined> {
   let handle: fs.promises.FileHandle | undefined;
   try {
-    handle = await fs.promises.open(file, 'r');
-    const buffer = Buffer.alloc(maxBytes + 1);
+    if (!(await fs.promises.stat(file)).isFile()) return undefined;
+    // O_NONBLOCK keeps the open from waiting if the path became a pipe after the check.
+    handle = await fs.promises.open(file, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0));
+    const stat = await handle.stat();
+    if (!stat.isFile() || stat.size > maxBytes) return undefined;
+    // One spare byte shows whether the file grew past its stated size.
+    const buffer = Buffer.alloc(stat.size + 1);
     let size = 0;
     for (;;) {
       const { bytesRead } = await handle.read(buffer, size, buffer.length - size, null);
       size += bytesRead;
       if (bytesRead === 0 || size === buffer.length) break;
     }
-    return size > maxBytes ? undefined : buffer.toString('utf8', 0, size);
+    return size > stat.size ? undefined : buffer.toString('utf8', 0, size);
   } catch {
     return undefined;
   } finally {
@@ -46,20 +64,45 @@ export async function isInside(root: string, file: string): Promise<boolean> {
   }
 }
 
+/** Reads a file only when it is a regular file that resolves inside `root`. */
+export async function readInside(root: string, file: string, maxBytes: number): Promise<string | undefined> {
+  return (await isInside(root, file)) ? readBounded(file, maxBytes) : undefined;
+}
+
+/**
+ * Modification time of a source file named by a report. A path that resolves
+ * outside `realRoot` (already resolved), or to something that is not a regular
+ * file, is unreadable and is not examined further.
+ */
+export function sourceTime(realRoot: string, file: string): number | 'missing' | 'unreadable' {
+  try {
+    const real = fs.realpathSync(file);
+    if (!real.startsWith(realRoot + path.sep)) return 'unreadable';
+    const stat = fs.statSync(real);
+    return stat.isFile() ? stat.mtimeMs : 'unreadable';
+  } catch {
+    return 'missing';
+  }
+}
+
+export const NO_REPORT = 'No veryn report file found.';
+
 /** Reads a report file that must stay inside `root`. The report is as old as the file. */
 export function fileSource(root: string, file: string, maxBytes: number): ReportSource {
   return async () => {
+    const stale = 'report unreadable';
     let stat: fs.Stats;
     try {
       stat = await fs.promises.stat(file);
     } catch {
-      return { error: 'No veryn report file found.' };
+      return { error: NO_REPORT };
     }
     if (!(await isInside(root, file))) return { error: 'The veryn report path leaves the workspace.' };
-    if (!stat.isFile() || stat.size > maxBytes) return { error: 'The veryn report is too large to read.' };
+    if (!stat.isFile()) return { error: 'The veryn report path is not a regular file.' };
+    if (stat.size > maxBytes) return { error: 'The veryn report is too large to read.', stale };
     const text = await readBounded(file, maxBytes);
-    if (text === undefined) return { error: 'The veryn report could not be read.' };
-    return { text, asOfMs: stat.mtimeMs };
+    if (text === undefined) return { error: 'The veryn report could not be read.', stale };
+    return { text, asOfMs: stat.mtimeMs, byFileTime: true };
   };
 }
 
@@ -76,6 +119,7 @@ export interface RunLimits {
 /**
  * Runs a program with an argument array and no shell. Stops it when the time
  * limit passes, when it prints more than `maxBytes`, or when `signal` aborts.
+ * The program inherits this process's environment.
  */
 export function run(
   binary: string,
@@ -101,6 +145,9 @@ export function run(
       clearTimeout(timer);
       signal.removeEventListener('abort', onAbort);
       child.kill('SIGKILL');
+      // A process the child started may still hold the pipes open; stop reading them.
+      child.stdout.destroy();
+      child.stderr.destroy();
       resolve(result);
     };
     const onAbort = (): void => finish({ ok: false, why: 'cancelled', detail: 'superseded' });
@@ -140,7 +187,7 @@ export function commandSource(binary: string, root: string, limits: Omit<RunLimi
   return async (signal) => {
     const asOfMs = Date.now();
     const result = await run(binary, analyzeArgs(root), { ...limits, cwd: root }, signal);
-    if (result.ok) return { text: result.stdout, asOfMs };
-    return { error: `veryn did not produce a report (${result.why}): ${result.detail}` };
+    if (result.ok) return { text: result.stdout, asOfMs, byFileTime: false };
+    return { error: `veryn did not produce a report (${result.why}): ${result.detail}`, stale: 'analysis failed' };
   };
 }

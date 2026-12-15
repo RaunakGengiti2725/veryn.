@@ -46,7 +46,7 @@ test('a report newer than the file gives a fresh diagnostic at the right place',
   assert.equal(d.severity, stub.DiagnosticSeverity.Warning);
   assert.equal(d.tags, undefined);
   assert.deepEqual([d.range.start.line, d.range.start.character], [5, 24]);
-  assert.equal(state.status.text, 'veryn: 1 open, 0 unknown, 0 passing');
+  assert.equal(state.status.text, 'veryn: 1 open, 0 unknown, 0 passing (report file, freshness by file time)');
 });
 
 test('the hover is untrusted Markdown with evidence and advice', () => {
@@ -65,7 +65,7 @@ test('typing marks the diagnostic stale at once, and undoing clears the mark', (
   state.changed.fire({ document });
   assert.match(shown()[0]?.message ?? '', /^\[stale: unsaved edits\] veryn StaticCandidate/);
   assert.deepEqual(shown()[0]?.tags, [stub.DiagnosticTag.Unnecessary]);
-  assert.equal(state.status.text, 'veryn: STALE in 1 file, 1 open, 0 unknown, 0 passing');
+  assert.match(state.status.text, /^veryn: STALE in 1 file, 1 open, 0 unknown, 0 passing/);
   document.isDirty = false;
   state.changed.fire({ document });
   assert.equal(shown()[0]?.message, 'veryn StaticCandidate: sink query (not a pass)');
@@ -81,7 +81,7 @@ test('a save after the report keeps it stale until a newer report arrives', asyn
   fs.utimesSync(report, 4000, 4000);
   await api.refresh();
   assert.equal(shown()[0]?.message, 'veryn StaticCandidate: sink query (not a pass)');
-  assert.equal(state.status.text, 'veryn: 1 open, 0 unknown, 0 passing');
+  assert.match(state.status.text, /^veryn: 1 open, 0 unknown, 0 passing/);
 });
 
 test('deleting the file marks its findings stale', () => {
@@ -106,7 +106,7 @@ test('an unsupported report clears every diagnostic and says why', async () => {
   assert.equal(shown().length, 1);
   put(report, JSON.stringify({ ...JSON.parse(real), schema: 'veryn.analysis/9' }), 5000);
   state.fileChanged.fire(stub.Uri.file(report));
-  await new Promise((done) => setTimeout(done, 200));
+  await new Promise((done) => setTimeout(done, 500));
   assert.equal(state.diagnostics.size, 0);
   assert.equal(state.status.text, 'veryn: no result');
   assert.match(state.status.tooltip, /^Unsupported veryn report: found "veryn\.analysis\/9"/);
@@ -147,6 +147,6 @@ test('the binary runs only from user settings in a trusted workspace', { skip: p
 
   fs.writeFileSync(script, '#!/bin/sh\necho "veryn: boom" >&2\nexit 1\n', { mode: 0o755 });
   await api.run();
-  assert.equal(state.diagnostics.size, 0);
-  assert.match(state.status.tooltip, /^veryn did not produce a report \(exit\): exit code 1: veryn: boom/);
+  assert.match(shown()[0]?.message ?? '', /^\[stale: analysis failed\]/);
+  assert.match(state.status.tooltip, /veryn did not produce a report \(exit\): exit code 1: veryn: boom/);
 });

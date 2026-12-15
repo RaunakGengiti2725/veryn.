@@ -30,10 +30,13 @@ export class Range {
 }
 
 export class Uri {
-  readonly scheme = 'file';
-  private constructor(readonly fsPath: string) {}
+  private constructor(readonly scheme: string, readonly fsPath: string) {}
   static file(fsPath: string): Uri {
-    return new Uri(fsPath);
+    return new Uri('file', fsPath);
+  }
+  /** Test helper: the same path under another scheme, like a source-control view of a file. */
+  static other(scheme: string, fsPath: string): Uri {
+    return new Uri(scheme, fsPath);
   }
 }
 
@@ -95,6 +98,8 @@ export const state = {
   saved: new Emitter<Document>(),
   fileChanged: new Emitter<Uri>(),
   fileDeleted: new Emitter<Uri>(),
+  windowState: new Emitter<{ focused: boolean }>(),
+  foldersChanged: new Emitter<void>(),
 };
 
 export const languages = {
@@ -113,6 +118,8 @@ export const window = {
   createStatusBarItem: () => state.status,
   createOutputChannel: () => ({ appendLine: (line: string) => void state.log.push(line), dispose: () => {} }),
   showWarningMessage: async (text: string) => void state.warnings.push(text),
+  onDidChangeWindowState: state.windowState.event,
+  onDidChangeActiveTextEditor: () => ({ dispose: () => {} }),
 };
 
 export const commands = {
@@ -147,4 +154,5 @@ export const workspace = {
   onDidChangeTextDocument: state.changed.event,
   onDidSaveTextDocument: state.saved.event,
   onDidChangeConfiguration: () => ({ dispose: () => {} }),
+  onDidChangeWorkspaceFolders: state.foldersChanged.event,
 };

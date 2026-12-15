@@ -36,8 +36,18 @@ export interface Finding {
 }
 
 export type Parsed =
-  | { ok: true; schema: string; findings: Finding[]; notes: string[] }
-  | { ok: false; message: string };
+  | {
+      ok: true;
+      schema: string;
+      findings: Finding[];
+      /** Things worth knowing that do not make the result incomplete. */
+      notes: string[];
+      /** Reasons why the findings do not cover everything: refused entries, parts that were not analysed. */
+      incomplete: string[];
+      /** Results left out because of `MAX_FINDINGS`. Passing ones are left out first. */
+      hidden: { open: number; passing: number };
+    }
+  | { ok: false; message: string; unsupported?: true };
 
 type Json = unknown;
 type Obj = Record<string, Json>;
@@ -72,11 +82,12 @@ function strs(v: Json): string[] {
  * plain relative path. Same rules as the analyzer's repository paths, plus
  * Windows drive prefixes.
  */
-export function pathProblem(p: Json): string | undefined {
+export function pathProblem(p: Json, windows = process.platform === 'win32'): string | undefined {
   if (typeof p !== 'string' || p === '') return 'not a path';
   if (p.length > MAX_TEXT || clean(p) !== p) return 'unusual characters or length';
   if (p.includes('\\')) return 'backslash';
-  if (p.startsWith('/') || /^[A-Za-z]:/.test(p)) return 'absolute path';
+  // Elsewhere `a:b.ts` is an ordinary file name, and the analyzer reports it as written.
+  if (p.startsWith('/') || (windows && /^[A-Za-z]:/.test(p))) return 'absolute path';
   for (const segment of p.split('/')) {
     if (segment === '..') return 'leaves the workspace';
     if (segment === '' || segment === '.') return 'not a canonical path';
@@ -131,47 +142,92 @@ export function verdict(state: Json): Verdict {
   return { ...none, label: `Unrecognised result ${resolved}` };
 }
 
+const plural = (n: number, one: string, many: string): string => `${n} ${n === 1 ? one : many}`;
+
+/** Shows the first few names of a list and counts the rest. */
+function some(names: string[]): string {
+  const more = names.length > 5 ? ` and ${names.length - 5} more` : '';
+  return names.slice(0, 5).join(', ') + more;
+}
+
 class Collector {
-  readonly findings: Finding[] = [];
   readonly notes: string[] = [];
+  readonly incomplete: string[] = [];
+  /** Paths the shared route produced a report for. */
+  readonly shared = new Set<string>();
+  /** Paths that are counted in a note and get no diagnostic of their own. */
+  readonly quiet = new Set<string>();
+  private readonly open: [number, Finding][] = [];
+  private readonly passing: [number, Finding][] = [];
+  private readonly hidden = { open: 0, passing: 0 };
   private readonly seen = new Set<string>();
-  private readonly open = new Set<string>();
+  private readonly openPaths = new Set<string>();
+  private readonly later: { where: string; path: Json; label: string; unlessShared: boolean }[] = [];
+  private order = 0;
   private refused = 0;
-  private overflow = 0;
+  private repeats = 0;
+
+  /** `ignore` is the report file itself, which must never be reported. */
+  constructor(readonly ignore: string | undefined) {}
 
   add(f: Finding): void {
-    const key = JSON.stringify([f.path, f.line, f.column, f.label, f.subject, f.id]);
-    if (this.seen.has(key)) return;
-    this.seen.add(key);
-    if (this.findings.length >= MAX_FINDINGS) {
-      this.overflow += 1;
+    if (f.path === this.ignore) return;
+    const key = JSON.stringify([f.path, f.line, f.column, f.located, f.label, f.subject, f.id]);
+    if (this.seen.has(key)) {
+      this.repeats += 1;
       return;
     }
-    this.findings.push(f);
-    if (!f.passing) this.open.add(f.path);
+    this.seen.add(key);
+    if (!f.passing) this.openPaths.add(f.path);
+    const list = f.passing ? this.passing : this.open;
+    if (list.length >= MAX_FINDINGS) this.hidden[f.passing ? 'passing' : 'open'] += 1;
+    else list.push([this.order++, f]);
   }
 
   refuse(where: string, why: string): void {
     this.refused += 1;
-    if (this.refused <= MAX_NOTES) this.notes.push(`Refused ${where}: ${why}`);
+    if (this.refused <= MAX_NOTES) this.gap(`Refused ${where}: ${why}`);
   }
 
-  note(text: string): void {
-    this.notes.push(text);
+  /** Records one reason why the result is incomplete, once. */
+  gap(text: string): void {
+    if (!this.incomplete.includes(text)) this.incomplete.push(text);
   }
 
-  finish(): void {
-    if (this.refused > MAX_NOTES) {
-      this.notes.push(`Refused ${this.refused - MAX_NOTES} further entries`);
+  /**
+   * A whole-file gap that is only worth a diagnostic when nothing else that
+   * is not a pass was reported for the file.
+   */
+  gapUnlessOpen(where: string, path: Json, label: string, unlessShared = false): void {
+    this.later.push({ where, path, label, unlessShared });
+  }
+
+  finish(): { findings: Finding[]; hidden: { open: number; passing: number } } {
+    for (const g of this.later) {
+      const known = typeof g.path === 'string';
+      if (known && (this.openPaths.has(g.path as string) || this.quiet.has(g.path as string))) continue;
+      if (known && g.unlessShared && this.shared.has(g.path as string)) continue;
+      unknown(this, g.where, g.path, g.label, 'whole file', true);
     }
-    if (this.overflow > 0) {
-      this.notes.push(`${this.overflow} entries beyond the first ${MAX_FINDINGS} are not shown`);
+    if (this.refused > MAX_NOTES) this.gap(`Refused ${this.refused - MAX_NOTES} further entries`);
+    if (this.repeats) this.notes.push(`${plural(this.repeats, 'repeated entry was', 'repeated entries were')} merged`);
+    // Non-passes fill the list first; passing results take what room is left.
+    const room = MAX_FINDINGS - this.open.length;
+    this.hidden.passing += Math.max(this.passing.length - room, 0);
+    const kept = [...this.open, ...this.passing.slice(0, Math.max(room, 0))].sort((a, b) => a[0] - b[0]);
+    if (this.hidden.open) {
+      this.gap(`${plural(this.hidden.open, 'result that is not a pass is', 'results that are not passes are')} not shown`);
     }
+    return { findings: kept.map(([, f]) => f), hidden: this.hidden };
   }
+}
 
-  /** True when the file already has a finding that is not a pass. */
-  hasOpen(path: string): boolean {
-    return this.open.has(path);
+/** Compact JSON of a report value. Serialising a very deeply nested value can fail. */
+function shown(v: Json): string {
+  try {
+    return clean(JSON.stringify(v));
+  } catch {
+    return '(too deeply nested to show)';
   }
 }
 
@@ -191,7 +247,7 @@ function evidenceLines(o: Obj): string[] {
     out.push(`${str(e['class']) ?? '?'} from checker ${str(e['checker']) ?? '?'}`);
     const assumptions = strs(e['assumptions']);
     if (assumptions.length) out.push(`assumes ${assumptions.join(', ')}`);
-    if (obj(e['bounds'])) out.push(`within bounds ${clean(JSON.stringify(e['bounds']))}`);
+    if (obj(e['bounds'])) out.push(`within bounds ${shown(e['bounds'])}`);
     for (const raw of arr(e['fact_origins'])) {
       const f = obj(raw);
       if (f) out.push(`fact ${str(f['fact']) ?? '?'} from ${str(f['at']) ?? '?'}`);
@@ -239,27 +295,15 @@ function fixFor(v: Verdict, o: Obj, at: string): string {
 
 const NO_FIX_UNKNOWN = 'None: this is not a pass. Resolve the named reason, then run veryn again.';
 
-function unknownAt(c: Collector, where: string, at: Json, label: string, subject: string): void {
-  const loc = parseAt(at);
-  if (typeof loc === 'string') return c.refuse(where, loc);
-  c.add({ ...loc, located: true, label, passing: false, unknown: true, subject, evidence: [], fix: NO_FIX_UNKNOWN });
-}
-
-function fileLevel(c: Collector, where: string, path: Json, label: string, subject: string): void {
-  const problem = pathProblem(path);
-  if (problem) return c.refuse(where, problem);
-  c.add({
-    path: path as string,
-    line: 1,
-    column: 1,
-    located: false,
-    label,
-    passing: false,
-    unknown: true,
-    subject,
-    evidence: [],
-    fix: NO_FIX_UNKNOWN,
-  });
+/**
+ * Adds a result that could not be decided. `place` is a `path:line:column`
+ * position, or a bare path when `wholeFile` is set.
+ */
+function unknown(c: Collector, where: string, place: Json, label: string, subject: string, wholeFile = false): void {
+  const problem = wholeFile ? pathProblem(place) : undefined;
+  const loc = wholeFile ? { path: place as string, line: 1, column: 1 } : parseAt(place);
+  if (problem || typeof loc === 'string') return c.refuse(where, problem ?? (loc as string));
+  c.add({ ...loc, located: !wholeFile, label, passing: false, unknown: true, subject, evidence: [], fix: NO_FIX_UNKNOWN });
 }
 
 /** Reads one deep report. Returns a message when its shape is not usable. */
@@ -294,29 +338,50 @@ function deep(c: Collector, report: Obj, where: string): string | undefined {
     if (!u) return c.refuse(at, 'not an object');
     const label = `Unknown(${str(u['cause']) ?? 'no cause recorded'})`;
     const fn = str(obj(u['function'])?.['qualified_symbol']);
-    const subject = fn ? `in ${fn}` : 'observation';
-    if (u['at'] === null || u['at'] === undefined) fileLevel(c, at, u['path'], label, subject);
-    else unknownAt(c, at, u['at'], label, subject);
+    const whole = u['at'] === null || u['at'] === undefined;
+    unknown(c, at, whole ? u['path'] : u['at'], label, fn ? `in ${fn}` : 'observation', whole);
   });
   arr(coverage['unmodeled_sinks']).forEach((raw, i) => {
     const s = obj(raw);
     const hint = str(obj(s?.['site'])?.['callee_hint']) ?? '';
-    unknownAt(c, `${where}coverage.unmodeled_sinks[${i}]`, s?.['at'], 'UnmodeledSink', `sink ${hint}`.trim());
+    unknown(c, `${where}coverage.unmodeled_sinks[${i}]`, s?.['at'], 'UnmodeledSink', `sink ${hint}`.trim());
+  });
+
+  // Functions whose analysis was partial or unknown, gathered into one gap per file.
+  const partial = new Map<Json, Set<string>>();
+  const record = (at: string, key: Json, coverage: string): void => {
+    const k = obj(key);
+    const path = k?.['repo_path'];
+    if (pathProblem(path)) return c.refuse(at, pathProblem(path) as string);
+    const names = partial.get(path) ?? new Set<string>();
+    partial.set(path, names.add(`${str(k?.['qualified_symbol']) ?? '?'} (${coverage})`));
+  };
+  arr(report['functions']).forEach((raw, i) => {
+    const f = obj(raw);
+    if (f?.['coverage'] !== 'Complete') record(`${where}functions[${i}]`, f?.['key'], str(f?.['coverage']) ?? 'not stated');
+  });
+  arr(coverage['unknown_functions']).forEach((raw, i) => record(`${where}coverage.unknown_functions[${i}]`, raw, 'Unknown'));
+  for (const [path, names] of partial) {
+    unknown(c, `${where}functions`, path, `CoverageGap(functions not fully analysed: ${some([...names])})`, 'whole file', true);
+  }
+
+  const excluded = strs(coverage['excluded_dirs']);
+  if (excluded.length) c.gap(`Excluded directories were not analysed: ${some(excluded)}`);
+  arr(coverage['skipped_files']).forEach((raw, i) => {
+    const s = obj(raw);
+    const label = `CoverageGap(skipped: ${str(s?.['reason']) ?? 'no reason recorded'})`;
+    c.gapUnlessOpen(`${where}coverage.skipped_files[${i}]`, s?.['path'], label, true);
   });
   return undefined;
 }
 
-/** File-level gaps wait until the end so they do not repeat a located finding. */
-type Gap = { where: string; path: Json; label: string };
-
 function project(c: Collector, report: Obj): string | undefined {
-  const gaps: Gap[] = [];
   const analysis = report['analysis'];
   if (obj(analysis)) {
     const problem = deep(c, obj(analysis) as Obj, 'analysis.');
     if (problem) return problem;
   } else if (analysis === null) {
-    c.note(`No deep analysis in this report (policy status: ${str(report['policy_status']) ?? 'not stated'})`);
+    c.gap(`No deep analysis in this report (policy status: ${str(report['policy_status']) ?? 'not stated'})`);
   } else {
     return 'analysis is neither a report nor null';
   }
@@ -331,12 +396,14 @@ function project(c: Collector, report: Obj): string | undefined {
     const problem = inner ? deep(c, inner, `${where}.`) : undefined;
     if (!inner || problem) {
       const why = problem ?? `shared analysis failed: ${str(file['failure']) ?? 'no reason recorded'}`;
-      fileLevel(c, where, path, `Unknown(${why})`, 'whole file');
+      unknown(c, where, path, `Unknown(${why})`, 'whole file', true);
+    } else {
+      c.shared.add(path);
     }
     arr(file['unmatched']).forEach((raw, i) => {
       const u = obj(raw);
       const causes = strs(u?.['causes']).join(', ') || 'no cause recorded';
-      unknownAt(c, `${where}.unmatched[${i}]`, u?.['at'], `Unknown(${causes})`, `call ${str(u?.['callee']) ?? ''}`.trim());
+      unknown(c, `${where}.unmatched[${i}]`, u?.['at'], `Unknown(${causes})`, `call ${str(u?.['callee']) ?? ''}`.trim());
     });
   }
   arr(report['syntax_sinks']).forEach((raw, i) => {
@@ -344,30 +411,63 @@ function project(c: Collector, report: Obj): string | undefined {
     const v = verdict(s?.['state']);
     // A syntax observation is never a verification result, so it cannot pass.
     const label = v.unknown ? v.label : 'Unknown(unrecognised syntax state)';
-    unknownAt(c, `syntax_sinks[${i}]`, s?.['at'], label, `call ${str(s?.['callee']) ?? ''}`.trim());
+    unknown(c, `syntax_sinks[${i}]`, s?.['at'], label, `call ${str(s?.['callee']) ?? ''}`.trim());
   });
-  arr(obj(report['coverage'])?.['files']).forEach((raw, i) => {
+  const guards = arr(report['syntax_guards']).length;
+  if (guards) c.notes.push(`${plural(guards, 'guard call', 'guard calls')} seen by syntax only: not a proof of anything`);
+
+  // A missing coverage section, or a missing field in it, counts as not complete.
+  const coverage = obj(report['coverage']) ?? {};
+  if (coverage['enumeration_complete'] !== true || coverage['lower_bound'] !== false) {
+    c.gap('Counts are a lower bound: the list of files and sinks is not complete');
+  }
+  if (coverage['matching_available'] !== true) {
+    c.gap('No policy was available, so calls were not matched against requirements');
+  }
+  const missed = coverage['unanalyzed_sink_sites'];
+  if (typeof missed !== 'number') c.gap('The number of sink sites that were not analysed is not stated');
+  else if (missed > 0) c.gap(`${plural(missed, 'sink site was', 'sink sites were')} not analysed`);
+  const excluded = strs(coverage['excluded_dirs']);
+  if (excluded.length) c.gap(`Excluded directories were not analysed: ${some(excluded)}`);
+
+  // Files that are not source code are counted, not flagged one by one.
+  const nonSource = Object.keys(obj(coverage['non_source']) ?? {});
+  const unknownLanguage: string[] = [];
+  arr(coverage['files']).forEach((raw, i) => {
     const row = obj(raw);
     if (!row) return c.refuse(`coverage.files[${i}]`, 'not an object');
     arr(row['diagnostics']).forEach((raw, j) => {
       const d = obj(raw);
       const label = `Unknown(${str(d?.['cause']) ?? 'no cause recorded'})`;
-      unknownAt(c, `coverage.files[${i}].diagnostics[${j}]`, d?.['at'], label, 'observation');
+      unknown(c, `coverage.files[${i}].diagnostics[${j}]`, d?.['at'], label, 'observation');
     });
     const status = str(row['status']) ?? 'not stated';
-    if (status !== 'indexed') {
-      const causes = strs(row['causes']).join(', ') || 'no cause recorded';
-      gaps.push({ where: `coverage.files[${i}]`, path: row['path'], label: `CoverageGap(${status}: ${causes})` });
+    const causes = strs(row['causes']);
+    const where = `coverage.files[${i}]`;
+    if (status === 'skipped' && causes.join() === 'unknown_language' && !pathProblem(row['path'])) {
+      if (row['path'] !== c.ignore) unknownLanguage.push(row['path'] as string);
+    } else if (status !== 'indexed') {
+      c.gapUnlessOpen(where, row['path'], `CoverageGap(${status}: ${causes.join(', ') || 'no cause recorded'})`);
+    }
+    const sinks = row['unanalyzed_sink_sites'];
+    if (typeof sinks === 'number' && sinks > 0) {
+      c.gapUnlessOpen(where, row['path'], `CoverageGap(${plural(sinks, 'sink site', 'sink sites')} not analysed)`);
     }
   });
-  for (const g of gaps) {
-    if (typeof g.path !== 'string' || !c.hasOpen(g.path)) fileLevel(c, g.where, g.path, g.label, 'whole file');
+  for (const path of [...nonSource, ...unknownLanguage]) c.quiet.add(path);
+  if (unknownLanguage.length) {
+    c.notes.push(`${plural(unknownLanguage.length, 'file of unknown language was', 'files of unknown language were')} skipped: ${some(unknownLanguage)}`);
   }
+  if (nonSource.length) c.notes.push(`${plural(nonSource.length, 'non-source file was', 'non-source files were')} not analysed`);
   return undefined;
 }
 
-/** Parses report text. A report with an unsupported schema yields one message and no findings. */
-export function parseReport(text: string): Parsed {
+/**
+ * Parses report text. A report with an unsupported schema yields one message
+ * and no findings. `ignore` is the report's own path, when it lies in the
+ * analysed folder.
+ */
+export function parseReport(text: string, ignore?: string): Parsed {
   if (text.length > MAX_REPORT_BYTES) return { ok: false, message: 'The veryn report is too large to read.' };
   let root: Obj | undefined;
   try {
@@ -381,26 +481,18 @@ export function parseReport(text: string): Parsed {
     const got = typeof schema === 'string' ? `"${clean(schema)}"` : 'no schema';
     return {
       ok: false,
+      unsupported: true,
       message: `Unsupported veryn report: found ${got}, this extension reads ${SUPPORTED_SCHEMAS.join(' and ')}.`,
     };
   }
-  const c = new Collector();
+  const c = new Collector(ignore);
   let problem: string | undefined;
   if (schema === 'veryn.analysis/0') {
     problem = deep(c, root, '');
-    if (!problem) {
-      arr(obj(root['coverage'])?.['skipped_files']).forEach((raw, i) => {
-        const s = obj(raw);
-        const path = s?.['path'];
-        if (typeof path === 'string' && c.hasOpen(path)) return;
-        const label = `CoverageGap(skipped: ${str(s?.['reason']) ?? 'no reason recorded'})`;
-        fileLevel(c, `coverage.skipped_files[${i}]`, path, label, 'whole file');
-      });
-    }
+    if (!arr(obj(root['coverage'])?.['files']).length) c.gap('The report lists no analysed files');
   } else {
     problem = project(c, root);
   }
   if (problem) return { ok: false, message: `The veryn report is malformed: ${problem}.` };
-  c.finish();
-  return { ok: true, schema, findings: c.findings, notes: c.notes };
+  return { ok: true, schema, notes: c.notes, incomplete: c.incomplete, ...c.finish() };
 }

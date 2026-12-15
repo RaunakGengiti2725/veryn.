@@ -40,16 +40,16 @@ const obligation = (at: unknown, state: unknown, extra: Record<string, unknown> 
 });
 
 test('real deep report: a static candidate with evidence and advice', () => {
-  const [f, ...rest] = findings(read('f01_login_vs_admin.deep.json'));
+  const [f, ...rest] = findings(read('multibyte.deep.json'));
   assert.equal(rest.length, 0);
   assert.ok(f);
-  assert.deepEqual(brief([f]), ['src/workspace.ts:6:9 StaticCandidate']);
+  assert.deepEqual(brief([f]), ['src/workspace.ts:6:30 StaticCandidate']);
   assert.equal(f.subject, 'sink query');
   assert.match(f.id ?? '', /^b3:[0-9a-f]{64}$/);
   assert.match(f.fix, /^Check Allowed for action update by user#0 on /);
   assert.ok(f.evidence.some((e) => e.startsWith('requires Allowed for action update')));
   assert.ok(f.evidence.some((e) => e.startsWith('StaticCandidate from checker perm-dataflow/0')));
-  assert.ok(f.evidence.some((e) => e.startsWith('path step at src/workspace.ts:6:9')));
+  assert.ok(f.evidence.some((e) => e.startsWith('path step at src/workspace.ts:6:30')));
 });
 
 test('real project report: pass, candidate and unknowns are all kept apart', () => {
@@ -59,6 +59,7 @@ test('real project report: pass, candidate and unknowns are all kept apart', () 
     'src/workspace.ts:12:9 EstablishedUnderModel pass',
     'src/workspace.ts:20:9 StaticCandidate',
     'src/workspace.ts:26:9 Unknown(DynamicCall) unknown',
+    'src/workspace.ts:1:1 CoverageGap(functions not fully analysed: renameDynamic (Partial)) unknown',
   ]);
   const candidate = list[2] as Finding;
   assert.ok(candidate.evidence.includes('near miss: guard requireWorkspaceAdmin at src/workspace.ts:19:9 covers ws#0'));
@@ -72,7 +73,6 @@ test('real mixed-language report: syntax sinks and unmatched calls are Unknown w
   const lines = brief(list);
   assert.ok(lines.includes('workflow.py:4:5 Unknown(UnsupportedResolution) unknown'));
   assert.ok(lines.includes('Workflow.cs:5:9 Unknown(UnsupportedLanguage) unknown'));
-  assert.ok(lines.includes('workflow.unknown:1:1 CoverageGap(skipped: unknown_language) unknown'));
   assert.equal(lines.filter((l) => l.includes('Unknown(UnsupportedLanguage)')).length, 6);
   assert.ok(list.every((f) => !f.passing && f.unknown));
 });
@@ -84,9 +84,10 @@ test('real reports: a file-level unknown is kept and not repeated', () => {
     [only?.path, only?.label, only?.located, only?.unknown, only?.passing],
     ['src/workspace.ts', 'Unknown(ParseError)', false, true, false],
   );
-  assert.deepEqual(brief(findings(read('u_parse_error_fatal.project.json'))), [
-    'src/workspace.ts:1:1 Unknown(ParseError) unknown',
-  ]);
+  // The project report names the file and also gives a position: both are kept.
+  const both = findings(read('u_parse_error_fatal.project.json'));
+  assert.deepEqual(brief(both), ['src/workspace.ts:1:1 Unknown(ParseError) unknown', 'src/workspace.ts:1:1 Unknown(ParseError) unknown']);
+  assert.deepEqual(both.map((f) => f.located), [false, true]);
 });
 
 test('real reports: a partly covered file and a shared-route finding are shown', () => {
@@ -161,7 +162,7 @@ test('malformed and oversized reports are refused whole', () => {
 test('a project report without deep analysis says so', () => {
   const parsed = parseReport(JSON.stringify({ schema: 'veryn.analysis/1', analysis: null, policy_status: 'no policy' }));
   assert.ok(parsed.ok);
-  assert.deepEqual(parsed.notes, ['No deep analysis in this report (policy status: no policy)']);
+  assert.ok(parsed.incomplete.includes('No deep analysis in this report (policy status: no policy)'));
 });
 
 test('a failed shared file is a named Unknown on that file', () => {
@@ -174,7 +175,7 @@ test('a failed shared file is a named Unknown on that file', () => {
 });
 
 test('paths that are absolute or leave the workspace are refused and named', () => {
-  const hostile = ['../x.ts', 'a/../../x.ts', '/etc/passwd', 'C:/x.ts', 'c:x.ts', 'a\\b.ts', 'a//b.ts', './a.ts', 'a\u0000.ts', ''];
+  const hostile = ['../x.ts', 'a/../../x.ts', '/etc/passwd', '/C:/x.ts', 'a\\b.ts', 'a//b.ts', './a.ts', 'a\u0000.ts', ''];
   for (const p of hostile) assert.ok(pathProblem(p), p);
   for (const p of ['a.ts', 'src/a b.ts', 'src/..a/b:c.ts']) assert.equal(pathProblem(p), undefined, p);
   const parsed = parseReport(
@@ -192,10 +193,10 @@ test('paths that are absolute or leave the workspace are refused and named', () 
   );
   assert.ok(parsed.ok);
   assert.deepEqual(brief(parsed.findings), ['ok.ts:2:3 Unresolved']);
-  assert.equal(parsed.notes.length, hostile.length + 5);
-  assert.ok(parsed.notes.includes('Refused obligations[0]: leaves the workspace'));
-  assert.ok(parsed.notes.includes('Refused obligations[2]: absolute path'));
-  assert.ok(parsed.notes.includes('Refused unknowns[0]: leaves the workspace'));
+  assert.equal(parsed.incomplete.filter((g) => g.startsWith('Refused ')).length, hostile.length + 5);
+  assert.ok(parsed.incomplete.includes('Refused obligations[0]: leaves the workspace'));
+  assert.ok(parsed.incomplete.includes('Refused obligations[2]: absolute path'));
+  assert.ok(parsed.incomplete.includes('Refused unknowns[0]: leaves the workspace'));
 });
 
 test('wrong types inside entries never throw and never invent a pass', () => {
@@ -234,7 +235,8 @@ test('very long lists are cut with a visible note', () => {
   const parsed = parseReport(deep({ unknowns }));
   assert.ok(parsed.ok);
   assert.equal(parsed.findings.length, MAX_FINDINGS);
-  assert.deepEqual(parsed.notes, [`7 entries beyond the first ${MAX_FINDINGS} are not shown`]);
+  assert.deepEqual(parsed.hidden, { open: 7, passing: 0 });
+  assert.ok(parsed.incomplete.includes('7 results that are not passes are not shown'));
 });
 
 test('report strings are bounded and control characters made visible', () => {

@@ -6,6 +6,8 @@ if (mode === 'ok') {
   process.stderr.write('veryn: no policy.toml');
   process.exitCode = 3;
 } else if (mode === 'hang') {
+  // The optional argument is a file to record the process id in.
+  if (rest[0]) require('node:fs').writeFileSync(rest[0], String(process.pid));
   setInterval(() => {}, 1000);
 } else if (mode === 'big') {
   const block = 'x'.repeat(64 * 1024);
