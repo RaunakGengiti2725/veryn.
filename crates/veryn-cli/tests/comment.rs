@@ -1278,3 +1278,159 @@ fn comment_every_bidi_format_char_is_space() {
     assert_eq!(out.lines().next(), Some(MARKER));
     assert_eq!(out.matches(MARKER).count(), 1);
 }
+
+#[test]
+fn comment_map_url_section() {
+    let doc = diff_doc(
+        true,
+        true,
+        false,
+        vec![entry_json(
+            "lost",
+            "b3:map1",
+            "save",
+            state_json("EstablishedUnderModel", &[], "src/a.ts:1:1", &[]),
+            state_json("StaticCandidate", &[], "src/a.ts:1:1", &[]),
+        )],
+    );
+    let tmp = TempDir::new("map_url_section");
+    let path = tmp.write("diff.json", &serde_json::to_vec(&doc).unwrap());
+    let url = "https://example.invalid/runs/7/artifacts/map";
+
+    let with_flag = veryn(&["comment", path.to_str().unwrap(), "--map-url", url]);
+    assert_eq!(
+        with_flag.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&with_flag.stderr)
+    );
+    assert!(with_flag.stderr.is_empty());
+    let out = String::from_utf8(with_flag.stdout).expect("valid UTF-8 stdout");
+
+    let expected_block = format!(
+        "\n### Map\n\n[WhyFlow 3D map]({url})\nThe map shows the same two reports; it is not extra evidence.\n"
+    );
+    assert_eq!(out.matches(&expected_block).count(), 1, "output:\n{out}");
+
+    let counts_pos = out.find("### Counts").expect("Counts section");
+    let map_pos = out.find("### Map").expect("Map section");
+    let delta_pos = out
+        .find("### Behavior delta")
+        .expect("Behavior delta section");
+    assert!(counts_pos < map_pos && map_pos < delta_pos);
+    assert_eq!(out.lines().next(), Some(MARKER));
+    assert_eq!(out.matches(MARKER).count(), 1);
+
+    let without_flag = run_comment_json("map_url_without_flag", &doc);
+    assert!(!without_flag.contains("### Map"));
+    assert_eq!(without_flag, out.replacen(&expected_block, "", 1));
+}
+
+#[test]
+fn comment_map_url_rejects_unsafe() {
+    let doc = diff_doc(true, true, false, vec![]);
+    let tmp = TempDir::new("map_url_rejects");
+    let path = tmp.write("diff.json", &serde_json::to_vec(&doc).unwrap());
+
+    let too_long = format!("https://example.invalid/{}", "a".repeat(1977));
+    assert_eq!(too_long.len(), 2001);
+    let exact_max = format!("https://example.invalid/{}", "a".repeat(1976));
+    assert_eq!(exact_max.len(), 2000);
+
+    let bad_urls = [
+        "http://example.invalid/x",
+        "ftp://example.invalid/x",
+        "https://",
+        "https://example.invalid/a b",
+        "https://example.invalid/a)b",
+        "https://example.invalid/[x]",
+        "https://example.invalid/<x>",
+        "https://example.invalid/`x`",
+        "https://example.invalid/\"x",
+        "https://example.invalid/a\nb",
+        "https://example.invalid/é",
+        "https://example.invalid/a\\b",
+        "https://example.invalid/a'b",
+        "https://example.invalid/a*b",
+        "https://example.invalid/a|b",
+        too_long.as_str(),
+    ];
+
+    for (idx, bad) in bad_urls.iter().enumerate() {
+        let out_file = tmp.0.join(format!("should-not-exist-{idx}.md"));
+        let res = veryn(&[
+            "comment",
+            path.to_str().unwrap(),
+            "--out",
+            out_file.to_str().unwrap(),
+            "--map-url",
+            bad,
+        ]);
+        assert_eq!(res.status.code(), Some(64), "expected 64 for {bad:?}");
+        assert!(res.stdout.is_empty(), "expected empty stdout for {bad:?}");
+        assert!(
+            !out_file.exists(),
+            "expected no --out file created for {bad:?}"
+        );
+    }
+
+    let ok = veryn(&["comment", path.to_str().unwrap(), "--map-url", &exact_max]);
+    assert_eq!(
+        ok.status.code(),
+        Some(0),
+        "expected 0 for 2000-byte URL, stderr: {}",
+        String::from_utf8_lossy(&ok.stderr)
+    );
+    assert!(ok.stderr.is_empty());
+    let ok_out = String::from_utf8(ok.stdout).expect("valid UTF-8 stdout");
+    assert!(ok_out.contains(&format!("[WhyFlow 3D map]({exact_max})")));
+}
+
+#[test]
+fn comment_map_url_flag_order() {
+    let doc = diff_doc(true, true, false, vec![]);
+    let tmp = TempDir::new("map_url_order");
+    let path = tmp.write("diff.json", &serde_json::to_vec(&doc).unwrap());
+    let url = "https://example.invalid/runs/7/artifacts/map";
+    let out_a = tmp.0.join("a.md");
+    let out_b = tmp.0.join("b.md");
+
+    let first = veryn(&[
+        "comment",
+        path.to_str().unwrap(),
+        "--out",
+        out_a.to_str().unwrap(),
+        "--map-url",
+        url,
+    ]);
+    assert_eq!(first.status.code(), Some(0));
+    assert!(first.stdout.is_empty());
+
+    let second = veryn(&[
+        "comment",
+        path.to_str().unwrap(),
+        "--map-url",
+        url,
+        "--out",
+        out_b.to_str().unwrap(),
+    ]);
+    assert_eq!(second.status.code(), Some(0));
+    assert!(second.stdout.is_empty());
+
+    assert_eq!(fs::read(&out_a).unwrap(), fs::read(&out_b).unwrap());
+
+    let dup = veryn(&[
+        "comment",
+        path.to_str().unwrap(),
+        "--map-url",
+        url,
+        "--map-url",
+        url,
+    ]);
+    assert_eq!(dup.status.code(), Some(64));
+    assert!(dup.stdout.is_empty());
+
+    let missing = veryn(&["comment", path.to_str().unwrap(), "--map-url"]);
+    assert_eq!(missing.status.code(), Some(64));
+    assert!(missing.stdout.is_empty());
+}

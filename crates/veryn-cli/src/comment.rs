@@ -12,7 +12,7 @@ use std::{
     process::ExitCode,
 };
 
-pub const USAGE: &str = "usage: veryn comment <diff.json> [--out <path>]";
+pub const USAGE: &str = "usage: veryn comment <diff.json> [--out <path>] [--map-url <url>]";
 
 const SCHEMA: &str = "veryn.diff/0";
 const MARKER: &str = "<!-- veryn-comment v1 -->";
@@ -169,13 +169,46 @@ impl DiffDoc {
     }
 }
 
+const MAX_MAP_URL_BYTES: usize = 2_000;
+
 struct Options<'a> {
     input: &'a Path,
     out: Option<&'a Path>,
+    map_url: Option<&'a str>,
 }
 
 fn non_flag_path(arg: &OsString) -> Option<&Path> {
     (!arg.is_empty() && !arg.as_encoded_bytes().starts_with(b"-")).then(|| Path::new(arg))
+}
+
+fn map_url_ok(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("https://") else {
+        return false;
+    };
+    !rest.is_empty()
+        && url.len() <= MAX_MAP_URL_BYTES
+        && rest.bytes().all(|b| {
+            b.is_ascii_alphanumeric()
+                || matches!(
+                    b,
+                    b'-' | b'.'
+                        | b'_'
+                        | b'~'
+                        | b':'
+                        | b'/'
+                        | b'?'
+                        | b'#'
+                        | b'@'
+                        | b'!'
+                        | b'$'
+                        | b'&'
+                        | b'+'
+                        | b','
+                        | b';'
+                        | b'='
+                        | b'%'
+                )
+        })
 }
 
 fn parse_args(args: &[OsString]) -> Option<Options<'_>> {
@@ -183,12 +216,36 @@ fn parse_args(args: &[OsString]) -> Option<Options<'_>> {
         return None;
     };
     let input = non_flag_path(input)?;
-    let out = match rest {
-        [] => None,
-        [flag, path] if flag == "--out" => Some(non_flag_path(path)?),
-        _ => return None,
-    };
-    Some(Options { input, out })
+    let mut out = None;
+    let mut map_url = None;
+    let mut i = 0;
+    while i < rest.len() {
+        let flag = &rest[i];
+        let val = rest.get(i + 1)?;
+        if flag == "--out" {
+            if out.is_some() {
+                return None;
+            }
+            out = Some(non_flag_path(val)?);
+        } else if flag == "--map-url" {
+            if map_url.is_some() {
+                return None;
+            }
+            let url = val.to_str()?;
+            if !map_url_ok(url) {
+                return None;
+            }
+            map_url = Some(url);
+        } else {
+            return None;
+        }
+        i += 2;
+    }
+    Some(Options {
+        input,
+        out,
+        map_url,
+    })
 }
 
 /// Runs `veryn comment`. `args` excludes the leading `comment`.
@@ -211,7 +268,7 @@ pub fn main(args: &[OsString]) -> ExitCode {
             return ExitCode::from(65);
         }
     };
-    let rendered = render(&doc);
+    let rendered = render(&doc, options.map_url);
     let write_result = match options.out {
         Some(path) => fs::write(path, rendered.as_bytes()),
         None => {
@@ -581,7 +638,7 @@ fn section_min_bytes(sec_header: &str, items: &[String]) -> usize {
     sec_header.len() + min_body
 }
 
-fn render(doc: &DiffDoc) -> String {
+fn render(doc: &DiffDoc, map_url: Option<&str>) -> String {
     let mut header = String::new();
     header.push_str(MARKER);
     header.push('\n');
@@ -626,6 +683,12 @@ fn render(doc: &DiffDoc) -> String {
         header.push_str("Incomplete head: ");
         header.push_str(&reasons.join(", "));
         header.push('\n');
+    }
+
+    if let Some(url) = map_url {
+        header.push_str("\n### Map\n\n[WhyFlow 3D map](");
+        header.push_str(url);
+        header.push_str(")\nThe map shows the same two reports; it is not extra evidence.\n");
     }
 
     header.push_str("\n### Behavior delta\n\n");
