@@ -1,0 +1,673 @@
+{
+  "schema": "veryn.analysis/1",
+  "inputs": {
+    "project_digest": "b3:b649b3bf3a31d45cbc8682781ef36e8df947a3a8f40aafff96c32205e4c34b45",
+    "policy_present": true,
+    "policy_digest": "b3:e7d6c4ea1ec848206a190bfa5afcd0379f440d515a2732a0cfdbe170709b739d",
+    "policy_version": "b3:60747dc75e2629e9e6696edf624d56b198bd4769723d334b16ab6c31e727360d",
+    "registry_version": 1,
+    "parser_version": "0.27.2",
+    "grammars": {
+      "bash": "0.25.1",
+      "c": "0.24.2",
+      "cpp": "0.23.4",
+      "csharp": "0.24.0",
+      "dart": "0.3.0",
+      "elixir": "0.3.5",
+      "go": "0.25.0",
+      "java": "0.23.5",
+      "javascript": "0.25.0",
+      "kotlin": "1.1.0",
+      "lua": "0.5.0",
+      "php": "0.25.2",
+      "python": "0.25.0",
+      "ruby": "0.23.1",
+      "rust": "0.24.2",
+      "scala": "0.26.14",
+      "swift": "0.7.4",
+      "tsx": "0.23.2",
+      "typescript": "0.23.2"
+    },
+    "bounds": {
+      "max_bytes": 2097152,
+      "max_depth": 1024,
+      "max_nodes": 200000,
+      "max_progress_checks": 100000,
+      "max_key_bytes": 8388608
+    }
+  },
+  "policy_status": "loaded",
+  "analysis": null,
+  "coverage": {
+    "matching_available": true,
+    "enumeration_complete": false,
+    "lower_bound": true,
+    "languages": [
+      {
+        "language": "csharp",
+        "files": 1,
+        "functions": 1,
+        "sink_sites": 1,
+        "unanalyzed_sink_sites": 1,
+        "enumeration_complete": true
+      },
+      {
+        "language": "go",
+        "files": 1,
+        "functions": 1,
+        "sink_sites": 1,
+        "unanalyzed_sink_sites": 1,
+        "enumeration_complete": true
+      },
+      {
+        "language": "java",
+        "files": 1,
+        "functions": 1,
+        "sink_sites": 1,
+        "unanalyzed_sink_sites": 1,
+        "enumeration_complete": true
+      },
+      {
+        "language": "php",
+        "files": 1,
+        "functions": 1,
+        "sink_sites": 1,
+        "unanalyzed_sink_sites": 1,
+        "enumeration_complete": true
+      },
+      {
+        "language": "python",
+        "files": 1,
+        "functions": 1,
+        "sink_sites": 1,
+        "unanalyzed_sink_sites": 1,
+        "enumeration_complete": true
+      },
+      {
+        "language": "ruby",
+        "files": 1,
+        "functions": 1,
+        "sink_sites": 1,
+        "unanalyzed_sink_sites": 1,
+        "enumeration_complete": true
+      },
+      {
+        "language": "typescript",
+        "files": 1,
+        "functions": 1,
+        "sink_sites": 1,
+        "unanalyzed_sink_sites": 1,
+        "enumeration_complete": true
+      },
+      {
+        "language": "unknown:unknown",
+        "files": 1,
+        "functions": 0,
+        "sink_sites": 0,
+        "unanalyzed_sink_sites": 0,
+        "enumeration_complete": false
+      }
+    ],
+    "files": [
+      {
+        "language": "csharp",
+        "path": "Workflow.cs",
+        "status": "indexed",
+        "causes": [],
+        "diagnostics": [],
+        "functions": 1,
+        "sink_sites": 1,
+        "unanalyzed_sink_sites": 1,
+        "unmatched_calls": 0,
+        "dynamic_calls": 0,
+        "enumeration_complete": true
+      },
+      {
+        "language": "go",
+        "path": "workflow.go",
+        "status": "indexed",
+        "causes": [],
+        "diagnostics": [],
+        "functions": 1,
+        "sink_sites": 1,
+        "unanalyzed_sink_sites": 1,
+        "unmatched_calls": 0,
+        "dynamic_calls": 0,
+        "enumeration_complete": true
+      },
+      {
+        "language": "java",
+        "path": "Workflow.java",
+        "status": "indexed",
+        "causes": [],
+        "diagnostics": [],
+        "functions": 1,
+        "sink_sites": 1,
+        "unanalyzed_sink_sites": 1,
+        "unmatched_calls": 0,
+        "dynamic_calls": 0,
+        "enumeration_complete": true
+      },
+      {
+        "language": "php",
+        "path": "workflow.php",
+        "status": "indexed",
+        "causes": [],
+        "diagnostics": [],
+        "functions": 1,
+        "sink_sites": 1,
+        "unanalyzed_sink_sites": 1,
+        "unmatched_calls": 0,
+        "dynamic_calls": 0,
+        "enumeration_complete": true
+      },
+      {
+        "language": "python",
+        "path": "workflow.py",
+        "status": "indexed",
+        "causes": [],
+        "diagnostics": [],
+        "functions": 1,
+        "sink_sites": 1,
+        "unanalyzed_sink_sites": 1,
+        "unmatched_calls": 0,
+        "dynamic_calls": 0,
+        "enumeration_complete": true
+      },
+      {
+        "language": "ruby",
+        "path": "workflow.rb",
+        "status": "indexed",
+        "causes": [],
+        "diagnostics": [],
+        "functions": 1,
+        "sink_sites": 1,
+        "unanalyzed_sink_sites": 1,
+        "unmatched_calls": 0,
+        "dynamic_calls": 0,
+        "enumeration_complete": true
+      },
+      {
+        "language": "typescript",
+        "path": "workflow.ts",
+        "status": "indexed",
+        "causes": [],
+        "diagnostics": [],
+        "functions": 1,
+        "sink_sites": 1,
+        "unanalyzed_sink_sites": 1,
+        "unmatched_calls": 0,
+        "dynamic_calls": 0,
+        "enumeration_complete": true
+      },
+      {
+        "language": "unknown:unknown",
+        "path": "workflow.unknown",
+        "status": "skipped",
+        "causes": [
+          "unknown_language"
+        ],
+        "diagnostics": [],
+        "functions": 0,
+        "sink_sites": 0,
+        "unanalyzed_sink_sites": 0,
+        "unmatched_calls": 0,
+        "dynamic_calls": 0,
+        "enumeration_complete": false
+      }
+    ],
+    "functions": 7,
+    "sink_sites": 7,
+    "unanalyzed_sink_sites": 7,
+    "unmatched_calls": 0,
+    "dynamic_calls": 0,
+    "excluded_dirs": [],
+    "non_source": {}
+  },
+  "syntax_sinks": [
+    {
+      "language": "csharp",
+      "owner": {
+        "repo_path": "Workflow.cs",
+        "qualified_symbol": "Review",
+        "disambiguator": 0
+      },
+      "site": {
+        "function": {
+          "repo_path": "Workflow.cs",
+          "qualified_symbol": "Review",
+          "disambiguator": 0
+        },
+        "kind": "call",
+        "callee_hint": "PublishDraft",
+        "ordinal": 0
+      },
+      "at": "Workflow.cs:5:9",
+      "callee": "PublishDraft",
+      "start": 158,
+      "end": 177,
+      "scope_unverified": true,
+      "legacy_site": null,
+      "state": {
+        "Unknown": [
+          "UnsupportedLanguage"
+        ]
+      }
+    },
+    {
+      "language": "go",
+      "owner": {
+        "repo_path": "workflow.go",
+        "qualified_symbol": "review",
+        "disambiguator": 0
+      },
+      "site": {
+        "function": {
+          "repo_path": "workflow.go",
+          "qualified_symbol": "review",
+          "disambiguator": 0
+        },
+        "kind": "call",
+        "callee_hint": "publishDraft",
+        "ordinal": 0
+      },
+      "at": "workflow.go:6:5",
+      "callee": "publishDraft",
+      "start": 142,
+      "end": 161,
+      "scope_unverified": true,
+      "legacy_site": null,
+      "state": {
+        "Unknown": [
+          "UnsupportedLanguage"
+        ]
+      }
+    },
+    {
+      "language": "java",
+      "owner": {
+        "repo_path": "Workflow.java",
+        "qualified_symbol": "review",
+        "disambiguator": 0
+      },
+      "site": {
+        "function": {
+          "repo_path": "Workflow.java",
+          "qualified_symbol": "review",
+          "disambiguator": 0
+        },
+        "kind": "call",
+        "callee_hint": "publishDraft",
+        "ordinal": 0
+      },
+      "at": "Workflow.java:5:9",
+      "callee": "publishDraft",
+      "start": 158,
+      "end": 177,
+      "scope_unverified": true,
+      "legacy_site": null,
+      "state": {
+        "Unknown": [
+          "UnsupportedLanguage"
+        ]
+      }
+    },
+    {
+      "language": "php",
+      "owner": {
+        "repo_path": "workflow.php",
+        "qualified_symbol": "review",
+        "disambiguator": 0
+      },
+      "site": {
+        "function": {
+          "repo_path": "workflow.php",
+          "qualified_symbol": "review",
+          "disambiguator": 0
+        },
+        "kind": "call",
+        "callee_hint": "publishDraft",
+        "ordinal": 0
+      },
+      "at": "workflow.php:5:5",
+      "callee": "publishDraft",
+      "start": 129,
+      "end": 149,
+      "scope_unverified": true,
+      "legacy_site": null,
+      "state": {
+        "Unknown": [
+          "UnsupportedLanguage"
+        ]
+      }
+    },
+    {
+      "language": "ruby",
+      "owner": {
+        "repo_path": "workflow.rb",
+        "qualified_symbol": "review",
+        "disambiguator": 0
+      },
+      "site": {
+        "function": {
+          "repo_path": "workflow.rb",
+          "qualified_symbol": "review",
+          "disambiguator": 0
+        },
+        "kind": "call",
+        "callee_hint": "publishDraft",
+        "ordinal": 0
+      },
+      "at": "workflow.rb:4:3",
+      "callee": "publishDraft",
+      "start": 103,
+      "end": 122,
+      "scope_unverified": true,
+      "legacy_site": null,
+      "state": {
+        "Unknown": [
+          "UnsupportedLanguage"
+        ]
+      }
+    },
+    {
+      "language": "typescript",
+      "owner": {
+        "repo_path": "workflow.ts",
+        "qualified_symbol": "review",
+        "disambiguator": 0
+      },
+      "site": {
+        "function": {
+          "repo_path": "workflow.ts",
+          "qualified_symbol": "review",
+          "disambiguator": 0
+        },
+        "kind": "call",
+        "callee_hint": "publishDraft",
+        "ordinal": 0
+      },
+      "at": "workflow.ts:3:10",
+      "callee": "publishDraft",
+      "start": 92,
+      "end": 118,
+      "scope_unverified": true,
+      "legacy_site": null,
+      "state": {
+        "Unknown": [
+          "UnsupportedLanguage"
+        ]
+      }
+    }
+  ],
+  "syntax_guards": [
+    {
+      "language": "csharp",
+      "owner": {
+        "repo_path": "Workflow.cs",
+        "qualified_symbol": "Review",
+        "disambiguator": 0
+      },
+      "site": {
+        "function": {
+          "repo_path": "Workflow.cs",
+          "qualified_symbol": "Review",
+          "disambiguator": 0
+        },
+        "kind": "call",
+        "callee_hint": "CheckDraft",
+        "ordinal": 0
+      },
+      "at": "Workflow.cs:4:9",
+      "callee": "CheckDraft",
+      "start": 125,
+      "end": 148,
+      "scope_unverified": true,
+      "legacy_site": null
+    },
+    {
+      "language": "go",
+      "owner": {
+        "repo_path": "workflow.go",
+        "qualified_symbol": "review",
+        "disambiguator": 0
+      },
+      "site": {
+        "function": {
+          "repo_path": "workflow.go",
+          "qualified_symbol": "review",
+          "disambiguator": 0
+        },
+        "kind": "call",
+        "callee_hint": "checkDraft",
+        "ordinal": 0
+      },
+      "at": "workflow.go:5:5",
+      "callee": "checkDraft",
+      "start": 114,
+      "end": 137,
+      "scope_unverified": true,
+      "legacy_site": null
+    },
+    {
+      "language": "java",
+      "owner": {
+        "repo_path": "Workflow.java",
+        "qualified_symbol": "review",
+        "disambiguator": 0
+      },
+      "site": {
+        "function": {
+          "repo_path": "Workflow.java",
+          "qualified_symbol": "review",
+          "disambiguator": 0
+        },
+        "kind": "call",
+        "callee_hint": "checkDraft",
+        "ordinal": 0
+      },
+      "at": "Workflow.java:4:9",
+      "callee": "checkDraft",
+      "start": 125,
+      "end": 148,
+      "scope_unverified": true,
+      "legacy_site": null
+    },
+    {
+      "language": "php",
+      "owner": {
+        "repo_path": "workflow.php",
+        "qualified_symbol": "review",
+        "disambiguator": 0
+      },
+      "site": {
+        "function": {
+          "repo_path": "workflow.php",
+          "qualified_symbol": "review",
+          "disambiguator": 0
+        },
+        "kind": "call",
+        "callee_hint": "checkDraft",
+        "ordinal": 0
+      },
+      "at": "workflow.php:4:5",
+      "callee": "checkDraft",
+      "start": 98,
+      "end": 123,
+      "scope_unverified": true,
+      "legacy_site": null
+    },
+    {
+      "language": "python",
+      "owner": {
+        "repo_path": "workflow.py",
+        "qualified_symbol": "review",
+        "disambiguator": 0
+      },
+      "site": {
+        "function": {
+          "repo_path": "workflow.py",
+          "qualified_symbol": "review",
+          "disambiguator": 0
+        },
+        "kind": "call",
+        "callee_hint": "checkDraft",
+        "ordinal": 0
+      },
+      "at": "workflow.py:3:5",
+      "callee": "checkDraft",
+      "start": 82,
+      "end": 105,
+      "scope_unverified": true,
+      "legacy_site": null
+    },
+    {
+      "language": "ruby",
+      "owner": {
+        "repo_path": "workflow.rb",
+        "qualified_symbol": "review",
+        "disambiguator": 0
+      },
+      "site": {
+        "function": {
+          "repo_path": "workflow.rb",
+          "qualified_symbol": "review",
+          "disambiguator": 0
+        },
+        "kind": "call",
+        "callee_hint": "checkDraft",
+        "ordinal": 0
+      },
+      "at": "workflow.rb:3:3",
+      "callee": "checkDraft",
+      "start": 77,
+      "end": 100,
+      "scope_unverified": true,
+      "legacy_site": null
+    },
+    {
+      "language": "typescript",
+      "owner": {
+        "repo_path": "workflow.ts",
+        "qualified_symbol": "review",
+        "disambiguator": 0
+      },
+      "site": {
+        "function": {
+          "repo_path": "workflow.ts",
+          "qualified_symbol": "review",
+          "disambiguator": 0
+        },
+        "kind": "call",
+        "callee_hint": "checkDraft",
+        "ordinal": 0
+      },
+      "at": "workflow.ts:2:22",
+      "callee": "checkDraft",
+      "start": 58,
+      "end": 88,
+      "scope_unverified": true,
+      "legacy_site": null
+    }
+  ],
+  "shared": {
+    "workflow.py": {
+      "grammar": "python",
+      "report": {
+        "schema": "veryn.analysis/0",
+        "analyzer": {
+          "name": "veryn-cold",
+          "version": "0.0.0",
+          "ir_version": 2,
+          "deps": {
+            "oxc": "0.162.0"
+          }
+        },
+        "inputs": {
+          "snapshot": "b3:b649b3bf3a31d45cbc8682781ef36e8df947a3a8f40aafff96c32205e4c34b45",
+          "parser_ir_version": 2,
+          "resolver_config_hash": "none",
+          "package_resolution_hash": "none",
+          "framework_pack_versions": [
+            "grammar/python/0.25.0",
+            "shared-route/1",
+            "tree-sitter/0.27.2"
+          ],
+          "policy_version": "b3:df8b1ec160ea17cedb7f46bbf36abe7e13b4e40efdcb5c9dcf00b5c9e96e29bf",
+          "rule_versions": [
+            "perm-dataflow/0"
+          ],
+          "bounds": {
+            "max_transfers_per_fn": 100000,
+            "max_dm_states": 64,
+            "max_scc_iters": 64,
+            "depth_cap": 64,
+            "vn_max_rounds": 64,
+            "prescan_max_bytes": 2097152,
+            "prescan_max_depth": 1024,
+            "prescan_max_tokens": 2049
+          }
+        },
+        "obligations": [],
+        "functions": [
+          {
+            "key": {
+              "repo_path": "workflow.py",
+              "qualified_symbol": "<module>",
+              "disambiguator": 0
+            },
+            "coverage": "Complete"
+          },
+          {
+            "key": {
+              "repo_path": "workflow.py",
+              "qualified_symbol": "review",
+              "disambiguator": 0
+            },
+            "coverage": "Complete"
+          }
+        ],
+        "coverage": {
+          "files": [
+            "workflow.py"
+          ],
+          "skipped_files": [],
+          "excluded_dirs": [],
+          "unmodeled_sinks": [],
+          "unknown_functions": []
+        },
+        "unknowns": []
+      },
+      "unmatched": [
+        {
+          "language": "python",
+          "owner": {
+            "repo_path": "workflow.py",
+            "qualified_symbol": "review",
+            "disambiguator": 0
+          },
+          "site": {
+            "function": {
+              "repo_path": "workflow.py",
+              "qualified_symbol": "review",
+              "disambiguator": 0
+            },
+            "kind": "call",
+            "callee_hint": "publishDraft",
+            "ordinal": 0
+          },
+          "at": "workflow.py:4:5",
+          "callee": "publishDraft",
+          "start": 110,
+          "end": 129,
+          "scope_unverified": true,
+          "legacy_site": null,
+          "causes": [
+            "UnsupportedResolution"
+          ]
+        }
+      ],
+      "failure": null
+    }
+  }
+}

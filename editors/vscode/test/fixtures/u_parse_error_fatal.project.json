@@ -1,0 +1,163 @@
+{
+  "schema": "veryn.analysis/1",
+  "inputs": {
+    "project_digest": "b3:ea7ac5ff2030223564bbacec9d603368363806da8cb6d8f017ce02f9f203788e",
+    "policy_present": true,
+    "policy_digest": "b3:198cc95bd39d67450a81a11ab4bcabf622320a7b5153556f71e3acdbe98e02cd",
+    "policy_version": "b3:f16dd6865daf68e704d11c6f11214c1eda5dd16f9c22a21202d2898c86333e98",
+    "registry_version": 1,
+    "parser_version": "0.27.2",
+    "grammars": {
+      "bash": "0.25.1",
+      "c": "0.24.2",
+      "cpp": "0.23.4",
+      "csharp": "0.24.0",
+      "dart": "0.3.0",
+      "elixir": "0.3.5",
+      "go": "0.25.0",
+      "java": "0.23.5",
+      "javascript": "0.25.0",
+      "kotlin": "1.1.0",
+      "lua": "0.5.0",
+      "php": "0.25.2",
+      "python": "0.25.0",
+      "ruby": "0.23.1",
+      "rust": "0.24.2",
+      "scala": "0.26.14",
+      "swift": "0.7.4",
+      "tsx": "0.23.2",
+      "typescript": "0.23.2"
+    },
+    "bounds": {
+      "max_bytes": 2097152,
+      "max_depth": 1024,
+      "max_nodes": 200000,
+      "max_progress_checks": 100000,
+      "max_key_bytes": 8388608
+    }
+  },
+  "policy_status": "loaded",
+  "analysis": {
+    "schema": "veryn.analysis/0",
+    "analyzer": {
+      "name": "veryn-cold",
+      "version": "0.0.0",
+      "ir_version": 2,
+      "deps": {
+        "oxc": "0.162.0"
+      }
+    },
+    "inputs": {
+      "snapshot": "b3:56b0e1577b7674f0401ad76cc24850f59a8eba7086e1894ba7d4db26539d1b53",
+      "parser_ir_version": 2,
+      "resolver_config_hash": "none",
+      "package_resolution_hash": "none",
+      "framework_pack_versions": [],
+      "policy_version": "b3:f16dd6865daf68e704d11c6f11214c1eda5dd16f9c22a21202d2898c86333e98",
+      "rule_versions": [
+        "perm-dataflow/0"
+      ],
+      "bounds": {
+        "max_transfers_per_fn": 100000,
+        "max_dm_states": 64,
+        "max_scc_iters": 64,
+        "depth_cap": 64,
+        "vn_max_rounds": 64,
+        "prescan_max_bytes": 2097152,
+        "prescan_max_depth": 1024,
+        "prescan_max_tokens": 2049
+      }
+    },
+    "obligations": [],
+    "functions": [
+      {
+        "key": {
+          "repo_path": "src/z.ts",
+          "qualified_symbol": "healthy",
+          "disambiguator": 0
+        },
+        "coverage": "Complete"
+      }
+    ],
+    "coverage": {
+      "files": [
+        "src/workspace.ts",
+        "src/z.ts"
+      ],
+      "skipped_files": [],
+      "excluded_dirs": [],
+      "unmodeled_sinks": [],
+      "unknown_functions": []
+    },
+    "unknowns": [
+      {
+        "path": "src/workspace.ts",
+        "cause": "ParseError",
+        "function": null,
+        "at": null
+      }
+    ]
+  },
+  "coverage": {
+    "matching_available": true,
+    "enumeration_complete": false,
+    "lower_bound": true,
+    "languages": [
+      {
+        "language": "typescript",
+        "files": 2,
+        "functions": 1,
+        "sink_sites": 0,
+        "unanalyzed_sink_sites": 0,
+        "enumeration_complete": false
+      }
+    ],
+    "files": [
+      {
+        "language": "typescript",
+        "path": "src/workspace.ts",
+        "status": "partial",
+        "causes": [
+          "ParseError"
+        ],
+        "diagnostics": [
+          {
+            "cause": "ParseError",
+            "at": "src/workspace.ts:1:1"
+          }
+        ],
+        "functions": 0,
+        "sink_sites": 0,
+        "unanalyzed_sink_sites": 0,
+        "unmatched_calls": 0,
+        "dynamic_calls": 0,
+        "enumeration_complete": false
+      },
+      {
+        "language": "typescript",
+        "path": "src/z.ts",
+        "status": "indexed",
+        "causes": [],
+        "diagnostics": [],
+        "functions": 1,
+        "sink_sites": 0,
+        "unanalyzed_sink_sites": 0,
+        "unmatched_calls": 0,
+        "dynamic_calls": 0,
+        "enumeration_complete": true
+      }
+    ],
+    "functions": 1,
+    "sink_sites": 0,
+    "unanalyzed_sink_sites": 0,
+    "unmatched_calls": 0,
+    "dynamic_calls": 0,
+    "excluded_dirs": [],
+    "non_source": {
+      "FIXTURE.md": "documentation",
+      "expected.json": "oracle"
+    }
+  },
+  "syntax_sinks": [],
+  "syntax_guards": []
+}
