@@ -81,7 +81,6 @@ fn no_guessing_qualifiers_or_sources() {
         "UPDATE t AS w(id) SET x=$2 WHERE w.id=$1",
         "UPDATE t SET x=$1 FROM u WHERE u.id=$2",
         "DELETE FROM t USING u WHERE u.id=$1",
-        "SELECT * FROM t JOIN u ON t.id=u.id WHERE t.id=$1",
         "SELECT * FROM t,u WHERE t.id=$1",
         r#"DELETE FROM "public.t" WHERE id=$1"#,
         r#"DELETE FROM "public"."t" WHERE id=$1"#,
@@ -90,6 +89,22 @@ fn no_guessing_qualifiers_or_sources() {
     ] {
         assert_eq!(binding(Postgres, sql), Err(UnsupportedSql), "{sql}");
     }
+    // A SELECT join with ON binds only on the primary table's qualifier;
+    // the joined table's equal column is never the key.
+    assert_eq!(
+        binding(
+            Postgres,
+            "SELECT * FROM t JOIN u ON t.id=u.id WHERE t.id=$1"
+        ),
+        Ok((0, 1))
+    );
+    assert_eq!(
+        binding(
+            Postgres,
+            "SELECT * FROM t JOIN u ON t.id=u.id WHERE u.id=$1"
+        ),
+        Err(MissingKey)
+    );
 }
 
 #[test]

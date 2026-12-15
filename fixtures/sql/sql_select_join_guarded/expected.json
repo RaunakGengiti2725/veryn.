@@ -1,0 +1,126 @@
+{
+  "schema": "veryn.analysis/0",
+  "analyzer": {
+    "name": "veryn-cold",
+    "version": "0.0.0",
+    "ir_version": 2,
+    "deps": {
+      "oxc": "0.162.0"
+    }
+  },
+  "inputs": {
+    "snapshot": "b3:c89657696a9dcb84b1749384041d66716ae3b5b76c87808cfe6ecc6f945c2b94",
+    "parser_ir_version": 2,
+    "resolver_config_hash": "none",
+    "package_resolution_hash": "none",
+    "framework_pack_versions": [],
+    "policy_version": "b3:3bb29c8aeddfc995675a3d0a67d7c8e1696a44eeff5e70129449fe7e4f81b3fd",
+    "rule_versions": [
+      "perm-dataflow/0"
+    ],
+    "bounds": {
+      "max_transfers_per_fn": 100000,
+      "max_dm_states": 64,
+      "max_scc_iters": 64,
+      "depth_cap": 64,
+      "vn_max_rounds": 64,
+      "prescan_max_bytes": 2097152,
+      "prescan_max_depth": 1024,
+      "prescan_max_tokens": 2049
+    }
+  },
+  "obligations": [
+    {
+      "id": "b3:57202835c8c4053f21607c59e4245607072181a04d24089a5d78745147f9a32d",
+      "stable_requirement": {
+        "pred": "Allowed",
+        "action": "read",
+        "principal_role": "param:0",
+        "resource_binding": "sql-key:documents.id<-$1"
+      },
+      "requirement": {
+        "pred": "Allowed",
+        "principal": "u#0",
+        "action": "read",
+        "resource": "docId#0",
+        "candidates": [
+          "docId#0"
+        ]
+      },
+      "slice_root": {
+        "repo_path": "src/main.ts",
+        "qualified_symbol": "readGuarded",
+        "disambiguator": 0
+      },
+      "site": {
+        "kind": "sink",
+        "callee_hint": "query",
+        "ordinal": 0,
+        "at": "src/main.ts:6:9"
+      },
+      "state": {
+        "Resolved": "EstablishedUnderModel"
+      },
+      "evidence": [
+        {
+          "id": "b3:720d7eb68ee7c3f94e9a5f5f737ca9a7e106d096fba89f91a2570947cac33be2",
+          "obligation": "b3:57202835c8c4053f21607c59e4245607072181a04d24089a5d78745147f9a32d",
+          "class": "EstablishedUnderModel",
+          "checker": "perm-dataflow/0",
+          "inputs_digest": "b3:e0ec83f0e9aabad24d881ee7fd1e49a5b381124f24f7e11dbaecc56a5a012c2d",
+          "assumptions": [
+            "A1-guard-semantics-per-policy",
+            "A2-property-reads-pure",
+            "A3-policy-complete-for-entry",
+            "A4-no-guard-monkeypatching"
+          ],
+          "assumption_checks": {},
+          "bounds": null,
+          "witness_extent": null,
+          "witness_trace": null,
+          "coverage": "Complete",
+          "fact_origins": [
+            {
+              "at": "src/main.ts:5:3",
+              "site": {
+                "function": {
+                  "repo_path": "src/main.ts",
+                  "qualified_symbol": "readGuarded",
+                  "disambiguator": 0
+                },
+                "kind": "guard",
+                "callee_hint": "requirePublisher",
+                "ordinal": 0
+              },
+              "fact": "Publisher(u#0,docId#0)"
+            }
+          ],
+          "path_witness": null,
+          "near_misses": [],
+          "unknown_causes": []
+        }
+      ],
+      "taints": []
+    }
+  ],
+  "functions": [
+    {
+      "key": {
+        "repo_path": "src/main.ts",
+        "qualified_symbol": "readGuarded",
+        "disambiguator": 0
+      },
+      "coverage": "Complete"
+    }
+  ],
+  "coverage": {
+    "files": [
+      "src/main.ts"
+    ],
+    "skipped_files": [],
+    "excluded_dirs": [],
+    "unmodeled_sinks": [],
+    "unknown_functions": []
+  },
+  "unknowns": []
+}
