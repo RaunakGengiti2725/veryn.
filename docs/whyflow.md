@@ -42,7 +42,12 @@ An unfamiliar state appears as `Unknown` with the label `unrecognized state`.
 
 ## Project reports in SVG
 
-The SVG header shows the same coverage summary as the 3D view on one line.
+The SVG header shows the same coverage summary as the 3D view. When the
+report includes a shared section, its counts appear on a second line.
+The SVG shows results for Python, JavaScript and TSX files with their own
+states. Calls without a result and files whose analysis failed appear as
+dashed `Unknown` cards with the recorded cause.
+
 Syntax-only sinks appear in the sink lane as dashed
 `Unknown (UnsupportedLanguage)` cards with no edges. When no deep analysis
 ran, the guard lane shows a no-data card. The SVG displays line separators
@@ -147,5 +152,5 @@ We have not measured the frame rate for large maps.
 Choose a new file in an existing directory. The command never overwrites a
 file. It exits with code `64` for invalid arguments or an extension other
 than `.svg` or `.html`. It exits with code `2` if it cannot read a report,
-validate the layout, or write the output. The SVG view refuses a project
-report that carries a shared route map (exit code 2).
+validate the layout, or write the output. The SVG view rejects a malformed
+`shared` section with exit code `2`.

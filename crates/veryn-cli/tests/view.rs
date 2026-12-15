@@ -116,21 +116,14 @@ fn render_svg_input(doc: &[u8], before: Option<&Path>, ext: &str, code: i32) -> 
 #[test]
 fn view_project_svg_mixed_fixture() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/universal/mixed");
-    let mixed = analyze_view_fixture(&root, false);
-    assert!(mixed.get("shared").is_some());
-    let (_, err) = render_svg_input(mixed.to_string().as_bytes(), None, "svg", 2);
-    assert!(err.contains("shared route") && err.contains("SVG view"));
-
-    let syntax_only = output("mixed-without-python");
-    fs::create_dir(&syntax_only).unwrap();
-    for entry in fs::read_dir(&root).unwrap() {
-        let entry = entry.unwrap();
-        if entry.file_name() != "workflow.py" {
-            fs::copy(entry.path(), syntax_only.join(entry.file_name())).unwrap();
-        }
-    }
-    let p = analyze_view_fixture(&syntax_only, false);
-    assert!(p.get("shared").is_none());
+    let p = analyze_view_fixture(&root, false);
+    let unmatched: usize = p["shared"]
+        .as_object()
+        .unwrap()
+        .values()
+        .map(|file| file["unmatched"].as_array().unwrap().len())
+        .sum();
+    assert!(unmatched > 0);
     assert_eq!(p["schema"], "veryn.analysis/1");
     let sinks = p["syntax_sinks"].as_array().unwrap();
     assert!(!sinks.is_empty());
@@ -140,6 +133,8 @@ fn view_project_svg_mixed_fixture() {
     assert_eq!(text, render());
     assert_eq!(text.matches("class=\"sink syntax\"").count(), sinks.len());
     assert!(text.contains("Coverage: partial"));
+    assert_eq!(text.matches(r#"class="sink shared""#).count(), unmatched);
+    assert!(text.contains("workflow.py"));
 }
 
 #[test]
@@ -153,7 +148,7 @@ fn view_project_svg_shared_refused() {
             "syntax_sinks":[],"syntax_guards":[],"shared":shared});
         for ext in ["svg", "html"] {
             let (_, err) = render_svg_input(doc.to_string().as_bytes(), None, ext, 2);
-            assert!(err.contains("shared route") && err.contains("SVG view"));
+            assert!(err.contains("invalid shared route report"));
         }
     }
 }

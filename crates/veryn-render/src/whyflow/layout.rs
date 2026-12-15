@@ -16,7 +16,7 @@ fn cells(text: &str) -> usize {
     text.chars().map(|c| if c.is_ascii() { 1 } else { 2 }).sum()
 }
 
-fn shorten(text: &str) -> String {
+pub(super) fn shorten(text: &str) -> String {
     let flat = text.replace(['\n', '\r', '\t'], " ");
     if cells(&flat) <= 37 {
         return flat;
