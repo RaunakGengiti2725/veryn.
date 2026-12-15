@@ -10,7 +10,7 @@ trap 'rm -rf "$T"' EXIT
 
 sh "$here/homebrew/test.sh"
 sh "$here/install/test.sh"
-sh "$here/repro/check.sh" --self-test
+sh "$here/repro/test.sh"
 
 sh "$here/binstall/check.sh"
 # The check must notice a template that no longer matches the workflow.
