@@ -800,3 +800,54 @@ fn view3d_detail_cannot_forge_lines() {
         );
     }
 }
+
+#[test]
+fn view3d_pane_one_line_function_pinned() {
+    let script = include_str!("../src/view3d/viewer.js");
+    let expected = r#"const oneLine = value => String(value ?? "").replace(/[\p{Cc}\u2028\u2029\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/gu, " ");"#;
+    assert_eq!(
+        script
+            .lines()
+            .filter(|line| line.trim() == expected)
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn view3d_pane_strings_use_one_line() {
+    let script = include_str!("../src/view3d/viewer.js");
+    for raw in [
+        "${e.id}",
+        "${e.label}",
+        "${e.previous}",
+        "${e.previousClass}",
+        "${mark(e)}",
+        "${mark(entry)}",
+        "= node.label[0];",
+        "= node.label[1];",
+        "= nodes[i].label[0];",
+    ] {
+        assert!(!script.contains(raw), "raw display: {raw}");
+    }
+    for (display, count) in [
+        ("oneLine(e.id)", 4),
+        ("oneLine(e.label)", 1),
+        ("oneLine(e.previous)", 3),
+        ("oneLine(e.previousClass)", 1),
+        ("oneLine(mark(e))", 2),
+        ("oneLine(node.label[0])", 1),
+        ("oneLine(node.label[1])", 1),
+        ("oneLine(nodes[i].label[0])", 1),
+    ] {
+        assert_eq!(script.matches(display).count(), count, "{display}");
+    }
+}
+
+#[test]
+fn view3d_pane_keys_stay_raw() {
+    let script = include_str!("../src/view3d/viewer.js");
+    for raw in ["?.[edge.id]", ".map(e => e.id)", "e.previous !== e.label"] {
+        assert!(script.contains(raw), "missing raw operation: {raw}");
+    }
+}
