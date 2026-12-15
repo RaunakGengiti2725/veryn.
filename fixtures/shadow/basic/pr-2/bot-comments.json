@@ -1,0 +1,12 @@
+[
+  {
+    "path": "src/workspace.ts",
+    "start_line": 3,
+    "line": 6,
+    "side": "RIGHT",
+    "body": "This block reads the workspace without a check.",
+    "user": {
+      "login": "review-bot"
+    }
+  }
+]

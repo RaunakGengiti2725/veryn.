@@ -358,17 +358,53 @@ fn shared_index_parity() {
                     .iter()
                     .all(|d| d.cause == UnknownCause::ParseError)
             );
-        } else if g == Grammar::Kotlin {
-            // Kotlin is active with its legacy-admitted table (module, call,
+        } else if matches!(g, Grammar::Kotlin | Grammar::Scala | Grammar::Lua) {
+            // Each is active with its legacy-admitted table (module, call,
             // arguments, name, member), which maps a bare call completely.
             assert_eq!(u.mapping_version, Some(shared::VERSION));
             assert_eq!(u.mapping_version, adapter(g).map(|a| a.version));
             assert!(u.complete && u.unsupported.is_empty(), "{u:?}");
             assert_eq!(u.operations.len(), 6, "{u:?}");
-        } else if !SUPPORTED.contains(&g) && !WAVE1_ACTIVE.contains(&g) {
-            assert_eq!(u.mapping_version, None);
-            assert!(!u.complete && u.operations.is_empty());
-            assert_eq!(u.unsupported[0].cause, UnknownCause::UnsupportedConstruct);
+        } else if matches!(g, Grammar::Elixir | Grammar::Bash) {
+            use UnknownCause::{ParseError as P, UnsupportedConstruct as U};
+            assert_eq!(adapter(g).map(|a| a.grammar), Some(g));
+
+            assert_eq!(u.mapping_version, Some(shared::VERSION));
+            assert!(!u.complete);
+            let (count, causes) = if g == Grammar::Bash {
+                (7, &[P, U, U, U, P, P, P][..])
+            } else {
+                (6, &[U][..])
+            };
+            assert_eq!(u.index.complete, g == Grammar::Elixir);
+            assert_eq!(u.operations.len(), count);
+            assert_eq!(
+                u.unsupported.iter().map(|x| x.cause).collect::<Vec<_>>(),
+                causes
+            );
+        } else if matches!(g, Grammar::C | Grammar::Cpp | Grammar::Dart) {
+            assert_eq!(adapter(g).map(|a| a.grammar), Some(g));
+
+            assert_eq!(u.mapping_version, Some(shared::VERSION));
+            assert!(!u.complete && !u.index.complete);
+            assert_eq!(u.operations.len(), 7);
+            assert_eq!(u.unsupported.len(), 7);
+            assert!(
+                u.unsupported
+                    .iter()
+                    .all(|x| x.cause == UnknownCause::ParseError)
+            );
+        } else if g == Grammar::Swift {
+            assert_eq!(adapter(g).map(|a| a.grammar), Some(g));
+            assert_eq!(u.mapping_version, Some(shared::VERSION));
+            assert!(u.index.complete && !u.complete);
+            assert_eq!(u.operations.len(), 7);
+            assert_eq!(u.unsupported.len(), 4);
+            assert!(
+                u.unsupported
+                    .iter()
+                    .all(|x| x.cause == UnknownCause::UnsupportedConstruct)
+            );
         } else if WAVE1_ACTIVE.contains(&g) {
             assert!(u.mapping_version.is_some(), "{g:?}");
             assert_eq!(u.mapping_version, adapter(g).map(|a| a.version), "{g:?}");

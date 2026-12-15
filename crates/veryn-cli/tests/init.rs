@@ -14,7 +14,8 @@ use std::{
 const F03: &str = "../../fixtures/ts/f03_alt_branch_join";
 const F03_DRAFT: &str = include_str!("init/f03.draft.toml");
 const F03_STDOUT: &str = include_str!("init/f03.stdout");
-const USAGE: &str = "usage: veryn init <dir> [--print] [--force]\n";
+const USAGE: &str =
+    "usage: veryn init <dir> [--print] [--force] [--from <coderabbit|greptile> <config>]\n";
 
 const HEADER: &str = "\
 # veryn. starter policy draft. Every proposal below is UNCONFIRMED.
@@ -623,4 +624,55 @@ fn flip_verdict(analysis: &mut Value) {
     let state = &mut analysis["obligations"][0]["state"]["Resolved"];
     assert_eq!(*state, "EstablishedUnderModel");
     *state = Value::from("Unknown");
+}
+
+#[test]
+fn init_escapes_hidden_characters_in_names() {
+    let rel = "src/a\u{202E}b.ts";
+    let dir = project(
+        "hidden-names",
+        &[
+            ("src/db.ts", "export function query(_s: string) {}\n"),
+            (
+                rel,
+                "import { query } from \"./db\";\nexport function run() { query(\"x\"); }\n",
+            ),
+        ],
+    );
+    let out = init(&dir, &[]);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    let out_text = stdout(&out);
+    let draft = fs::read_to_string(dir.join("policy.draft.toml")).unwrap();
+
+    let is_hidden = |c: char| {
+        c.is_control()
+            || matches!(
+                c,
+                '\u{061C}'
+                    | '\u{200E}'
+                    | '\u{200F}'
+                    | '\u{2028}'
+                    | '\u{2029}'
+                    | '\u{202A}'..='\u{202E}'
+                    | '\u{2066}'..='\u{2069}'
+            )
+    };
+    for (label, text) in [("stdout", out_text.as_str()), ("draft", draft.as_str())] {
+        for c in text.chars() {
+            assert!(
+                c == '\n' || !is_hidden(c),
+                "{label} contained raw hidden char U+{:04X}",
+                c as u32
+            );
+        }
+    }
+
+    let expected_escaped = "\"src/a\\u202Eb.ts\"";
+    let needle = format!("# match = {{ file = {expected_escaped}, export = \"run\" }}");
+    assert!(
+        draft.lines().any(|line| line == needle),
+        "missing `{needle}` in draft:\n{draft}"
+    );
+    let decoded: String = serde_json::from_str(expected_escaped).unwrap();
+    assert_eq!(decoded, rel);
 }

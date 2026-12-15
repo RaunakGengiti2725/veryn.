@@ -1,10 +1,12 @@
 mod brief;
+mod budget;
 mod config;
 mod patch;
 mod pending;
 
+use budget::{Delivery, Update, Updates};
 use patch::PatchPath;
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::{
     collections::BTreeSet,
     ffi::OsString,
@@ -13,7 +15,7 @@ use std::{
     process::ExitCode,
     sync::{Arc, mpsc},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use veryn_core::id::RepoPath;
 use veryn_store::capture::{self, ProjectOptions};
@@ -53,16 +55,15 @@ pub fn run(args: &[OsString]) -> ExitCode {
         return config::init(provider, flags);
     }
     // Only the main thread writes output. A late analysis cannot deliver context.
+    let deadline = Instant::now() + Duration::from_secs(5);
     let (tx, rx) = mpsc::channel();
     let worker = thread::Builder::new().spawn(move || {
         let mut warnings = Vec::new();
-        let result = read_event(provider, &mut warnings);
-        let _ = tx.send((result, warnings));
+        let result = read_event(provider, &mut warnings, &tx);
+        let _ = tx.send((Instant::now(), Update::Finished((result, warnings))));
     });
     let (result, warnings) = match worker {
-        Ok(_) => rx
-            .recv_timeout(Duration::from_secs(5))
-            .unwrap_or((Err("hook timed out or stopped"), Vec::new())),
+        Ok(_) => budget::wait(rx, deadline),
         Err(_) => (Err("could not start hook"), Vec::new()),
     };
     for reason in warnings {
@@ -80,7 +81,7 @@ pub fn run(args: &[OsString]) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-fn read_event(provider: Provider, warnings: &mut Vec<&'static str>) -> Response {
+fn read_event(provider: Provider, warnings: &mut Vec<&'static str>, tx: &Updates) -> Response {
     const LIMIT: u64 = 1024 * 1024;
     let mut bytes = Vec::new();
     io::stdin()
@@ -98,22 +99,17 @@ fn read_event(provider: Provider, warnings: &mut Vec<&'static str>) -> Response 
     let event = data["hook_event_name"].as_str().ok_or(INVALID)?;
     let tool = data["tool_name"].as_str();
     if matches!(provider, Provider::Cursor) {
-        let text = match (event, tool) {
-            ("preToolUse", Some("Write")) => {
-                return Err(
-                    "cursor preToolUse Write: no documented file path or context field (docs fetched 2026-12-12)",
-                );
-            }
-            ("postToolUse", Some("Write")) => pending::deliver(&data, warnings)?,
-            ("afterFileEdit", _) => return pending::record(&data),
-            _ => return Err("unsupported hook event or tool"),
+        return match (event, tool) {
+            ("preToolUse", Some("Write")) => Err(
+                "cursor preToolUse Write: no documented file path or context field (docs fetched 2026-12-12)",
+            ),
+            ("postToolUse", Some("Write")) => pending::deliver(&data, warnings, tx),
+            ("afterFileEdit", _) => pending::record(&data),
+            _ => Err("unsupported hook event or tool"),
         };
-        return Ok(text.map(|text| json!({"additional_context": advisory(&text)}).to_string()));
     }
     let cwd = data["cwd"].as_str().ok_or(INVALID)?;
-    if !matches!(event, "PreToolUse" | "PostToolUse") {
-        return Err("unsupported hook event");
-    }
+    let delivery = Delivery::tool(provider, event)?;
     // Codex Tool coverage, PreToolUse and PostToolUse: aliases are matchers
     // only. The canonical tool_name is apply_patch; command is not a path.
     let root = Path::new(cwd);
@@ -151,17 +147,7 @@ fn read_event(provider: Provider, warnings: &mut Vec<&'static str>) -> Response 
         }
         _ => return Err("unsupported hook tool"),
     };
-    let Some(text) = analyze(&canonical, paths)? else {
-        return Ok(None);
-    };
-    // JSON output / Add context for Claude, PreToolUse and PostToolUse decision control.
-    Ok(Some(
-        json!({"hookSpecificOutput": {
-            "hookEventName": event,
-            "additionalContext": advisory(&text)
-        }})
-        .to_string(),
-    ))
+    analyze(&canonical, paths, delivery, tx)
 }
 
 fn advisory(text: &str) -> String {
@@ -201,14 +187,29 @@ fn relative_path(root: &Path, canonical: &Path, file: &Path) -> Option<RepoPath>
     RepoPath::new(&parts.join("/")).ok()
 }
 
-fn analyze(canonical: &Path, mut paths: Vec<RepoPath>) -> Response {
+fn analyze(
+    canonical: &Path,
+    mut paths: Vec<RepoPath>,
+    delivery: Delivery,
+    tx: &Updates,
+) -> Response {
     let mut seen = BTreeSet::new();
     paths.retain(|p| seen.insert(p.clone()));
     if paths.is_empty() {
         return Ok(None);
     }
+    if tx
+        .send((Instant::now(), Update::Validated(delivery)))
+        .is_err()
+    {
+        return Ok(None);
+    }
+    analyze_full(canonical, &paths)
+}
+
+fn analyze_full(root: &Path, paths: &[RepoPath]) -> Response {
     let snapshot = capture::project(
-        canonical,
+        root,
         &RepoPath::new("policy.toml").map_err(|_| UNAVAILABLE)?,
         &ProjectOptions::new(Arc::new(cold::classify_project_path)),
     )

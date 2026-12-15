@@ -39,6 +39,11 @@ pub struct Parsed {
     // Keep *all* top-level column equalities, including those with a
     // non-marker counterpart. Policy supplies the key only after discovery.
     equalities: Result<Vec<(String, Option<usize>)>, Error>,
+    // The statement is supported, takes no row lock, and calls or casts only
+    // through the built-in lists.
+    plain: bool,
+    // The statement is supported and calls or casts outside the built-in lists.
+    opaque: bool,
 }
 
 impl Parsed {
@@ -61,5 +66,21 @@ impl Parsed {
     /// projection and non-key markers, including PostgreSQL index gaps.
     pub fn slots(&self) -> usize {
         self.slots
+    }
+
+    /// Whether the statement only reads its own table: a supported SELECT with
+    /// no join, no row lock, and no function call or cast outside a short
+    /// list of built-ins. False for every statement key extraction rejects as
+    /// unsupported.
+    pub fn plain_read(&self) -> bool {
+        self.kind == Kind::Select && self.joined.is_empty() && self.plain
+    }
+
+    /// Whether a supported statement of any kind calls a function or casts to
+    /// a type outside the built-in lists. Such a call can run user-defined
+    /// code that reads or writes other rows. A row lock does not count. False
+    /// for a statement key extraction rejects, which yields no binding.
+    pub fn opaque_call(&self) -> bool {
+        self.opaque
     }
 }

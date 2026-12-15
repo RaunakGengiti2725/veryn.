@@ -53,13 +53,26 @@ pub(super) const CONFORMANCE: Profile = Profile {
     pins: &CONTEXT_PINS,
 };
 
-/// The paired soundness corpus binds TSX and TypeScript.
+/// The paired soundness corpus binds JavaScript, Python, TSX and TypeScript.
 #[allow(dead_code)]
-pub(super) const S1_SOURCES: [(&str, &str); 2] = [("tsx", "cases.tsx"), ("typescript", "cases.ts")];
+pub(super) const S1_SOURCES: [(&str, &str); 4] = [
+    ("javascript", "cases.js"),
+    ("python", "cases.py"),
+    ("tsx", "cases.tsx"),
+    ("typescript", "cases.ts"),
+];
 
 /// Reviewed context pins of the soundness corpus, computed as for [`CONTEXT_PINS`].
 #[allow(dead_code)]
-pub(super) const S1_PINS: [(&str, &str); 2] = [
+pub(super) const S1_PINS: [(&str, &str); 4] = [
+    (
+        "javascript",
+        "94636e6acb23e72717d4d243606331930d83bfaf1f1282d4b081c1511ed05dd8",
+    ),
+    (
+        "python",
+        "f0612a03a047d724bcef86f95010da4f043491099fab85b07c3d3f81e268782a",
+    ),
     (
         "tsx",
         "8d0c317d8127036c2d02cf8b521a339a33a22be2b047e33638cf929255158f9e",

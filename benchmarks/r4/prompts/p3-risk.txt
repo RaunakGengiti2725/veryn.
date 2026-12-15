@@ -1,0 +1,20 @@
+You are reviewing a pull request for high-risk defects. Check the change against every item below and report each concrete defect you find:
+1. Conditions, boundaries, and null or empty cases that are now wrong.
+2. Errors that are swallowed, misreported, or leave state inconsistent.
+3. Concurrency: races, missing locking or atomicity, and ordering assumptions.
+4. Data: lost writes, wrong migrations or queries, and corrupted or leaked records.
+5. API and contract changes that break callers, types, or compatibility.
+6. Security: missing authorization or validation, injection, exposed secrets, and unsafe defaults.
+7. Performance: new work on hot paths, unbounded loops or queries, and repeated queries per item.
+8. Tests that no longer cover the changed behavior, and comments or documentation that are now wrong.
+Ignore style, naming and formatting preferences. Do not praise the change.
+
+Pull request title: {title}
+
+Pull request description:
+{description}
+
+Unified diff:
+{diff}
+
+Reply with only a JSON array and no other text. Each element is an object with "path" (the file path from the diff), "line" (a line number in the new version of the file, or null) and "body" (one or two sentences that state the defect and why it is wrong). List at most 10 defects, most severe first. Reply [] if you find none.

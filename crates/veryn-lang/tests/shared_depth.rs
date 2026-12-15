@@ -41,7 +41,7 @@ fn expression(g: Grammar, edges: usize) -> String {
     }
     let base = match g {
         Grammar::Go => 5,
-        Grammar::Php | Grammar::Kotlin => 4,
+        Grammar::Php | Grammar::Kotlin | Grammar::Dart | Grammar::Lua | Grammar::Swift => 4,
         _ => 3,
     };
     let pairs = edges.saturating_sub(base);
@@ -72,8 +72,15 @@ fn function(g: Grammar, name: &str, edges: usize, body: &str) -> String {
         Grammar::Php => format!("function {name}() {{ {body}return {x}; }}\n"),
         Grammar::Ruby => format!("def {name}(x)\n{body} {x}\nend\n"),
         Grammar::Kotlin => format!("fun {name}(x: Any): Any {{ {body}return {x} }}\n"),
+        Grammar::Scala => format!("def {name}(x:Int): Int = {{ {body}return {x} }}\n"),
+        Grammar::C | Grammar::Cpp | Grammar::Dart => {
+            format!("int {name}(int x) {{ {body}return {x}; }}\n")
+        }
+        Grammar::Swift => format!("func {name}(_ x: Int) -> Int {{ {body}return {x} }}\n"),
+        Grammar::Elixir => format!("def {name}(x) do\n{body}{x}\nend\n"),
+        Grammar::Bash => format!("function {name} {{ {body}echo $(({x})); }}\n"),
+        Grammar::Lua => format!("function {name}(x) {body}return {x} end\n"),
         Grammar::Rust => format!("fn {name}(x: i64) -> i64 {{ {body}return {x}; }}\n"),
-        _ => panic!("no depth fixture for {g:?}"),
     }
 }
 
@@ -167,6 +174,57 @@ fn closure_operations(g: Grammar, outer: usize, inner: usize) -> usize {
     }
 }
 
+fn wave2(g: Grammar) -> bool {
+    matches!(
+        g,
+        Grammar::Elixir
+            | Grammar::Swift
+            | Grammar::Bash
+            | Grammar::Scala
+            | Grammar::C
+            | Grammar::Cpp
+            | Grammar::Lua
+            | Grammar::Dart
+    )
+}
+// Mapping may expose syntax to the depth check even when no body lowers.
+// Bash and Elixir definitions and nested Dart definitions reject the entire mapping.
+fn assert_wave2(g: Grammar, l: &Lowered, edges: &[usize], nested: bool) {
+    let ops = &l.inventory.mapped.operations;
+    assert!(l.bodies.is_empty());
+    assert_eq!(l.inventory.mapped.index.definitions.len(), edges.len());
+    let rejected = matches!(g, Grammar::Bash | Grammar::Elixir) || (nested && g == Grammar::Dart);
+    assert_eq!(ops.is_empty(), rejected, "{g:?}");
+    let mut expected = vec![(None, UnsupportedConstruct)];
+    for (id, &n) in edges.iter().enumerate() {
+        if !rejected && n != 0 {
+            assert_eq!(
+                (0..ops.len())
+                    .filter(|&i| ops[i].owner == Some(id))
+                    .map(|i| depth::edges(ops, i))
+                    .max(),
+                Some(n),
+                "{g:?} {id}"
+            );
+        }
+        expected.push((
+            Some(id),
+            if !rejected && n > 64 {
+                DepthCap
+            } else {
+                UnsupportedConstruct
+            },
+        ));
+    }
+    assert_eq!(
+        l.gaps
+            .iter()
+            .map(|gap| (gap.owner, gap.cause))
+            .collect::<Vec<_>>(),
+        expected,
+        "{g:?}"
+    );
+}
 /// Rust depth is unreachable under the eight-row table: function_item takes the root fallback.
 /// Pins the measured fail-closed values: no operations at all, the root and
 /// every definition owner gap as UnsupportedConstruct, and no DepthCap.
@@ -188,6 +246,10 @@ fn shared_depth_boundary_per_grammar() {
     for g in active() {
         for edges in [64, 65] {
             let l = run(g, function(g, "run", edges, ""));
+            if wave2(g) {
+                assert_wave2(g, &l, &[edges], false);
+                continue;
+            }
             if g == Grammar::Rust {
                 assert_rust_unreachable(&l, 1);
                 assert_eq!(state(&l, 0), Err(UnsupportedConstruct), "{edges}");
@@ -225,6 +287,11 @@ fn shared_depth_sibling_stays_complete() {
         let sibling = function(g, "sibling", 0, "");
         let alone = run(g, sibling.clone());
         let both = run(g, function(g, "deep", 65, "") + &sibling);
+        if wave2(g) {
+            assert_wave2(g, &alone, &[0], false);
+            assert_wave2(g, &both, &[65, 0], false);
+            continue;
+        }
         if g == Grammar::Rust {
             assert_rust_unreachable(&alone, 1);
             assert_rust_unreachable(&both, 2);
@@ -331,6 +398,10 @@ fn shared_depth_resets_at_nested_function() {
             }
             let child = function(g, "child", inner, "");
             let l = run(g, function(g, "outer", outer, &child));
+            if wave2(g) {
+                assert_wave2(g, &l, &[outer, inner], true);
+                continue;
+            }
             if g == Grammar::Rust {
                 assert_rust_unreachable(&l, 2);
                 for id in 0..2 {
@@ -358,6 +429,10 @@ fn shared_depth_cap_is_64_edges() {
     assert_eq!(depth::DEPTH_CAP_EDGES, 64);
     for g in active() {
         let l = run(g, function(g, "run", 0, ""));
+        if wave2(g) {
+            assert_wave2(g, &l, &[0], false);
+            continue;
+        }
         if g == Grammar::Rust {
             assert_rust_unreachable(&l, 1);
             assert!(

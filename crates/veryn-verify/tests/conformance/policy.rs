@@ -35,7 +35,7 @@ pub(super) struct Modules {
     /// binds the same function under either key (measured, D729); it uses
     /// `symbol` with the other wave-1 lanes. The case entry names are already
     /// the qualified symbols, which the harness compares with each
-    /// obligation's owner.
+    /// obligation's owner. The seven wave-2 lanes also use `symbol`.
     pub(super) entry_match: &'static str,
 }
 
@@ -150,6 +150,112 @@ pub(super) const RUBY: Modules = Modules {
     store: "docflow/store",
     publish: "publish",
     db: "DB",
+    load: "load_document",
+    execute: "execute",
+    entry_match: "symbol",
+};
+
+/// Scala case file: `import docflow.auth.requirePublisher`,
+/// `import docflow.store.db` and `import docflow.store.publish`.
+pub(super) const SCALA: Modules = Modules {
+    auth: "docflow.auth",
+    guard: "requirePublisher",
+    guard_symbol: "docflow.auth.requirePublisher",
+    store: "docflow.store",
+    publish: "publish",
+    db: "db",
+    load: "loadDocument",
+    execute: "execute",
+    entry_match: "symbol",
+};
+
+/// C case file: `#include "docflow/auth.h"`, `#include "docflow/store.h"` and
+/// `#include "docflow/db.h"`. The corpus declares no database handle: the file
+/// calls `execute` and `db_load_document` from `docflow/db.h` as plain
+/// functions, a shape the handle-and-method policy here cannot name. `db` is
+/// therefore the stem of that header, which is the name of no callee, and no
+/// handle is invented. The guard returns an error code, which the `throws`
+/// kind in [`text`] does not describe. No C body lowers today; that kind has
+/// to change before one does, or an ignored code would count as a check.
+pub(super) const C: Modules = Modules {
+    auth: "docflow/auth.h",
+    guard: "require_publisher",
+    guard_symbol: "docflow/auth.h#require_publisher",
+    store: "docflow/store.h",
+    publish: "publish",
+    db: "db",
+    load: "db_load_document",
+    execute: "execute",
+    entry_match: "symbol",
+};
+
+/// C++ case file: `using docflow::auth::require_publisher;`,
+/// `using docflow::store::db;` and `using docflow::store::publish;`.
+pub(super) const CPP: Modules = Modules {
+    auth: "docflow::auth",
+    guard: "require_publisher",
+    guard_symbol: "docflow::auth::require_publisher",
+    store: "docflow::store",
+    publish: "publish",
+    db: "db",
+    load: "load_document",
+    execute: "execute",
+    entry_match: "symbol",
+};
+
+/// Lua case file: `local auth = require("docflow.auth")` and
+/// `local store = require("docflow.store")`, called as
+/// `auth.require_publisher`, `store.publish` and `store.db`.
+pub(super) const LUA: Modules = Modules {
+    auth: "docflow.auth",
+    guard: "require_publisher",
+    guard_symbol: "docflow.auth.require_publisher",
+    store: "docflow.store",
+    publish: "publish",
+    db: "db",
+    load: "load_document",
+    execute: "execute",
+    entry_match: "symbol",
+};
+
+/// Dart case file: `import 'package:docflow/auth.dart';` and
+/// `import 'package:docflow/store.dart';`.
+pub(super) const DART: Modules = Modules {
+    auth: "package:docflow/auth.dart",
+    guard: "requirePublisher",
+    guard_symbol: "package:docflow/auth.dart#requirePublisher",
+    store: "package:docflow/store.dart",
+    publish: "publish",
+    db: "db",
+    load: "loadDocument",
+    execute: "execute",
+    entry_match: "symbol",
+};
+
+/// Kotlin case file: `import docflow.auth.requirePublisher`,
+/// `import docflow.store.db` and `import docflow.store.publish`.
+pub(super) const KOTLIN: Modules = Modules {
+    auth: "docflow.auth",
+    guard: "requirePublisher",
+    guard_symbol: "docflow.auth.requirePublisher",
+    store: "docflow.store",
+    publish: "publish",
+    db: "db",
+    load: "loadDocument",
+    execute: "execute",
+    entry_match: "symbol",
+};
+
+/// Rust case file: `use crate::auth::{require_publisher, ..}` and
+/// `use crate::store::{db, publish, ..}`. The guard returns a `Result`, so the
+/// `throws` kind has to change before a Rust body lowers, as for [`C`].
+pub(super) const RUST: Modules = Modules {
+    auth: "crate::auth",
+    guard: "require_publisher",
+    guard_symbol: "crate::auth::require_publisher",
+    store: "crate::store",
+    publish: "publish",
+    db: "db",
     load: "load_document",
     execute: "execute",
     entry_match: "symbol",

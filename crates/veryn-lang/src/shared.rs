@@ -169,6 +169,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn unavailable_adapter_preserves_index() {
+        let path = RepoPath::new("input.swift").unwrap();
+        let bytes = b"run()";
+        let expected = universal::index(Grammar::Swift, &path, bytes).unwrap();
+        assert!(expected.complete);
+        let files = [(Grammar::Swift, &path, bytes.as_slice())];
+        let result = universal::with_index(&files, |index, root| {
+            finish_with(index, root, |_, _| Err(UnknownCause::UnsupportedConstruct))
+        });
+        let failed = result[0].as_ref().unwrap();
+        assert_eq!(failed.index, expected);
+        assert!(!failed.complete);
+        assert!(failed.operations.is_empty());
+        assert!(failed.operand_order.is_empty());
+        assert_eq!(failed.unsupported.len(), 1);
+        let gap = &failed.unsupported[0];
+        assert_eq!(gap.cause, UnknownCause::UnsupportedConstruct);
+        assert_eq!(gap.syntax, "source_file");
+        assert_eq!(gap.span, 0..bytes.len());
+        assert_eq!(gap.location.offset, 0);
+    }
+
+    #[test]
     fn shared_mapping_panic_keeps_index_and_diagnostics() {
         let p = RepoPath::new("input").unwrap();
         let bytes = b"ok()\nbroken(";

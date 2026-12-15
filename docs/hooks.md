@@ -59,14 +59,31 @@ veryn. (advisory, not a review): coverage=partial Unknown=1@15:3 StaticCandidate
 
 Each position is the earliest line and byte column for that state, starting
 at one. The [brief contract](hooks-contract.md#reading-the-response) limits
-the brief to 400 UTF-8 bytes before the advisory prefix. Claude receives
+the counts line to 400 UTF-8 bytes before the advisory prefix. Claude receives
 context with the next model request, not a separate chat message. The hook
 returns no permission decision.
 
+Set `VERYN_HOOK_RECIPES=1` in the hook environment to include the same fix
+recipes as `veryn review --for-agent` and `veryn comment`. Recipes are off by
+default. Unset the variable or set it to `0` to turn them off. Any other
+value, including an empty string, makes the brief unavailable.
+
+After each file's counts, the hook shows up to three `StaticCandidate`
+recipes in source order, breaking ties by obligation ID. Each `fix:` line
+fits in 400 UTF-8 bytes. A final count includes both overlong recipes and
+those beyond the three-line limit. `Unknown` and `EstablishedUnderModel`
+findings do not get recipes.
+
 The hook exits 0 even when context is unavailable. A fully covered file
 with no local observations can produce no output. Errors, unsupported
-events, input over 1 MiB, missing policy and a five-second timeout produce
-no context and one diagnostic on stderr. Incorrect command syntax exits 64.
+events, input over 1 MiB and missing policy produce no context and a
+diagnostic on stderr. Incorrect command syntax exits 64.
+
+The five-second limit includes reading and validating the input. If time
+runs out during analysis, the hook sends one advisory containing
+`Unknown, time budget` and writes a diagnostic to stderr. It sends no
+context when the deadline passes before it has validated the event and
+found a path to analyze. A timeout says nothing about the edited code.
 
 ## Provider support
 
@@ -89,7 +106,7 @@ JSON output and Add context for Claude specify `hookSpecificOutput` with
 
 Cursor and Codex each analyze one project per delivery. They return briefs
 for up to three distinct files in order and count any remaining files.
-Each brief has the same 400-byte limit. Neither hook approves or blocks edits.
+The same per-line limits apply. Neither hook approves or blocks edits.
 
 ### Cursor
 

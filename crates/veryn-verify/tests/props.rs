@@ -317,6 +317,7 @@ fn run(policy: &Policy, p: Program, change: Change) -> Evaluation {
             index: 0,
             field: None,
         },
+        opaque_sql: false,
     };
     let result = compile::check_with_dm(
         &ir,

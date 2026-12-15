@@ -17,8 +17,8 @@ use veryn_core::id::RepoPath;
 
 use super::model::{
     ArgRole, Atom, CalleePattern, Dialect, EntryTarget, Entrypoint, ExplicitSink, Guard, GuardFact,
-    GuardKind, Implication, Loader, NonGuard, ParamRole, RowReturn, SinkTable, SqlSink,
-    StatementKind, Term, Trigger,
+    GuardKind, Implication, Loader, NonGuard, ParamRole, RowReturn, SinkReference, SinkTable,
+    SqlSink, StatementKind, Term, Trigger,
 };
 use super::{Expected, PolicyError, ROOT};
 
@@ -825,7 +825,13 @@ fn sink<C>(entry: &Reader<'_>, read_callee: ReadCallee<C>) -> Result<SinkRule<C>
         if name.is_empty() {
             return Err(PolicyError::EmptyValue { at: table.at });
         }
-        table.only(&["key", "action_for", "parent_key", "alternate_keys"])?;
+        table.only(&[
+            "key",
+            "action_for",
+            "parent_key",
+            "alternate_keys",
+            "reference",
+        ])?;
         let key = table.text("key")?.to_owned();
         let mut alternate_keys = Vec::new();
         if let Some(value) = table.optional("alternate_keys") {
@@ -894,6 +900,13 @@ fn sink<C>(entry: &Reader<'_>, read_callee: ReadCallee<C>) -> Result<SinkRule<C>
                 Some(column.to_owned())
             }
         };
+        let reference = match table.optional("reference") {
+            None => None,
+            Some(value) => Some(sink_reference(
+                Reader::of(table.path("reference"), value)?,
+                &action_for,
+            )?),
+        };
         tables.insert(
             name.clone(),
             SinkTable {
@@ -901,6 +914,7 @@ fn sink<C>(entry: &Reader<'_>, read_callee: ReadCallee<C>) -> Result<SinkRule<C>
                 action_for,
                 parent_key,
                 alternate_keys,
+                reference,
             },
         );
     }
@@ -915,6 +929,52 @@ fn sink<C>(entry: &Reader<'_>, read_callee: ReadCallee<C>) -> Result<SinkRule<C>
         arity: entry.optional_index("arity")?,
         context: entry.context()?,
     }))
+}
+
+/// `reference = { kinds = ["SELECT"], reason = "..." }` on one SQL table. Only
+/// reads are accepted: writes to reference data stay keyed.
+fn sink_reference(
+    reference: Reader<'_>,
+    action_for: &std::collections::BTreeMap<StatementKind, String>,
+) -> Result<SinkReference> {
+    reference.only(&["kinds", "reason"])?;
+    let at = reference.path("kinds");
+    let list = array(reference.required("kinds")?, &at)?;
+    if list.is_empty() {
+        return Err(PolicyError::EmptyValue { at });
+    }
+    let mut kinds = BTreeSet::new();
+    for (index, item) in list.iter().enumerate() {
+        let at = element(&at, index);
+        let kind = variant(item, &at, StatementKind::from_name)?;
+        if kind != StatementKind::Select {
+            return Err(PolicyError::InvalidSinkKey {
+                at,
+                reason: "a reference table only admits SELECT",
+            });
+        }
+        if !action_for.contains_key(&kind) {
+            return Err(PolicyError::InvalidSinkKey {
+                at,
+                reason: "requires a SELECT entry in action_for",
+            });
+        }
+        if !kinds.insert(kind) {
+            return Err(PolicyError::DuplicateEntry {
+                at,
+                value: kind.as_str().to_owned(),
+            });
+        }
+    }
+    let at = reference.path("reason");
+    let reason = string(reference.required("reason")?, &at)?;
+    if reason.trim().is_empty() {
+        return Err(PolicyError::EmptyValue { at });
+    }
+    Ok(SinkReference {
+        kinds,
+        reason: reason.to_owned(),
+    })
 }
 
 #[cfg(test)]

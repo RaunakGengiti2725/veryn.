@@ -26,7 +26,8 @@ runs. The action updates only comments by `author` (default:
 `github-actions[bot]`). It ignores comments by anyone else, even if they
 carry the same marker.
 
-Pin the action to a commit and choose a release that includes `veryn comment`.
+Pin the action to a commit and choose a release that includes `veryn comment
+--map-url`, `veryn diff --before-out --after-out` and `veryn view --3d`.
 Keep the two checkouts separate and serialize runs for each pull request so
 two jobs cannot both create the first comment.
 
@@ -61,3 +62,13 @@ jobs:
 After posting, the check fails exactly when `veryn diff` exits 3. Exit 0
 passes. Other diff errors stop the job before posting. Pull requests from
 forks get a read-only token, so posting fails there.
+
+By default, the action uploads `veryn-map.html` as the `veryn-map` artifact
+for seven days and links it from the comment. Set `map: "false"` under
+`with:` to skip generating and uploading the map. The action accepts only
+`"true"` and `"false"` for this input.
+
+If rendering or uploading fails, for example because the release cannot read
+this kind of report, or if the action cannot build a valid HTTPS artifact
+link, the action logs a warning and posts the comment without the map. The
+diff still determines the verdict.

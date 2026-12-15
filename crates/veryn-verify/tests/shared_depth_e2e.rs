@@ -91,12 +91,41 @@ fn reports(g: Grammar, pairs: Option<usize>) -> (Report, Option<Report>) {
             format!("fun deep(x: Any): Any {{ publish(x); return {x} }}\n"),
             "fun shallow(x: Any) { publish(x) }\n",
         ),
+        Grammar::C | Grammar::Cpp | Grammar::Dart => (
+            "\n",
+            format!("int deep(int x) {{ publish(x); return {x}; }}\n"),
+            "void shallow(int x) { publish(x); }\n",
+        ),
+        Grammar::Scala => (
+            "\n",
+            format!("def deep(x:Int): Int = {{ publish(x); return {x} }}\n"),
+            "def shallow(x:Int) = { publish(x) }\n",
+        ),
+        Grammar::Swift => (
+            "\n",
+            format!("func deep(_ x: Int) -> Int {{ publish(x); return {x} }}\n"),
+            "func shallow(_ x: Int) { publish(x) }\n",
+        ),
+        Grammar::Elixir => (
+            "\n",
+            format!("def deep(x) do publish(x); {x} end\n"),
+            "def shallow(x) do publish(x) end\n",
+        ),
+        Grammar::Bash => (
+            "\n",
+            format!("function deep {{ publish $x; echo $(({x})); }}\n"),
+            "function shallow { publish $x; }\n",
+        ),
+        Grammar::Lua => (
+            "\n",
+            format!("function deep(x) publish(x); return {x} end\n"),
+            "function shallow(x) publish(x) end\n",
+        ),
         Grammar::Rust => (
             "use db::publish;\n",
             format!("fn deep(x: i64) -> i64 {{ publish(x); return {x}; }}\n"),
             "fn shallow(x: i64) { publish(x); }\n",
         ),
-        _ => panic!("no depth fixture for {g:?}"),
     };
     let source = format!(
         "{header}{}{sibling}",
@@ -172,13 +201,21 @@ fn shared_depth_sink_in_over_cap_function_is_unknown_in_report() {
     for g in [Grammar::Python, Grammar::Typescript, Grammar::Tsx] {
         assert!(active.contains(&g));
     }
-    const NO_COLD_ROUTE: [Grammar; 7] = [
+    const NO_COLD_ROUTE: [Grammar; 15] = [
         Grammar::Go,
         Grammar::Java,
         Grammar::Csharp,
         Grammar::Php,
         Grammar::Ruby,
         Grammar::Kotlin,
+        Grammar::C,
+        Grammar::Cpp,
+        Grammar::Swift,
+        Grammar::Bash,
+        Grammar::Elixir,
+        Grammar::Dart,
+        Grammar::Lua,
+        Grammar::Scala,
         Grammar::Rust,
     ];
     let mut cases = Vec::new();
@@ -188,7 +225,7 @@ fn shared_depth_sink_in_over_cap_function_is_unknown_in_report() {
             Grammar::Go => 60,
             Grammar::Php => 61,
             Grammar::Ruby => 31,
-            Grammar::Kotlin => 61,
+            Grammar::Kotlin | Grammar::Dart | Grammar::Lua | Grammar::Swift => 61,
             _ => 62,
         };
         let (report, cold) = reports(g, Some(n));
@@ -222,13 +259,16 @@ fn shared_depth_sink_in_over_cap_function_is_unknown_in_report() {
                     // Ruby: the export does not bind and the indexed publish lacks a lowered site.
                     | Grammar::Ruby
                     // Kotlin: functions are unmapped, so the export does not bind and publish has no lowered site.
-                    | Grammar::Kotlin => {
+                    | Grammar::Kotlin | Grammar::C | Grammar::Cpp | Grammar::Dart | Grammar::Lua | Grammar::Scala | Grammar::Swift => {
                         vec![DepthCap, InterproceduralNotSupported, UnsupportedConstruct]
                     }
                     // Rust: depth is unreachable under the eight-row table (function_item
                     // takes the root fallback), so no DepthCap is reported.
                     Grammar::Rust => vec![InterproceduralNotSupported, UnsupportedConstruct],
-                    _ => panic!("no depth fixture for {g:?}"),
+                    // These syntax-only tables leave this fixture unsupported before the cap.
+                    Grammar::Bash | Grammar::Elixir => {
+                        vec![InterproceduralNotSupported, UnsupportedConstruct]
+                    }
                 };
                 (g, TaskState::Unknown(causes))
             })
@@ -260,11 +300,17 @@ fn shared_depth_sink_in_over_cap_function_is_unknown_in_report() {
         );
         assert_ne!(deep.task.state, TaskState::Resolved(EstablishedUnderModel));
         let owner = deep.task.obligation.site.function();
+        let expected = if matches!(g, Grammar::Bash | Grammar::Elixir) {
+            assert!(!has_depth_cap(&report));
+            UnsupportedConstruct
+        } else {
+            DepthCap
+        };
         assert!(
             report
                 .unknowns
                 .iter()
-                .any(|u| u.function.as_ref() == Some(owner) && u.cause == DepthCap)
+                .any(|u| u.function.as_ref() == Some(owner) && u.cause == expected)
         );
         let (alone, _) = reports(g, None);
         assert_eq!(

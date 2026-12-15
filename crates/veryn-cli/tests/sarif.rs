@@ -93,6 +93,13 @@ fn skipped_project() -> PathBuf {
 
 /// Inputs of the existing project gcc tests that are built in a temporary directory.
 fn temporary_projects() -> Vec<(String, PathBuf)> {
+    let syntax = project(&[]);
+    for entry in fs::read_dir(MIXED).unwrap() {
+        let entry = entry.unwrap();
+        if entry.file_name() != "workflow.py" {
+            fs::copy(entry.path(), syntax.join(entry.file_name())).unwrap();
+        }
+    }
     let policy = POLICY.as_bytes();
     let cp = Path::new(TS).join("cp01_workspace_family");
     let overlap_policy = fs::read_to_string(cp.join("policy.toml")).unwrap()
@@ -108,6 +115,7 @@ resource = "arg:0"
     }
     let overlap: Vec<(&str, &[u8])> = overlap.iter().map(|(n, b)| (*n, b.as_slice())).collect();
     let mut projects = vec![
+        ("mixed_without_python".into(), syntax),
         ("without_policy_empty".into(), project(&[])),
         (
             "without_policy".into(),
@@ -747,7 +755,8 @@ fn sarif_incomplete_coverage_is_never_silent() {
     assert!(message("u_unmodeled_decorator legacy").contains("unknown_functions=1,"));
     assert!(message("u_parse_error_semantic legacy").ends_with("unlocated_observations=1)"));
     assert!(message("f03_alt_branch_join project").contains("file_causes"));
-    assert!(message("mixed").contains("no_deep_analysis"));
+    assert!(message("mixed_without_python").contains("no_deep_analysis"));
+    assert!(!message("mixed").contains("no_deep_analysis"));
     assert!(message("without_policy_empty").contains("no_policy"));
     assert!(complete.contains("f01_login_vs_admin legacy"));
     assert!(complete.contains("f01_login_vs_admin project"));
@@ -839,15 +848,17 @@ fn sarif_project_gaps_match_diff_incompleteness() {
     ] {
         assert!(seen.contains(reason), "{reason} never exercised: {seen:?}");
     }
-    let mixed = diff_reasons(Path::new(MIXED));
+    let mixed = diff_reasons(&find("mixed_without_python").root);
     assert!(mixed.iter().any(|r| r == "no_deep_analysis"), "{mixed:?}");
+    let mixed = diff_reasons(Path::new(MIXED));
+    assert!(!mixed.iter().any(|r| r == "no_deep_analysis"), "{mixed:?}");
     eprintln!(
         "sarif_project_gaps_match_diff_incompleteness: {runs} runs, {complete} complete, reasons {seen:?}"
     );
 }
 
 fn temporary_project_count() -> usize {
-    if cfg!(unix) { 7 } else { 6 }
+    if cfg!(unix) { 8 } else { 7 }
 }
 
 fn find_by_fingerprint<'a>(case: &'a Case, prefix: &str) -> &'a Value {

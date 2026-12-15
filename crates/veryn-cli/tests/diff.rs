@@ -290,6 +290,10 @@ fn temp_dir(tag: &str) -> PathBuf {
 
 /// Copies a fixture into a fresh directory, with or without its policy.
 fn copy_fixture(name: &str, policy: bool) -> PathBuf {
+    copy_project(Path::new(&fixture(name)), name, policy)
+}
+
+fn copy_project(source: &Path, name: &str, policy: bool) -> PathBuf {
     fn copy(from: &Path, to: &Path, policy: bool) {
         for entry in fs::read_dir(from).unwrap() {
             let entry = entry.unwrap();
@@ -303,7 +307,7 @@ fn copy_fixture(name: &str, policy: bool) -> PathBuf {
         }
     }
     let dir = temp_dir(name);
-    copy(Path::new(&fixture(name)), &dir, policy);
+    copy(source, &dir, policy);
     assert_eq!(dir.join("policy.toml").exists(), policy);
     dir
 }
@@ -645,6 +649,100 @@ fn diff_removed_and_incomplete() {
     assert!(entries[0]["id"].as_str().unwrap() > ID);
 }
 
+fn mixed_copy(python_only: bool) -> PathBuf {
+    let dir = temp_dir("mixed");
+    for entry in fs::read_dir(MIXED).unwrap() {
+        let entry = entry.unwrap();
+        let name = entry.file_name();
+        if name == "policy.toml" || (name == "workflow.py") == python_only {
+            fs::copy(entry.path(), dir.join(name)).unwrap();
+        }
+    }
+    dir
+}
+
+fn promoted_copy(name: &str) -> PathBuf {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/route-promote");
+    copy_project(&root.join(name), name, true)
+}
+
+#[test]
+fn diff_tagged_rules_shared_project_is_comparable() {
+    let dir = mixed_copy(true);
+    let path = dir.to_str().unwrap();
+    let (doc, exit) = json(path, path);
+    assert_eq!(exit, 3);
+    assert_eq!(doc["comparable"], true);
+    assert_eq!(doc["complete"], false);
+    for side in ["base", "head"] {
+        assert_eq!(doc[side]["deep_analysis"], true);
+        assert_eq!(doc[side].get("snapshot"), Some(&Value::Null));
+        assert_eq!(incomplete(&doc, side), ["unanalyzed_sink_sites"]);
+    }
+    only(&doc, "unchanged");
+}
+
+#[test]
+fn diff_shared_only_project_is_comparable() {
+    // These policies already produced an empty strict report before shared reports counted.
+    for name in ["join_py", "join_js"] {
+        let base = promoted_copy(name);
+        let head = promoted_copy(name);
+        let (doc, exit) = json(base.to_str().unwrap(), head.to_str().unwrap());
+        assert_eq!(exit, 3, "{name}");
+        assert_eq!(doc["comparable"], true, "{name}");
+        assert_eq!(doc["complete"], false, "{name}");
+        for side in ["base", "head"] {
+            assert_eq!(doc[side]["deep_analysis"], true, "{name}");
+            assert!(
+                !incomplete(&doc, side)
+                    .iter()
+                    .any(|r| r == "no_deep_analysis")
+            );
+        }
+        only(&doc, "unchanged");
+    }
+}
+
+#[test]
+fn diff_shared_only_lost_guard_needs_attention() {
+    for (name, file, guard, replacement) in [
+        (
+            "join_py",
+            "workspace.py",
+            "await require_workspace_admin(user, ws)",
+            "pass",
+        ),
+        (
+            "join_js",
+            "workspace.js",
+            "await requireWorkspaceAdmin(user, ws);",
+            "",
+        ),
+    ] {
+        let base = promoted_copy(name);
+        let head = promoted_copy(name);
+        replace_once(&head.join("src").join(file), guard, replacement);
+        let (doc, exit) = json(base.to_str().unwrap(), head.to_str().unwrap());
+        assert_eq!(exit, 3, "{name}");
+        assert_eq!(doc["attention"], 1, "{name}");
+        assert_eq!(only(&doc, "lost")["attention"], true, "{name}");
+    }
+}
+
+#[test]
+fn diff_shared_failure_stays_incomplete() {
+    let base = promoted_copy("native_py");
+    let head = promoted_copy("native_py");
+    let (doc, exit) = json(base.to_str().unwrap(), head.to_str().unwrap());
+    assert_eq!(exit, 3);
+    assert_eq!(doc["comparable"], true);
+    assert_eq!(doc["complete"], false);
+    for side in ["base", "head"] {
+        assert!(incomplete(&doc, side).contains(&"shared_route_failure".to_owned()));
+    }
+}
+
 #[test]
 fn diff_no_policy() {
     let (base, head) = (
@@ -683,18 +781,31 @@ fn diff_no_policy() {
     assert_eq!(only(&doc, "removed")["id"], ID);
 
     // A policy but no frontend for the languages: real syntax sinks, all Unknown.
-    let (doc, exit) = json(MIXED, MIXED);
+    let dir = mixed_copy(false);
+    let syntax = dir.to_str().unwrap();
+    let (doc, exit) = json(syntax, syntax);
     assert_eq!((exit, &doc["comparable"]), (3, &Value::Bool(false)));
     let sinks = doc["base"]["syntax_sinks"].as_u64().unwrap();
     assert!(sinks > 0);
     assert!(incomplete(&doc, "base").contains(&"syntax_sinks".to_owned()));
-    let (summary, _) = text(MIXED, MIXED);
+    let (summary, _) = text(syntax, syntax);
     assert!(
         summary.contains(&format!(
             "\nhead: no deep analysis; syntax_sinks={sinks} sink_sites="
         )),
         "{summary}"
     );
+    no_success_words(&summary);
+
+    let (doc, exit) = json(MIXED, MIXED);
+    assert_eq!((exit, &doc["comparable"]), (3, &Value::Bool(true)));
+    for side in ["base", "head"] {
+        let reasons = incomplete(&doc, side);
+        assert!(!reasons.iter().any(|r| r == "no_deep_analysis"));
+        assert!(reasons.contains(&"syntax_sinks".to_owned()));
+    }
+    let (summary, exit) = text(MIXED, MIXED);
+    assert_eq!(exit, 3);
     no_success_words(&summary);
 }
 

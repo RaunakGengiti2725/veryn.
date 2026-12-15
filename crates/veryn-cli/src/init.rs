@@ -27,7 +27,10 @@ use veryn_lang::{
 use veryn_store::capture::{self, ProjectOptions};
 use veryn_verify::cold;
 
-pub const USAGE: &str = "usage: veryn init <dir> [--print] [--force]";
+mod from;
+
+pub const USAGE: &str =
+    "usage: veryn init <dir> [--print] [--force] [--from <coderabbit|greptile> <config>]";
 
 const DRAFT: &str = "policy.draft.toml";
 
@@ -68,17 +71,32 @@ struct Args {
     dir: PathBuf,
     print: bool,
     force: bool,
+    from: Option<(from::Bot, PathBuf)>,
 }
 
 fn parse(args: &[OsString]) -> Option<Args> {
-    let (mut dir, mut print, mut force) = (None, false, false);
-    for arg in args {
+    let (mut dir, mut print, mut force, mut from) = (None, false, false, None);
+    let mut i = 0;
+    while i < args.len() {
+        let arg = &args[i];
         if arg == "--print" && !print {
             print = true;
+            i += 1;
         } else if arg == "--force" && !force {
             force = true;
+            i += 1;
+        } else if arg == "--from" && from.is_none() {
+            let bot_arg = args.get(i + 1)?.to_str()?;
+            let bot = from::Bot::parse(bot_arg)?;
+            let cfg_arg = args.get(i + 2)?;
+            if cfg_arg.as_encoded_bytes().starts_with(b"-") {
+                return None;
+            }
+            from = Some((bot, PathBuf::from(cfg_arg)));
+            i += 3;
         } else if !arg.as_encoded_bytes().starts_with(b"-") && dir.is_none() {
             dir = Some(PathBuf::from(arg));
+            i += 1;
         } else {
             return None;
         }
@@ -87,6 +105,7 @@ fn parse(args: &[OsString]) -> Option<Args> {
         dir: dir?,
         print,
         force,
+        from,
     })
 }
 
@@ -105,8 +124,15 @@ pub fn main(args: &[OsString]) -> ExitCode {
 }
 
 fn run(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
+    let migration = match &args.from {
+        Some((bot, path)) => Some(from::load(*bot, path)?),
+        None => None,
+    };
     let draft = Draft::of_project(&args.dir)?;
-    let text = draft.render();
+    let mut text = draft.render();
+    if let Some(m) = &migration {
+        text.push_str(&m.render_block());
+    }
     if args.print {
         let mut stdout = io::stdout().lock();
         stdout.write_all(text.as_bytes())?;
@@ -115,6 +141,9 @@ fn run(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
     write_draft(&args.dir.join(DRAFT), text.as_bytes(), args.force)?;
     let mut stdout = io::stdout().lock();
     stdout.write_all(draft.summary().as_bytes())?;
+    if let Some(m) = &migration {
+        stdout.write_all(m.summary_line().as_bytes())?;
+    }
     Ok(stdout.flush()?)
 }
 
@@ -489,7 +518,7 @@ fn quote(text: &str) -> String {
         match c {
             '"' => out.push_str("\\\""),
             '\\' => out.push_str("\\\\"),
-            c if c.is_control() => {
+            c if crate::summary::is_hidden(c) => {
                 let _ = write!(out, "\\u{:04X}", c as u32);
             }
             c => out.push(c),
@@ -503,7 +532,7 @@ fn quote(text: &str) -> String {
 fn clean(text: &str) -> String {
     text.chars()
         .map(|c| {
-            if c.is_control() {
+            if crate::summary::is_hidden(c) {
                 c.escape_default().to_string()
             } else {
                 c.to_string()
@@ -586,5 +615,65 @@ mod tests {
         assert_eq!(classify("executeQuery"), Some((Role::Sink, "execute")));
         assert_eq!(classify("exec_raw"), Some((Role::Sink, "exec")));
         assert_eq!(classify("loadUser"), None);
+    }
+
+    const HIDDEN_CASES: [(char, &str, &str); 22] = [
+        ('\u{0000}', "\\u0000", "\\u{0}"),
+        ('\u{001F}', "\\u001F", "\\u{1f}"),
+        ('\u{007F}', "\\u007F", "\\u{7f}"),
+        ('\u{0085}', "\\u0085", "\\u{85}"),
+        ('\u{009B}', "\\u009B", "\\u{9b}"),
+        ('\u{009F}', "\\u009F", "\\u{9f}"),
+        ('\u{061C}', "\\u061C", "\\u{61c}"),
+        ('\u{200E}', "\\u200E", "\\u{200e}"),
+        ('\u{200F}', "\\u200F", "\\u{200f}"),
+        ('\u{2028}', "\\u2028", "\\u{2028}"),
+        ('\u{2029}', "\\u2029", "\\u{2029}"),
+        ('\u{202A}', "\\u202A", "\\u{202a}"),
+        ('\u{202B}', "\\u202B", "\\u{202b}"),
+        ('\u{202C}', "\\u202C", "\\u{202c}"),
+        ('\u{202D}', "\\u202D", "\\u{202d}"),
+        ('\u{202E}', "\\u202E", "\\u{202e}"),
+        ('\u{2066}', "\\u2066", "\\u{2066}"),
+        ('\u{2067}', "\\u2067", "\\u{2067}"),
+        ('\u{2068}', "\\u2068", "\\u{2068}"),
+        ('\u{2069}', "\\u2069", "\\u{2069}"),
+        ('\u{206A}', "\\u206A", "\\u{206a}"),
+        ('\u{206F}', "\\u206F", "\\u{206f}"),
+    ];
+
+    #[test]
+    fn quote_escapes_hidden_characters() {
+        for (ch, quote_esc, _) in HIDDEN_CASES {
+            let input = format!("a{ch}b");
+            let quoted = quote(&input);
+            assert_eq!(quoted, format!("\"a{quote_esc}b\""), "U+{:04X}", ch as u32);
+            let decoded: String = serde_json::from_str(&quoted).unwrap();
+            assert_eq!(decoded, input, "U+{:04X}", ch as u32);
+        }
+    }
+
+    #[test]
+    fn clean_escapes_hidden_characters() {
+        for (ch, _, clean_esc) in HIDDEN_CASES {
+            let input = format!("a{ch}b");
+            assert_eq!(
+                clean(&input),
+                format!("a{clean_esc}b"),
+                "U+{:04X}",
+                ch as u32
+            );
+        }
+    }
+
+    #[test]
+    fn quote_and_clean_keep_other_text() {
+        for ch in [
+            '\u{00A0}', '\u{00E9}', '\u{200D}', '\u{2027}', '\u{202F}', '\u{2065}', '\u{96EA}',
+        ] {
+            let input = format!("a{ch}b");
+            assert_eq!(quote(&input), format!("\"{input}\""), "U+{:04X}", ch as u32);
+            assert_eq!(clean(&input), input, "U+{:04X}", ch as u32);
+        }
     }
 }

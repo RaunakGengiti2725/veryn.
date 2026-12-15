@@ -78,10 +78,14 @@ pub fn parse(dialect: Dialect, text: &str) -> Result<Parsed, Error> {
     let table = components(name)?;
     distinct_names(&table, alias, &joins)?;
     let slots = markers.as_ref().map_or(0, |m| m.slots);
-    let equalities = if double_eq || limit_all {
+    let checked = if double_eq || limit_all {
         Err(UnsupportedSql)
     } else {
         markers.and_then(|m| extract::equalities(statement, &table, alias, &joins, m))
+    };
+    let (equalities, plain, opaque) = match checked {
+        Ok((pairs, plain, opaque)) => (Ok(pairs), plain, opaque),
+        Err(error) => (Err(error), false, false),
     };
     Ok(Parsed {
         kind,
@@ -89,6 +93,8 @@ pub fn parse(dialect: Dialect, text: &str) -> Result<Parsed, Error> {
         joined: joins.into_iter().map(|j| j.table).collect(),
         slots,
         equalities,
+        plain,
+        opaque,
     })
 }
 

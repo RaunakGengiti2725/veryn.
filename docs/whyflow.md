@@ -1,7 +1,8 @@
 # View a saved report with WhyFlow
 
 Use `veryn view` to trace an obligation from its entrypoint to its sink.
-The viewer reads `veryn.analysis/0` JSON and does not rerun analysis.
+Both views read `veryn.analysis/0` JSON without rerunning analysis.
+Both views also read `veryn.analysis/1` project reports.
 
 From the repository root, try the saved workspace example:
 
@@ -39,7 +40,35 @@ reproduced regressions and reproduced violations. The line title distinguishes
 them. A dotted `Convention` line is advisory and runs beside the state line.
 An unfamiliar state appears as `Unknown` with the label `unrecognized state`.
 
+## Project reports in SVG
+
+The SVG header shows the same coverage summary as the 3D view. When the
+report includes a shared section, its counts appear on a second line.
+The SVG shows results for Python, JavaScript and TSX files with their own
+states. Calls without a result and files whose analysis failed appear as
+dashed `Unknown` cards with the recorded cause.
+
+Syntax-only sinks appear in the sink lane as dashed
+`Unknown (UnsupportedLanguage)` cards with no edges. When no deep analysis
+ran, the guard lane shows a no-data card. The SVG displays line separators
+and bidirectional control characters in report text as spaces.
+
 ## 3D view
+
+You can compare reports from either schema. For each project report, the
+header shows coverage, policy status, and counts of syntax-only sinks,
+unanalyzed sink sites, and syntax guards. If no deep analysis ran, the
+header says so. Partial coverage means the map may omit paths.
+
+Syntax-only sinks appear as `Unknown (UnsupportedLanguage)` without edges.
+Select one to see its language, callee, and location. The map counts syntax
+guards but does not draw them as protection.
+
+The 3D map shows results for Python, JavaScript and TSX files alongside
+the others, each with its own state. Sinks without a result appear as
+`Unknown` with the recorded cause. If analysis fails for a file, the map
+shows a separate `Unknown` node for that file and marks coverage partial.
+The viewer rejects a malformed `shared` section with exit code `2`.
 
 To explore the paths on a rotating map, write an HTML file with `--3d`:
 
@@ -69,6 +98,12 @@ that slice root. Sibling handlers with the same name are told apart by
 their disambiguator (`#n`). The Check and Entrypoint filters combine.
 Hiding an obligation does not make it pass. Choose **All entrypoints** to
 clear this filter.
+
+For each diff entry without an edge in the map, the 3D view shows the
+entrypoint (slice root) and labels its source: `head` if present, otherwise
+`base`. If that side has no slice root, as with a shared-route sink or an
+older diff, the panel says `entrypoint: not recorded`. A malformed slice
+makes the diff invalid (exit `65`). The label does not change the verdict.
 
 Every report string the 3D view displays (labels, ids, states, diff marks
 and details) is shown on one line: control characters, line and paragraph
@@ -117,5 +152,5 @@ We have not measured the frame rate for large maps.
 Choose a new file in an existing directory. The command never overwrites a
 file. It exits with code `64` for invalid arguments or an extension other
 than `.svg` or `.html`. It exits with code `2` if it cannot read a report,
-validate the layout, or write the output. A project report
-(`veryn.analysis/1`) is not a valid input.
+validate the layout, or write the output. The SVG view rejects a malformed
+`shared` section with exit code `2`.

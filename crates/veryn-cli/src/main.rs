@@ -8,8 +8,10 @@ mod init;
 mod links;
 mod project;
 mod receipts;
+mod recipe;
 mod review;
 mod sarif;
+mod shadow;
 mod stats;
 mod statusline;
 mod summary;
@@ -215,6 +217,9 @@ fn main() -> ExitCode {
     if args.first().is_some_and(|c| c == "statusline") {
         return statusline::main(&args[1..]);
     }
+    if args.first().is_some_and(|c| c == "shadow") {
+        return shadow::main(&args[1..]);
+    }
     let Some(options) = parse(&args) else {
         eprintln!(
             "usage: veryn analyze <dir> [--coverage] [--format <json|summary|gcc|sarif> [--pretty] [--threads <n>] [--stats-out <path>]]"
@@ -227,6 +232,7 @@ fn main() -> ExitCode {
         eprintln!("{}", links::USAGE);
         eprintln!("{}", receipts::USAGE);
         eprintln!("{}", statusline::USAGE);
+        eprintln!("{}", shadow::USAGE);
         return ExitCode::from(64);
     };
     match write_report(options) {

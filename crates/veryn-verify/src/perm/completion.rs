@@ -86,6 +86,7 @@ fn rejection_of_a_swapping_phi_retires_possible_or_selected_sources() {
         BTreeMap::from([(OriginKey::Guard(site.clone()), BTreeSet::new())]),
     )]);
     let transfer = Transfer {
+        function: &f,
         vn,
         calls: CallModel::new(&policy),
         closure: Closure::new(&policy),
@@ -249,6 +250,7 @@ fn region_charges_only_prefixes_that_can_reach_the_observation() {
                             field: None,
                         },
                         action: "update".into(),
+                        opaque_sql: false,
                     });
                 }
                 let dst = b.temp();
@@ -588,6 +590,7 @@ fn a_failed_field_write_is_never_a_definite_kill() {
                 field: None,
             },
             action: "update".into(),
+            opaque_sql: false,
         };
         let policy = crate::policy::parse(
             "schema_version = 0\n\

@@ -81,8 +81,8 @@ fn mapped(name: &str, grammar: Grammar, path: &RepoPath, src: &str) -> SyntaxInd
         assert!(unit.mapping_version.is_some(), "{src}");
         // Measured: the Java control declares a field, which stays unmapped.
         assert!(!unit.complete, "{src}");
-    } else if grammar == Grammar::Kotlin {
-        // Kotlin has only its legacy-admitted rules (module, call, arguments,
+    } else if matches!(grammar, Grammar::Kotlin | Grammar::Scala) {
+        // Each has only its legacy-admitted rules (module, call, arguments,
         // name, member). Measured: every example here declares a function or
         // other unmapped node, so the mapping stays incomplete.
         assert!(unit.mapping_version.is_some(), "{src}");
@@ -112,8 +112,9 @@ fn mapped(name: &str, grammar: Grammar, path: &RepoPath, src: &str) -> SyntaxInd
             "{src}"
         );
     } else {
-        // The other control grammars have no shared mapping rules yet.
-        assert_eq!(unit.mapping_version, None, "{src}");
+        // Swift maps only the module and comments, leaving the function incomplete.
+        assert_eq!(grammar, Grammar::Swift);
+        assert_eq!(unit.mapping_version, Some("1"), "{src}");
         assert!(!unit.complete, "{src}");
     }
     result

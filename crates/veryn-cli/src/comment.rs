@@ -84,11 +84,19 @@ impl Class {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct SliceDoc {
+    repo_path: String,
+    qualified_symbol: String,
+    disambiguator: u32,
+}
+
 struct StateDoc {
     state: String,
     causes: Vec<String>,
     at: String,
     missing: Vec<String>,
+    slice: Option<SliceDoc>,
 }
 
 impl StateDoc {
@@ -341,6 +349,31 @@ fn parse_side_incomplete(
     }
 }
 
+fn parse_slice(value: Option<&Value>) -> Result<Option<SliceDoc>, String> {
+    match value {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Object(obj)) => {
+            if obj.len() != 3 {
+                return Err(
+                    "`slice` object must have exactly `repo_path`, `qualified_symbol`, and `disambiguator`"
+                        .to_owned(),
+                );
+            }
+            let repo_path = req_str(obj, "repo_path")?.to_owned();
+            let qualified_symbol = req_str(obj, "qualified_symbol")?.to_owned();
+            let disambiguator_u64 = req_u64(obj, "disambiguator")?;
+            let disambiguator = u32::try_from(disambiguator_u64)
+                .map_err(|_| "`slice.disambiguator` out of range".to_owned())?;
+            Ok(Some(SliceDoc {
+                repo_path,
+                qualified_symbol,
+                disambiguator,
+            }))
+        }
+        Some(_) => Err("invalid `slice` field".to_owned()),
+    }
+}
+
 fn parse_state(value: &Value, key: &str) -> Result<Option<StateDoc>, String> {
     match value {
         Value::Null => Ok(None),
@@ -349,6 +382,7 @@ fn parse_state(value: &Value, key: &str) -> Result<Option<StateDoc>, String> {
             causes: req_str_array(obj, "causes")?,
             at: req_str(obj, "at")?.to_owned(),
             missing: req_str_array(obj, "missing")?,
+            slice: parse_slice(obj.get("slice"))?,
         })),
         _ => Err(format!("invalid state object `{key}`")),
     }
@@ -428,27 +462,10 @@ fn parse_diff(bytes: &[u8]) -> Result<DiffDoc, String> {
     })
 }
 
-/// Replaces control characters (Unicode Cc: C0, DEL, C1), U+2028, U+2029 and bidi formatting characters with a single space.
+/// Replace each control character, Unicode line separator or bidirectional
+/// formatting mark with one space before breaking up embedded markers.
 fn sanitize_controls(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len());
-    for ch in raw.chars() {
-        if ch.is_control()
-            || matches!(
-                ch,
-                '\u{2028}'
-                    | '\u{2029}'
-                    | '\u{061C}'
-                    | '\u{200E}'
-                    | '\u{200F}'
-                    | '\u{202A}'..='\u{202E}'
-                    | '\u{2066}'..='\u{2069}'
-            )
-        {
-            out.push(' ');
-        } else {
-            out.push(ch);
-        }
-    }
+    let mut out = raw.replace(crate::summary::is_hidden, " ");
     while out.contains(MARKER) {
         out = out.replace(MARKER, MARKER_BROKEN);
     }
@@ -540,6 +557,30 @@ fn format_entry_line(entry: &EntryDoc) -> String {
     line
 }
 
+fn format_attention_line(entry: &EntryDoc) -> String {
+    let mut line = format_entry_line(entry);
+    let advice = crate::recipe::advice(
+        entry
+            .head
+            .as_ref()
+            .map(|h| (h.state.as_str(), h.at.as_str())),
+    );
+    let requirement = crate::recipe::Requirement {
+        pred: &entry.requirement.pred,
+        principal: entry.requirement.principal.as_deref(),
+        action: &entry.requirement.action,
+        resource: entry.requirement.resource.as_deref(),
+    };
+    let text = crate::recipe::markdown(&advice, &requirement, code_span);
+    if line.ends_with('\n') {
+        line.pop();
+    }
+    line.push_str(" recipe: ");
+    line.push_str(&text);
+    line.push('\n');
+    line
+}
+
 fn format_unknown_line(entry: &EntryDoc, head: &StateDoc) -> String {
     format!(
         "- {} {}: {} (class: `{}`, id: {})\n",
@@ -625,6 +666,45 @@ fn behavior_delta_lines(entries: &[EntryDoc]) -> Vec<String> {
         .collect()
 }
 
+fn entrypoint_lines(entries: &[EntryDoc]) -> Vec<String> {
+    let mut counts: BTreeMap<&SliceDoc, usize> = BTreeMap::new();
+    let mut no_entrypoint = 0usize;
+    for entry in entries.iter().filter(|e| e.needs_attention()) {
+        let side = entry.head.as_ref().or(entry.base.as_ref());
+        match side.and_then(|s| s.slice.as_ref()) {
+            Some(slice) => *counts.entry(slice).or_insert(0) += 1,
+            None => no_entrypoint += 1,
+        }
+    }
+    let mut rows: Vec<(&SliceDoc, usize)> = counts.into_iter().collect();
+    rows.sort_by(|a, b| (Reverse(a.1), a.0).cmp(&(Reverse(b.1), b.0)));
+
+    let mut lines: Vec<String> = rows
+        .into_iter()
+        .map(|(slice, count)| {
+            let noun = if count == 1 { "item" } else { "items" };
+            let disambig = if slice.disambiguator == 0 {
+                String::new()
+            } else {
+                format!(" #{}", slice.disambiguator)
+            };
+            format!(
+                "- {} {}{} ({count} attention {noun})\n",
+                code_span(&slice.repo_path),
+                code_span(&slice.qualified_symbol),
+                disambig,
+            )
+        })
+        .collect();
+    if no_entrypoint > 0 {
+        let noun = if no_entrypoint == 1 { "item" } else { "items" };
+        lines.push(format!(
+            "- no entrypoint recorded ({no_entrypoint} attention {noun})\n"
+        ));
+    }
+    lines
+}
+
 fn cut_line(remaining: usize) -> String {
     format!("… and {remaining} more (see the full veryn diff JSON)\n")
 }
@@ -701,7 +781,7 @@ fn render(doc: &DiffDoc, map_url: Option<&str>) -> String {
         .entries
         .iter()
         .filter(|e| e.needs_attention())
-        .map(format_entry_line)
+        .map(format_attention_line)
         .collect();
 
     let gained_items: Vec<String> = doc
@@ -736,17 +816,20 @@ fn render(doc: &DiffDoc, map_url: Option<&str>) -> String {
         })
         .collect();
 
+    let entrypoint_items = entrypoint_lines(&doc.entries);
+
     let mut out = header;
     let mut remaining = MAX_BYTES.saturating_sub(out.len() + footer.len());
 
-    let sections: [(&str, &[String]); 5] = [
+    let sections: [(&str, &[String]); 6] = [
         ("", &behavior_delta_items),
         ("\n### Needs attention\n\n", &attention_items),
         ("\n### Gained\n\n", &gained_items),
         ("\n### Open unknowns\n\n", &unknown_items),
         ("\n### Reading order\n\n", &reading_items),
+        ("\n### Entrypoints\n\n", &entrypoint_items),
     ];
-    let min_sizes: [usize; 5] = sections.map(|(h, items)| section_min_bytes(h, items));
+    let min_sizes: [usize; 6] = sections.map(|(h, items)| section_min_bytes(h, items));
 
     for (sec_idx, (sec_header, items)) in sections.into_iter().enumerate() {
         let reserve_after: usize = min_sizes[sec_idx + 1..].iter().sum();

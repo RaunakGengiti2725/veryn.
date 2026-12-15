@@ -211,6 +211,36 @@ impl Scope<'_> {
             return Ok(None);
         };
 
+        // A declared reference table is readable by every principal, so a
+        // SELECT that reads only this table needs no key. Only a call that would otherwise be fully
+        // checkable qualifies; anything else takes the keyed path unchanged.
+        let statement = kind(&parsed);
+        let declared = target
+            .reference
+            .as_ref()
+            .is_some_and(|reference| reference.kinds.contains(&statement));
+        if declared
+            && statement == StatementKind::Select
+            && self.capture.is_none()
+            && causes.is_empty()
+            && parsed.plain_read()
+        {
+            let params_ok = match (rule.params_arg, rule.params_from_arg) {
+                (Some(index), None) => params(f, values, literal(index), parsed.slots()).is_ok(),
+                (None, Some(from)) => args.len() == from as usize + parsed.slots(),
+                _ => false,
+            };
+            if params_ok {
+                self.entry
+                    .principal
+                    .as_ref()
+                    .ok_or(compile::Error::InvalidSink)?;
+                return self
+                    .declared_reference(site, action.clone(), &table)
+                    .map(Some);
+            }
+        }
+
         let (column, placeholder, alternate) = match binding(&parsed, target) {
             Ok(bound) => bound,
             Err(error) => {
@@ -251,6 +281,7 @@ impl Scope<'_> {
                     action: action.clone(),
                     principal,
                     resource,
+                    opaque_sql: parsed.opaque_call(),
                 };
                 return self.check(f, &sink, None).map(Some);
             }
@@ -279,6 +310,7 @@ impl Scope<'_> {
                     action: action.clone(),
                     principal,
                     resource,
+                    opaque_sql: parsed.opaque_call(),
                 };
                 return self.check(f, &sink, Some(array)).map(Some);
             }

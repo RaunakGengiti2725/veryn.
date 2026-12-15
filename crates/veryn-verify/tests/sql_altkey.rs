@@ -228,22 +228,29 @@ fn invalid_declarations_rejected() {
         );
     }
     let base = POLICY.replace(ALT, "");
-    for (name, extra) in [
-        (
-            "reference",
-            r#"reference = { kinds = ["SELECT"], reason = "public" }"#,
-        ),
-        (
-            "draft",
-            r#"[[draft]]
+    let draft = r#"[[draft]]
 callee = { import = "./db", name = "query" }
 table = "plans"
-alternate_keys = ["slug"]"#,
-        ),
-    ] {
-        assert!(matches!(policy::parse(&format!("{base}\n{extra}")),
-            Err(policy::PolicyError::UnknownKey { key, .. }) if key == name));
-    }
+alternate_keys = ["slug"]"#;
+    assert!(matches!(policy::parse(&format!("{base}\n{draft}")),
+        Err(policy::PolicyError::UnknownKey { key, .. }) if key == "draft"));
+    // A declared reference table is a valid key of the table it ends.
+    let reference = r#"reference = { kinds = ["SELECT"], reason = "public" }"#;
+    let parsed = policy::parse(&format!("{base}\n{reference}")).expect("reference");
+    let declared = parsed.sinks()[0].tables["plans"]
+        .reference
+        .as_ref()
+        .expect("plans reference");
+    assert_eq!(
+        declared.kinds,
+        std::collections::BTreeSet::from([policy::StatementKind::Select])
+    );
+    assert_eq!(declared.reason, "public");
+    let update = r#"reference = { kinds = ["UPDATE"], reason = "public" }"#;
+    assert!(matches!(policy::parse(&format!("{base}\n{update}")),
+        Err(policy::PolicyError::InvalidSinkKey { at, reason })
+            if at == "sink[0].tables.plans.reference.kinds[0]"
+                && reason == "a reference table only admits SELECT"));
 }
 
 #[test]

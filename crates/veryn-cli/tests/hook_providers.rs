@@ -13,12 +13,17 @@ use std::{
 mod brief;
 #[path = "hook_contract/events.rs"]
 mod events;
+#[path = "../src/recipe.rs"]
+mod recipe;
 #[path = "hook_contract/project.rs"]
 mod reference;
 #[path = "hook_contract/report.rs"]
 mod report;
 #[path = "support/shared_fixture.rs"]
 mod shared_fixture;
+#[allow(dead_code)]
+#[path = "../src/summary.rs"]
+mod summary;
 
 // Replay the original simulator tests, including synthetic snapshots whose
 // paths exceed filesystem limits. Compare every projection before delivery.

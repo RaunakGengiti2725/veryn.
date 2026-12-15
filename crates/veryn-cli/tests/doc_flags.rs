@@ -397,7 +397,10 @@ fn doc_flags_parse_usage() {
                 &["markdown", "json"],
             ),
         ),
-        ("init".to_string(), entry(&["--print", "--force"], &[])),
+        (
+            "init".to_string(),
+            entry(&["--force", "--from", "--print"], &[]),
+        ),
         ("links".to_string(), entry(&["--rpc"], &[])),
         ("receipts".to_string(), entry(&["--max-groups"], &[])),
         ("explain".to_string(), entry(&[], &[])),
@@ -406,6 +409,10 @@ fn doc_flags_parse_usage() {
             entry(&["--format"], &["text", "json"]),
         ),
         ("statusline".to_string(), entry(&["--report"], &[])),
+        (
+            "shadow".to_string(),
+            entry(&["--bot", "--format"], &["summary", "json"]),
+        ),
         ("hook".to_string(), entry(&[], &[])),
         ("hooks".to_string(), entry(&["--dir", "--print"], &[])),
     ]);
