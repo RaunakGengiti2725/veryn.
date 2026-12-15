@@ -455,11 +455,179 @@ fn explain(rows: &[Value], query: &str) -> Result<String, String> {
         row.get("taints").ok_or_else(|| invalid("taints"))?
     )
     .unwrap();
+    fix_hint(&mut out, row, rank)?;
     Ok(out)
+}
+
+fn shown(value: &str) -> String {
+    let mut out = String::from("\"");
+    for ch in value.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            ' '..='~' => out.push(ch),
+            _ => {
+                for unit in ch.encode_utf16(&mut [0; 2]) {
+                    write!(out, "\\u{unit:04x}").unwrap();
+                }
+            }
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn fix_hint(out: &mut String, row: &Value, rank: Rank) -> Result<(), String> {
+    let reason = match rank {
+        Rank::Candidate | Rank::Regression | Rank::Violation => None,
+        Rank::Established => Some("the state counts as passing for this display"),
+        Rank::Bounded => {
+            Some("the state counts as passing for this display only within its recorded bounds")
+        }
+        Rank::Unknown => {
+            Some("the state is Unknown, which is not a pass; see the cause lines above")
+        }
+        Rank::Conflict => Some("the state is Conflict, which is not a pass"),
+        Rank::Unresolved => Some("the state is Unresolved, which is not a pass"),
+        Rank::Unrecognized => Some("the state is unrecognized, which is not a pass"),
+    };
+    if let Some(reason) = reason {
+        writeln!(out, "fix hint: none; {reason}").unwrap();
+        return Ok(());
+    }
+    out.push_str("fix hint: advisory, built only from fields in this report; rerun veryn analyze to decide\n");
+    let requirement = &row["requirement"];
+    let field = |key: &str, missing: &str| {
+        requirement[key]
+            .as_str()
+            .or_else(|| row["stable_requirement"][key].as_str())
+            .map(shown)
+            .unwrap_or_else(|| missing.to_owned())
+    };
+    let predicate = field("pred", "(no predicate)");
+    let action = field("action", "(no action)");
+    let resource = requirement["resource"]
+        .as_str()
+        .map(shown)
+        .unwrap_or_else(|| "(no resource)".into());
+    let site = row["site"]["at"]
+        .as_str()
+        .map(shown)
+        .unwrap_or_else(|| "(no site)".into());
+    let mut seen = BTreeSet::new();
+    let mut path = None;
+    for item in array(&row["evidence"], "evidence")? {
+        let id = text(&item["id"], "evidence.id")?;
+        // Validate later witnesses too, even though only the first is displayed.
+        let steps = path_steps(item, id)?;
+        if path.is_none() {
+            path = steps;
+        }
+        if item["near_misses"].is_null() {
+            continue;
+        }
+        for miss in item["near_misses"]
+            .as_array()
+            .ok_or_else(|| bad_evidence(id, "near_misses"))?
+        {
+            let (at, callee, covers) = near_miss(miss, id)?;
+            if seen.insert((at, callee, covers)) {
+                let check = callee.map(shown).unwrap_or_else(|| "(unnamed)".into());
+                writeln!(
+                    out,
+                    "  near miss: check {check} at {} covers {}, not {resource}",
+                    shown(at),
+                    shown(covers)
+                )
+                .unwrap();
+            }
+        }
+    }
+    if let Some(steps) = path {
+        if steps.is_empty() {
+            out.push_str("  path: entry to sink, no steps\n");
+        }
+        for (index, (at, note)) in steps.iter().enumerate() {
+            writeln!(out, "  path {}: {} {}", index + 1, shown(at), shown(note)).unwrap();
+        }
+    } else {
+        out.push_str("  path: none recorded\n");
+    }
+    let check = format!("add a check of {predicate} for {action} on {resource}");
+    if seen.is_empty() {
+        let symbol = row["slice_root"]["qualified_symbol"]
+            .as_str()
+            .map(shown)
+            .unwrap_or_else(|| "(no symbol)".into());
+        writeln!(
+            out,
+            "  try: {check} that runs on every path from {symbol} to {site}"
+        )
+        .unwrap();
+    } else {
+        let which = if seen.len() == 1 {
+            "that check"
+        } else {
+            "one of those checks"
+        };
+        writeln!(
+            out,
+            "  try: make {which} cover {resource}, or {check} before {site}"
+        )
+        .unwrap();
+    }
+    Ok(())
 }
 
 fn bad_evidence(ev_id: &str, field: &str) -> String {
     format!("evidence {ev_id} has invalid {field}")
+}
+
+type PathSteps<'a> = Vec<(&'a str, &'a str)>;
+
+fn path_steps<'a>(item: &'a Value, id: &str) -> Result<Option<PathSteps<'a>>, String> {
+    let witness = &item["path_witness"];
+    if witness.is_null() {
+        return Ok(None);
+    }
+    if !witness.is_object() {
+        return Err(bad_evidence(id, "path_witness"));
+    }
+    let steps = witness["steps"]
+        .as_array()
+        .ok_or_else(|| bad_evidence(id, "path_witness.steps"))?;
+    let mut path = Vec::new();
+    for step in steps {
+        if !step.is_object() {
+            return Err(bad_evidence(id, "path_witness.steps"));
+        }
+        let at = step["at"]
+            .as_str()
+            .ok_or_else(|| bad_evidence(id, "path_witness.steps.at"))?;
+        let note = step["note"]
+            .as_str()
+            .ok_or_else(|| bad_evidence(id, "path_witness.steps.note"))?;
+        path.push((at, note));
+    }
+    Ok(Some(path))
+}
+
+fn near_miss<'a>(miss: &'a Value, id: &str) -> Result<(&'a str, Option<&'a str>, &'a str), String> {
+    if !miss.is_object() {
+        return Err(bad_evidence(id, "near_misses"));
+    }
+    let at = miss["at"]
+        .as_str()
+        .ok_or_else(|| bad_evidence(id, "near_misses.at"))?;
+    let covers = miss["covers"]
+        .as_str()
+        .ok_or_else(|| bad_evidence(id, "near_misses.covers"))?;
+    let callee = match miss.get("guard") {
+        None => None,
+        Some(Value::Object(guard)) => guard.get("callee_hint").and_then(Value::as_str),
+        Some(_) => return Err(bad_evidence(id, "near_misses.guard")),
+    };
+    Ok((at, callee, covers))
 }
 
 fn witness(
@@ -490,33 +658,14 @@ fn witness(
             .unwrap();
 
             out.push_str("path witness:\n");
-            match obj.get("path_witness") {
-                None | Some(Value::Null) => out.push_str("  none recorded\n"),
-                Some(Value::Object(pw)) => {
-                    let steps = pw
-                        .get("steps")
-                        .and_then(Value::as_array)
-                        .ok_or_else(|| bad_evidence(ev_id, "path_witness.steps"))?;
-                    if steps.is_empty() {
-                        out.push_str("  (entry to sink, no steps)\n");
-                    } else {
-                        for (index, step) in steps.iter().enumerate() {
-                            let step_obj = step
-                                .as_object()
-                                .ok_or_else(|| bad_evidence(ev_id, "path_witness.steps"))?;
-                            let at = step_obj
-                                .get("at")
-                                .and_then(Value::as_str)
-                                .ok_or_else(|| bad_evidence(ev_id, "path_witness.steps.at"))?;
-                            let note = step_obj
-                                .get("note")
-                                .and_then(Value::as_str)
-                                .ok_or_else(|| bad_evidence(ev_id, "path_witness.steps.note"))?;
-                            writeln!(out, "  {}. {at} {note}", index + 1).unwrap();
-                        }
+            match path_steps(item, ev_id)? {
+                None => out.push_str("  none recorded\n"),
+                Some(steps) if steps.is_empty() => out.push_str("  (entry to sink, no steps)\n"),
+                Some(steps) => {
+                    for (index, (at, note)) in steps.iter().enumerate() {
+                        writeln!(out, "  {}. {at} {note}", index + 1).unwrap();
                     }
                 }
-                Some(_) => return Err(bad_evidence(ev_id, "path_witness")),
             }
 
             out.push_str("fact origins:\n");
@@ -558,24 +707,7 @@ fn witness(
                         out.push_str("  none recorded\n");
                     } else {
                         for miss in misses {
-                            let miss_obj = miss
-                                .as_object()
-                                .ok_or_else(|| bad_evidence(ev_id, "near_misses"))?;
-                            let at = miss_obj
-                                .get("at")
-                                .and_then(Value::as_str)
-                                .ok_or_else(|| bad_evidence(ev_id, "near_misses.at"))?;
-                            let covers = miss_obj
-                                .get("covers")
-                                .and_then(Value::as_str)
-                                .ok_or_else(|| bad_evidence(ev_id, "near_misses.covers"))?;
-                            let callee = match miss_obj.get("guard") {
-                                None => None,
-                                Some(Value::Object(guard)) => {
-                                    guard.get("callee_hint").and_then(Value::as_str)
-                                }
-                                Some(_) => return Err(bad_evidence(ev_id, "near_misses.guard")),
-                            };
+                            let (at, callee, covers) = near_miss(miss, ev_id)?;
                             if let Some(callee) = callee {
                                 writeln!(out, "  {at} covers {covers} ({callee})").unwrap();
                             } else {
