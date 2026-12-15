@@ -135,3 +135,136 @@ fn view_3d_rejects_invalid_diff() {
         assert!(!out.exists());
     }
 }
+
+fn analyze_view_fixture(root: &Path, coverage: bool) -> serde_json::Value {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_veryn"));
+    command.arg("analyze").arg(root).args(["--format", "json"]);
+    if coverage {
+        command.arg("--coverage");
+    }
+    let result = command.output().unwrap();
+    assert!(result.status.success(), "{result:?}");
+    serde_json::from_slice(&result.stdout).unwrap()
+}
+
+fn render_project(doc: &serde_json::Value, flags: &[&str], code: i32) -> (PathBuf, String) {
+    let input = output("project.json");
+    let out = output("project.html");
+    fs::write(&input, doc.to_string()).unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_veryn"))
+        .arg("view")
+        .arg(&input)
+        .arg("--3d")
+        .args(flags)
+        .arg("--out")
+        .arg(&out)
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(code), "{result:?}");
+    assert!(result.stdout.is_empty());
+    (out, String::from_utf8(result.stderr).unwrap())
+}
+
+fn view_data(page: &str) -> serde_json::Value {
+    serde_json::from_str(
+        page.split_once("id=\"veryn-data\">")
+            .unwrap()
+            .1
+            .split_once("</script>")
+            .unwrap()
+            .0,
+    )
+    .unwrap()
+}
+
+#[test]
+fn view3d_project_shared_refused() {
+    for shared in [
+        serde_json::json!({"file.ts":{"findings":[]}}),
+        serde_json::json!({}),
+        serde_json::Value::Null,
+    ] {
+        let doc = serde_json::json!({"schema":"veryn.analysis/1","analysis":null,
+            "syntax_sinks":[],"syntax_guards":[],"shared":shared});
+        let (out, stderr) = render_project(&doc, &[], 2);
+        assert_eq!(stderr.lines().count(), 1);
+        assert!(stderr.contains("shared route"));
+        assert!(!out.exists());
+    }
+}
+
+#[test]
+fn view3d_project_bytes_deterministic() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/universal/mixed");
+    let doc = analyze_view_fixture(&root, false);
+    assert_eq!(doc["schema"], "veryn.analysis/1");
+    let render = || fs::read_to_string(render_project(&doc, &[], 0).0).unwrap();
+    let page = render();
+    assert_eq!(page, render());
+    let model = view_data(&page);
+    let sinks = doc["syntax_sinks"].as_array().unwrap();
+    assert!(!sinks.is_empty());
+    let nodes: Vec<_> = model["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|n| n["syntax"] == true)
+        .collect();
+    assert_eq!(nodes.len(), sinks.len());
+    for sink in sinks {
+        let label = format!(
+            "{}: {}",
+            sink["language"].as_str().unwrap(),
+            sink["callee"].as_str().unwrap()
+        );
+        assert_eq!(
+            nodes
+                .iter()
+                .filter(|n| n["label"][0] == label
+                    && n["label"][1] == sink["at"]
+                    && n["class"] == "Unknown"
+                    && n["cause"] == "UnsupportedLanguage")
+                .count(),
+            1
+        );
+    }
+    assert!(page.contains("Coverage: partial"));
+}
+
+#[test]
+fn view3d_project_mixed_schemas() {
+    let root = fixture().parent().unwrap().to_owned();
+    let plain = analyze_view_fixture(&root, false);
+    let project = analyze_view_fixture(&root, true);
+    assert_eq!(plain["schema"], "veryn.analysis/0");
+    assert_eq!(project["schema"], "veryn.analysis/1");
+    let render = |doc| view_data(&fs::read_to_string(render_project(doc, &[], 0).0).unwrap());
+    assert_eq!(render(&plain), render(&project));
+    let diff = Command::new(env!("CARGO_BIN_EXE_veryn"))
+        .arg("diff")
+        .arg(&root)
+        .arg(&root)
+        .args(["--format", "json"])
+        .output()
+        .unwrap();
+    assert!(matches!(diff.status.code(), Some(0 | 3)), "{diff:?}");
+    let path = output("project-diff.json");
+    fs::write(&path, diff.stdout).unwrap();
+    for (after, before, prefix) in [(&project, &plain, "After"), (&plain, &project, "Before")] {
+        let prior = output("prior.json");
+        fs::write(&prior, before.to_string()).unwrap();
+        let (out, _) = render_project(
+            after,
+            &[
+                "--before",
+                prior.to_str().unwrap(),
+                "--diff",
+                path.to_str().unwrap(),
+            ],
+            0,
+        );
+        let page = fs::read_to_string(out).unwrap();
+        assert!(page.contains(&format!("{prefix}: Coverage: partial")));
+        assert!(view_data(&page)["comparison"]["complete"].is_boolean());
+    }
+}

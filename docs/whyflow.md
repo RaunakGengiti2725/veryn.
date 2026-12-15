@@ -1,7 +1,8 @@
 # View a saved report with WhyFlow
 
 Use `veryn view` to trace an obligation from its entrypoint to its sink.
-The viewer reads `veryn.analysis/0` JSON and does not rerun analysis.
+Both views read `veryn.analysis/0` JSON without rerunning analysis.
+The 3D view also reads `veryn.analysis/1` project reports.
 
 From the repository root, try the saved workspace example:
 
@@ -40,6 +41,16 @@ them. A dotted `Convention` line is advisory and runs beside the state line.
 An unfamiliar state appears as `Unknown` with the label `unrecognized state`.
 
 ## 3D view
+
+You can compare reports from either schema. For each project report, the
+header shows coverage, policy status, and counts of syntax-only sinks,
+unanalyzed sink sites, and syntax guards. If no deep analysis ran, the
+header says so. Partial coverage means the map may omit paths.
+
+Syntax-only sinks appear as `Unknown (UnsupportedLanguage)` without edges.
+Select one to see its language, callee, and location. The map counts syntax
+guards but does not draw them as protection. It rejects reports with a
+`shared` member rather than omit shared route results.
 
 To explore the paths on a rotating map, write an HTML file with `--3d`:
 
