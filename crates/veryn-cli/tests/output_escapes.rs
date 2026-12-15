@@ -52,12 +52,7 @@ fn run(args: &[&str], code: i32) -> String {
     let err = String::from_utf8(out.stderr).unwrap();
     clean(&err);
     let text = String::from_utf8(out.stdout).unwrap();
-    if matches!(args[0], "review" | "comment") {
-        // The shared Markdown formatter in comment.rs stops at U+2069 today.
-        // Remove this exception when it handles the remaining formatting marks.
-        const MARKDOWN_GAP: std::ops::RangeInclusive<char> = '\u{206a}'..='\u{206f}';
-        clean(&text.replace(|ch| MARKDOWN_GAP.contains(&ch), ""));
-    } else if !args.contains(&"json") {
+    if !args.contains(&"json") {
         clean(&text);
     }
     if code == 0 || code == 3 {
