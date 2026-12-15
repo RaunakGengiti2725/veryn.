@@ -76,8 +76,14 @@ findings do not get recipes.
 
 The hook exits 0 even when context is unavailable. A fully covered file
 with no local observations can produce no output. Errors, unsupported
-events, input over 1 MiB, missing policy and a five-second timeout produce
-no context and one diagnostic on stderr. Incorrect command syntax exits 64.
+events, input over 1 MiB and missing policy produce no context and a
+diagnostic on stderr. Incorrect command syntax exits 64.
+
+The five-second limit includes reading and validating the input. If time
+runs out during analysis, the hook sends one advisory containing
+`Unknown, time budget` and writes a diagnostic to stderr. It sends no
+context when the deadline passes before it has validated the event and
+found a path to analyze. A timeout says nothing about the edited code.
 
 ## Provider support
 

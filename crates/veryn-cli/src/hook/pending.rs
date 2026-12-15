@@ -1,4 +1,6 @@
-use super::{INVALID, Response, UNAVAILABLE, analyze, checked_root, relative_path};
+use super::{
+    Delivery, INVALID, Response, UNAVAILABLE, Updates, analyze, checked_root, relative_path,
+};
 use serde_json::Value;
 #[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
@@ -131,7 +133,7 @@ fn records(root: &Path, prefix: &str) -> Result<Vec<(u128, PathBuf)>, &'static s
     Ok(records)
 }
 
-pub(super) fn deliver(data: &Value, warnings: &mut Vec<&'static str>) -> Response {
+pub(super) fn deliver(data: &Value, warnings: &mut Vec<&'static str>, tx: &Updates) -> Response {
     let (roots, prefix) = input(data)?;
     // Keep workspace order for equal timestamps. Never consume another root's queue.
     let selected = roots
@@ -170,5 +172,5 @@ pub(super) fn deliver(data: &Value, warnings: &mut Vec<&'static str>) -> Respons
             warnings.push(UNAVAILABLE);
         }
     }
-    analyze(&root, paths)
+    analyze(&root, paths, Delivery::CursorWrite, tx)
 }

@@ -405,7 +405,7 @@ fn incomplete_reasons(report: &ProjectReport) -> BTreeSet<&'static str> {
         }
     };
     flag(!report.inputs().policy_present, "no_policy");
-    flag(report.analysis().is_none(), "no_deep_analysis");
+    flag(!crate::diff::deep_ran(report), "no_deep_analysis");
     flag(
         report.shared_failures().next().is_some(),
         "shared_route_failure",
