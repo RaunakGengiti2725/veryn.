@@ -145,10 +145,13 @@ impl State {
     }
 }
 
+const REQUIREMENT: [&str; 4] = ["pred", "principal", "action", "resource"];
+
 struct Entry {
     id: String,
     class: String,
-    requirement: BTreeMap<String, Option<String>>,
+    /// None for a sink that the analysis could not match to a task.
+    requirement: Option<BTreeMap<String, Option<String>>>,
     base: Option<State>,
     head: Option<State>,
 }
@@ -162,27 +165,43 @@ veryn_core::canonical_struct!(Entry {
 
 impl Entry {
     fn read(v: &Value) -> Option<Self> {
-        let mut requirement = BTreeMap::new();
-        for key in ["pred", "principal", "action", "resource"] {
-            let field = v["requirement"].get(key)?;
-            let value = if field.is_null() && matches!(key, "principal" | "resource") {
-                None
-            } else {
-                Some(field.as_str()?.into())
-            };
-            requirement.insert(key.to_owned(), value);
-        }
+        let requirement = match v.get("requirement")? {
+            Value::Null => None,
+            object => {
+                let mut requirement = BTreeMap::new();
+                for key in REQUIREMENT {
+                    let field = object.get(key)?;
+                    let value = if field.is_null() && matches!(key, "principal" | "resource") {
+                        None
+                    } else {
+                        Some(field.as_str()?.into())
+                    };
+                    requirement.insert(key.to_owned(), value);
+                }
+                Some(requirement)
+            }
+        };
         let side = |key: &str| match v.get(key)? {
             Value::Null => Some(None),
             s => Some(Some(State::read(s)?)),
         };
+        let (base, head) = (side("base")?, side("head")?);
+        // Only an Unknown can lack a requirement. Any other state is a claim about one.
+        let unknown = |s: &State| s.state == "Unknown";
+        if requirement.is_none() && ![&base, &head].into_iter().flatten().all(unknown) {
+            return None;
+        }
         Some(Self {
             id: v["id"].as_str()?.into(),
             class: v["class"].as_str()?.into(),
             requirement,
-            base: side("base")?,
-            head: side("head")?,
+            base,
+            head,
         })
+    }
+
+    fn field(&self, key: &str) -> Option<&str> {
+        self.requirement.as_ref()?[key].as_deref()
     }
 
     fn attention(&self) -> bool {
@@ -196,11 +215,13 @@ impl Entry {
 
     fn markdown(&self) -> String {
         let mut text = format!("- {} {}", span(&self.id), span(&self.class));
-        for key in ["pred", "principal", "action", "resource"] {
-            let value = self.requirement[key]
-                .as_deref()
-                .map_or_else(|| "null".into(), span);
-            text.push_str(&format!(" {key}: {value}"));
+        if self.requirement.is_some() {
+            for key in REQUIREMENT {
+                let value = self.field(key).map_or_else(|| "null".into(), span);
+                text.push_str(&format!(" {key}: {value}"));
+            }
+        } else {
+            text.push_str(&format!(" {}", crate::comment::NO_REQUIREMENT));
         }
         for (name, side) in [("base", &self.base), ("head", &self.head)] {
             let label = side
@@ -225,12 +246,15 @@ impl Recipe<'_> {
     }
 
     fn markdown(&self) -> String {
-        let req = &self.0.requirement;
+        let entry = self.0;
+        let (Some(pred), Some(action)) = (entry.field("pred"), entry.field("action")) else {
+            return crate::recipe::without_requirement(&self.advice()).to_owned();
+        };
         let requirement = crate::recipe::Requirement {
-            pred: req["pred"].as_deref().expect("required predicate"),
-            principal: req["principal"].as_deref(),
-            action: req["action"].as_deref().expect("required action"),
-            resource: req["resource"].as_deref(),
+            pred,
+            principal: entry.field("principal"),
+            action,
+            resource: entry.field("resource"),
         };
         crate::recipe::markdown(&self.advice(), &requirement, span)
     }
@@ -255,8 +279,8 @@ impl ToCanonical for Recipe<'_> {
                 },
             );
             o.field("reason", &reason);
-            for key in ["pred", "principal", "action", "resource"] {
-                o.field(key, &before.and(self.0.requirement[key].as_deref()));
+            for key in REQUIREMENT {
+                o.field(key, &before.and(self.0.field(key)));
             }
             o.field("before", &before);
         })
@@ -264,7 +288,8 @@ impl ToCanonical for Recipe<'_> {
 }
 
 struct BehaviorGroup {
-    action: String,
+    /// None for the entries without a requirement.
+    action: Option<String>,
     resource: Option<String>,
     attention: u64,
     total: u64,
@@ -280,12 +305,15 @@ veryn_core::canonical_struct!(BehaviorGroup {
 
 impl BehaviorGroup {
     fn markdown(&self) -> String {
+        let counts = class_counts(&self.counts);
+        let Some(action) = &self.action else {
+            return format!("- {}: {counts}", crate::comment::NO_REQUIREMENT);
+        };
         let resource = self
             .resource
             .as_deref()
             .map_or_else(|| "(no resource)".into(), span);
-        let counts = class_counts(&self.counts);
-        format!("- {} on {resource}: {counts}", span(&self.action))
+        format!("- {} on {resource}: {counts}", span(action))
     }
 }
 
@@ -390,12 +418,12 @@ impl Brief {
             let head = slice(item.get("head")?)?;
             *counts.get_mut(&entry.class)? += 1;
             if entry.class != "unchanged" {
-                let action = entry.requirement["action"].as_deref()?;
-                let resource = entry.requirement["resource"].as_deref();
+                let action = entry.field("action");
+                let resource = entry.field("resource");
                 let group = groups
-                    .entry((action, resource.is_none(), resource))
+                    .entry((action.is_none(), action, resource.is_none(), resource))
                     .or_insert_with(|| BehaviorGroup {
-                        action: action.to_owned(),
+                        action: action.map(str::to_owned),
                         resource: resource.map(str::to_owned),
                         attention: 0,
                         total: 0,

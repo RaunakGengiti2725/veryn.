@@ -117,6 +117,9 @@ impl StateDoc {
     }
 }
 
+/// Label for an entry whose sink the analysis could not match to a task.
+pub(crate) const NO_REQUIREMENT: &str = "(no requirement recorded)";
+
 struct RequirementDoc {
     pred: String,
     principal: Option<String>,
@@ -128,7 +131,8 @@ struct EntryDoc {
     class: Class,
     id: String,
     callee_hint: String,
-    requirement: RequirementDoc,
+    /// None for a sink that the analysis could not match to a task.
+    requirement: Option<RequirementDoc>,
     base: Option<StateDoc>,
     head: Option<StateDoc>,
 }
@@ -396,15 +400,16 @@ fn parse_entry(value: &Value) -> Result<EntryDoc, String> {
     let class = Class::parse(class_str).ok_or_else(|| format!("unknown class `{class_str}`"))?;
     let id = req_str(obj, "id")?.to_owned();
     let callee_hint = req_str(obj, "callee_hint")?.to_owned();
-    let req_obj = obj
-        .get("requirement")
-        .and_then(Value::as_object)
-        .ok_or_else(|| "missing or invalid `requirement` object".to_owned())?;
-    let requirement = RequirementDoc {
-        pred: req_str(req_obj, "pred")?.to_owned(),
-        principal: opt_str(req_obj, "principal")?,
-        action: req_str(req_obj, "action")?.to_owned(),
-        resource: opt_str(req_obj, "resource")?,
+    let invalid_requirement = || "missing or invalid `requirement` object".to_owned();
+    let requirement = match obj.get("requirement") {
+        Some(Value::Null) => None,
+        Some(Value::Object(req_obj)) => Some(RequirementDoc {
+            pred: req_str(req_obj, "pred")?.to_owned(),
+            principal: opt_str(req_obj, "principal")?,
+            action: req_str(req_obj, "action")?.to_owned(),
+            resource: opt_str(req_obj, "resource")?,
+        }),
+        _ => return Err(invalid_requirement()),
     };
     let base = match obj.get("base") {
         Some(v) => parse_state(v, "base")?,
@@ -414,6 +419,10 @@ fn parse_entry(value: &Value) -> Result<EntryDoc, String> {
         Some(v) => parse_state(v, "head")?,
         None => None,
     };
+    // Only an Unknown can lack a requirement. Any other state is a claim about one.
+    if requirement.is_none() && ![&base, &head].into_iter().flatten().all(StateDoc::unknown) {
+        return Err(invalid_requirement());
+    }
     Ok(EntryDoc {
         class,
         id,
@@ -513,7 +522,11 @@ fn site_path(at: &str) -> &str {
     at
 }
 
-fn format_requirement(req: &RequirementDoc) -> String {
+/// The requirement in parentheses, as plain text when the entry has none.
+fn format_requirement(req: Option<&RequirementDoc>) -> String {
+    let Some(req) = req else {
+        return NO_REQUIREMENT.to_owned();
+    };
     let mut parts = Vec::with_capacity(4);
     parts.push(code_span(&req.pred));
     if let Some(principal) = &req.principal {
@@ -523,7 +536,7 @@ fn format_requirement(req: &RequirementDoc) -> String {
     if let Some(resource) = &req.resource {
         parts.push(code_span(resource));
     }
-    parts.join(" ")
+    format!("({})", parts.join(" "))
 }
 
 fn format_entry_line(entry: &EntryDoc) -> String {
@@ -536,11 +549,11 @@ fn format_entry_line(entry: &EntryDoc) -> String {
         .as_ref()
         .map_or_else(|| "absent".to_owned(), |s| code_span(&s.label()));
     let mut line = format!(
-        "- `{}` {} {} ({}): {} -> {}",
+        "- `{}` {} {} {}: {} -> {}",
         entry.class.name(),
         code_span(entry.site()),
         code_span(&entry.callee_hint),
-        format_requirement(&entry.requirement),
+        format_requirement(entry.requirement.as_ref()),
         base_state,
         head_state,
     );
@@ -565,13 +578,18 @@ fn format_attention_line(entry: &EntryDoc) -> String {
             .as_ref()
             .map(|h| (h.state.as_str(), h.at.as_str())),
     );
-    let requirement = crate::recipe::Requirement {
-        pred: &entry.requirement.pred,
-        principal: entry.requirement.principal.as_deref(),
-        action: &entry.requirement.action,
-        resource: entry.requirement.resource.as_deref(),
+    let text = match &entry.requirement {
+        Some(req) => {
+            let requirement = crate::recipe::Requirement {
+                pred: &req.pred,
+                principal: req.principal.as_deref(),
+                action: &req.action,
+                resource: req.resource.as_deref(),
+            };
+            crate::recipe::markdown(&advice, &requirement, code_span)
+        }
+        None => crate::recipe::without_requirement(&advice).to_owned(),
     };
-    let text = crate::recipe::markdown(&advice, &requirement, code_span);
     if line.ends_with('\n') {
         line.pop();
     }
@@ -593,30 +611,29 @@ fn format_unknown_line(entry: &EntryDoc, head: &StateDoc) -> String {
 }
 
 struct BehaviorGroup<'a> {
-    action: &'a str,
-    resource: Option<&'a str>,
+    /// Action and resource, or None for the entries without a requirement.
+    effect: Option<(&'a str, Option<&'a str>)>,
     attention: usize,
     total: usize,
     by_class: [usize; CLASSES.len()],
 }
 
 fn behavior_delta_lines(entries: &[EntryDoc]) -> Vec<String> {
-    let mut grouped: BTreeMap<(&str, Option<&str>), BehaviorGroup<'_>> = BTreeMap::new();
+    let mut grouped: BTreeMap<Option<(&str, Option<&str>)>, BehaviorGroup<'_>> = BTreeMap::new();
     for entry in entries {
         if entry.class == Class::Unchanged {
             continue;
         }
-        let action = entry.requirement.action.as_str();
-        let resource = entry.requirement.resource.as_deref();
-        let group = grouped
-            .entry((action, resource))
-            .or_insert_with(|| BehaviorGroup {
-                action,
-                resource,
-                attention: 0,
-                total: 0,
-                by_class: [0; CLASSES.len()],
-            });
+        let effect = entry
+            .requirement
+            .as_ref()
+            .map(|req| (req.action.as_str(), req.resource.as_deref()));
+        let group = grouped.entry(effect).or_insert_with(|| BehaviorGroup {
+            effect,
+            attention: 0,
+            total: 0,
+            by_class: [0; CLASSES.len()],
+        });
         if entry.needs_attention() {
             group.attention += 1;
         }
@@ -625,29 +642,24 @@ fn behavior_delta_lines(entries: &[EntryDoc]) -> Vec<String> {
     }
 
     let mut groups: Vec<BehaviorGroup<'_>> = grouped.into_values().collect();
-    groups.sort_by(|a, b| {
+    groups.sort_by_key(|group| {
         (
-            Reverse(a.attention),
-            Reverse(a.total),
-            a.action,
-            a.resource.is_none(),
-            a.resource,
+            Reverse(group.attention),
+            Reverse(group.total),
+            group.effect.is_none(),
+            group
+                .effect
+                .map(|(action, resource)| (action, resource.is_none(), resource)),
         )
-            .cmp(&(
-                Reverse(b.attention),
-                Reverse(b.total),
-                b.action,
-                b.resource.is_none(),
-                b.resource,
-            ))
     });
 
     groups
         .into_iter()
         .map(|group| {
-            let resource_text = match group.resource {
-                Some(res) => code_span(res),
-                None => "(no resource)".to_owned(),
+            let label = match group.effect {
+                Some((action, Some(res))) => format!("{} on {}", code_span(action), code_span(res)),
+                Some((action, None)) => format!("{} on (no resource)", code_span(action)),
+                None => NO_REQUIREMENT.to_owned(),
             };
             let counts: Vec<String> = CLASSES
                 .iter()
@@ -656,12 +668,7 @@ fn behavior_delta_lines(entries: &[EntryDoc]) -> Vec<String> {
                     (count > 0).then(|| format!("{} {count}", class.name()))
                 })
                 .collect();
-            format!(
-                "- {} on {}: {}\n",
-                code_span(group.action),
-                resource_text,
-                counts.join(", "),
-            )
+            format!("- {label}: {}\n", counts.join(", "))
         })
         .collect()
 }
