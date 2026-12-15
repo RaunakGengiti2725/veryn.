@@ -18,10 +18,15 @@ const PHASE_B: &[&str] = &[
 ];
 
 fn rows(section: &str) -> impl Iterator<Item = Vec<&'static str>> {
-    DOC.split_once(section)
+    let body = DOC
+        .split_once(section)
         .unwrap_or_else(|| panic!("missing section {section}"))
-        .1
-        .lines()
+        .1;
+    table_rows(body)
+}
+
+fn table_rows(body: &str) -> impl Iterator<Item = Vec<&str>> {
+    body.lines()
         .take_while(|line| !line.starts_with("## "))
         .filter(|line| line.starts_with("| `"))
         .map(|line| {
@@ -237,4 +242,73 @@ fn docs_versions_summary_version_documented() {
     );
     let current = veryn_verify::interproc::SUMMARY_VERSION;
     assert!(current >= 1);
+}
+
+const REPORT_FORMAT: &str = include_str!("../../../docs/report-format.md");
+
+fn field<'a>(doc: &'a str, section: &str, table: &str, name: &str) -> Option<&'a str> {
+    let section = doc.split_once(section)?.1.split("\n## ").next()?;
+    let table = section.split_once(table)?.1.split("\n\n").next()?;
+    let mut matches = table_rows(table).filter(|row| row[0] == name);
+    let row = matches.next()?;
+    (row.len() == 2 && matches.next().is_none()).then(|| row[1])
+}
+
+fn describes_shared(doc: &str) -> bool {
+    field(doc, "## Project report\n", "| Field | Meaning |", "shared").is_some_and(|meaning| {
+        meaning.contains("Maps repository paths to per-file results")
+            && meaning.contains("The key is omitted when the map is empty")
+            && meaning.contains("`report` can be `null` when `failure` is set")
+    })
+}
+
+#[test]
+fn docs_versions_describes_optional_shared() {
+    assert!(describes_shared(DOC));
+    let intro = REPORT_FORMAT.split("\n## ").next().unwrap();
+    let prose = intro.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(prose.contains("`shared` maps their paths to per-file results"));
+    assert!(prose.contains("The key is absent when no file takes that route"));
+    assert!(prose.contains("`report` can be `null` with `failure` set"));
+
+    let row = DOC
+        .lines()
+        .find(|line| line.starts_with("| `shared` |"))
+        .unwrap();
+    assert!(
+        !describes_shared(&DOC.replace(row, "")),
+        "missing project row"
+    );
+    let required = DOC.replace("omitted when the map is empty", "always present");
+    assert!(!describes_shared(&required), "shared is always present");
+}
+
+fn describes_versions(doc: &str, section: &str, table: &str) -> bool {
+    field(doc, section, table, "framework_pack_versions").is_some_and(|meaning| {
+        meaning.contains("A strict file report uses an empty array (`[]`)")
+            && meaning.contains("A shared file report lists")
+            && meaning.contains("`shared-route/1`")
+            && meaning.contains("`tree-sitter/<parser version>`")
+            && meaning.contains("`grammar/<id>/<grammar version>`")
+            && meaning.contains("Treat the array as a set")
+    })
+}
+
+#[test]
+fn docs_versions_distinguishes_version_sets() {
+    for (doc, section, table) in [
+        (DOC, "## Deep report\n", "| Deep `inputs` field | Meaning |"),
+        (REPORT_FORMAT, "## Analysis inputs\n", "| Field | Meaning |"),
+    ] {
+        let valid = |text: &str| describes_versions(text, section, table);
+        assert!(valid(doc), "{section}");
+        let row = doc
+            .lines()
+            .find(|line| line.starts_with("| `framework_pack_versions` |"))
+            .unwrap();
+        let empty = doc.replace(row, "| `framework_pack_versions` | Always empty. |");
+        assert!(!valid(&empty), "unconditional empty array in {section}");
+        let missing = doc.replace("`grammar/<id>/<grammar version>`", "");
+        assert!(!valid(&missing), "missing grammar in {section}");
+    }
 }
