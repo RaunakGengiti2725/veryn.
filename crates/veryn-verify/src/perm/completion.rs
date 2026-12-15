@@ -86,6 +86,7 @@ fn rejection_of_a_swapping_phi_retires_possible_or_selected_sources() {
         BTreeMap::from([(OriginKey::Guard(site.clone()), BTreeSet::new())]),
     )]);
     let transfer = Transfer {
+        function: &f,
         vn,
         calls: CallModel::new(&policy),
         closure: Closure::new(&policy),

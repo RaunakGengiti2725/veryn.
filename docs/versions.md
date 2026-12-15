@@ -16,6 +16,7 @@ that file. `init` prints TOML. The other commands print JSON to standard output.
 | `veryn.analysis/0` | output | `veryn analyze $F --format json` | [Deep report](#deep-report) |
 | `veryn.analysis/1` | output | `veryn analyze $F --coverage --format json` | [Project report](#project-report) |
 | `veryn.diff/0` | output | `veryn diff $F $F --format json` | [Comparison](diff.md) |
+| `veryn.shadow/0` | output | `veryn shadow fixtures/shadow/basic --bot review-bot --format json` | [Shadow tally](shadow.md) |
 | `veryn.agent-brief/0` | output | `veryn review --for-agent $DIFF --format json` | [Agent brief](review.md) |
 | `veryn.links/0` | output | `veryn links fixtures/links/typescript` | [HTTP links](links.md) |
 | `veryn.links-rpc/0` | output | `veryn links --rpc fixtures/links-rpc/go` | [RPC links](links.md#match-rpc-calls-and-topics) |

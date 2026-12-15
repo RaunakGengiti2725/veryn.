@@ -394,10 +394,17 @@ fn shared_index_parity() {
                     .iter()
                     .all(|x| x.cause == UnknownCause::ParseError)
             );
-        } else if !SUPPORTED.contains(&g) && !WAVE1_ACTIVE.contains(&g) {
-            assert_eq!(u.mapping_version, None);
-            assert!(!u.complete && u.operations.is_empty());
-            assert_eq!(u.unsupported[0].cause, UnknownCause::UnsupportedConstruct);
+        } else if g == Grammar::Swift {
+            assert_eq!(adapter(g).map(|a| a.grammar), Some(g));
+            assert_eq!(u.mapping_version, Some(shared::VERSION));
+            assert!(u.index.complete && !u.complete);
+            assert_eq!(u.operations.len(), 7);
+            assert_eq!(u.unsupported.len(), 4);
+            assert!(
+                u.unsupported
+                    .iter()
+                    .all(|x| x.cause == UnknownCause::UnsupportedConstruct)
+            );
         } else if WAVE1_ACTIVE.contains(&g) {
             assert!(u.mapping_version.is_some(), "{g:?}");
             assert_eq!(u.mapping_version, adapter(g).map(|a| a.version), "{g:?}");

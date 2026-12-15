@@ -17,6 +17,7 @@ mod php;
 mod ruby;
 mod rust;
 mod scala;
+mod swift;
 
 /// Static mapping format. A language module under `shared/adapters/<id>.rs`
 /// exports `pub(super) static ADAPTER: Adapter`. Only the engine registers it.
@@ -125,7 +126,7 @@ pub fn adapter(grammar: Grammar) -> Option<&'static Adapter> {
                 Grammar::Dart => dart::ADAPTER,
                 Grammar::Rust => rust::ADAPTER,
                 Grammar::Kotlin => kotlin::ADAPTER,
-                _ => return None,
+                Grammar::Swift => swift::ADAPTER,
             };
             if candidate.grammar != grammar || private_shape(&candidate) {
                 return None;
@@ -163,6 +164,12 @@ pub(super) fn production_allowed(grammar: Grammar, rule: &Rule) -> bool {
     use Grammar::{C, Cpp, Dart, Lua, Scala};
     use Grammar::{Kotlin, Python, Tsx, Typescript};
     use Kind::*;
+    if grammar == Grammar::Swift {
+        return matches!(
+            (rule.kind, rule.node),
+            (Module, "source_file") | (Trivia, "comment" | "multiline_comment")
+        );
+    }
     if matches!(grammar, Grammar::Elixir | Grammar::Bash) {
         return matches!(
             (grammar, rule.kind, rule.node),

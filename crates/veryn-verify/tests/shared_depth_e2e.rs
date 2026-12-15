@@ -101,6 +101,11 @@ fn reports(g: Grammar, pairs: Option<usize>) -> (Report, Option<Report>) {
             format!("def deep(x:Int): Int = {{ publish(x); return {x} }}\n"),
             "def shallow(x:Int) = { publish(x) }\n",
         ),
+        Grammar::Swift => (
+            "\n",
+            format!("func deep(_ x: Int) -> Int {{ publish(x); return {x} }}\n"),
+            "func shallow(_ x: Int) { publish(x) }\n",
+        ),
         Grammar::Elixir => (
             "\n",
             format!("def deep(x) do publish(x); {x} end\n"),
@@ -121,7 +126,6 @@ fn reports(g: Grammar, pairs: Option<usize>) -> (Report, Option<Report>) {
             format!("fn deep(x: i64) -> i64 {{ publish(x); return {x}; }}\n"),
             "fn shallow(x: i64) { publish(x); }\n",
         ),
-        _ => panic!("no depth fixture for {g:?}"),
     };
     let source = format!(
         "{header}{}{sibling}",
@@ -197,7 +201,7 @@ fn shared_depth_sink_in_over_cap_function_is_unknown_in_report() {
     for g in [Grammar::Python, Grammar::Typescript, Grammar::Tsx] {
         assert!(active.contains(&g));
     }
-    const NO_COLD_ROUTE: [Grammar; 14] = [
+    const NO_COLD_ROUTE: [Grammar; 15] = [
         Grammar::Go,
         Grammar::Java,
         Grammar::Csharp,
@@ -206,6 +210,7 @@ fn shared_depth_sink_in_over_cap_function_is_unknown_in_report() {
         Grammar::Kotlin,
         Grammar::C,
         Grammar::Cpp,
+        Grammar::Swift,
         Grammar::Bash,
         Grammar::Elixir,
         Grammar::Dart,
@@ -220,7 +225,7 @@ fn shared_depth_sink_in_over_cap_function_is_unknown_in_report() {
             Grammar::Go => 60,
             Grammar::Php => 61,
             Grammar::Ruby => 31,
-            Grammar::Kotlin | Grammar::Dart | Grammar::Lua => 61,
+            Grammar::Kotlin | Grammar::Dart | Grammar::Lua | Grammar::Swift => 61,
             _ => 62,
         };
         let (report, cold) = reports(g, Some(n));
@@ -254,7 +259,7 @@ fn shared_depth_sink_in_over_cap_function_is_unknown_in_report() {
                     // Ruby: the export does not bind and the indexed publish lacks a lowered site.
                     | Grammar::Ruby
                     // Kotlin: functions are unmapped, so the export does not bind and publish has no lowered site.
-                    | Grammar::Kotlin | Grammar::C | Grammar::Cpp | Grammar::Dart | Grammar::Lua | Grammar::Scala => {
+                    | Grammar::Kotlin | Grammar::C | Grammar::Cpp | Grammar::Dart | Grammar::Lua | Grammar::Scala | Grammar::Swift => {
                         vec![DepthCap, InterproceduralNotSupported, UnsupportedConstruct]
                     }
                     // Rust: depth is unreachable under the eight-row table (function_item
@@ -264,7 +269,6 @@ fn shared_depth_sink_in_over_cap_function_is_unknown_in_report() {
                     Grammar::Bash | Grammar::Elixir => {
                         vec![InterproceduralNotSupported, UnsupportedConstruct]
                     }
-                    _ => panic!("no depth fixture for {g:?}"),
                 };
                 (g, TaskState::Unknown(causes))
             })

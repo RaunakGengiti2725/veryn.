@@ -294,10 +294,13 @@ checks it. It never executes or parses the sources as a language.
   `Passed` only while every one of its controls in that lane is still `Passed`.
   A missing row is an error, never a pass.
 
-Ten lanes are connected to the harness and measured: the Oxc TypeScript route,
-and the shared tree-sitter route for TypeScript, TSX, Python, Go, Java, C#,
-JavaScript, PHP and Ruby. All 19 registry grammars bind cases; the other ten
-tree-sitter lanes stay visible as `NotRun` because no adapter is connected.
+[matrix.tsv](matrix.tsv) records the measured state of every lane and scenario,
+and the [feature matrix](../../README.md#feature-matrix) is the grid generated
+from it. `NotRun` means that no adapter connects the lane to the harness, so the
+scenario was never measured there. Running a lane is not the same as passing it:
+a connected lane reports whatever its route finds, and a row is `Passed` only
+when that result meets the scenario's expectation. The Oxc route has its own
+lane and reads the same TypeScript inputs as the tree-sitter TypeScript lane.
 Syntax-level
 ownership and call shape are still to be checked against the integrated parser. The
 line-form rules and the context pin only keep text that holds no call from
