@@ -7,8 +7,8 @@ use veryn_core::evidence::{CheckerIdError, EvidenceItemError, Location, UnknownC
 use veryn_core::fact::PredicateKind;
 use veryn_core::id::{ContentDigest, SiteKey};
 use veryn_core::ir::{
-    AllocKind, Callee, Field, FunctionIr, Instr, InstrRef, LocalId, Operand, Point, Terminator,
-    UnsupportedReason,
+    AllocKind, BlockId, Callee, Field, FunctionIr, Instr, InstrRef, LocalId, OpaqueReason, Operand,
+    Point, Terminator, UnsupportedReason,
 };
 use veryn_core::task::{
     Obligation, RecordError, Requirement, ResolvedClass, StableRequirement, TaskState,
@@ -303,13 +303,19 @@ impl Resource {
     }
 }
 
+/// Objects of which a check may be a correct one, each with what the analysis
+/// does not know about it.
+type Unsure = BTreeMap<ValueId, BTreeSet<UnknownCause>>;
+
+/// The goal of the sink, and the objects that would be candidates if it were
+/// known which call loaded them and which fields a helper wrote.
 fn bind<'a>(
     cx: &Context<'a>,
     calls: &CallModel<'_>,
     analysis: &must::Analysis,
     state: &State,
     array: Option<InstrRef>,
-) -> Option<Goal<'a>> {
+) -> Option<(Goal<'a>, Unsure)> {
     let sink = cx.sink;
     let vn = &analysis.values;
     let principal = match &sink.principal.field {
@@ -323,16 +329,30 @@ fn bind<'a>(
     let (value, at, local) = sink
         .resource
         .select(cx.function, calls, vn, sink.at, array)?;
+    let origins = Origins {
+        function: cx.function,
+        vn,
+        calls,
+        sink: sink.at,
+    };
     let mut candidates = BTreeSet::new();
+    let mut unsure = Unsure::new();
+    let mut admit = |id, key: &Field| match origins.standing(id, key) {
+        Standing::Row => {
+            candidates.insert(id);
+        }
+        Standing::Unsure(causes) => {
+            unsure.insert(id, causes);
+        }
+        Standing::Built => {}
+    };
     let resource = match &sink.resource {
         Resource::Argument {
             field: Some(field), ..
         } => {
-            candidates.insert(value);
-            *analysis
-                .projections
-                .get(&sink.at)?
-                .get(&(value, Field::new(field)))?
+            let field = Field::new(field);
+            admit(value, &field);
+            *analysis.projections.get(&sink.at)?.get(&(value, field))?
         }
         Resource::SqlKey {
             column,
@@ -347,13 +367,12 @@ fn bind<'a>(
                     .and_then(|known| known.get(&(*base, field.clone())))
                     == Some(&value)
             {
-                candidates.insert(*base);
+                admit(*base, field);
             }
             value
         }
         _ => value,
     };
-    candidates.insert(resource);
     let mut partners = BTreeSet::new();
     for fact in state.facts.keys() {
         if fact.predicate == PredicateKind::Equal
@@ -368,9 +387,10 @@ fn bind<'a>(
         }
     }
     // A row whose entry key projection is MUST-equal to the SQL key is a
-    // resource candidate, as the key's own base is above, provided nothing in
-    // the function can change that row's key (see `row_key_is_stable`). One
-    // step only: no second hop over Equal and no Argument resources.
+    // resource candidate, as the key's own base is above, provided nothing
+    // between the row's definition and the sink can change that row's key (see
+    // `Origins::key_is_stable`). One step only:
+    // no second hop over Equal and no Argument resources.
     if let Resource::SqlKey { column, .. } = &sink.resource {
         for &partner in &partners {
             if let Some(ValueKey::Proj {
@@ -379,46 +399,701 @@ fn bind<'a>(
                 epoch: crate::vn::Epoch::Entry,
             }) = vn.value_key(partner)
                 && field.as_str() == column
-                && row_key_is_stable(cx.function, vn, *base, field)
+                && origins.key_is_stable(*base, field)
             {
-                candidates.insert(*base);
+                admit(*base, field);
             }
         }
     }
+    candidates.insert(resource);
     candidates.extend(partners);
-    Some(Goal {
+    let goal = Goal {
         read: (at, local),
         principal,
         resource,
         candidates,
         action: &sink.action,
-    })
+    };
+    Some((goal, unsure))
 }
 
-/// Whether no instruction of the function can change `base.field`: none
-/// clobbers `base` and none writes `(base, field)`. This is the event
-/// predicate that retires a current projection in the transfer
-/// (`clobbered` or `field_writes`), applied to every reachable instruction
-/// rather than to one path, so it over-approximates the writes on any path to
-/// the sink. It does not depend on the policy's Equal invalidation triggers.
-fn row_key_is_stable(
-    function: &FunctionIr,
-    vn: &ValueNumbering,
-    base: ValueId,
-    field: &Field,
-) -> bool {
-    vn.cfg().rpo().iter().all(|&block| {
-        (0..function.blocks()[block.index()].instrs().len()).all(|index| {
-            let at = InstrRef {
+/// What a check of an object says about the stored row with its key.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Standing {
+    /// The object stands for its key.
+    Row,
+    /// It may stand for its key. The causes say what is not known.
+    Unsure(BTreeSet<UnknownCause>),
+    /// The function itself put other content there.
+    Built,
+}
+
+/// Who put other content in an object that the walk of [`Origins::standing`]
+/// reached.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Builder {
+    /// The function itself.
+    Function,
+    /// A helper, whose summary does not name the fields that it wrote.
+    Helper,
+    /// A call of an undeclared name that received more than one value. It may
+    /// have mixed them, or it may have loaded a row with them.
+    Global,
+}
+
+/// How the backward walk of [`Origins::standing`] reached a value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Role {
+    /// It may be the checked object itself.
+    Row,
+    /// A function of the language may have made the checked object of it, as
+    /// `Object.fromEntries` does.
+    Source,
+    /// A method of it returned such a source, as `map` does. An array there
+    /// is as good as the source itself.
+    SourceReceiver,
+    /// It was put in a container that may hold the checked object, at a depth
+    /// that is not known. It may be the object or a container on the way.
+    Stored,
+    /// It may hold the checked object. Its own fields say nothing about it.
+    Holder,
+}
+
+/// What a call may return, as far as its arguments matter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Returns {
+    /// A row of its own.
+    New,
+    /// A new object of a helper whose body is known.
+    Built,
+    /// One of the arguments, or a part of one.
+    Argument,
+    /// The same, for a function of the language, such as a copy. It may also
+    /// mix its arguments.
+    Global,
+    /// Whatever the unknown body returns. What it does with its arguments is
+    /// not modeled.
+    Unknown,
+}
+
+/// Where the values of one function come from.
+struct Origins<'a> {
+    function: &'a FunctionIr,
+    vn: &'a ValueNumbering,
+    calls: &'a CallModel<'a>,
+    sink: InstrRef,
+}
+
+impl Origins<'_> {
+    fn instr(&self, at: InstrRef) -> &Instr {
+        &self.function.blocks()[at.block.index()].instrs()[at.index as usize]
+    }
+
+    fn values(&self, at: InstrRef, operands: &[Operand]) -> Vec<ValueId> {
+        operands
+            .iter()
+            .filter_map(|operand| value_at(self.vn, Point::Instr(at), operand))
+            .collect()
+    }
+
+    /// The instruction that defines `id`.
+    fn def(&self, id: ValueId) -> Option<(InstrRef, &Instr)> {
+        match self.vn.value_key(id) {
+            Some(ValueKey::Def(at)) => Some((*at, self.instr(*at))),
+            _ => None,
+        }
+    }
+
+    fn is_alloc(&self, id: ValueId) -> bool {
+        matches!(self.def(id), Some((_, Instr::Alloc { .. })))
+    }
+
+    fn returns(&self, at: InstrRef, callee: &Callee) -> Returns {
+        match self.calls.classify(callee) {
+            CallClass::Loader(_) => Returns::New,
+            CallClass::Guard(_) => Returns::Argument,
+            CallClass::Summary(summary) if summary.is_unknown() => Returns::Unknown,
+            CallClass::Summary(summary) if summary.fresh_result => Returns::Built,
+            CallClass::Summary(_) => Returns::Argument,
+            _ if self.is_global(at, callee) => Returns::Global,
+            _ => Returns::Unknown,
+        }
+    }
+
+    /// Whether the callee is a helper whose result is not its own object. Its
+    /// summary does not say whether that is an argument or what another call
+    /// returned, so the result is no better known than that of an unknown body.
+    fn hands_result_on(&self, callee: &Callee) -> bool {
+        matches!(self.calls.classify(callee), CallClass::Summary(summary) if !summary.fresh_result)
+    }
+
+    /// Whether the callee is a name that nothing in the file declares, or a
+    /// method of one. The shape decides: the written name is only for display.
+    fn is_global(&self, at: InstrRef, callee: &Callee) -> bool {
+        let Callee::Opaque {
+            reason, receiver, ..
+        } = callee
+        else {
+            return false;
+        };
+        match (reason, receiver) {
+            (OpaqueReason::UnresolvedGlobal, None) => true,
+            (OpaqueReason::MethodOnValue, Some(receiver)) => {
+                value_at(self.vn, Point::Instr(at), receiver).is_some_and(|id| {
+                    matches!(self.def(id), Some((_, Instr::Unsupported {
+                        reason: UnsupportedReason::Expression,
+                        operands,
+                        ..
+                    })) if operands.is_empty())
+                })
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether a check of `base` says something about the row with this key.
+    /// An object that the function builds itself is no stored row: a check
+    /// that reads any other field of it reads what the function put there. It
+    /// stands for its key only if no other field is written before the sink.
+    /// Every older value that `base` may be must qualify. Where that value
+    /// came out of a container, so must everything that the function put
+    /// there.
+    ///
+    /// A call of an undeclared name may return its argument or load a row with
+    /// it. So what the function built behind such a call leaves the answer
+    /// open. Each value carries its own flag for that: what the function built
+    /// on another way to `base` is still decisive.
+    fn standing(&self, base: ValueId, key: &Field) -> Standing {
+        let mut causes = BTreeSet::new();
+        let mut seen = BTreeSet::new();
+        let mut pending = vec![(base, Role::Row, false)];
+        while let Some((id, role, behind)) = pending.pop() {
+            if !seen.insert((id, role, behind)) {
+                continue;
+            }
+            let mut next = Vec::new();
+            let mut behind_call = behind;
+            if role == Role::Holder {
+                let stored = self.stored_in(|v, _| v == id);
+                next.extend(
+                    stored
+                        .into_iter()
+                        .flat_map(|id| [(id, Role::Stored), (id, Role::Holder)]),
+                );
+                let spread = self.spread_into(id);
+                next.extend(spread.into_iter().map(|id| (id, Role::Holder)));
+            }
+            match self.vn.value_key(id) {
+                Some(ValueKey::Phi(..)) => {
+                    next.extend(self.phi_inputs(id).into_iter().map(|(id, _)| (id, role)));
+                }
+                Some(ValueKey::Proj {
+                    base: object,
+                    field,
+                    ..
+                }) => {
+                    if let Some(value) = self.written(id) {
+                        pending.push((value, role, behind));
+                        continue;
+                    }
+                    if role != Role::Holder {
+                        let stored =
+                            self.stored_in(|v, f| v == *object && f.is_none_or(|f| f == field));
+                        next.extend(stored.into_iter().map(|id| (id, role)));
+                    }
+                    let spread = self.spread_into(*object);
+                    next.extend(spread.into_iter().map(|id| (id, Role::Holder)));
+                    // What else a local object holds in this field is complete
+                    // above. Any other base may be a holder under a second
+                    // name, or sit in one.
+                    if role == Role::Holder || !self.is_alloc(*object) {
+                        next.push((*object, Role::Holder));
+                    }
+                }
+                Some(ValueKey::Def(at)) => {
+                    match self.through(id, *at, role, key, &mut next) {
+                        None => {}
+                        Some(Builder::Function) if !behind => return Standing::Built,
+                        Some(Builder::Function | Builder::Global) => {
+                            causes.insert(UnknownCause::OpaqueCall);
+                        }
+                        Some(Builder::Helper) => {
+                            causes.insert(UnknownCause::InterproceduralNotSupported);
+                        }
+                    }
+                    behind_call |= matches!(self.instr(*at), Instr::Call { callee, .. }
+                        if self.returns(*at, callee) == Returns::Global);
+                }
+                _ => {}
+            }
+            pending.extend(next.into_iter().map(|(id, role)| (id, role, behind_call)));
+        }
+        if causes.is_empty() {
+            Standing::Row
+        } else {
+            Standing::Unsure(causes)
+        }
+    }
+
+    /// One step of [`Origins::standing`] through the instruction that defines
+    /// `id`: who put other content there, or the values to follow.
+    fn through(
+        &self,
+        id: ValueId,
+        at: InstrRef,
+        role: Role,
+        key: &Field,
+        pending: &mut Vec<(ValueId, Role)>,
+    ) -> Option<Builder> {
+        match self.instr(at) {
+            Instr::Alloc { kind, .. } if role != Role::Holder => {
+                // No array is a row. A container on the way to the row may be one.
+                if matches!(kind, AllocKind::Array(_)) {
+                    if role != Role::Stored {
+                        return Some(Builder::Function);
+                    }
+                } else if role == Role::SourceReceiver {
+                    return None;
+                }
+                let start = (self.sink.block, self.sink.index as usize);
+                let other = |at| self.writes_other_field(at, id, key);
+                if reaches(self.function, self.vn, vec![start], Some(at), None, other) {
+                    return Some(Builder::Function);
+                }
+            }
+            Instr::Await { src, .. } => {
+                let src = self.values(at, std::slice::from_ref(src));
+                pending.extend(src.into_iter().map(|id| (id, role)));
+            }
+            Instr::Call { callee, args, .. } => {
+                let returns = self.returns(at, callee);
+                let values = self.values(at, args);
+                match returns {
+                    Returns::New => {}
+                    Returns::Built => return Some(Builder::Helper),
+                    Returns::Argument | Returns::Global => {
+                        let sources = args.iter().filter(|a| !matches!(a, Operand::Const(_)));
+                        if returns == Returns::Global && role != Role::Holder && sources.count() > 1
+                        {
+                            return Some(Builder::Global);
+                        }
+                        // A function of the language may turn an array into an
+                        // object, so its argument is no longer on the way.
+                        let same = match (returns, role) {
+                            (_, Role::Holder) => Role::Holder,
+                            (Returns::Global, _) => Role::Source,
+                            _ => role,
+                        };
+                        pending.extend(values.iter().map(|&id| (id, same)));
+                        pending.extend(values.into_iter().map(|id| (id, Role::Holder)));
+                    }
+                    // A helper of this file without a usable summary may
+                    // return an argument as it is, but then an array stays one.
+                    Returns::Unknown if matches!(callee, Callee::Local(_)) => {
+                        if role != Role::Holder {
+                            pending.extend(values.iter().map(|&id| (id, Role::Stored)));
+                        }
+                        pending.extend(values.into_iter().map(|id| (id, Role::Holder)));
+                    }
+                    // A method may return a part of its receiver, as `find`
+                    // and `pop` do.
+                    Returns::Unknown => {
+                        if let Callee::Opaque {
+                            receiver: Some(receiver),
+                            ..
+                        } = callee
+                        {
+                            let receiver = self.values(at, std::slice::from_ref(receiver));
+                            if matches!(role, Role::Source | Role::SourceReceiver) {
+                                let source = receiver.iter().map(|&id| (id, Role::SourceReceiver));
+                                pending.extend(source);
+                            }
+                            pending.extend(receiver.into_iter().map(|id| (id, Role::Holder)));
+                        }
+                    }
+                }
+            }
+            Instr::Unsupported {
+                reason: UnsupportedReason::Operator,
+                ..
+            } => {}
+            Instr::Unsupported {
+                reason, operands, ..
+            } => {
+                // An element or a computed member is a part of its operand,
+                // never the operand itself.
+                let part = matches!(
+                    reason,
+                    UnsupportedReason::ComputedRead | UnsupportedReason::Iteration
+                );
+                for id in self.values(at, operands) {
+                    if role != Role::Holder && !part {
+                        pending.push((id, role));
+                    }
+                    pending.push((id, Role::Holder));
+                }
+            }
+            _ => {}
+        }
+        None
+    }
+
+    /// Whether `at` writes a field of the object `id` other than `key`. A
+    /// spread into the object and a computed write do not name their field.
+    fn writes_other_field(&self, at: InstrRef, id: ValueId, key: &Field) -> bool {
+        let Some(events) = self.vn.instr(at) else {
+            return false;
+        };
+        if events
+            .field_writes
+            .iter()
+            .any(|(v, f)| *v == id && f != key)
+        {
+            return true;
+        }
+        let Instr::Unsupported {
+            reason: UnsupportedReason::SpreadArgument | UnsupportedReason::ComputedWrite,
+            operands,
+            ..
+        } = self.instr(at)
+        else {
+            return false;
+        };
+        // A spread in an array literal has one operand and writes no object.
+        let [target, _, ..] = operands.as_slice() else {
+            return false;
+        };
+        value_at(self.vn, Point::Instr(at), target).is_some_and(|target| {
+            // Another name that may be this object, such as a merge, clobbers it.
+            target == id || !self.is_alloc(target) && events.clobbered.contains(&id)
+        })
+    }
+
+    /// The value of a projection that was written through this very name.
+    /// After a write through another name, a clobber or a join, the field may
+    /// hold an older value that nothing here names.
+    fn written(&self, id: ValueId) -> Option<ValueId> {
+        let Some(ValueKey::Proj {
+            base,
+            field,
+            epoch: crate::vn::Epoch::Write(at),
+        }) = self.vn.value_key(id)
+        else {
+            return None;
+        };
+        match self.instr(*at) {
+            Instr::FieldWrite {
+                obj,
+                field: written,
+                val,
+            } if written == field && value_at(self.vn, Point::Instr(*at), obj) == Some(*base) => {
+                value_at(self.vn, Point::Instr(*at), val)
+            }
+            _ => None,
+        }
+    }
+
+    /// The values that a merge selects from, each with the end of the path
+    /// that brings it: a block and the number of its instructions that ran.
+    fn phi_inputs(&self, id: ValueId) -> Vec<(ValueId, (BlockId, usize))> {
+        let Some(ValueKey::Phi(block, _)) = self.vn.value_key(id) else {
+            return Vec::new();
+        };
+        self.vn
+            .block(*block)
+            .and_then(|b| b.phis.iter().find(|p| p.value == id))
+            .map(|p| {
+                let end = |input: &crate::vn::PhiInput| {
+                    // The function's entry edge has no instruction before it.
+                    let from = input.from.map_or((*block, 0), |from| {
+                        let all = self.function.blocks()[from.index()].instrs().len();
+                        (from, input.failure.map_or(all, |at| at as usize + 1))
+                    });
+                    (input.value, from)
+                };
+                p.inputs.iter().map(end).collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// A field, at any depth, of a row that a loader returned, as loaded.
+    fn original_row_part(&self, mut id: ValueId) -> bool {
+        while let Some(ValueKey::Proj { base, epoch, .. }) = self.vn.value_key(id) {
+            if *epoch != crate::vn::Epoch::Entry {
+                return false;
+            }
+            id = *base;
+        }
+        let Some((at, Instr::Await { src, .. })) = self.def(id) else {
+            return false;
+        };
+        let Some(promise) = value_at(self.vn, Point::Instr(at), src) else {
+            return false;
+        };
+        matches!(self.def(promise), Some((_, Instr::Call { callee, .. }))
+            if matches!(self.calls.classify(callee), CallClass::Loader(_)))
+    }
+
+    /// The values that the function stores in an object that `holder`
+    /// selects: the elements of an array literal (no field name) and the
+    /// values of field writes, also through another name.
+    fn stored_in(&self, holder: impl Fn(ValueId, Option<&Field>) -> bool) -> Vec<ValueId> {
+        let mut out = Vec::new();
+        for at in self.reachable() {
+            let Some(events) = self.vn.instr(at) else {
+                continue;
+            };
+            match self.instr(at) {
+                Instr::Alloc {
+                    kind: AllocKind::Array(elements),
+                    ..
+                } if events.def.is_some_and(|id| holder(id, None)) => {
+                    out.extend(self.values(at, elements));
+                }
+                Instr::FieldWrite { val, .. }
+                    if events.field_writes.iter().any(|(v, f)| holder(*v, Some(f))) =>
+                {
+                    out.extend(self.values(at, std::slice::from_ref(val)));
+                }
+                _ => {}
+            }
+        }
+        out
+    }
+
+    /// The objects whose fields a spread copies into the object `id`.
+    fn spread_into(&self, id: ValueId) -> Vec<ValueId> {
+        let mut out = Vec::new();
+        for at in self.reachable() {
+            let Instr::Unsupported {
+                reason: UnsupportedReason::SpreadArgument,
+                operands,
+                ..
+            } = self.instr(at)
+            else {
+                continue;
+            };
+            if let [target, sources @ ..] = operands.as_slice()
+                && value_at(self.vn, Point::Instr(at), target) == Some(id)
+            {
+                out.extend(self.values(at, sources));
+            }
+        }
+        out
+    }
+
+    fn reachable(&self) -> impl Iterator<Item = InstrRef> + '_ {
+        self.vn.cfg().rpo().iter().flat_map(|&block| {
+            (0..self.function.blocks()[block.index()].instrs().len()).map(move |index| InstrRef {
                 block,
                 index: index as u32,
-            };
-            vn.instr(at).is_none_or(|events| {
-                !events.clobbered.contains(&base)
-                    && !events.field_writes.contains(&(base, field.clone()))
             })
         })
-    })
+    }
+
+    /// Where the object that `id` is, or is a part of, came from.
+    fn root(&self, mut id: ValueId) -> ChainStart {
+        let mut seen = BTreeSet::new();
+        while seen.insert(id) {
+            let next = match self.vn.value_key(id) {
+                Some(ValueKey::Proj { base, .. }) => Some(*base),
+                Some(ValueKey::Param(_)) => return ChainStart::Given,
+                Some(ValueKey::Def(at)) => match self.instr(*at) {
+                    Instr::Await { src, .. } => value_at(self.vn, Point::Instr(*at), src),
+                    Instr::Unsupported {
+                        reason: UnsupportedReason::ComputedRead,
+                        operands,
+                        ..
+                    } => operands
+                        .first()
+                        .and_then(|operand| value_at(self.vn, Point::Instr(*at), operand)),
+                    Instr::Call { callee, .. }
+                        if self.returns(*at, callee) == Returns::Unknown
+                            || self.hands_result_on(callee) =>
+                    {
+                        return ChainStart::UnknownCall;
+                    }
+                    Instr::Call { callee, .. } if self.returns(*at, callee) == Returns::New => {
+                        return ChainStart::Given;
+                    }
+                    _ => None,
+                },
+                _ => None,
+            };
+            match next {
+                Some(next) => id = next,
+                None => return ChainStart::Other,
+            }
+        }
+        ChainStart::Other
+    }
+
+    /// Whether no instruction on a path to the sink can change `base.field`.
+    /// The row may be an older value under a new name (a merge, an await, a
+    /// guard's result), so a change of any of those names counts, each from
+    /// its own definition to the sink. Where an older value has no name, as
+    /// for the content of a container, any change of this field before that
+    /// point counts.
+    ///
+    /// What the body of an unknown call does is not modeled. So for the older
+    /// values behind the result of such a call only direct writes of the key
+    /// count, not the calls and awaits that every escaped value passes. A
+    /// clobber of the row itself always counts.
+    ///
+    /// An input of a merge counts on its way into the merge. After it, a
+    /// clobber of the input also clobbers the merged value, which may be the
+    /// same object, so it is found there. A direct write of the input's key
+    /// counts up to the sink.
+    ///
+    /// It does not depend on the policy's Equal invalidation triggers.
+    fn key_is_stable(&self, base: ValueId, field: &Field) -> bool {
+        let events = |at: InstrRef| self.vn.instr(at);
+        let mut seen = BTreeSet::new();
+        let start = (self.sink.block, self.sink.index as usize + 1);
+        let mut pending = vec![(base, Changes::All, start)];
+        while let Some((id, changes, end)) = pending.pop() {
+            if !seen.insert((id, changes, end)) {
+                continue;
+            }
+            // The literal that an unknown call receives is its query, not the
+            // row: writing the key there changes no row.
+            if changes == Changes::All || !self.is_alloc(id) {
+                let written = |at: InstrRef| {
+                    events(at).is_some_and(|e| e.field_writes.contains(&(id, field.clone())))
+                };
+                let clobbered = |at: InstrRef| {
+                    changes == Changes::All && events(at).is_some_and(|e| e.clobbered.contains(&id))
+                };
+                let (def, merge) = match self.vn.value_key(id) {
+                    Some(ValueKey::Def(at)) => (Some(*at), None),
+                    Some(ValueKey::Phi(block, _)) => (None, Some(*block)),
+                    _ => (None, None),
+                };
+                if reaches(self.function, self.vn, vec![start], def, merge, written)
+                    || reaches(self.function, self.vn, vec![end], def, merge, clobbered)
+                {
+                    return false;
+                }
+            }
+            let root = self.root(id);
+            let older = if root == ChainStart::UnknownCall {
+                Changes::Writes
+            } else {
+                changes
+            };
+            let inputs = self.phi_inputs(id).into_iter();
+            pending.extend(inputs.map(|(id, end)| (id, older, end)));
+            let (known, unnamed) = self.older(id);
+            pending.extend(known.into_iter().map(|id| (id, older, start)));
+            if unnamed {
+                let calls_count = older == Changes::All && root != ChainStart::Given;
+                let any = |at: InstrRef| {
+                    events(at).is_some_and(|e| {
+                        calls_count && !e.clobbered.is_empty()
+                            || e.field_writes
+                                .iter()
+                                .any(|(v, f)| f == field && (calls_count || !self.is_alloc(*v)))
+                    })
+                };
+                let reads: Vec<_> = self
+                    .reachable()
+                    .filter(|&at| events(at).is_some_and(|e| e.def == Some(id)))
+                    .map(|at| (at.block, at.index as usize))
+                    .collect();
+                let starts = if reads.is_empty() { vec![start] } else { reads };
+                if reaches(self.function, self.vn, starts, None, None, any) {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    /// The older values that `id` may be, except the inputs of a merge. The flag says that it may also be a
+    /// value that nothing here names, such as the content of a container.
+    fn older(&self, id: ValueId) -> (Vec<ValueId>, bool) {
+        let at = match self.vn.value_key(id) {
+            Some(ValueKey::Proj { .. }) => {
+                return match self.written(id) {
+                    Some(value) => (vec![value], false),
+                    None => (Vec::new(), !self.original_row_part(id)),
+                };
+            }
+            Some(ValueKey::Def(at)) => *at,
+            _ => return (Vec::new(), false),
+        };
+        match self.instr(at) {
+            Instr::Alloc { .. } | Instr::IsNullish { .. } => (Vec::new(), false),
+            Instr::Await { src, .. } => (self.values(at, std::slice::from_ref(src)), false),
+            Instr::Call { callee, args, .. } => match self.calls.classify(callee) {
+                CallClass::Loader(_) => (Vec::new(), false),
+                CallClass::Guard(_) => (self.values(at, args), false),
+                _ if self.returns(at, callee) == Returns::Built => (Vec::new(), false),
+                _ => (self.values(at, args), true),
+            },
+            Instr::Unsupported {
+                reason: UnsupportedReason::Operator,
+                ..
+            } => (Vec::new(), false),
+            Instr::Unsupported { operands, .. } => (self.values(at, operands), true),
+            _ => (Vec::new(), true),
+        }
+    }
+}
+
+/// Which instructions count as a change of an older value's key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Changes {
+    /// Field writes and clobbers.
+    All,
+    /// Field writes only.
+    Writes,
+}
+
+/// The start of the chain of reads and awaits that gives a value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ChainStart {
+    /// A parameter, or a row of a loader.
+    Given,
+    /// The result of a call whose body is not known.
+    UnknownCall,
+    Other,
+}
+
+/// Whether an instruction that `hit` selects lies on a path to one of
+/// `starts` (a block and the end of its range). The walk goes backward and
+/// stops at `def` and at the entry of `merge`.
+fn reaches(
+    function: &FunctionIr,
+    vn: &ValueNumbering,
+    starts: Vec<(BlockId, usize)>,
+    def: Option<InstrRef>,
+    merge: Option<BlockId>,
+    hit: impl Fn(InstrRef) -> bool,
+) -> bool {
+    let mut seen = BTreeSet::new();
+    let mut pending = starts;
+    while let Some((block, end)) = pending.pop() {
+        let stop = def.filter(|at| at.block == block && (at.index as usize) < end);
+        let first = stop.map_or(0, |at| at.index as usize + 1);
+        if (first..end).any(|index| {
+            hit(InstrRef {
+                block,
+                index: index as u32,
+            })
+        }) {
+            return true;
+        }
+        if stop.is_some() || merge == Some(block) {
+            continue;
+        }
+        for &pred in vn.cfg().preds(block) {
+            if seen.insert(pred) {
+                pending.push((pred, function.blocks()[pred.index()].instrs().len()));
+            }
+        }
+    }
+    false
 }
 
 pub(super) struct Context<'a> {
@@ -570,7 +1245,7 @@ impl Context<'_> {
                 }
             }
         };
-        let Some(mut goal) = bind(
+        let Some((mut goal, mut unsure)) = bind(
             self,
             &calls,
             &analysis,
@@ -587,8 +1262,20 @@ impl Context<'_> {
             // The helper's sink read the field itself, so a fact on the
             // object does not cover it.
             goal.candidates.remove(&base);
+            unsure.remove(&base);
         }
         let result = verdict::decide(self, &analysis, state, &goal, limits, force)?;
+        if !unsure.is_empty()
+            && result.task.state == TaskState::Resolved(ResolvedClass::StaticCandidate)
+        {
+            // A check of such an object may be a correct one. Any other missing
+            // guard stays a finding.
+            goal.candidates.extend(unsure.keys().copied());
+            let accepted = verdict::decide(self, &analysis, state, &goal, limits, force)?;
+            if accepted.task.state == TaskState::Resolved(ResolvedClass::EstablishedUnderModel) {
+                return verdict::unknown(self, unsure.into_values().flatten());
+            }
+        }
         if let Some(lift) = lift
             && lift.lifted.may_inside
             && result.task.state == TaskState::Resolved(ResolvedClass::StaticCandidate)
