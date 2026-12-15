@@ -10,9 +10,9 @@ const PROJECT_SCRIPT_HASH: &str = "l2tsEnmTjGSYOVdK9zGXNMHuVzqpJhsrxt5U8ZHKT74="
 const STYLE_HASH: &str = "PHGW5U9vFor591P8oDOsH7Q9KYn5gOxqboI8eRT7FPU=";
 
 pub struct Report {
-    graph: Graph,
+    pub(crate) graph: Graph,
     details: BTreeMap<String, Value>,
-    summary: Option<String>,
+    pub(crate) summary: Option<String>,
 }
 
 pub struct Diff {
@@ -250,7 +250,7 @@ fn project_summary(project: &Value, sinks: usize, failed: usize, unmatched: usiz
     )
 }
 
-fn project_report(project: &Value) -> Result<Report, String> {
+pub(crate) fn project_report(project: &Value) -> Result<Report, String> {
     let sinks = project["syntax_sinks"]
         .as_array()
         .ok_or("expected a syntax_sinks array")?;

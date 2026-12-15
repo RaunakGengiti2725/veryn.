@@ -1,5 +1,6 @@
 use crate::recipe;
 use recipe::{Advice, Requirement};
+use std::fmt::Write;
 use veryn_core::{
     evidence::{EvidenceClass, Location},
     fact::PredicateKind,
@@ -9,11 +10,24 @@ use veryn_core::{
 };
 
 fn span(value: &str) -> String {
-    serde_json::to_string(value)
-        .expect("a string is valid JSON data")
-        .replace('\u{85}', "\\u0085")
-        .replace('\u{2028}', "\\u2028")
-        .replace('\u{2029}', "\\u2029")
+    let json = serde_json::to_string(value).expect("a string is valid JSON data");
+    let mut quoted = String::with_capacity(json.len());
+    for ch in json.chars() {
+        match ch {
+            '\u{85}'
+            | '\u{2028}'
+            | '\u{2029}'
+            | '\u{61c}'
+            | '\u{200e}'
+            | '\u{200f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2066}'..='\u{2069}' => {
+                write!(quoted, "\\u{:04x}", ch as u32).expect("writing to a string cannot fail");
+            }
+            _ => quoted.push(ch),
+        }
+    }
+    quoted
 }
 
 fn fix(finding: &Finding) -> String {
@@ -216,6 +230,27 @@ pub(super) fn render(project: &ProjectReport, path: &RepoPath) -> Result<Option<
 }
 
 #[test]
+fn brief_span_escapes_every_bidi_character() {
+    for ch in [
+        '\u{61c}', '\u{200e}', '\u{200f}', '\u{202a}', '\u{202b}', '\u{202c}', '\u{202d}',
+        '\u{202e}', '\u{2066}', '\u{2067}', '\u{2068}', '\u{2069}',
+    ] {
+        let original = format!("a{ch}b");
+        let quoted = span(&original);
+        assert_eq!(serde_json::from_str::<String>(&quoted).unwrap(), original);
+        assert_eq!(quoted, format!(r#""a\u{:04x}b""#, ch as u32));
+    }
+}
+
+#[test]
+fn brief_span_keeps_other_text() {
+    assert_eq!(
+        span("\u{96ea}\u{200d}\u{2065}"),
+        "\"\u{96ea}\u{200d}\u{2065}\""
+    );
+}
+
+#[test]
 fn recipe_quotes_untrusted_action() {
     let req = Requirement {
         pred: "Allowed",
@@ -226,7 +261,7 @@ fn recipe_quotes_untrusted_action() {
     let advice = recipe::advice(Some(("StaticCandidate", "a.ts:5:3")));
     assert_eq!(
         recipe::markdown(&advice, &req, span),
-        "add a check of \"Allowed\" for \"save\\r\\n\\u0085\\u2028\\u2029\u{202e}\\\"\\\\\" on (no resource) on every path to \"a.ts:5:3\", then rerun veryn diff"
+        "add a check of \"Allowed\" for \"save\\r\\n\\u0085\\u2028\\u2029\\u202e\\\"\\\\\" on (no resource) on every path to \"a.ts:5:3\", then rerun veryn diff"
     );
 }
 

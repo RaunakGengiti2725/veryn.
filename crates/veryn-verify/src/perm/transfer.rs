@@ -7,7 +7,8 @@ use std::sync::Arc;
 use veryn_core::fact::{InvalidationKind, MayEffectMask};
 use veryn_core::id::SiteKey;
 use veryn_core::ir::{
-    BlockId, Callee, ConstValue, Field, FunctionIr, Instr, InstrRef, Operand, Point, Terminator,
+    AllocKind, BlockId, Callee, ConstValue, Field, FunctionIr, Instr, InstrRef, Operand, Point,
+    Terminator, UnsupportedReason,
 };
 
 use super::closure::Closure;
@@ -455,7 +456,24 @@ fn kill(flow: &mut Flow, vn: &ValueNumbering, events: &InstrValues) {
         .retain(|key, _| !events.clobbered.contains(&key.0) && !events.field_writes.contains(key));
 }
 
+/// Two distinct texts no single action can equal: carried for an unmodeled
+/// expression, they withhold every constant action (see `Closure::withhold`).
+const UNMODELED_ACTION: [&str; 2] = ["<unmodeled expression>", "<unmodeled expression 2>"];
+
+/// What an unbound guard argument carries.
+enum Carried {
+    /// A string constant.
+    Text(String),
+    /// The result of an expression the lowering does not model.
+    Expression,
+    /// An object literal, by its allocation's value.
+    Object(ValueId),
+    /// Anything else: a variable, a parameter, a call result.
+    Unchecked,
+}
+
 pub(super) struct Transfer<'a> {
+    pub function: &'a FunctionIr,
     pub vn: &'a ValueNumbering,
     pub calls: CallModel<'a>,
     pub closure: Closure<'a>,
@@ -505,10 +523,19 @@ impl Transfer<'_> {
         }
     }
 
-    /// Literal actions carried by a guard call: string constants, written or
-    /// proven by value numbering, at argument positions that no role of the
-    /// guard binds. A guard that binds a resource carries any such literal;
-    /// any other guard carries only a literal naming a declared action.
+    /// Literal actions carried by a guard call at argument positions that no
+    /// role of the guard binds: string constants, written or proven by value
+    /// numbering, and the string-constant properties of an object literal
+    /// passed there (top level only). A guard that binds a resource carries
+    /// any such text; any other guard carries only a text naming a declared
+    /// action.
+    ///
+    /// For a guard that binds a resource, an unbound argument (or a top-level
+    /// property of an object literal there) that is the result of an
+    /// unmodeled expression, such as a concatenation or a template with
+    /// substitutions, has no text the analysis can read. Such a call carries
+    /// two distinct markers, so like two different literals it withholds the
+    /// permission for every action, even one the text might name.
     fn carried(&self, guard: &Guard, at: InstrRef, args: &[Operand]) -> BTreeSet<String> {
         let bound: BTreeSet<u32> = guard
             .establishes
@@ -520,21 +547,97 @@ impl Transfer<'_> {
             })
             .collect();
         let resource = self.closure.binds_resource(guard);
-        let text = |operand: &Operand| match operand {
-            Operand::Const(ConstValue::Str(text)) => Some(text.clone()),
-            operand => match value_at(self.vn, Point::Instr(at), operand)
-                .and_then(|id| self.vn.value_key(id))
-            {
-                Some(ValueKey::Const(ConstValue::Str(text))) => Some(text.clone()),
-                _ => None,
-            },
-        };
-        (0u32..)
+        let mut texts = Vec::new();
+        let mut unmodeled = false;
+        for (_, operand) in (0u32..)
             .zip(args)
             .filter(|(index, _)| !bound.contains(index))
-            .filter_map(|(_, operand)| text(operand))
+        {
+            match self.carried_value(Point::Instr(at), operand) {
+                Carried::Text(text) => texts.push(text),
+                Carried::Expression => unmodeled = true,
+                Carried::Object(object) => {
+                    for (text, expression) in self.object_texts(object) {
+                        match text {
+                            Some(text) => texts.push(text),
+                            None => unmodeled |= expression,
+                        }
+                    }
+                }
+                Carried::Unchecked => {}
+            }
+        }
+        let mut carried: BTreeSet<String> = texts
+            .into_iter()
             .filter(|text| resource || self.closure.is_action(text))
-            .collect()
+            .collect();
+        if resource && unmodeled {
+            carried.extend(UNMODELED_ACTION.map(str::to_owned));
+        }
+        carried
+    }
+
+    /// What one operand carries at `at`.
+    fn carried_value(&self, at: Point, operand: &Operand) -> Carried {
+        if let Operand::Const(ConstValue::Str(text)) = operand {
+            return Carried::Text(text.clone());
+        }
+        let Some(id) = value_at(self.vn, at, operand) else {
+            return Carried::Unchecked;
+        };
+        match self.vn.value_key(id) {
+            Some(ValueKey::Const(ConstValue::Str(text))) => Carried::Text(text.clone()),
+            Some(ValueKey::Def(def)) => match self.instr(*def) {
+                Some(Instr::Unsupported {
+                    reason: UnsupportedReason::Expression,
+                    ..
+                }) => Carried::Expression,
+                Some(Instr::Alloc {
+                    kind: AllocKind::Object,
+                    ..
+                }) => Carried::Object(id),
+                _ => Carried::Unchecked,
+            },
+            _ => Carried::Unchecked,
+        }
+    }
+
+    /// The values written to the top-level fields of the object literal
+    /// `object` anywhere in the reachable function, regardless of order or
+    /// path: more texts only withhold more. Each item is the text of a string
+    /// constant, or `None` with whether the value is an unmodeled expression.
+    /// Nested objects and non-constant values are not read.
+    fn object_texts(&self, object: ValueId) -> Vec<(Option<String>, bool)> {
+        let mut found = Vec::new();
+        for &block in self.vn.cfg().rpo() {
+            let body = &self.function.blocks()[block.index()];
+            for (index, instr) in body.instrs().iter().enumerate() {
+                let Instr::FieldWrite { obj, val, .. } = instr else {
+                    continue;
+                };
+                let point = Point::Instr(InstrRef {
+                    block,
+                    index: index as u32,
+                });
+                if value_at(self.vn, point, obj) != Some(object) {
+                    continue;
+                }
+                found.push(match self.carried_value(point, val) {
+                    Carried::Text(text) => (Some(text), false),
+                    Carried::Expression => (None, true),
+                    Carried::Object(_) | Carried::Unchecked => (None, false),
+                });
+            }
+        }
+        found
+    }
+
+    fn instr(&self, at: InstrRef) -> Option<&Instr> {
+        self.function
+            .blocks()
+            .get(at.block.index())?
+            .instrs()
+            .get(at.index as usize)
     }
 
     /// DM uses the same guard bindings, closure and deferred-result rules,
