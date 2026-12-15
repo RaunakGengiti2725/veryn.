@@ -8,6 +8,7 @@ pub(in super::super) struct Handler {
     defined: BTreeSet<LocalId>,
     payload: Option<LocalId>,
     implicit: bool,
+    explicit: bool,
 }
 
 impl Context<'_, '_, '_> {
@@ -23,6 +24,7 @@ impl Context<'_, '_, '_> {
             handler.defined.retain(|id| self.defined.contains(id));
         }
         handler.implicit |= implicit;
+        handler.explicit |= !implicit;
         Ok((target, handler.depth))
     }
 
@@ -114,6 +116,7 @@ impl Context<'_, '_, '_> {
             defined: BTreeSet::new(),
             payload: binding.map(|_| self.builder.local("<throw>")),
             implicit: false,
+            explicit: false,
         });
         self.statements(&t.block.body)?;
         self.finish_region(t.block.span);
@@ -132,9 +135,22 @@ impl Context<'_, '_, '_> {
                 .entry(entry)
                 .or_default()
                 .insert(slot, VarTarget::Dynamic);
-            // No implicit exception object exists in this IR. Keep the real
-            // binding uninitialized so reads (also mixed paths) fail closed.
-            if handler.implicit {
+            // No implicit exception object exists in this IR. When only
+            // implicit failures reach the handler, the payload is an unknown
+            // escaped value. On mixed paths an explicitly thrown local may not
+            // be escaped, so the real binding stays uninitialized and reads
+            // fail closed.
+            if handler.implicit && !handler.explicit {
+                self.emit_marked(
+                    Instr::Unsupported {
+                        dst: Some(slot),
+                        reason: Reason::ExceptionHandling,
+                        operands: Vec::new(),
+                    },
+                    false,
+                    name.span,
+                )?;
+            } else if handler.implicit {
                 self.opaque.entry(entry).or_default().insert(slot);
             } else {
                 self.assign(slot, Operand::Local(payload), name.span)?;

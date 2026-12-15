@@ -924,13 +924,43 @@ fn protected_guard_and_sink_use_different_sides_of_success() {
     }
 }
 
+// A proof that survives a call-only catch must come from the guard before
+// the try (line 3, column 1, first admin site) and never from the payload.
+fn pre_try_proof(f: &Finding, body: &str) {
+    assert_eq!(f.task.state, PROOF, "{body}");
+    assert_eq!(
+        f.task.requirement.candidates,
+        ["ws#0".into()].into(),
+        "{body}"
+    );
+    let item = evidence(f);
+    assert!(item.unknown_causes.is_empty(), "{body}");
+    assert!(item.path_witness.is_none(), "{body}");
+    assert_eq!(item.fact_origins.len(), 1, "{body}");
+    let origin = item.fact_origins.first().unwrap();
+    assert_eq!(origin.at.to_string(), "a.ts:3:1", "{body}");
+    assert_eq!(origin.site.callee_hint(), "admin", "{body}");
+    assert_eq!(origin.site.ordinal(), 0, "{body}");
+}
+
 #[test]
 fn protected_missing_payload_cannot_authorize_a_read_or_capture() {
+    // When only calls can throw, the payload is an opaque value: it never
+    // equals a guarded value, so reading it stays a candidate, and a
+    // capture that is never called does not touch the guarded binding.
+    for (body, state) in [
+        ("try{admin(user,ws)}catch(e){save(e)}", MISS),
+        ("try{admin(user,ws)}catch(e){const f=()=>e;save(ws)}", PROOF),
+    ] {
+        let f = run(&format!("admin(user,ws);{body}"), "arg:0");
+        assert_eq!(f.task.state, state, "{body}");
+        if state == PROOF {
+            pre_try_proof(&f, body);
+        }
+    }
     for body in [
-        "try{admin(user,ws)}catch(e){save(e)}",
         "try{if(flag)throw ws;admin(user,ws)}catch(e){save(e)}",
         "try{throw admin(user,ws)}catch(e){save(e)}",
-        "try{admin(user,ws)}catch(e){const f=()=>e;save(ws)}",
         "try{admin(user,ws)}catch({message}){save(ws)}",
     ] {
         unknown(
@@ -1090,30 +1120,101 @@ fn protected_failure_neither_grants_nor_reenters_a_catch() {
 
 #[test]
 fn protected_catch_var_never_inherits_a_hoisted_value() {
+    // A call-only payload is opaque: a hoisted `var` never hands it the
+    // earlier value, so these end as candidates (or the usual unknown-call
+    // result), never as a proof of the payload.
+    for (body, state) in [
+        (
+            "let v;admin(user,v);try{admin(user,other)}catch(e){var e;save(e)}",
+            MISS,
+        ),
+        (
+            "let v;admin(user,v);try{admin(user,other)}catch(e){save(e);var e=ws;}",
+            MISS,
+        ),
+        (
+            "let v;admin(user,v);try{admin(user,other)}catch(e){if(flag){var e;}save(e)}",
+            MISS,
+        ),
+        (
+            "let v;admin(user,v);try{admin(user,other)}catch(e){for(var e;flag;){break}save(e)}",
+            MISS,
+        ),
+        (
+            "let v;admin(user,v);try{admin(user,other)}catch(e){try{throw ws}catch(e){var e=ws}save(e)}",
+            MISS,
+        ),
+        (
+            "let v;admin(user,v);try{admin(user,other)}catch(e){var e;const f=()=>e;save(e)}",
+            MISS,
+        ),
+        (
+            "admin(user,ws);try{admin(user,other)}catch(e){try{e=admin(user,ws)}catch{save(e)}}",
+            MISS,
+        ),
+        (
+            "admin(user,ws);try{admin(user,other)}catch(e){try{admin(user,other);e=ws;admin(user,ws)}catch{save(e)}}",
+            MISS,
+        ),
+        (
+            "admin(user,undefined);try{admin(user,other)}catch(e){var e;save(e)}",
+            MISS,
+        ),
+        (
+            "try{admin(user,other)}catch(e){var e;admin(user,e);save(undefined)}",
+            MISS,
+        ),
+        (
+            "admin(user,undefined);try{admin(user,other)}catch(e){{var e}save(e)}",
+            MISS,
+        ),
+        (
+            "admin(user,undefined);try{admin(user,other)}catch(e){for(var e;flag;){save(e)}}",
+            MISS,
+        ),
+        (
+            "admin(user,ws);try{admin(user,other)}catch(e){var e;const f=()=>e;save(ws)}",
+            PROOF,
+        ),
+        (
+            "admin(user,ws);try{admin(user,other)}catch(ws){var ws;save(ws)}",
+            MISS,
+        ),
+        (
+            "admin(user,ws);try{admin(user,other)}catch(e){var e=e;save(e)}",
+            MISS,
+        ),
+        (
+            "admin(user,ws);try{admin(user,other)}catch(k){k();var k=()=>ws;save(ws)}",
+            PROOF,
+        ),
+        (
+            "admin(user,ws);try{admin(user,other)}catch(k){if(flag){var k=()=>ws;}k();save(ws)}",
+            TaskState::Unknown(vec![Cause::DynamicCall]),
+        ),
+        (
+            "admin(user,ws);try{admin(user,other)}catch(e){if(flag){var e=ws}save(e)}",
+            MISS,
+        ),
+        (
+            "admin(user,ws);try{admin(user,other)}catch(e){if(flag)e=ws;else save(e)}",
+            MISS,
+        ),
+        (
+            "admin(user,ws);try{admin(user,other)}catch(e){if(flag)e=ws;const f=()=>e;save(ws)}",
+            PROOF,
+        ),
+    ] {
+        let f = run(body, "arg:0");
+        assert_eq!(f.task.state, state, "{body}");
+        if state == PROOF {
+            pre_try_proof(&f, body);
+        }
+    }
     for body in [
-        "let v;admin(user,v);try{admin(user,other)}catch(e){var e;save(e)}",
-        "let v;admin(user,v);try{admin(user,other)}catch(e){save(e);var e=ws;}",
-        "let v;admin(user,v);try{admin(user,other)}catch(e){if(flag){var e;}save(e)}",
-        "let v;admin(user,v);try{admin(user,other)}catch(e){for(var e;flag;){break}save(e)}",
-        "let v;admin(user,v);try{admin(user,other)}catch(e){try{throw ws}catch(e){var e=ws}save(e)}",
-        "let v;admin(user,v);try{admin(user,other)}catch(e){var e;const f=()=>e;save(e)}",
-        "admin(user,ws);try{admin(user,other)}catch(e){try{e=admin(user,ws)}catch{save(e)}}",
-        "admin(user,ws);try{admin(user,other)}catch(e){try{admin(user,other);e=ws;admin(user,ws)}catch{save(e)}}",
-        "admin(user,undefined);try{admin(user,other)}catch(e){var e;save(e)}",
-        "try{admin(user,other)}catch(e){var e;admin(user,e);save(undefined)}",
-        "admin(user,undefined);try{admin(user,other)}catch(e){{var e}save(e)}",
-        "admin(user,undefined);try{admin(user,other)}catch(e){for(var e;flag;){save(e)}}",
         "admin(user,undefined);try{admin(user,other)}catch(e){for(var e of ws){}save(e)}",
-        "admin(user,ws);try{admin(user,other)}catch(e){var e;const f=()=>e;save(ws)}",
-        "admin(user,ws);try{admin(user,other)}catch(ws){var ws;save(ws)}",
         "admin(user,ws);try{if(flag)throw ws;admin(user,other)}catch(e){var e;save(e)}",
-        "admin(user,ws);try{admin(user,other)}catch(e){var e=e;save(e)}",
-        "admin(user,ws);try{admin(user,other)}catch(k){k();var k=()=>ws;save(ws)}",
-        "admin(user,ws);try{admin(user,other)}catch(k){if(flag){var k=()=>ws;}k();save(ws)}",
         "admin(user,ws);try{if(flag)throw ws;admin(user,other)}catch(k){k();var k=()=>ws;save(ws)}",
-        "admin(user,ws);try{admin(user,other)}catch(e){if(flag){var e=ws}save(e)}",
-        "admin(user,ws);try{admin(user,other)}catch(e){if(flag)e=ws;else save(e)}",
-        "admin(user,ws);try{admin(user,other)}catch(e){if(flag)e=ws;const f=()=>e;save(ws)}",
     ] {
         let f = run(body, "arg:0");
         assert_eq!(
