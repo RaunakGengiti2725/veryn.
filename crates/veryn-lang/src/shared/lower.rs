@@ -208,6 +208,7 @@ fn lower_recorded(
         inventory: &inventory,
     };
     tree.prove(&mut unsafe_names);
+    tree.java_static_imports();
     tree.keys = tree.import_keys()?;
     let displaced: BTreeSet<_> = mapped
         .unsupported
@@ -1126,6 +1127,11 @@ impl<'a> State<'a> {
                 return Err(UNSUPPORTED);
             }
             Callee::Dynamic(self.take(c)?)
+        } else if implicit
+            && grammar == Grammar::Java
+            && let Some(target @ Callee::Import { .. }) = t.proof.targets.get(&i)
+        {
+            target.clone()
         } else if implicit {
             Callee::Opaque {
                 reason: OpaqueReason::MethodOnValue,

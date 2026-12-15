@@ -163,26 +163,18 @@ Generated from fixtures/conformance/matrix.tsv. Do not edit by hand.
 
 ## tree-sitter/java
 
-- alias: Failed. verdict Unknown, expected EstablishedUnderModel
-- both_arms: Failed. verdict Unknown, expected EstablishedUnderModel
-- distinct_join: Failed. paired controls not passed: both_arms, one_arm
 - dynamic_call: Failed. causes ["UnsupportedConstruct"]
 - failure_exits: Failed. verdict Unknown, expected EstablishedUnderModel
 - failure_swallowed: Failed. verdict Unknown, expected StaticCandidate
 - imported_check: Failed. verdict Unknown, expected EstablishedUnderModel
 - loader_equal: Failed. verdict Unknown, expected EstablishedUnderModel
 - loader_other: Failed. verdict Unknown, expected StaticCandidate
-- loop_rebound: Failed. paired controls not passed: rebound, stable_loop
-- one_arm: Failed. verdict Unknown, expected StaticCandidate
-- rebound: Failed. verdict Unknown, expected StaticCandidate
+- loop_rebound: Failed. paired controls not passed: stable_loop
 - shadowed_check: Failed. causes ["UnsupportedConstruct"]
 - sql_key: Failed. verdict Unknown, expected EstablishedUnderModel
 - sql_nonliteral: Failed. causes ["UnsupportedConstruct"]
 - sql_wrong_key: Failed. verdict Unknown, expected StaticCandidate
 - stable_loop: Failed. verdict Unknown, expected EstablishedUnderModel
-- straight: Failed. verdict Unknown, expected EstablishedUnderModel
-- wrong_principal: Failed. verdict Unknown, expected StaticCandidate
-- wrong_resource: Failed. verdict Unknown, expected StaticCandidate
 
 ## tree-sitter/kotlin
 
