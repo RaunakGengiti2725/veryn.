@@ -121,7 +121,7 @@ Generated from fixtures/conformance/matrix.tsv. Do not edit by hand.
 | tree-sitter/dart | coverage only | 0 | 20 | 0 | 0 |
 | tree-sitter/elixir | coverage only | 0 | 0 | 0 | 20 |
 | tree-sitter/go | coverage only | 0 | 20 | 0 | 0 |
-| tree-sitter/java | coverage only | 0 | 20 | 0 | 0 |
+| tree-sitter/java | coverage only | 8 | 12 | 0 | 0 |
 | tree-sitter/javascript | all passed | 20 | 0 | 0 | 0 |
 | tree-sitter/kotlin | coverage only | 0 | 20 | 0 | 0 |
 | tree-sitter/lua | coverage only | 0 | 20 | 0 | 0 |
@@ -139,9 +139,9 @@ all passed: every conformance scenario passed for this route in the test harness
 
 | Scenario | tree-sitter/bash | tree-sitter/c | tree-sitter/cpp | tree-sitter/csharp | tree-sitter/dart | tree-sitter/elixir | tree-sitter/go | tree-sitter/java | tree-sitter/javascript | tree-sitter/kotlin | tree-sitter/lua | tree-sitter/php | tree-sitter/python | tree-sitter/ruby | tree-sitter/rust | tree-sitter/scala | tree-sitter/swift | tree-sitter/tsx | tree-sitter/typescript | oxc/typescript |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| alias | - | F | F | F | F | - | F | F | P | F | F | F | P | F | F | F | - | P | P | P |
-| both_arms | - | F | F | F | F | - | F | F | P | F | F | F | P | F | F | F | - | P | P | P |
-| distinct_join | - | F | F | F | F | - | F | F | P | F | F | F | P | F | F | F | - | P | P | P |
+| alias | - | F | F | F | F | - | F | P | P | F | F | F | P | F | F | F | - | P | P | P |
+| both_arms | - | F | F | F | F | - | F | P | P | F | F | F | P | F | F | F | - | P | P | P |
+| distinct_join | - | F | F | F | F | - | F | P | P | F | F | F | P | F | F | F | - | P | P | P |
 | dynamic_call | - | F | F | F | F | - | F | F | P | F | F | F | P | F | F | F | - | P | P | P |
 | failure_exits | - | F | F | F | F | - | F | F | P | F | F | F | P | F | F | F | - | P | P | P |
 | failure_swallowed | - | F | F | F | F | - | F | F | P | F | F | F | P | F | F | F | - | P | P | P |
@@ -149,16 +149,16 @@ all passed: every conformance scenario passed for this route in the test harness
 | loader_equal | - | F | F | F | F | - | F | F | P | F | F | F | P | F | F | F | - | P | P | P |
 | loader_other | - | F | F | F | F | - | F | F | P | F | F | F | P | F | F | F | - | P | P | P |
 | loop_rebound | - | F | F | F | F | - | F | F | P | F | F | F | P | U | F | F | - | P | P | P |
-| one_arm | - | F | F | F | F | - | F | F | P | F | F | F | P | F | F | F | - | P | P | P |
-| rebound | - | F | F | F | F | - | F | F | P | F | F | F | P | F | F | F | - | P | P | P |
+| one_arm | - | F | F | F | F | - | F | P | P | F | F | F | P | F | F | F | - | P | P | P |
+| rebound | - | F | F | F | F | - | F | P | P | F | F | F | P | F | F | F | - | P | P | P |
 | shadowed_check | - | F | F | F | F | - | F | F | P | F | F | F | P | F | F | F | - | P | P | P |
 | sql_key | - | F | F | F | F | - | F | F | P | F | F | F | P | F | F | F | - | P | P | P |
 | sql_nonliteral | - | F | F | F | F | - | F | F | P | F | F | F | P | F | F | F | - | P | P | P |
 | sql_wrong_key | - | F | F | F | F | - | F | F | P | F | F | F | P | F | F | F | - | P | P | P |
 | stable_loop | - | F | F | F | F | - | F | F | P | F | F | F | P | U | F | F | - | P | P | P |
-| straight | - | F | F | F | F | - | F | F | P | F | F | F | P | F | F | F | - | P | P | P |
-| wrong_principal | - | F | F | F | F | - | F | F | P | F | F | F | P | F | F | F | - | P | P | P |
-| wrong_resource | - | F | F | F | F | - | F | F | P | F | F | F | P | F | F | F | - | P | P | P |
+| straight | - | F | F | F | F | - | F | P | P | F | F | F | P | F | F | F | - | P | P | P |
+| wrong_principal | - | F | F | F | F | - | F | P | P | F | F | F | P | F | F | F | - | P | P | P |
+| wrong_resource | - | F | F | F | F | - | F | P | P | F | F | F | P | F | F | F | - | P | P | P |
 
 P = passed, F = failed, U = unsupported, - = not run.
 Blockers for every cell that did not pass: docs/conformance-blockers.md

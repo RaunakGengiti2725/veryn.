@@ -22,6 +22,8 @@ use veryn_verify::cold;
 // E = Resolved(EstablishedUnderModel), S = Resolved(StaticCandidate),
 // G = a located gap whose causes are exactly {UnsupportedConstruct},
 // DynamicCall and OpaqueCall = Unknown with exactly that cause.
+// DynamicAndOpaque = Unknown with exactly both: a parameter was called with a closure,
+// so a later trusted call that gets a parameter may run that closure.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum V {
     E,
@@ -29,6 +31,7 @@ enum V {
     G,
     DynamicCall,
     OpaqueCall,
+    DynamicAndOpaque,
 }
 
 // The guard kind the policy declares for requirePublisher.
@@ -1135,20 +1138,20 @@ fn check(cell: &Cell, r: &Run) {
                     assert!(body.fact_origins.is_empty(), "{at}: fact origins");
                 }
             }
-            V::DynamicCall | V::OpaqueCall => {
-                let cause = if *v == V::DynamicCall {
-                    UnknownCause::DynamicCall
-                } else {
-                    UnknownCause::OpaqueCall
+            V::DynamicCall | V::OpaqueCall | V::DynamicAndOpaque => {
+                let causes = match v {
+                    V::DynamicCall => vec![UnknownCause::DynamicCall],
+                    V::OpaqueCall => vec![UnknownCause::OpaqueCall],
+                    _ => vec![UnknownCause::DynamicCall, UnknownCause::OpaqueCall],
                 };
                 let Outcome::Checked { task, .. } = o else {
                     panic!("{at}: expected Checked, got {o:?}");
                 };
-                assert_eq!(task.state, TaskState::Unknown(vec![cause]), "{at}");
+                assert_eq!(task.state, TaskState::Unknown(causes.clone()), "{at}");
                 let log = task.ledger.evidence_log().collect::<Vec<_>>();
                 assert_eq!(log.len(), 1, "{at}");
                 let body = log[0].body();
-                assert_eq!(body.unknown_causes, BTreeSet::from([cause]), "{at}");
+                assert_eq!(body.unknown_causes, BTreeSet::from_iter(causes), "{at}");
                 assert!(
                     body.path_witness.is_none() && body.fact_origins.is_empty(),
                     "{at}"
@@ -1416,6 +1419,12 @@ fn ox_holds(rel: Ox, ts: &[V], ox: &[TaskState]) -> bool {
                     V::S => *s == CANDIDATE,
                     V::DynamicCall => *s == TaskState::Unknown(vec![UnknownCause::DynamicCall]),
                     V::OpaqueCall => *s == TaskState::Unknown(vec![UnknownCause::OpaqueCall]),
+                    V::DynamicAndOpaque => {
+                        *s == TaskState::Unknown(vec![
+                            UnknownCause::DynamicCall,
+                            UnknownCause::OpaqueCall,
+                        ])
+                    }
                     V::G => false,
                 })
         }
@@ -1770,7 +1779,7 @@ fn suspension_cells() -> Vec<Cell> {
             "A3",
             Model::Owner,
             "const p = x(() => x(doc)); doc.owner; await requirePublisher(user, doc); await p; publish(doc.owner);",
-            &[V::DynamicCall][..],
+            &[V::DynamicAndOpaque][..],
         ),
         (
             "A3b",

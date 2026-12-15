@@ -33,6 +33,9 @@ enum V {
 
 const DYN: V = V::U(&[UnknownCause::DynamicCall]);
 const OPQ: V = V::U(&[UnknownCause::OpaqueCall]);
+// The parameter `x` is called with a closure, so `x` may hold it and may be the same
+// object as another parameter. A later trusted call that gets a parameter can run it.
+const DYN_OPQ: V = V::U(&[UnknownCause::DynamicCall, UnknownCause::OpaqueCall]);
 const UNS: V = V::U(&[UnknownCause::UnsupportedConstruct]);
 const INTERPROC: V = V::U(&[UnknownCause::InterproceduralNotSupported]);
 
@@ -457,8 +460,8 @@ const ROWS: &[Row] = &[
         P::Field,
         Some("doc.owner;\nrequirePublisher(user, doc);\nx(() => doc);\npublish(doc.owner);"),
         Some("doc.owner\nrequire_publisher(user, doc)\nx(lambda: doc)\npublish(doc.owner)"),
-        &[DYN],
-        &[DYN],
+        &[DYN_OPQ],
+        &[DYN_OPQ],
         &[DYN],
     ),
     (
@@ -611,8 +614,8 @@ const ROWS: &[Row] = &[
         P::Plain,
         Some("requirePublisher(user, doc);\nx(() => doc);\npublish(doc);"),
         Some("require_publisher(user, doc)\nx(lambda: doc)\npublish(doc)"),
-        &[DYN],
-        &[DYN],
+        &[DYN_OPQ],
+        &[DYN_OPQ],
         &[DYN],
     ),
     (
