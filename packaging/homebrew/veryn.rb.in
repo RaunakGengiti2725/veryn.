@@ -1,0 +1,39 @@
+class Veryn < Formula
+  desc "Reports which authorization checks a code change can still establish"
+  homepage "https://github.com/RaunakGengiti2725/veryn."
+  version "@VERSION@"
+  license any_of: ["MIT", "Apache-2.0"]
+
+  on_macos do
+    on_arm do
+      url "@BASE@/@TAG@/veryn-@TAG@-aarch64-apple-darwin.tar.gz"
+      sha256 "@SHA_aarch64-apple-darwin@"
+    end
+    on_intel do
+      url "@BASE@/@TAG@/veryn-@TAG@-x86_64-apple-darwin.tar.gz"
+      sha256 "@SHA_x86_64-apple-darwin@"
+    end
+  end
+
+  on_linux do
+    on_arm do
+      url "@BASE@/@TAG@/veryn-@TAG@-aarch64-unknown-linux-gnu.tar.gz"
+      sha256 "@SHA_aarch64-unknown-linux-gnu@"
+    end
+    on_intel do
+      url "@BASE@/@TAG@/veryn-@TAG@-x86_64-unknown-linux-gnu.tar.gz"
+      sha256 "@SHA_x86_64-unknown-linux-gnu@"
+    end
+  end
+
+  def install
+    bin.install "veryn"
+    doc.install "docs/install.md"
+  end
+
+  test do
+    # veryn has no version or help flag: with no arguments it prints its
+    # usage lines and exits 64.
+    assert_match "usage: veryn analyze", shell_output("#{bin}/veryn 2>&1", 64)
+  end
+end
