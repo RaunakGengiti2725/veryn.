@@ -278,21 +278,26 @@ fn rx_sink_before_regex_proves() {
 
 #[test]
 fn rx_test_call_between_guard_and_sink_matches_twin() {
-    let (got, _) = with_twin(
-        "await requireOwner(request, doc); if (!/^[a-z]+$/.test(request.name)) return; await one(pool, SQL, [doc.id]);",
-        &["/^[a-z]+$/"],
-    );
-    assert_eq!(got, vec![(0, EUM)]);
+    // `test` is an unknown call. Given a part of the request, it may change `doc`.
+    let given = TaskState::Unknown(vec![UnknownCause::OpaqueCall]);
+    for (text, state) in [("request.name", given), ("\"name\"", EUM)] {
+        let body = format!(
+            "await requireOwner(request, doc); if (!/^[a-z]+$/.test({text})) return; await one(pool, SQL, [doc.id]);"
+        );
+        let (got, _) = with_twin(&body, &["/^[a-z]+$/"]);
+        assert_eq!(got, vec![(0, state)], "{text}");
+    }
 }
 
 #[test]
 fn rx_regex_is_not_a_guard() {
-    let (got, _) = with_twin(
-        "if (/admin/.test(request.role)) { await one(pool, SQL, [doc.id]); }",
-        &["/admin/"],
-    );
-    never_established(&got);
-    assert_eq!(got, vec![(0, CANDIDATE)]);
+    let given = TaskState::Unknown(vec![UnknownCause::OpaqueCall]);
+    for (text, state) in [("request.role", given), ("\"role\"", CANDIDATE)] {
+        let body = format!("if (/admin/.test({text})) {{ await one(pool, SQL, [doc.id]); }}");
+        let (got, _) = with_twin(&body, &["/admin/"]);
+        never_established(&got);
+        assert_eq!(got, vec![(0, state)], "{text}");
+    }
 }
 
 #[test]

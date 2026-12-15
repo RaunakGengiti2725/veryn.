@@ -217,7 +217,7 @@ fn close_saved_iterators_innermost_first_only_on_exited_frames() {
             .map(|i| {
                 let Instr::Unsupported {
                     dst: None,
-                    reason: Reason::ControlFlow,
+                    reason: Reason::Iteration,
                     operands,
                 } = i
                 else {

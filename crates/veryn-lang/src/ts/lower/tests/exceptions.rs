@@ -200,7 +200,7 @@ fn closes(block: &Block) -> Vec<LocalId> {
         .filter_map(|i| match i {
             Instr::Unsupported {
                 dst: None,
-                reason: Reason::ControlFlow,
+                reason: Reason::Iteration,
                 operands,
             } => {
                 let [Operand::Local(local)] = operands.as_slice() else {
@@ -247,8 +247,8 @@ fn protected_cleanup_crosses_only_exited_iterators() {
             // innermost first, and nothing else.
             let point = |b: &Block, mark: u32| match &b.instrs()[mark as usize] {
                 Instr::Unsupported {
-                    dst: Some(_),
-                    reason,
+                    dst: Some(dst),
+                    reason: Reason::Iteration,
                     operands,
                 } => {
                     let [Operand::Local(src)] = operands.as_slice() else {
@@ -261,11 +261,11 @@ fn protected_cleanup_crosses_only_exited_iterators() {
                     } else {
                         panic!("{}", out.module.to_text())
                     };
-                    let kind = match reason {
-                        Reason::ControlFlow => "test",
-                        Reason::Expression => "step",
-                        _ => panic!("{}", out.module.to_text()),
-                    };
+                    // Only the test's result decides a branch.
+                    let tests = f.blocks().iter().any(|b| {
+                        matches!(b.terminator(), Terminator::Branch { cond: Operand::Local(c), .. } if c == dst)
+                    });
+                    let kind = if tests { "test" } else { "step" };
                     (level, kind)
                 }
                 _ => panic!("{}", out.module.to_text()),

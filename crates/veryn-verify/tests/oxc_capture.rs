@@ -206,13 +206,17 @@ fn capture_module_call_const_lowers() {
             "const doc = request.doc; await requireOwner(request, doc); Shape.check(request.body); await one(request.pool, SQL, [doc]);",
             "const doc = request.doc; Limits.check(request.body); await one(request.pool, SQL, [doc]);",
             "const doc = request.doc; request.limits.check(request.body); await one(request.pool, SQL, [doc]);",
+            "const limits = makeLimits(); const doc = request.doc; await requireOwner(request, doc); limits.check(\"b\"); await one(request.pool, SQL, [doc]);",
+            "const limits = makeLimits(); const doc = request.doc; limits.check(\"b\"); await one(request.pool, SQL, [doc]);",
         ],
     );
-    let report = analyze(&src, 5);
-    assert_eq!(
-        rows(&report),
-        vec![(0, EUM), (1, EUM), (2, EUM), (3, CANDIDATE), (4, CANDIDATE)]
-    );
+    let report = analyze(&src, 7);
+    // The body of the request may reach `request.doc`, so a check that is given
+    // it may change the row. A local object given a literal changes nothing.
+    let given = TaskState::Unknown(vec![UnknownCause::OpaqueCall]);
+    let mut want: Vec<_> = (0..5).map(|row| (row, given.clone())).collect();
+    want.extend([(5, EUM), (6, CANDIDATE)]);
+    assert_eq!(rows(&report), want);
 }
 
 #[test]

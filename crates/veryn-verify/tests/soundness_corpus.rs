@@ -59,7 +59,7 @@ fn corpus_ok() -> (Corpus, Catalog, Vec<Bindings>) {
 const SOUNDNESS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/soundness");
 
 /// Reviewed digest of fixtures/soundness/scenarios.toml (see `Catalog::digest`).
-const S1_CATALOG_DIGEST: &str = "908841c8d2a00ff9d42e445a2909cd832994a9c44fc5eb8d8d9fb35dd8b60219";
+const S1_CATALOG_DIGEST: &str = "1331d7a14a9a8f0a92416ba4bf07f06b6af887cd5fc93100f8529b47aab417bc";
 
 const BLESS_SOURCES: &str = "VERYN_BLESS_SOUNDNESS";
 const REGENERATE_SOURCES: &str = "VERYN_BLESS_SOUNDNESS=1 cargo test -p veryn-verify \

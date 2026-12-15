@@ -286,7 +286,7 @@ impl Context<'_, '_, '_> {
                     // does not pass either value to unknown code.
                     "-" | "*" | "/" | "%" | "**" | "<" | ">" | "<=" | ">=" | "==" | "!="
                     | "===" | "!==" | "&" | "|" | "^" | "<<" | ">>" | ">>>" => {
-                        self.unsupported(Reason::Expression, vec![], span)
+                        self.unsupported(Reason::Operator, vec![], span)
                     }
                     _ => self.unsupported(Reason::Expression, vec![left, right], span),
                 }
@@ -296,7 +296,7 @@ impl Context<'_, '_, '_> {
                 let arg = self.expr(&u.argument)?;
                 match u.operator.as_str() {
                     "-" | "+" | "~" | "typeof" | "void" => {
-                        self.unsupported(Reason::Expression, vec![], span)
+                        self.unsupported(Reason::Operator, vec![], span)
                     }
                     _ => self.unsupported(Reason::Expression, vec![arg], span),
                 }
@@ -323,7 +323,7 @@ impl Context<'_, '_, '_> {
         let at = self.emit(
             Instr::Unsupported {
                 dst: Some(dst),
-                reason: Reason::Expression,
+                reason: Reason::Operator,
                 operands,
             },
             span,

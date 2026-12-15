@@ -90,6 +90,23 @@ impl F {
         );
     }
 
+    /// An object for a control: a parameter, which may be any other caller object, or
+    /// one allocated here, which can't be.
+    fn object(&mut self, bb: BlockId, name: &str, caller: bool) -> LocalId {
+        if caller {
+            return self.b.param(name);
+        }
+        let dst = self.b.local(name);
+        self.b.push(
+            bb,
+            Instr::Alloc {
+                dst,
+                kind: AllocKind::Object,
+            },
+        );
+        dst
+    }
+
     fn assign(&mut self, bb: BlockId, dst: LocalId, src: Operand) {
         self.b.push(bb, Instr::Assign { dst, src });
     }
@@ -124,6 +141,17 @@ impl F {
 /// The value a local holds when the block's terminator reads it.
 fn at_term(vn: &ValueNumbering, block: BlockId, local: LocalId) -> ValueId {
     vn.read(Point::Terminator(block), local).unwrap()
+}
+
+/// The value of an [`F::object`], which is never reassigned.
+fn object_value(vn: &ValueNumbering, function: &FunctionIr, object: LocalId) -> ValueId {
+    if let Some(index) = function.params().iter().position(|&p| p == object) {
+        return vn.param(index as u32).unwrap();
+    }
+    let entry = function.entry();
+    let instrs = function.block(entry).unwrap().instrs();
+    let index = instrs.iter().position(|i| i.dst() == Some(object)).unwrap();
+    def(vn, entry, index as u32)
 }
 
 /// The value bound by an instruction.
@@ -352,7 +380,7 @@ fn a_field_write_bumps_only_that_field_and_projections_are_hash_consed() {
 }
 
 #[test]
-fn an_unknown_field_write_bumps_every_field_of_its_base_only() {
+fn an_unknown_field_write_bumps_every_field_of_every_parameter() {
     let mut f = F::new("wild");
     let ws = f.b.param("ws");
     let other = f.b.param("other");
@@ -375,7 +403,8 @@ fn an_unknown_field_write_bumps_every_field_of_its_base_only() {
     let function = f.finish();
     let vn = vn(&function);
     assert_ne!(def(&vn, bb0, 0), def(&vn, bb0, 3), "ws.g bumped");
-    assert_eq!(def(&vn, bb0, 1), def(&vn, bb0, 4), "other.g not bumped");
+    // Giving away one parameter gives away every possible caller object.
+    assert_ne!(def(&vn, bb0, 1), def(&vn, bb0, 4), "other.g bumped");
     assert_eq!(vn.coverage(), FunctionCoverage::Partial);
 }
 
@@ -406,6 +435,294 @@ fn a_write_through_a_copy_bumps_the_original() {
         let vn = vn(&function);
         let bumped = def(&vn, bb0, 2) != def(&vn, bb0, 4);
         assert_eq!(bumped, through_copy, "through_copy={through_copy}");
+    }
+}
+
+/// `pre = request.user; <event on giver>; audit(); post = request.user`.
+/// Returns whether the field was bumped by the end.
+fn caller_object_event(giver: fn(LocalId, LocalId) -> Operand, write: bool) -> bool {
+    let mut f = F::new("caller");
+    let request = f.b.param("request");
+    let reply = f.b.param("reply");
+    let fresh = f.b.local("fresh");
+    let t: Vec<LocalId> = (0..4).map(|_| f.b.local("t")).collect();
+    let bb0 = f.b.entry();
+    f.b.push(
+        bb0,
+        Instr::Alloc {
+            dst: fresh,
+            kind: AllocKind::Object,
+        },
+    );
+    f.read(bb0, t[0], request, "user");
+    let giver = giver(reply, fresh);
+    if write {
+        f.b.push(
+            bb0,
+            Instr::FieldWrite {
+                obj: giver,
+                field: field("user"),
+                val: Operand::Const(ConstValue::Num("1".to_owned())),
+            },
+        );
+    } else {
+        f.opaque_call(bb0, t[1], "swap", vec![giver]);
+        f.opaque_call(bb0, t[2], "audit", vec![]);
+    }
+    f.read(bb0, t[3], request, "user");
+    f.b.terminate(bb0, Terminator::Return(None));
+    let function = f.finish();
+    let vn = vn(&function);
+    let last = if write { 3 } else { 4 };
+    def(&vn, bb0, 1) != def(&vn, bb0, last)
+}
+
+#[test]
+fn caller_supplied_objects_may_reach_each_other() {
+    for write in [true, false] {
+        assert!(caller_object_event(|reply, _| l(reply), write), "{write}");
+        assert!(caller_object_event(|_, _| Operand::This, write), "{write}");
+        assert!(!caller_object_event(|_, fresh| l(fresh), write), "{write}");
+    }
+}
+
+/// `pre = request.user; <make x>; swap(x); post = request.user` under a model
+/// that trusts imports. Returns whether the field changed, and whether the call
+/// reports `request` as escaped.
+fn giving_away(make: fn(&mut F, BlockId, LocalId, LocalId)) -> (bool, bool) {
+    let mut f = F::new("giving");
+    let request = f.b.param("request");
+    let x = f.b.local("x");
+    let t: Vec<LocalId> = (0..3).map(|_| f.b.temp()).collect();
+    let bb0 = f.b.entry();
+    f.read(bb0, t[0], request, "user");
+    make(&mut f, bb0, request, x);
+    f.opaque_call(bb0, t[1], "swap", vec![l(x)]);
+    f.read(bb0, t[2], request, "user");
+    f.b.terminate(bb0, Terminator::Return(None));
+    let function = f.finish();
+    let vn = vn(&function);
+    let last = function.blocks()[bb0.index()].instrs().len() as u32 - 1;
+    let call = InstrRef {
+        block: bb0,
+        index: last - 1,
+    };
+    let reported = vn
+        .instr(call)
+        .unwrap()
+        .escaped
+        .contains(&vn.param(0).unwrap());
+    (def(&vn, bb0, 0) != def(&vn, bb0, last), reported)
+}
+
+#[test]
+fn giving_away_a_possible_caller_object_gives_away_the_parameters() {
+    // A trusted import is not opaque, but it may return what it was given.
+    let guard = |f: &mut F, bb0, request, x| f.import_call(bb0, x, "guard", vec![l(request)]);
+    assert_eq!(giving_away(guard), (true, true));
+    let awaited = |f: &mut F, bb0, request, x| {
+        f.b.push(
+            bb0,
+            Instr::Await {
+                dst: x,
+                src: l(request),
+            },
+        );
+    };
+    assert_eq!(giving_away(awaited), (true, true));
+    let unsupported = |f: &mut F, bb0, _request, x| {
+        f.b.push(
+            bb0,
+            Instr::Unsupported {
+                dst: Some(x),
+                reason: UnsupportedReason::CapturedRead,
+                operands: vec![],
+            },
+        );
+    };
+    assert_eq!(giving_away(unsupported), (true, true));
+}
+
+/// `pre = request.user; pre_c = channels.x; <step over channels>; <opaque call on the
+/// element, if `give`>; post = request.user; post_c = channels.x`. Returns whether each
+/// field changed.
+fn loop_step(reason: UnsupportedReason, close: bool, give: bool) -> (bool, bool) {
+    let mut f = F::new("loop_step");
+    let request = f.b.param("request");
+    let channels = f.b.param("channels");
+    let element = f.b.local("element");
+    let t: Vec<LocalId> = (0..5).map(|_| f.b.local("t")).collect();
+    let bb0 = f.b.entry();
+    f.read(bb0, t[0], request, "user");
+    f.read(bb0, t[1], channels, "x");
+    f.b.push(
+        bb0,
+        Instr::Unsupported {
+            dst: (!close).then_some(element),
+            reason,
+            operands: vec![l(channels)],
+        },
+    );
+    if give {
+        f.opaque_call(bb0, t[2], "swap", vec![l(element)]);
+    }
+    f.read(bb0, t[3], request, "user");
+    f.read(bb0, t[4], channels, "x");
+    f.b.terminate(bb0, Terminator::Return(None));
+    let function = f.finish();
+    let vn = vn(&function);
+    let post = 3 + u32::from(give);
+    (
+        def(&vn, bb0, 0) != def(&vn, bb0, post),
+        def(&vn, bb0, 1) != def(&vn, bb0, post + 1),
+    )
+}
+
+#[test]
+fn a_loop_step_changes_only_the_collection() {
+    use UnsupportedReason::{ControlFlow, Expression, Iteration};
+    for close in [false, true] {
+        assert_eq!(loop_step(Iteration, close, false), (false, true), "{close}");
+        // Any other construct given the collection has the full rule.
+        for reason in [ControlFlow, Expression] {
+            assert_eq!(loop_step(reason, close, false), (true, true), "{reason:?}");
+        }
+    }
+    // An element may hold another parameter.
+    assert_eq!(loop_step(Iteration, false, true), (true, true));
+}
+
+/// `pre = request.user; held = [reply]; <step over channels, or an opaque call>;
+/// post = request.user`. Returns whether the field changed.
+fn after_giving_away_another(step: bool, hold_request: bool) -> bool {
+    let mut f = F::new("loop_after");
+    let request = f.b.param("request");
+    let reply = f.b.param("reply");
+    let channels = f.b.param("channels");
+    let t: Vec<LocalId> = (0..4).map(|_| f.b.local("t")).collect();
+    let bb0 = f.b.entry();
+    f.read(bb0, t[0], request, "user");
+    let held = if hold_request { request } else { reply };
+    f.b.push(
+        bb0,
+        Instr::Alloc {
+            dst: t[1],
+            kind: AllocKind::Array(vec![l(held)]),
+        },
+    );
+    if step {
+        f.b.push(
+            bb0,
+            Instr::Unsupported {
+                dst: Some(t[2]),
+                reason: UnsupportedReason::Iteration,
+                operands: vec![l(channels)],
+            },
+        );
+    } else {
+        f.opaque_call(bb0, t[2], "audit", vec![]);
+    }
+    f.read(bb0, t[3], request, "user");
+    f.b.terminate(bb0, Terminator::Return(None));
+    let function = f.finish();
+    let vn = vn(&function);
+    def(&vn, bb0, 0) != def(&vn, bb0, 3)
+}
+
+#[test]
+fn a_loop_step_spares_the_parameters_given_away_before_it() {
+    // A statement in the loop body can give away another caller object on each turn.
+    assert!(!after_giving_away_another(true, false));
+    // Code that runs outside the iterator may hold what reaches that object.
+    assert!(after_giving_away_another(false, false));
+    // An object that is itself held elsewhere is not spared.
+    assert!(after_giving_away_another(true, true));
+}
+
+#[test]
+fn giving_away_an_unrelated_value_keeps_the_parameters() {
+    let object = |f: &mut F, bb0, _request, x| {
+        f.b.push(
+            bb0,
+            Instr::Alloc {
+                dst: x,
+                kind: AllocKind::Object,
+            },
+        );
+    };
+    assert_eq!(giving_away(object), (false, false));
+    let opaque = |f: &mut F, bb0, _request, x| f.opaque_call(bb0, x, "make", vec![]);
+    assert_eq!(giving_away(opaque), (false, false));
+    let constant = |f: &mut F, bb0, _request, x| {
+        f.assign(bb0, x, Operand::Const(ConstValue::Num("1".to_owned())));
+    };
+    assert_eq!(giving_away(constant), (false, false));
+}
+
+#[test]
+fn reading_a_captured_binding_gives_nothing_away() {
+    // The result is escaped from the start, but no code received it here.
+    let captured = |f: &mut F, bb0, _request, x| {
+        let read = f.b.temp();
+        f.b.push(
+            bb0,
+            Instr::Unsupported {
+                dst: Some(read),
+                reason: UnsupportedReason::CapturedRead,
+                operands: vec![],
+            },
+        );
+        f.assign(bb0, x, Operand::Const(ConstValue::Num("1".to_owned())));
+    };
+    assert_eq!(giving_away(captured), (false, false));
+}
+
+#[test]
+fn a_guard_result_made_after_the_parameters_escaped_is_escaped() {
+    let mut f = F::new("later");
+    let request = f.b.param("request");
+    let user = f.b.local("user");
+    let t: Vec<LocalId> = (0..4).map(|_| f.b.temp()).collect();
+    let bb0 = f.b.entry();
+    f.opaque_call(bb0, t[0], "swap", vec![l(request)]);
+    f.import_call(bb0, user, "guard", vec![l(request)]);
+    f.read(bb0, t[1], user, "id");
+    f.opaque_call(bb0, t[2], "audit", vec![]);
+    f.read(bb0, t[3], user, "id");
+    f.b.terminate(bb0, Terminator::Return(None));
+    let function = f.finish();
+    let vn = vn(&function);
+    assert_ne!(def(&vn, bb0, 2), def(&vn, bb0, 4));
+}
+
+#[test]
+fn a_change_through_a_parameter_reaches_the_receiver() {
+    for write in [true, false] {
+        let mut f = F::new("receiver");
+        let reply = f.b.param("reply");
+        let t: Vec<LocalId> = (0..3).map(|_| f.b.local("t")).collect();
+        let bb0 = f.b.entry();
+        let read = |dst| Instr::FieldRead {
+            dst,
+            obj: Operand::This,
+            field: field("user"),
+        };
+        f.b.push(bb0, read(t[0]));
+        if write {
+            f.write(
+                bb0,
+                reply,
+                "user",
+                Operand::Const(ConstValue::Num("1".to_owned())),
+            );
+        } else {
+            f.opaque_call(bb0, t[1], "swap", vec![l(reply)]);
+        }
+        f.b.push(bb0, read(t[2]));
+        f.b.terminate(bb0, Terminator::Return(None));
+        let function = f.finish();
+        let vn = vn(&function);
+        assert_ne!(def(&vn, bb0, 0), def(&vn, bb0, 2), "write={write}");
     }
 }
 
@@ -526,15 +843,17 @@ fn escape_closes_over_projections_and_phis() {
     // v escapes; a = v.f is reachable from v, so the opaque call clobbers a too.
     // if c { p = v } else { p = w }: p may be v, so p is clobbered; w is not escaped.
     // Escaping p itself (twin) escapes w as well.
-    for escape_phi in [false, true] {
+    // When v and w are parameters, giving away v gives away w as well.
+    for (escape_phi, caller) in [(false, false), (true, false), (false, true), (true, true)] {
+        let w_escapes = escape_phi || caller;
         let mut f = F::new("closure");
         let c = f.b.param("c");
-        let v = f.b.param("v");
-        let w = f.b.param("w");
+        let bb0 = f.b.entry();
+        let v = f.object(bb0, "v", caller);
+        let w = f.object(bb0, "w", caller);
         let p = f.b.local("p");
         let a = f.b.local("a");
         let t: Vec<LocalId> = (0..9).map(|_| f.b.temp()).collect();
-        let bb0 = f.b.entry();
         let then_ = f.b.block();
         let else_ = f.b.block();
         let join = f.b.block();
@@ -571,13 +890,13 @@ fn escape_closes_over_projections_and_phis() {
         let d = |index| def(&vn, join, index);
         assert_ne!(d(0), d(5), "a = v.f is escaped through its base");
         assert_ne!(d(1), d(6), "the phi has an escaped input");
-        assert_eq!(d(2) != d(7), escape_phi, "w escapes only when the phi does");
+        assert_eq!(d(2) != d(7), w_escapes, "phi {escape_phi}, caller {caller}");
         let merged = vn.block(join).unwrap().phis[0].value;
         assert_eq!(vn.value_key(merged), Some(&ValueKey::Phi(join, p)));
         assert!(vn.is_escaped_at_exit(join, merged));
         assert_eq!(
-            vn.is_escaped_at_exit(join, vn.param(2).unwrap()),
-            escape_phi
+            vn.is_escaped_at_exit(join, object_value(&vn, &function, w)),
+            w_escapes
         );
     }
 }
@@ -587,6 +906,7 @@ fn an_unsupported_result_is_fresh_escaped_and_marks_the_function_partial() {
     let mut f = F::new("unsupported");
     let o = f.b.param("o");
     let k = f.b.param("k");
+    let other = f.b.param("other");
     let callee = f.b.temp();
     let result = f.b.temp();
     let bb0 = f.b.entry();
@@ -608,6 +928,9 @@ fn an_unsupported_result_is_fresh_escaped_and_marks_the_function_partial() {
             site,
         },
     );
+    // `other` stays live over both instructions.
+    let last = f.b.temp();
+    f.read(bb0, last, other, "id");
     f.b.terminate(bb0, Terminator::Return(Some(l(result))));
     let function = f.finish();
     let vn = vn(&function);
@@ -622,12 +945,16 @@ fn an_unsupported_result_is_fresh_escaped_and_marks_the_function_partial() {
     let effects = vn.instr(first).unwrap();
     assert!(effects.escaped.contains(&opaque));
     assert!(effects.clobbered.contains(&vn.param(0).unwrap()));
+    // The lookup changes only what it was given, the call any caller object.
+    let other = vn.param(2).unwrap();
+    assert!(!effects.clobbered.contains(&other));
     // A dynamic callee is opaque even under a model that calls everything transparent.
     let call = InstrRef {
         block: bb0,
         index: 1,
     };
     assert!(vn.instr(call).unwrap().opaque_call);
+    assert!(vn.instr(call).unwrap().clobbered.contains(&other));
     let all_transparent = |_: &Callee, _: &SiteKey| CallEffect::NoEffect;
     let lenient = number(&function, &all_transparent, Limits::default()).unwrap();
     assert!(lenient.instr(call).unwrap().opaque_call);
@@ -748,7 +1075,11 @@ fn loop_function() -> (FunctionIr, [LocalId; 2], [BlockId; 3]) {
 fn a_loop_back_edge_converges_to_a_header_phi() {
     let (function, [x, y], [header, body, exit]) = loop_function();
     let vn = vn(&function);
-    assert_eq!(vn.rounds(), 3, "compute, add the phi, confirm");
+    assert_eq!(
+        vn.rounds(),
+        4,
+        "compute, add the phi, carry the escape of the parameters around, confirm"
+    );
     let entry = vn.block(header).unwrap();
     // x is reassigned in the body: exactly one header phi, inputs (entry value, body value).
     assert_eq!(entry.phis.len(), 1);
@@ -784,10 +1115,10 @@ fn a_loop_back_edge_converges_to_a_header_phi() {
 fn hitting_the_round_bound_is_an_error_not_a_result() {
     let (function, ..) = loop_function();
     assert_eq!(
-        number(&function, &imports_transparent, Limits { max_rounds: 2 }).map(|_| ()),
-        Err(VnError::BudgetExceeded { rounds: 2 })
+        number(&function, &imports_transparent, Limits { max_rounds: 3 }).map(|_| ()),
+        Err(VnError::BudgetExceeded { rounds: 3 })
     );
-    assert!(number(&function, &imports_transparent, Limits { max_rounds: 3 }).is_ok());
+    assert!(number(&function, &imports_transparent, Limits { max_rounds: 4 }).is_ok());
     let (acyclic, ..) = diamond(false);
     assert_eq!(
         number(&acyclic, &AllOpaque, Limits { max_rounds: 2 })
@@ -958,9 +1289,9 @@ b2:
   goto b3
 b3:
   %t#5 = proj ws#0.id => ws#0.id@0
-  %t#6 = alloc array [name#0, ws#0.id@0] ; escapes [name#0, ws#0.id@0]
+  %t#6 = alloc array [name#0, ws#0.id@0] ; escapes [name#0, user#0, viaService#0, ws#0.id@0, wsId#0]
   %t#7 = call import("./db").db.query("UPDATE workspaces SET name = $1 WHERE id = $2", %t#6) @sink/"db.query"#0
-  %t#8 = await %t#7 ; suspends ; clobbers [name#0, ws#0.id@0]
+  %t#8 = await %t#7 ; suspends ; clobbers [%t#7, name#0, user#0, viaService#0, ws#0, ws#0.id@0, wsId#0]
   return
 "##;
 
@@ -1107,7 +1438,8 @@ fn phi_order_and_render_do_not_depend_on_local_declaration_order() {
 }
 
 /// The documented effect of each class (`CallEffect` table), on one call `r = f(a)` with an
-/// unrelated escaped value `e` and a non-escaped bystander `b`.
+/// unrelated escaped value `e` and a non-escaped bystander `b`. When the three are
+/// parameters, `b` may be reached from `a`, so the opaque call touches it too.
 #[test]
 fn each_call_class_has_its_documented_value_effects() {
     struct OnlyImports;
@@ -1122,17 +1454,22 @@ fn each_call_class_has_its_documented_value_effects() {
     struct Silent;
     impl CallModel for Silent {}
 
-    for (class, model) in [
+    for (class, model, caller) in [
         (CallEffect::Opaque, &AllOpaque as &dyn CallModel),
         (CallEffect::Opaque, &Silent as &dyn CallModel),
         (CallEffect::NoEffect, &OnlyImports as &dyn CallModel),
-    ] {
+    ]
+    .into_iter()
+    .flat_map(|(class, model)| [(class, model, false), (class, model, true)])
+    {
         let mut f = F::new("classes");
-        let a = f.b.param("a");
-        let e = f.b.param("e");
-        let b = f.b.param("b");
+        let entry = f.b.entry();
+        let a = f.object(entry, "a", caller);
+        let e = f.object(entry, "e", caller);
+        let b = f.object(entry, "b", caller);
         let t: Vec<LocalId> = (0..8).map(|_| f.b.temp()).collect();
-        let bb0 = f.b.entry();
+        let bb0 = f.b.block();
+        f.b.terminate(entry, Terminator::Goto(bb0));
         f.b.push(
             bb0,
             Instr::Alloc {
@@ -1157,23 +1494,24 @@ fn each_call_class_has_its_documented_value_effects() {
         let call = vn.instr(call_at).unwrap();
         let d = |index| def(&vn, bb0, index);
         let (a_value, e_value, b_value) = (
-            vn.param(0).unwrap(),
-            vn.param(1).unwrap(),
-            vn.param(2).unwrap(),
+            object_value(&vn, &function, a),
+            object_value(&vn, &function, e),
+            object_value(&vn, &function, b),
         );
         let result = d(4);
         assert_eq!(vn.value_key(result), Some(&ValueKey::Def(call_at)));
+        let reached = caller && class == CallEffect::Opaque;
         assert_eq!(
-            d(3),
-            d(7),
-            "{class:?}: a non-escaped bystander is never touched"
+            d(3) != d(7),
+            reached,
+            "{class:?}, caller {caller}: the non-escaped bystander"
         );
         match class {
             CallEffect::Opaque => {
                 assert!(call.opaque_call);
                 assert!(call.escaped.contains(&a_value) && call.escaped.contains(&result));
                 assert!(call.clobbered.contains(&a_value) && call.clobbered.contains(&e_value));
-                assert!(!call.clobbered.contains(&b_value));
+                assert_eq!(call.clobbered.contains(&b_value), caller);
                 for (before, after) in [(1, 5), (2, 6)] {
                     assert_eq!(
                         vn.value_key(d(after)).map(|key| match key {
@@ -1190,7 +1528,8 @@ fn each_call_class_has_its_documented_value_effects() {
                 assert!(call.escaped.is_empty() && call.clobbered.is_empty());
                 assert_eq!(d(1), d(5));
                 assert_eq!(d(2), d(6), "an escaped value survives a NoEffect call");
-                assert!(!vn.is_escaped_at_exit(bb0, result));
+                // The result may be a caller object, and `e` was given away.
+                assert_eq!(vn.is_escaped_at_exit(bb0, result), caller);
             }
         }
     }
@@ -1208,17 +1547,18 @@ enum Via {
 }
 
 /// `o = c ? ws : other`; then in the join: an optional `o.f = x` or `ws.f = x`, then reads of
-/// `ws.f`, `o.f`, `other.f`, `u.f` (u unrelated), and `o.g`. Returns their labels.
-fn write_through_phi(via: Via) -> Vec<String> {
+/// `ws.f`, `o.f`, `other.f`, `u.f` (u unrelated), and `o.g`. Returns their labels. The
+/// three objects are parameters if `caller`, else allocated here.
+fn write_through_phi(via: Via, caller: bool) -> Vec<String> {
     let mut f = F::new("phiwrite");
-    let ws = f.b.param("ws");
-    let other = f.b.param("other");
+    let bb0 = f.b.entry();
+    let ws = f.object(bb0, "ws", caller);
+    let other = f.object(bb0, "other", caller);
     let c = f.b.param("c");
     let x = f.b.param("x");
-    let u = f.b.param("u");
+    let u = f.object(bb0, "u", caller);
     let o = f.b.local("o");
     let t: Vec<LocalId> = (0..5).map(|_| f.b.temp()).collect();
-    let bb0 = f.b.entry();
     let then_ = f.b.block();
     let else_ = f.b.block();
     let join = f.b.block();
@@ -1260,19 +1600,21 @@ fn write_through_phi(via: Via) -> Vec<String> {
 
 #[test]
 fn a_field_write_reaches_through_phis_in_both_directions() {
-    assert_eq!(
-        write_through_phi(Via::None),
-        [
-            "ws#0.f@0",
-            "phi(o)@b3.f@0",
-            "other#0.f@0",
-            "u#0.f@0",
-            "phi(o)@b3.g@0"
-        ]
-    );
+    for caller in [false, true] {
+        assert_eq!(
+            write_through_phi(Via::None, caller),
+            [
+                "ws#0.f@0",
+                "phi(o)@b3.f@0",
+                "other#0.f@0",
+                "u#0.f@0",
+                "phi(o)@b3.g@0"
+            ]
+        );
+    }
     // o may be ws or other: both inputs are bumped. u and o.g are untouched.
     assert_eq!(
-        write_through_phi(Via::Phi),
+        write_through_phi(Via::Phi, false),
         [
             "ws#0.f@b3.0",
             "phi(o)@b3.f@b3.0",
@@ -1283,7 +1625,7 @@ fn a_field_write_reaches_through_phis_in_both_directions() {
     );
     // o may be ws: the phi is bumped. The sibling input other is not.
     assert_eq!(
-        write_through_phi(Via::Input),
+        write_through_phi(Via::Input, false),
         [
             "ws#0.f@b3.0",
             "phi(o)@b3.f@b3.0",
@@ -1292,23 +1634,37 @@ fn a_field_write_reaches_through_phis_in_both_directions() {
             "phi(o)@b3.g@0"
         ]
     );
+    // Parameters may be one object, so each write reaches all of them, but only its field.
+    for via in [Via::Phi, Via::Input] {
+        assert_eq!(
+            write_through_phi(via, true),
+            [
+                "ws#0.f@b3.0",
+                "phi(o)@b3.f@b3.0",
+                "other#0.f@b3.0",
+                "u#0.f@b3.0",
+                "phi(o)@b3.g@0"
+            ]
+        );
+    }
 }
 
 /// `o = c ? ws : other; p = d ? o : z;` then a write via `target` and reads of
 /// `ws.f, other.f, o.f, z.f, p.f, u.f`. Returns which reads were bumped (epoch not 0).
-fn nested_phi_write(through_p: bool) -> Vec<bool> {
+/// The four objects are parameters if `caller`, else allocated here.
+fn nested_phi_write(through_p: bool, caller: bool) -> Vec<bool> {
     let mut f = F::new("nested");
-    let ws = f.b.param("ws");
-    let other = f.b.param("other");
-    let z = f.b.param("z");
-    let u = f.b.param("u");
+    let bb0 = f.b.entry();
+    let ws = f.object(bb0, "ws", caller);
+    let other = f.object(bb0, "other", caller);
+    let z = f.object(bb0, "z", caller);
+    let u = f.object(bb0, "u", caller);
     let c = f.b.param("c");
     let d = f.b.param("d");
     let x = f.b.param("x");
     let o = f.b.local("o");
     let p = f.b.local("p");
     let t: Vec<LocalId> = (0..6).map(|_| f.b.temp()).collect();
-    let bb0 = f.b.entry();
     let b1 = f.b.block();
     let b2 = f.b.block();
     let b3 = f.b.block();
@@ -1365,72 +1721,84 @@ fn nested_phi_write(through_p: bool) -> Vec<bool> {
 fn a_field_write_reaches_through_nested_phis() {
     //                                        ws     other  o      z      p      u
     assert_eq!(
-        nested_phi_write(true),
+        nested_phi_write(true, false),
         vec![true, true, true, true, true, false]
     );
     assert_eq!(
-        nested_phi_write(false),
+        nested_phi_write(false, false),
         vec![true, false, true, false, true, false]
     );
+    // Any two parameters may be one object.
+    for through_p in [true, false] {
+        assert_eq!(nested_phi_write(through_p, true), vec![true; 6]);
+    }
 }
 
 #[test]
 fn a_field_write_through_a_loop_header_phi_reaches_its_inputs() {
     // bb0: o = ws; goto h. h: branch c -> body, exit. body: o.f = x; o = other; goto h.
     // exit: ws.f, other.f, u.f.
-    let mut f = F::new("loopphi");
-    let ws = f.b.param("ws");
-    let other = f.b.param("other");
-    let u = f.b.param("u");
-    let c = f.b.param("c");
-    let x = f.b.param("x");
-    let o = f.b.local("o");
-    let t: Vec<LocalId> = (0..3).map(|_| f.b.temp()).collect();
-    let bb0 = f.b.entry();
-    let header = f.b.block();
-    let body = f.b.block();
-    let exit = f.b.block();
-    f.assign(bb0, o, l(ws));
-    f.b.terminate(bb0, Terminator::Goto(header));
-    f.b.terminate(
-        header,
-        Terminator::Branch {
-            cond: l(c),
-            then_: body,
-            else_: exit,
-        },
-    );
-    f.write(body, o, "f", l(x));
-    f.assign(body, o, l(other));
-    f.b.terminate(body, Terminator::Goto(header));
-    f.read(exit, t[0], ws, "f");
-    f.read(exit, t[1], other, "f");
-    f.read(exit, t[2], u, "f");
-    f.b.terminate(exit, Terminator::Return(None));
-    let function = f.finish();
-    let vn = vn(&function);
-    let header_phi = vn.block(header).unwrap().phis[0].value;
-    let write = vn
-        .instr(InstrRef {
-            block: body,
-            index: 0,
-        })
-        .unwrap();
-    for value in [header_phi, vn.param(0).unwrap(), vn.param(1).unwrap()] {
-        assert!(write.field_writes.contains(&(value, field("f"))));
+    for caller in [false, true] {
+        let mut f = F::new("loopphi");
+        let bb0 = f.b.entry();
+        let ws = f.object(bb0, "ws", caller);
+        let other = f.object(bb0, "other", caller);
+        let u = f.object(bb0, "u", caller);
+        let c = f.b.param("c");
+        let x = f.b.param("x");
+        let o = f.b.local("o");
+        let t: Vec<LocalId> = (0..3).map(|_| f.b.temp()).collect();
+        let header = f.b.block();
+        let body = f.b.block();
+        let exit = f.b.block();
+        f.assign(bb0, o, l(ws));
+        f.b.terminate(bb0, Terminator::Goto(header));
+        f.b.terminate(
+            header,
+            Terminator::Branch {
+                cond: l(c),
+                then_: body,
+                else_: exit,
+            },
+        );
+        f.write(body, o, "f", l(x));
+        f.assign(body, o, l(other));
+        f.b.terminate(body, Terminator::Goto(header));
+        f.read(exit, t[0], ws, "f");
+        f.read(exit, t[1], other, "f");
+        f.read(exit, t[2], u, "f");
+        f.b.terminate(exit, Terminator::Return(None));
+        let function = f.finish();
+        let vn = vn(&function);
+        let header_phi = vn.block(header).unwrap().phis[0].value;
+        let write = vn
+            .instr(InstrRef {
+                block: body,
+                index: 0,
+            })
+            .unwrap();
+        let object = |local| object_value(&vn, &function, local);
+        for value in [header_phi, object(ws), object(other)] {
+            assert!(write.field_writes.contains(&(value, field("f"))));
+        }
+        assert_eq!(
+            write.field_writes.contains(&(object(u), field("f"))),
+            caller
+        );
+        let epoch = |index| match vn.value_key(def(&vn, exit, index)) {
+            Some(ValueKey::Proj { epoch, .. }) => *epoch,
+            _ => unreachable!(),
+        };
+        assert_eq!(epoch(0), Epoch::Join(header), "ws may have been written");
+        assert_eq!(epoch(1), Epoch::Join(header), "other may have been written");
+        // u is unrelated when allocated here, but a parameter may be ws or other.
+        let expected = if caller {
+            Epoch::Join(header)
+        } else {
+            Epoch::Entry
+        };
+        assert_eq!(epoch(2), expected, "caller {caller}");
     }
-    assert!(
-        !write
-            .field_writes
-            .contains(&(vn.param(2).unwrap(), field("f")))
-    );
-    let epoch = |index| match vn.value_key(def(&vn, exit, index)) {
-        Some(ValueKey::Proj { epoch, .. }) => *epoch,
-        _ => unreachable!(),
-    };
-    assert_eq!(epoch(0), Epoch::Join(header), "ws may have been written");
-    assert_eq!(epoch(1), Epoch::Join(header), "other may have been written");
-    assert_eq!(epoch(2), Epoch::Entry, "u is unrelated");
 }
 
 #[test]
@@ -2155,14 +2523,23 @@ mod summary_effect {
 
     /// `r = h(ws, other); return r` in one block.
     fn straight(pre_escape: bool) -> (FunctionIr, BlockId, InstrRef, LocalId) {
+        let (function, bb0, call, r, _) = straight_with(pre_escape, true);
+        (function, bb0, call, r)
+    }
+
+    /// The same, with `other` allocated here unless `caller`; also returns `other`.
+    fn straight_with(
+        pre_escape: bool,
+        caller: bool,
+    ) -> (FunctionIr, BlockId, InstrRef, LocalId, LocalId) {
         let mut f = F::new("straight");
+        let bb0 = f.b.entry();
         let ws = f.b.param("ws");
-        let other = f.b.param("other");
+        let other = f.object(bb0, "other", caller);
         let holder = f.b.param("holder");
         let r = f.b.local("r");
         let t = f.b.local("t");
-        let bb0 = f.b.entry();
-        let mut index = 0;
+        let mut index = u32::from(!caller);
         if pre_escape {
             f.write(bb0, holder, "y", l(other));
             index += 1;
@@ -2170,23 +2547,29 @@ mod summary_effect {
         local_call(&mut f, bb0, r, vec![l(ws), l(other)]);
         f.read(bb0, t, other, "g");
         f.b.terminate(bb0, Terminator::Return(Some(l(r))));
-        (f.finish(), bb0, InstrRef { block: bb0, index }, r)
+        (f.finish(), bb0, InstrRef { block: bb0, index }, r, other)
     }
 
     /// (b) Every escaped parameter's argument value is escaped.
     #[test]
     fn b_every_summary_escape_escapes_the_argument() {
-        let (function, bb, call, _) = straight(false);
-        let ws = |vn: &ValueNumbering| vn.param(0).unwrap();
-        let mut escapes = pure();
-        escapes.escapes.insert(Root::Param(0));
-        let vn = number_with(&function, escapes);
-        assert!(vn.instr(call).unwrap().escaped.contains(&ws(&vn)));
-        assert!(vn.is_escaped_at_exit(bb, ws(&vn)));
-        assert!(!vn.is_escaped_at_exit(bb, vn.param(1).unwrap()));
-        let vn = number_with(&function, pure());
-        assert!(!vn.instr(call).unwrap().escaped.contains(&ws(&vn)));
-        assert!(!vn.is_escaped_at_exit(bb, ws(&vn)));
+        for caller in [false, true] {
+            let (function, bb, call, _, other) = straight_with(false, caller);
+            let ws = |vn: &ValueNumbering| vn.param(0).unwrap();
+            let mut escapes = pure();
+            escapes.escapes.insert(Root::Param(0));
+            let vn = number_with(&function, escapes);
+            assert!(vn.instr(call).unwrap().escaped.contains(&ws(&vn)));
+            assert!(vn.is_escaped_at_exit(bb, ws(&vn)));
+            // Giving away one parameter gives away the other, but not a local object.
+            assert_eq!(
+                vn.is_escaped_at_exit(bb, object_value(&vn, &function, other)),
+                caller
+            );
+            let vn = number_with(&function, pure());
+            assert!(!vn.instr(call).unwrap().escaped.contains(&ws(&vn)));
+            assert!(!vn.is_escaped_at_exit(bb, ws(&vn)));
+        }
     }
 
     /// (c) Escaped values are clobbered if and only if the summary says so.
@@ -2246,33 +2629,36 @@ mod summary_effect {
     /// opaque call; without them its summary applies.
     #[test]
     fn e_async_helper_with_effects_is_opaque() {
-        let (function, bb, call, _) = straight(false);
-        let ws = |vn: &ValueNumbering| vn.param(0).unwrap();
-        let other = |vn: &ValueNumbering| vn.param(1).unwrap();
-        for (awaits, proven) in [(true, Some(true)), (false, Some(false))] {
-            let mut base = pure();
-            base.awaits = awaits;
-            base.runs_to_completion = proven;
-            let vn = number_with(&function, base.clone());
-            assert!(!vn.instr(call).unwrap().opaque_call, "{awaits} {proven:?}");
-            assert!(!vn.is_escaped_at_exit(bb, other(&vn)));
-            let mut writes = base.clone();
-            writes.writes.insert((Root::Param(0), field("f")));
-            let mut escapes = base;
-            escapes.escapes.insert(Root::Param(0));
-            for summary in [writes, escapes] {
-                let vn = number_with(&function, summary);
-                assert!(vn.instr(call).unwrap().opaque_call, "{awaits} {proven:?}");
-                // An opaque call escapes every argument, not only parameter 0.
-                assert!(vn.is_escaped_at_exit(bb, ws(&vn)));
-                assert!(vn.is_escaped_at_exit(bb, other(&vn)));
+        for caller in [false, true] {
+            let (function, bb, call, _, local) = straight_with(false, caller);
+            let ws = |vn: &ValueNumbering| vn.param(0).unwrap();
+            let other = |vn: &ValueNumbering| object_value(vn, &function, local);
+            for (awaits, proven) in [(true, Some(true)), (false, Some(false))] {
+                let mut base = pure();
+                base.awaits = awaits;
+                base.runs_to_completion = proven;
+                let vn = number_with(&function, base.clone());
+                assert!(!vn.instr(call).unwrap().opaque_call, "{awaits} {proven:?}");
+                assert!(!vn.is_escaped_at_exit(bb, other(&vn)));
+                let mut writes = base.clone();
+                writes.writes.insert((Root::Param(0), field("f")));
+                let mut escapes = base;
+                escapes.escapes.insert(Root::Param(0));
+                for summary in [writes, escapes] {
+                    let vn = number_with(&function, summary);
+                    assert!(vn.instr(call).unwrap().opaque_call, "{awaits} {proven:?}");
+                    // An opaque call escapes every argument, not only parameter 0.
+                    assert!(vn.is_escaped_at_exit(bb, ws(&vn)));
+                    assert!(vn.is_escaped_at_exit(bb, other(&vn)));
+                }
             }
+            // The same effects on a synchronous helper apply precisely, so a local object
+            // stays out of it. Another parameter is given away with the first.
+            let mut sync = pure();
+            sync.escapes.insert(Root::Param(0));
+            let vn = number_with(&function, sync);
+            assert!(!vn.instr(call).unwrap().opaque_call);
+            assert_eq!(vn.is_escaped_at_exit(bb, other(&vn)), caller);
         }
-        // The same effects on a synchronous helper apply precisely.
-        let mut sync = pure();
-        sync.escapes.insert(Root::Param(0));
-        let vn = number_with(&function, sync);
-        assert!(!vn.instr(call).unwrap().opaque_call);
-        assert!(!vn.is_escaped_at_exit(bb, other(&vn)));
     }
 }
