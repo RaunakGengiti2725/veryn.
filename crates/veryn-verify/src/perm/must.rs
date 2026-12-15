@@ -166,6 +166,7 @@ pub(crate) fn with_principal(
     let mut projections = BTreeMap::new();
     let cfg = values.cfg();
     let transfer = Transfer {
+        function,
         vn: &values,
         calls,
         closure: Closure::new(policy),
