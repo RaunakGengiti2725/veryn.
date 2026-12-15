@@ -214,61 +214,35 @@ impl Entry {
 
 struct Recipe<'a>(&'a Entry);
 
-enum Advice<'a> {
-    AddCheck(&'a str),
-    Absent,
-    Unknown,
-    Other,
-}
-
 impl Recipe<'_> {
-    fn advice(&self) -> Advice<'_> {
-        match &self.0.head {
-            None => Advice::Absent,
-            Some(head) => match head.state.as_str() {
-                "StaticCandidate" | "ReproducedViolation" | "ReproducedRegression" => {
-                    Advice::AddCheck(&head.at)
-                }
-                "Unknown" => Advice::Unknown,
-                _ => Advice::Other,
-            },
-        }
+    fn advice(&self) -> crate::recipe::Advice<'_> {
+        crate::recipe::advice(
+            self.0
+                .head
+                .as_ref()
+                .map(|h| (h.state.as_str(), h.at.as_str())),
+        )
     }
 
     fn markdown(&self) -> String {
-        match self.advice() {
-            Advice::Absent => "none; the head records no obligation for this requirement".into(),
-            Advice::Unknown => {
-                "none; resolve the Unknown causes first, then rerun veryn diff".into()
-            }
-            Advice::Other => "none for this head state".into(),
-            Advice::AddCheck(at) => {
-                let req = &self.0.requirement;
-                let principal = req["principal"]
-                    .as_deref()
-                    .map(|p| format!(" by {}", span(p)))
-                    .unwrap_or_default();
-                let resource = req["resource"]
-                    .as_deref()
-                    .map_or_else(|| "(no resource)".into(), span);
-                format!(
-                    "add a check of {} for {}{principal} on {resource} on every path to {}, then rerun veryn diff",
-                    span(req["pred"].as_deref().expect("required predicate")),
-                    span(req["action"].as_deref().expect("required action")),
-                    span(at)
-                )
-            }
-        }
+        let req = &self.0.requirement;
+        let requirement = crate::recipe::Requirement {
+            pred: req["pred"].as_deref().expect("required predicate"),
+            principal: req["principal"].as_deref(),
+            action: req["action"].as_deref().expect("required action"),
+            resource: req["resource"].as_deref(),
+        };
+        crate::recipe::markdown(&self.advice(), &requirement, span)
     }
 }
 
 impl ToCanonical for Recipe<'_> {
     fn write_canonical(&self, out: ValueWriter<'_>) -> Written {
         let (before, reason) = match self.advice() {
-            Advice::AddCheck(at) => (Some(at), None),
-            Advice::Absent => (None, Some("head_absent")),
-            Advice::Unknown => (None, Some("head_unknown")),
-            Advice::Other => (None, Some("head_other")),
+            crate::recipe::Advice::AddCheck(at) => (Some(at), None),
+            crate::recipe::Advice::Absent => (None, Some("head_absent")),
+            crate::recipe::Advice::Unknown => (None, Some("head_unknown")),
+            crate::recipe::Advice::Other => (None, Some("head_other")),
         };
         out.object(|o| {
             o.field("id", &self.0.id);

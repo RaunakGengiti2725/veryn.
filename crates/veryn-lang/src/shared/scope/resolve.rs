@@ -332,14 +332,23 @@ fn marker(token: &str) -> bool {
 }
 
 /// Only the receiver in a plain local assignment such as
-/// `doc = db.load_document(id)` is a read eligible for the exception.
+/// `doc = db.load_document(id)` is a read eligible for the exception. The call
+/// may sit directly under one `await`: awaiting its result rebinds no name that
+/// the plain call could not already affect. Any other wrapper is rejected.
 /// Follow direct children so a target base or a nested write cannot qualify.
 fn python_read_receiver(t: &Tree<'_>, i: usize, local: impl Fn(&str) -> bool) -> Option<usize> {
     if !t.python || t.syntax(i) != "assignment" {
         return None;
     }
-    let &[target, equals, call] = t.children[i].as_slice() else {
+    let &[target, equals, value] = t.children[i].as_slice() else {
         return None;
+    };
+    let is = |j: usize, role, syntax| t.ops[j].role == role && t.syntax(j) == syntax;
+    let call = match t.children[value].as_slice() {
+        &[token, operand] if is(value, Role::Value, "await") && is(token, Role::Token, "await") => {
+            operand
+        }
+        _ => value,
     };
     let &[callee, args] = t.children[call].as_slice() else {
         return None;
@@ -347,7 +356,6 @@ fn python_read_receiver(t: &Tree<'_>, i: usize, local: impl Fn(&str) -> bool) ->
     let &[receiver, dot, property] = t.children[callee].as_slice() else {
         return None;
     };
-    let is = |j: usize, role, syntax| t.ops[j].role == role && t.syntax(j) == syntax;
     (is(target, Role::Target, "identifier")
         && local(t.text(target))
         && is(equals, Role::Token, "=")

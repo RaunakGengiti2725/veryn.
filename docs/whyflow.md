@@ -1,7 +1,8 @@
 # View a saved report with WhyFlow
 
 Use `veryn view` to trace an obligation from its entrypoint to its sink.
-The viewer reads `veryn.analysis/0` JSON and does not rerun analysis.
+Both views read `veryn.analysis/0` JSON without rerunning analysis.
+The 3D view also reads `veryn.analysis/1` project reports.
 
 From the repository root, try the saved workspace example:
 
@@ -41,6 +42,16 @@ An unfamiliar state appears as `Unknown` with the label `unrecognized state`.
 
 ## 3D view
 
+You can compare reports from either schema. For each project report, the
+header shows coverage, policy status, and counts of syntax-only sinks,
+unanalyzed sink sites, and syntax guards. If no deep analysis ran, the
+header says so. Partial coverage means the map may omit paths.
+
+Syntax-only sinks appear as `Unknown (UnsupportedLanguage)` without edges.
+Select one to see its language, callee, and location. The map counts syntax
+guards but does not draw them as protection. It rejects reports with a
+`shared` member rather than omit shared route results.
+
 To explore the paths on a rotating map, write an HTML file with `--3d`:
 
 ```sh
@@ -69,6 +80,12 @@ that slice root. Sibling handlers with the same name are told apart by
 their disambiguator (`#n`). The Check and Entrypoint filters combine.
 Hiding an obligation does not make it pass. Choose **All entrypoints** to
 clear this filter.
+
+For each diff entry without an edge in the map, the 3D view shows the
+entrypoint (slice root) and labels its source: `head` if present, otherwise
+`base`. If that side has no slice root, as with a shared-route sink or an
+older diff, the panel says `entrypoint: not recorded`. A malformed slice
+makes the diff invalid (exit `65`). The label does not change the verdict.
 
 Every report string the 3D view displays (labels, ids, states, diff marks
 and details) is shown on one line: control characters, line and paragraph

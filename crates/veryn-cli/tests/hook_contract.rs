@@ -7,6 +7,8 @@ mod opt_in;
 mod project;
 #[path = "hook_contract/report.rs"]
 mod report;
+#[path = "support/shared_fixture.rs"]
+mod shared_fixture;
 
 use events::{Event, Outcome, Reason, Simulator};
 use serde_json::{Value, json};

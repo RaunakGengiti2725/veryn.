@@ -957,3 +957,283 @@ fn view3d_root_filter_controls_static() {
         assert!(page.contains(marker), "missing {marker}");
     }
 }
+
+fn project_document() -> Value {
+    json!({"schema":"veryn.analysis/1","inputs":{"policy_present":true},"policy_status":"loaded",
+        "analysis":{"schema":"veryn.analysis/0","obligations":sample(),"unknowns":[],
+            "functions":[{"coverage":"Complete"}],
+            "coverage":{"skipped_files":[],"unknown_functions":[],"unmodeled_sinks":[]}},
+        "syntax_sinks":[],"syntax_guards":[],
+        "coverage":{"matching_available":true,"enumeration_complete":true,"lower_bound":false,
+            "unanalyzed_sink_sites":0,"dynamic_calls":0,"unmatched_calls":0,
+            "files":[{"status":"indexed","enumeration_complete":true,"causes":[]}]}})
+}
+
+fn syntax_document() -> Value {
+    let mut p = project_document();
+    p["analysis"] = Value::Null;
+    let sink = json!({"language":"python","site":{"ordinal":0},"at":"file.py:2:1",
+        "callee":"publish","start":10,"end":20,"state":"EstablishedUnderModel"});
+    p["syntax_sinks"] = json!([sink, sink]);
+    p["coverage"]["unanalyzed_sink_sites"] = json!(2);
+    p
+}
+
+fn project_report(doc: &Value) -> Report {
+    report(&serde_json::to_vec(doc).unwrap()).unwrap()
+}
+
+#[test]
+fn view3d_project_report_matches_inner() {
+    let mut p = project_document();
+    p["analysis"] = serde_json::from_str(include_str!(
+        "../../../fixtures/ts/cp01_workspace_family/expected.json"
+    ))
+    .unwrap();
+    let inner = project_report(&p["analysis"]);
+    let outer = project_report(&p);
+    assert_eq!(model(&outer, None), model(&inner, None));
+    assert!(html(&outer, None).contains("Coverage: partial"));
+    assert!(!html(&inner, None).contains("Coverage: partial"));
+}
+
+#[test]
+fn view3d_project_syntax_sinks_unknown() {
+    let mut p = syntax_document();
+    p["analysis"] = project_document()["analysis"].take();
+    let report = project_report(&p);
+    let data = model(&report, None);
+    let mut keys = std::collections::BTreeSet::new();
+    for (index, node) in data["nodes"].as_array().unwrap().iter().enumerate() {
+        if node["syntax"] != true {
+            continue;
+        }
+        assert!(keys.insert(node["key"].as_str().unwrap()));
+        assert_eq!(node["class"], "Unknown");
+        assert_eq!(node["cause"], "UnsupportedLanguage");
+        assert_eq!(node["layer"], 2);
+        assert!(
+            data["edges"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|edge| !edge["path"].as_array().unwrap().contains(&json!(index)))
+        );
+    }
+    assert_eq!(keys.len(), 2);
+    assert!(html(&report, None).contains("Coverage: partial"));
+}
+
+#[test]
+fn view3d_project_no_analysis() {
+    let p = syntax_document();
+    let r = project_report(&p);
+    assert_eq!(model(&r, None)["nodes"].as_array().unwrap().len(), 2);
+    let page = html(&r, None);
+    assert!(page.contains("No deep analysis ran."));
+    assert!(page.contains("Syntax-only sinks: 2 | Unanalyzed sink sites: 2"));
+    assert!(page.contains("Coverage: partial"));
+    let script = page
+        .split_once("<script>")
+        .unwrap()
+        .1
+        .split_once("</script>")
+        .unwrap()
+        .0;
+    assert!(page.contains(&format!("script-src 'sha256-{}'", hash(script))));
+    assert!(script.contains("nodes[i].syntax ? colors.Unknown"));
+    assert!(script.contains("Unknown (UnsupportedLanguage)"));
+    let mut empty = p;
+    empty["syntax_sinks"] = json!([]);
+    assert_eq!(
+        model(&project_report(&empty), None)["nodes"][0]["kind"],
+        "No data"
+    );
+}
+
+#[test]
+fn view3d_project_text_inert() {
+    let mut p = syntax_document();
+    let text = "a\r\n\u{2028}\u{202e}</script>&\"";
+    let sink = &mut p["syntax_sinks"][0];
+    sink["callee"] = json!(text);
+    sink["at"] = json!(text);
+    let page = html(&project_report(&p), None);
+    let tail = page.split_once("id=\"veryn-data\">").unwrap().1;
+    assert_eq!(tail.matches("</script>").count(), 1);
+    let data = tail.split_once("</script>").unwrap().0;
+    assert!(!data.contains(['<', '>', '&', '\r', '\n', '\u{2028}']));
+    let value: Value = serde_json::from_str(data).unwrap();
+    assert!(
+        value["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|node| node["label"][1] == text
+                && node["label"][0].as_str().unwrap().contains(text))
+    );
+    assert!(page.contains("oneLine(node.label[0])"));
+    assert!(page.contains("oneLine(node.label[1])"));
+}
+
+#[test]
+fn view3d_project_complete_requires_deep_clean() {
+    let clean = project_document();
+    assert!(html(&project_report(&clean), None).contains("Coverage: complete"));
+    for (path, value) in [
+        ("/analysis/unknowns", json!([{"cause":"DynamicCall"}])),
+        ("/analysis/coverage/skipped_files", json!(["a.ts"])),
+        ("/analysis/coverage/unmodeled_sinks", json!([{}])),
+        ("/analysis/coverage/unknown_functions", json!([{}])),
+        ("/analysis/functions/0/coverage", json!("Partial")),
+        ("/inputs/policy_present", json!(false)),
+        ("/coverage/files/0/causes", json!(["ParseError"])),
+        ("/coverage/matching_available", Value::Null),
+        ("/coverage/dynamic_calls", json!("0")),
+        ("/coverage/lower_bound", json!(true)),
+        ("/coverage/enumeration_complete", json!(false)),
+        ("/coverage/unanalyzed_sink_sites", json!(1)),
+        ("/coverage/unmatched_calls", json!(1)),
+        ("/coverage/files/0/status", json!("partial")),
+        ("/coverage/files/0/enumeration_complete", json!(false)),
+        ("/coverage/files", Value::Null),
+        ("/analysis", Value::Null),
+        (
+            "/syntax_sinks",
+            json!([{"language":"python","site":{"ordinal":0},"at":"file.py:2:1","callee":"publish","start":10,"end":20}]),
+        ),
+        ("/policy_status", json!("no policy")),
+    ] {
+        let mut p = clean.clone();
+        *p.pointer_mut(path).unwrap() = value;
+        assert!(
+            html(&project_report(&p), None).contains("Coverage: partial"),
+            "{path}"
+        );
+    }
+}
+
+fn sliced_diff(entries: Value) -> Result<veryn_render::view3d::Diff, String> {
+    let doc = json!({"schema":"veryn.diff/0","comparable":true,"complete":true,
+        "policy_changed":false,"entries":entries});
+    veryn_render::view3d::diff(doc.to_string().as_bytes())
+}
+
+fn with_slice(slice: Value) -> Value {
+    json!({"state":"Unknown","slice":slice})
+}
+
+fn unplaced(entries: Value) -> Value {
+    let diff = sliced_diff(entries).unwrap();
+    veryn_render::view3d::model_with_diff(&parsed(&[]), None, Some(&diff))["unplaced"].take()
+}
+
+#[test]
+fn view3d_unplaced_root_from_head() {
+    let base = with_slice(root("src/a.ts", "baseHandler", json!(0)));
+    let head = with_slice(root("src/b.ts", "headHandler", json!(0)));
+    let rows = unplaced(json!([{"id":"x","class":"lost","base":base,"head":head}]));
+    assert_eq!(
+        rows[0]["root"],
+        json!({"side":"head","text":"headHandler in src/b.ts #0"})
+    );
+    assert!(!rows.to_string().contains("baseHandler"));
+}
+
+#[test]
+fn view3d_unplaced_root_from_base_when_head_null() {
+    let base = with_slice(root("src/c.ts", "removedHandler", json!(2)));
+    let rows = unplaced(json!([{"id":"x","class":"removed","base":base,"head":null}]));
+    assert_eq!(
+        rows[0]["root"],
+        json!({"side":"base","text":"removedHandler in src/c.ts #2"})
+    );
+}
+
+#[test]
+fn view3d_unplaced_root_absent_not_borrowed() {
+    let base = with_slice(root("src/a.ts", "baseHandler", json!(0)));
+    let rows = unplaced(json!([
+        {"id":"a","class":"lost","base":base,"head":with_slice(Value::Null)},
+        {"id":"b","class":"gained","base":{"state":"Unknown"},"head":{"state":"EstablishedUnderModel"}}
+    ]));
+    assert_eq!(
+        rows,
+        json!([{"id":"a","class":"lost","attention":true},
+        {"id":"b","class":"gained","attention":false}])
+    );
+}
+
+#[test]
+fn view3d_unplaced_root_rejects_malformed_slice() {
+    for bad in [
+        json!("src/a.ts"),
+        json!({"repo_path":"a","qualified_symbol":"b"}),
+        json!({"repo_path":"a","qualified_symbol":"b","disambiguator":1,"other":true}),
+        json!({"repo_path":1,"qualified_symbol":"b","disambiguator":0}),
+        json!({"repo_path":"a","qualified_symbol":false,"disambiguator":0}),
+        root("a", "b", json!(-1)),
+        root("a", "b", json!(1.5)),
+        root("a", "b", json!(4294967296_u64)),
+    ] {
+        let result = sliced_diff(json!([{"id":"x","class":"lost","head":with_slice(bad.clone())}]));
+        assert!(
+            matches!(result,Err(e) if e.starts_with("invalid slice")),
+            "{bad}"
+        );
+    }
+    let head = with_slice(root("a", "b", json!(u32::MAX)));
+    let result =
+        sliced_diff(json!([{"id":"x","class":"gained","base":with_slice(json!(7)),"head":head}]));
+    assert!(matches!(result,Err(e) if e.starts_with("invalid slice")));
+    assert!(sliced_diff(json!([{"id":"x","class":"gained","head":head}])).is_ok());
+}
+
+#[test]
+fn view3d_unplaced_root_text_is_line_safe() {
+    let head = with_slice(root("src/\nx.ts", "sym\u{202e}\u{2028}x", json!(0)));
+    let rows = unplaced(json!([{"id":"x","class":"lost","head":head}]));
+    assert_eq!(
+        rows[0]["root"],
+        json!({"side":"head","text":"sym  x in src/ x.ts #0"})
+    );
+}
+
+#[test]
+fn view3d_unplaced_root_placed_entries_unchanged() {
+    let after = parsed(&[item("x", json!("Unresolved"))]);
+    let render = |side: Value| {
+        let diff = sliced_diff(json!([{"id":"x","class":"lost","base":side,"head":side}])).unwrap();
+        veryn_render::view3d::model_with_diff(&after, None, Some(&diff))
+    };
+    let plain = render(json!({"state":"Unknown"}));
+    let data = render(with_slice(root("a", "b", json!(0))));
+    assert_eq!(data["edges"], plain["edges"]);
+    assert_eq!(data["edges"][0]["diff"], "lost");
+    assert_eq!(data["edges"][0]["attention"], true);
+    assert!(
+        data["edges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|e| e.get("root").is_none())
+    );
+    assert_eq!(data["unplaced"], json!([]));
+}
+
+#[test]
+fn view3d_unplaced_root_viewer_text() {
+    for report in [parsed(&sample()), project_report(&project_document())] {
+        let page = html(&report, None);
+        let script = page
+            .split_once("<script>")
+            .unwrap()
+            .1
+            .split_once("</script>")
+            .unwrap()
+            .0;
+        assert!(script.lines().any(|line|line.trim()==r#"const rootLine = e => e.root ? `entrypoint (${e.root.side}): ${oneLine(e.root.text)}` : "entrypoint: not recorded";"#));
+        assert!(script.lines().any(|line|line.trim()==r#"byId("unplaced").textContent = unplaced.map(e => `${oneLine(e.id)}\n${oneLine(mark(e))}\n${rootLine(e)}`).join("\n\n");"#));
+        assert!(page.contains(&format!("script-src 'sha256-{}'", hash(script))));
+    }
+}

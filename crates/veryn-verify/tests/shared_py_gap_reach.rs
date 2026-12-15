@@ -324,3 +324,129 @@ fn py_gap_r217_repro() {
         }
     }
 }
+
+/// An async `f` that loads its document inside the given block.
+fn awaited(block: &str) -> String {
+    format!(
+        "async def f(user, doc_id, flag, items):\n{block}        doc = await db.load_document(doc_id)
+        require_publisher(user, doc)
+        publish(doc)"
+    )
+}
+
+const WITH: &str = "    with items:\n";
+
+/// `f` loads its document inside one block of each confined kind.
+fn awaited_blocks() -> [(&'static str, String); 4] {
+    [
+        ("if", "    if flag:\n"),
+        ("else", "    if flag:\n        pass\n    else:\n"),
+        ("for", "    for item in items:\n"),
+        ("while", "    while flag:\n"),
+    ]
+    .map(|(kind, block)| (kind, awaited(block)))
+}
+
+#[test]
+fn py_gap_nested_awaited_loader_read_is_confined() {
+    for (kind, trigger) in awaited_blocks() {
+        let states = pair(STRAIGHT, &trigger);
+        assert_eq!(states["g"], PROOF, "{kind}");
+        assert_eq!(states["f"], unsupported(), "{kind}");
+    }
+}
+
+#[test]
+fn py_gap_awaited_missing_guard_is_not_proved() {
+    for (kind, trigger) in awaited_blocks() {
+        let states = pair("def g(user, doc):\n    publish(doc)", &trigger);
+        assert_eq!(states["g"], MISS, "{kind}");
+        assert_eq!(states["f"], unsupported(), "{kind}");
+    }
+}
+
+/// `with` is in the marker list of the shared resolver, so any `with` block
+/// keeps every export of the file Unknown, whatever its body holds. This pins
+/// that limit; it is not caused by `await` or by the loader call.
+#[test]
+fn py_gap_with_block_stays_file_wide() {
+    let load = "await db.load_document(doc_id)";
+    let trigger = awaited(WITH);
+    assert!(trigger.contains(load));
+    for trigger in [
+        trigger.clone(),
+        trigger.replace("async ", "").replace("await ", ""),
+        trigger.replace("async ", "").replace(load, "doc_id"),
+    ] {
+        let states = pair(STRAIGHT, &trigger);
+        assert_eq!(states["g"], unsupported(), "{trigger}");
+        assert_eq!(states["f"], unsupported(), "{trigger}");
+    }
+}
+
+/// Each assignment gap with this text has file reach. Another gap in the file
+/// can hide a wrong reach from the verdict, so check the reach as well.
+fn assert_awaited_stays_file(prefix: &str, assignment: &str) {
+    use veryn_lang::shared::{lower::lower, scope::Reach};
+    let trigger = format!("{prefix}\n    if flag:\n        {assignment}\n    publish(user)");
+    let text = format!("{HEAD}\n{STRAIGHT}\n{trigger}\n");
+    let unit = lower(Python, &RepoPath::new("cases.py").unwrap(), text.as_bytes()).unwrap();
+    let operations = &unit.inventory.mapped.operations;
+    let reaches: Vec<_> = unit
+        .inventory
+        .lexical
+        .unsupported
+        .iter()
+        .filter(|gap| {
+            gap.operation.is_some_and(|i| {
+                let op = &operations[i];
+                op.syntax == "assignment" && &text[op.span.clone()] == assignment
+            })
+        })
+        .map(|gap| gap.reach)
+        .collect();
+    assert!(!reaches.is_empty(), "{text}");
+    assert!(reaches.iter().all(|r| *r == Reach::File), "{text}");
+    let states = pair(STRAIGHT, &trigger);
+    assert_eq!(states["g"], unsupported(), "{text}");
+}
+
+#[test]
+fn py_gap_awaited_receiver_negatives_stay_file_wide() {
+    const ASYNC: &str = "async def f(user, doc_id, flag):";
+    for assignment in [
+        "x = await await db.load_document(doc_id)",
+        "x = await (db.load_document(doc_id))",
+        "x = await db[doc_id]",
+        "x = await db.inner.load_document(doc_id)",
+        "x = await db.load_document(registry)",
+        "x = await db.load_document(doc=doc_id)",
+        "registry.x = await db.load_document(doc_id)",
+        // Every name but the receiver is local here, so only the argument,
+        // target and wrapper checks keep these file-wide.
+        "x = await db.load_document(doc_id.key)",
+        "user.x = await db.load_document(doc_id)",
+        "x = not db.load_document(doc_id)",
+        "x = -db.load_document(doc_id)",
+        "x = (db.load_document(doc_id))",
+    ] {
+        assert_awaited_stays_file(ASYNC, assignment);
+    }
+    assert_awaited_stays_file(
+        &format!("{ASYNC}\n    global db"),
+        "x = await db.load_document(doc_id)",
+    );
+}
+
+#[test]
+fn py_gap_awaited_receiver_matches_sync_twin() {
+    let sibling = format!("db = other\n\n{STRAIGHT}");
+    let with = [("with", awaited(WITH))];
+    for (kind, trigger) in awaited_blocks().into_iter().chain(with) {
+        let sync = trigger.replace("async ", "").replace("await ", "");
+        assert!(!sync.contains("async") && !sync.contains("await"));
+        let states = pair(&sibling, &trigger);
+        assert_eq!(states.len(), 2, "{kind}");
+        assert_eq!(states, pair(&sibling, &sync), "{kind}");
+    }
+}

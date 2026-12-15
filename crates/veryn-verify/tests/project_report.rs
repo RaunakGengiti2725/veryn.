@@ -6,12 +6,14 @@ use std::{
 };
 use veryn_core::{
     canon::{to_compact_string, to_pretty_document},
+    evidence::UnknownCause,
     id::RepoPath,
     report::project::{ProjectReport, SyntaxState},
     snapshot::{
         CapturedPath, GrammarId, Language, PolicySource, ProjectEntry, ProjectSnapshot, SourceFile,
         project::{InvalidPathReason, route_for},
     },
+    task::TaskState,
 };
 use veryn_lang::universal::REGISTRY;
 use veryn_store::capture::{self, CaptureOptions, ProjectOptions};
@@ -96,8 +98,24 @@ fn project_policy_modes() {
 fn project_mixed_exact() {
     let r = analyze_project(&mixed()).unwrap();
     let c = r.coverage();
-    assert_eq!(r.syntax_sinks().len(), 7);
+    // Python takes the shared route: its sink is an unmatched shared row with
+    // a located cause, and every other sink stays syntax-only.
+    assert_eq!(r.syntax_sinks().len(), 6);
     assert_eq!(r.syntax_guards().len(), 7);
+    assert_eq!(
+        r.shared().keys().collect::<Vec<_>>(),
+        [&path("workflow.py")]
+    );
+    let shared = &r.shared()[&path("workflow.py")];
+    assert_eq!((shared.grammar.as_str(), shared.failure), ("python", None));
+    assert!(shared.report.as_ref().unwrap().obligations.is_empty());
+    assert_eq!(shared.unmatched.len(), 1);
+    assert!(
+        shared.unmatched[0]
+            .causes
+            .iter()
+            .eq(&[UnknownCause::UnsupportedResolution])
+    );
     assert_eq!(
         (
             c.files.len(),
@@ -123,7 +141,15 @@ fn project_mixed_exact() {
     .enumerate()
     {
         let g = &r.syntax_guards()[i];
-        let s = &r.syntax_sinks()[i].0;
+        let s = if lang == "python" {
+            &shared.unmatched[0].observation
+        } else {
+            &r.syntax_sinks()
+                .iter()
+                .find(|s| s.0.language == lang)
+                .unwrap()
+                .0
+        };
         assert_eq!((g.language, s.language), (lang, lang));
         assert_eq!(s.owner, g.owner);
         assert_eq!(
@@ -158,7 +184,12 @@ fn project_syntax_never_proves() {
     assert_eq!(
         json.matches(r#""state":{"Unknown":["UnsupportedLanguage"]}"#)
             .count(),
-        7
+        6
+    );
+    assert_eq!(
+        json.matches(r#""causes":["UnsupportedResolution"]"#)
+            .count(),
+        1
     );
     assert_eq!(json.matches(r#""scope_unverified":true"#).count(), 14);
     for word in [
@@ -217,6 +248,25 @@ fn project_all_routes() {
         };
         let name = format!("test.{}", grammar.extensions()[0]);
         let r = analyze(Some(&TS.replace("typescript", lang)), &[(&name, text)]);
+        if cold::PROMOTED.contains(&lang) {
+            // The shared route reports the same sink once, as Unknown.
+            assert!(r.syntax_sinks().is_empty(), "{lang}");
+            let file = &r.shared()[&path(&name)];
+            assert_eq!((file.grammar.as_str(), file.failure), (lang, None));
+            assert!(file.unmatched.is_empty(), "{lang}");
+            let found = &file.report.as_ref().unwrap().obligations;
+            assert_eq!(found.len(), 1, "{lang}");
+            assert_eq!(
+                found[0].task.state,
+                TaskState::Unknown(vec![
+                    UnknownCause::InterproceduralNotSupported,
+                    UnknownCause::OpaqueCall
+                ]),
+                "{lang}"
+            );
+            continue;
+        }
+        assert!(r.shared().is_empty(), "{lang}");
         assert_eq!(r.syntax_sinks().len(), 1, "{lang} {:?}", r.coverage());
         assert_eq!(r.syntax_sinks()[0].0.language, lang);
     }

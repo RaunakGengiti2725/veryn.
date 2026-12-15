@@ -17,7 +17,7 @@ use veryn_core::id::ContentDigest;
 const ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures");
 
 /// Every fixture directory under `fixtures/sql/`, in sorted order.
-const FIXTURES: [&str; 21] = [
+const FIXTURES: [&str; 22] = [
     "sql_delete_correct",
     "sql_delete_wrong",
     "sql_dialect_mismatch",
@@ -35,6 +35,7 @@ const FIXTURES: [&str; 21] = [
     "sql_select_for_update",
     "sql_select_join_guarded",
     "sql_select_join_wrong_row",
+    "sql_select_reference_table",
     "sql_styles",
     "sql_update_from_and_cte",
     "sql_varargs",
@@ -154,6 +155,37 @@ fn sql_fixture_set_is_exact() {
 #[test]
 fn sql_select_altkey_guarded() {
     expect("sql_select_altkey_guarded", &[(6, "lookup", PROOF)]);
+}
+
+#[test]
+fn sql_select_reference_table() {
+    let name = "sql_select_reference_table";
+    expect(name, &[(4, "lookup", PROOF)]);
+    let doc: serde_json::Value = serde_json::from_str(&reports()[name]).unwrap();
+    let [obligation] = doc["obligations"].as_array().unwrap().as_slice() else {
+        panic!("{name}: expected one obligation");
+    };
+    let text = obligation.to_string();
+    assert!(text.contains("A5-declared-reference-table"), "{text}");
+    for guard_assumption in [
+        "A1-guard-semantics-per-policy",
+        "A2-property-reads-pure",
+        "A3-policy-complete-for-entry",
+        "A4-no-guard-monkeypatching",
+    ] {
+        assert!(!text.contains(guard_assumption), "{text}");
+    }
+    let out = Command::new(env!("CARGO_BIN_EXE_veryn"))
+        .arg("analyze")
+        .arg(sql_dir().join(name))
+        .args(["--format", "summary"])
+        .output()
+        .unwrap();
+    let summary = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        summary.contains("need=Allowed(param:0,read,sql-reference:ref_items)"),
+        "{summary}"
+    );
 }
 
 #[test]

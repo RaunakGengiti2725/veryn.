@@ -1434,3 +1434,881 @@ fn comment_map_url_flag_order() {
     assert_eq!(missing.status.code(), Some(64));
     assert!(missing.stdout.is_empty());
 }
+
+#[test]
+fn comment_attention_rows_carry_recipe() {
+    let make_entry = |class: &str, id: &str, base: Value, head: Value| -> Value {
+        let attention = matches!(class, "removed" | "lost" | "new_unknown")
+            || (class == "added"
+                && head.get("state").and_then(Value::as_str) != Some("EstablishedUnderModel"));
+        json!({
+            "class": class,
+            "id": id,
+            "attention": attention,
+            "callee_hint": "fetchItem",
+            "requirement": {
+                "pred": "Allowed",
+                "principal": "user",
+                "action": "read",
+                "resource": "item",
+            },
+            "base": base,
+            "head": head,
+        })
+    };
+
+    let doc = diff_doc(
+        true,
+        true,
+        false,
+        vec![
+            make_entry(
+                "lost",
+                "b3:rec-lost",
+                state_json("EstablishedUnderModel", &[], "src/a.ts:3:5", &[]),
+                state_json("StaticCandidate", &[], "src/a.ts:3:5", &[]),
+            ),
+            make_entry(
+                "added",
+                "b3:rec-added",
+                Value::Null,
+                state_json("ReproducedRegression", &[], "src/b.ts:4:1", &[]),
+            ),
+            make_entry(
+                "removed",
+                "b3:rec-removed",
+                state_json("EstablishedUnderModel", &[], "src/c.ts:5:1", &[]),
+                Value::Null,
+            ),
+            make_entry(
+                "new_unknown",
+                "b3:rec-unk",
+                state_json("EstablishedUnderModel", &[], "src/d.ts:6:1", &[]),
+                state_json("Unknown", &["DynamicCall"], "src/d.ts:6:1", &[]),
+            ),
+            make_entry(
+                "gained",
+                "b3:rec-gained",
+                state_json("StaticCandidate", &[], "src/e.ts:7:1", &[]),
+                state_json("EstablishedUnderModel", &[], "src/e.ts:7:1", &[]),
+            ),
+        ],
+    );
+    let out = run_comment_json("recipe_rows", &doc);
+
+    let attention = section_slice(&out, "### Needs attention");
+    let rows: Vec<&str> = attention.lines().filter(|l| l.starts_with("- ")).collect();
+    assert_eq!(rows.len(), 4, "expected 4 attention rows:\n{attention}");
+
+    let row_by_id = |id: &str| -> &str {
+        rows.iter()
+            .copied()
+            .find(|l| l.contains(&format!("(id: `{id}`)")))
+            .unwrap_or_else(|| panic!("missing row for {id}:\n{attention}"))
+    };
+
+    assert!(
+        row_by_id("b3:rec-lost").ends_with(
+            "(id: `b3:rec-lost`) recipe: add a check of `Allowed` for `read` by `user` on `item` on every path to `src/a.ts:3:5`, then rerun veryn diff"
+        ),
+        "unexpected lost row: {}",
+        row_by_id("b3:rec-lost")
+    );
+    assert!(
+        row_by_id("b3:rec-added").ends_with(
+            "(id: `b3:rec-added`) recipe: add a check of `Allowed` for `read` by `user` on `item` on every path to `src/b.ts:4:1`, then rerun veryn diff"
+        ),
+        "unexpected added row: {}",
+        row_by_id("b3:rec-added")
+    );
+    assert!(
+        row_by_id("b3:rec-removed").ends_with(
+            "(id: `b3:rec-removed`) recipe: none; the head records no obligation for this requirement"
+        ),
+        "unexpected removed row: {}",
+        row_by_id("b3:rec-removed")
+    );
+    assert!(
+        row_by_id("b3:rec-unk").ends_with(
+            "(id: `b3:rec-unk`) recipe: none; resolve the Unknown causes first, then rerun veryn diff"
+        ),
+        "unexpected new_unknown row: {}",
+        row_by_id("b3:rec-unk")
+    );
+
+    let gained = section_slice(&out, "### Gained");
+    assert!(
+        !gained.contains(" recipe: "),
+        "Gained section must not carry recipe:\n{gained}"
+    );
+}
+
+#[test]
+fn comment_recipe_matches_brief() {
+    let ts_root = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/ts"));
+    let base = ts_root.join("f03_alt_branch_join");
+    let head = ts_root.join("f03_twin");
+    let tmp = TempDir::new("recipe_matches_brief");
+
+    let diff_out = veryn(&[
+        "diff",
+        base.to_str().unwrap(),
+        head.to_str().unwrap(),
+        "--format",
+        "json",
+    ]);
+    assert_eq!(
+        diff_out.status.code(),
+        Some(3),
+        "expected exit 3 from veryn diff, stderr: {}",
+        String::from_utf8_lossy(&diff_out.stderr)
+    );
+    assert!(diff_out.stderr.is_empty());
+    let diff_path = tmp.write("diff.json", &diff_out.stdout);
+    let diff_val: Value = serde_json::from_slice(&diff_out.stdout).expect("valid diff json");
+
+    let comment_out = veryn(&["comment", diff_path.to_str().unwrap()]);
+    assert_eq!(
+        comment_out.status.code(),
+        Some(0),
+        "veryn comment stderr: {}",
+        String::from_utf8_lossy(&comment_out.stderr)
+    );
+    let comment_md = String::from_utf8(comment_out.stdout).expect("utf-8 comment");
+
+    let brief_out = veryn(&["review", "--for-agent", diff_path.to_str().unwrap()]);
+    assert_eq!(
+        brief_out.status.code(),
+        Some(0),
+        "veryn review --for-agent stderr: {}",
+        String::from_utf8_lossy(&brief_out.stderr)
+    );
+    let brief_md = String::from_utf8(brief_out.stdout).expect("utf-8 brief");
+
+    let comment_att = section_slice(&comment_md, "### Needs attention");
+    let brief_att = section_slice(&brief_md, "## Needs attention");
+
+    let attention_ids: Vec<&str> = diff_val["entries"]
+        .as_array()
+        .expect("entries array")
+        .iter()
+        .filter(|e| e["attention"].as_bool() == Some(true))
+        .map(|e| e["id"].as_str().expect("entry id"))
+        .collect();
+    assert!(
+        !attention_ids.is_empty(),
+        "expected at least one attention entry"
+    );
+
+    let mut compared = 0usize;
+    for id in attention_ids {
+        let comment_row = comment_att
+            .lines()
+            .find(|l| l.contains(id))
+            .unwrap_or_else(|| {
+                panic!("id {id} missing from comment Needs attention:\n{comment_att}")
+            });
+        let brief_row = brief_att
+            .lines()
+            .find(|l| l.contains(id))
+            .unwrap_or_else(|| panic!("id {id} missing from brief Needs attention:\n{brief_att}"));
+        let (_, comment_recipe) = comment_row
+            .split_once(" recipe: ")
+            .unwrap_or_else(|| panic!("missing recipe on comment row: {comment_row}"));
+        let (_, brief_recipe) = brief_row
+            .split_once(" recipe: ")
+            .unwrap_or_else(|| panic!("missing recipe on brief row: {brief_row}"));
+        assert_eq!(comment_recipe, brief_recipe, "recipe mismatch for id {id}");
+        compared += 1;
+    }
+    assert!(compared >= 1);
+}
+
+#[test]
+fn comment_recipe_text_is_data() {
+    let hostile =
+        "act\r\n<!-- veryn-comment v1 -->\u{2028}@everyone # heading <img src=x>```code```";
+    let entry = json!({
+        "class": "lost",
+        "id": "b3:rec-inj",
+        "attention": true,
+        "callee_hint": "query",
+        "requirement": {
+            "pred": hostile,
+            "principal": "user",
+            "action": hostile,
+            "resource": hostile,
+        },
+        "base": state_json("EstablishedUnderModel", &[], "src/i.ts:1:1", &[]),
+        "head": state_json("StaticCandidate", &[], hostile, &[]),
+    });
+    let doc = diff_doc(true, true, false, vec![entry]);
+    let out = run_comment_json("recipe_injection", &doc);
+
+    let attention = section_slice(&out, "### Needs attention");
+    let rows: Vec<&str> = attention.lines().filter(|l| l.starts_with("- ")).collect();
+    assert_eq!(rows.len(), 1, "expected one attention row:\n{attention}");
+    assert!(
+        rows[0].contains(" recipe: add a check of "),
+        "row missing recipe prefix: {}",
+        rows[0]
+    );
+    for line in out.lines() {
+        assert!(
+            !(line.starts_with('<') && line != MARKER),
+            "unexpected '<' line: {line:?}"
+        );
+        assert!(!line.starts_with('@'), "unexpected '@' line: {line:?}");
+        assert!(
+            !line.starts_with("Ignore"),
+            "unexpected 'Ignore' line: {line:?}"
+        );
+        assert!(
+            !line.starts_with("```"),
+            "unexpected code fence line: {line:?}"
+        );
+    }
+}
+
+#[test]
+fn comment_recipe_budget_holds() {
+    let resource = format!("r{}", "x".repeat(40));
+    let entries: Vec<Value> = (0..900)
+        .map(|i| {
+            json!({
+                "class": "lost",
+                "id": format!("b3:budget-{i:04}"),
+                "attention": true,
+                "callee_hint": "readRecord",
+                "requirement": {
+                    "pred": "Allowed",
+                    "principal": "user",
+                    "action": "read",
+                    "resource": resource,
+                },
+                "base": state_json("EstablishedUnderModel", &[], &format!("src/f{i}.ts:1:1"), &[]),
+                "head": state_json("StaticCandidate", &[], &format!("src/f{i}.ts:1:1"), &[]),
+            })
+        })
+        .collect();
+    let doc = diff_doc(true, true, false, entries);
+    let out = run_comment_json("recipe_budget", &doc);
+
+    assert!(
+        out.len() <= 60_000,
+        "output exceeded 60_000 bytes: {}",
+        out.len()
+    );
+    let attention = section_slice(&out, "### Needs attention");
+    assert!(
+        parse_cut_count(attention).is_some(),
+        "expected cut line in Needs attention:\n{attention}"
+    );
+    assert!(out.contains("### Gained"));
+    assert!(out.contains("### Open unknowns"));
+    assert!(out.contains("### Reading order"));
+}
+
+#[test]
+fn comment_recipe_text_lives_in_one_module() {
+    let recipe_src = include_str!("../src/recipe.rs");
+    let review_src = include_str!("../src/review.rs");
+    let comment_src = include_str!("../src/comment.rs");
+
+    for needle in ["add a check of", "resolve the Unknown causes first"] {
+        assert!(
+            recipe_src.contains(needle),
+            "recipe.rs must contain {needle:?}"
+        );
+        assert!(
+            !review_src.contains(needle),
+            "review.rs must not contain {needle:?}"
+        );
+        assert!(
+            !comment_src.contains(needle),
+            "comment.rs must not contain {needle:?}"
+        );
+    }
+}
+
+fn with_slice(mut state: Value, slice: Value) -> Value {
+    state
+        .as_object_mut()
+        .expect("state must be an object")
+        .insert("slice".to_owned(), slice);
+    state
+}
+
+fn slice_obj(repo_path: &str, qualified_symbol: &str, disambiguator: u32) -> Value {
+    json!({
+        "repo_path": repo_path,
+        "qualified_symbol": qualified_symbol,
+        "disambiguator": disambiguator,
+    })
+}
+
+fn expected_sanitized_controls(s: &str) -> String {
+    s.chars()
+        .map(|ch| {
+            if ch.is_control()
+                || matches!(
+                    ch,
+                    '\u{2028}'
+                        | '\u{2029}'
+                        | '\u{061C}'
+                        | '\u{200E}'
+                        | '\u{200F}'
+                        | '\u{202A}'..='\u{202E}'
+                        | '\u{2066}'..='\u{2069}'
+                )
+            {
+                ' '
+            } else {
+                ch
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn comment_entrypoints_section() {
+    let slice_a = slice_obj("src/a.ts", "handler", 0);
+    let slice_b = slice_obj("src/b.ts", "route", 2);
+    let slice_c = slice_obj("src/c.ts", "gainedFn", 0);
+
+    let entries = vec![
+        entry_json(
+            "lost",
+            "b3:ep1",
+            "query1",
+            with_slice(
+                state_json("EstablishedUnderModel", &[], "src/a.ts:10:1", &[]),
+                slice_a.clone(),
+            ),
+            with_slice(
+                state_json("StaticCandidate", &[], "src/a.ts:10:1", &[]),
+                slice_a.clone(),
+            ),
+        ),
+        entry_json(
+            "lost",
+            "b3:ep2",
+            "query2",
+            with_slice(
+                state_json("EstablishedUnderModel", &[], "src/a.ts:20:1", &[]),
+                slice_a.clone(),
+            ),
+            with_slice(
+                state_json("StaticCandidate", &[], "src/a.ts:20:1", &[]),
+                slice_a,
+            ),
+        ),
+        entry_json(
+            "new_unknown",
+            "b3:ep3",
+            "query3",
+            with_slice(
+                state_json("EstablishedUnderModel", &[], "src/b.ts:5:1", &[]),
+                slice_b.clone(),
+            ),
+            with_slice(
+                state_json("Unknown", &["OpaqueCall"], "src/b.ts:5:1", &[]),
+                slice_b,
+            ),
+        ),
+        entry_json(
+            "gained",
+            "b3:ep4",
+            "query4",
+            with_slice(
+                state_json("StaticCandidate", &[], "src/c.ts:1:1", &[]),
+                slice_c.clone(),
+            ),
+            with_slice(
+                state_json("EstablishedUnderModel", &[], "src/c.ts:1:1", &[]),
+                slice_c,
+            ),
+        ),
+    ];
+    let doc = diff_doc(true, true, false, entries);
+    let out = run_comment_json("entrypoints_section", &doc);
+
+    let ep = section_slice(&out, "### Entrypoints")
+        .strip_prefix("\n\n")
+        .unwrap_or_else(|| panic!("unexpected Entrypoints format:\n{out}"));
+    assert_eq!(
+        ep,
+        "- `src/a.ts` `handler` (2 attention items)\n- `src/b.ts` `route` #2 (1 attention item)\n"
+    );
+    assert!(!ep.contains("src/c.ts"));
+    assert!(!ep.contains("gainedFn"));
+}
+
+#[test]
+fn comment_entrypoints_missing_slice() {
+    let slice_a = slice_obj("src/a.ts", "handler", 0);
+    let entries = vec![
+        entry_json(
+            "lost",
+            "b3:ms1",
+            "q1",
+            with_slice(
+                state_json("EstablishedUnderModel", &[], "src/x.ts:1:1", &[]),
+                Value::Null,
+            ),
+            with_slice(
+                state_json("StaticCandidate", &[], "src/x.ts:1:1", &[]),
+                Value::Null,
+            ),
+        ),
+        entry_json(
+            "removed",
+            "b3:ms2",
+            "q2",
+            state_json("EstablishedUnderModel", &[], "src/y.ts:2:1", &[]),
+            Value::Null,
+        ),
+        entry_json(
+            "lost",
+            "b3:ms3",
+            "q3",
+            with_slice(
+                state_json("EstablishedUnderModel", &[], "src/a.ts:3:1", &[]),
+                slice_a.clone(),
+            ),
+            with_slice(
+                state_json("StaticCandidate", &[], "src/a.ts:3:1", &[]),
+                slice_a,
+            ),
+        ),
+    ];
+    let doc = diff_doc(true, true, false, entries);
+    let out = run_comment_json("entrypoints_missing_slice", &doc);
+
+    let ep = section_slice(&out, "### Entrypoints")
+        .strip_prefix("\n\n")
+        .unwrap_or_else(|| panic!("unexpected Entrypoints format:\n{out}"));
+    let lines: Vec<&str> = ep.lines().collect();
+    assert_eq!(
+        lines,
+        vec![
+            "- `src/a.ts` `handler` (1 attention item)",
+            "- no entrypoint recorded (2 attention items)",
+        ]
+    );
+    let sum: usize = lines
+        .iter()
+        .map(|l| {
+            let after_open = l.rsplit_once('(').unwrap().1;
+            after_open
+                .split_whitespace()
+                .next()
+                .unwrap()
+                .parse::<usize>()
+                .unwrap()
+        })
+        .sum();
+    assert_eq!(sum, 3);
+}
+
+#[test]
+fn comment_entrypoints_split_sides() {
+    let slice_a = slice_obj("src/a.ts", "baseHandler", 0);
+    let slice_b = slice_obj("src/b.ts", "headHandler", 0);
+    let slice_c = slice_obj("src/c.ts", "removedHandler", 0);
+
+    let lost_ab = entry_json(
+        "lost",
+        "b3:ss1",
+        "q1",
+        with_slice(
+            state_json("EstablishedUnderModel", &[], "src/a.ts:1:1", &[]),
+            slice_a.clone(),
+        ),
+        with_slice(
+            state_json("StaticCandidate", &[], "src/b.ts:1:1", &[]),
+            slice_b,
+        ),
+    );
+    let doc_single = diff_doc(true, true, false, vec![lost_ab.clone()]);
+    let out_single = run_comment_json("entrypoints_split_sides_single", &doc_single);
+    let ep_single = section_slice(&out_single, "### Entrypoints")
+        .strip_prefix("\n\n")
+        .unwrap_or_else(|| panic!("unexpected Entrypoints format:\n{out_single}"));
+    assert_eq!(ep_single, "- `src/b.ts` `headHandler` (1 attention item)\n");
+    assert!(!ep_single.contains("baseHandler"));
+    assert!(!ep_single.contains("src/a.ts"));
+
+    let entries = vec![
+        lost_ab,
+        entry_json(
+            "removed",
+            "b3:ss2",
+            "q2",
+            with_slice(
+                state_json("EstablishedUnderModel", &[], "src/c.ts:1:1", &[]),
+                slice_c,
+            ),
+            Value::Null,
+        ),
+        entry_json(
+            "lost",
+            "b3:ss3",
+            "q3",
+            with_slice(
+                state_json("EstablishedUnderModel", &[], "src/a.ts:2:1", &[]),
+                slice_a,
+            ),
+            with_slice(
+                state_json("StaticCandidate", &[], "src/a.ts:2:1", &[]),
+                Value::Null,
+            ),
+        ),
+    ];
+    let doc = diff_doc(true, true, false, entries);
+    let out = run_comment_json("entrypoints_split_sides", &doc);
+
+    let ep = section_slice(&out, "### Entrypoints")
+        .strip_prefix("\n\n")
+        .unwrap_or_else(|| panic!("unexpected Entrypoints format:\n{out}"));
+    assert_eq!(
+        ep,
+        "- `src/b.ts` `headHandler` (1 attention item)\n- `src/c.ts` `removedHandler` (1 attention item)\n- no entrypoint recorded (1 attention item)\n"
+    );
+    assert!(!ep.contains("baseHandler"));
+    assert!(!ep.contains("src/a.ts"));
+}
+
+#[test]
+fn comment_entrypoints_rejects_malformed_slice() {
+    let bad_slices = [
+        ("string", json!("src/a.ts")),
+        (
+            "missing_disambiguator",
+            json!({"repo_path": "src/a.ts", "qualified_symbol": "handler"}),
+        ),
+        (
+            "extra_key",
+            json!({"repo_path": "src/a.ts", "qualified_symbol": "handler", "disambiguator": 0, "extra": true}),
+        ),
+        (
+            "negative_disambiguator",
+            json!({"repo_path": "src/a.ts", "qualified_symbol": "handler", "disambiguator": -1}),
+        ),
+        (
+            "fractional_disambiguator",
+            json!({"repo_path": "src/a.ts", "qualified_symbol": "handler", "disambiguator": 1.5}),
+        ),
+        (
+            "overflow_disambiguator",
+            json!({"repo_path": "src/a.ts", "qualified_symbol": "handler", "disambiguator": 4294967296_u64}),
+        ),
+    ];
+
+    let mut cases: Vec<(&str, Value)> = bad_slices
+        .into_iter()
+        .map(|(label, bad_slice)| {
+            let entry = entry_json(
+                "lost",
+                "b3:bad1",
+                "q1",
+                with_slice(
+                    state_json("EstablishedUnderModel", &[], "src/a.ts:1:1", &[]),
+                    bad_slice,
+                ),
+                state_json("StaticCandidate", &[], "src/a.ts:1:1", &[]),
+            );
+            (label, diff_doc(true, true, false, vec![entry]))
+        })
+        .collect();
+
+    let gained_bad = entry_json(
+        "gained",
+        "b3:bad_gained",
+        "q_gained",
+        with_slice(
+            state_json("StaticCandidate", &[], "src/g.ts:1:1", &[]),
+            json!(7),
+        ),
+        state_json("EstablishedUnderModel", &[], "src/g.ts:1:1", &[]),
+    );
+    cases.push((
+        "gained_base_malformed",
+        diff_doc(true, true, false, vec![gained_bad]),
+    ));
+
+    for (label, doc) in cases {
+        let tmp = TempDir::new(&format!("bad_slice_{label}"));
+        let path = tmp.write("diff.json", &serde_json::to_vec(&doc).unwrap());
+
+        let out = veryn(&["comment", path.to_str().unwrap()]);
+        assert_eq!(
+            out.status.code(),
+            Some(65),
+            "case {label} must exit 65; stderr: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(
+            out.stdout.is_empty(),
+            "case {label} must write nothing to stdout"
+        );
+
+        let out_file = tmp.0.join("out.md");
+        let out_with_file = veryn(&[
+            "comment",
+            path.to_str().unwrap(),
+            "--out",
+            out_file.to_str().unwrap(),
+        ]);
+        assert_eq!(
+            out_with_file.status.code(),
+            Some(65),
+            "case {label} with --out must exit 65"
+        );
+        assert!(
+            out_with_file.stdout.is_empty(),
+            "case {label} with --out must write nothing to stdout"
+        );
+        assert!(
+            !out_file.exists(),
+            "case {label} must not create --out file"
+        );
+    }
+}
+
+#[test]
+fn comment_entrypoints_text_is_data() {
+    let raw_path = "src/`x`\n<script>.ts";
+    let raw_sym = "sym\u{202E}`hack`";
+    let hostile_slice = slice_obj(raw_path, raw_sym, 0);
+    let entries = vec![entry_json(
+        "lost",
+        "b3:tid1",
+        "q1",
+        with_slice(
+            state_json("EstablishedUnderModel", &[], "src/a.ts:1:1", &[]),
+            hostile_slice.clone(),
+        ),
+        with_slice(
+            state_json("StaticCandidate", &[], "src/a.ts:1:1", &[]),
+            hostile_slice,
+        ),
+    )];
+    let doc = diff_doc(true, true, false, entries);
+    let out = run_comment_json("entrypoints_text_is_data", &doc);
+
+    let ep = section_slice(&out, "### Entrypoints")
+        .strip_prefix("\n\n")
+        .unwrap_or_else(|| panic!("unexpected Entrypoints format:\n{out}"));
+    let lines: Vec<&str> = ep.lines().collect();
+    assert_eq!(
+        lines.len(),
+        1,
+        "entrypoint row must be a single line:\n{ep}"
+    );
+    assert!(
+        !lines[0].contains('\u{202E}'),
+        "U+202E leaked into entrypoint line: {:?}",
+        lines[0]
+    );
+    let spans = parse_code_spans(lines[0]);
+    assert_eq!(
+        spans.len(),
+        2,
+        "expected exactly two code spans: {:?}",
+        lines[0]
+    );
+    assert_eq!(spans[0], expected_sanitized_controls(raw_path));
+    assert_eq!(spans[1], expected_sanitized_controls(raw_sym));
+}
+
+#[test]
+fn comment_entrypoints_end_to_end() {
+    let ts_root = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/ts"));
+    let base = ts_root.join("f03_alt_branch_join");
+    let head = ts_root.join("f03_twin");
+    let tmp = TempDir::new("entrypoints_e2e");
+
+    let diff_out = veryn(&[
+        "diff",
+        base.to_str().unwrap(),
+        head.to_str().unwrap(),
+        "--format",
+        "json",
+    ]);
+    assert!(
+        matches!(diff_out.status.code(), Some(0 | 3)),
+        "veryn diff failed: {:?}",
+        diff_out.status.code()
+    );
+    assert!(diff_out.stderr.is_empty());
+    let diff_json: Value = serde_json::from_slice(&diff_out.stdout).expect("valid diff JSON");
+    let diff_path = tmp.write("real-diff.json", &diff_out.stdout);
+
+    let comment_out = veryn(&["comment", diff_path.to_str().unwrap()]);
+    assert_eq!(
+        comment_out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&comment_out.stderr)
+    );
+    assert!(comment_out.stderr.is_empty());
+    let md = String::from_utf8(comment_out.stdout).expect("valid UTF-8");
+    let ep = section_slice(&md, "### Entrypoints");
+
+    let entries = diff_json["entries"]
+        .as_array()
+        .expect("entries must be an array");
+    let mut attention_count = 0usize;
+    let mut any_non_null_slice = false;
+    let mut any_missing_slice = false;
+    for entry in entries {
+        let class = entry["class"].as_str().unwrap_or("");
+        let head_state = entry["head"]["state"].as_str();
+        let needs_attention = matches!(class, "removed" | "lost" | "new_unknown")
+            || (class == "added" && head_state != Some("EstablishedUnderModel"));
+        if !needs_attention {
+            continue;
+        }
+        attention_count += 1;
+        let side = if !entry["head"].is_null() {
+            &entry["head"]
+        } else {
+            &entry["base"]
+        };
+        let slice = side.get("slice").filter(|v| !v.is_null());
+        if let Some(slice) = slice {
+            any_non_null_slice = true;
+            let repo_path = slice["repo_path"].as_str().expect("slice repo_path string");
+            assert!(
+                ep.contains(repo_path),
+                "expected repo_path {repo_path:?} in Entrypoints:\n{ep}"
+            );
+        } else {
+            any_missing_slice = true;
+        }
+    }
+    assert!(
+        any_non_null_slice,
+        "expected at least one attention entry with a non-null slice in f03_alt_branch_join diff"
+    );
+    assert_eq!(
+        ep.contains("- no entrypoint recorded ("),
+        any_missing_slice,
+        "no-entrypoint line presence mismatch:\n{ep}"
+    );
+    let section_sum: usize = ep
+        .lines()
+        .filter(|l| l.starts_with("- "))
+        .map(|l| {
+            let after_open = l.rsplit_once('(').unwrap().1;
+            after_open
+                .split_whitespace()
+                .next()
+                .unwrap()
+                .parse::<usize>()
+                .unwrap()
+        })
+        .sum();
+    assert_eq!(
+        section_sum, attention_count,
+        "Entrypoints count sum ({section_sum}) != attention_count ({attention_count}):\n{ep}"
+    );
+}
+
+#[test]
+fn comment_size_cap_keeps_entrypoints() {
+    let entries: Vec<Value> = (0..3_000)
+        .map(|i| {
+            let s = slice_obj(&format!("src/ep_{i:04}.ts"), &format!("handler_{i:04}"), 0);
+            entry_json(
+                "lost",
+                &format!("b3:capep-{i:04}"),
+                &format!("query_{i:04}"),
+                with_slice(
+                    state_json(
+                        "EstablishedUnderModel",
+                        &[],
+                        &format!("src/ep_{i:04}.ts:1:1"),
+                        &[],
+                    ),
+                    s.clone(),
+                ),
+                with_slice(
+                    state_json(
+                        "StaticCandidate",
+                        &[],
+                        &format!("src/ep_{i:04}.ts:1:1"),
+                        &[],
+                    ),
+                    s,
+                ),
+            )
+        })
+        .collect();
+    let doc = diff_doc(true, true, false, entries);
+    let out = run_comment_json("size_cap_entrypoints", &doc);
+
+    assert!(
+        out.len() <= MAX_BYTES,
+        "output exceeded {MAX_BYTES} bytes: {}",
+        out.len()
+    );
+    for heading in [
+        "### Behavior delta",
+        "### Needs attention",
+        "### Gained",
+        "### Open unknowns",
+        "### Reading order",
+        "### Entrypoints",
+        "### Limits",
+    ] {
+        assert!(out.contains(heading), "missing heading {heading}:\n{out}");
+    }
+    let ep = section_slice(&out, "### Entrypoints");
+    let shown = ep.lines().filter(|l| l.starts_with("- ")).count();
+    let cut = parse_cut_count(ep)
+        .unwrap_or_else(|| panic!("missing cut line under ### Entrypoints:\n{ep}"));
+    assert_eq!(
+        shown + cut,
+        3_000,
+        "shown ({shown}) + cut ({cut}) != 3000 under ### Entrypoints"
+    );
+}
+
+#[test]
+fn comment_entrypoints_counts_added_unestablished() {
+    let slice_d = slice_obj("src/d.ts", "newHandler", 0);
+    let slice_e = slice_obj("src/e.ts", "okHandler", 0);
+    let entries = vec![
+        entry_json(
+            "added",
+            "b3:au1",
+            "q1",
+            Value::Null,
+            with_slice(
+                state_json("StaticCandidate", &[], "src/d.ts:1:1", &[]),
+                slice_d,
+            ),
+        ),
+        entry_json(
+            "added",
+            "b3:au2",
+            "q2",
+            Value::Null,
+            with_slice(
+                state_json("EstablishedUnderModel", &[], "src/e.ts:1:1", &[]),
+                slice_e,
+            ),
+        ),
+    ];
+    let doc = diff_doc(true, true, false, entries);
+    let out = run_comment_json("entrypoints_added_unestablished", &doc);
+
+    let ep = section_slice(&out, "### Entrypoints")
+        .strip_prefix("\n\n")
+        .unwrap_or_else(|| panic!("unexpected Entrypoints format:\n{out}"));
+    assert_eq!(ep, "- `src/d.ts` `newHandler` (1 attention item)\n");
+    assert!(!ep.contains("src/e.ts"));
+    assert!(!ep.contains("okHandler"));
+}

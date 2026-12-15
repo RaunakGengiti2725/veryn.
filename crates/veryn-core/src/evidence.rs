@@ -150,7 +150,22 @@ named_label! {
         PolicyCompleteForEntry => "A3-policy-complete-for-entry",
         /// Guard functions are not replaced at run time (§6.3).
         NoGuardMonkeypatching => "A4-no-guard-monkeypatching",
+        /// A table the policy declares `reference` is readable by every principal. A read
+        /// of it is proven only under this stated assumption, as every model proof holds
+        /// only under its stated assumptions (§6.2).
+        DeclaredReferenceTable => "A5-declared-reference-table",
     }
+}
+
+impl AssumptionId {
+    /// The assumptions every guard proof relies on, in catalogue order. A guard proof never
+    /// relies on a declared reference table.
+    pub const GUARD_PROOF: [AssumptionId; 4] = [
+        AssumptionId::GuardSemanticsPerPolicy,
+        AssumptionId::PropertyReadsPure,
+        AssumptionId::PolicyCompleteForEntry,
+        AssumptionId::NoGuardMonkeypatching,
+    ];
 }
 
 impl CanonicalKey for AssumptionId {
@@ -644,6 +659,7 @@ mod tests {
                 "A2-property-reads-pure",
                 "A3-policy-complete-for-entry",
                 "A4-no-guard-monkeypatching",
+                "A5-declared-reference-table",
             ]
         );
         for a in AssumptionId::ALL {

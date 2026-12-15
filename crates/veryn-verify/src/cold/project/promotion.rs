@@ -5,12 +5,17 @@ use super::shared::Run;
 use crate::bind;
 use veryn_lang::universal::{Grammar, REGISTRY};
 
-/// Grammar ids promoted to the shared route. Empty until the product half
-/// (CLI stats, hook coverage, README tier) can show their verdicts.
-pub const PROMOTED: &[&str] = &[];
+/// Grammar ids promoted to the shared route. A grammar is listed only while
+/// its conformance lane has no row other than `Passed`, and the CLI consumers
+/// count the shared map.
+pub const PROMOTED: &[&str] = &["javascript", "python", "tsx"];
 
-/// TypeScript and TSX keep the legacy route that the CP1 contract uses.
-const LEGACY_ONLY: [Grammar; 2] = [Grammar::Typescript, Grammar::Tsx];
+/// TypeScript keeps the legacy route that the CP1 contract uses. TSX never
+/// reached the legacy route in production (the legacy extension list has no
+/// `tsx`, so .tsx files were syntax-only `Unknown(UnsupportedLanguage)`); the
+/// tree-sitter/tsx lane is the only TSX oracle; there is no oxc/tsx lane, so
+/// routing TSX to the legacy route would have no oracle.
+const LEGACY_ONLY: [Grammar; 1] = [Grammar::Typescript];
 
 /// The grammar for a promotable id: registered and not legacy-only.
 pub fn admit(id: &str) -> Option<Grammar> {
@@ -31,7 +36,7 @@ pub struct Promotion<'a> {
 }
 
 impl<'a> Promotion<'a> {
-    /// An explicit set for tests. TypeScript and TSX are ignored.
+    /// An explicit set for tests. TypeScript is ignored.
     #[doc(hidden)]
     pub fn explicit(grammars: &'a [Grammar]) -> Self {
         Self {

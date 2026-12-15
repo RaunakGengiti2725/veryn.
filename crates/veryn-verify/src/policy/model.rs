@@ -559,7 +559,20 @@ pub struct SinkTable {
     pub parent_key: Option<String>,
     /// Reviewed unique identifiers for this resource, in fallback order.
     pub alternate_keys: Vec<String>,
+    /// A reviewed declaration that the table holds reference data every
+    /// principal may read with the listed statement kinds.
+    pub reference: Option<SinkReference>,
 }
+
+/// The `reference = { kinds, reason }` declaration of one SQL table.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SinkReference {
+    /// The statement kinds the declaration covers. Only `SELECT` is accepted.
+    pub kinds: BTreeSet<StatementKind>,
+    /// Why the table is reference data, as the reviewer wrote it.
+    pub reason: String,
+}
+veryn_core::canonical_struct!(SinkReference { kinds, reason });
 
 // Hand-written so that an absent optional key is omitted rather than written
 // as null: every policy that does not use it keeps its canonical form.
@@ -573,6 +586,7 @@ impl veryn_core::canon::ToCanonical for SinkTable {
             action_for,
             parent_key,
             alternate_keys,
+            reference,
         } = self;
         out.object(|members| {
             members.field("key", key);
@@ -582,6 +596,9 @@ impl veryn_core::canon::ToCanonical for SinkTable {
             }
             if !alternate_keys.is_empty() {
                 members.field("alternate_keys", alternate_keys);
+            }
+            if let Some(reference) = reference {
+                members.field("reference", reference);
             }
         })
     }

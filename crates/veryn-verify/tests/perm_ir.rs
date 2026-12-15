@@ -1869,7 +1869,7 @@ fn proof(result: &Evaluation) {
     assert_eq!(item.bounds, None);
     assert_eq!(
         item.assumptions,
-        AssumptionId::ALL.iter().copied().collect()
+        AssumptionId::GUARD_PROOF.iter().copied().collect()
     );
     assert!(!item.fact_origins.is_empty());
     assert!(item.path_witness.is_none());
