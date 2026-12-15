@@ -60,8 +60,9 @@
 //! another escape for the same character) is refused, so no part of a signed payload is
 //! ever left uninterpreted.
 
+use crate::object;
 use serde_json::Value;
-use veryn_core::canon::{ObjectWriter, ToCanonical, ValueWriter, Written, to_compact_string};
+use veryn_core::canon::{ToCanonical, ValueWriter, Written, to_compact_string};
 use veryn_core::id::ContentDigest;
 
 /// `_type` of an in-toto Statement v1.
@@ -170,19 +171,6 @@ impl Statement {
         }
         Ok(statement)
     }
-}
-
-/// A JSON object whose members are written by a closure, in the closure's order.
-struct Object<F>(F);
-
-impl<F: Fn(&mut ObjectWriter<'_>)> ToCanonical for Object<F> {
-    fn write_canonical(&self, out: ValueWriter<'_>) -> Written {
-        out.object(|members| (self.0)(members))
-    }
-}
-
-fn object<F: Fn(&mut ObjectWriter<'_>)>(fill: F) -> Object<F> {
-    Object(fill)
 }
 
 fn digest_set(digest: &ContentDigest) -> impl ToCanonical {
