@@ -51,3 +51,21 @@ test('the manifest has no runtime dependency, exact dev pins and the trust setti
   assert.ok(trust.restrictedConfigurations.includes('veryn.binaryPath'));
   assert.ok(trust.restrictedConfigurations.includes('veryn.runOnSave'));
 });
+
+test('the extension starts only where veryn is used, and states the Node version for development', () => {
+  const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
+  assert.deepEqual(manifest.activationEvents, [
+    'workspaceContains:policy.toml',
+    'workspaceContains:veryn-report.json',
+    'onCommand:veryn.refresh',
+    'onCommand:veryn.run',
+  ]);
+  assert.equal(manifest.contributes.configuration.properties['veryn.reportPath'].default, 'veryn-report.json');
+  assert.equal(manifest.engines.node, '>=20');
+});
+
+test('sources are plain ASCII, so no invisible character hides in a pattern', () => {
+  for (const file of files('src', '.ts')) {
+    assert.ok(/^[\t\n -~]*$/.test(fs.readFileSync(file, 'utf8')), path.basename(file));
+  }
+});

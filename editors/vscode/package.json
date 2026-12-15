@@ -7,14 +7,18 @@
   "publisher": "PLACEHOLDER-NOT-PUBLISHED",
   "license": "MIT OR Apache-2.0",
   "engines": {
-    "vscode": "^1.90.0"
+    "vscode": "^1.90.0",
+    "node": ">=20"
   },
   "categories": [
     "Linters"
   ],
   "main": "./out/src/extension.js",
   "activationEvents": [
-    "onStartupFinished"
+    "workspaceContains:policy.toml",
+    "workspaceContains:veryn-report.json",
+    "onCommand:veryn.refresh",
+    "onCommand:veryn.run"
   ],
   "capabilities": {
     "untrustedWorkspaces": {
@@ -46,13 +50,13 @@
           "type": "string",
           "default": "veryn-report.json",
           "scope": "window",
-          "description": "Report file to show, relative to the first workspace folder. It must stay inside that folder."
+          "description": "Report file to show, relative to the first workspace folder. It must stay inside that folder. A project that uses another path needs the default file or a policy.toml at the folder root for the extension to start by itself."
         },
         "veryn.binaryPath": {
           "type": "string",
           "default": "",
           "scope": "machine",
-          "description": "Path of the veryn binary. Empty disables running it. Only read from user settings, never from a workspace."
+          "description": "Absolute path of the veryn binary. Empty disables running it. Only read from user settings, never from a workspace."
         },
         "veryn.runOnSave": {
           "type": "boolean",
