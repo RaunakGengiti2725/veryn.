@@ -125,6 +125,10 @@ fn response(data: &Value, text: &str) -> Vec<u8> {
     .into_bytes()
 }
 
+/// The brief for the mixed fixture's Python file, which takes the shared route:
+/// its one sink is a deep Unknown, no longer a syntax-only match.
+const SHARED_PY: &str = "coverage=partial Unknown=1@4:5 StaticCandidate=0 EstablishedUnderModel=0";
+
 #[test]
 fn hook_claude_pre_and_post() {
     let basic = copy(BASIC);
@@ -132,11 +136,7 @@ fn hook_claude_pre_and_post() {
     for kind in ["pre", "post"] {
         for (root, file, fields) in [
             (&basic, "a.ts", BASIC_COUNTS),
-            (
-                &mixed,
-                "workflow.py",
-                "coverage=partial Unknown(UnsupportedLanguage)=1@4:5 sites=1 unanalyzed=1",
-            ),
+            (&mixed, "workflow.py", SHARED_PY),
             (&basic, "b.ts", ""),
         ] {
             let data = claude(kind, root, &root.join(file));
@@ -273,10 +273,22 @@ fn hook_brief_matches_simulator() {
         )
         .unwrap();
         let r = veryn_verify::cold::analyze_project(&snapshot).unwrap();
+        // The simulator does not model the shared route: it scores the empty
+        // registry, and each shared-route file is pinned instead.
+        let legacy = shared_fixture::legacy_only(&snapshot);
         for file in files {
             let data = claude("pre", &dir, &dir.join(file));
             let out = send("claude", data.to_string().as_bytes());
-            match project::brief(&r, &veryn_core::id::RepoPath::new(file).unwrap()) {
+            let key = veryn_core::id::RepoPath::new(file).unwrap();
+            if r.shared().contains_key(&key) {
+                assert_eq!((root, *file), (MIXED, "workflow.py"));
+                assert_eq!(
+                    out.stdout,
+                    response(&data, &format!("{SHARED_PY} \"{file}\""))
+                );
+                continue;
+            }
+            match project::brief(&legacy, &key) {
                 Ok(Some(bytes)) => assert_eq!(
                     out.stdout,
                     response(&data, std::str::from_utf8(&bytes).unwrap())

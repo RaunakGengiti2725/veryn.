@@ -284,6 +284,7 @@ class A {{ @dec run() {{}} }}
                 ),
                 causes, site
             ),
+            1,
         );
         return;
     }
@@ -299,10 +300,13 @@ class A {{ @dec run() {{}} }}
             "obligations=0 established=0 static_candidate=0 unknown=0 conflict=0 unresolved=0\n",
             "coverage files=1 skipped=1 excluded_dirs=1 functions=2 complete=1 partial=0 unknown=1 unmodeled_sinks=1\n",
         ),
+        0,
     );
 }
 
-fn assert_inventory_summary(root: &Path, subtotal: &str) {
+/// `unknown` is the project-wide Unknown count: the JavaScript file takes the
+/// shared route, so the summary closes with its subtotal and the project line.
+fn assert_inventory_summary(root: &Path, subtotal: &str, unknown: u32) {
     assert_eq!(
         run(root, "summary", false),
         [
@@ -314,6 +318,10 @@ fn assert_inventory_summary(root: &Path, subtotal: &str) {
             "language=\"typescript\" files=1 functions=2 sink_sites=1 unanalyzed_sink_sites=1 enumeration_complete=false\n",
             "Enumeration is incomplete. Observed counts are lower bounds.\n",
             "project coverage policy=\"loaded\" matching=available enumeration_complete=false lower_bound=true files=2 functions=2 sink_sites=1 unanalyzed_sink_sites=1 dynamic_calls=0 unmatched_calls=0 excluded_dirs=1 non_source=0\n",
+            "Shared route path=\"other.js\" grammar=\"javascript\" (subtotal)\nveryn. summary v0\n",
+            "obligations=0 established=0 static_candidate=0 unknown=0 conflict=0 unresolved=0\n",
+            "coverage files=1 skipped=0 excluded_dirs=0 functions=1 complete=1 partial=0 unknown=0 unmodeled_sinks=0\n",
+            format!("project obligations total={unknown} established=0 candidate=0 bounded=0 reproduced=0 unknown={unknown} conflict=0 unresolved=0\n").as_str(),
         ].concat()
     );
 }

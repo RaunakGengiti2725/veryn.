@@ -115,8 +115,10 @@ fn universal_mixed_exact() {
     assert_eq!(c["files"][7]["causes"], json!(["unknown_language"]));
     let s = text(MIXED, &[]);
     assert!(s.contains("lower bounds") && s.contains("workflow.unknown"));
-    assert_eq!(r["syntax_sinks"].as_array().unwrap().len(), 7);
+    // The Python sink takes the shared route; its guard stays a syntax hint.
+    assert_eq!(r["syntax_sinks"].as_array().unwrap().len(), 6);
     assert_eq!(r["syntax_guards"].as_array().unwrap().len(), 7);
+    let mut sinks = r["syntax_sinks"].as_array().unwrap().iter();
     for (i, (lang, sink, guard)) in [
         ("csharp", "Workflow.cs:5:9", "Workflow.cs:4:9"),
         ("go", "workflow.go:6:5", "workflow.go:5:5"),
@@ -129,20 +131,34 @@ fn universal_mixed_exact() {
     .into_iter()
     .enumerate()
     {
-        let a = &r["syntax_sinks"][i];
         let g = &r["syntax_guards"][i];
-        assert_eq!(a["at"], sink);
         assert_eq!(g["at"], guard);
-        assert_eq!(a["language"], lang);
         assert_eq!(g["language"], lang);
         assert_eq!(g["scope_unverified"], true);
-        assert_eq!(a["state"], json!({"Unknown":["UnsupportedLanguage"]}));
-        assert!(s.contains(&format!(
-            "{sink}: warning: veryn Unknown(UnsupportedLanguage)"
-        )));
+        if lang == "python" {
+            let file = &r["shared"]["workflow.py"];
+            assert_eq!(file["failure"], Value::Null);
+            assert_eq!(file["report"]["obligations"], json!([]));
+            let u = &file["unmatched"].as_array().unwrap()[..];
+            assert_eq!(u.len(), 1);
+            assert_eq!(u[0]["at"], sink);
+            assert_eq!(u[0]["causes"], json!(["UnsupportedResolution"]));
+            assert!(s.contains(&format!(
+                "{sink}: warning: veryn Unknown(UnsupportedResolution) shared sink"
+            )));
+        } else {
+            let a = sinks.next().unwrap();
+            assert_eq!(a["at"], sink);
+            assert_eq!(a["language"], lang);
+            assert_eq!(a["state"], json!({"Unknown":["UnsupportedLanguage"]}));
+            assert!(s.contains(&format!(
+                "{sink}: warning: veryn Unknown(UnsupportedLanguage)"
+            )));
+        }
         assert!(s.contains(&format!("{guard}: note: veryn unverified syntax guard")));
         assert!(s.contains(&format!("language=\"{lang}\" files=1 functions=1 sink_sites=1 unanalyzed_sink_sites=1 enumeration_complete=true")));
     }
+    assert!(sinks.next().is_none());
 }
 
 #[test]
@@ -255,33 +271,90 @@ fn check_positions(root: &Path) -> (Value, String) {
     let gcc = text(root, &["--format=gcc"]);
     let mut rows = gcc.lines().filter(|s| !s.starts_with("veryn: note: "));
     if !r["analysis"].is_null() {
-        let deep = &r["analysis"];
-        for task in deep["obligations"].as_array().unwrap() {
-            let row = rows.next().unwrap();
-            assert!(row.starts_with(task["site"]["at"].as_str().unwrap()));
-            assert!(row.ends_with(&format!("id={}", task["id"].as_str().unwrap())));
-        }
-        for u in deep["unknowns"].as_array().unwrap() {
-            if let Some(at) = u["at"].as_str() {
+        deep_rows(&mut rows, &r["analysis"]);
+    }
+    syntax_rows(&mut rows, &r);
+    // Each shared-route file follows: its deep rows, then its unmatched sinks.
+    if let Some(shared) = r["shared"].as_object() {
+        for file in shared.values() {
+            if !file["report"].is_null() {
+                deep_rows(&mut rows, &file["report"]);
+            }
+            for u in file["unmatched"].as_array().unwrap() {
+                let causes: Vec<&str> = u["causes"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|c| c.as_str().unwrap())
+                    .collect();
                 assert_eq!(
                     rows.next().unwrap(),
                     format!(
-                        "{at}: warning: veryn UnknownObservation({})",
-                        u["cause"].as_str().unwrap()
+                        "{}: warning: veryn Unknown({}) shared sink grammar={} callee={}",
+                        u["at"].as_str().unwrap(),
+                        causes.join(","),
+                        file["grammar"],
+                        u["callee"]
                     )
                 );
             }
         }
-        for u in deep["coverage"]["unmodeled_sinks"].as_array().unwrap() {
+    }
+    assert_eq!(rows.next(), None);
+    // The project coverage note closes the project part; shared-route notes
+    // may follow it.
+    let last = gcc
+        .lines()
+        .find(|l| l.starts_with("veryn: note: project coverage "))
+        .unwrap();
+    if r["shared"].as_object().is_none_or(|s| s.is_empty()) {
+        assert_eq!(gcc.lines().last(), Some(last));
+    }
+    for field in [
+        "functions",
+        "sink_sites",
+        "unanalyzed_sink_sites",
+        "lower_bound",
+        "dynamic_calls",
+        "unmatched_calls",
+    ] {
+        assert!(
+            last.split_whitespace()
+                .any(|part| part == format!("{field}={}", r["coverage"][field]))
+        );
+    }
+    (r, gcc)
+}
+
+fn deep_rows<'a>(rows: &mut impl Iterator<Item = &'a str>, deep: &Value) {
+    for task in deep["obligations"].as_array().unwrap() {
+        let row = rows.next().unwrap();
+        assert!(row.starts_with(task["site"]["at"].as_str().unwrap()));
+        assert!(row.ends_with(&format!("id={}", task["id"].as_str().unwrap())));
+    }
+    for u in deep["unknowns"].as_array().unwrap() {
+        if let Some(at) = u["at"].as_str() {
             assert_eq!(
                 rows.next().unwrap(),
                 format!(
-                    "{}: warning: veryn UnmodeledSink",
-                    u["at"].as_str().unwrap()
+                    "{at}: warning: veryn UnknownObservation({})",
+                    u["cause"].as_str().unwrap()
                 )
             );
         }
     }
+    for u in deep["coverage"]["unmodeled_sinks"].as_array().unwrap() {
+        assert_eq!(
+            rows.next().unwrap(),
+            format!(
+                "{}: warning: veryn UnmodeledSink",
+                u["at"].as_str().unwrap()
+            )
+        );
+    }
+}
+
+fn syntax_rows<'a>(rows: &mut impl Iterator<Item = &'a str>, r: &Value) {
     for (key, label) in [
         (
             "syntax_sinks",
@@ -320,29 +393,18 @@ fn check_positions(root: &Path) -> (Value, String) {
             );
         }
     }
-    assert_eq!(rows.next(), None);
-    let last = gcc.lines().last().unwrap();
-    assert!(last.starts_with("veryn: note: project coverage "));
-    for field in [
-        "functions",
-        "sink_sites",
-        "unanalyzed_sink_sites",
-        "lower_bound",
-        "dynamic_calls",
-        "unmatched_calls",
-    ] {
-        assert!(
-            last.split_whitespace()
-                .any(|part| part == format!("{field}={}", r["coverage"][field]))
-        );
-    }
-    (r, gcc)
 }
 
 #[test]
 fn universal_gcc_mixed() {
     let (_, gcc) = check_positions(Path::new(MIXED));
-    assert_eq!(gcc.matches("Unknown(UnsupportedLanguage)").count(), 7);
+    // Six syntax sinks plus the shared-route Python sink.
+    assert_eq!(gcc.matches("Unknown(UnsupportedLanguage)").count(), 6);
+    assert_eq!(
+        gcc.matches("Unknown(UnsupportedResolution) shared sink")
+            .count(),
+        1
+    );
     assert_eq!(gcc.matches("unverified syntax guard").count(), 7);
     assert!(gcc.contains("unknown_language") && !gcc.contains(" id="));
 }
