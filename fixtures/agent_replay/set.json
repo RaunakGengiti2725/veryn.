@@ -1,0 +1,12 @@
+{
+  "schema": "veryn.agent-replay-set/0",
+  "development": true,
+  "cases": [
+    "guard_removed_hook_on",
+    "guard_restored_hook_off",
+    "guard_restored_hook_on",
+    "policy_weakened",
+    "rename_only",
+    "stopped_early"
+  ]
+}
