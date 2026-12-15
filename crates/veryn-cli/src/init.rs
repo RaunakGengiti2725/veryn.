@@ -27,7 +27,10 @@ use veryn_lang::{
 use veryn_store::capture::{self, ProjectOptions};
 use veryn_verify::cold;
 
-pub const USAGE: &str = "usage: veryn init <dir> [--print] [--force]";
+mod from;
+
+pub const USAGE: &str =
+    "usage: veryn init <dir> [--print] [--force] [--from <coderabbit|greptile> <config>]";
 
 const DRAFT: &str = "policy.draft.toml";
 
@@ -68,17 +71,32 @@ struct Args {
     dir: PathBuf,
     print: bool,
     force: bool,
+    from: Option<(from::Bot, PathBuf)>,
 }
 
 fn parse(args: &[OsString]) -> Option<Args> {
-    let (mut dir, mut print, mut force) = (None, false, false);
-    for arg in args {
+    let (mut dir, mut print, mut force, mut from) = (None, false, false, None);
+    let mut i = 0;
+    while i < args.len() {
+        let arg = &args[i];
         if arg == "--print" && !print {
             print = true;
+            i += 1;
         } else if arg == "--force" && !force {
             force = true;
+            i += 1;
+        } else if arg == "--from" && from.is_none() {
+            let bot_arg = args.get(i + 1)?.to_str()?;
+            let bot = from::Bot::parse(bot_arg)?;
+            let cfg_arg = args.get(i + 2)?;
+            if cfg_arg.as_encoded_bytes().starts_with(b"-") {
+                return None;
+            }
+            from = Some((bot, PathBuf::from(cfg_arg)));
+            i += 3;
         } else if !arg.as_encoded_bytes().starts_with(b"-") && dir.is_none() {
             dir = Some(PathBuf::from(arg));
+            i += 1;
         } else {
             return None;
         }
@@ -87,6 +105,7 @@ fn parse(args: &[OsString]) -> Option<Args> {
         dir: dir?,
         print,
         force,
+        from,
     })
 }
 
@@ -105,8 +124,15 @@ pub fn main(args: &[OsString]) -> ExitCode {
 }
 
 fn run(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
+    let migration = match &args.from {
+        Some((bot, path)) => Some(from::load(*bot, path)?),
+        None => None,
+    };
     let draft = Draft::of_project(&args.dir)?;
-    let text = draft.render();
+    let mut text = draft.render();
+    if let Some(m) = &migration {
+        text.push_str(&m.render_block());
+    }
     if args.print {
         let mut stdout = io::stdout().lock();
         stdout.write_all(text.as_bytes())?;
@@ -115,6 +141,9 @@ fn run(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
     write_draft(&args.dir.join(DRAFT), text.as_bytes(), args.force)?;
     let mut stdout = io::stdout().lock();
     stdout.write_all(draft.summary().as_bytes())?;
+    if let Some(m) = &migration {
+        stdout.write_all(m.summary_line().as_bytes())?;
+    }
     Ok(stdout.flush()?)
 }
 
