@@ -109,8 +109,8 @@ fn other_grammar_optional_links() {
         (Ruby, "a&.f(x)"),
     ] {
         let path = RepoPath::new(&format!("x.{}", g.extensions()[0])).unwrap();
-        // Kotlin is active with its legacy-admitted table.
-        if WAVE1_ACTIVE.contains(&g) || g == Kotlin {
+        // Kotlin and Dart map syntax but do not lower function bodies.
+        if WAVE1_ACTIVE.contains(&g) || matches!(g, Kotlin | Dart) {
             assert!(adapter(g).is_some(), "{g:?}");
         } else {
             assert!(adapter(g).is_none(), "{g:?}");
