@@ -51,7 +51,7 @@ fn limits_doc_lists_every_unknown_cause() {
 
     let mut expected: Vec<&str> = UnknownCause::ALL.iter().map(|c| c.as_str()).collect();
     expected.sort_unstable();
-    assert_eq!(names.len(), 19);
+    assert_eq!(names.len(), 20);
     assert_eq!(names, expected);
 }
 
