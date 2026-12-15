@@ -8,6 +8,7 @@ mod init;
 mod links;
 mod project;
 mod receipts;
+mod recipe;
 mod review;
 mod sarif;
 mod stats;
