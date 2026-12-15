@@ -349,3 +349,98 @@ fn bash_commands_are_not_calls() {
         assert_no_call(Bash, src);
     }
 }
+
+#[test]
+fn swift_table_is_syntax_only() {
+    assert!(adapter(Swift).is_some());
+    let a = adapter(Swift).unwrap();
+    validate_adapter(a).unwrap();
+    assert_eq!(a.grammar, Swift);
+    assert_eq!(a.version, veryn_lang::shared::VERSION);
+    assert!(a.hooks.is_empty());
+    assert_eq!(a.rules.len(), 3);
+    for (node, kind) in [
+        ("source_file", Kind::Module),
+        ("comment", Kind::Trivia),
+        ("multiline_comment", Kind::Trivia),
+    ] {
+        assert!(
+            a.rules
+                .iter()
+                .any(|r| r.node == node && r.kind == kind && r.fields.is_empty())
+        );
+    }
+}
+#[test]
+fn swift_calls_stay_unmapped() {
+    for src in [
+        "run()",
+        "a.f(x)",
+        "f(g(x))",
+        "a?.f(x)",
+        "f { x in x }",
+        "func f(_ x: Int) { sink(x) }",
+        "#if DEBUG\nf(x)\n#endif\n",
+    ] {
+        let l = run(Swift, src);
+        let u = &l.inventory.mapped;
+        // The index explicitly records a conditional region as unsupported.
+        if src.starts_with("#if") {
+            assert!(!u.index.complete);
+            let [gap] = u.index.diagnostics.as_slice() else {
+                panic!("{:?}", u.index.diagnostics)
+            };
+            assert_eq!(gap.cause, UnsupportedConstruct);
+            assert_eq!(gap.location.offset, 0);
+        } else {
+            assert!(u.index.complete, "{src}");
+        }
+        assert!(!u.complete);
+        assert!(
+            u.unsupported
+                .iter()
+                .all(|gap| gap.cause == UnsupportedConstruct)
+        );
+        assert!(
+            u.unsupported
+                .iter()
+                .any(|gap| gap.cause == UnsupportedConstruct
+                    && gap.location.offset < src.len()
+                    && !gap.span.is_empty()
+                    && gap.span.end <= src.len()),
+            "{src}"
+        );
+        assert!(!u.operations.iter().any(|o| matches!(
+            o.kind,
+            Kind::Call | Kind::Function | Kind::Member
+        ) || o.role == Role::Callee));
+        assert!(
+            l.bodies.is_empty()
+                && l.sites.iter().all(Option::is_none)
+                && l.optional_calls.is_empty()
+        );
+    }
+}
+#[test]
+fn swift_malformed_keeps_parse_error() {
+    let l = run(Swift, "check(");
+    let u = &l.inventory.mapped;
+    assert!(!u.index.complete && !u.complete);
+    assert!(u.unsupported.iter().any(|gap| gap.cause == ParseError));
+    assert!(l.bodies.is_empty() && l.sites.iter().all(Option::is_none));
+}
+#[test]
+fn swift_comments_are_trivia() {
+    for src in ["// check(x)", "/* sink(x) */"] {
+        let u = run(Swift, src).inventory.mapped;
+        assert!(
+            u.index.complete && u.complete && u.unsupported.is_empty(),
+            "{u:?}"
+        );
+        assert!(
+            u.operations
+                .iter()
+                .any(|o| o.kind == Kind::Trivia && o.span == (0..src.len()))
+        );
+    }
+}

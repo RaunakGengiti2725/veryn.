@@ -28,6 +28,7 @@ fn program(g: Grammar) -> String {
         (
             "branch",
             match g {
+                Swift => "if u { check(u,x) }; ",
                 Elixir => "if u do check(u,x) end; ",
                 Lua => "if u then check(u,x) end ",
                 _ => "if (u) check(u,x); ",
@@ -36,6 +37,7 @@ fn program(g: Grammar) -> String {
     ] {
         let body = format!("{prefix}sink(x)");
         src += &match g {
+            Swift => format!("func {name}(_ u: Bool, _ x: Int) {{ {body} }}\n"),
             Scala => format!("def {name}(u: Boolean,x: Int) = {{ {body} }}\n"),
             C | Cpp => format!("void {name}(int u,int x) {{ {body}; }}\n"),
             Elixir => format!("def {name}(u,x) do {body} end\n"),
@@ -97,13 +99,24 @@ fn wave2_unpromoted_project_unchanged() {
 }
 #[test]
 fn wave2_sink_is_not_silent() {
+    assert_promoted(&ALL);
+}
+fn assert_promoted(langs: &[Grammar]) {
     let result =
-        cold::analyze_project_promoted(&project(&ALL), &Promotion::explicit(&ALL)).unwrap();
-    for g in ALL {
+        cold::analyze_project_promoted(&project(langs), &Promotion::explicit(langs)).unwrap();
+    for &g in langs {
         let f = &result.shared()[&RepoPath::new(&file(g)).unwrap()];
         assert_eq!(f.failure, None);
         assert!(f.report.as_ref().unwrap().obligations.is_empty());
         assert_eq!(f.grammar, g.id());
+        if g == Swift {
+            let src = program(g);
+            for site in &f.unmatched {
+                let o = &site.observation;
+                assert!(o.legacy_site.is_none());
+                assert_eq!(&src[o.start as usize..o.end as usize], "sink(x)");
+            }
+        }
         let mut sites = f
             .unmatched
             .iter()
@@ -131,9 +144,17 @@ fn wave2_sink_is_not_silent() {
 
 #[test]
 fn wave2_never_proves() {
+    assert_direct(&ALL);
+}
+#[test]
+fn swift_syntax_only_never_proves() {
+    assert_direct(&[Swift]);
+    assert_promoted(&[Swift]);
+}
+fn assert_direct(langs: &[Grammar]) {
     use veryn_core::snapshot::Snapshot;
     use veryn_verify::{bind, policy};
-    for g in ALL {
+    for &g in langs {
         let rules = format!(
             r#"schema_version = 0
 [[entrypoint]]
