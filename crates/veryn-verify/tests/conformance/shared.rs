@@ -841,6 +841,52 @@ fn wave1_s_java_unicode_escapes_are_never_proven() {
     }
 }
 
+/// A Python encoding declaration can turn the text of a comment into code: a
+/// write between the guard and the sink, or a function that replaces the
+/// guard. None may be proven. The same text under UTF-8 is only a comment.
+#[test]
+fn python_source_encodings_are_never_proven() {
+    let (corpus, _, bound) = super::corpus_ok();
+    let s = LANES
+        .iter()
+        .find(|s| s.lane.name() == "tree-sitter/python")
+        .unwrap();
+    let b = bound.iter().find(|b| b.grammar == s.lane.grammar).unwrap();
+    let c = b.case("straight").unwrap();
+    let text = oxc::source(&corpus, b, c).unwrap();
+    let guard = "def straight(user, doc):\n    require_publisher(user, doc)";
+    assert_eq!(text.matches(guard).count(), 1);
+    let declare = |name: &str, t: &str| format!("# -*- coding: {name} -*-\n{t}");
+    let write = |comment: &str| text.replace(guard, &format!("{guard}{comment}"));
+    let replace = |comment: &str| text.replace(guard, &format!("{comment}\n{guard}"));
+    let state = |t: &str| entry_view(&run_text(s, c, t), &c.entry).0;
+    let utf7 = write("  #+AAo-    doc = None");
+    let escape = write(r"  # \n    doc = None");
+    let raw = write(r"  # \u000a    doc = None");
+    let def = replace("#+AAo-def require_publisher(a, b): pass");
+    for (name, t) in [
+        ("utf-7", &utf7),
+        ("unicode_escape", &escape),
+        ("raw_unicode_escape", &raw),
+        ("utf-7", &def),
+    ] {
+        let t = declare(name, t);
+        assert_eq!(state(&t), "Unknown[UnsupportedConstruct]", "{t}");
+    }
+    assert_eq!(state(text), "EstablishedUnderModel");
+    for name in ["utf-8", "latin-1", "ascii"] {
+        assert_eq!(
+            state(&declare(name, text)),
+            "EstablishedUnderModel",
+            "{name}"
+        );
+    }
+    for t in [&utf7, &escape, &raw, &def] {
+        let t = declare("utf-8", t);
+        assert_eq!(state(&t), "EstablishedUnderModel", "{t}");
+    }
+}
+
 /// C# binds no `using static` member: the positive-intent rows stay Unknown
 /// with the opaque guard and sink calls located.
 #[test]
