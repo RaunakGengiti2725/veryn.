@@ -216,17 +216,45 @@ fn adapter_grammar_parity() {
 }
 
 #[test]
-fn adapter_unavailable() {
-    let p = path();
-    // Swift has no adapter at this base, so the unavailable path stays
-    // exercised by name even as more grammars activate.
-    assert!(adapter(Grammar::Swift).is_none());
-    let swift = map(Grammar::Swift, &p, b"run()").unwrap();
-    assert!(!swift.complete && swift.operations.is_empty());
+fn swift_run_is_syntax_only() {
+    use Kind::{Module, Trivia, Unsupported};
+    let g = Grammar::Swift;
+    let a = adapter(g).unwrap();
+    assert_eq!(a.grammar, g);
+    assert_eq!(a.version, shared::VERSION);
+    let u = map(g, &path(), b"run()").unwrap();
+    assert_eq!(u.mapping_version, Some(shared::VERSION));
+    assert!(u.index.complete && !u.complete);
     assert_eq!(
-        swift.unsupported[0].cause,
-        UnknownCause::UnsupportedConstruct
+        u.operations.iter().map(|o| o.kind).collect::<Vec<_>>(),
+        [
+            Module,
+            Unsupported,
+            Unsupported,
+            Unsupported,
+            Unsupported,
+            Trivia,
+            Trivia
+        ]
     );
+    let expected = [
+        ("call_expression", 0..5),
+        ("simple_identifier", 0..3),
+        ("call_suffix", 3..5),
+        ("value_arguments", 3..5),
+    ];
+    assert_eq!(u.unsupported.len(), expected.len());
+    for (gap, (syntax, span)) in u.unsupported.iter().zip(expected) {
+        assert_eq!(gap.cause, UnknownCause::UnsupportedConstruct);
+        assert_eq!(gap.syntax, syntax);
+        assert_eq!(gap.location.offset, span.start);
+        assert_eq!(gap.span, span);
+    }
+}
+
+#[test]
+fn registered_adapters_and_mapping_limit() {
+    let p = path();
     for &g in REGISTRY
         .iter()
         .filter(|g| !ACTIVE.contains(g) && !WAVE1_ACTIVE.contains(g))
@@ -283,7 +311,8 @@ fn adapter_unavailable() {
                     .all(|d| d.cause == UnknownCause::ParseError)
             );
         } else {
-            assert!(adapter(g).is_none());
+            assert_eq!(g, Grammar::Swift);
+            assert_eq!(adapter(g).map(|a| a.grammar), Some(g));
         }
         assert!(
             validate_adapter(&Adapter {
@@ -291,26 +320,6 @@ fn adapter_unavailable() {
                 ..*adapter(Grammar::Python).unwrap()
             })
             .is_err()
-        );
-        if matches!(
-            g,
-            Grammar::Kotlin
-                | Grammar::Rust
-                | Grammar::Scala
-                | Grammar::Lua
-                | Grammar::C
-                | Grammar::Cpp
-                | Grammar::Dart
-                | Grammar::Bash
-                | Grammar::Elixir
-        ) {
-            continue;
-        }
-        let unit = map(g, &p, b"run()").unwrap();
-        assert!(!unit.complete && unit.operations.is_empty());
-        assert_eq!(
-            unit.unsupported[0].cause,
-            UnknownCause::UnsupportedConstruct
         );
     }
     let n = shared::MAX_MAPPING_NODES;

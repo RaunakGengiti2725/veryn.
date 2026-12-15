@@ -112,8 +112,9 @@ fn mapped(name: &str, grammar: Grammar, path: &RepoPath, src: &str) -> SyntaxInd
             "{src}"
         );
     } else {
-        // The other control grammars have no shared mapping rules yet.
-        assert_eq!(unit.mapping_version, None, "{src}");
+        // Swift maps only the module and comments, leaving the function incomplete.
+        assert_eq!(grammar, Grammar::Swift);
+        assert_eq!(unit.mapping_version, Some("1"), "{src}");
         assert!(!unit.complete, "{src}");
     }
     result

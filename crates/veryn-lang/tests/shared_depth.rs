@@ -41,7 +41,7 @@ fn expression(g: Grammar, edges: usize) -> String {
     }
     let base = match g {
         Grammar::Go => 5,
-        Grammar::Php | Grammar::Kotlin | Grammar::Dart | Grammar::Lua => 4,
+        Grammar::Php | Grammar::Kotlin | Grammar::Dart | Grammar::Lua | Grammar::Swift => 4,
         _ => 3,
     };
     let pairs = edges.saturating_sub(base);
@@ -76,11 +76,11 @@ fn function(g: Grammar, name: &str, edges: usize, body: &str) -> String {
         Grammar::C | Grammar::Cpp | Grammar::Dart => {
             format!("int {name}(int x) {{ {body}return {x}; }}\n")
         }
+        Grammar::Swift => format!("func {name}(_ x: Int) -> Int {{ {body}return {x} }}\n"),
         Grammar::Elixir => format!("def {name}(x) do\n{body}{x}\nend\n"),
         Grammar::Bash => format!("function {name} {{ {body}echo $(({x})); }}\n"),
         Grammar::Lua => format!("function {name}(x) {body}return {x} end\n"),
         Grammar::Rust => format!("fn {name}(x: i64) -> i64 {{ {body}return {x}; }}\n"),
-        _ => panic!("no depth fixture for {g:?}"),
     }
 }
 
@@ -178,6 +178,7 @@ fn wave2(g: Grammar) -> bool {
     matches!(
         g,
         Grammar::Elixir
+            | Grammar::Swift
             | Grammar::Bash
             | Grammar::Scala
             | Grammar::C
