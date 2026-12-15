@@ -28,6 +28,7 @@ pkg_url=$(value pkg-url)
 # From the workflow: the matrix targets, the archive name and the packed files.
 targets=$(sed -n 's/^ *- target: *//p' "$workflow")
 [ -n "$targets" ] || die "no matrix targets in $workflow"
+# shellcheck disable=SC2016 # the dollar signs are the workflow's own text
 name_template=$(sed -n 's/^ *archive="\(veryn-\$version-\$TARGET[^"]*\)"$/\1/p' "$workflow")
 [ -n "$name_template" ] || die "no archive name in $workflow"
 grep -q "^ *gh release create \"\$GITHUB_REF_NAME\" " "$workflow" ||
@@ -37,6 +38,13 @@ grep -q 'tar -czf "../dist/$archive" veryn ' "$workflow" ||
     die "the binary is no longer packed at the top of a .tar.gz in $workflow"
 
 bad=0
+# The Homebrew template and the install script name these four targets.
+known='x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu aarch64-apple-darwin x86_64-apple-darwin'
+# shellcheck disable=SC2086 # both lists are split into lines on purpose
+if [ "$(printf '%s\n' $targets | sort)" != "$(printf '%s\n' $known | sort)" ]; then
+    printf 'MISMATCH  the workflow targets changed: update homebrew/veryn.rb.in and install/install.sh\n'
+    bad=1
+fi
 for target in $targets; do
     # The workflow uses the tag as the version part of the name.
     want=$(printf '%s\n' "$name_template" | sed -e "s/\$version/v$version/" -e "s/\$TARGET/$target/")
