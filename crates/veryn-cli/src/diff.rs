@@ -436,6 +436,10 @@ fn classify(base: Option<&State>, head: Option<&State>) -> Class {
     }
 }
 
+pub(crate) fn deep_ran(report: &ProjectReport) -> bool {
+    report.analysis().is_some() || report.shared().values().any(|file| file.report.is_some())
+}
+
 /// What one side contributes, and every reason it is incomplete.
 struct Side<'a> {
     report: &'a ProjectReport,
@@ -454,7 +458,7 @@ impl<'a> Side<'a> {
             }
         };
         flag(!inputs.policy_present, "no_policy");
-        flag(report.analysis().is_none(), "no_deep_analysis");
+        flag(!deep_ran(report), "no_deep_analysis");
         flag(
             report.shared_failures().next().is_some(),
             "shared_route_failure",
@@ -521,7 +525,7 @@ impl<'a> Side<'a> {
     }
 
     fn comparable(&self) -> bool {
-        self.report.analysis().is_some()
+        deep_ran(self.report)
     }
 
     fn write(&self, o: &mut ObjectWriter<'_>) {
@@ -818,7 +822,7 @@ fn single_site(shared: bool, binding: Option<&str>) -> ProjectReport {
         evidence::UnknownCause,
         report::{
             Report,
-            project::{LocatedSinkUnknown, Observation, ParserBounds, ProjectInputs, SharedFile},
+            project::{LocatedSinkUnknown, Observation, SharedFile},
         },
         task::EvidenceLedger,
     };
@@ -877,6 +881,15 @@ fn single_site(shared: bool, binding: Option<&str>) -> ProjectReport {
     } else {
         report
     };
+    test_project(&template, Some(analysis)).with_shared(files)
+}
+
+#[cfg(test)]
+fn test_project(
+    template: &ProjectReport,
+    analysis: Option<veryn_core::report::Report>,
+) -> ProjectReport {
+    use veryn_core::report::project::{ParserBounds, ProjectInputs};
     let i = template.inputs();
     ProjectReport::new(
         ProjectInputs {
@@ -895,13 +908,84 @@ fn single_site(shared: bool, binding: Option<&str>) -> ProjectReport {
                 max_key_bytes: 1,
             },
         },
-        Some(analysis),
+        analysis,
         Default::default(),
         vec![],
         vec![],
         false,
     )
-    .with_shared(files)
+}
+
+#[cfg(test)]
+fn shared_without_strict(analyzed: bool) -> ProjectReport {
+    use crate::shared_fixture::{Case, injected};
+    use veryn_core::report::{
+        Report,
+        project::{SharedFailure, SharedFile},
+    };
+    let template = injected(Case::Mixed);
+    let mut files = BTreeMap::new();
+    files.insert(
+        RepoPath::new("failed.py").unwrap(),
+        SharedFile {
+            grammar: "python".into(),
+            report: None,
+            unmatched: vec![],
+            failure: Some(SharedFailure::Compile),
+        },
+    );
+    if analyzed {
+        files.insert(
+            RepoPath::new("ok.py").unwrap(),
+            SharedFile {
+                grammar: "python".into(),
+                report: Some(Report {
+                    inputs: template.analysis().unwrap().inputs.clone(),
+                    obligations: vec![],
+                    functions: vec![],
+                    coverage: Default::default(),
+                    unknowns: Default::default(),
+                }),
+                unmatched: vec![],
+                failure: None,
+            },
+        );
+    }
+    test_project(&template, None).with_shared(files)
+}
+
+#[test]
+fn deep_ran_needs_a_report() {
+    use crate::shared_fixture::{Case, injected};
+    for case in [
+        Case::Plain,
+        Case::Failure,
+        Case::Mixed,
+        Case::Lost,
+        Case::Successful,
+    ] {
+        let report = injected(case);
+        assert!(report.analysis().is_some());
+        assert!(deep_ran(&report));
+    }
+    let failed = shared_without_strict(false);
+    assert!(!deep_ran(&test_project(&failed, None)));
+    assert!(!deep_ran(&failed));
+    let mixed = shared_without_strict(true);
+    assert!(deep_ran(&mixed));
+    let side = Side::new(&mixed);
+    assert!(side.comparable());
+    assert!(side.incomplete.contains("shared_route_failure"));
+    assert!(!side.incomplete.contains("no_deep_analysis"));
+}
+
+#[test]
+fn comparable_needs_both_sides() {
+    let failed = shared_without_strict(false);
+    let analyzed = shared_without_strict(true);
+    assert!(!Diff::new(&failed, &analyzed).comparable());
+    assert!(!Diff::new(&analyzed, &failed).comparable());
+    assert!(Diff::new(&analyzed, &analyzed).comparable());
 }
 
 #[test]
