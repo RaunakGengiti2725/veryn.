@@ -857,12 +857,32 @@ impl Solver<'_> {
                 )
             })
         } else {
+            // A permission withheld at this call for carrying a different
+            // literal action depends on the call like a context requirement.
+            let withheld = |issue: &'_ Unsupported| match issue {
+                Unsupported::Context { fact, .. } => Some((fact.clone(), false)),
+                Unsupported::ActionMismatch { site: at, fact } if at == site => {
+                    Some((fact.clone(), true))
+                }
+                _ => None,
+            };
+            let covering = |mismatch: bool| {
+                flow.state.unsupported.iter().any(|issue| {
+                    withheld(issue).is_some_and(|(fact, kind)| {
+                        kind == mismatch && inputs.covered(&fact, goal).is_some()
+                    })
+                })
+            };
+            if covering(true) && !covering(false) {
+                cause = UnknownCause::GuardActionMismatch;
+            }
             let projection = inputs.projection;
             let mut scopes = targets.scopes(vn, goal, |id| {
                 flow.state.unsupported.iter().any(|issue| {
-                    let Unsupported::Context { fact, .. } = issue else {
+                    let Some((fact, _)) = withheld(issue) else {
                         return false;
                     };
+                    let fact = &fact;
                     (inputs.covered(fact, goal) == Some(id)
                         // A tracked read must retire with its scope, even if
                         // its static name happens to equal the sink's.
@@ -881,8 +901,8 @@ impl Solver<'_> {
             if let Some(root) = projection {
                 let subjects = inputs.targets().expand(vn, vec![root]);
                 for issue in &flow.state.unsupported {
-                    if let Unsupported::Context { fact, .. } = issue
-                        && let Some(id) = inputs.covered(fact, goal)
+                    if let Some((fact, _)) = withheld(issue)
+                        && let Some(id) = inputs.covered(&fact, goal)
                     {
                         for &target in &goal.candidates {
                             if matches!(vn.value_key(target), Some(ValueKey::Proj { .. }))

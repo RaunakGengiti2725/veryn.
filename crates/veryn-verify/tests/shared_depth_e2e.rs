@@ -91,6 +91,11 @@ fn reports(g: Grammar, pairs: Option<usize>) -> (Report, Option<Report>) {
             format!("fun deep(x: Any): Any {{ publish(x); return {x} }}\n"),
             "fun shallow(x: Any) { publish(x) }\n",
         ),
+        Grammar::Rust => (
+            "use db::publish;\n",
+            format!("fn deep(x: i64) -> i64 {{ publish(x); return {x}; }}\n"),
+            "fn shallow(x: i64) { publish(x); }\n",
+        ),
         _ => panic!("no depth fixture for {g:?}"),
     };
     let source = format!(
@@ -167,13 +172,14 @@ fn shared_depth_sink_in_over_cap_function_is_unknown_in_report() {
     for g in [Grammar::Python, Grammar::Typescript, Grammar::Tsx] {
         assert!(active.contains(&g));
     }
-    const NO_COLD_ROUTE: [Grammar; 6] = [
+    const NO_COLD_ROUTE: [Grammar; 7] = [
         Grammar::Go,
         Grammar::Java,
         Grammar::Csharp,
         Grammar::Php,
         Grammar::Ruby,
         Grammar::Kotlin,
+        Grammar::Rust,
     ];
     let mut cases = Vec::new();
     for &g in &active {
@@ -219,6 +225,9 @@ fn shared_depth_sink_in_over_cap_function_is_unknown_in_report() {
                     | Grammar::Kotlin => {
                         vec![DepthCap, InterproceduralNotSupported, UnsupportedConstruct]
                     }
+                    // Rust: depth is unreachable under the eight-row table (function_item
+                    // takes the root fallback), so no DepthCap is reported.
+                    Grammar::Rust => vec![InterproceduralNotSupported, UnsupportedConstruct],
                     _ => panic!("no depth fixture for {g:?}"),
                 };
                 (g, TaskState::Unknown(causes))
@@ -227,6 +236,24 @@ fn shared_depth_sink_in_over_cap_function_is_unknown_in_report() {
     );
     for (g, report, cold) in cases {
         let deep = sink(&report, "deep");
+        if g == Grammar::Rust {
+            assert!(!has_depth_cap(&report));
+            let (alone, _) = reports(g, None);
+            assert!(!has_depth_cap(&alone));
+            for r in [&report, &alone] {
+                assert!(
+                    r.obligations
+                        .iter()
+                        .all(|f| f.task.state != TaskState::Resolved(EstablishedUnderModel))
+                );
+            }
+            assert_eq!(
+                sink(&report, "shallow").task.state,
+                sink(&alone, "shallow").task.state
+            );
+            assert!(cold.is_none());
+            continue;
+        }
         assert_eq!(
             deep.at.line().get(),
             if g == Grammar::Python { 3 } else { 2 }

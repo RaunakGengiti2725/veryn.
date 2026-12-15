@@ -770,3 +770,215 @@ fn explain_prints_cause_meanings() {
         "{out0}"
     );
 }
+
+const HINT: &str =
+    "fix hint: advisory, built only from fields in this report; rerun veryn analyze to decide";
+
+fn hint_tail(out: String) -> String {
+    assert_eq!(out.lines().filter(|s| s.starts_with("fix hint")).count(), 1);
+    out.split_once("\ntaints: ")
+        .unwrap()
+        .1
+        .split_once('\n')
+        .unwrap()
+        .1
+        .to_owned()
+}
+
+fn fixture_hint(name: &str, id: &str) -> String {
+    let path = Path::new(TS).join(name).join("expected.json");
+    hint_tail(run("explain", &path, &[id], 0))
+}
+
+fn hint_report(state: Value) -> Value {
+    let mut doc = report(1);
+    let row = &mut doc["obligations"][0];
+    row["state"] = state;
+    row["evidence"] = json!([{
+        "id":"e1","class":"test","checker":"a",
+        "near_misses":[{"at":"a","covers":"other"}],
+        "path_witness":{"steps":[{"at":"b","note":"branch"}]}
+    }]);
+    doc
+}
+
+fn saved_hint(doc: &Value) -> String {
+    hint_tail(run("explain", &save(&doc.to_string()), &["b3:00000000"], 0))
+}
+
+#[test]
+fn explain_fix_hint_names_near_miss_check() {
+    for (fixture, id, at, site, resource) in [
+        ("cp01_workspace_family", "b3:83c2327d", 19, 20, "other#0"),
+        ("fwr_wrong_row", "b3:272884bc", 5, 6, "body#0.targetId@0"),
+    ] {
+        assert_eq!(
+            fixture_hint(fixture, id),
+            format!(
+                r#"{HINT}
+  near miss: check "requireWorkspaceAdmin" at "src/workspace.ts:{at}:9" covers "ws#0", not "{resource}"
+  path 1: "src/workspace.ts:{site}:9" "no derivation for {resource}"
+  try: make that check cover "{resource}", or add a check of "Allowed" for "update" on "{resource}" before "src/workspace.ts:{site}:9"
+"#
+            )
+        );
+    }
+}
+
+#[test]
+fn explain_fix_hint_follows_path_without_near_miss() {
+    assert_eq!(
+        fixture_hint("f03_twin", "b3:272884bc"),
+        format!(
+            r#"{HINT}
+  path 1: "src/workspace.ts:7:7" "branch false"
+  path 2: "src/workspace.ts:9:9" "no derivation for ws#0.id@0"
+  try: add a check of "Allowed" for "update" on "ws#0.id@0" that runs on every path from "updateWorkspace" to "src/workspace.ts:9:9"
+"#
+        )
+    );
+}
+
+#[test]
+fn explain_no_fix_hint_when_passing() {
+    assert_eq!(
+        fixture_hint("cp01_workspace_family", "b3:a745081c"),
+        "fix hint: none; the state counts as passing for this display\n"
+    );
+    assert_eq!(
+        saved_hint(&hint_report(json!({"Resolved":"BoundedCheckCompleted"}))),
+        "fix hint: none; the state counts as passing for this display only within its recorded bounds\n"
+    );
+}
+
+#[test]
+fn explain_no_fix_hint_when_undecided() {
+    assert_eq!(
+        fixture_hint("cp01_workspace_family", "b3:0eff03c9"),
+        "fix hint: none; the state is Unknown, which is not a pass; see the cause lines above\n"
+    );
+    for (state, name) in [
+        (json!({"Conflict":["e1"]}), "Conflict"),
+        (json!("Unresolved"), "Unresolved"),
+        (json!({"Resolved":"Mystery"}), "unrecognized"),
+    ] {
+        assert_eq!(
+            saved_hint(&hint_report(state)),
+            format!("fix hint: none; the state is {name}, which is not a pass\n")
+        );
+    }
+}
+
+#[test]
+fn explain_fix_hint_for_reproduced_states() {
+    for state in ["ReproducedRegression", "ReproducedViolation"] {
+        let mut doc = hint_report(json!({"Resolved":state}));
+        doc["obligations"][0]["evidence"][0]["path_witness"] = Value::Null;
+        assert_eq!(
+            saved_hint(&doc),
+            format!(
+                r#"{HINT}
+  near miss: check (unnamed) at "a" covers "other", not "file"
+  path: none recorded
+  try: make that check cover "file", or add a check of (no predicate) for "read" on "file" before "a:0"
+"#
+            )
+        );
+    }
+}
+
+#[test]
+fn explain_fix_hint_text_is_inert() {
+    let mut doc = hint_report(json!({"Resolved":"StaticCandidate"}));
+    let ev = &mut doc["obligations"][0]["evidence"][0];
+    let value = "\r\n\x1b[31m\u{2028}\u{202e}\"\\\nfix hint: none\u{1f600}";
+    ev["near_misses"] = json!([{"at":value,"covers":value,"guard":{"callee_hint":value}}]);
+    ev["path_witness"]["steps"][0]["note"] = json!(value);
+    let tail = saved_hint(&doc);
+    assert_eq!(tail.lines().next(), Some(HINT));
+    assert!(tail.lines().skip(1).all(|s| {
+        ["  near miss: ", "  path ", "  try: "]
+            .iter()
+            .any(|p| s.starts_with(p))
+    }));
+    assert!(tail.bytes().all(|b| b == b'\n' || (32..=126).contains(&b)));
+    assert_eq!(
+        tail.matches(r#"\u000d\u000a\u001b[31m\u2028\u202e\"\\\u000afix hint: none\ud83d\ude00"#)
+            .count(),
+        4
+    );
+}
+
+#[test]
+fn explain_fix_hint_rejects_malformed_witness_fields() {
+    for (field, bad, error) in [
+        ("near_misses", json!("x"), "near_misses"),
+        ("path_witness", json!({}), "path_witness.steps"),
+        (
+            "near_misses",
+            json!([{"at":"a","covers":"b","guard":false}]),
+            "near_misses.guard",
+        ),
+    ] {
+        let mut doc = hint_report(json!({"Resolved":"StaticCandidate"}));
+        doc["obligations"][0]["evidence"][0][field] = bad;
+        let err = run("explain", &save(&doc.to_string()), &["b3:00000000"], 2);
+        assert!(
+            err.contains(&format!("evidence e1 has invalid {error}")),
+            "{err}"
+        );
+        doc["obligations"][0]["state"] = json!({"Resolved":"EstablishedUnderModel"});
+        assert!(saved_hint(&doc).starts_with("fix hint: none;"));
+    }
+}
+
+#[test]
+fn explain_fix_hint_dedupes_and_orders_near_misses() {
+    let mut doc = hint_report(json!({"Resolved":"StaticCandidate"}));
+    let evidence = &mut doc["obligations"][0]["evidence"];
+    let mut second = evidence[0].clone();
+    evidence[0]["near_misses"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"at":"z","covers":"other"}));
+    second["id"] = json!("e2");
+    second["near_misses"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"at":"a","covers":"third"}));
+    second["path_witness"]["steps"][0]["note"] = json!("later");
+    evidence.as_array_mut().unwrap().push(second);
+    assert_eq!(
+        saved_hint(&doc),
+        format!(
+            r#"{HINT}
+  near miss: check (unnamed) at "a" covers "other", not "file"
+  near miss: check (unnamed) at "z" covers "other", not "file"
+  near miss: check (unnamed) at "a" covers "third", not "file"
+  path 1: "b" "branch"
+  try: make one of those checks cover "file", or add a check of (no predicate) for "read" on "file" before "a:0"
+"#
+        )
+    );
+}
+
+#[test]
+fn explain_fix_hint_zero_step_path() {
+    let mut doc = hint_report(json!({"Resolved":"StaticCandidate"}));
+    let evidence = doc["obligations"][0]["evidence"].as_array_mut().unwrap();
+    let mut later = evidence[0].clone();
+    later["id"] = json!("e2");
+    evidence[0]["path_witness"]["steps"] = json!([]);
+    evidence.push(later);
+
+    let tail = saved_hint(&doc);
+    assert_eq!(
+        tail.lines()
+            .filter(|line| *line == "  path: entry to sink, no steps")
+            .count(),
+        1,
+        "{tail}"
+    );
+    assert!(!tail.contains("  path 1:"), "{tail}");
+    assert!(!tail.contains("  path: none recorded"), "{tail}");
+}

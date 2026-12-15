@@ -130,7 +130,7 @@ pub fn capture(
 /// Reads the text of every symlink the snapshot lists, without following any. A link
 /// whose directory no longer resolves inside the root, that is gone, or whose text is
 /// too long, has no text.
-fn read_links(root: &Path, snapshot: &ProjectSnapshot) -> LinkTargets {
+pub(crate) fn read_links(root: &Path, snapshot: &ProjectSnapshot) -> LinkTargets {
     let mut links = LinkTargets::new();
     for (path, entry) in snapshot.entries() {
         // A symlink entry has a valid path, whose text is its exact name.
