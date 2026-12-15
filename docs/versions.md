@@ -54,7 +54,7 @@ read saved deep reports. The tables list fields in JSON output order.
 | `parser_ir_version` | Version of the IR that lowering produces. |
 | `resolver_config_hash` | Resolver configuration identity, currently `none`. |
 | `package_resolution_hash` | Package resolution identity, currently `none`. |
-| `framework_pack_versions` | Framework models in use, currently empty. |
+| `framework_pack_versions` | A strict file report uses an empty array (`[]`). A shared file report lists `shared-route/1`, `tree-sitter/<parser version>` and `grammar/<id>/<grammar version>`. Treat the array as a set and ignore element order. |
 | `policy_version` | Digest of the policy model, distinct from its TOML schema. |
 | `rule_versions` | Checker IDs, each in `name/version` form. |
 | `bounds` | Limits on parsing and analysis work. |
@@ -70,6 +70,7 @@ read saved deep reports. The tables list fields in JSON output order.
 | `coverage` | Records file coverage and [diagnostics](diagnostics.md). |
 | `syntax_sinks` | Lists sink observations from syntax, not deep verdicts. |
 | `syntax_guards` | Lists guard observations from syntax, not proofs. |
+| `shared` | Maps repository paths to per-file results. The key is omitted when the map is empty. An entry's `report` can be `null` when `failure` is set. |
 
 | Project `inputs` field | Meaning |
 | --- | --- |

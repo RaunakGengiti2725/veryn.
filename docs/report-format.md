@@ -182,7 +182,7 @@ and configuration, including active rules that matched no sites.
 | `parser_ir_version` | Identifies the lowered representation used for analysis. |
 | `resolver_config_hash` | Identifies the resolver configuration. |
 | `package_resolution_hash` | Identifies the package resolution inputs. |
-| `framework_pack_versions` | Lists the framework model versions in use. |
+| `framework_pack_versions` | A strict file report uses an empty array (`[]`). A shared file report lists `shared-route/1`, `tree-sitter/<parser version>` and `grammar/<id>/<grammar version>`. Treat the array as a set and ignore element order. |
 | `policy_version` | Identifies the policy model by digest. |
 | `rule_versions` | Lists the active checker IDs and versions. |
 | `bounds` | In inputs, records the analysis work limits in `veryn_core::report::Bounds`. |
