@@ -228,7 +228,7 @@ const HASH: &str = "nea+X3IXO6D9/Rpwlryff53xkaWpmRiOgaSpHBKqHFo=";
 
 pub fn html(after: &Svg, before: Option<&Svg>) -> String {
     let mut page = format!(
-        r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'sha256-{HASH}'; img-src 'none'; connect-src 'none'; form-action 'none'; base-uri 'none'"><title>WhyFlow</title><style>{STYLE}</style></head><body>"#
+        r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'sha256-{HASH}'; img-src 'none'; connect-src 'none'; form-action 'none'; base-uri 'none'"><meta name="viewport" content="width=device-width, initial-scale=1"><title>WhyFlow</title><style>{STYLE}</style></head><body>"#
     );
     if let Some(before) = before {
         page.push_str(r#"<input type="radio" id="before" name="view"><label for="before">Before</label><input type="radio" id="after" name="view" checked><label for="after">After</label><section class="before">"#);
