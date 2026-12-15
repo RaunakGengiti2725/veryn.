@@ -52,6 +52,23 @@ to rotate, scroll to zoom, and select a node to read its full label and
 the recorded states of its paths. With the map in focus, use Left and
 Right to select nodes, Up and Down to rotate, and `+` and `-` to zoom.
 
+Select a node to inspect each obligation on its paths. `check` shows the
+requirement predicate, falling back to the stable requirement when needed.
+`evidence` lists each recorded evidence class and checker in report order.
+For observed and possible findings, `hint` suggests where to check the
+action and resource between the entrypoint and the site. The hint is
+advisory. Rerun `veryn analyze` to decide whether the change meets the
+requirement.
+
+Choose a predicate in **Check** to show only matching paths. The count
+includes each obligation once, even if it has several paths. Hiding an
+obligation does not make it pass. Choose **All checks** to clear the filter.
+
+Every report string the 3D view displays (labels, ids, states, diff marks
+and details) is shown on one line: control characters, line and paragraph
+separators and bidirectional formatting characters are shown as spaces.
+Ids are still matched by their exact bytes.
+
 Line colors distinguish WhyFlow classes. Omit `--before` for a single
 report. With `--before`, select **Before** or **After** to switch between
 reports without moving the camera. The map opens on **After**.

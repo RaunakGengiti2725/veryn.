@@ -41,7 +41,7 @@ fn expression(g: Grammar, edges: usize) -> String {
     }
     let base = match g {
         Grammar::Go => 5,
-        Grammar::Php => 4,
+        Grammar::Php | Grammar::Kotlin => 4,
         _ => 3,
     };
     let pairs = edges.saturating_sub(base);
@@ -71,6 +71,7 @@ fn function(g: Grammar, name: &str, edges: usize, body: &str) -> String {
         Grammar::Java => format!("Object {name}() {{ {body}return {x}; }}\n"),
         Grammar::Php => format!("function {name}() {{ {body}return {x}; }}\n"),
         Grammar::Ruby => format!("def {name}(x)\n{body} {x}\nend\n"),
+        Grammar::Kotlin => format!("fun {name}(x: Any): Any {{ {body}return {x} }}\n"),
         _ => panic!("no depth fixture for {g:?}"),
     }
 }
@@ -109,7 +110,9 @@ fn state(l: &Lowered, id: usize) -> Result<FunctionCoverage, UnknownCause> {
 /// The state of an owner whose expression stays under the cap.
 fn shallow(g: Grammar, edges: usize) -> Result<FunctionCoverage, UnknownCause> {
     match g {
-        Grammar::Go | Grammar::Java | Grammar::Csharp | Grammar::Php => Err(UnsupportedConstruct),
+        Grammar::Go | Grammar::Java | Grammar::Csharp | Grammar::Php | Grammar::Kotlin => {
+            Err(UnsupportedConstruct)
+        }
         // A Ruby method commits, and its live end returns a fresh unknown
         // value, so its coverage is Partial. The deep fixture nests receiverless
         // `f(...)` calls, which stay unsupported.

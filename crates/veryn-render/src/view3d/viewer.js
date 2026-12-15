@@ -1,6 +1,6 @@
 "use strict";
 document.addEventListener("DOMContentLoaded", () => {
-  const {nodes, edges, comparison, unplaced} = JSON.parse(document.getElementById("veryn-data").textContent);
+  const {nodes, edges, comparison, unplaced, details, detailsBefore, checks} = JSON.parse(document.getElementById("veryn-data").textContent);
   const colors = {
     Established: "#00765f", Bounded: "#126383", Observed: "#ad3d35",
     Possible: "#a05c0c", Convention: "#715092", Conflict: "#b62356",
@@ -12,7 +12,29 @@ document.addEventListener("DOMContentLoaded", () => {
   let yaw = -0.38, pitch = 0.24, zoom = 1, selected = 0;
   let points = [], drag;
   let before = false;
-  const visible = edge => before ? edge.beforeOnly || edge.previousClass != null : !edge.beforeOnly;
+  let filter = "";
+  const oneLine = value => String(value ?? "").replace(/[\p{Cc}\u2028\u2029\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/gu, " ");
+  const detail = edge => (before || edge.beforeOnly ? detailsBefore : details)?.[edge.id];
+  const inReport = edge => before ? edge.beforeOnly || edge.previousClass != null : !edge.beforeOnly;
+  const visible = edge => inReport(edge) && (filter === "" || detail(edge)?.check === filter);
+  const check = byId("check");
+  for (const c of checks) {
+    const option = document.createElement("option");
+    option.value = c.value;
+    option.textContent = c.text;
+    check.append(option);
+  }
+  function refreshFilter() {
+    const count = predicate => new Set(edges.filter(predicate).map(e => e.id)).size;
+    const text = check.selectedOptions[0].textContent;
+    byId("filtered").textContent = filter === "" ? "" :
+      `Showing ${count(visible)} of ${count(inReport)} obligations with check ${text}. Hidden obligations are not passes.`;
+    select(selected);
+  }
+  check.addEventListener("change", () => {
+    filter = check.value;
+    refreshFilter();
+  });
   const mark = entry => `diff: ${entry.diff ?? entry.class}${entry.attention ? " / needs attention" : ""}`;
   if (comparison) {
     let notice = "Red marks follow veryn diff. An edge without a red mark is not shown to be protected; Unknown stays Unknown.";
@@ -21,7 +43,7 @@ document.addEventListener("DOMContentLoaded", () => {
     }
     if (unplaced.length) {
       notice += ` ${unplaced.length} diff entries have no edge in this map.`;
-      byId("unplaced").textContent = unplaced.map(e => `${e.id}\n${mark(e)}`).join("\n\n");
+      byId("unplaced").textContent = unplaced.map(e => `${oneLine(e.id)}\n${oneLine(mark(e))}`).join("\n\n");
     }
     byId("notice").textContent = notice;
   }
@@ -84,7 +106,7 @@ document.addEventListener("DOMContentLoaded", () => {
       pen.strokeStyle = "#fff";
       pen.lineWidth = 3;
       pen.stroke();
-      const text = nodes[i].label[0];
+      const text = oneLine(nodes[i].label[0]);
       const caption = text.length > 25 ? text.slice(0, 22) + "..." : text;
       pen.fillStyle = "#183249";
       pen.strokeText(caption, x, y - 18);
@@ -106,15 +128,17 @@ document.addEventListener("DOMContentLoaded", () => {
     selected = (index + nodes.length) % nodes.length;
     const node = nodes[selected];
     byId("kind").textContent = `${node.kind} / ${selected + 1} of ${nodes.length}`;
-    byId("name").textContent = node.label[0];
-    byId("location").textContent = node.label[1];
+    byId("name").textContent = oneLine(node.label[0]);
+    byId("location").textContent = oneLine(node.label[1]);
     byId("details").textContent = edges.filter(e => visible(e) && e.path.includes(selected)).map(e => {
-      const annotation = e.diff ? `\n${mark(e)}` : "";
-      if (e.beforeOnly) return `lost (before only)\nBefore: ${e.previous}\n${e.id}${annotation}`;
-      if (before) return `${e.previousClass}\n${e.previous}\n${e.id}${annotation}`;
-      const prior = e.previous && e.previous !== e.label ? `\nBefore: ${e.previous}` : "";
-      return `${e.change ? e.change + " / " : ""}${e.class}\n${e.label}${prior}\n${e.id}${annotation}`;
-    }).join("\n\n") || "No obligations in this report.";
+      const d = detail(e);
+      const lines = d ? `\ncheck: ${d.checkText}\nevidence: ${d.evidence.join("; ") || "none recorded"}\nhint: ${d.hint}` : "\nno detail recorded";
+      const annotation = (e.diff ? `\n${oneLine(mark(e))}` : "") + lines;
+      if (e.beforeOnly) return `lost (before only)\nBefore: ${oneLine(e.previous)}\n${oneLine(e.id)}${annotation}`;
+      if (before) return `${oneLine(e.previousClass)}\n${oneLine(e.previous)}\n${oneLine(e.id)}${annotation}`;
+      const prior = e.previous && e.previous !== e.label ? `\nBefore: ${oneLine(e.previous)}` : "";
+      return `${e.change ? e.change + " / " : ""}${e.class}\n${oneLine(e.label)}${prior}\n${oneLine(e.id)}${annotation}`;
+    }).join("\n\n") || (filter ? "No matching obligations at this node. Choose All checks to clear the filter." : "No obligations in this report.");
     draw();
   }
 
@@ -163,7 +187,7 @@ document.addEventListener("DOMContentLoaded", () => {
       before = id === "show-before";
       byId("show-before").setAttribute("aria-pressed", String(before));
       byId("show-after").setAttribute("aria-pressed", String(!before));
-      select(selected);
+      refreshFilter();
     });
   }
   byId("next").addEventListener("click", () => select(selected + 1));

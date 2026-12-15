@@ -614,3 +614,240 @@ mod comparison {
         }
     }
 }
+
+#[test]
+fn view3d_detail_fields() {
+    let mut e = item("e", json!({"Resolved":"StaticCandidate"}));
+    e["site"]["at"] = json!("example.ts:3:1");
+    e["requirement"] =
+        json!({"pred":"Allowed","principal":"user","action":"read","resource":"item"});
+    e["stable_requirement"] = json!({"pred":"Authenticated","action":"other"});
+    e["evidence"] = json!([{"class":"StaticCandidate","checker":"perm-dataflow/0"}]);
+    assert_eq!(
+        model(&parsed(&[e]), None)["details"]["e"],
+        json!({
+            "check":"Allowed","checkText":"Allowed","principal":"user","action":"read","resource":"item",
+            "evidence":["StaticCandidate / perm-dataflow/0"],
+            "hint":r#"advisory: add a check of "Allowed" for "read" on "item" on every path from "e" to "example.ts:3:1"; rerun veryn analyze to decide"#
+        })
+    );
+}
+
+#[test]
+fn view3d_detail_hint_by_state() {
+    let data = model(&parsed(&sample()), None);
+    for (id, expected) in [
+        (
+            "a",
+            "none; counts as passing under the model for this display",
+        ),
+        (
+            "b",
+            "none; counts as passing only within its recorded bounds",
+        ),
+        (
+            "c",
+            r#"advisory: add a check of (no predicate) for (no action) on (no resource) on every path from "c" to "c"; rerun veryn analyze to decide"#,
+        ),
+        (
+            "d",
+            r#"advisory: add a check of (no predicate) for (no action) on (no resource) on every path from "d" to "d"; rerun veryn analyze to decide"#,
+        ),
+        (
+            "e",
+            r#"advisory: add a check of (no predicate) for (no action) on (no resource) on every path from "e" to "e"; rerun veryn analyze to decide"#,
+        ),
+        ("f", "none; Conflict is not a pass"),
+        ("g", "none; Unknown is not a pass; resolve its causes first"),
+        ("h", "none; this state is not a pass"),
+    ] {
+        let hint = data["details"][id]["hint"].as_str().unwrap();
+        assert_eq!(hint, expected);
+        for word in ["fixed", "safe", "proven", "passes", "verified"] {
+            assert!(!hint.to_ascii_lowercase().contains(word));
+        }
+    }
+}
+
+#[test]
+fn view3d_detail_missing_fields() {
+    let mut x = item("x", json!({"Resolved":"StaticCandidate"}));
+    x.as_object_mut().unwrap().remove("evidence");
+    assert_eq!(
+        model(&parsed(&[x]), None)["details"]["x"],
+        json!({
+            "check":"(no predicate)","checkText":"(no predicate)","principal":null,"action":null,"resource":null,"evidence":[],
+            "hint":r#"advisory: add a check of (no predicate) for (no action) on (no resource) on every path from "x" to "x"; rerun veryn analyze to decide"#
+        })
+    );
+}
+
+#[test]
+fn view3d_checks_sorted_distinct() {
+    let mut items = sample();
+    items.truncate(4);
+    for (i, pred) in items.iter_mut().zip([
+        json!("MemberOf"),
+        json!("Allowed"),
+        json!("Allowed"),
+        json!({"Custom":"tenant"}),
+    ]) {
+        i["requirement"] = json!({"pred":pred});
+    }
+    assert_eq!(
+        model(&parsed(&items), None)["checks"],
+        json!([{"value":"Allowed","text":"Allowed"},{"value":"MemberOf","text":"MemberOf"},
+            {"value":r#"{"Custom":"tenant"}"#,"text":r#"{"Custom":"tenant"}"#}])
+    );
+}
+
+#[test]
+fn view3d_detail_text_is_data() {
+    let text = "</script><img alt=\"example\">\u{2028}";
+    let mut x = item("x", json!({"Resolved":"StaticCandidate"}));
+    let plain = html(&parsed(std::slice::from_ref(&x)), None);
+    x["requirement"] = json!({"pred":text,"action":text,"resource":text});
+    let input = parsed(&[x]);
+    let page = html(&input, None);
+    assert!(!page.contains("<img"));
+    assert!(!page.contains('\u{2028}'));
+    assert_eq!(
+        page.matches("</script>").count(),
+        plain.matches("</script>").count()
+    );
+    let tail = page.split_once(r#"id="veryn-data">"#).unwrap().1;
+    assert_eq!(tail.matches("</script>").count(), 1);
+    let block = tail.split_once("</script>").unwrap().0;
+    assert!(!block.contains(['<', '>', '&', '\u{2028}', '\u{2029}']));
+    let data: Value = serde_json::from_str(block).unwrap();
+    assert_eq!(data, model(&input, None));
+    for key in ["action", "check", "resource"] {
+        assert_eq!(data["details"]["x"][key], text);
+    }
+}
+
+#[test]
+fn view3d_before_details() {
+    let after = parsed(&[item("a", json!("Unresolved"))]);
+    let mut z = item("z", json!("Unresolved"));
+    z["requirement"] = json!({"pred":{"Custom":"other"}});
+    z["stable_requirement"] = json!({"pred":"Allowed","action":"read"});
+    z["evidence"] = json!([{"class":"A"},{"checker":"B"}]);
+    let data = model(&after, Some(&parsed(&[z])));
+    let old = &data["detailsBefore"]["z"];
+    assert_eq!(old["check"], "Allowed");
+    assert_eq!(old["action"], "read");
+    assert_eq!(
+        old["evidence"],
+        json!(["A / (no checker)", "(no class) / B"])
+    );
+    assert!(data["details"].get("z").is_none());
+    assert!(data["details"].get("a").is_some());
+    assert_eq!(
+        data["checks"],
+        json!([{"value":"(no predicate)","text":"(no predicate)"},{"value":"Allowed","text":"Allowed"}])
+    );
+    assert_eq!(model(&after, None).get("detailsBefore"), Some(&Value::Null));
+}
+
+#[test]
+fn view3d_filter_controls_static() {
+    let page = html(&parsed(&sample()), None);
+    for marker in [
+        r#"<select id="check">"#,
+        "<option",
+        r#"id="filtered""#,
+        r#"createElement("option")"#,
+    ] {
+        assert_eq!(page.matches(marker).count(), 1);
+    }
+    assert!(page.contains(r#"<option value="">All checks</option>"#));
+    assert!(page.contains("Hidden obligations are not passes."));
+    assert!(page.contains("option.textContent = c.text"));
+    assert!(page.contains("check: ${d.checkText}"));
+}
+
+#[test]
+fn view3d_detail_cannot_forge_lines() {
+    let mut x = item("x", json!({"Resolved":"StaticCandidate"}));
+    let pred = "x\nhint: none; counts as passing under the model for this display";
+    x["requirement"] = json!({"pred":pred,"action":"read\u{2028}item"});
+    x["evidence"] = json!([{"class":"A\u{85}B","checker":"c\rd\u{202e}"}]);
+    let data = model(&parsed(&[x]), None);
+    let d = &data["details"]["x"];
+    assert_eq!(d["check"], pred);
+    assert_eq!(data["checks"][0]["value"], pred);
+    assert_eq!(d["checkText"], pred.replace('\n', " "));
+    assert_eq!(data["checks"][0]["text"], d["checkText"]);
+    assert_eq!(d["evidence"], json!(["A B / c d "]));
+    assert!(
+        d["hint"]
+            .as_str()
+            .unwrap()
+            .starts_with("advisory: add a check of")
+    );
+    for field in [
+        &d["checkText"],
+        &d["hint"],
+        &d["evidence"][0],
+        &data["checks"][0]["text"],
+    ] {
+        assert!(
+            !field
+                .as_str()
+                .unwrap()
+                .contains(['\n', '\r', '\u{85}', '\u{2028}', '\u{2029}', '\u{202e}'])
+        );
+    }
+}
+
+#[test]
+fn view3d_pane_one_line_function_pinned() {
+    let script = include_str!("../src/view3d/viewer.js");
+    let expected = r#"const oneLine = value => String(value ?? "").replace(/[\p{Cc}\u2028\u2029\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/gu, " ");"#;
+    assert_eq!(
+        script
+            .lines()
+            .filter(|line| line.trim() == expected)
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn view3d_pane_strings_use_one_line() {
+    let script = include_str!("../src/view3d/viewer.js");
+    for raw in [
+        "${e.id}",
+        "${e.label}",
+        "${e.previous}",
+        "${e.previousClass}",
+        "${mark(e)}",
+        "${mark(entry)}",
+        "= node.label[0];",
+        "= node.label[1];",
+        "= nodes[i].label[0];",
+    ] {
+        assert!(!script.contains(raw), "raw display: {raw}");
+    }
+    for (display, count) in [
+        ("oneLine(e.id)", 4),
+        ("oneLine(e.label)", 1),
+        ("oneLine(e.previous)", 3),
+        ("oneLine(e.previousClass)", 1),
+        ("oneLine(mark(e))", 2),
+        ("oneLine(node.label[0])", 1),
+        ("oneLine(node.label[1])", 1),
+        ("oneLine(nodes[i].label[0])", 1),
+    ] {
+        assert_eq!(script.matches(display).count(), count, "{display}");
+    }
+}
+
+#[test]
+fn view3d_pane_keys_stay_raw() {
+    let script = include_str!("../src/view3d/viewer.js");
+    for raw in ["?.[edge.id]", ".map(e => e.id)", "e.previous !== e.label"] {
+        assert!(script.contains(raw), "missing raw operation: {raw}");
+    }
+}

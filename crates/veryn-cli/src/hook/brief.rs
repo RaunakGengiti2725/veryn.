@@ -28,7 +28,8 @@ impl Count {
 
 // Only a positively covered file with no observations can return Ok(None).
 pub(super) fn render(project: &ProjectReport, path: &RepoPath) -> Result<Option<String>, ()> {
-    if !project.shared().is_empty() {
+    let shared = project.shared().get(path);
+    if shared.is_some_and(|file| file.failure.is_some()) {
         return Err(());
     }
     let coverage = project.coverage();
@@ -43,8 +44,12 @@ pub(super) fn render(project: &ProjectReport, path: &RepoPath) -> Result<Option<
     {
         return Err(());
     }
-    let row = coverage.files.iter().find(|r| r.path == key).ok_or(())?;
-    if !matches!(row.status, "indexed" | "partial") {
+    let row = coverage.files.iter().find(|r| r.path == key);
+    // Without an inventory row, only explicit shared observations can be shown,
+    // and coverage must remain partial.
+    if row.map_or(shared.is_none(), |r| {
+        !matches!(r.status, "indexed" | "partial")
+    }) {
         return Err(());
     }
     let mut syntax = Count::default();
@@ -56,21 +61,26 @@ pub(super) fn render(project: &ProjectReport, path: &RepoPath) -> Result<Option<
         syntax.add(&sink.0.at);
     }
     let mut text = String::new();
-    if let Some(deep) = project
-        .analysis()
-        .filter(|d| d.coverage.files.contains(path))
-    {
+    let report = match shared {
+        Some(file) => Some(file.report.as_ref().ok_or(())?),
+        None => project
+            .analysis()
+            .filter(|d| d.coverage.files.contains(path)),
+    };
+    if let Some(deep) = report {
         let mut local = deep
             .functions
             .iter()
             .filter(|f| f.key.repo_path() == path)
             .peekable();
         let partial = syntax.total != 0
-            || row.status != "indexed"
-            || !row.enumeration_complete
-            || !row.causes.is_empty()
-            || row.dynamic_calls != 0
-            || row.unanalyzed_sink_sites != 0
+            || row.is_none_or(|row| {
+                row.status != "indexed"
+                    || !row.enumeration_complete
+                    || !row.causes.is_empty()
+                    || row.dynamic_calls != 0
+                    || row.unanalyzed_sink_sites != 0
+            })
             || local.peek().is_none()
             || local.any(|f| f.coverage != Coverage::Complete)
             || deep
@@ -97,6 +107,11 @@ pub(super) fn render(project: &ProjectReport, path: &RepoPath) -> Result<Option<
                 count.add(&finding.at);
             }
         }
+        if let Some(file) = shared {
+            for sink in &file.unmatched {
+                unknown.add(&sink.observation.at);
+            }
+        }
         if unknown.total + candidate.total + established.total > 0 {
             text = format!(
                 "coverage={} Unknown={} StaticCandidate={} EstablishedUnderModel={}",
@@ -105,11 +120,12 @@ pub(super) fn render(project: &ProjectReport, path: &RepoPath) -> Result<Option<
                 candidate.render(),
                 established.render()
             );
-        } else if !partial && row.sink_sites == 0 {
+        } else if !partial && row.is_some_and(|r| r.sink_sites == 0) {
             return Ok(None);
         }
     }
     if syntax.total > 0 {
+        let row = row.ok_or(())?;
         if text.is_empty() {
             text.push_str("coverage=partial");
         }
@@ -137,18 +153,60 @@ pub(super) fn render(project: &ProjectReport, path: &RepoPath) -> Result<Option<
 }
 
 #[test]
-fn brief_refuses_shared_route() {
-    let (plain, promoted) = crate::shared_fixture::promoted();
-    assert!(
-        promoted
-            .coverage()
-            .files
-            .iter()
-            .any(|file| file.path.as_str().ends_with(".py"))
+fn brief_counts_shared_route() {
+    use crate::shared_fixture::{Case, injected, promoted};
+    let mixed = injected(Case::Mixed);
+    let py = RepoPath::new("src/a.py").unwrap();
+    assert_eq!(render(&mixed,&py), Ok(Some(r#"coverage=partial Unknown=2@2:1 StaticCandidate=0 EstablishedUnderModel=1@1:1 "src/a.py""#.into())));
+    let ts = RepoPath::new("workflow.ts").unwrap();
+    let (_, project) = promoted();
+    let before = render(&project, &ts).unwrap().unwrap();
+    assert_eq!(
+        render(&project.with_shared(Default::default()), &ts),
+        Ok(Some(before))
     );
-    for file in &promoted.coverage().files {
-        let path = RepoPath::new(file.path.as_str()).unwrap();
-        assert!(matches!(render(&plain, &path), Ok(Some(_))), "{path:?}");
-        assert_eq!(render(&promoted, &path), Err(()));
-    }
+    assert_eq!(
+        render(&mixed, &ts),
+        render(&mixed.with_shared(Default::default()), &ts)
+    );
+}
+
+#[test]
+fn brief_shared_failure_refuses() {
+    use crate::shared_fixture::{Case, injected};
+    let failed = RepoPath::new("z.py").unwrap();
+    assert_eq!(render(&injected(Case::Failure), &failed), Err(()));
+    assert_eq!(render(&injected(Case::Mixed), &failed), Err(()));
+    // A failure must win even if a report with findings is attached.
+    let mixed = injected(Case::Mixed);
+    let mut files = std::collections::BTreeMap::new();
+    let template = mixed
+        .shared()
+        .first_key_value()
+        .unwrap()
+        .1
+        .report
+        .as_ref()
+        .unwrap();
+    let path = RepoPath::new("src/a.py").unwrap();
+    files.insert(
+        path.clone(),
+        veryn_core::report::project::SharedFile {
+            grammar: "python".into(),
+            report: Some(veryn_core::report::Report {
+                inputs: template.inputs.clone(),
+                obligations: vec![veryn_core::report::Finding {
+                    task: template.obligations[0].task.clone(),
+                    at: template.obligations[0].at.clone(),
+                    taints: Default::default(),
+                }],
+                functions: vec![],
+                coverage: Default::default(),
+                unknowns: Default::default(),
+            }),
+            unmatched: vec![],
+            failure: Some(veryn_core::report::project::SharedFailure::Compile),
+        },
+    );
+    assert_eq!(render(&mixed.with_shared(files), &path), Err(()));
 }

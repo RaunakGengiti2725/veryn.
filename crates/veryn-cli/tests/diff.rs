@@ -804,3 +804,88 @@ fn diff_usage() {
     assert!(lines.next().unwrap().starts_with("usage: veryn analyze "));
     assert!(lines.next().unwrap().starts_with("usage: veryn diff "));
 }
+
+fn expected_slices(name: &str) -> BTreeMap<String, Value> {
+    let bytes = fs::read(format!("{}/expected.json", fixture(name))).unwrap();
+    let report: Value = serde_json::from_slice(&bytes).unwrap();
+    report["obligations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| {
+            (
+                item["id"].as_str().unwrap().to_owned(),
+                item["slice_root"].clone(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn diff_side_slice_matches_report() {
+    for (base, head) in [
+        ("f03_alt_branch_join", "f03_twin"),
+        ("f06_rebind_cold_v1", "f06_rebind_cold_v2"),
+    ] {
+        let (doc, _) = json(&fixture(base), &fixture(head));
+        for (side, name) in [("base", base), ("head", head)] {
+            let expected = expected_slices(name);
+            let mut checked = 0;
+            for entry in doc["entries"].as_array().unwrap() {
+                if !entry[side].is_null() {
+                    let id = entry["id"].as_str().unwrap();
+                    assert_eq!(entry[side]["slice"], expected[id], "{name}: {id}");
+                    checked += 1;
+                }
+            }
+            assert!(checked > 0, "{name}");
+        }
+        if head == "f03_twin" {
+            let lost = only(&doc, "lost");
+            assert_eq!(lost["id"], ID);
+            assert_eq!(lost["head"]["slice"]["qualified_symbol"], "updateWorkspace");
+        }
+    }
+}
+
+#[test]
+fn diff_side_slice_null_side() {
+    let base = fixture("f03_alt_branch_join");
+    let head = fixture("u_parse_error_fatal");
+    for (from, to, class, absent, present) in [
+        (&base, &head, "removed", "head", "base"),
+        (&head, &base, "added", "base", "head"),
+    ] {
+        let (doc, _) = json(from, to);
+        assert_eq!(only(&doc, class)["id"], ID);
+        for entry in doc["entries"].as_array().unwrap() {
+            assert_eq!(entry.get(absent), Some(&Value::Null));
+            let slice = entry[present]["slice"].as_object().unwrap();
+            assert_eq!(slice.len(), 3);
+            for key in ["repo_path", "qualified_symbol", "disambiguator"] {
+                assert!(slice.contains_key(key), "{key}");
+            }
+        }
+    }
+}
+
+#[test]
+fn diff_side_slice_deterministic() {
+    let base = fixture("f03_alt_branch_join");
+    let head = fixture("f03_twin");
+    let run = |threads: &str| {
+        let out = veryn(&[
+            "diff",
+            &base,
+            &head,
+            "--format",
+            "json",
+            "--threads",
+            threads,
+        ]);
+        assert_eq!(code(&out), 3);
+        assert!(!out.stdout.is_empty());
+        out.stdout
+    };
+    assert_eq!(run("1"), run("4"));
+}
