@@ -1816,6 +1816,7 @@ fn descriptor(f: &FunctionIr) -> Sink {
             index: 0,
             field: None,
         },
+        opaque_sql: false,
     }
 }
 

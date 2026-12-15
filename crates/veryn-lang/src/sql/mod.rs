@@ -42,6 +42,8 @@ pub struct Parsed {
     // The statement is supported, takes no row lock, and calls or casts only
     // through the built-in lists.
     plain: bool,
+    // The statement is supported and calls or casts outside the built-in lists.
+    opaque: bool,
 }
 
 impl Parsed {
@@ -72,5 +74,13 @@ impl Parsed {
     /// unsupported.
     pub fn plain_read(&self) -> bool {
         self.kind == Kind::Select && self.joined.is_empty() && self.plain
+    }
+
+    /// Whether a supported statement of any kind calls a function or casts to
+    /// a type outside the built-in lists. Such a call can run user-defined
+    /// code that reads or writes other rows. A row lock does not count. False
+    /// for a statement key extraction rejects, which yields no binding.
+    pub fn opaque_call(&self) -> bool {
+        self.opaque
     }
 }

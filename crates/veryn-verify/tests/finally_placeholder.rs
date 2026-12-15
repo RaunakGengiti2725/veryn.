@@ -63,6 +63,7 @@ fn example(cleanup: bool) -> (FunctionIr, Vec<Sink>, Locations) {
                 index: 0,
                 field: None,
             },
+            opaque_sql: false,
         });
     }
     if cleanup {
