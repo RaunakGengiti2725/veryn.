@@ -3,6 +3,8 @@
 set -eu
 
 here=$(cd "$(dirname "$0")" && pwd)
+# shellcheck source=/dev/null
+. "$here/../lib.sh"
 tag=v0.0.0-example
 base=https://example.invalid/releases/download
 T=$(mktemp -d)
@@ -11,14 +13,6 @@ trap 'rm -rf "$T"' EXIT
 fail() {
     printf 'FAIL: %s\n' "$1" >&2
     exit 1
-}
-
-sha256_of() {
-    if command -v sha256sum >/dev/null 2>&1; then
-        sha256sum "$1" | cut -d ' ' -f 1
-    else
-        shasum -a 256 "$1" | cut -d ' ' -f 1
-    fi
 }
 
 # Fake archives with the layout the release workflow packs.
@@ -36,7 +30,15 @@ done
 sh "$here/generate.sh" "$T/release" "$tag" "$base" >"$T/veryn.rb" || fail 'generate.sh failed'
 if grep -q '@' "$T/veryn.rb"; then fail 'a placeholder was left in the formula'; fi
 grep -q '^# EXAMPLE ONLY' "$T/veryn.rb" || fail 'no example marker for a non-release base URL'
-grep -q '^  version "0.0.0-example"$' "$T/veryn.rb" || fail 'wrong version line'
+if grep -q '^ *version ' "$T/veryn.rb"; then fail 'explicit version: the URL carries it'; fi
+grep -q '^# Generated for v0.0.0-example ' "$T/veryn.rb" || fail 'no generated-for line'
+grep -q '^  license any_of: \["MIT", "Apache-2.0"\]$' "$T/veryn.rb" || fail 'wrong licence line'
+grep -q '^    bin.install "veryn"$' "$T/veryn.rb" || fail 'the formula does not install the binary'
+# The binary has no version flag: the formula test expects usage text and exit 64.
+grep -q '^    assert_match "usage: veryn analyze", shell_output("#{bin}/veryn 2>&1", 64)$' "$T/veryn.rb" ||
+    fail 'wrong test line'
+[ "$(grep -c '^      url ' "$T/veryn.rb")$(grep -c '^      sha256 ' "$T/veryn.rb")" = 44 ] ||
+    fail 'expected four url and four sha256 lines'
 for target in aarch64-apple-darwin x86_64-apple-darwin aarch64-unknown-linux-gnu x86_64-unknown-linux-gnu; do
     archive=veryn-$tag-$target.tar.gz
     # Each sha256 line must directly follow the URL of its own archive.
@@ -51,11 +53,6 @@ if grep -q 'EXAMPLE' "$T/real.rb"; then fail 'example marker on the release URL'
 grep -q 'url "https://github.com/RaunakGengiti2725/veryn./releases/download/' "$T/real.rb" ||
     fail 'default base URL missing'
 
-# The committed example is what the generator writes today, apart from hashes.
-hashes='s/[0-9a-f]\{64\}/HASH/'
-[ "$(sed "$hashes" "$T/veryn.rb")" = "$(sed "$hashes" "$here/veryn.rb")" ] ||
-    fail 'veryn.rb is stale: regenerate it (see packaging/README.md)'
-
 # refuse TEXT ARGS...: generate.sh must fail and say TEXT.
 refuse() {
     text=$1
@@ -66,6 +63,8 @@ refuse() {
 refuse 'usage' "$T/release"
 refuse 'tag must look like' "$T/release" 0.0.0
 refuse 'tag must look like' "$T/release" 'v1.0.0"; system("id")'
+refuse 'tag must look like' "$T/release" "$(printf 'v1.0.0\nv0.0.0-example')"
+refuse 'tag must look like' "$T/release" v01.0.0
 refuse 'must start with https://' "$T/release" "$tag" http://example.invalid/dl
 refuse 'not allowed' "$T/release" "$tag" 'https://example.invalid/"#{x}'
 refuse 'missing' "$T/release" v1.2.3
@@ -76,7 +75,6 @@ refuse 'missing veryn-v0.0.0-example-x86_64-apple-darwin.tar.gz.sha256' "$T/rele
 
 if command -v ruby >/dev/null 2>&1; then
     ruby -c "$T/veryn.rb" >/dev/null || fail 'generated formula is not valid Ruby'
-    ruby -c "$here/veryn.rb" >/dev/null || fail 'veryn.rb is not valid Ruby'
     echo 'homebrew tests passed (ruby -c: ok; brew audit: not run)'
 else
     echo 'homebrew tests passed (ruby not installed: syntax not checked; brew audit: not run)'

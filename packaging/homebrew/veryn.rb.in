@@ -1,7 +1,6 @@
 class Veryn < Formula
   desc "Reports which authorization checks a code change can still establish"
   homepage "https://github.com/RaunakGengiti2725/veryn."
-  version "@VERSION@"
   license any_of: ["MIT", "Apache-2.0"]
 
   on_macos do

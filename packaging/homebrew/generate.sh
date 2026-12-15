@@ -12,6 +12,10 @@
 # match its .sha256 file.
 set -eu
 
+here=$(cd "$(dirname "$0")" && pwd)
+# shellcheck source=/dev/null
+. "$here/../lib.sh"
+
 RELEASES='https://github.com/RaunakGengiti2725/veryn./releases/download'
 TARGETS='aarch64-apple-darwin x86_64-apple-darwin aarch64-unknown-linux-gnu x86_64-unknown-linux-gnu'
 
@@ -20,24 +24,17 @@ die() {
     exit "$1"
 }
 
-sha256_of() {
-    if command -v sha256sum >/dev/null 2>&1; then
-        sha256sum "$1" | cut -d ' ' -f 1
-    elif command -v shasum >/dev/null 2>&1; then
-        shasum -a 256 "$1" | cut -d ' ' -f 1
-    else
-        die 5 'need sha256sum or shasum'
-    fi
-}
-
 [ $# -eq 2 ] || [ $# -eq 3 ] || die 2 'usage: generate.sh RELEASE_DIR TAG [BASE_URL]'
 dir=$1
 tag=$2
 base=${3:-$RELEASES}
 
 # TAG and BASE_URL are pasted into the formula: accept only plain values.
+# The tag pattern is the one install/install.sh accepts.
 case $tag in *[!0-9A-Za-z.-]*) die 2 'the tag must look like v1.2.3' ;; esac
-printf '%s\n' "$tag" | grep -Eqx 'v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*)?' ||
+[ "${#tag}" -le 64 ] || die 2 'the tag must look like v1.2.3'
+n='(0|[1-9][0-9]*)'
+printf '%s\n' "$tag" | grep -Eqx "v$n\.$n\.$n(-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*)?" ||
     die 2 'the tag must look like v1.2.3'
 case $base in
 *[!0-9A-Za-z._~:/%-]*) die 2 'the base URL has characters that are not allowed' ;;
@@ -45,8 +42,7 @@ https://?*) ;;
 *) die 2 'the base URL must start with https://' ;;
 esac
 
-template=$(dirname "$0")/veryn.rb.in
-set -- -e "s|@VERSION@|${tag#v}|g" -e "s|@TAG@|$tag|g" -e "s|@BASE@|${base%/}|g"
+set -- -e "s|@TAG@|$tag|g" -e "s|@BASE@|${base%/}|g"
 for target in $TARGETS; do
     archive=veryn-$tag-$target.tar.gz
     [ -f "$dir/$archive" ] || die 5 "missing $archive"
@@ -61,4 +57,4 @@ printf '# Generated for %s by packaging/homebrew/generate.sh. Edit veryn.rb.in, 
 if [ "${base%/}" != "$RELEASES" ]; then
     printf '# EXAMPLE ONLY: the URLs below are not the project release page. Do not install.\n'
 fi
-sed "$@" "$template"
+sed "$@" "$here/veryn.rb.in"
