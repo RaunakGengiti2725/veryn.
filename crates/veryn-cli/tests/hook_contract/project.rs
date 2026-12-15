@@ -96,7 +96,19 @@ pub(super) fn brief(project: &ProjectReport, path: &RepoPath) -> Result<Option<V
         .unwrap()
         .replace('\u{85}', "\\u0085")
         .replace('\u{2028}', "\\u2028")
-        .replace('\u{2029}', "\\u2029");
+        .replace('\u{2029}', "\\u2029")
+        .replace('\u{61c}', "\\u061c")
+        .replace('\u{200e}', "\\u200e")
+        .replace('\u{200f}', "\\u200f")
+        .replace('\u{202a}', "\\u202a")
+        .replace('\u{202b}', "\\u202b")
+        .replace('\u{202c}', "\\u202c")
+        .replace('\u{202d}', "\\u202d")
+        .replace('\u{202e}', "\\u202e")
+        .replace('\u{2066}', "\\u2066")
+        .replace('\u{2067}', "\\u2067")
+        .replace('\u{2068}', "\\u2068")
+        .replace('\u{2069}', "\\u2069");
     if text.len() + 1 + label.len() <= 400 {
         text.push(' ');
         text.push_str(&label);
@@ -491,13 +503,13 @@ fn project_event_bytes() {
         edit(&overlap(&path), &path),
         Outcome::Brief(overlap_fields.into_bytes())
     );
-    let name = "a:\"雪\n\r\t\u{85}\u{2028}\u{2029}.ts";
+    let name = "a:\"雪\n\r\t\u{85}\u{2028}\u{2029}\u{202e}\u{2066}.ts";
     let short = format!("{}{}.ts", "x".repeat(400 - ONE.len() - 9), "雪");
     let long = format!("a{short}");
     for (path, want) in [
         (
             name,
-            format!(r#"{ONE} "a:\"雪\n\r\t\u0085\u2028\u2029.ts""#),
+            format!(r#"{ONE} "a:\"雪\n\r\t\u0085\u2028\u2029\u202e\u2066.ts""#),
         ),
         (&short, format!("{ONE} \"{short}\"")),
         (&long, ONE.to_owned()),
