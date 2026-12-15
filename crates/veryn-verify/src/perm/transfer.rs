@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use veryn_core::fact::{InvalidationKind, MayEffectMask};
-use veryn_core::id::SiteKey;
+use veryn_core::id::{SemanticKey, SiteKey};
 use veryn_core::ir::{
     AllocKind, BlockId, Callee, ConstValue, Field, FunctionIr, Instr, InstrRef, Operand, Point,
     Terminator, UnsupportedReason,
@@ -90,7 +90,11 @@ impl CallClass<'_> {
 }
 
 /// Only an exact import binding and member path can select a policy rule.
-pub struct CallModel<'a>(BTreeMap<Callee, CallClass<'a>>);
+pub struct CallModel<'a> {
+    rules: BTreeMap<Callee, CallClass<'a>>,
+    /// Says which closures are inert. Without it none is.
+    summaries: Option<&'a Summaries>,
+}
 
 impl<'a> CallModel<'a> {
     pub fn new(policy: &'a Policy) -> Self {
@@ -118,15 +122,19 @@ impl<'a> CallModel<'a> {
         for rule in policy.non_guards() {
             add(&rule.callee, CallClass::NonGuard(rule));
         }
-        Self(rules)
+        Self {
+            rules,
+            summaries: None,
+        }
     }
 
     /// Policy rules always win over a helper summary.
     pub fn with_summaries(policy: &'a Policy, summaries: &'a Summaries) -> Self {
         let mut model = Self::new(policy);
+        model.summaries = Some(summaries);
         for (callee, summary) in summaries.iter() {
             model
-                .0
+                .rules
                 .entry(callee.clone())
                 .or_insert(CallClass::Summary(summary));
         }
@@ -134,20 +142,32 @@ impl<'a> CallModel<'a> {
     }
 
     pub fn classify(&self, callee: &Callee) -> CallClass<'a> {
-        self.0.get(callee).copied().unwrap_or(CallClass::Opaque)
+        self.rules.get(callee).copied().unwrap_or(CallClass::Opaque)
     }
 
     /// An independent summary over reachable calls. A SQL rule can describe
     /// multiple possible operations; no statement parsing is needed here.
-    pub(crate) fn effects(&self, function: &FunctionIr, cfg: &vn::Cfg) -> MayEffectMask {
-        cfg.rpo()
+    pub(crate) fn effects(&self, function: &FunctionIr, vn: &ValueNumbering) -> MayEffectMask {
+        vn.cfg()
+            .rpo()
             .iter()
-            .flat_map(|id| function.blocks()[id.index()].instrs())
-            .fold(MayEffectMask::default(), |mask, instr| {
+            .flat_map(|&block| {
+                let instrs = function.blocks()[block.index()].instrs();
+                (0u32..)
+                    .zip(instrs)
+                    .map(move |(index, instr)| (InstrRef { block, index }, instr))
+            })
+            .fold(MayEffectMask::default(), |mask, (at, instr)| {
                 let Instr::Call { callee, .. } = instr else {
                     return mask;
                 };
-                mask | self.classify(callee).mask()
+                let mask = mask | self.classify(callee).mask();
+                // A trusted call that can run a closure runs unknown code.
+                if vn.instr(at).is_some_and(|events| events.opaque_call) {
+                    mask | MayEffectMask::OPAQUE_CALL
+                } else {
+                    mask
+                }
             })
     }
 }
@@ -155,6 +175,11 @@ impl<'a> CallModel<'a> {
 impl vn::CallModel for CallModel<'_> {
     fn effect(&self, callee: &Callee, _: &SiteKey) -> CallEffect {
         self.classify(callee).effect()
+    }
+
+    fn is_inert(&self, closure: &SemanticKey) -> bool {
+        self.summaries
+            .is_some_and(|summaries| summaries.is_inert(closure))
     }
 
     fn returns_row(&self, callee: &Callee) -> bool {
@@ -697,7 +722,8 @@ impl Transfer<'_> {
                         .unsupported
                         .append(&mut generated.unsupported);
                 }
-                let generated = generated.facts;
+                let mut generated = generated.facts;
+                self.run_callbacks(&mut generated, at);
                 let Some(when) = When::for_guard(guard.kind) else {
                     return flow.establish(generated);
                 };
@@ -769,6 +795,7 @@ impl Transfer<'_> {
                 BTreeMap::from([(super::OriginKey::Guard(site.clone()), triggers.clone())]),
             );
         }
+        self.run_callbacks(&mut generated, at);
         if generated.is_empty() {
             return;
         }
@@ -777,6 +804,19 @@ impl Transfer<'_> {
         } else {
             flow.pending.insert((dst, When::Await), generated);
         }
+    }
+
+    /// A trusted call that was given a closure may run it after its own check. The
+    /// call's facts are therefore established first, and then its own events apply
+    /// to them, also to facts that only a later await delivers.
+    fn run_callbacks(&self, generated: &mut Facts, at: InstrRef) {
+        let Some(events) = self.vn.instr(at).filter(|events| events.opaque_call) else {
+            return;
+        };
+        generated.retain(|fact, origins| {
+            origins.retain(|_, triggers| !killed(self.vn, events, fact, triggers));
+            !origins.is_empty()
+        });
     }
 
     fn instantiate(

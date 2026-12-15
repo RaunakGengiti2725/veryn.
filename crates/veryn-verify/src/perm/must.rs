@@ -318,7 +318,7 @@ pub(crate) fn with_principal(
             .or_default()
             .insert((*base, field.clone()), id);
     }
-    let effects = transfer.calls.effects(function, cfg);
+    let effects = transfer.calls.effects(function, &values);
     Ok(Analysis {
         values,
         before,
