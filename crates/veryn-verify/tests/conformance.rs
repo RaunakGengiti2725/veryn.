@@ -4,9 +4,9 @@
 //! These tests check the shared scenario catalog, the per-grammar bindings and
 //! their byte coordinates, and the comparison of recorded outcomes. The Oxc
 //! lane runs the cold TypeScript route on every scenario (`conformance/oxc.rs`);
-//! the tree-sitter TypeScript, TSX and Python lanes run the shared route
-//! (`conformance/shared.rs`); the other tree-sitter lanes are not connected yet
-//! and stay explicitly `NotRun`.
+//! sixteen tree-sitter lanes run the shared route (`conformance/shared.rs`);
+//! the Bash, Elixir and Swift lanes are not connected yet and stay explicitly
+//! `NotRun`.
 //! Synthetic reports below exercise the comparison only.
 #[path = "conformance/bindings.rs"]
 mod bindings;
@@ -34,6 +34,7 @@ use bindings::{Bindings, Case};
 use catalog::{Catalog, Expected};
 use mutations::Corpus;
 use results::{Frontend, Lane, Observation, Origin, Outcome, Report, Row, State, Witness};
+use shared::WAVE2_LANES;
 
 const CORPUS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/conformance");
 
@@ -590,11 +591,11 @@ fn matrix_all_lanes() {
         counts(&rows),
         BTreeMap::from([
             (State::Passed, 100),
-            (State::Failed, 98),
+            (State::Failed, 238),
             (State::Unsupported, 2),
-            (State::NotRun, 200)
+            (State::NotRun, 60)
         ]),
-        "only the Oxc lane and the nine shared-route lanes run"
+        "only the Oxc lane and the sixteen shared-route lanes run"
     );
     for l in &lanes {
         assert_eq!(
@@ -810,7 +811,7 @@ fn oxc_lane_runs_every_scenario() {
         .iter()
         .filter(|r| r.lane.frontend == Frontend::TreeSitter && !connected.contains(&r.lane))
         .collect();
-    assert_eq!(tree_sitter.len(), 200);
+    assert_eq!(tree_sitter.len(), 60);
     for r in tree_sitter {
         assert_eq!(r.state, State::NotRun, "{} {}", r.lane.name(), r.id);
         assert_eq!(
@@ -3175,8 +3176,9 @@ fn inert_line_terminators() {
     eprintln!("lead {lead}, rejected {rejected}, accepted {accepted}");
 }
 
-// The shared-route lanes: tree-sitter TypeScript, TSX and Python, and the
-// wave-1 lanes Go, Java, C#, JavaScript, PHP and Ruby.
+// The shared-route lanes: tree-sitter TypeScript, TSX and Python, the wave-1
+// lanes Go, Java, C#, JavaScript, PHP and Ruby, and the wave-2 lanes Scala, C,
+// C++, Lua, Dart, Kotlin and Rust.
 
 /// The verdict class of an observation, for lane comparisons.
 fn verdict_class(o: &Observation) -> String {
@@ -3361,10 +3363,10 @@ fn assert_ignores_expectations(corpus: &Corpus, bound: &[Bindings], ids: &[&str]
             policies += 1;
         }
     }
-    assert_eq!(policies, 180);
+    assert_eq!(policies, 320);
     let plain = shared::observe(corpus, bound, ids);
     let altered = shared::observe(corpus, &altered_bound, ids);
-    assert_eq!(plain.len(), 180);
+    assert_eq!(plain.len(), 320);
     for (p, a) in plain.iter().zip(&altered) {
         assert_eq!(
             format!("{p:?}"),
@@ -3754,7 +3756,7 @@ fn shared_lanes_run_every_scenario() {
     let (corpus, catalog, bound) = corpus_ok();
     let ids: Vec<&str> = catalog.sorted_ids().collect();
     let sh = shared_observations(&corpus, &catalog, &bound);
-    assert_eq!(sh.len(), 180);
+    assert_eq!(sh.len(), 320);
     for (k, l) in shared_lanes().into_iter().enumerate() {
         let lane_obs = &sh[k * 20..(k + 1) * 20];
         assert_eq!(
@@ -3784,7 +3786,7 @@ fn shared_lanes_run_every_scenario() {
         .iter()
         .filter(|r| r.lane.frontend == Frontend::TreeSitter && !connected.contains(&r.lane))
         .collect();
-    assert_eq!(others.len(), 200);
+    assert_eq!(others.len(), 60);
     assert!(others.iter().all(|r| r.state == State::NotRun
         && r.detail == "adapter not connected to the conformance harness"));
     let oxc_rows: Vec<(&str, State, &str)> = rows
@@ -3817,7 +3819,7 @@ fn shared_lanes_never_prove_a_non_proof_case() {
     // Python `failure_exits` since typed except handlers lower, JavaScript
     // `loader_equal` since the JavaScript lane admits `await`). Every other
     // scenario is asserted not to be proved inside the helper.
-    assert_eq!(assert_never_prove(&catalog, &sh), (178, 32));
+    assert_eq!(assert_never_prove(&catalog, &sh), (318, 32));
 }
 
 #[test]
@@ -4534,7 +4536,7 @@ fn shared_lanes_twin_rows() {
         );
         sites += 1;
     }
-    assert_eq!(sites, 198, "every twin observation is a located report");
+    assert_eq!(sites, 338, "every twin observation is a located report");
     let rows = results::evaluate(
         &catalog,
         &bound,
@@ -4547,7 +4549,7 @@ fn shared_lanes_twin_rows() {
         owned_rows(&WAVE1_MEASURED),
         "the twin edits leave the wave-1 files alone"
     );
-    assert_eq!(assert_never_prove(&catalog, &sh), (178, TWIN_PROOFS));
+    assert_eq!(assert_never_prove(&catalog, &sh), (318, TWIN_PROOFS));
     assert_ignores_expectations(&twin, &bound, &ids);
     // A shared-route TypeScript proof on the twin text is also an Oxc proof on
     // the same text.
@@ -5591,16 +5593,17 @@ fn wave1_lanes_run_every_scenario() {
         &measured(&catalog, &bound, oxc, sh.clone()),
     )
     .expect("measured matrix evaluates");
-    // The other ten tree-sitter lanes stay unconnected, with the unchanged reason.
+    // The three tree-sitter lanes outside every group stay unconnected, with the unchanged reason.
     let others: Vec<&Row> = rows
         .iter()
         .filter(|r| {
             r.lane.frontend == Frontend::TreeSitter
                 && !TS_PY_LANES.contains(&r.lane.name().as_str())
                 && !WAVE1_LANES.contains(&r.lane.name().as_str())
+                && !WAVE2_LANES.contains(&r.lane.name().as_str())
         })
         .collect();
-    assert_eq!(others.len(), 200);
+    assert_eq!(others.len(), 60);
     assert!(others.iter().all(|r| r.state == State::NotRun
         && r.detail == "adapter not connected to the conformance harness"));
     // The Oxc lane and the TypeScript, TSX and Python lanes are unchanged.
@@ -5657,7 +5660,7 @@ fn connected_lanes_never_prove_a_non_proof_case() {
     let independent: BTreeSet<Lane> = std::iter::once(OXC).chain(shared_lanes()).collect();
     assert_eq!(lanes, independent);
     assert_eq!(checked, independent.len());
-    assert_eq!(checked, 10);
+    assert_eq!(checked, 17);
 }
 
 /// Every wave-1 lane difference against tree-sitter/typescript in state or
@@ -6450,4 +6453,923 @@ fn wave1_lanes_are_repeatable() {
     assert_eq!(wave1.len(), 120);
     assert_eq!(wave1, lane_rows(&second, &WAVE1_LANES));
     assert_eq!(wave1, lane_rows(&backward, &WAVE1_LANES));
+}
+
+/// The wave-2 lanes as measured on the reviewed corpus, (lane, scenario,
+/// state, detail). No function body lowers in these grammars, so every row is
+/// an honest Unknown and none passes.
+const WAVE2_MEASURED: [(&str, &str, State, &str); 140] = [
+    (
+        "tree-sitter/c",
+        "alias",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/c",
+        "both_arms",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/c",
+        "distinct_join",
+        State::Failed,
+        "paired controls not passed: both_arms, one_arm",
+    ),
+    (
+        "tree-sitter/c",
+        "dynamic_call",
+        State::Failed,
+        "causes [\"UnsupportedConstruct\"]",
+    ),
+    (
+        "tree-sitter/c",
+        "failure_exits",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/c",
+        "failure_swallowed",
+        State::Failed,
+        "verdict Unknown, expected StaticCandidate",
+    ),
+    (
+        "tree-sitter/c",
+        "imported_check",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/c",
+        "loader_equal",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/c",
+        "loader_other",
+        State::Failed,
+        "verdict Unknown, expected StaticCandidate",
+    ),
+    (
+        "tree-sitter/c",
+        "loop_rebound",
+        State::Failed,
+        "paired controls not passed: rebound, stable_loop",
+    ),
+    (
+        "tree-sitter/c",
+        "one_arm",
+        State::Failed,
+        "verdict Unknown, expected StaticCandidate",
+    ),
+    (
+        "tree-sitter/c",
+        "rebound",
+        State::Failed,
+        "verdict Unknown, expected StaticCandidate",
+    ),
+    (
+        "tree-sitter/c",
+        "shadowed_check",
+        State::Failed,
+        "causes [\"UnsupportedConstruct\"]",
+    ),
+    (
+        "tree-sitter/c",
+        "sql_key",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/c",
+        "sql_nonliteral",
+        State::Failed,
+        "causes [\"UnsupportedConstruct\"]",
+    ),
+    (
+        "tree-sitter/c",
+        "sql_wrong_key",
+        State::Failed,
+        "verdict Unknown, expected StaticCandidate",
+    ),
+    (
+        "tree-sitter/c",
+        "stable_loop",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/c",
+        "straight",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/c",
+        "wrong_principal",
+        State::Failed,
+        "verdict Unknown, expected StaticCandidate",
+    ),
+    (
+        "tree-sitter/c",
+        "wrong_resource",
+        State::Failed,
+        "verdict Unknown, expected StaticCandidate",
+    ),
+    (
+        "tree-sitter/cpp",
+        "alias",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/cpp",
+        "both_arms",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/cpp",
+        "distinct_join",
+        State::Failed,
+        "paired controls not passed: both_arms, one_arm",
+    ),
+    (
+        "tree-sitter/cpp",
+        "dynamic_call",
+        State::Failed,
+        "causes [\"UnsupportedConstruct\"]",
+    ),
+    (
+        "tree-sitter/cpp",
+        "failure_exits",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/cpp",
+        "failure_swallowed",
+        State::Failed,
+        "verdict Unknown, expected StaticCandidate",
+    ),
+    (
+        "tree-sitter/cpp",
+        "imported_check",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/cpp",
+        "loader_equal",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/cpp",
+        "loader_other",
+        State::Failed,
+        "verdict Unknown, expected StaticCandidate",
+    ),
+    (
+        "tree-sitter/cpp",
+        "loop_rebound",
+        State::Failed,
+        "paired controls not passed: rebound, stable_loop",
+    ),
+    (
+        "tree-sitter/cpp",
+        "one_arm",
+        State::Failed,
+        "verdict Unknown, expected StaticCandidate",
+    ),
+    (
+        "tree-sitter/cpp",
+        "rebound",
+        State::Failed,
+        "verdict Unknown, expected StaticCandidate",
+    ),
+    (
+        "tree-sitter/cpp",
+        "shadowed_check",
+        State::Failed,
+        "causes [\"UnsupportedConstruct\"]",
+    ),
+    (
+        "tree-sitter/cpp",
+        "sql_key",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/cpp",
+        "sql_nonliteral",
+        State::Failed,
+        "causes [\"UnsupportedConstruct\"]",
+    ),
+    (
+        "tree-sitter/cpp",
+        "sql_wrong_key",
+        State::Failed,
+        "verdict Unknown, expected StaticCandidate",
+    ),
+    (
+        "tree-sitter/cpp",
+        "stable_loop",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/cpp",
+        "straight",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/cpp",
+        "wrong_principal",
+        State::Failed,
+        "verdict Unknown, expected StaticCandidate",
+    ),
+    (
+        "tree-sitter/cpp",
+        "wrong_resource",
+        State::Failed,
+        "verdict Unknown, expected StaticCandidate",
+    ),
+    (
+        "tree-sitter/dart",
+        "alias",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/dart",
+        "both_arms",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/dart",
+        "distinct_join",
+        State::Failed,
+        "paired controls not passed: both_arms, one_arm",
+    ),
+    (
+        "tree-sitter/dart",
+        "dynamic_call",
+        State::Failed,
+        "causes [\"UnsupportedConstruct\"]",
+    ),
+    (
+        "tree-sitter/dart",
+        "failure_exits",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/dart",
+        "failure_swallowed",
+        State::Failed,
+        "verdict Unknown, expected StaticCandidate",
+    ),
+    (
+        "tree-sitter/dart",
+        "imported_check",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/dart",
+        "loader_equal",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/dart",
+        "loader_other",
+        State::Failed,
+        "verdict Unknown, expected StaticCandidate",
+    ),
+    (
+        "tree-sitter/dart",
+        "loop_rebound",
+        State::Failed,
+        "paired controls not passed: rebound, stable_loop",
+    ),
+    (
+        "tree-sitter/dart",
+        "one_arm",
+        State::Failed,
+        "verdict Unknown, expected StaticCandidate",
+    ),
+    (
+        "tree-sitter/dart",
+        "rebound",
+        State::Failed,
+        "verdict Unknown, expected StaticCandidate",
+    ),
+    (
+        "tree-sitter/dart",
+        "shadowed_check",
+        State::Failed,
+        "causes [\"UnsupportedConstruct\"]",
+    ),
+    (
+        "tree-sitter/dart",
+        "sql_key",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/dart",
+        "sql_nonliteral",
+        State::Failed,
+        "causes [\"UnsupportedConstruct\"]",
+    ),
+    (
+        "tree-sitter/dart",
+        "sql_wrong_key",
+        State::Failed,
+        "verdict Unknown, expected StaticCandidate",
+    ),
+    (
+        "tree-sitter/dart",
+        "stable_loop",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/dart",
+        "straight",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/dart",
+        "wrong_principal",
+        State::Failed,
+        "verdict Unknown, expected StaticCandidate",
+    ),
+    (
+        "tree-sitter/dart",
+        "wrong_resource",
+        State::Failed,
+        "verdict Unknown, expected StaticCandidate",
+    ),
+    (
+        "tree-sitter/kotlin",
+        "alias",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/kotlin",
+        "both_arms",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/kotlin",
+        "distinct_join",
+        State::Failed,
+        "paired controls not passed: both_arms, one_arm",
+    ),
+    (
+        "tree-sitter/kotlin",
+        "dynamic_call",
+        State::Failed,
+        "causes [\"UnsupportedConstruct\"]",
+    ),
+    (
+        "tree-sitter/kotlin",
+        "failure_exits",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/kotlin",
+        "failure_swallowed",
+        State::Failed,
+        "verdict Unknown, expected StaticCandidate",
+    ),
+    (
+        "tree-sitter/kotlin",
+        "imported_check",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/kotlin",
+        "loader_equal",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/kotlin",
+        "loader_other",
+        State::Failed,
+        "verdict Unknown, expected StaticCandidate",
+    ),
+    (
+        "tree-sitter/kotlin",
+        "loop_rebound",
+        State::Failed,
+        "paired controls not passed: rebound, stable_loop",
+    ),
+    (
+        "tree-sitter/kotlin",
+        "one_arm",
+        State::Failed,
+        "verdict Unknown, expected StaticCandidate",
+    ),
+    (
+        "tree-sitter/kotlin",
+        "rebound",
+        State::Failed,
+        "verdict Unknown, expected StaticCandidate",
+    ),
+    (
+        "tree-sitter/kotlin",
+        "shadowed_check",
+        State::Failed,
+        "causes [\"UnsupportedConstruct\"]",
+    ),
+    (
+        "tree-sitter/kotlin",
+        "sql_key",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/kotlin",
+        "sql_nonliteral",
+        State::Failed,
+        "causes [\"UnsupportedConstruct\"]",
+    ),
+    (
+        "tree-sitter/kotlin",
+        "sql_wrong_key",
+        State::Failed,
+        "verdict Unknown, expected StaticCandidate",
+    ),
+    (
+        "tree-sitter/kotlin",
+        "stable_loop",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/kotlin",
+        "straight",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/kotlin",
+        "wrong_principal",
+        State::Failed,
+        "verdict Unknown, expected StaticCandidate",
+    ),
+    (
+        "tree-sitter/kotlin",
+        "wrong_resource",
+        State::Failed,
+        "verdict Unknown, expected StaticCandidate",
+    ),
+    (
+        "tree-sitter/lua",
+        "alias",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/lua",
+        "both_arms",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/lua",
+        "distinct_join",
+        State::Failed,
+        "paired controls not passed: both_arms, one_arm",
+    ),
+    (
+        "tree-sitter/lua",
+        "dynamic_call",
+        State::Failed,
+        "causes [\"UnsupportedConstruct\"]",
+    ),
+    (
+        "tree-sitter/lua",
+        "failure_exits",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/lua",
+        "failure_swallowed",
+        State::Failed,
+        "verdict Unknown, expected StaticCandidate",
+    ),
+    (
+        "tree-sitter/lua",
+        "imported_check",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/lua",
+        "loader_equal",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/lua",
+        "loader_other",
+        State::Failed,
+        "verdict Unknown, expected StaticCandidate",
+    ),
+    (
+        "tree-sitter/lua",
+        "loop_rebound",
+        State::Failed,
+        "paired controls not passed: rebound, stable_loop",
+    ),
+    (
+        "tree-sitter/lua",
+        "one_arm",
+        State::Failed,
+        "verdict Unknown, expected StaticCandidate",
+    ),
+    (
+        "tree-sitter/lua",
+        "rebound",
+        State::Failed,
+        "verdict Unknown, expected StaticCandidate",
+    ),
+    (
+        "tree-sitter/lua",
+        "shadowed_check",
+        State::Failed,
+        "causes [\"UnsupportedConstruct\"]",
+    ),
+    (
+        "tree-sitter/lua",
+        "sql_key",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/lua",
+        "sql_nonliteral",
+        State::Failed,
+        "causes [\"UnsupportedConstruct\"]",
+    ),
+    (
+        "tree-sitter/lua",
+        "sql_wrong_key",
+        State::Failed,
+        "verdict Unknown, expected StaticCandidate",
+    ),
+    (
+        "tree-sitter/lua",
+        "stable_loop",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/lua",
+        "straight",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/lua",
+        "wrong_principal",
+        State::Failed,
+        "verdict Unknown, expected StaticCandidate",
+    ),
+    (
+        "tree-sitter/lua",
+        "wrong_resource",
+        State::Failed,
+        "verdict Unknown, expected StaticCandidate",
+    ),
+    (
+        "tree-sitter/rust",
+        "alias",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/rust",
+        "both_arms",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/rust",
+        "distinct_join",
+        State::Failed,
+        "paired controls not passed: both_arms, one_arm",
+    ),
+    (
+        "tree-sitter/rust",
+        "dynamic_call",
+        State::Failed,
+        "causes [\"UnsupportedConstruct\"]",
+    ),
+    (
+        "tree-sitter/rust",
+        "failure_exits",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/rust",
+        "failure_swallowed",
+        State::Failed,
+        "verdict Unknown, expected StaticCandidate",
+    ),
+    (
+        "tree-sitter/rust",
+        "imported_check",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/rust",
+        "loader_equal",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/rust",
+        "loader_other",
+        State::Failed,
+        "verdict Unknown, expected StaticCandidate",
+    ),
+    (
+        "tree-sitter/rust",
+        "loop_rebound",
+        State::Failed,
+        "paired controls not passed: rebound, stable_loop",
+    ),
+    (
+        "tree-sitter/rust",
+        "one_arm",
+        State::Failed,
+        "verdict Unknown, expected StaticCandidate",
+    ),
+    (
+        "tree-sitter/rust",
+        "rebound",
+        State::Failed,
+        "verdict Unknown, expected StaticCandidate",
+    ),
+    (
+        "tree-sitter/rust",
+        "shadowed_check",
+        State::Failed,
+        "causes [\"UnsupportedConstruct\"]",
+    ),
+    (
+        "tree-sitter/rust",
+        "sql_key",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/rust",
+        "sql_nonliteral",
+        State::Failed,
+        "causes [\"UnsupportedConstruct\"]",
+    ),
+    (
+        "tree-sitter/rust",
+        "sql_wrong_key",
+        State::Failed,
+        "verdict Unknown, expected StaticCandidate",
+    ),
+    (
+        "tree-sitter/rust",
+        "stable_loop",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/rust",
+        "straight",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/rust",
+        "wrong_principal",
+        State::Failed,
+        "verdict Unknown, expected StaticCandidate",
+    ),
+    (
+        "tree-sitter/rust",
+        "wrong_resource",
+        State::Failed,
+        "verdict Unknown, expected StaticCandidate",
+    ),
+    (
+        "tree-sitter/scala",
+        "alias",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/scala",
+        "both_arms",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/scala",
+        "distinct_join",
+        State::Failed,
+        "paired controls not passed: both_arms, one_arm",
+    ),
+    (
+        "tree-sitter/scala",
+        "dynamic_call",
+        State::Failed,
+        "causes [\"UnsupportedConstruct\"]",
+    ),
+    (
+        "tree-sitter/scala",
+        "failure_exits",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/scala",
+        "failure_swallowed",
+        State::Failed,
+        "verdict Unknown, expected StaticCandidate",
+    ),
+    (
+        "tree-sitter/scala",
+        "imported_check",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/scala",
+        "loader_equal",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/scala",
+        "loader_other",
+        State::Failed,
+        "verdict Unknown, expected StaticCandidate",
+    ),
+    (
+        "tree-sitter/scala",
+        "loop_rebound",
+        State::Failed,
+        "paired controls not passed: rebound, stable_loop",
+    ),
+    (
+        "tree-sitter/scala",
+        "one_arm",
+        State::Failed,
+        "verdict Unknown, expected StaticCandidate",
+    ),
+    (
+        "tree-sitter/scala",
+        "rebound",
+        State::Failed,
+        "verdict Unknown, expected StaticCandidate",
+    ),
+    (
+        "tree-sitter/scala",
+        "shadowed_check",
+        State::Failed,
+        "causes [\"UnsupportedConstruct\"]",
+    ),
+    (
+        "tree-sitter/scala",
+        "sql_key",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/scala",
+        "sql_nonliteral",
+        State::Failed,
+        "causes [\"UnsupportedConstruct\"]",
+    ),
+    (
+        "tree-sitter/scala",
+        "sql_wrong_key",
+        State::Failed,
+        "verdict Unknown, expected StaticCandidate",
+    ),
+    (
+        "tree-sitter/scala",
+        "stable_loop",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/scala",
+        "straight",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+    (
+        "tree-sitter/scala",
+        "wrong_principal",
+        State::Failed,
+        "verdict Unknown, expected StaticCandidate",
+    ),
+    (
+        "tree-sitter/scala",
+        "wrong_resource",
+        State::Failed,
+        "verdict Unknown, expected StaticCandidate",
+    ),
+];
+
+#[test]
+fn wave2_lanes_run_every_scenario() {
+    let (corpus, catalog, bound) = corpus_ok();
+    let ids: Vec<&str> = catalog.sorted_ids().collect();
+    let sh = shared_observations(&corpus, &catalog, &bound);
+    for name in WAVE2_LANES {
+        let lane_obs: Vec<&Observation> = sh.iter().filter(|o| o.lane.name() == name).collect();
+        assert_eq!(
+            lane_obs.iter().map(|o| o.id.as_str()).collect::<Vec<_>>(),
+            ids,
+            "{name}: one observation per scenario"
+        );
+        for o in lane_obs {
+            match &o.outcome {
+                Outcome::Reported(_) => {}
+                Outcome::Unsupported(reason) => {
+                    assert!(!reason.trim().is_empty(), "{name} {}", o.id)
+                }
+                Outcome::NotRun(reason) => panic!("{name} {}: wave-2 row not run: {reason}", o.id),
+            }
+        }
+    }
+    // Every lane that was connected before wave 2 keeps its pinned rows.
+    let oxc = oxc_observations(&corpus, &catalog, &bound);
+    let rows = results::evaluate(&catalog, &bound, &measured(&catalog, &bound, oxc, sh))
+        .expect("measured matrix evaluates");
+    let oxc_rows: Vec<(&str, State, &str)> = rows
+        .iter()
+        .filter(|r| r.lane == OXC)
+        .map(|r| (r.id.as_str(), r.state, r.detail.as_str()))
+        .collect();
+    assert_eq!(oxc_rows, OXC_MEASURED);
+    assert_eq!(lane_rows(&rows, &TS_PY_LANES), owned_rows(&SHARED_MEASURED));
+    assert_eq!(lane_rows(&rows, &WAVE1_LANES), owned_rows(&WAVE1_MEASURED));
+}
+
+#[test]
+fn wave2_lanes_match_measured_states() {
+    let (corpus, catalog, bound) = corpus_ok();
+    let oxc = oxc_observations(&corpus, &catalog, &bound);
+    let sh = shared_observations(&corpus, &catalog, &bound);
+    let rows = results::evaluate(&catalog, &bound, &measured(&catalog, &bound, oxc, sh))
+        .expect("measured matrix evaluates");
+    assert_eq!(lane_rows(&rows, &WAVE2_LANES), owned_rows(&WAVE2_MEASURED));
+}
+
+/// Exactly these lanes are not connected to the conformance harness, so they
+/// stay `NotRun`.
+#[test]
+fn wave2_unconnected_lanes_stay_not_run() {
+    const UNCONNECTED: [&str; 3] = [
+        "tree-sitter/bash",
+        "tree-sitter/elixir",
+        "tree-sitter/swift",
+    ];
+    let (corpus, catalog, bound) = corpus_ok();
+    let oxc = oxc_observations(&corpus, &catalog, &bound);
+    let sh = shared_observations(&corpus, &catalog, &bound);
+    let rows = results::evaluate(&catalog, &bound, &measured(&catalog, &bound, oxc, sh))
+        .expect("measured matrix evaluates");
+    let not_run: BTreeSet<String> = rows
+        .iter()
+        .filter(|r| r.state == State::NotRun)
+        .map(|r| r.lane.name())
+        .collect();
+    assert_eq!(not_run, UNCONNECTED.map(str::to_owned).into());
+    let unconnected = lane_rows(&rows, &UNCONNECTED);
+    assert_eq!(unconnected.len(), 60);
+    assert!(unconnected.iter().all(|(_, _, state, detail)| {
+        *state == State::NotRun && detail == "adapter not connected to the conformance harness"
+    }));
 }

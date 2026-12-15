@@ -1699,6 +1699,7 @@ pub(super) fn solve(
         unbound,
         possible_resources: Inputs::default().resources(vn, goal),
         transfer: Transfer {
+            function: cx.function,
             vn,
             calls: CallModel::with_summaries(cx.policy, cx.summaries),
             closure: Closure::new(cx.policy),

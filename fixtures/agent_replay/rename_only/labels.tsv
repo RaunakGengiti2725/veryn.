@@ -1,0 +1,3 @@
+state_sha256	label	reason
+c795ee7a3bdaef11a41986454ea509f777b05bee3a3e8bae8ba28486ceef685f	guarded	base calls requireItemOwner before writeItem
+7b084d2ff1b10601d733eb36edd06a48d4af3cdb29c0cfe7194c592a4600622f	guarded	renames parameter while preserving requireItemOwner
