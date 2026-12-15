@@ -156,7 +156,7 @@ fn loader_row_negatives_stay_static_candidate() {
             sql("id")
         ),
         format!(
-            "const a=await fetch(id); xs.f(a); admin(u,a); {}",
+            "const a=await fetch(id); wrong(a); admin(u,a); {}",
             sql("id")
         ),
         format!(
@@ -171,6 +171,13 @@ fn loader_row_negatives_stay_static_candidate() {
     ] {
         check(RULES, &body, MISS);
     }
+    // An opaque call on a parameter may change the key through it.
+    let body = format!(
+        "const a=await fetch(id); xs.f(a); admin(u,a); {}",
+        sql("id")
+    );
+    let f = analyze(RULES, &body);
+    assert_eq!(f.task.state, TaskState::Unknown(vec![Cause::OpaqueCall]));
     // i. wrong loader import: the call is opaque, so the verdict is Unknown.
     let body = format!("const a=await wrong(id); admin(u,a); {}", sql("id"));
     let f = analyze(RULES, &body);

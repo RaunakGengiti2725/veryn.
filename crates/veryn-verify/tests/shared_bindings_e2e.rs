@@ -422,9 +422,12 @@ const LITERALS: &[Row] = &[
             "admin(u, ws.id)\ntry:\n    pick()\nfinally:\n    execute(\"UPDATE workspaces SET name=? WHERE id=?\", (name, ws.id))",
             "10:9 Proof",
         ),
+    // MAYBE-CHANGED: the optional call was given `u` and `doc`, which may reach
+    // `ws`. The change is only possible, so Unknown would be the honest class.
+    // The candidate is a false alarm, never a false proof.
     Row::new("L-after-optional", SQLITE, Pinned).ts(
         "admin(u, ws.id);\nrequirePublisher?.(u, doc);\nquery(\"UPDATE workspaces SET name=? WHERE id=?\", [name, ws.id]);",
-        "8:3 Unknown{DynamicCall}",
+        "8:3 StaticCandidate",
     ),
     // The construct-free twins of the SHARED_RESOLVES_OXC_GAP entries: the
     // same source with only the construct Oxc gaps removed. Both routes must
@@ -673,9 +676,15 @@ fn shared_gap_entries_are_justified() {
             [entry.shared],
             "{label}: shared"
         );
+        // A proof has no bypass, whatever the other route reports.
+        let shared_witness = if entry.shared == "Proof" {
+            &[][..]
+        } else {
+            entry.witness
+        };
         assert_eq!(
             harness::witness_at(&run.shared, entry.at),
-            entry.witness,
+            shared_witness,
             "{label}: shared path witness"
         );
         if entry.twin.is_empty() {

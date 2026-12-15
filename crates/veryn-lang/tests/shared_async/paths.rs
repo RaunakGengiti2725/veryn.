@@ -4,7 +4,14 @@ use veryn_core::ir::*;
 
 pub type Paths = BTreeSet<String>;
 
-fn event(op: &Instr) -> Option<(&str, String)> {
+/// Whether a loop step tests for a next element: only that result decides a branch.
+fn decides(ir: &FunctionIr, dst: LocalId) -> bool {
+    ir.blocks().iter().any(|b| {
+        matches!(b.terminator(), Terminator::Branch { cond: Operand::Local(c), .. } if *c == dst)
+    })
+}
+
+fn event<'a>(ir: &FunctionIr, op: &'a Instr) -> Option<(&'a str, String)> {
     match op {
         Instr::Call {
             callee: Callee::Opaque { name, .. },
@@ -19,9 +26,9 @@ fn event(op: &Instr) -> Option<(&str, String)> {
             let label = match (reason, dst, operands.as_slice()) {
                 (UnsupportedReason::ExceptionHandling, Some(_), []) => "exc",
                 (UnsupportedReason::ExceptionHandling, Some(_), [_]) => "test",
-                (UnsupportedReason::ControlFlow, Some(_), [_]) => "step",
-                (UnsupportedReason::ControlFlow, None, [_]) => "close",
-                (UnsupportedReason::Expression, Some(_), [_]) => "value",
+                (UnsupportedReason::Iteration, Some(d), [_]) if decides(ir, *d) => "step",
+                (UnsupportedReason::Iteration, Some(_), [_]) => "value",
+                (UnsupportedReason::Iteration, None, [_]) => "close",
                 _ => panic!("{op:?}"),
             };
             Some(("", label.into()))
@@ -56,7 +63,7 @@ pub fn trace(ir: &FunctionIr) -> Trace {
             let b = ir.block(block).unwrap();
             for (i, op) in b.instrs().iter().enumerate() {
                 let failed = path.failures.contains(&(step, i as u32));
-                let Some((prefix, name)) = event(op) else {
+                let Some((prefix, name)) = event(ir, op) else {
                     assert!(!failed && !op.fallible());
                     continue;
                 };

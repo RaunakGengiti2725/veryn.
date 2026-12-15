@@ -32,9 +32,10 @@ enum Want {
     Candidate,
     Gap,
     Dynamic,
+    Opaque,
 }
 
-use Want::{Candidate, Dynamic, Gap, Proof};
+use Want::{Candidate, Dynamic, Gap, Opaque, Proof};
 
 fn exec(g: Grammar, body: &str) -> Run {
     run(g, fixtures::path(g), &src(body), &fixtures::policy(g))
@@ -69,6 +70,7 @@ fn matches(r: &Run, want: Want) -> bool {
         Proof => single_state(r) == Some(&proof()),
         Candidate => single_state(r) == Some(&TaskState::Resolved(ResolvedClass::StaticCandidate)),
         Dynamic => single_state(r) == Some(&TaskState::Unknown(vec![UnknownCause::DynamicCall])),
+        Opaque => single_state(r) == Some(&TaskState::Unknown(vec![UnknownCause::OpaqueCall])),
         Gap => {
             r.outcomes
                 == [Outcome::Gap {
@@ -145,7 +147,7 @@ const NEVER_PROVES: [(&str, Want); 39] = [
 ];
 
 /// Bodies whose guard runs unconditionally before the sink.
-const CONTROLS: [(&str, Want); 18] = [
+const CONTROLS: [(&str, Want); 15] = [
     ("requirePublisher(user, doc);", Proof),
     // `await` is not lowered yet. Pinned so the milestone that adds it
     // migrates this row.
@@ -153,24 +155,39 @@ const CONTROLS: [(&str, Want); 18] = [
     ("x?.y; requirePublisher(user, doc);", Proof),
     ("const r = x ?? 1; requirePublisher(user, doc);", Proof),
     ("requirePublisher(user, doc) ?? x;", Proof),
-    ("requirePublisher(user, doc); x?.y(k);", Proof),
-    ("requirePublisher(user, doc); x.y(k);", Proof),
-    ("requirePublisher(user, doc); auth?.other(k);", Proof),
-    ("requirePublisher(user, doc); auth.other(k);", Proof),
-    // In `(x?.y)(arg)` the argument is evaluated before the call fails, and in
-    // `(x?.y).z(arg)` the member read fails before the argument is evaluated,
-    // so with no handler the sink is unreachable without the guard. Both are
-    // proofs under the model.
-    ("(x?.y)(requirePublisher(user, doc));", Proof),
-    ("(x?.y).z(requirePublisher(user, doc));", Proof),
-    ("g(x?.y, requirePublisher(user, doc));", Proof),
+    ("requirePublisher(user, doc); auth?.y(1);", Proof),
+    ("requirePublisher(user, doc); auth.y(1);", Proof),
+    ("requirePublisher(user, doc); auth?.other(1);", Proof),
+    ("requirePublisher(user, doc); auth.other(1);", Proof),
+    // The guard runs inside an argument, and the call receives only a number.
+    ("auth.y(requirePublisher(user, doc) ? 1 : 2);", Proof),
     ("requirePublisher(user, doc)?.x;", Proof),
-    ("requirePublisher(user, doc)?.then(k);", Proof),
     ("auth.requirePublisher(user, doc);", Proof),
     ("const r = requirePublisher(user, doc) ?? x;", Proof),
     ("x ?? k; requirePublisher(user, doc);", Proof),
     ("k = x?.y; requirePublisher(user, doc);", Proof),
 ];
+
+/// The call is given a caller object here: a parameter, its receiver, or what
+/// the guard returned. It may change `doc` through it. In `CONTROLS` the same
+/// shapes prove where they are given nothing of the caller. The optional callees
+/// with the guard in an argument have no proving twin: the shared route does not
+/// lower them with an argument that is known to be a number.
+const GIVEN: [(&str, Want); 8] = [
+    ("requirePublisher(user, doc); x?.y(k);", Opaque),
+    ("requirePublisher(user, doc); x.y(k);", Opaque),
+    ("requirePublisher(user, doc); auth?.other(k);", Opaque),
+    ("requirePublisher(user, doc); auth.other(k);", Opaque),
+    ("(x?.y)(requirePublisher(user, doc));", Dynamic),
+    ("(x?.y).z(requirePublisher(user, doc));", Opaque),
+    ("g(x?.y, requirePublisher(user, doc));", Opaque),
+    ("requirePublisher(user, doc)?.then(k);", Opaque),
+];
+
+#[test]
+fn nullish_call_gives_caller_objects_away() {
+    check_table(&GIVEN);
+}
 
 #[test]
 fn nullish_never_proves() {

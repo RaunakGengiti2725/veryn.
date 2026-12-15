@@ -226,12 +226,16 @@ fn destruct_mixed_declaration_list() {
     // Array-pattern declarations lower element by element, so an unguarded
     // read is a candidate instead of a stop. Each element is still an opaque
     // destructuring result, so the report keeps one unknown at the element.
-    for (body, key, at) in [
-        ("const [a] = arr;", "src.id", "app.ts:3:8"),
-        ("const { a } = src, [b] = arr;", "a", "app.ts:3:21"),
+    // Reading the elements of a parameter gives it away, and it may reach `src`.
+    let given = TaskState::Unknown(vec![UnknownCause::UnsupportedConstruct]);
+    for (body, key, at, state) in [
+        ("const [a] = arr;", "src.id", "app.ts:3:8", given.clone()),
+        ("const { a } = src, [b] = arr;", "a", "app.ts:3:21", given),
+        ("const [a] = [1];", "src.id", "app.ts:3:8", MISS),
+        ("const { a } = src, [b] = [1];", "a", "app.ts:3:21", MISS),
     ] {
         let report = analyze(&source(PARAMS, body, key));
-        assert_eq!(report.obligations[0].task.state, MISS, "{body}");
+        assert_eq!(report.obligations[0].task.state, state, "{body}");
         assert_eq!(report.unknowns.len(), 1, "{body}");
         let unknown = report.unknowns.iter().next().unwrap();
         assert_eq!(unknown.cause, UnknownCause::UnsupportedConstruct, "{body}");

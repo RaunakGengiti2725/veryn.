@@ -106,8 +106,12 @@ fn misses(r: &Run) -> &EvidenceBody {
 
 /// An unknown with exactly this cause, no fact and no witness.
 fn unknown(r: &Run, cause: Cause) {
+    unknown_causes(r, vec![cause]);
+}
+
+fn unknown_causes(r: &Run, causes: Vec<Cause>) {
     let task = one(r);
-    assert_eq!(task.state, TaskState::Unknown(vec![cause]));
+    assert_eq!(task.state, TaskState::Unknown(causes));
     let body = evidence(task);
     assert!(body.fact_origins.is_empty());
     assert_eq!(body.path_witness, None);
@@ -259,7 +263,8 @@ fn straight_shadow() {
     for g in ALL {
         let r = case(g, &SHADOWED_CHECK);
         never_proves(&r);
-        unknown(&r, Cause::DynamicCall);
+        // `hooks.lookup` is an opaque call on a parameter, which may reach `doc`.
+        unknown_causes(&r, vec![Cause::DynamicCall, Cause::OpaqueCall]);
     }
 }
 

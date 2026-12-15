@@ -40,7 +40,7 @@ const CORPUS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/confor
 
 /// The reviewed catalog. Changing any expected verdict, cause, evidence kind,
 /// feature or control set changes this digest.
-const CATALOG_DIGEST: &str = "4ea8504a6b13b5d6619404d8522a8f1a20f79384939838adb1e776bc27a6b188";
+const CATALOG_DIGEST: &str = "ffa101653543b4c576830b3e21c654bcf0d2076e22779c440f4b0ec0561161d8";
 
 /// Digest of the rendered all-`NotRun` inventory.
 const INVENTORY_RENDER_DIGEST: &str =
@@ -4624,7 +4624,7 @@ const TWIN_TRIGGERS: [Trigger; 19] = [
         State::Failed,
         "paired controls not passed: dynamic_call",
         "Unknown",
-        &["DynamicCall"],
+        &["DynamicCall", "OpaqueCall"],
     ),
     (
         "tsx-computed-call",
@@ -4660,7 +4660,7 @@ const TWIN_TRIGGERS: [Trigger; 19] = [
         State::Failed,
         "paired controls not passed: dynamic_call",
         "Unknown",
-        &["DynamicCall"],
+        &["DynamicCall", "OpaqueCall"],
     ),
     (
         "tsx-jsx-const",
@@ -4741,7 +4741,7 @@ const TWIN_TRIGGERS: [Trigger; 19] = [
         State::Failed,
         "paired controls not passed: dynamic_call",
         "Unknown",
-        &["DynamicCall"],
+        &["DynamicCall", "OpaqueCall"],
     ),
     (
         "py-branch-assign",

@@ -191,17 +191,15 @@ fn heap_alias_direct_other_field_keeps_proof() {
 
 #[test]
 fn heap_alias_distinct_parameters_boundary() {
-    // Approved model assumption (distinct inputs the analysis has not
-    // connected do not alias): a write to one parameter does not invalidate
-    // a field of another.
-    check("admin(u,other.id); xs.id=v; save(other.id)", PROOF);
+    // Two parameters may be the same object, so a write to one invalidates
+    // the same field of another.
+    check("admin(u,other.id); xs.id=v; save(other.id)", MISS);
 }
 
 #[test]
 fn heap_alias_distinct_direct_parameters_boundary() {
-    // H8b: the same assumption for two direct parameters and no projection
-    // (the packet's `ws` is the parameter `xs` here).
-    check("admin(u,xs.id); other.id=v; save(xs.id)", PROOF);
+    // The same with the guarded and the written parameter exchanged.
+    check("admin(u,xs.id); other.id=v; save(xs.id)", MISS);
 }
 
 #[test]

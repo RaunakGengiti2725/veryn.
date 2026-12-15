@@ -1,6 +1,7 @@
 //! Stable identities across edits to inert TypeScript snapshots.
 use std::{fs, path::Path};
 use veryn_core::{
+    evidence::UnknownCause,
     fact::{MayEffectMask, PredicateKind},
     id::{RepoPath, SemanticKey, SiteKey, SiteKind},
     ir::{Callee, LocalName},
@@ -173,7 +174,12 @@ fn repeated_query_gets_a_distinct_ordinal() {
     assert_eq!(first.task.obligation, expected(2, 0));
     assert_eq!(second.task.obligation, expected(2, 1));
     assert_eq!(first.task.state, PROOF);
-    assert_eq!(second.task.state, MISS);
+    // The first query is given values of the caller, so the suspension after it
+    // may have changed the guarded row.
+    assert_eq!(
+        second.task.state,
+        TaskState::Unknown(vec![UnknownCause::DynamicCall])
+    );
     assert_eq!((first.at.line().get(), second.at.line().get()), (9, 10));
     assert_ne!(first.task.id, second.task.id);
 }

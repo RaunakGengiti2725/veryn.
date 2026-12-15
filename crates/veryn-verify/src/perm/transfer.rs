@@ -589,7 +589,7 @@ impl Transfer<'_> {
             Some(ValueKey::Const(ConstValue::Str(text))) => Carried::Text(text.clone()),
             Some(ValueKey::Def(def)) => match self.instr(*def) {
                 Some(Instr::Unsupported {
-                    reason: UnsupportedReason::Expression,
+                    reason: UnsupportedReason::Expression | UnsupportedReason::Operator,
                     ..
                 }) => Carried::Expression,
                 Some(Instr::Alloc {

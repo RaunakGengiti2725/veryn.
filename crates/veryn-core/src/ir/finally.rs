@@ -112,7 +112,7 @@ impl Chains<'_> {
         for instr in instrs {
             if !matches!(kind, PendingKind::Return | PendingKind::Throw)
                 || !matches!(instr, Instr::Unsupported {
-                    dst: None, reason: UnsupportedReason::ControlFlow, operands
+                    dst: None, reason: UnsupportedReason::Iteration, operands
                 } if operands.len() == 1)
             {
                 return Err(IrError::ResumeKind(at.0));

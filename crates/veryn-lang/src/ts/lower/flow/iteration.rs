@@ -61,7 +61,7 @@ impl Context<'_, '_, '_> {
         });
         // Availability and the yielded key/value are independent, even for falsey values.
         let cond = self.unsupported(
-            Reason::ControlFlow,
+            Reason::Iteration,
             vec![Operand::Local(source)],
             right.span(),
         )?;
@@ -74,11 +74,8 @@ impl Context<'_, '_, '_> {
             span,
         );
         self.block = Some(enter);
-        let value = self.unsupported(
-            Reason::Expression,
-            vec![Operand::Local(source)],
-            left.span(),
-        )?;
+        let value =
+            self.unsupported(Reason::Iteration, vec![Operand::Local(source)], left.span())?;
         self.assign(target, value, left.span())?;
         self.loop_body(body, span)?;
         self.finish_loop(header, span)
@@ -89,7 +86,7 @@ impl Context<'_, '_, '_> {
         self.emit_marked(
             Instr::Unsupported {
                 dst: None,
-                reason: Reason::ControlFlow,
+                reason: Reason::Iteration,
                 operands: vec![Operand::Local(source)],
             },
             false,

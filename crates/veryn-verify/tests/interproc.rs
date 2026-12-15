@@ -721,7 +721,7 @@ fn summary_caller_escaped_fact_helper_opaque_clobbers() {
     // cases above discriminate.
     let controls = [
         ts!(
-            "import {refresh} from './other';\nfunction helper() { }\nexport async function run(user, doc) { const d = {v: doc}; await requirePublisher(user, d); doc.k = d; helper(); publish(d); }\n"
+            "import {refresh} from './other';\nfunction helper() { }\nexport async function run(user, doc) { const o = {}; const d = {v: 1}; await requirePublisher(user, d); o.k = d; helper(); publish(d); }\n"
         ),
         py!(
             "from docflow.other import leak\n\ndef helper():\n    pass\n\ndef run(user, doc):\n    leak(doc)\n    require_publisher(user, doc)\n    helper()\n    publish(doc)\n"
@@ -736,6 +736,27 @@ fn summary_caller_escaped_fact_helper_opaque_clobbers() {
             control.files[0].0
         );
     }
+    // The same caller with an opaque call, in the helper and in place: only
+    // that call takes the proof away.
+    let opaque = [
+        ts!(
+            "import {refresh} from './other';\nfunction helper() { refresh(); }\nexport async function run(user, doc) { const o = {}; const d = {v: 1}; await requirePublisher(user, d); o.k = d; helper(); publish(d); }\n"
+        ),
+        ts!(
+            "import {refresh} from './other';\nfunction helper() { }\nexport async function run(user, doc) { const o = {}; const d = {v: 1}; await requirePublisher(user, d); o.k = d; refresh(); publish(d); }\n"
+        ),
+    ];
+    for case in &opaque {
+        assert_summarized(case, "helper");
+        assert_ne!(one(case).class, Class::Established);
+    }
+    // A write to a parameter may change the principal, so here even the empty
+    // helper leaves no proof.
+    let written = ts!(
+        "import {refresh} from './other';\nfunction helper() { }\nexport async function run(user, doc) { const d = {v: doc}; await requirePublisher(user, d); doc.k = d; helper(); publish(d); }\n"
+    );
+    assert_summarized(&written, "helper");
+    assert_eq!(one(&written).class, Class::Unknown);
     for (summary, _) in &cases {
         assert_summarized(summary, "helper");
     }
@@ -1295,7 +1316,9 @@ fn summary_helper_rewrites_guarded_field() {
     {
         assert_ne!(row.class, Class::Established, "{row:?}");
     }
-    assert_twin(&ts_sync.0, &ts_sync.1, Gap::PartialEstablishment);
+    // The written object belongs to the caller, so the call of the helper may
+    // also have changed the key: the summary side adds OpaqueCall.
+    assert_twin(&ts_sync.0, &ts_sync.1, Gap::DeclinedSummary);
 }
 
 #[test]

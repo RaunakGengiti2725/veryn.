@@ -158,6 +158,18 @@ fn single(route: Route, body: &str) -> (TaskState, Vec<String>) {
     single_with(POLICY, route, "", body)
 }
 
+/// A `+` with an operand of unknown origin may run that operand's own
+/// conversion, so it adds its own cause. It is still never a proof.
+fn converted() -> (TaskState, Vec<String>) {
+    (
+        TaskState::Unknown(vec![GuardActionMismatch, UnsupportedConstruct]),
+        vec![
+            "GuardActionMismatch@a.ts:4:3".to_owned(),
+            "UnsupportedConstruct@a.ts:4:19".to_owned(),
+        ],
+    )
+}
+
 fn at(location: &str) -> Vec<String> {
     vec![format!("GuardActionMismatch@{location}")]
 }
@@ -198,7 +210,7 @@ fn action_expr_concat_match_is_unknown() {
 #[test]
 fn action_expr_concat_variable_is_unknown() {
     let body = "authorize(user, \"up\" + flag, doc);\nshare(doc);";
-    assert_eq!(single(Route::Ts, body), (mismatch(), at("a.ts:4:3")));
+    assert_eq!(single(Route::Ts, body), converted());
 }
 
 #[test]
