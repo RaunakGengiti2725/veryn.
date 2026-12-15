@@ -35,26 +35,40 @@ Counts are printed only when all checks pass in order; the first failure prints 
 5. `tree unreadable` — capturing `<dir>` failed.
 6. `policy invalid` — `policy.toml` is present in `<dir>` but failed to parse.
 7. `report stale` — recomputed `ProjectInputs` (`project_digest`, `policy_present`, `policy_digest`, `policy_version`, `registry_version`, `parser_version`, `grammars`, and `bounds`) do not match the report's top-level `inputs` object exactly.
-8. `shared route not counted` — the report contains a top-level `shared` key. Files on the shared route (a promoted grammar) are not counted yet, so a report that contains them shows UNRESOLVED instead of a partial count.
-9. `report invalid` — required fields (`policy_status`, `coverage`, `analysis`, or any obligation `state`) are missing or have an unrecognized shape.
+8. `report invalid` — required fields (`policy_status`, `coverage`, `analysis`, or any obligation `state`) are missing or have an unrecognized shape, or top-level `shared` is malformed (not an object, has an invalid path key, has a missing or empty `grammar`, has a `(report, failure)` pair other than `(null, "Compile" | "Panic")` or `(report, null)`, has a non-array `unmatched`, or has an `unmatched` entry whose `causes` is not a non-empty array of non-empty strings).
 
 ## Output format
 
-When `analysis` is an object:
+When `analysis` is an object or `shared` is a nonempty map, `veryn statusline` counts obligations from `analysis` (when non-null) and from every `shared` file whose `report` is non-null:
 
 ```text
 veryn. · {O} obligations · {E} established · {S} candidate · {U} unknown · {C} conflict · {R} unresolved
 ```
+
+For files in `shared`:
+
+- Each entry in `unmatched` counts once toward `unknown` (and the total `obligations`), never as a pass.
+- A file with `report: null` and `failure` set to `"Compile"` or `"Panic"` has no report, so the absent report contributes no report obligations, marks coverage incomplete (`coverage incomplete`), never counts as a pass, and still counts each of its `unmatched` entries as one `unknown`; available reports from other files are still counted.
 
 Optional trailing segments appear in this fixed order only when applicable:
 
 - ` · {B} bounded` when `B > 0` (`BoundedCheckCompleted`)
 - ` · {P} reproduced` when `P > 0` (`ReproducedRegression` or `ReproducedViolation`)
 - ` · {N} sinks unanalyzed` when `coverage.unanalyzed_sink_sites > 0`
-- ` · coverage incomplete` when `coverage.enumeration_complete` is `false` or `coverage.lower_bound` is `true`
+- ` · coverage incomplete` when `coverage.enumeration_complete` is `false`, `coverage.lower_bound` is `true`, or any `shared` file has `failure` `"Compile"` or `"Panic"`
 - ` · no policy` when `policy_status` is `"no policy"`
 
-When `analysis` is `null`, the counts segment is `obligations unknown`, followed by any applicable trailing segments (`sinks unanalyzed`, `coverage incomplete`, `no policy`).
+When `analysis` is `null` and `shared` is absent or empty (`{}`), the counts segment is `obligations unknown`, followed by any applicable trailing segments (`sinks unanalyzed`, `coverage incomplete`, `no policy`).
+
+### Mixed shared-route example
+
+From `statusline_counts_shared_route` in `crates/veryn-cli/tests/statusline.rs`:
+
+```text
+veryn. · 3 obligations · 1 established · 0 candidate · 2 unknown · 0 conflict · 0 unresolved · coverage incomplete
+```
+
+In this report, `analysis.obligations` is empty, `src/x.py` has `report: null` and `failure: "Compile"` (marking `coverage incomplete` and never counting as a pass), and `y.py` has a non-null `report` with one `EstablishedUnderModel` obligation and one `Unknown` obligation plus one `unmatched` item (counted once as `unknown`, never as a pass), giving `3 obligations` (`1 established`, `2 unknown`) and `coverage incomplete`.
 
 Baseline-relative metrics (`guards eroded`, `drift warn`) and non-report metrics (`routes`, `DB table`) are intentionally omitted rather than printed as zero.
 
