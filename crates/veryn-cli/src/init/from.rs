@@ -166,7 +166,7 @@ fn q(s: &str) -> String {
     let json = serde_json::to_string(s).expect("string serialization cannot fail");
     let mut out = String::with_capacity(json.len());
     for ch in json.chars() {
-        if super::hidden(ch) {
+        if crate::summary::is_hidden(ch) {
             let _ = write!(out, "\\u{:04x}", ch as u32);
         } else {
             out.push(ch);

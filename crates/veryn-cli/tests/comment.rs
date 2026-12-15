@@ -2312,3 +2312,38 @@ fn comment_entrypoints_counts_added_unestablished() {
     assert!(!ep.contains("src/e.ts"));
     assert!(!ep.contains("okHandler"));
 }
+
+#[test]
+fn comment_replaces_every_hidden_character() {
+    let unchanged = "雪\u{200d}\u{2065}\u{202f}\u{00a0}";
+    let mut input = unchanged.to_owned();
+    let mut expected = input.clone();
+    for ch in ('\0'..='\x1f')
+        .chain('\x7f'..='\u{9f}')
+        .chain(['\u{61c}', '\u{200e}', '\u{200f}'])
+        .chain('\u{2028}'..='\u{202e}')
+        .chain('\u{2066}'..='\u{206f}')
+    {
+        input.push(ch);
+        input.push('x');
+        expected.push_str(" x");
+    }
+    let doc = diff_doc(
+        true,
+        true,
+        false,
+        vec![entry_json(
+            "lost",
+            "b3:cc4",
+            &input,
+            state_json("EstablishedUnderModel", &[], "src/c.ts:1:1", &[]),
+            state_json("StaticCandidate", &[], "src/c.ts:1:1", &[]),
+        )],
+    );
+    let out = run_comment_json("every_hidden_character", &doc);
+    let row = section_slice(&out, "### Needs attention")
+        .lines()
+        .find(|line| line.starts_with("- "))
+        .unwrap();
+    assert_eq!(parse_code_spans(row)[2], expected);
+}
