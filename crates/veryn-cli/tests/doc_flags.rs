@@ -397,7 +397,10 @@ fn doc_flags_parse_usage() {
                 &["markdown", "json"],
             ),
         ),
-        ("init".to_string(), entry(&["--print", "--force"], &[])),
+        (
+            "init".to_string(),
+            entry(&["--force", "--from", "--print"], &[]),
+        ),
         ("links".to_string(), entry(&["--rpc"], &[])),
         ("receipts".to_string(), entry(&["--max-groups"], &[])),
         ("explain".to_string(), entry(&[], &[])),
