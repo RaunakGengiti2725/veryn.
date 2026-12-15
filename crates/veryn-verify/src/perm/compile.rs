@@ -81,6 +81,10 @@ pub struct Sink {
     pub action: String,
     pub principal: ParamRole,
     pub resource: Resource,
+    /// The sink runs SQL that calls a function or casts to a type outside the
+    /// built-in lists. A guard on the key does not cover that code, so the
+    /// sink is never proven.
+    pub opaque_sql: bool,
 }
 
 impl Sink {
@@ -592,6 +596,11 @@ impl Context<'_> {
             // The caller's missing path ends at the call. The helper may
             // still establish the requirement before its sink.
             return verdict::unknown(self, [UnknownCause::InterproceduralNotSupported]);
+        }
+        if self.sink.opaque_sql
+            && result.task.state == TaskState::Resolved(ResolvedClass::EstablishedUnderModel)
+        {
+            return verdict::unknown(self, [UnknownCause::UnsupportedSql]);
         }
         Ok(result)
     }
@@ -1114,6 +1123,7 @@ mod finally_placeholder_tests {
                         index: 0,
                         field: None,
                     },
+                    opaque_sql: false,
                 });
             }
             if cleanup {

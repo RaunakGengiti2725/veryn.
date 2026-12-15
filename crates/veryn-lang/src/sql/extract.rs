@@ -139,6 +139,8 @@ struct Scope<'a> {
     markers: Markers,
     /// No row lock, and no call or cast outside the built-in lists so far.
     plain: bool,
+    /// A call or cast outside the built-in lists was accepted.
+    opaque: bool,
 }
 
 /// Whether `prefix` names a relation with this table and alias.
@@ -205,6 +207,12 @@ fn inner(mut e: &Expr) -> &Expr {
 }
 
 impl Scope<'_> {
+    /// Record an accepted call or cast, which is on its built-in list or not.
+    fn built_in(&mut self, listed: bool) {
+        self.plain &= listed;
+        self.opaque |= !listed;
+    }
+
     fn visible(&self, prefix: &[String]) -> bool {
         sees(self.table, self.alias, prefix)
     }
@@ -277,7 +285,7 @@ impl Scope<'_> {
                 format: None,
                 ..
             } => {
-                self.plain &= plain_type(data_type);
+                self.built_in(plain_type(data_type));
                 self.operand(expr)?;
             }
             Expr::In {
@@ -353,7 +361,7 @@ impl Scope<'_> {
                 if !args.clauses.is_empty() {
                     return Err(UnsupportedSql);
                 }
-                self.plain &= plain_function(&f.name);
+                self.built_in(plain_function(&f.name));
                 for arg in &args.args {
                     let FunctionArg::Unnamed(FunctionArgExpr::Expr(expr)) = arg else {
                         return Err(UnsupportedSql);
@@ -577,21 +585,23 @@ fn inserted(scope: &mut Scope<'_>, insert: &Insert) -> Result<Vec<(String, Optio
 /// Top-level (column, marker slot) pairs.
 type Pairs = Vec<(String, Option<usize>)>;
 
-/// The equalities of a supported statement, and whether it takes no row lock
-/// and makes no call or cast outside the built-in lists.
+/// The equalities of a supported statement, whether it takes no row lock
+/// and makes no call or cast outside the built-in lists, and whether it makes
+/// such a call or cast.
 pub(super) fn equalities(
     statement: &Statement,
     table: &[String],
     alias: Option<&str>,
     joined: &[Joined<'_>],
     markers: Markers,
-) -> Result<(Pairs, bool), Error> {
+) -> Result<(Pairs, bool, bool), Error> {
     let mut scope = Scope {
         table,
         alias,
         joined,
         markers,
         plain: true,
+        opaque: false,
     };
     let selection = match statement {
         Statement::Update(u)
@@ -633,7 +643,7 @@ pub(super) fn equalities(
             if !scope.markers.by_span.is_empty() {
                 return Err(UnsupportedSql);
             }
-            return Ok((pairs, scope.plain));
+            return Ok((pairs, scope.plain, scope.opaque));
         }
         Statement::Query(q)
             if q.fetch.is_none()
@@ -726,5 +736,5 @@ pub(super) fn equalities(
     if !scope.markers.by_span.is_empty() {
         return Err(UnsupportedSql);
     }
-    Ok((pairs, scope.plain))
+    Ok((pairs, scope.plain, scope.opaque))
 }

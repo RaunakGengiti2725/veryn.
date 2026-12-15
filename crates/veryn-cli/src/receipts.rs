@@ -1,4 +1,5 @@
 //! Read-only views of a saved analysis. Presentation limits never change the report.
+use crate::summary::{escape, is_hidden};
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -96,7 +97,7 @@ pub fn main(args: &[OsString]) -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("veryn: {error}");
+            eprintln!("veryn: {}", escape(&error));
             ExitCode::from(2)
         }
     }
@@ -343,15 +344,21 @@ fn render(doc: &Value, path: &Path, view: View<'_>) -> Result<String, String> {
             out,
             "{}. {} · {} · {} · {} obligation(s)",
             index + 1,
-            key.label,
-            key.action,
-            key.callee.unwrap_or("(no callee)"),
+            escape(&key.label),
+            escape(key.action),
+            escape(key.callee.unwrap_or("(no callee)")),
             group.examples.len()
         )
         .unwrap();
         group.examples.sort_unstable();
         for example in group.examples.iter().take(3) {
-            writeln!(out, "  {} in {}", example.at, example.symbol).unwrap();
+            writeln!(
+                out,
+                "  {} in {}",
+                escape(example.at),
+                escape(example.symbol)
+            )
+            .unwrap();
         }
     }
     if !hidden.is_empty() {
@@ -372,7 +379,7 @@ fn render(doc: &Value, path: &Path, view: View<'_>) -> Result<String, String> {
     if !shown_causes.is_empty() {
         out.push_str("unknown causes in the groups above:\n");
         for cause in shown_causes {
-            writeln!(out, "  {cause}: {}", cause_meaning(cause)).unwrap();
+            writeln!(out, "  {}: {}", escape(cause), cause_meaning(cause)).unwrap();
         }
     }
     if skipped + sinks + functions + incomplete + sites == 0 {
@@ -430,10 +437,14 @@ fn lookup_obligation<'a>(rows: &'a [Value], query: &str) -> Result<&'a Value, St
 fn explain(rows: &[Value], query: &str) -> Result<String, String> {
     let row = lookup_obligation(rows, query)?;
     let (rank, label, causes) = state(&row["state"]);
-    let mut out = format!("id: {}\nstate: {label}\n", row["id"].as_str().unwrap());
+    let mut out = format!(
+        "id: {}\nstate: {}\n",
+        escape(row["id"].as_str().unwrap()),
+        escape(&label)
+    );
     if rank == Rank::Unknown {
         for cause in causes {
-            writeln!(out, "cause: {cause}: {}", cause_meaning(cause)).unwrap();
+            writeln!(out, "cause: {}: {}", escape(cause), cause_meaning(cause)).unwrap();
         }
     }
     for name in ["requirement", "stable_requirement", "slice_root", "site"] {
@@ -441,26 +452,39 @@ fn explain(rows: &[Value], query: &str) -> Result<String, String> {
             .get(name)
             .filter(|v| v.is_object())
             .ok_or_else(|| invalid(name))?;
-        writeln!(out, "{name}: {value}").unwrap();
+        writeln!(out, "{name}: {}", inline_json(value)).unwrap();
     }
     for item in array(&row["evidence"], "evidence")? {
         writeln!(
             out,
             "evidence: {} class: {} checker: {}",
-            text(&item["id"], "evidence.id")?,
-            text(&item["class"], "evidence.class")?,
-            text(&item["checker"], "evidence.checker")?
+            escape(text(&item["id"], "evidence.id")?),
+            escape(text(&item["class"], "evidence.class")?),
+            escape(text(&item["checker"], "evidence.checker")?)
         )
         .unwrap();
     }
     writeln!(
         out,
         "taints: {}",
-        row.get("taints").ok_or_else(|| invalid("taints"))?
+        inline_json(row.get("taints").ok_or_else(|| invalid("taints"))?)
     )
     .unwrap();
     fix_hint(&mut out, row, rank)?;
     Ok(out)
+}
+
+// JSON strings and object keys need four-digit escapes to stay decodable.
+fn inline_json(value: &Value) -> String {
+    let mut out = String::new();
+    for ch in value.to_string().chars() {
+        if is_hidden(ch) {
+            write!(out, "\\u{:04x}", ch as u32).unwrap();
+        } else {
+            out.push(ch);
+        }
+    }
+    out
 }
 
 fn shown(value: &str) -> String {
@@ -643,7 +667,11 @@ fn witness(
     let row = lookup_obligation(rows, query)?;
     let obligation_id = row["id"].as_str().unwrap();
     let evidence = array(&row["evidence"], "evidence")?;
-    let mut out = format!("id: {obligation_id}\nstate: {}\n", state(&row["state"]).1);
+    let mut out = format!(
+        "id: {}\nstate: {}\n",
+        escape(obligation_id),
+        escape(&state(&row["state"]).1)
+    );
     if evidence.is_empty() {
         out.push_str("evidence: none recorded\n");
     } else {
@@ -657,7 +685,10 @@ fn witness(
             )?;
             writeln!(
                 out,
-                "evidence: {ev_id} class: {ev_class} checker: {ev_checker}"
+                "evidence: {} class: {} checker: {}",
+                escape(ev_id),
+                escape(ev_class),
+                escape(ev_checker)
             )
             .unwrap();
 
@@ -667,7 +698,7 @@ fn witness(
                 Some(steps) if steps.is_empty() => out.push_str("  (entry to sink, no steps)\n"),
                 Some(steps) => {
                     for (index, (at, note)) in steps.iter().enumerate() {
-                        writeln!(out, "  {}. {at} {note}", index + 1).unwrap();
+                        writeln!(out, "  {}. {} {}", index + 1, escape(at), escape(note)).unwrap();
                     }
                 }
             }
@@ -696,7 +727,7 @@ fn witness(
                             {
                                 return Err(bad_evidence(ev_id, "fact_origins.site"));
                             }
-                            writeln!(out, "  {at} {fact}").unwrap();
+                            writeln!(out, "  {} {}", escape(at), escape(fact)).unwrap();
                         }
                     }
                 }
@@ -713,9 +744,17 @@ fn witness(
                         for miss in misses {
                             let (at, callee, covers) = near_miss(miss, ev_id)?;
                             if let Some(callee) = callee {
-                                writeln!(out, "  {at} covers {covers} ({callee})").unwrap();
+                                writeln!(
+                                    out,
+                                    "  {} covers {} ({})",
+                                    escape(at),
+                                    escape(covers),
+                                    escape(callee)
+                                )
+                                .unwrap();
                             } else {
-                                writeln!(out, "  {at} covers {covers}").unwrap();
+                                writeln!(out, "  {} covers {}", escape(at), escape(covers))
+                                    .unwrap();
                             }
                         }
                     }
@@ -744,7 +783,7 @@ fn witness(
                 out.push_str("  none recorded\n");
             } else {
                 for cause in causes {
-                    writeln!(out, "  {cause}").unwrap();
+                    writeln!(out, "  {}", escape(cause)).unwrap();
                 }
             }
 
@@ -768,7 +807,7 @@ fn witness(
                 out.push_str("  none recorded\n");
             } else {
                 if let Some(ext) = extent {
-                    writeln!(out, "  witness_extent: {ext}").unwrap();
+                    writeln!(out, "  witness_extent: {}", inline_json(ext)).unwrap();
                 }
                 if let Some(n) = trace_len {
                     writeln!(out, "  witness_trace: {n} entry(s)").unwrap();
@@ -783,7 +822,7 @@ fn witness(
     );
     match format {
         WitnessFormat::Text => {
-            writeln!(out, "source: {source_note}").unwrap();
+            writeln!(out, "source: {}", escape(&source_note)).unwrap();
             Ok(out)
         }
         WitnessFormat::Json => {

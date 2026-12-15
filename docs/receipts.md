@@ -4,6 +4,7 @@ Use `veryn receipts` to see which findings share a state, action and callee.
 Use `veryn explain` to inspect the evidence for one obligation. Both commands
 read a compact or pretty `veryn.analysis/0` JSON file. They neither rerun
 analysis nor change the report.
+The text views escape control characters, Unicode line separators and bidirectional formatting marks so report values stay on their original lines.
 
 From the repository root, try the workspace fixture:
 

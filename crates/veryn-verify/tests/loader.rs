@@ -443,6 +443,7 @@ fn loader_synthetic_sql_requires_both_table_and_column_in_either_direction() {
                     column: column.into(),
                     placeholder: 1,
                 },
+                opaque_sql: false,
             };
             let run = |limits| {
                 compile::check_with_dm(

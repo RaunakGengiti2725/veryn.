@@ -182,6 +182,7 @@ pub fn run(grammar: Grammar, path: &str, source: &str, policy_text: &str) -> Run
                             index: *arg,
                             field: field.clone(),
                         },
+                        opaque_sql: false,
                     };
                     let regular =
                         compile::check(ir, &policy, &sink, &locations, inputs, Limits::default())

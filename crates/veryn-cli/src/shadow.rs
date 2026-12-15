@@ -60,7 +60,7 @@ pub fn main(args: &[OsString]) -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("veryn: {error}");
+            eprintln!("veryn: {}", crate::summary::escape(&error));
             ExitCode::FAILURE
         }
     }
@@ -213,13 +213,13 @@ impl Report<'_> {
     fn summary(&self) -> String {
         let mut text = format!(
             "veryn. shadow v0: overlap by file and line only, never a judgment of either reviewer\nbot: {}\n",
-            self.bot
+            crate::summary::escape(self.bot)
         );
         for pr in &self.prs {
             writeln!(
                 text,
                 "pr {}: {}, diff {}",
-                pr.name,
+                crate::summary::escape(&pr.name),
                 pr.counts,
                 pr.diff.replace('_', " ")
             )
