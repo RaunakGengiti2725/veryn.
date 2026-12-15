@@ -49,8 +49,13 @@ header says so. Partial coverage means the map may omit paths.
 
 Syntax-only sinks appear as `Unknown (UnsupportedLanguage)` without edges.
 Select one to see its language, callee, and location. The map counts syntax
-guards but does not draw them as protection. It rejects reports with a
-`shared` member rather than omit shared route results.
+guards but does not draw them as protection.
+
+The 3D map shows results for Python, JavaScript and TSX files alongside
+the others, each with its own state. Sinks without a result appear as
+`Unknown` with the recorded cause. If analysis fails for a file, the map
+shows a separate `Unknown` node for that file and marks coverage partial.
+The viewer rejects a malformed `shared` section with exit code `2`.
 
 To explore the paths on a rotating map, write an HTML file with `--3d`:
 

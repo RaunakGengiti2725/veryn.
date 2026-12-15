@@ -1042,7 +1042,7 @@ fn view3d_project_no_analysis() {
         .0;
     assert!(page.contains(&format!("script-src 'sha256-{}'", hash(script))));
     assert!(script.contains("nodes[i].syntax ? colors.Unknown"));
-    assert!(script.contains("Unknown (UnsupportedLanguage)"));
+    assert!(script.contains("Unknown (${oneLine(node.cause)})"));
     let mut empty = p;
     empty["syntax_sinks"] = json!([]);
     assert_eq!(
@@ -1074,6 +1074,252 @@ fn view3d_project_text_inert() {
     );
     assert!(page.contains("oneLine(node.label[0])"));
     assert!(page.contains("oneLine(node.label[1])"));
+}
+
+fn shared_file(items: &[Value]) -> Value {
+    let mut inner = project_document()["analysis"].take();
+    inner["obligations"] = json!(items);
+    json!({"grammar":"python","report":inner,"unmatched":[],"failure":null})
+}
+
+fn shared_project() -> Value {
+    let mut doc = project_document();
+    doc["analysis"]["obligations"] = json!([]);
+    doc["shared"] = json!({"a.py": shared_file(&[])});
+    doc
+}
+
+fn unmatched(causes: Value) -> Value {
+    json!({"language":"python","callee":"save","site":1,"at":"a.py:5","start":3,"end":7,"causes":causes})
+}
+
+#[test]
+fn view3d_shared_obligations_drawn_with_own_state() {
+    let mut doc = shared_project();
+    doc["analysis"]["obligations"] =
+        json!([item("deep", json!({"Resolved":"EstablishedUnderModel"}))]);
+    doc["shared"]["a.py"] = shared_file(&[item("a", json!({"Unknown":["UnsupportedResolution"]}))]);
+    doc["shared"]["b.py"] = shared_file(&[item("b", json!({"Resolved":"StaticCandidate"}))]);
+    let data = model(&project_report(&doc), None);
+    let edges = data["edges"].as_array().unwrap();
+    assert_eq!(edges.len(), 3);
+    for (id, class) in [("deep", "Established"), ("a", "Unknown"), ("b", "Possible")] {
+        let edge = edges.iter().find(|e| e["id"] == id).unwrap();
+        assert_eq!(edge["class"], class);
+        assert!(data["details"][id].is_object());
+        if id == "a" {
+            assert!(!edge.to_string().contains("EstablishedUnderModel"));
+            assert!(
+                !data["details"][id]
+                    .to_string()
+                    .contains("EstablishedUnderModel")
+            );
+        }
+    }
+}
+
+#[test]
+fn view3d_shared_unmatched_is_unknown_with_causes() {
+    let mut doc = shared_project();
+    let row = unmatched(json!(["UnsupportedResolution", "DynamicCall"]));
+    doc["shared"]["a.py"]["unmatched"] = json!([row, row]);
+    let r = project_report(&doc);
+    let data = model(&r, None);
+    let nodes = data["nodes"].as_array().unwrap();
+    assert_eq!(nodes.len(), 2);
+    assert_ne!(nodes[0]["key"], nodes[1]["key"]);
+    for node in nodes {
+        assert_eq!(node["class"], "Unknown");
+        assert_eq!(node["cause"], "UnsupportedResolution, DynamicCall");
+        assert_eq!(node["syntax"], true);
+        assert_eq!(node["label"], json!(["python: save", "a.py:5"]));
+    }
+    assert_eq!(data["edges"], json!([]));
+    assert!(!data.to_string().contains("UnsupportedLanguage"));
+    let page = html(&r, None);
+    assert!(page.contains("Coverage: partial"));
+    assert!(page.contains("Shared files: 1 | Failed shared files: 0 | Unmatched shared sinks: 2"));
+}
+
+#[test]
+fn view3d_shared_failure_visible_without_sinks() {
+    let mut doc = shared_project();
+    doc["analysis"] = Value::Null;
+    for (path, failure) in [("a.py", "Compile"), ("b.py", "Panic")] {
+        doc["shared"][path] =
+            json!({"grammar":"python","report":null,"failure":failure,"unmatched":[]});
+    }
+    let r = project_report(&doc);
+    let data = model(&r, None);
+    let nodes = data["nodes"].as_array().unwrap();
+    assert_eq!(nodes.len(), 2);
+    for (path, failure, cause) in [
+        ("a.py", "Compile", "UnsupportedResolution"),
+        ("b.py", "Panic", "FrontendPanic"),
+    ] {
+        let node = nodes.iter().find(|n| n["label"][1] == path).unwrap();
+        assert_eq!(
+            node["label"][0],
+            format!("python: analysis failed ({failure})")
+        );
+        assert_eq!(node["kind"], "File");
+        assert_eq!(node["layer"], 2);
+        assert_eq!(node["syntax"], true);
+        assert_eq!(node["class"], "Unknown");
+        assert_eq!(node["cause"], cause);
+    }
+    let page = html(&r, None);
+    assert!(page.contains("Coverage: partial"));
+    assert!(page.contains("Failed shared files: 2"));
+    assert!(page.contains("No deep analysis ran."));
+    doc["shared"]["a.py"]["unmatched"] = json!([unmatched(json!(["A"]))]);
+    assert_eq!(
+        model(&project_report(&doc), None)["nodes"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+}
+
+#[test]
+fn view3d_shared_header_complete_only_when_clean() {
+    let clean = shared_project();
+    assert!(html(&project_report(&clean), None).contains("Coverage: complete"));
+    for (path, value) in [
+        (
+            "/shared/a.py/unmatched",
+            json!([unmatched(json!(["DynamicCall"]))]),
+        ),
+        (
+            "/shared/a.py",
+            json!({"grammar":"python","failure":"Compile","report":null,"unmatched":[]}),
+        ),
+        ("/shared/a.py/report/unknowns", json!([{}])),
+        (
+            "/shared/a.py/report/coverage/skipped_files",
+            json!(["a.py"]),
+        ),
+        ("/shared/a.py/report/coverage/unmodeled_sinks", json!([{}])),
+        (
+            "/shared/a.py/report/coverage/unknown_functions",
+            json!([{}]),
+        ),
+        ("/shared/a.py/report/functions/0/coverage", json!("Partial")),
+        ("/analysis", Value::Null),
+    ] {
+        let mut doc = clean.clone();
+        *doc.pointer_mut(path).unwrap() = value;
+        let page = html(&project_report(&doc), None);
+        assert!(page.contains("Coverage: partial"), "{path}");
+        assert!(!page.contains("No deep analysis ran."), "{path}");
+    }
+}
+
+#[test]
+fn view3d_shared_duplicate_id_refused() {
+    let mut doc = shared_project();
+    let entry = item("same", json!("Unresolved"));
+    doc["shared"]["a.py"] = shared_file(std::slice::from_ref(&entry));
+    for path in ["/analysis", "/shared/b.py"] {
+        let mut duplicate = doc.clone();
+        if path == "/analysis" {
+            duplicate["analysis"]["obligations"] = json!([entry]);
+        } else {
+            duplicate["shared"]["b.py"] = doc["shared"]["a.py"].clone();
+        }
+        let err = report(&serde_json::to_vec(&duplicate).unwrap())
+            .err()
+            .unwrap();
+        assert!(err.contains("duplicate obligation id"));
+    }
+}
+
+#[test]
+fn view3d_shared_malformed_refused() {
+    let mut missing = shared_file(&[]);
+    missing.as_object_mut().unwrap().remove("failure");
+    let mut extra = shared_file(&[]);
+    extra["extra"] = json!(true);
+    let mut no_causes = unmatched(json!([]));
+    no_causes.as_object_mut().unwrap().remove("causes");
+    for (path, value) in [
+        ("/shared", Value::Null),
+        ("/shared", json!({})),
+        ("/shared", json!([])),
+        ("/shared/a.py", missing),
+        ("/shared/a.py", extra),
+        ("/shared/a.py/grammar", json!(1)),
+        ("/shared/a.py/report", Value::Null),
+        ("/shared/a.py/failure", json!("Panic")),
+        (
+            "/shared/a.py",
+            json!({"grammar":"python","report":null,"failure":"Other","unmatched":[]}),
+        ),
+        ("/shared/a.py/unmatched", json!({})),
+        ("/shared/a.py/unmatched", json!([no_causes])),
+        ("/shared/a.py/unmatched", json!([unmatched(json!([]))])),
+        (
+            "/shared/a.py/unmatched",
+            json!([unmatched(json!(["A", 7]))]),
+        ),
+        ("/shared/a.py/report/schema", json!("veryn.analysis/1")),
+    ] {
+        let mut doc = shared_project();
+        *doc.pointer_mut(path).unwrap() = value;
+        let err = report(&serde_json::to_vec(&doc).unwrap()).err().unwrap();
+        assert!(err.contains("invalid shared route report"), "{path}: {err}");
+        assert_eq!(err.lines().count(), 1);
+    }
+}
+
+#[test]
+fn view3d_shared_before_after() {
+    let mut before = shared_project();
+    before["shared"]["a.py"] =
+        shared_file(&[item("same", json!({"Resolved":"EstablishedUnderModel"}))]);
+    before["shared"]["a.py"]["unmatched"] = json!([unmatched(json!(["Old"]))]);
+    let mut after = before.clone();
+    after["shared"]["a.py"]["unmatched"] = json!([unmatched(json!(["New"]))]);
+    after["shared"]["a.py"]["report"]["obligations"][0]["state"] =
+        json!({"Unknown":["DynamicCall"]});
+    let data = model(&project_report(&after), Some(&project_report(&before)));
+    let nodes: Vec<_> = data["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|n| n["syntax"] == true)
+        .collect();
+    assert_eq!(nodes.len(), 2);
+    for (cause, old) in [("Old", true), ("New", false)] {
+        let node = nodes.iter().find(|n| n["cause"] == cause).unwrap();
+        assert_eq!(node["inBefore"], old);
+        assert_eq!(node["inAfter"], !old);
+    }
+    assert_eq!(data["edges"][0]["change"], "lost");
+    assert_eq!(data["edges"][0]["class"], "Unknown");
+}
+
+#[test]
+fn view3d_shared_text_inert() {
+    let text = "a\r\n\u{2028}\u{202e}</script>&\"";
+    let mut doc = shared_project();
+    doc["shared"] = json!({(text):{"grammar":text,"report":null,"failure":"Panic",
+        "unmatched":[{"language":text,"callee":text,"at":text,"causes":[text]}]}});
+    let page = html(&project_report(&doc), None);
+    let tail = page.split_once("id=\"veryn-data\">").unwrap().1;
+    assert_eq!(tail.matches("</script>").count(), 1);
+    let data = tail.split_once("</script>").unwrap().0;
+    assert!(!data.contains(['<', '>', '&', '\r', '\n', '\u{2028}']));
+    let model: Value = serde_json::from_str(data).unwrap();
+    assert!(
+        model["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|n| n["cause"] == text)
+    );
+    assert!(page.contains("oneLine(node.cause)"));
 }
 
 #[test]

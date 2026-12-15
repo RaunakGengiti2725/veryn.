@@ -196,16 +196,7 @@ fn view3d_project_shared_refused() {
 #[test]
 fn view3d_project_bytes_deterministic() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/universal/mixed");
-    let syntax_only = output("mixed-without-python");
-    fs::create_dir(&syntax_only).unwrap();
-    for entry in fs::read_dir(&root).unwrap() {
-        let entry = entry.unwrap();
-        if entry.file_name() != "workflow.py" {
-            fs::copy(entry.path(), syntax_only.join(entry.file_name())).unwrap();
-        }
-    }
-    let doc = analyze_view_fixture(&syntax_only, false);
-    assert!(doc.get("shared").is_none());
+    let doc = analyze_view_fixture(&root, false);
     assert_eq!(doc["schema"], "veryn.analysis/1");
     let render = || fs::read_to_string(render_project(&doc, &[], 0).0).unwrap();
     let page = render();
@@ -217,7 +208,7 @@ fn view3d_project_bytes_deterministic() {
         .as_array()
         .unwrap()
         .iter()
-        .filter(|n| n["syntax"] == true)
+        .filter(|n| n["syntax"] == true && n["cause"] == "UnsupportedLanguage")
         .collect();
     assert_eq!(nodes.len(), sinks.len());
     for sink in sinks {
@@ -239,11 +230,64 @@ fn view3d_project_bytes_deterministic() {
     }
     assert!(page.contains("Coverage: partial"));
 
-    let shared = analyze_view_fixture(&root, false);
-    assert!(shared.get("shared").is_some());
-    let (out, stderr) = render_project(&shared, &[], 2);
-    assert!(stderr.contains("the 3D view does not support shared route reports"));
-    assert!(!out.exists());
+    assert!(model["nodes"].as_array().unwrap().iter().any(|n| {
+        n["syntax"] == true
+            && n["class"] == "Unknown"
+            && n["cause"] == "UnsupportedResolution"
+            && n["key"]
+                .as_str()
+                .unwrap()
+                .starts_with("shared:[\"workflow.py\",")
+    }));
+}
+
+#[test]
+fn view3d_shared_diff_end_to_end() {
+    let root =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../veryn-verify/tests/project_routing/mixed");
+    let before = output("shared-before.json");
+    let after = output("shared-after.json");
+    let diff = output("shared-diff.json");
+    let result = Command::new(env!("CARGO_BIN_EXE_veryn"))
+        .arg("diff")
+        .arg(&root)
+        .arg(&root)
+        .args(["--format", "json", "--before-out"])
+        .arg(&before)
+        .arg("--after-out")
+        .arg(&after)
+        .output()
+        .unwrap();
+    // The mixed project has incomplete coverage even when compared with itself.
+    assert_eq!(result.status.code(), Some(3), "{result:?}");
+    let comparison: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(comparison["comparable"], true);
+    assert_eq!(comparison["complete"], false);
+    assert_eq!(comparison["attention"], 0);
+    fs::write(&diff, result.stdout).unwrap();
+    let doc: serde_json::Value = serde_json::from_slice(&fs::read(after).unwrap()).unwrap();
+    let id = doc["shared"]["src/a.py"]["report"]["obligations"][0]["id"]
+        .as_str()
+        .unwrap();
+    let (out, _) = render_project(
+        &doc,
+        &[
+            "--before",
+            before.to_str().unwrap(),
+            "--diff",
+            diff.to_str().unwrap(),
+        ],
+        0,
+    );
+    let data = view_data(&fs::read_to_string(out).unwrap());
+    assert!(
+        data["edges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| { e["id"] == id && e["class"] == "Established" && e["diff"] == "unchanged" })
+    );
+    assert!(data["unplaced"].as_array().unwrap().is_empty());
 }
 
 #[test]
