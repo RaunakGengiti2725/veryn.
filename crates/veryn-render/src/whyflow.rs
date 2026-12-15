@@ -191,6 +191,13 @@ impl Svg {
 
 pub fn svg(bytes: &[u8]) -> Result<Svg, String> {
     let report: Value = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+    if report["schema"] == "veryn.analysis/1" {
+        if report.get("shared").is_some() {
+            return Err("the SVG view does not support shared route reports".into());
+        }
+        let project = crate::view3d::project_report(&report)?;
+        return finish(project.graph, project.summary.as_deref());
+    }
     if report["schema"] != "veryn.analysis/0" {
         return Err("expected veryn.analysis/0".into());
     }
@@ -201,6 +208,10 @@ pub fn svg(bytes: &[u8]) -> Result<Svg, String> {
     {
         graph.add(item)?;
     }
+    finish(graph, None)
+}
+
+fn finish(mut graph: Graph, summary: Option<&str>) -> Result<Svg, String> {
     if graph.edges.is_empty()
         || graph
             .edges
@@ -212,7 +223,7 @@ pub fn svg(bytes: &[u8]) -> Result<Svg, String> {
             .insert(Node::NoData, [NO_DATA.into(), String::new()]);
     }
     let boxes = layout::place(&graph)?;
-    Ok(Svg(paint::draw(&graph, &boxes)))
+    Ok(Svg(paint::draw(&graph, &boxes, summary)))
 }
 
 const STYLE: &str = "body{background:#eef2f5;color:#183249;font:16px sans-serif;margin:24px}label{margin-right:24px}section{overflow:auto;margin-top:16px}#before:checked~.after,#after:checked~.before{display:none}";
