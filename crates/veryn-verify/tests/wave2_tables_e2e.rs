@@ -18,6 +18,9 @@ fn file(g: Grammar) -> String {
     format!("src/demo.{}", g.extensions()[0])
 }
 fn program(g: Grammar) -> String {
+    if g == Bash {
+        return "function guarded { check $u $x; sink $x; }\nfunction plain { sink $x; }\nfunction branch { if test $u; then check $u $x; fi; sink $x; }\n".into();
+    }
     let mut src = String::new();
     for (name, prefix) in [
         ("guarded", "check(u,x); "),
@@ -25,6 +28,7 @@ fn program(g: Grammar) -> String {
         (
             "branch",
             match g {
+                Elixir => "if u do check(u,x) end; ",
                 Lua => "if u then check(u,x) end ",
                 _ => "if (u) check(u,x); ",
             },
@@ -34,6 +38,7 @@ fn program(g: Grammar) -> String {
         src += &match g {
             Scala => format!("def {name}(u: Boolean,x: Int) = {{ {body} }}\n"),
             C | Cpp => format!("void {name}(int u,int x) {{ {body}; }}\n"),
+            Elixir => format!("def {name}(u,x) do {body} end\n"),
             Lua => format!("function {name}(u,x) {body} end\n"),
             Dart => format!("void {name}(bool u,int x) {{ {body}; }}\n"),
             _ => unreachable!(),
@@ -41,10 +46,12 @@ fn program(g: Grammar) -> String {
     }
     src
 }
-fn project() -> ProjectSnapshot {
+const ALL: [Grammar; 7] = [Scala, C, Cpp, Lua, Dart, Elixir, Bash];
+fn project(langs: &[Grammar]) -> ProjectSnapshot {
     let mut policy = String::from("schema_version = 0\n");
-    let entries = LANGS
-        .into_iter()
+    let entries = langs
+        .iter()
+        .copied()
         .map(|g| {
             let filename = file(g);
             let Some(SourceRoute::Grammar(id)) =
@@ -81,7 +88,7 @@ resource = "arg:0"
 }
 #[test]
 fn wave2_unpromoted_project_unchanged() {
-    let base = to_pretty_document(&cold::analyze_project(&project()).unwrap());
+    let base = to_pretty_document(&cold::analyze_project(&project(&LANGS)).unwrap());
     assert!(!base.contains("\"shared\""));
     assert_eq!(
         blake3::hash(base.as_bytes()).to_hex().as_str(),
@@ -90,8 +97,9 @@ fn wave2_unpromoted_project_unchanged() {
 }
 #[test]
 fn wave2_sink_is_not_silent() {
-    let result = cold::analyze_project_promoted(&project(), &Promotion::explicit(&LANGS)).unwrap();
-    for g in LANGS {
+    let result =
+        cold::analyze_project_promoted(&project(&ALL), &Promotion::explicit(&ALL)).unwrap();
+    for g in ALL {
         let f = &result.shared()[&RepoPath::new(&file(g)).unwrap()];
         assert_eq!(f.failure, None);
         assert!(f.report.as_ref().unwrap().obligations.is_empty());
@@ -125,7 +133,7 @@ fn wave2_sink_is_not_silent() {
 fn wave2_never_proves() {
     use veryn_core::snapshot::Snapshot;
     use veryn_verify::{bind, policy};
-    for g in LANGS {
+    for g in ALL {
         let rules = format!(
             r#"schema_version = 0
 [[entrypoint]]
