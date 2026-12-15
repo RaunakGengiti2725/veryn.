@@ -1483,3 +1483,42 @@ fn view3d_unplaced_root_viewer_text() {
         assert!(page.contains(&format!("script-src 'sha256-{}'", hash(script))));
     }
 }
+
+fn has_keyboard_help(page: &str) -> bool {
+    let canvas =
+        r#"<canvas tabindex="0" aria-label="Obligation paths" aria-describedby="help"></canvas>"#;
+    let help = r#"<p id="help">Drag to rotate or scroll to zoom. With the map focused, use Left and Right to select a node, Up and Down to rotate, and + or - to zoom.</p>"#;
+    page.matches(r#"id="help""#).count() == 1
+        && page.matches("<canvas").count() == 1
+        && page.contains(canvas)
+        && page.contains(help)
+}
+
+#[test]
+fn view3d_help_names_keyboard_actions() {
+    let after = parsed(&sample());
+    let before = parsed(&sample()[..2]);
+    for page in [html(&after, None), html(&after, Some(&before))] {
+        assert!(has_keyboard_help(&page));
+    }
+}
+
+#[test]
+fn view3d_help_rejects_drift() {
+    let page = html(&parsed(&sample()), None);
+    assert!(has_keyboard_help(&page));
+    for (original, changed) in [
+        (
+            "Left and Right to select a node, Up and Down to rotate",
+            "Up and Down to select a node, Left and Right to rotate",
+        ),
+        ("+ or - to zoom", "+ to zoom"),
+        (
+            r#"aria-describedby="help""#,
+            r#"aria-describedby="missing""#,
+        ),
+        (r#"<p id="help">"#, r#"<p id="help"></p><p id="help">"#),
+    ] {
+        assert!(!has_keyboard_help(&page.replacen(original, changed, 1)));
+    }
+}
