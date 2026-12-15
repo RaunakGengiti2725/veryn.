@@ -51,6 +51,17 @@ come first, then groups with more changes overall. Ties sort by action and
 then resource, both in ascending order, with missing resources last.
 JSON lists the groups in `data.behavior_delta`.
 
+## Risky slices
+
+The brief also groups the entries that need attention by slice root, the
+function each obligation belongs to (`slice` on a `veryn.diff/0` side). It
+uses the head side when there is one, otherwise the base side, and never
+takes a slice root from the other side. Entries without a slice root are
+grouped under (no slice) and are never dropped. Slices with more entries
+needing attention come first; ties sort by repo path, symbol and
+disambiguator, with (no slice) last. JSON lists the groups in
+`data.risky_slices`. A malformed `slice` value rejects the input.
+
 ## Fix recipes
 
 Only entries under **Needs attention** get a recipe. For a StaticCandidate,

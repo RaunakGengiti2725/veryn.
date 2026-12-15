@@ -13,6 +13,7 @@ document.addEventListener("DOMContentLoaded", () => {
   let points = [], drag;
   let before = false;
   let filter = "";
+  const oneLine = value => String(value ?? "").replace(/[\p{Cc}\u2028\u2029\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/gu, " ");
   const detail = edge => (before || edge.beforeOnly ? detailsBefore : details)?.[edge.id];
   const inReport = edge => before ? edge.beforeOnly || edge.previousClass != null : !edge.beforeOnly;
   const visible = edge => inReport(edge) && (filter === "" || detail(edge)?.check === filter);
@@ -42,7 +43,7 @@ document.addEventListener("DOMContentLoaded", () => {
     }
     if (unplaced.length) {
       notice += ` ${unplaced.length} diff entries have no edge in this map.`;
-      byId("unplaced").textContent = unplaced.map(e => `${e.id}\n${mark(e)}`).join("\n\n");
+      byId("unplaced").textContent = unplaced.map(e => `${oneLine(e.id)}\n${oneLine(mark(e))}`).join("\n\n");
     }
     byId("notice").textContent = notice;
   }
@@ -105,7 +106,7 @@ document.addEventListener("DOMContentLoaded", () => {
       pen.strokeStyle = "#fff";
       pen.lineWidth = 3;
       pen.stroke();
-      const text = nodes[i].label[0];
+      const text = oneLine(nodes[i].label[0]);
       const caption = text.length > 25 ? text.slice(0, 22) + "..." : text;
       pen.fillStyle = "#183249";
       pen.strokeText(caption, x, y - 18);
@@ -127,16 +128,16 @@ document.addEventListener("DOMContentLoaded", () => {
     selected = (index + nodes.length) % nodes.length;
     const node = nodes[selected];
     byId("kind").textContent = `${node.kind} / ${selected + 1} of ${nodes.length}`;
-    byId("name").textContent = node.label[0];
-    byId("location").textContent = node.label[1];
+    byId("name").textContent = oneLine(node.label[0]);
+    byId("location").textContent = oneLine(node.label[1]);
     byId("details").textContent = edges.filter(e => visible(e) && e.path.includes(selected)).map(e => {
       const d = detail(e);
       const lines = d ? `\ncheck: ${d.checkText}\nevidence: ${d.evidence.join("; ") || "none recorded"}\nhint: ${d.hint}` : "\nno detail recorded";
-      const annotation = (e.diff ? `\n${mark(e)}` : "") + lines;
-      if (e.beforeOnly) return `lost (before only)\nBefore: ${e.previous}\n${e.id}${annotation}`;
-      if (before) return `${e.previousClass}\n${e.previous}\n${e.id}${annotation}`;
-      const prior = e.previous && e.previous !== e.label ? `\nBefore: ${e.previous}` : "";
-      return `${e.change ? e.change + " / " : ""}${e.class}\n${e.label}${prior}\n${e.id}${annotation}`;
+      const annotation = (e.diff ? `\n${oneLine(mark(e))}` : "") + lines;
+      if (e.beforeOnly) return `lost (before only)\nBefore: ${oneLine(e.previous)}\n${oneLine(e.id)}${annotation}`;
+      if (before) return `${oneLine(e.previousClass)}\n${oneLine(e.previous)}\n${oneLine(e.id)}${annotation}`;
+      const prior = e.previous && e.previous !== e.label ? `\nBefore: ${oneLine(e.previous)}` : "";
+      return `${e.change ? e.change + " / " : ""}${e.class}\n${oneLine(e.label)}${prior}\n${oneLine(e.id)}${annotation}`;
     }).join("\n\n") || (filter ? "No matching obligations at this node. Choose All checks to clear the filter." : "No obligations in this report.");
     draw();
   }

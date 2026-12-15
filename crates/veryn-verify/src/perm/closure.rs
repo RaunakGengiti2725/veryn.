@@ -74,6 +74,7 @@ fn apply(
 pub(super) struct Closure<'a> {
     policy: &'a Policy,
     rules: Vec<&'a Implication>,
+    actions: BTreeSet<&'a str>,
 }
 
 impl<'a> Closure<'a> {
@@ -81,6 +82,48 @@ impl<'a> Closure<'a> {
         Self {
             policy,
             rules: policy.implications_in_closure_order(),
+            actions: policy.declared_actions(),
+        }
+    }
+
+    /// Whether a string literal names an action the policy declares.
+    pub(super) fn is_action(&self, text: &str) -> bool {
+        self.actions.contains(text)
+    }
+
+    /// Whether the guard's fact reaches a permission, so that the guard binds
+    /// a resource: a conclusion's variables all occur in its premise and only
+    /// action positions may hold constants, so a permission's resource is
+    /// always one of the guard's own roles.
+    pub(super) fn binds_resource(&self, guard: &Guard) -> bool {
+        let mut reached = BTreeSet::from([guard.establishes.pred.as_str()]);
+        for rule in &self.rules {
+            if reached.contains(rule.from.pred.as_str()) {
+                reached.insert(rule.to.pred.as_str());
+            }
+        }
+        reached.contains("Allowed")
+    }
+
+    /// A guard call that carries literal actions establishes no permission
+    /// for any other action. Each withheld permission is recorded instead,
+    /// so a consumer reports the mismatch rather than a missing guard.
+    pub(super) fn withhold(state: &mut State, site: &SiteKey, carried: &BTreeSet<String>) {
+        if carried.is_empty() {
+            return;
+        }
+        let other = |fact: &FactKey| {
+            fact.predicate == PredicateKind::Allowed
+                && matches!(fact.args.get(1), Some(Argument::Const(action))
+                    if carried.len() > 1 || !carried.contains(action))
+        };
+        let withheld: Vec<FactKey> = state.facts.keys().filter(|f| other(f)).cloned().collect();
+        for fact in withheld {
+            state.facts.remove(&fact);
+            state.unsupported.insert(Unsupported::ActionMismatch {
+                site: site.clone(),
+                fact,
+            });
         }
     }
 
