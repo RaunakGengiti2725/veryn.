@@ -14,7 +14,8 @@ use std::{
 const F03: &str = "../../fixtures/ts/f03_alt_branch_join";
 const F03_DRAFT: &str = include_str!("init/f03.draft.toml");
 const F03_STDOUT: &str = include_str!("init/f03.stdout");
-const USAGE: &str = "usage: veryn init <dir> [--print] [--force]\n";
+const USAGE: &str =
+    "usage: veryn init <dir> [--print] [--force] [--from <coderabbit|greptile> <config>]\n";
 
 const HEADER: &str = "\
 # veryn. starter policy draft. Every proposal below is UNCONFIRMED.

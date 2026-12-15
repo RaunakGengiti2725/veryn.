@@ -63,7 +63,10 @@ For `fixtures/ts/cp01_workspace_family`, editing `src/workspace.ts` produces:
 coverage=partial Unknown=1@27:9 StaticCandidate=1@20:9 EstablishedUnderModel=1@12:9 "src/workspace.ts"
 ```
 
-The brief fits in 400 UTF-8 bytes. If the JSON-quoted path would exceed the
+The brief fits in 400 UTF-8 bytes. The quoted path escapes control characters,
+U+0085, U+2028, U+2029 and bidirectional formatting characters (U+061C,
+U+200E, U+200F, U+202A through U+202E and U+2066 through U+2069);
+decoding it as JSON returns the exact path. If the JSON-quoted path would exceed the
 limit, the simulator omits the entire label and keeps all counts and positions.
 
 **Silent** means there is no brief to show. Valid repeats and post-edit

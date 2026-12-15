@@ -2,7 +2,7 @@
 
 Use `veryn view` to trace an obligation from its entrypoint to its sink.
 Both views read `veryn.analysis/0` JSON without rerunning analysis.
-The 3D view also reads `veryn.analysis/1` project reports.
+Both views also read `veryn.analysis/1` project reports.
 
 From the repository root, try the saved workspace example:
 
@@ -40,6 +40,14 @@ reproduced regressions and reproduced violations. The line title distinguishes
 them. A dotted `Convention` line is advisory and runs beside the state line.
 An unfamiliar state appears as `Unknown` with the label `unrecognized state`.
 
+## Project reports in SVG
+
+The SVG header shows the same coverage summary as the 3D view on one line.
+Syntax-only sinks appear in the sink lane as dashed
+`Unknown (UnsupportedLanguage)` cards with no edges. When no deep analysis
+ran, the guard lane shows a no-data card. The SVG displays line separators
+and bidirectional control characters in report text as spaces.
+
 ## 3D view
 
 You can compare reports from either schema. For each project report, the
@@ -49,8 +57,13 @@ header says so. Partial coverage means the map may omit paths.
 
 Syntax-only sinks appear as `Unknown (UnsupportedLanguage)` without edges.
 Select one to see its language, callee, and location. The map counts syntax
-guards but does not draw them as protection. It rejects reports with a
-`shared` member rather than omit shared route results.
+guards but does not draw them as protection.
+
+The 3D map shows results for Python, JavaScript and TSX files alongside
+the others, each with its own state. Sinks without a result appear as
+`Unknown` with the recorded cause. If analysis fails for a file, the map
+shows a separate `Unknown` node for that file and marks coverage partial.
+The viewer rejects a malformed `shared` section with exit code `2`.
 
 To explore the paths on a rotating map, write an HTML file with `--3d`:
 
@@ -134,5 +147,5 @@ We have not measured the frame rate for large maps.
 Choose a new file in an existing directory. The command never overwrites a
 file. It exits with code `64` for invalid arguments or an extension other
 than `.svg` or `.html`. It exits with code `2` if it cannot read a report,
-validate the layout, or write the output. A project report
-(`veryn.analysis/1`) is not a valid input.
+validate the layout, or write the output. The SVG view refuses a project
+report that carries a shared route map (exit code 2).

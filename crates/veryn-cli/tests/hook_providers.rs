@@ -13,6 +13,8 @@ use std::{
 mod brief;
 #[path = "hook_contract/events.rs"]
 mod events;
+#[path = "../src/recipe.rs"]
+mod recipe;
 #[path = "hook_contract/project.rs"]
 mod reference;
 #[path = "hook_contract/report.rs"]

@@ -1,9 +1,79 @@
+use crate::recipe;
+use recipe::{Advice, Requirement};
+use std::fmt::Write;
 use veryn_core::{
     evidence::{EvidenceClass, Location},
+    fact::PredicateKind,
     id::RepoPath,
-    report::{Coverage, project::ProjectReport},
+    report::{Coverage, Finding, project::ProjectReport},
     snapshot::CapturedPath,
 };
+
+fn span(value: &str) -> String {
+    let json = serde_json::to_string(value).expect("a string is valid JSON data");
+    let mut quoted = String::with_capacity(json.len());
+    for ch in json.chars() {
+        match ch {
+            '\u{85}'
+            | '\u{2028}'
+            | '\u{2029}'
+            | '\u{61c}'
+            | '\u{200e}'
+            | '\u{200f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2066}'..='\u{2069}' => {
+                write!(quoted, "\\u{:04x}", ch as u32).expect("writing to a string cannot fail");
+            }
+            _ => quoted.push(ch),
+        }
+    }
+    quoted
+}
+
+fn fix(finding: &Finding) -> String {
+    let need = &finding.task.requirement;
+    let pred = match &need.pred {
+        PredicateKind::Allowed => "Allowed",
+        PredicateKind::Authenticated => "Authenticated",
+        PredicateKind::MemberOf => "MemberOf",
+        PredicateKind::Equal => "Equal",
+        PredicateKind::WithinRoot => "WithinRoot",
+        PredicateKind::InTx => "InTx",
+        PredicateKind::Custom(name) => name,
+    };
+    if pred.is_empty() || need.action.is_empty() {
+        return "fix: none recorded for this obligation".into();
+    }
+    let req = Requirement {
+        pred,
+        principal: need.principal.as_deref(),
+        action: &need.action,
+        resource: need.resource.as_deref(),
+    };
+    let at = finding.at.to_string();
+    let advice = recipe::markdown(&Advice::AddCheck(&at), &req, span);
+    format!("fix: {advice}")
+}
+
+fn append_recipes(text: &mut String, findings: &mut [&Finding]) {
+    findings.sort_by_key(|f| (f.at.line(), f.at.column(), f.task.id));
+    let mut shown = 0;
+    for finding in findings.iter() {
+        if shown == 3 {
+            break;
+        }
+        let line = fix(finding);
+        if line.len() <= 400 {
+            text.push('\n');
+            text.push_str(&line);
+            shown += 1;
+        }
+    }
+    if shown < findings.len() {
+        let omitted = findings.len() - shown;
+        text.push_str(&format!("\n(+{omitted} more fix recipes not shown)"));
+    }
+}
 
 #[derive(Default)]
 struct Count {
@@ -28,6 +98,13 @@ impl Count {
 
 // Only a positively covered file with no observations can return Ok(None).
 pub(super) fn render(project: &ProjectReport, path: &RepoPath) -> Result<Option<String>, ()> {
+    let recipes = match std::env::var_os("VERYN_HOOK_RECIPES") {
+        None => false,
+        Some(value) if value == "0" => false,
+        Some(value) if value == "1" => true,
+        Some(_) => return Err(()),
+    };
+    let mut fixes = Vec::new();
     let shared = project.shared().get(path);
     if shared.is_some_and(|file| file.failure.is_some()) {
         return Err(());
@@ -105,6 +182,9 @@ pub(super) fn render(project: &ProjectReport, path: &RepoPath) -> Result<Option<
             };
             if finding.task.obligation.slice_root.repo_path() == path {
                 count.add(&finding.at);
+                if recipes && finding.task.state.class() == Some(EvidenceClass::StaticCandidate) {
+                    fixes.push(finding);
+                }
             }
         }
         if let Some(file) = shared {
@@ -140,16 +220,49 @@ pub(super) fn render(project: &ProjectReport, path: &RepoPath) -> Result<Option<
     if text.is_empty() || text.len() > 400 {
         return Err(());
     }
-    let label = serde_json::to_string(path.as_str())
-        .map_err(|_| ())?
-        .replace('\u{85}', "\\u0085")
-        .replace('\u{2028}', "\\u2028")
-        .replace('\u{2029}', "\\u2029");
+    let label = span(path.as_str());
     if text.len() + 1 + label.len() <= 400 {
         text.push(' ');
         text.push_str(&label);
     }
+    append_recipes(&mut text, &mut fixes);
     Ok(Some(text))
+}
+
+#[test]
+fn brief_span_escapes_every_bidi_character() {
+    for ch in [
+        '\u{61c}', '\u{200e}', '\u{200f}', '\u{202a}', '\u{202b}', '\u{202c}', '\u{202d}',
+        '\u{202e}', '\u{2066}', '\u{2067}', '\u{2068}', '\u{2069}',
+    ] {
+        let original = format!("a{ch}b");
+        let quoted = span(&original);
+        assert_eq!(serde_json::from_str::<String>(&quoted).unwrap(), original);
+        assert_eq!(quoted, format!(r#""a\u{:04x}b""#, ch as u32));
+    }
+}
+
+#[test]
+fn brief_span_keeps_other_text() {
+    assert_eq!(
+        span("\u{96ea}\u{200d}\u{2065}"),
+        "\"\u{96ea}\u{200d}\u{2065}\""
+    );
+}
+
+#[test]
+fn recipe_quotes_untrusted_action() {
+    let req = Requirement {
+        pred: "Allowed",
+        principal: None,
+        action: "save\r\n\u{85}\u{2028}\u{2029}\u{202e}\"\\",
+        resource: None,
+    };
+    let advice = recipe::advice(Some(("StaticCandidate", "a.ts:5:3")));
+    assert_eq!(
+        recipe::markdown(&advice, &req, span),
+        "add a check of \"Allowed\" for \"save\\r\\n\\u0085\\u2028\\u2029\\u202e\\\"\\\\\" on (no resource) on every path to \"a.ts:5:3\", then rerun veryn diff"
+    );
 }
 
 #[test]
