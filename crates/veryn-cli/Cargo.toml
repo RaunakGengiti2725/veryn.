@@ -57,3 +57,7 @@ workspace = true
 [[bench]]
 name = "f5"
 harness = false
+
+[[bench]]
+name = "agent_replay"
+harness = false

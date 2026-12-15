@@ -201,3 +201,176 @@ fn whyflow_convention_is_advisory_beside_state() {
     assert!(text.contains("edge-Possible") && text.contains("edge-Convention"));
     assert!(text.contains("Convention (advisory)"));
 }
+
+fn project_document() -> Value {
+    json!({"schema":"veryn.analysis/1","inputs":{"policy_present":true},"policy_status":"loaded",
+        "analysis":{"schema":"veryn.analysis/0","obligations":sample(),"unknowns":[],
+            "functions":[{"coverage":"Complete"}],
+            "coverage":{"skipped_files":[],"unknown_functions":[],"unmodeled_sinks":[]}},
+        "syntax_sinks":[],"syntax_guards":[],
+        "coverage":{"matching_available":true,"enumeration_complete":true,"lower_bound":false,
+            "unanalyzed_sink_sites":0,"dynamic_calls":0,"unmatched_calls":0,
+            "files":[{"status":"indexed","enumeration_complete":true,"causes":[]}]}})
+}
+
+fn syntax_document() -> Value {
+    let mut p = project_document();
+    p["analysis"] = Value::Null;
+    let sink = json!({"language":"python","site":{"ordinal":0},"at":"file.py:2:1",
+        "callee":"publish","start":10,"end":20,"state":"EstablishedUnderModel"});
+    p["syntax_sinks"] = json!([sink, sink]);
+    p["coverage"]["unanalyzed_sink_sites"] = json!(2);
+    p
+}
+
+#[test]
+fn whyflow_project_header_matches_3d() {
+    let clean = project_document();
+    check_header(&clean, "Coverage: complete");
+    for (path, value) in [
+        ("/analysis/unknowns", json!([{"cause":"DynamicCall"}])),
+        ("/analysis/coverage/skipped_files", json!(["a.ts"])),
+        ("/analysis/coverage/unmodeled_sinks", json!([{}])),
+        ("/analysis/coverage/unknown_functions", json!([{}])),
+        ("/analysis/functions/0/coverage", json!("Partial")),
+        ("/inputs/policy_present", json!(false)),
+        ("/coverage/files/0/causes", json!(["ParseError"])),
+        ("/coverage/matching_available", Value::Null),
+        ("/coverage/dynamic_calls", json!("0")),
+        ("/coverage/lower_bound", json!(true)),
+        ("/coverage/enumeration_complete", json!(false)),
+        ("/coverage/unanalyzed_sink_sites", json!(1)),
+        ("/coverage/unmatched_calls", json!(1)),
+        ("/coverage/files/0/status", json!("partial")),
+        ("/coverage/files/0/enumeration_complete", json!(false)),
+        ("/coverage/files", Value::Null),
+        ("/analysis", Value::Null),
+        (
+            "/syntax_sinks",
+            json!([{"language":"python","site":{"ordinal":0},"at":"file.py:2:1","callee":"publish","start":10,"end":20}]),
+        ),
+        ("/policy_status", json!("no policy")),
+    ] {
+        let mut p = clean.clone();
+        *p.pointer_mut(path).unwrap() = value;
+        check_header(&p, "Coverage: partial");
+    }
+}
+
+fn project_svg(doc: &Value) -> String {
+    svg(&serde_json::to_vec(doc).unwrap())
+        .unwrap()
+        .into_string()
+}
+
+const HEADER: &str = r#"<text class="coverage" x="56" y="98">"#;
+const SYNTAX: &str =
+    r#"<g class="sink syntax" data-state="Unknown" data-cause="UnsupportedLanguage""#;
+
+fn coverage_line(svg: &str) -> &str {
+    svg.split_once(HEADER)
+        .unwrap()
+        .1
+        .split_once("</text>")
+        .unwrap()
+        .0
+}
+
+fn check_header(doc: &Value, expected: &str) {
+    let text = project_svg(doc);
+    let line = coverage_line(&text);
+    assert!(line.contains(expected), "{line}");
+    let bytes = serde_json::to_vec(doc).unwrap();
+    let parsed = veryn_render::view3d::report(&bytes).unwrap();
+    assert!(veryn_render::view3d::html(&parsed, None).contains(&format!("<div>{line}</div>")));
+}
+
+#[test]
+fn whyflow_project_matches_inner() {
+    let mut p = project_document();
+    p["analysis"] = serde_json::from_str(include_str!(
+        "../../../fixtures/ts/cp01_workspace_family/expected.json"
+    ))
+    .unwrap();
+    let inner = project_svg(&p["analysis"]);
+    let outer = project_svg(&p);
+    assert!(!inner.contains("class=\"coverage\""));
+    assert_eq!(outer.matches("<text class=\"coverage\"").count(), 1);
+    let line = coverage_line(&outer);
+    assert!(line.contains("Coverage: partial"));
+    assert_eq!(outer.replace(&format!("{HEADER}{line}</text>"), ""), inner);
+}
+
+#[test]
+fn whyflow_project_syntax_sinks_unknown() {
+    let mut p = syntax_document();
+    p["analysis"] = project_document()["analysis"].take();
+    let text = project_svg(&p);
+    assert_eq!(text.matches(SYNTAX).count(), 2);
+    assert_eq!(
+        text.matches(SYNTAX).count(),
+        p["syntax_sinks"].as_array().unwrap().len()
+    );
+    for part in text.split(SYNTAX).skip(1) {
+        let group = part.split_once("</g>").unwrap().0;
+        assert!(group.contains(r##"stroke="#52667c" stroke-dasharray="3 3""##));
+        assert!(group.contains("<title>Unknown (UnsupportedLanguage): "));
+        assert!(group.contains(">Unknown (UnsupportedLanguage)</text>"));
+        assert!(!group.contains("#00765f") && !group.contains("EstablishedUnderModel"));
+    }
+    assert_eq!(text.matches("data-obligation=").count(), sample().len());
+    assert!(coverage_line(&text).contains("Coverage: partial"));
+    assert!(coverage_line(&text).contains("Syntax-only sinks: 2"));
+}
+
+#[test]
+fn whyflow_project_no_analysis() {
+    let mut p = syntax_document();
+    for count in [2, 0] {
+        let text = project_svg(&p);
+        assert_eq!(text.matches(SYNTAX).count(), count);
+        let missing = "<g class=\"missing\"";
+        assert_eq!(text.matches(missing).count(), 1);
+        let card = text
+            .split_once(missing)
+            .unwrap()
+            .1
+            .split_once("</g>")
+            .unwrap()
+            .0;
+        assert!(card.contains("no guard data in this report"));
+        assert!(!text.contains("data-obligation="));
+        let line = coverage_line(&text);
+        assert!(line.contains("Coverage: partial") && line.contains("No deep analysis ran."));
+        if count == 2 {
+            assert!(line.contains("Syntax-only sinks: 2 | Unanalyzed sink sites: 2"));
+        }
+        p["syntax_sinks"] = json!([]);
+    }
+}
+
+#[test]
+fn whyflow_project_text_inert() {
+    let mut p = syntax_document();
+    let label = "\r\n\u{2028}\u{2029}\u{202e}\u{2066}\u{200f}\u{61c}\u{7f}\u{85}</svg><script>&\"'";
+    for field in ["callee", "at"] {
+        p["syntax_sinks"][0][field] = json!(label);
+    }
+    let text = project_svg(&p);
+    assert!(!text.contains("<script"));
+    assert_eq!(text.matches("</svg>").count(), 1);
+    assert!(text.ends_with("</svg>\n"));
+    assert!(
+        !text
+            .strip_suffix('\n')
+            .unwrap()
+            .chars()
+            .any(|c| c.is_control()
+                || matches!(c, '\u{2028}' | '\u{2029}' | '\u{61c}' | '\u{200e}' | '\u{200f}' |
+            '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
+    );
+    assert!(text.contains("&lt;/svg&gt;&lt;script&gt;&amp;&quot;&apos;"));
+    let mut plain = item("a", json!("Unresolved"));
+    plain["site"]["callee_hint"] = json!("call\u{202e}");
+    assert!(!report(&[plain]).into_string().contains('\u{202e}'));
+}

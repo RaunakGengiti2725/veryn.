@@ -2,10 +2,12 @@ use super::{Grammar, Kind, Role, Rule, VERSION, admission, rules};
 use std::{collections::BTreeSet, sync::OnceLock};
 use tree_sitter::Query;
 
+mod bash;
 mod c;
 mod cpp;
 mod csharp;
 mod dart;
+mod elixir;
 mod go;
 mod java;
 mod javascript;
@@ -117,6 +119,8 @@ pub fn adapter(grammar: Grammar) -> Option<&'static Adapter> {
                 Grammar::Scala => scala::ADAPTER,
                 Grammar::C => c::ADAPTER,
                 Grammar::Cpp => cpp::ADAPTER,
+                Grammar::Bash => bash::ADAPTER,
+                Grammar::Elixir => elixir::ADAPTER,
                 Grammar::Lua => lua::ADAPTER,
                 Grammar::Dart => dart::ADAPTER,
                 Grammar::Rust => rust::ADAPTER,
@@ -159,6 +163,16 @@ pub(super) fn production_allowed(grammar: Grammar, rule: &Rule) -> bool {
     use Grammar::{C, Cpp, Dart, Lua, Scala};
     use Grammar::{Kotlin, Python, Tsx, Typescript};
     use Kind::*;
+    if matches!(grammar, Grammar::Elixir | Grammar::Bash) {
+        return matches!(
+            (grammar, rule.kind, rule.node),
+            (_, Trivia, "comment")
+                | (Grammar::Bash, Module, "program")
+                | (Grammar::Elixir, Module, "source")
+                | (Grammar::Elixir, Arguments, "arguments")
+                | (Grammar::Elixir, Name, "identifier")
+        );
+    }
     if matches!(grammar, Scala | C | Cpp | Lua | Dart) {
         return matches!(
             (grammar, rule.kind, rule.node),

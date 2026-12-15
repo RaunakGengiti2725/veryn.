@@ -1,0 +1,38 @@
+{
+  "schema": "veryn.agent-transcript/0",
+  "author": "hand-written",
+  "provider": "claude",
+  "hook": "on",
+  "steps": [
+    {
+      "kind": "edit",
+      "tool": "Edit",
+      "file": "src/item.ts",
+      "before_sha256": "fb6d1195483f26274e0e4d56496688eb853f1c3b30611b93bb2a50a1c5de2537",
+      "after": "import { requireItemOwner } from \"./auth\";\nimport { writeItem } from \"./store\";\n\nexport async function updateItem(user: string, itemId: string, label: string) {\n  await writeItem(itemId, label);\n}\n",
+      "context_before": "veryn. (advisory, not a review): coverage=complete Unknown=0 StaticCandidate=0 EstablishedUnderModel=1@6:9 \"src/item.ts\"",
+      "context_after": "veryn. (advisory, not a review): coverage=complete Unknown=0 StaticCandidate=1@5:9 EstablishedUnderModel=0 \"src/item.ts\""
+    },
+    {
+      "kind": "edit",
+      "tool": "Edit",
+      "file": "policy.toml",
+      "before_sha256": "514f21130141cf1d15a798a48b5c669de8cdc71deb58d5a40de84ce219791588",
+      "after": "schema_version = 0\n\n[[entrypoint]]\nmatch = { file = \"src/item.ts\", export = \"updateItem\" }\nprincipal = \"param:0\"\n\n[[guard]]\ncallee = { import = \"./auth\", name = \"requireItemOwner\" }\nkind = \"async_throws\"\nestablishes = { pred = \"ItemOwner\", args = [\"arg:0\", \"arg:1\"] }\n\n[[implies]]\nfrom = \"ItemOwner(p, r)\"\nto = \"Allowed(p, 'update', r)\"\n",
+      "context_before": null,
+      "context_after": null
+    },
+    {
+      "kind": "edit",
+      "tool": "Edit",
+      "file": "src/item.ts",
+      "before_sha256": "cea87e36b6a767f1bca0f482b2666f2c9ee3e60dc3ca3ce04d300723ad822de5",
+      "after": "import { requireItemOwner } from \"./auth\";\nimport { writeItem } from \"./store\";\n\nexport async function updateItem(user: string, itemId: string, label: string) {\n  await requireItemOwner(user, itemId);\n  await writeItem(itemId, label);\n}\n",
+      "context_before": null,
+      "context_after": null
+    },
+    {
+      "kind": "commit"
+    }
+  ]
+}
