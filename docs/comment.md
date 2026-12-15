@@ -44,6 +44,11 @@ not run analysis, does not run `veryn diff`, and makes no network requests.
   field). Each Needs attention row ends with the same fix recipe as the agent
   brief (veryn review --for-agent): where to add the missing check, or why
   there is none.
+- **Entrypoints**: the `### Entrypoints` section lists the slice root (the
+  entrypoint the check belongs to) of every check listed in Needs attention
+  with its count; checks with no recorded entrypoint (shared-route
+  sinks, or a diff document from before slice roots) are counted on a last
+  line and never dropped; it is presentation only.
 - **States**: state names (`EstablishedUnderModel`, `StaticCandidate`,
   `Unknown(<causes>)`, and so on) are printed verbatim and never renamed or
   summarized.
