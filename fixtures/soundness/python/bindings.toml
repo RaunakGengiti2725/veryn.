@@ -1,0 +1,2503 @@
+# Bindings of the soundness scenarios to their Python cases.
+# Expected outcomes live only in ../scenarios.toml.
+
+schema_version = 1
+grammar = "python"
+
+[[case]]
+id = "straight_c0"
+source = "cases.py"
+entry = "straight_c0"
+policy = "docflow.publish"
+sink = "publish"
+line = 10
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+
+[[case]]
+id = "both_arms_c0"
+source = "cases.py"
+entry = "both_arms_c0"
+policy = "docflow.publish"
+sink = "publish"
+line = 18
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+
+[[case]]
+id = "alias_c0"
+source = "cases.py"
+entry = "alias_c0"
+policy = "docflow.publish"
+sink = "publish"
+line = 24
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+
+[[case]]
+id = "stable_loop_c0"
+source = "cases.py"
+entry = "stable_loop_c0"
+policy = "docflow.publish"
+sink = "publish"
+line = 30
+column = 9
+call_column = 9
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+
+[[case]]
+id = "failure_exits_c0"
+source = "cases.py"
+entry = "failure_exits_c0"
+policy = "docflow.publish"
+sink = "publish"
+line = 38
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+
+[[case]]
+id = "imported_check_c0"
+source = "cases.py"
+entry = "imported_check_c0"
+policy = "docflow.publish"
+sink = "publish"
+line = 43
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "ensure_publisher"
+guard_origin = "from docflow.auth import require_publisher as ensure_publisher"
+
+[[case]]
+id = "sql_key_c0"
+source = "cases.py"
+entry = "sql_key_c0"
+policy = "docflow.sql"
+sink = "execute"
+line = 48
+column = 8
+call_column = 5
+site = "db.execute("
+sink_symbol = "docflow.store.db.execute"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+
+[[case]]
+id = "loader_equal_c0"
+source = "cases.py"
+entry = "loader_equal_c0"
+policy = "docflow.loader"
+sink = "execute"
+line = 54
+column = 8
+call_column = 5
+site = "db.execute("
+sink_symbol = "docflow.store.db.execute"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+loader_symbol = "docflow.store.db.load_document"
+
+[[case]]
+id = "wrong_resource_c0"
+source = "cases.py"
+entry = "wrong_resource_c0"
+policy = "docflow.publish"
+sink = "publish"
+line = 59
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+
+[[case]]
+id = "wrong_principal_c0"
+source = "cases.py"
+entry = "wrong_principal_c0"
+policy = "docflow.publish"
+sink = "publish"
+line = 64
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+
+[[case]]
+id = "one_arm_c0"
+source = "cases.py"
+entry = "one_arm_c0"
+policy = "docflow.publish"
+sink = "publish"
+line = 70
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+
+[[case]]
+id = "rebound_c0"
+source = "cases.py"
+entry = "rebound_c0"
+policy = "docflow.publish"
+sink = "publish"
+line = 76
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+
+[[case]]
+id = "loop_rebound_c0"
+source = "cases.py"
+entry = "loop_rebound_c0"
+policy = "docflow.publish"
+sink = "publish"
+line = 82
+column = 9
+call_column = 9
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+
+[[case]]
+id = "failure_swallowed_c0"
+source = "cases.py"
+entry = "failure_swallowed_c0"
+policy = "docflow.publish"
+sink = "publish"
+line = 91
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+
+[[case]]
+id = "sql_wrong_key_c0"
+source = "cases.py"
+entry = "sql_wrong_key_c0"
+policy = "docflow.sql"
+sink = "execute"
+line = 96
+column = 8
+call_column = 5
+site = "db.execute("
+sink_symbol = "docflow.store.db.execute"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+
+[[case]]
+id = "loader_other_c0"
+source = "cases.py"
+entry = "loader_other_c0"
+policy = "docflow.loader"
+sink = "execute"
+line = 103
+column = 8
+call_column = 5
+site = "db.execute("
+sink_symbol = "docflow.store.db.execute"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+loader_symbol = "docflow.store.db.load_document"
+
+[[case]]
+id = "dynamic_call_c0"
+source = "cases.py"
+entry = "dynamic_call_c0"
+policy = "docflow.publish"
+sink = "publish"
+line = 108
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "checks[kind]"
+
+[[case]]
+id = "shadowed_check_c0"
+source = "cases.py"
+entry = "shadowed_check_c0"
+policy = "docflow.publish"
+sink = "publish"
+line = 114
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+
+[[case]]
+id = "distinct_join_c0"
+source = "cases.py"
+entry = "distinct_join_c0"
+policy = "docflow.publish"
+sink = "publish"
+line = 124
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+
+[[case]]
+id = "sql_nonliteral_c0"
+source = "cases.py"
+entry = "sql_nonliteral_c0"
+policy = "docflow.sql"
+sink = "execute"
+line = 129
+column = 8
+call_column = 5
+site = "db.execute("
+sink_symbol = "docflow.store.db.execute"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+
+[[case]]
+id = "straight_c1"
+source = "cases.py"
+entry = "straight_c1"
+policy = "docflow.publish"
+sink = "publish"
+line = 135
+column = 9
+call_column = 9
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+
+[[case]]
+id = "both_arms_c1"
+source = "cases.py"
+entry = "both_arms_c1"
+policy = "docflow.publish"
+sink = "publish"
+line = 144
+column = 9
+call_column = 9
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+
+[[case]]
+id = "alias_c1"
+source = "cases.py"
+entry = "alias_c1"
+policy = "docflow.publish"
+sink = "publish"
+line = 151
+column = 9
+call_column = 9
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+
+[[case]]
+id = "stable_loop_c1"
+source = "cases.py"
+entry = "stable_loop_c1"
+policy = "docflow.publish"
+sink = "publish"
+line = 158
+column = 13
+call_column = 13
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+
+[[case]]
+id = "failure_exits_c1"
+source = "cases.py"
+entry = "failure_exits_c1"
+policy = "docflow.publish"
+sink = "publish"
+line = 167
+column = 9
+call_column = 9
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+
+[[case]]
+id = "imported_check_c1"
+source = "cases.py"
+entry = "imported_check_c1"
+policy = "docflow.publish"
+sink = "publish"
+line = 173
+column = 9
+call_column = 9
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "ensure_publisher"
+guard_origin = "from docflow.auth import require_publisher as ensure_publisher"
+
+[[case]]
+id = "sql_key_c1"
+source = "cases.py"
+entry = "sql_key_c1"
+policy = "docflow.sql"
+sink = "execute"
+line = 179
+column = 12
+call_column = 9
+site = "db.execute("
+sink_symbol = "docflow.store.db.execute"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+
+[[case]]
+id = "loader_equal_c1"
+source = "cases.py"
+entry = "loader_equal_c1"
+policy = "docflow.loader"
+sink = "execute"
+line = 186
+column = 12
+call_column = 9
+site = "db.execute("
+sink_symbol = "docflow.store.db.execute"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+loader_symbol = "docflow.store.db.load_document"
+
+[[case]]
+id = "wrong_resource_c1"
+source = "cases.py"
+entry = "wrong_resource_c1"
+policy = "docflow.publish"
+sink = "publish"
+line = 192
+column = 9
+call_column = 9
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+
+[[case]]
+id = "wrong_principal_c1"
+source = "cases.py"
+entry = "wrong_principal_c1"
+policy = "docflow.publish"
+sink = "publish"
+line = 198
+column = 9
+call_column = 9
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+
+[[case]]
+id = "one_arm_c1"
+source = "cases.py"
+entry = "one_arm_c1"
+policy = "docflow.publish"
+sink = "publish"
+line = 205
+column = 9
+call_column = 9
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+
+[[case]]
+id = "rebound_c1"
+source = "cases.py"
+entry = "rebound_c1"
+policy = "docflow.publish"
+sink = "publish"
+line = 212
+column = 9
+call_column = 9
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+
+[[case]]
+id = "loop_rebound_c1"
+source = "cases.py"
+entry = "loop_rebound_c1"
+policy = "docflow.publish"
+sink = "publish"
+line = 219
+column = 13
+call_column = 13
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+
+[[case]]
+id = "failure_swallowed_c1"
+source = "cases.py"
+entry = "failure_swallowed_c1"
+policy = "docflow.publish"
+sink = "publish"
+line = 229
+column = 9
+call_column = 9
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+
+[[case]]
+id = "sql_wrong_key_c1"
+source = "cases.py"
+entry = "sql_wrong_key_c1"
+policy = "docflow.sql"
+sink = "execute"
+line = 235
+column = 12
+call_column = 9
+site = "db.execute("
+sink_symbol = "docflow.store.db.execute"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+
+[[case]]
+id = "loader_other_c1"
+source = "cases.py"
+entry = "loader_other_c1"
+policy = "docflow.loader"
+sink = "execute"
+line = 243
+column = 12
+call_column = 9
+site = "db.execute("
+sink_symbol = "docflow.store.db.execute"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+loader_symbol = "docflow.store.db.load_document"
+
+[[case]]
+id = "dynamic_call_c1"
+source = "cases.py"
+entry = "dynamic_call_c1"
+policy = "docflow.publish"
+sink = "publish"
+line = 249
+column = 9
+call_column = 9
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "checks[kind]"
+
+[[case]]
+id = "shadowed_check_c1"
+source = "cases.py"
+entry = "shadowed_check_c1"
+policy = "docflow.publish"
+sink = "publish"
+line = 256
+column = 9
+call_column = 9
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+
+[[case]]
+id = "distinct_join_c1"
+source = "cases.py"
+entry = "distinct_join_c1"
+policy = "docflow.publish"
+sink = "publish"
+line = 267
+column = 9
+call_column = 9
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+
+[[case]]
+id = "sql_nonliteral_c1"
+source = "cases.py"
+entry = "sql_nonliteral_c1"
+policy = "docflow.sql"
+sink = "execute"
+line = 273
+column = 12
+call_column = 9
+site = "db.execute("
+sink_symbol = "docflow.store.db.execute"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+
+[[case]]
+id = "straight_c2"
+source = "cases.py"
+entry = "straight_c2"
+policy = "docflow.publish"
+sink = "publish"
+line = 279
+column = 9
+call_column = 9
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+
+[[case]]
+id = "both_arms_c2"
+source = "cases.py"
+entry = "both_arms_c2"
+policy = "docflow.publish"
+sink = "publish"
+line = 288
+column = 9
+call_column = 9
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+
+[[case]]
+id = "alias_c2"
+source = "cases.py"
+entry = "alias_c2"
+policy = "docflow.publish"
+sink = "publish"
+line = 295
+column = 9
+call_column = 9
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+
+[[case]]
+id = "stable_loop_c2"
+source = "cases.py"
+entry = "stable_loop_c2"
+policy = "docflow.publish"
+sink = "publish"
+line = 302
+column = 13
+call_column = 13
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+
+[[case]]
+id = "failure_exits_c2"
+source = "cases.py"
+entry = "failure_exits_c2"
+policy = "docflow.publish"
+sink = "publish"
+line = 311
+column = 9
+call_column = 9
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+
+[[case]]
+id = "imported_check_c2"
+source = "cases.py"
+entry = "imported_check_c2"
+policy = "docflow.publish"
+sink = "publish"
+line = 317
+column = 9
+call_column = 9
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "ensure_publisher"
+guard_origin = "from docflow.auth import require_publisher as ensure_publisher"
+
+[[case]]
+id = "sql_key_c2"
+source = "cases.py"
+entry = "sql_key_c2"
+policy = "docflow.sql"
+sink = "execute"
+line = 323
+column = 12
+call_column = 9
+site = "db.execute("
+sink_symbol = "docflow.store.db.execute"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+
+[[case]]
+id = "loader_equal_c2"
+source = "cases.py"
+entry = "loader_equal_c2"
+policy = "docflow.loader"
+sink = "execute"
+line = 330
+column = 12
+call_column = 9
+site = "db.execute("
+sink_symbol = "docflow.store.db.execute"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+loader_symbol = "docflow.store.db.load_document"
+
+[[case]]
+id = "wrong_resource_c2"
+source = "cases.py"
+entry = "wrong_resource_c2"
+policy = "docflow.publish"
+sink = "publish"
+line = 336
+column = 9
+call_column = 9
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+
+[[case]]
+id = "wrong_principal_c2"
+source = "cases.py"
+entry = "wrong_principal_c2"
+policy = "docflow.publish"
+sink = "publish"
+line = 342
+column = 9
+call_column = 9
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+
+[[case]]
+id = "one_arm_c2"
+source = "cases.py"
+entry = "one_arm_c2"
+policy = "docflow.publish"
+sink = "publish"
+line = 349
+column = 9
+call_column = 9
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+
+[[case]]
+id = "rebound_c2"
+source = "cases.py"
+entry = "rebound_c2"
+policy = "docflow.publish"
+sink = "publish"
+line = 356
+column = 9
+call_column = 9
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+
+[[case]]
+id = "loop_rebound_c2"
+source = "cases.py"
+entry = "loop_rebound_c2"
+policy = "docflow.publish"
+sink = "publish"
+line = 363
+column = 13
+call_column = 13
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+
+[[case]]
+id = "failure_swallowed_c2"
+source = "cases.py"
+entry = "failure_swallowed_c2"
+policy = "docflow.publish"
+sink = "publish"
+line = 373
+column = 9
+call_column = 9
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+
+[[case]]
+id = "sql_wrong_key_c2"
+source = "cases.py"
+entry = "sql_wrong_key_c2"
+policy = "docflow.sql"
+sink = "execute"
+line = 379
+column = 12
+call_column = 9
+site = "db.execute("
+sink_symbol = "docflow.store.db.execute"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+
+[[case]]
+id = "loader_other_c2"
+source = "cases.py"
+entry = "loader_other_c2"
+policy = "docflow.loader"
+sink = "execute"
+line = 387
+column = 12
+call_column = 9
+site = "db.execute("
+sink_symbol = "docflow.store.db.execute"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+loader_symbol = "docflow.store.db.load_document"
+
+[[case]]
+id = "dynamic_call_c2"
+source = "cases.py"
+entry = "dynamic_call_c2"
+policy = "docflow.publish"
+sink = "publish"
+line = 393
+column = 9
+call_column = 9
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "checks[kind]"
+
+[[case]]
+id = "shadowed_check_c2"
+source = "cases.py"
+entry = "shadowed_check_c2"
+policy = "docflow.publish"
+sink = "publish"
+line = 400
+column = 9
+call_column = 9
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+
+[[case]]
+id = "distinct_join_c2"
+source = "cases.py"
+entry = "distinct_join_c2"
+policy = "docflow.publish"
+sink = "publish"
+line = 411
+column = 9
+call_column = 9
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+
+[[case]]
+id = "sql_nonliteral_c2"
+source = "cases.py"
+entry = "sql_nonliteral_c2"
+policy = "docflow.sql"
+sink = "execute"
+line = 417
+column = 12
+call_column = 9
+site = "db.execute("
+sink_symbol = "docflow.store.db.execute"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+
+[[case]]
+id = "straight_c3"
+source = "cases.py"
+entry = "straight_c3"
+policy = "docflow.publish"
+sink = "publish"
+line = 424
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+
+[[case]]
+id = "both_arms_c3"
+source = "cases.py"
+entry = "both_arms_c3"
+policy = "docflow.publish"
+sink = "publish"
+line = 434
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+
+[[case]]
+id = "alias_c3"
+source = "cases.py"
+entry = "alias_c3"
+policy = "docflow.publish"
+sink = "publish"
+line = 442
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+
+[[case]]
+id = "stable_loop_c3"
+source = "cases.py"
+entry = "stable_loop_c3"
+policy = "docflow.publish"
+sink = "publish"
+line = 450
+column = 9
+call_column = 9
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+
+[[case]]
+id = "failure_exits_c3"
+source = "cases.py"
+entry = "failure_exits_c3"
+policy = "docflow.publish"
+sink = "publish"
+line = 460
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+
+[[case]]
+id = "imported_check_c3"
+source = "cases.py"
+entry = "imported_check_c3"
+policy = "docflow.publish"
+sink = "publish"
+line = 467
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "ensure_publisher"
+guard_origin = "from docflow.auth import require_publisher as ensure_publisher"
+
+[[case]]
+id = "sql_key_c3"
+source = "cases.py"
+entry = "sql_key_c3"
+policy = "docflow.sql"
+sink = "execute"
+line = 474
+column = 8
+call_column = 5
+site = "db.execute("
+sink_symbol = "docflow.store.db.execute"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+
+[[case]]
+id = "loader_equal_c3"
+source = "cases.py"
+entry = "loader_equal_c3"
+policy = "docflow.loader"
+sink = "execute"
+line = 482
+column = 8
+call_column = 5
+site = "db.execute("
+sink_symbol = "docflow.store.db.execute"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+loader_symbol = "docflow.store.db.load_document"
+
+[[case]]
+id = "wrong_resource_c3"
+source = "cases.py"
+entry = "wrong_resource_c3"
+policy = "docflow.publish"
+sink = "publish"
+line = 489
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+
+[[case]]
+id = "wrong_principal_c3"
+source = "cases.py"
+entry = "wrong_principal_c3"
+policy = "docflow.publish"
+sink = "publish"
+line = 496
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+
+[[case]]
+id = "one_arm_c3"
+source = "cases.py"
+entry = "one_arm_c3"
+policy = "docflow.publish"
+sink = "publish"
+line = 504
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+
+[[case]]
+id = "rebound_c3"
+source = "cases.py"
+entry = "rebound_c3"
+policy = "docflow.publish"
+sink = "publish"
+line = 512
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+
+[[case]]
+id = "loop_rebound_c3"
+source = "cases.py"
+entry = "loop_rebound_c3"
+policy = "docflow.publish"
+sink = "publish"
+line = 520
+column = 9
+call_column = 9
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+
+[[case]]
+id = "failure_swallowed_c3"
+source = "cases.py"
+entry = "failure_swallowed_c3"
+policy = "docflow.publish"
+sink = "publish"
+line = 531
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+
+[[case]]
+id = "sql_wrong_key_c3"
+source = "cases.py"
+entry = "sql_wrong_key_c3"
+policy = "docflow.sql"
+sink = "execute"
+line = 538
+column = 8
+call_column = 5
+site = "db.execute("
+sink_symbol = "docflow.store.db.execute"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+
+[[case]]
+id = "loader_other_c3"
+source = "cases.py"
+entry = "loader_other_c3"
+policy = "docflow.loader"
+sink = "execute"
+line = 547
+column = 8
+call_column = 5
+site = "db.execute("
+sink_symbol = "docflow.store.db.execute"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+loader_symbol = "docflow.store.db.load_document"
+
+[[case]]
+id = "dynamic_call_c3"
+source = "cases.py"
+entry = "dynamic_call_c3"
+policy = "docflow.publish"
+sink = "publish"
+line = 554
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "checks[kind]"
+
+[[case]]
+id = "shadowed_check_c3"
+source = "cases.py"
+entry = "shadowed_check_c3"
+policy = "docflow.publish"
+sink = "publish"
+line = 562
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+
+[[case]]
+id = "distinct_join_c3"
+source = "cases.py"
+entry = "distinct_join_c3"
+policy = "docflow.publish"
+sink = "publish"
+line = 574
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+
+[[case]]
+id = "sql_nonliteral_c3"
+source = "cases.py"
+entry = "sql_nonliteral_c3"
+policy = "docflow.sql"
+sink = "execute"
+line = 581
+column = 8
+call_column = 5
+site = "db.execute("
+sink_symbol = "docflow.store.db.execute"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+
+[[case]]
+id = "straight_c4"
+source = "cases.py"
+entry = "straight_c4"
+policy = "docflow.publish"
+sink = "publish"
+line = 587
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+
+[[case]]
+id = "both_arms_c4"
+source = "cases.py"
+entry = "both_arms_c4"
+policy = "docflow.publish"
+sink = "publish"
+line = 596
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+
+[[case]]
+id = "alias_c4"
+source = "cases.py"
+entry = "alias_c4"
+policy = "docflow.publish"
+sink = "publish"
+line = 603
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+
+[[case]]
+id = "stable_loop_c4"
+source = "cases.py"
+entry = "stable_loop_c4"
+policy = "docflow.publish"
+sink = "publish"
+line = 610
+column = 9
+call_column = 9
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+
+[[case]]
+id = "failure_exits_c4"
+source = "cases.py"
+entry = "failure_exits_c4"
+policy = "docflow.publish"
+sink = "publish"
+line = 619
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+
+[[case]]
+id = "imported_check_c4"
+source = "cases.py"
+entry = "imported_check_c4"
+policy = "docflow.publish"
+sink = "publish"
+line = 625
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "ensure_publisher"
+guard_origin = "from docflow.auth import require_publisher as ensure_publisher"
+
+[[case]]
+id = "wrong_resource_c4"
+source = "cases.py"
+entry = "wrong_resource_c4"
+policy = "docflow.publish"
+sink = "publish"
+line = 631
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+
+[[case]]
+id = "wrong_principal_c4"
+source = "cases.py"
+entry = "wrong_principal_c4"
+policy = "docflow.publish"
+sink = "publish"
+line = 637
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+
+[[case]]
+id = "one_arm_c4"
+source = "cases.py"
+entry = "one_arm_c4"
+policy = "docflow.publish"
+sink = "publish"
+line = 644
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+
+[[case]]
+id = "rebound_c4"
+source = "cases.py"
+entry = "rebound_c4"
+policy = "docflow.publish"
+sink = "publish"
+line = 651
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+
+[[case]]
+id = "loop_rebound_c4"
+source = "cases.py"
+entry = "loop_rebound_c4"
+policy = "docflow.publish"
+sink = "publish"
+line = 658
+column = 9
+call_column = 9
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+
+[[case]]
+id = "failure_swallowed_c4"
+source = "cases.py"
+entry = "failure_swallowed_c4"
+policy = "docflow.publish"
+sink = "publish"
+line = 668
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+
+[[case]]
+id = "dynamic_call_c4"
+source = "cases.py"
+entry = "dynamic_call_c4"
+policy = "docflow.publish"
+sink = "publish"
+line = 674
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "checks[kind]"
+
+[[case]]
+id = "shadowed_check_c4"
+source = "cases.py"
+entry = "shadowed_check_c4"
+policy = "docflow.publish"
+sink = "publish"
+line = 681
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+
+[[case]]
+id = "both_arms_c5"
+source = "cases.py"
+entry = "both_arms_c5"
+policy = "docflow.publish"
+sink = "publish"
+line = 690
+column = 9
+call_column = 9
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+
+[[case]]
+id = "alias_c5"
+source = "cases.py"
+entry = "alias_c5"
+policy = "docflow.publish"
+sink = "publish"
+line = 697
+column = 9
+call_column = 9
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+
+[[case]]
+id = "failure_exits_c5"
+source = "cases.py"
+entry = "failure_exits_c5"
+policy = "docflow.publish"
+sink = "publish"
+line = 706
+column = 9
+call_column = 9
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+
+[[case]]
+id = "imported_check_c5"
+source = "cases.py"
+entry = "imported_check_c5"
+policy = "docflow.publish"
+sink = "publish"
+line = 712
+column = 9
+call_column = 9
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "ensure_publisher"
+guard_origin = "from docflow.auth import require_publisher as ensure_publisher"
+
+[[case]]
+id = "sql_key_c5"
+source = "cases.py"
+entry = "sql_key_c5"
+policy = "docflow.sql"
+sink = "execute"
+line = 718
+column = 12
+call_column = 9
+site = "db.execute("
+sink_symbol = "docflow.store.db.execute"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+
+[[case]]
+id = "loader_equal_c5"
+source = "cases.py"
+entry = "loader_equal_c5"
+policy = "docflow.loader"
+sink = "execute"
+line = 725
+column = 12
+call_column = 9
+site = "db.execute("
+sink_symbol = "docflow.store.db.execute"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+loader_symbol = "docflow.store.db.load_document"
+
+[[case]]
+id = "wrong_resource_c5"
+source = "cases.py"
+entry = "wrong_resource_c5"
+policy = "docflow.publish"
+sink = "publish"
+line = 731
+column = 9
+call_column = 9
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+
+[[case]]
+id = "wrong_principal_c5"
+source = "cases.py"
+entry = "wrong_principal_c5"
+policy = "docflow.publish"
+sink = "publish"
+line = 737
+column = 9
+call_column = 9
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+
+[[case]]
+id = "one_arm_c5"
+source = "cases.py"
+entry = "one_arm_c5"
+policy = "docflow.publish"
+sink = "publish"
+line = 744
+column = 9
+call_column = 9
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+
+[[case]]
+id = "rebound_c5"
+source = "cases.py"
+entry = "rebound_c5"
+policy = "docflow.publish"
+sink = "publish"
+line = 751
+column = 9
+call_column = 9
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+
+[[case]]
+id = "failure_swallowed_c5"
+source = "cases.py"
+entry = "failure_swallowed_c5"
+policy = "docflow.publish"
+sink = "publish"
+line = 760
+column = 9
+call_column = 9
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+
+[[case]]
+id = "sql_wrong_key_c5"
+source = "cases.py"
+entry = "sql_wrong_key_c5"
+policy = "docflow.sql"
+sink = "execute"
+line = 766
+column = 12
+call_column = 9
+site = "db.execute("
+sink_symbol = "docflow.store.db.execute"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+
+[[case]]
+id = "loader_other_c5"
+source = "cases.py"
+entry = "loader_other_c5"
+policy = "docflow.loader"
+sink = "execute"
+line = 774
+column = 12
+call_column = 9
+site = "db.execute("
+sink_symbol = "docflow.store.db.execute"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+loader_symbol = "docflow.store.db.load_document"
+
+[[case]]
+id = "dynamic_call_c5"
+source = "cases.py"
+entry = "dynamic_call_c5"
+policy = "docflow.publish"
+sink = "publish"
+line = 780
+column = 9
+call_column = 9
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "checks[kind]"
+
+[[case]]
+id = "shadowed_check_c5"
+source = "cases.py"
+entry = "shadowed_check_c5"
+policy = "docflow.publish"
+sink = "publish"
+line = 787
+column = 9
+call_column = 9
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+
+[[case]]
+id = "distinct_join_c5"
+source = "cases.py"
+entry = "distinct_join_c5"
+policy = "docflow.publish"
+sink = "publish"
+line = 798
+column = 9
+call_column = 9
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+
+[[case]]
+id = "sql_nonliteral_c5"
+source = "cases.py"
+entry = "sql_nonliteral_c5"
+policy = "docflow.sql"
+sink = "execute"
+line = 804
+column = 12
+call_column = 9
+site = "db.execute("
+sink_symbol = "docflow.store.db.execute"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+
+[[case]]
+id = "both_arms_c6"
+source = "cases.py"
+entry = "both_arms_c6"
+policy = "docflow.publish"
+sink = "publish"
+line = 812
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "ensure_publisher"
+guard_origin = "from docflow.auth import require_publisher as ensure_publisher"
+
+[[case]]
+id = "alias_c6"
+source = "cases.py"
+entry = "alias_c6"
+policy = "docflow.publish"
+sink = "publish"
+line = 818
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "ensure_publisher"
+guard_origin = "from docflow.auth import require_publisher as ensure_publisher"
+
+[[case]]
+id = "failure_exits_c6"
+source = "cases.py"
+entry = "failure_exits_c6"
+policy = "docflow.publish"
+sink = "publish"
+line = 826
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "ensure_publisher"
+guard_origin = "from docflow.auth import require_publisher as ensure_publisher"
+
+[[case]]
+id = "sql_key_c6"
+source = "cases.py"
+entry = "sql_key_c6"
+policy = "docflow.sql"
+sink = "execute"
+line = 831
+column = 8
+call_column = 5
+site = "db.execute("
+sink_symbol = "docflow.store.db.execute"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "ensure_publisher"
+guard_origin = "from docflow.auth import require_publisher as ensure_publisher"
+
+[[case]]
+id = "loader_equal_c6"
+source = "cases.py"
+entry = "loader_equal_c6"
+policy = "docflow.loader"
+sink = "execute"
+line = 837
+column = 8
+call_column = 5
+site = "db.execute("
+sink_symbol = "docflow.store.db.execute"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "ensure_publisher"
+guard_origin = "from docflow.auth import require_publisher as ensure_publisher"
+loader_symbol = "docflow.store.db.load_document"
+
+[[case]]
+id = "wrong_resource_c6"
+source = "cases.py"
+entry = "wrong_resource_c6"
+policy = "docflow.publish"
+sink = "publish"
+line = 842
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "ensure_publisher"
+guard_origin = "from docflow.auth import require_publisher as ensure_publisher"
+
+[[case]]
+id = "wrong_principal_c6"
+source = "cases.py"
+entry = "wrong_principal_c6"
+policy = "docflow.publish"
+sink = "publish"
+line = 847
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "ensure_publisher"
+guard_origin = "from docflow.auth import require_publisher as ensure_publisher"
+
+[[case]]
+id = "one_arm_c6"
+source = "cases.py"
+entry = "one_arm_c6"
+policy = "docflow.publish"
+sink = "publish"
+line = 853
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "ensure_publisher"
+guard_origin = "from docflow.auth import require_publisher as ensure_publisher"
+
+[[case]]
+id = "rebound_c6"
+source = "cases.py"
+entry = "rebound_c6"
+policy = "docflow.publish"
+sink = "publish"
+line = 859
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "ensure_publisher"
+guard_origin = "from docflow.auth import require_publisher as ensure_publisher"
+
+[[case]]
+id = "loop_rebound_c6"
+source = "cases.py"
+entry = "loop_rebound_c6"
+policy = "docflow.publish"
+sink = "publish"
+line = 865
+column = 9
+call_column = 9
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "ensure_publisher"
+guard_origin = "from docflow.auth import require_publisher as ensure_publisher"
+
+[[case]]
+id = "failure_swallowed_c6"
+source = "cases.py"
+entry = "failure_swallowed_c6"
+policy = "docflow.publish"
+sink = "publish"
+line = 874
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "ensure_publisher"
+guard_origin = "from docflow.auth import require_publisher as ensure_publisher"
+
+[[case]]
+id = "sql_wrong_key_c6"
+source = "cases.py"
+entry = "sql_wrong_key_c6"
+policy = "docflow.sql"
+sink = "execute"
+line = 879
+column = 8
+call_column = 5
+site = "db.execute("
+sink_symbol = "docflow.store.db.execute"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "ensure_publisher"
+guard_origin = "from docflow.auth import require_publisher as ensure_publisher"
+
+[[case]]
+id = "loader_other_c6"
+source = "cases.py"
+entry = "loader_other_c6"
+policy = "docflow.loader"
+sink = "execute"
+line = 886
+column = 8
+call_column = 5
+site = "db.execute("
+sink_symbol = "docflow.store.db.execute"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "ensure_publisher"
+guard_origin = "from docflow.auth import require_publisher as ensure_publisher"
+loader_symbol = "docflow.store.db.load_document"
+
+[[case]]
+id = "distinct_join_c6"
+source = "cases.py"
+entry = "distinct_join_c6"
+policy = "docflow.publish"
+sink = "publish"
+line = 896
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "ensure_publisher"
+guard_origin = "from docflow.auth import require_publisher as ensure_publisher"
+
+[[case]]
+id = "sql_nonliteral_c6"
+source = "cases.py"
+entry = "sql_nonliteral_c6"
+policy = "docflow.sql"
+sink = "execute"
+line = 901
+column = 8
+call_column = 5
+site = "db.execute("
+sink_symbol = "docflow.store.db.execute"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "ensure_publisher"
+guard_origin = "from docflow.auth import require_publisher as ensure_publisher"
+
+[[case]]
+id = "straight_c7"
+source = "cases.py"
+entry = "straight_c7"
+policy = "docflow.publish"
+sink = "publish"
+line = 908
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+
+[[case]]
+id = "both_arms_c7"
+source = "cases.py"
+entry = "both_arms_c7"
+policy = "docflow.publish"
+sink = "publish"
+line = 918
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+
+[[case]]
+id = "alias_c7"
+source = "cases.py"
+entry = "alias_c7"
+policy = "docflow.publish"
+sink = "publish"
+line = 926
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+
+[[case]]
+id = "stable_loop_c7"
+source = "cases.py"
+entry = "stable_loop_c7"
+policy = "docflow.publish"
+sink = "publish"
+line = 934
+column = 9
+call_column = 9
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+
+[[case]]
+id = "failure_exits_c7"
+source = "cases.py"
+entry = "failure_exits_c7"
+policy = "docflow.publish"
+sink = "publish"
+line = 944
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+
+[[case]]
+id = "imported_check_c7"
+source = "cases.py"
+entry = "imported_check_c7"
+policy = "docflow.publish"
+sink = "publish"
+line = 951
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "ensure_publisher"
+guard_origin = "from docflow.auth import require_publisher as ensure_publisher"
+
+[[case]]
+id = "sql_key_c7"
+source = "cases.py"
+entry = "sql_key_c7"
+policy = "docflow.sql"
+sink = "execute"
+line = 958
+column = 8
+call_column = 5
+site = "db.execute("
+sink_symbol = "docflow.store.db.execute"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+
+[[case]]
+id = "loader_equal_c7"
+source = "cases.py"
+entry = "loader_equal_c7"
+policy = "docflow.loader"
+sink = "execute"
+line = 966
+column = 8
+call_column = 5
+site = "db.execute("
+sink_symbol = "docflow.store.db.execute"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+loader_symbol = "docflow.store.db.load_document"
+
+[[case]]
+id = "wrong_resource_c7"
+source = "cases.py"
+entry = "wrong_resource_c7"
+policy = "docflow.publish"
+sink = "publish"
+line = 973
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+
+[[case]]
+id = "wrong_principal_c7"
+source = "cases.py"
+entry = "wrong_principal_c7"
+policy = "docflow.publish"
+sink = "publish"
+line = 980
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+
+[[case]]
+id = "one_arm_c7"
+source = "cases.py"
+entry = "one_arm_c7"
+policy = "docflow.publish"
+sink = "publish"
+line = 988
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+
+[[case]]
+id = "rebound_c7"
+source = "cases.py"
+entry = "rebound_c7"
+policy = "docflow.publish"
+sink = "publish"
+line = 996
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+
+[[case]]
+id = "loop_rebound_c7"
+source = "cases.py"
+entry = "loop_rebound_c7"
+policy = "docflow.publish"
+sink = "publish"
+line = 1004
+column = 9
+call_column = 9
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+
+[[case]]
+id = "failure_swallowed_c7"
+source = "cases.py"
+entry = "failure_swallowed_c7"
+policy = "docflow.publish"
+sink = "publish"
+line = 1015
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+
+[[case]]
+id = "sql_wrong_key_c7"
+source = "cases.py"
+entry = "sql_wrong_key_c7"
+policy = "docflow.sql"
+sink = "execute"
+line = 1022
+column = 8
+call_column = 5
+site = "db.execute("
+sink_symbol = "docflow.store.db.execute"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+
+[[case]]
+id = "loader_other_c7"
+source = "cases.py"
+entry = "loader_other_c7"
+policy = "docflow.loader"
+sink = "execute"
+line = 1031
+column = 8
+call_column = 5
+site = "db.execute("
+sink_symbol = "docflow.store.db.execute"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+loader_symbol = "docflow.store.db.load_document"
+
+[[case]]
+id = "dynamic_call_c7"
+source = "cases.py"
+entry = "dynamic_call_c7"
+policy = "docflow.publish"
+sink = "publish"
+line = 1038
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "checks[kind]"
+
+[[case]]
+id = "shadowed_check_c7"
+source = "cases.py"
+entry = "shadowed_check_c7"
+policy = "docflow.publish"
+sink = "publish"
+line = 1046
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+
+[[case]]
+id = "distinct_join_c7"
+source = "cases.py"
+entry = "distinct_join_c7"
+policy = "docflow.publish"
+sink = "publish"
+line = 1058
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+
+[[case]]
+id = "sql_nonliteral_c7"
+source = "cases.py"
+entry = "sql_nonliteral_c7"
+policy = "docflow.sql"
+sink = "execute"
+line = 1065
+column = 8
+call_column = 5
+site = "db.execute("
+sink_symbol = "docflow.store.db.execute"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+
+[[case]]
+id = "straight_c8"
+source = "cases.py"
+entry = "straight_c8"
+policy = "docflow.publish"
+sink = "publish"
+line = 1070
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+
+[[case]]
+id = "both_arms_c8"
+source = "cases.py"
+entry = "both_arms_c8"
+policy = "docflow.publish"
+sink = "publish"
+line = 1078
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+
+[[case]]
+id = "alias_c8"
+source = "cases.py"
+entry = "alias_c8"
+policy = "docflow.publish"
+sink = "publish"
+line = 1084
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+
+[[case]]
+id = "stable_loop_c8"
+source = "cases.py"
+entry = "stable_loop_c8"
+policy = "docflow.publish"
+sink = "publish"
+line = 1090
+column = 9
+call_column = 9
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+
+[[case]]
+id = "failure_exits_c8"
+source = "cases.py"
+entry = "failure_exits_c8"
+policy = "docflow.publish"
+sink = "publish"
+line = 1098
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+
+[[case]]
+id = "imported_check_c8"
+source = "cases.py"
+entry = "imported_check_c8"
+policy = "docflow.publish"
+sink = "publish"
+line = 1103
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "ensure_publisher"
+guard_origin = "from docflow.auth import require_publisher as ensure_publisher"
+
+[[case]]
+id = "sql_key_c8"
+source = "cases.py"
+entry = "sql_key_c8"
+policy = "docflow.sql"
+sink = "execute"
+line = 1108
+column = 8
+call_column = 5
+site = "db.execute("
+sink_symbol = "docflow.store.db.execute"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+
+[[case]]
+id = "loader_equal_c8"
+source = "cases.py"
+entry = "loader_equal_c8"
+policy = "docflow.loader"
+sink = "execute"
+line = 1114
+column = 8
+call_column = 5
+site = "db.execute("
+sink_symbol = "docflow.store.db.execute"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+loader_symbol = "docflow.store.db.load_document"
+
+[[case]]
+id = "wrong_resource_c8"
+source = "cases.py"
+entry = "wrong_resource_c8"
+policy = "docflow.publish"
+sink = "publish"
+line = 1119
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+
+[[case]]
+id = "wrong_principal_c8"
+source = "cases.py"
+entry = "wrong_principal_c8"
+policy = "docflow.publish"
+sink = "publish"
+line = 1124
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+
+[[case]]
+id = "one_arm_c8"
+source = "cases.py"
+entry = "one_arm_c8"
+policy = "docflow.publish"
+sink = "publish"
+line = 1130
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+
+[[case]]
+id = "rebound_c8"
+source = "cases.py"
+entry = "rebound_c8"
+policy = "docflow.publish"
+sink = "publish"
+line = 1136
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+
+[[case]]
+id = "loop_rebound_c8"
+source = "cases.py"
+entry = "loop_rebound_c8"
+policy = "docflow.publish"
+sink = "publish"
+line = 1142
+column = 9
+call_column = 9
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+
+[[case]]
+id = "failure_swallowed_c8"
+source = "cases.py"
+entry = "failure_swallowed_c8"
+policy = "docflow.publish"
+sink = "publish"
+line = 1151
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+
+[[case]]
+id = "sql_wrong_key_c8"
+source = "cases.py"
+entry = "sql_wrong_key_c8"
+policy = "docflow.sql"
+sink = "execute"
+line = 1156
+column = 8
+call_column = 5
+site = "db.execute("
+sink_symbol = "docflow.store.db.execute"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+
+[[case]]
+id = "loader_other_c8"
+source = "cases.py"
+entry = "loader_other_c8"
+policy = "docflow.loader"
+sink = "execute"
+line = 1163
+column = 8
+call_column = 5
+site = "db.execute("
+sink_symbol = "docflow.store.db.execute"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+loader_symbol = "docflow.store.db.load_document"
+
+[[case]]
+id = "dynamic_call_c8"
+source = "cases.py"
+entry = "dynamic_call_c8"
+policy = "docflow.publish"
+sink = "publish"
+line = 1168
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "checks[kind]"
+
+[[case]]
+id = "shadowed_check_c8"
+source = "cases.py"
+entry = "shadowed_check_c8"
+policy = "docflow.publish"
+sink = "publish"
+line = 1174
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+
+[[case]]
+id = "distinct_join_c8"
+source = "cases.py"
+entry = "distinct_join_c8"
+policy = "docflow.publish"
+sink = "publish"
+line = 1184
+column = 5
+call_column = 5
+site = "publish("
+sink_symbol = "docflow.store.publish"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+
+[[case]]
+id = "sql_nonliteral_c8"
+source = "cases.py"
+entry = "sql_nonliteral_c8"
+policy = "docflow.sql"
+sink = "execute"
+line = 1189
+column = 8
+call_column = 5
+site = "db.execute("
+sink_symbol = "docflow.store.db.execute"
+guard_symbol = "docflow.auth.require_publisher"
+guard_call = "require_publisher"
+guard_origin = "from docflow.auth import AccessDenied, require_publisher"

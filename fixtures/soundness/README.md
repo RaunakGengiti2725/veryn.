@@ -12,14 +12,15 @@ and applies exactly one context rule. Every case copies its family's `feature`,
 `expected`, `causes` and `evidence` exactly, so a context never changes the
 expected outcome.
 
-The corpus binds JavaScript, TypeScript and TSX across contexts C0 to C8.
+The corpus binds JavaScript, Python, TypeScript and TSX across contexts C0 to C8.
 JavaScript uses the TypeScript cases with types removed. The two front ends
 share much of their lowering, so the JavaScript credible negatives are not
-independent of the TypeScript lanes. Python follows in a later batch.
+independent of the TypeScript lanes.
 
 The `tree-sitter/tsx` and `tree-sitter/typescript` lanes run
 byte-identical case bodies, so their credible negatives are not independent
-trials.
+trials. Python uses a different front end from `oxc/typescript`, but contexts
+within a family are still correlated.
 
 ## Files
 
@@ -29,13 +30,15 @@ trials.
 - `javascript/bindings.toml` records their module paths and sink positions.
 - `typescript/cases.ts` holds one exported function per case.
 - `typescript/bindings.toml` binds every case id to its function and sink.
+- `python/cases.py` holds one function per case.
+- `python/bindings.toml` binds each case id to its Python function and sink.
 - `tsx/cases.tsx` appends the inert JSX declaration from the conformance TSX
   file to the generated TypeScript source.
 - `tsx/bindings.toml` copies the TypeScript bindings with a TSX header,
   grammar and source filename.
 - `matrix.tsv` is the measured result of every lane on every case.
 
-The generator builds the first seven files from the conformance corpus.
+The generator builds the first nine files from the conformance corpus.
 Do not edit them by hand. Regenerate them with
 `VERYN_BLESS_SOUNDNESS=1 cargo test -p veryn-verify --test soundness_corpus
 soundness_sources_are_generated`, then rerun without the variable. Regenerate
@@ -45,10 +48,10 @@ the variable.
 
 ## Context rules
 
-The export keeps the family's signature, then applies one rule. "Sink line"
+The generator starts with the family's signature, then applies one rule. "Sink line"
 means the `publish(...)` or `db.execute(...)` line. A parameter that a context
-adds is always appended after the family's own parameters, so the principal
-stays at parameter 0.
+adds goes at the end except in C8. The principal stays at parameter 0.
+The table shows the TypeScript and TSX forms.
 
 | Context | Rule |
 | --- | --- |
@@ -61,6 +64,19 @@ stays at parameter 0.
 | C6 | Every checker call `requirePublisher(` becomes `ensurePublisher(`, the renamed import of the same checker. |
 | C7 | Parameter `skip: boolean` is appended, and `if (skip) {`, `return;`, `}` are inserted immediately before the sink line, at its indentation. |
 | C8 | Parameter `note: string` is inserted directly after the principal. The body is unchanged. |
+
+Python uses the same contexts with these forms:
+
+- C0 keeps the original body. Python has no bare block, so C1 uses `if True:`
+  and C2 uses `if flag:`. If the engine does not fold `True`, the suites have
+  the same shape. Python scopes local names per function, so a suite cannot
+  create a block-scoped shadow.
+- C3 and C7 use `if skip:` with an indented `return` at entry and before the
+  sink, respectively.
+- C4 assigns `target = <resource>` before `publish(target)`. C5 wraps the
+  sink in `for _channel in channels:`.
+- C6 replaces `require_publisher` with `ensure_publisher`. C8 inserts `note`
+  immediately after `user`.
 
 Exclusions:
 
@@ -88,7 +104,8 @@ Contexts never add, move or remove a checker call.
 
 ## Ids and exports
 
-A case id is `<family>_c<k>`, for example `wrong_resource_c4`. Its export is the
+A case id is `<family>_c<k>`, for example `wrong_resource_c4`. Python uses the
+case id as the function name. The TypeScript and TSX export is the
 family's export plus `C<k>`, for example `wrongResourceC4`. Each case's controls
 are its family's controls in the same context, apart from the substitutions
 above.
