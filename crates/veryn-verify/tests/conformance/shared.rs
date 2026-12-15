@@ -1,6 +1,6 @@
-//! The tree-sitter TypeScript, TSX and Python lanes: the shared route
-//! (`bind::shared::report`), run on each bound case of the three grammars
-//! whose shared lowering is active, with a policy for that case's model.
+//! The connected tree-sitter lanes: the shared route
+//! (`bind::shared::report`), run on each bound case of the sixteen grammars
+//! listed in [`LANES`], with a policy for that case's model.
 //!
 //! Inputs are only the reviewed case text, its file name, its entry name and
 //! its model id. Expected outcomes, other rows and other lanes are never read
@@ -29,8 +29,8 @@ pub(super) struct Shared {
     modules: &'static Modules,
 }
 
-/// The nine lanes this adapter fills, in matrix order.
-pub(super) const LANES: [Shared; 9] = [
+/// The sixteen lanes this adapter fills.
+pub(super) const LANES: [Shared; 16] = [
     Shared {
         lane: Lane {
             frontend: Frontend::TreeSitter,
@@ -112,6 +112,80 @@ pub(super) const LANES: [Shared; 9] = [
         language: None,
         modules: &policy::RUBY,
     },
+    Shared {
+        lane: Lane {
+            frontend: Frontend::TreeSitter,
+            grammar: "scala",
+        },
+        grammar: Grammar::Scala,
+        language: None,
+        modules: &policy::SCALA,
+    },
+    Shared {
+        lane: Lane {
+            frontend: Frontend::TreeSitter,
+            grammar: "c",
+        },
+        grammar: Grammar::C,
+        language: None,
+        modules: &policy::C,
+    },
+    Shared {
+        lane: Lane {
+            frontend: Frontend::TreeSitter,
+            grammar: "cpp",
+        },
+        grammar: Grammar::Cpp,
+        language: None,
+        modules: &policy::CPP,
+    },
+    Shared {
+        lane: Lane {
+            frontend: Frontend::TreeSitter,
+            grammar: "lua",
+        },
+        grammar: Grammar::Lua,
+        language: None,
+        modules: &policy::LUA,
+    },
+    Shared {
+        lane: Lane {
+            frontend: Frontend::TreeSitter,
+            grammar: "dart",
+        },
+        grammar: Grammar::Dart,
+        language: None,
+        modules: &policy::DART,
+    },
+    Shared {
+        lane: Lane {
+            frontend: Frontend::TreeSitter,
+            grammar: "kotlin",
+        },
+        grammar: Grammar::Kotlin,
+        language: None,
+        modules: &policy::KOTLIN,
+    },
+    Shared {
+        lane: Lane {
+            frontend: Frontend::TreeSitter,
+            grammar: "rust",
+        },
+        grammar: Grammar::Rust,
+        language: None,
+        modules: &policy::RUST,
+    },
+];
+
+/// The wave-2 shared-route lanes, whose rows `WAVE2_MEASURED` pins.
+pub(super) const WAVE2_LANES: [&str; 7] = [
+    "tree-sitter/scala",
+    "tree-sitter/c",
+    "tree-sitter/cpp",
+    "tree-sitter/lua",
+    "tree-sitter/dart",
+    "tree-sitter/kotlin",
+    "tree-sitter/rust",
 ];
 
 /// One observation per lane and scenario id: lane by lane, ids in the given
@@ -201,11 +275,14 @@ fn run(s: &Shared, corpus: &Corpus, b: &Bindings, case: &Case) -> Result<RouteRe
 
 /// Per lane, count targeted Unknown obligations with InterproceduralNotSupported,
 /// the subset without UnsupportedConstruct, and unlocated module gaps.
-/// Unlisted lanes must have no exceptions. D729: none. Every lane's entries
-/// now bind (the wave-1 lanes by symbol), so no targeted entry obligation
-/// carries InterproceduralNotSupported. Old pins: Go (20, 0, 0), Java
+/// Unlisted lanes must have no exceptions. No targeted entry obligation
+/// carries InterproceduralNotSupported, because every lane's entries now bind
+/// (the wave-1 lanes by symbol). Rust has one unlocated module gap per case:
+/// the route rejects the whole case file, so no operation is mapped and the
+/// export-table failure has none to point at. The test requires a located gap
+/// with the same cause and function beside each of them. Old pins: Go (20, 0, 0), Java
 /// (20, 7, 0), C# (20, 7, 0), PHP (20, 0, 0), Ruby (18, 0, 0).
-const UNLOWERED_ENTRY_CAUSES: [(&str, usize, usize, usize); 0] = [];
+const UNLOWERED_ENTRY_CAUSES: [(&str, usize, usize, usize); 1] = [("tree-sitter/rust", 0, 0, 20)];
 
 /// How each wave-1 lane's targeted entry obligations bind, per lane on the
 /// reviewed corpus (D729): (lane, bound, unlowered, ambiguous, unbound,
@@ -304,12 +381,19 @@ fn shared_route_unknowns_are_located() {
             let c = b.case(id).unwrap();
             let report = run(s, &corpus, b, c).unwrap();
             // Another record with the same cause must not mask a missing location.
-            // This corpus has no operation-less table failures.
+            // An unlocated module gap needs a located twin, and is counted.
             for unknown in &report.unknowns {
                 if unknown.at.is_none()
                     && unknown.cause == UnknownCause::UnsupportedConstruct
                     && unknown.function.as_ref().map(|f| f.qualified_symbol()) == Some("<module>")
                 {
+                    assert!(
+                        report.unknowns.iter().any(|u| u.at.is_some()
+                            && u.cause == unknown.cause
+                            && u.function == unknown.function),
+                        "{} {id} missing located twin for {unknown:?}",
+                        s.lane.name()
+                    );
                     exceptions.entry(s.lane.name()).or_default().2 += 1;
                     continue;
                 }
@@ -500,4 +584,36 @@ fn shared_reports_never_prove_below_a_non_proof_entry() {
             ),
         ]
     );
+}
+
+/// No obligation the route reports for a wave-2 case is proved or is a static
+/// candidate, whichever function owns it and whatever the catalog expects.
+#[test]
+fn wave2_lanes_never_prove() {
+    use veryn_core::evidence::EvidenceClass;
+    let (corpus, catalog, bound) = super::corpus_ok();
+    for name in WAVE2_LANES {
+        let s = LANES
+            .iter()
+            .find(|s| s.lane.name() == name)
+            .unwrap_or_else(|| panic!("{name} is a connected lane"));
+        let b = bound.iter().find(|b| b.grammar == s.lane.grammar).unwrap();
+        let mut checked = 0;
+        for id in catalog.sorted_ids() {
+            let report = run(s, &corpus, b, b.case(id).unwrap()).unwrap();
+            for f in &report.obligations {
+                let class = f.task.state.class();
+                assert!(
+                    !matches!(
+                        class,
+                        Some(EvidenceClass::EstablishedUnderModel | EvidenceClass::StaticCandidate)
+                    ),
+                    "{name} {id}: {:?} is {class:?}",
+                    f.task.obligation.site.function().qualified_symbol()
+                );
+                checked += 1;
+            }
+        }
+        assert!(checked >= 20, "{name}: {checked} obligations checked");
+    }
 }
