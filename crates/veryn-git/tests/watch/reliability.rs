@@ -82,7 +82,7 @@ fn without_a_source_every_reconcile_is_a_full_rescan() {
 /// An event lost without a trace is invisible while `Trusted`: that is the documented
 /// limit. The full rescan finds it.
 #[test]
-fn a_dropped_modify_event_is_caught_by_reconciliation() {
+fn a_silently_dropped_event_is_found_by_rescan() {
     let mut rig = Rig::trusted("dropmod", &FILES);
     rig.write("src/app.ts", "export const app = 2;\n");
 
@@ -574,6 +574,26 @@ fn a_root_seen_unusable_needs_a_new_start_even_when_the_same_directory_returns()
     watcher.observe(started(1));
     let again = watcher.reconcile(later()).unwrap();
     assert_eq!(again.reliability, Reliability::Trusted);
+}
+
+/// The root's identity includes its birth time: a directory with the device and inode
+/// of the captured one and another birth time is another directory, as after a root
+/// that was deleted and made again under the same inode number. Only macOS lets a
+/// test move a birth time (it follows a modification time set before it).
+#[cfg(target_os = "macos")]
+#[test]
+fn a_root_with_the_same_inode_and_another_birth_time_is_another_directory() {
+    let mut rig = Rig::trusted("rootbirth", &FILES);
+    let born = fs::metadata(rig.root()).unwrap().created().unwrap();
+    let earlier = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(86_400);
+    let root = fs::File::open(rig.root()).unwrap();
+    root.set_modified(earlier).unwrap();
+    assert_ne!(fs::metadata(rig.root()).unwrap().created().unwrap(), born);
+
+    let found = rig.reconcile();
+    assert_eq!(found.scan, Scan::Full);
+    let unwatched = Reliability::Unknown(UnknownReason::SourceFailed);
+    assert_eq!(found.reliability, unwatched);
 }
 
 /// Sequence numbers wrap: the event after `u64::MAX` carries zero and is no gap.

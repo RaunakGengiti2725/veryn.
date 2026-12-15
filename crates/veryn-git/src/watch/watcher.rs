@@ -126,7 +126,7 @@ pub struct Watcher {
     pending: BTreeSet<RepoPath>,
     /// The root directory, by device and inode, as it was just before the last full
     /// capture.
-    captured_root: Option<(u64, u64)>,
+    captured_root: Option<refresh::RootSeen>,
     /// Reconciles answered without a full capture since the last one.
     partial_reconciles: usize,
     last_now: Option<SystemTime>,
@@ -338,7 +338,7 @@ impl Watcher {
         // A source that says what it watches is believed only while that is the root.
         let elsewhere = self
             .source_root
-            .is_some_and(|watched| Some(watched.0) != root);
+            .is_some_and(|watched| Some(watched.0) != root.map(|(directory, _)| directory));
         // Nor does anything vouch for a new directory until a source starts on it.
         if elsewhere || (moved && !self.started_since_capture) {
             self.fail_source();

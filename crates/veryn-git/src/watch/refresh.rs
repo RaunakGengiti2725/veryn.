@@ -110,13 +110,18 @@ fn root_is_current(target: &Target<'_>) -> Result<(), CaptureError> {
     Ok(())
 }
 
-/// The directory the given root leads to now, by device and inode. It must stay the
-/// same directory between two full captures for an answer from single paths to mean
-/// anything. `None` when it cannot be examined, or on a platform without inode
-/// numbers.
-pub(super) fn root_identity(target: &Target<'_>) -> Option<(u64, u64)> {
-    fs::metadata(target.given).ok().and_then(|m| identity(&m))
+/// The directory the given root leads to now, by device and inode, with its birth
+/// time where the filesystem records one: the inode number of a deleted directory is
+/// handed out again, its birth time is not. It must stay the same directory between
+/// two full captures for an answer from single paths to mean anything. `None` when
+/// it cannot be examined, or on a platform without inode numbers.
+pub(super) fn root_identity(target: &Target<'_>) -> Option<RootSeen> {
+    let meta = fs::metadata(target.given).ok()?;
+    Some((identity(&meta)?, meta.created().ok()))
 }
+
+/// Device and inode of the root, and its birth time.
+pub(super) type RootSeen = ((u64, u64), Option<SystemTime>);
 
 /// Whether `path` is a symlink that leads to a regular file inside the root: a write
 /// through it changes a file that capture lists under another name. A symlink that
