@@ -238,3 +238,279 @@ fn hook_latency_smoke_all_providers() {
         assert!(times.windows(2).all(|w| w[0] <= w[1]));
     }
 }
+
+#[test]
+fn padded_args_rejected() {
+    for args in ["--project vim", "--project"] {
+        assert!(parse(args.split_whitespace().map(String::from)).is_err());
+    }
+}
+
+#[test]
+fn padded_counts_sources() {
+    fn walk(
+        root: &std::path::Path,
+        dir: &std::path::Path,
+        paths: &mut BTreeSet<std::path::PathBuf>,
+    ) {
+        let mut files = 0;
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                walk(root, &path, paths);
+            } else {
+                files += 1;
+                paths.insert(path.strip_prefix(root).unwrap().to_owned());
+            }
+        }
+        assert!(files <= 50);
+    }
+    let a = Project::padded("claude").unwrap();
+    let b = Project::padded("claude").unwrap();
+    let mut left = BTreeSet::new();
+    let mut right = BTreeSet::new();
+    walk(a.root(), a.root(), &mut left);
+    walk(b.root(), b.root(), &mut right);
+    assert_eq!(left, right);
+    let mut bytes = 0;
+    let mut stems = BTreeSet::new();
+    for path in &left {
+        let text = fs::read_to_string(a.root().join(path)).unwrap();
+        assert_eq!(text, fs::read_to_string(b.root().join(path)).unwrap());
+        if path.extension().unwrap() == "ts" {
+            assert!(stems.insert(path.file_stem().unwrap()), "{path:?}");
+            bytes += text.len() as u64;
+        }
+        if path.starts_with("pad") {
+            assert!(text.starts_with("// Synthetic padding."));
+            assert!((40..=80).contains(&text.lines().count()));
+            assert_eq!(text.matches("export function pad_").count(), 3);
+            let import = text.lines().nth(1).unwrap().split('"').nth(1).unwrap();
+            let target = a
+                .root()
+                .join(path.parent().unwrap())
+                .join(import)
+                .with_extension("ts");
+            assert!(target.is_file());
+            assert_ne!(target.file_name(), path.file_name());
+        }
+    }
+    assert_eq!(stems.len(), 5000);
+    let size = a.size.unwrap();
+    assert_eq!(size.sources, 5000);
+    assert_eq!(size.source_bytes, bytes);
+}
+
+#[test]
+fn padded_cpu_lines() {
+    for (input, expected, rest) in [
+        ("real 1.05\nuser 0.12\nsys 0.03\n", Some(150.), ""),
+        ("user 0.12\nsys 0.03\n", None, ""),
+        ("real 1.05\nuser -0.12\nsys 0.03\n", None, ""),
+        (
+            "warning\nreal 1.05\nuser 0.12\nsys 0.03\n",
+            Some(150.),
+            "warning\n",
+        ),
+        ("real 1.05\nuser 0,12\nsys 0.03\n", None, ""),
+    ] {
+        let mut stderr = input.as_bytes().to_vec();
+        assert_eq!(run::padded::cpu_ms(&mut stderr), expected);
+        assert_eq!(
+            stderr,
+            if expected.is_some() { rest } else { input }.as_bytes()
+        );
+    }
+}
+
+#[test]
+fn padded_padding_is_inert() {
+    for provider in ["claude", "cursor", "codex"] {
+        let advisory = |project: Project| {
+            let outputs = project
+                .events(provider)
+                .iter()
+                .map(|event| run::send(provider, event, false).unwrap())
+                .collect::<Vec<_>>();
+            validate(&outputs, None).unwrap().to_vec()
+        };
+        let small = advisory(Project::with_sources(provider, 12).unwrap());
+        assert_eq!(
+            small,
+            advisory(Project::with_sources(provider, 60).unwrap()),
+            "{provider}"
+        );
+        assert_eq!(
+            small,
+            advisory(Project::new(provider).unwrap()),
+            "{provider}"
+        );
+    }
+}
+
+#[test]
+fn padded_rejects_silent_or_unknown_timeout() {
+    for (kind, reason) in ["Exit", "Stderr", "Timeout", "Timeout", "NoContext", "Drift"]
+        .into_iter()
+        .enumerate()
+    {
+        for bad in [1, 4] {
+            let series =
+                (0..7).map(|i| {
+                    let mut s = sample(i as f64, i >= 2);
+                    if i == bad {
+                        let out = &mut s.outputs[0];
+                        match kind {
+                            0 => out.success = false,
+                            1 => out.stderr.push(1),
+                            2 => out.stderr = b"veryn: hook timed out or stopped".to_vec(),
+                            3 => out.stdout =
+                                b"veryn. (advisory, not a review): Unknown, time budget exceeded"
+                                    .to_vec(),
+                            4 => out.stdout.clear(),
+                            _ => out.stdout.push(b'!'),
+                        }
+                    }
+                    Ok(s)
+                });
+            let s = run::summarize(
+                "claude",
+                series,
+                Some(run::padded::Size {
+                    sources: 5000,
+                    source_bytes: 1,
+                }),
+                &mut None,
+            )
+            .unwrap();
+            assert_eq!(s.samples, 5);
+            assert_eq!(s.valid, Some(if bad == 1 { 5 } else { 4 }));
+            assert_eq!(s.rejected.unwrap(), [(reason, 1)].into());
+            assert_eq!(
+                [s.first_ms, s.p50_ms, s.p95_ms, s.p99_ms, s.min_ms, s.max_ms],
+                [None; 6]
+            );
+        }
+    }
+}
+
+fn padded_lines() -> Vec<Result<String, String>> {
+    measure(
+        &options("--project padded-5000 --runs 1 --warmup 0"),
+        |provider| Project::with_sources(provider, 60),
+    )
+}
+
+#[test]
+fn padded_line_keys() {
+    let lines = padded_lines();
+    let line = lines[0].as_ref().unwrap();
+    let parsed: Value = serde_json::from_str(line).unwrap();
+    assert_keys(line, &parsed, &bench_docs::RESULT_KEYS);
+    assert_eq!(
+        parsed["harness"],
+        "veryn-cli/benches/hook_latency/padded-5000"
+    );
+    assert_eq!(parsed["params"]["project"], "padded-5000");
+    let result = &parsed["results"][0];
+    let body = line.split_once("\"results\":").unwrap().1;
+    assert_keys(
+        body,
+        result,
+        &[
+            "provider",
+            "events",
+            "project",
+            "samples",
+            "valid",
+            "rejected",
+            "first_ms",
+            "p50_ms",
+            "p95_ms",
+            "p99_ms",
+            "min_ms",
+            "max_ms",
+            "context_bytes",
+            "sources",
+            "source_bytes",
+            "cpu",
+        ],
+    );
+    assert_eq!(result["project"], "synthetic padded-5000");
+    assert_eq!(result["sources"], 60);
+    assert!(result["source_bytes"].as_u64().unwrap() > 0);
+    if std::path::Path::new("/usr/bin/time").is_file() {
+        assert!(result["cpu"].is_object());
+        assert_keys(
+            body.split_once("\"cpu\":").unwrap().1,
+            &result["cpu"],
+            &["samples", "p50_ms", "p95_ms", "resolution_ms"],
+        );
+        assert_eq!(result["cpu"]["samples"], 1);
+        assert_eq!(result["cpu"]["resolution_ms"], 10);
+    } else {
+        assert!(result["cpu"].is_null());
+    }
+}
+
+#[test]
+fn padded_default_params_unchanged() {
+    for flag in ["", "--project basic"] {
+        let lines = measure(
+            &options(&format!("--provider claude --runs 1 --warmup 0 {flag}")),
+            Project::new,
+        );
+        let line = lines[0].as_ref().unwrap();
+        let parsed: Value = serde_json::from_str(line).unwrap();
+        assert_keys(line, &parsed["params"], &["runs", "warmup", "provider"]);
+        assert_eq!(parsed["harness"], "veryn-cli/benches/hook_latency");
+    }
+}
+
+#[test]
+fn padded_smoke() {
+    let lines = padded_lines();
+    assert_eq!(lines.len(), 3);
+    for (line, provider) in lines.into_iter().zip(["claude", "cursor", "codex"]) {
+        let parsed: Value = serde_json::from_str(&line.unwrap()).unwrap();
+        let result = &parsed["results"][0];
+        assert_eq!(result["provider"], provider);
+        assert_eq!(result["samples"], 1);
+        assert_eq!(result["valid"], 1);
+        assert_eq!(result["rejected"], serde_json::json!({}));
+        for field in ["first_ms", "p50_ms", "p95_ms", "p99_ms", "min_ms", "max_ms"] {
+            assert!(result[field].is_number());
+        }
+    }
+}
+
+#[test]
+fn padded_reports_every_rejection_and_still_emits_a_line() {
+    let results = measure(
+        &options("--provider claude --project padded-5000 --runs 2 --warmup 1"),
+        |provider| {
+            let project = Project::with_sources(provider, 12)?;
+            fs::write(project.root().join("policy.toml"), b"not a policy")?;
+            Ok(project)
+        },
+    );
+    let has_time = std::path::Path::new("/usr/bin/time").is_file();
+    assert_eq!(results.len(), 2 + usize::from(has_time));
+    assert_eq!(
+        results[0].as_ref().unwrap_err(),
+        "veryn-bench: hook_latency claude: Stderr: 3"
+    );
+    if has_time {
+        assert_eq!(
+            results[1].as_ref().unwrap_err(),
+            "veryn-bench: hook_latency claude: cpu Stderr: 3"
+        );
+    }
+    let line: Value = serde_json::from_str(results.last().unwrap().as_ref().unwrap()).unwrap();
+    let result = &line["results"][0];
+    assert_eq!(result["samples"], 2);
+    assert_eq!(result["valid"], 0);
+    assert_eq!(result["rejected"], serde_json::json!({"Stderr":3}));
+    assert!(result["cpu"].is_null());
+    assert!(result["p95_ms"].is_null());
+}
