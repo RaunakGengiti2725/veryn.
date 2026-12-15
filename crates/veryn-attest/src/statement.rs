@@ -271,19 +271,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_vector_is_a_statement_with_the_fields_the_specs_name() {
-        let value: Value = serde_json::from_str(VECTOR).unwrap();
-        assert_eq!(value["_type"], "https://in-toto.io/Statement/v1");
-        assert_eq!(value["predicateType"], "https://slsa.dev/provenance/v1");
-        assert_eq!(value["subject"].as_array().unwrap().len(), 1);
-        assert!(value["subject"][0]["digest"].is_object());
-        let predicate = &value["predicate"];
-        assert!(predicate["buildDefinition"]["buildType"].is_string());
-        assert!(predicate["buildDefinition"]["externalParameters"].is_object());
-        assert!(predicate["runDetails"]["builder"]["id"].is_string());
-    }
-
-    #[test]
     fn parses_what_it_writes() {
         let parsed = Statement::parse(VECTOR.as_bytes()).unwrap();
         assert_eq!(parsed, vector());

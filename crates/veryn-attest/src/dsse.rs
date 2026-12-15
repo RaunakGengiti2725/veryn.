@@ -354,6 +354,18 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_valid_signature_counts_wherever_it_sits() {
+        let ours = base64_encode(&test_key(0).sign(&pae("t", b"x")));
+        let theirs = base64_encode(&test_key(1).sign(&pae("t", b"x")));
+        for (first, second) in [(&ours, &theirs), (&theirs, &ours)] {
+            let envelope = format!(
+                r#"{{"payload":"eA==","payloadType":"t","signatures":[{{"sig":"{first}"}},{{"sig":"{second}"}}]}}"#
+            );
+            assert!(open(envelope.as_bytes(), &test_key(0).public_key()).is_ok());
+        }
+    }
+
+    #[test]
     fn a_wrong_key_or_changed_content_is_refused() {
         let envelope = vector_envelope();
         assert_eq!(

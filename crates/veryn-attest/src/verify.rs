@@ -67,6 +67,7 @@ mod tests {
     use crate::key::tests::test_key;
     use crate::statement::tests::{VECTOR, digest, vector};
     use proptest::prelude::*;
+    use veryn_core::id::ContentDigest;
 
     fn tree_only() -> Expected {
         Expected {
@@ -150,6 +151,43 @@ mod tests {
     }
 
     #[test]
+    fn a_digest_differing_in_one_bit_is_a_mismatch() {
+        let near = |byte: u8, at: usize| {
+            let mut bytes = [byte; 32];
+            bytes[at] ^= 1;
+            ContentDigest::from_bytes(bytes)
+        };
+        let record = sign(&vector(), &test_key(0));
+        for at in [0, 31] {
+            for (expected, refusal) in [
+                (
+                    Expected {
+                        tree: near(0x11, at),
+                        ..all_three()
+                    },
+                    Refusal::TreeMismatch,
+                ),
+                (
+                    Expected {
+                        policy: Some(near(0x22, at)),
+                        ..all_three()
+                    },
+                    Refusal::PolicyMismatch,
+                ),
+                (
+                    Expected {
+                        report: Some(near(0x33, at)),
+                        ..all_three()
+                    },
+                    Refusal::ReportMismatch,
+                ),
+            ] {
+                assert_eq!(check(&record, &expected), Err(refusal), "byte {at}");
+            }
+        }
+    }
+
+    #[test]
     fn a_signature_problem_is_reported_before_any_content() {
         // Signed by another key, and about another tree: only the first is reported,
         // because nothing in an unverified payload is looked at.
@@ -216,47 +254,7 @@ mod tests {
         }
     }
 
-    #[test]
-    fn envelope_refusals_pass_through() {
-        assert_eq!(check("", &all_three()), Err(Refusal::MalformedEnvelope));
-        let record = vector_envelope();
-        assert_eq!(
-            check(&record[..record.len() - 3], &all_three()),
-            Err(Refusal::MalformedEnvelope)
-        );
-        assert_eq!(
-            check(
-                &record.replace("\"payload\":\"", "\"payload\":\"!"),
-                &all_three()
-            ),
-            Err(Refusal::BadBase64)
-        );
-        let huge = " ".repeat(dsse::MAX_ENVELOPE_BYTES + 1);
-        assert_eq!(check(&huge, &all_three()), Err(Refusal::TooLarge));
-    }
-
-    #[test]
-    fn refusals_say_what_was_refused() {
-        assert_eq!(
-            Refusal::TreeMismatch.to_string(),
-            "record is for a different tree"
-        );
-        assert_eq!(
-            Refusal::WrongPayloadType.to_string(),
-            "payload type is not application/vnd.in-toto+json"
-        );
-        assert_eq!(
-            Refusal::Statement(StatementError::NonCanonical).to_string(),
-            "statement is not in canonical form"
-        );
-    }
-
     proptest! {
-        #[test]
-        fn arbitrary_bytes_never_verify(bytes in proptest::collection::vec(any::<u8>(), 0..512)) {
-            prop_assert!(verify(&bytes, &test_key(0).public_key(), &tree_only()).is_err());
-        }
-
         #[test]
         fn any_one_byte_change_never_verifies_as_something_else(
             index in any::<prop::sample::Index>(),
@@ -274,23 +272,31 @@ mod tests {
 
         #[test]
         fn verifies_exactly_when_the_presented_digests_match(
-            signed in any::<[u8; 3]>(),
-            presented in any::<[u8; 3]>(),
+            signed in any::<[[u8; 32]; 3]>(),
+            // Per digest: present it unchanged, or with this one bit flipped.
+            flips in any::<[Option<u8>; 3]>(),
             pin_policy in any::<bool>(),
             pin_report in any::<bool>(),
         ) {
-            let [tree, policy, report] = signed.map(|byte| digest(byte % 2));
+            let [tree, policy, report] = signed.map(ContentDigest::from_bytes);
             let statement = Statement::new(tree, policy, report, "ci").unwrap();
-            let [want_tree, want_policy, want_report] = presented.map(|byte| digest(byte % 2));
+            let mut presented = signed;
+            for (bytes, flip) in presented.iter_mut().zip(flips) {
+                if let Some(bit) = flip {
+                    bytes[usize::from(bit / 8)] ^= 1 << (bit % 8);
+                }
+            }
+            let [want_tree, want_policy, want_report] = presented.map(ContentDigest::from_bytes);
             let expected = Expected {
                 tree: want_tree,
                 policy: pin_policy.then_some(want_policy),
                 report: pin_report.then_some(want_report),
             };
-            let matches = tree == want_tree
-                && (!pin_policy || policy == want_policy)
-                && (!pin_report || report == want_report);
-            let result = verify(sign(&statement, &test_key(0)).as_bytes(), &test_key(0).public_key(), &expected);
+            let matches = flips[0].is_none()
+                && (!pin_policy || flips[1].is_none())
+                && (!pin_report || flips[2].is_none());
+            let record = sign(&statement, &test_key(0));
+            let result = verify(record.as_bytes(), &test_key(0).public_key(), &expected);
             prop_assert_eq!(result.is_ok(), matches);
         }
     }

@@ -196,8 +196,13 @@ pub(crate) mod tests {
     use super::*;
 
     pub(crate) fn unhex<const N: usize>(text: &str) -> [u8; N] {
-        assert_eq!(text.len(), 2 * N);
-        std::array::from_fn(|i| u8::from_str_radix(&text[2 * i..2 * i + 2], 16).unwrap())
+        unhex_any(text).try_into().unwrap()
+    }
+
+    fn unhex_any(text: &str) -> Vec<u8> {
+        (0..text.len() / 2)
+            .map(|i| u8::from_str_radix(&text[2 * i..2 * i + 2], 16).unwrap())
+            .collect()
     }
 
     /// RFC 8032 section 7.1, TEST 1 to TEST 3: private key, public key, message,
@@ -234,9 +239,7 @@ pub(crate) mod tests {
     fn rfc8032_vectors_sign_and_verify() {
         for (index, [_, public, message, signature]) in RFC8032.into_iter().enumerate() {
             let key = test_key(index);
-            let message = (0..message.len() / 2)
-                .map(|i| u8::from_str_radix(&message[2 * i..2 * i + 2], 16).unwrap())
-                .collect::<Vec<u8>>();
+            let message = unhex_any(message);
             assert_eq!(key.public_key().to_string(), public);
             assert_eq!(crate::hex(&key.sign(&message)), signature);
 
@@ -457,18 +460,24 @@ pub(crate) mod tests {
         const SEED: &str = "VERYN_ATTEST_TEST_SEED";
         const PUBLIC: &str = "VERYN_ATTEST_TEST_PUBLIC";
         const BAD: &str = "VERYN_ATTEST_TEST_BAD";
+        const NOT_UNICODE: &str = "VERYN_ATTEST_TEST_NOT_UNICODE";
         let [seed, public, ..] = RFC8032[0];
 
         // Setting a variable in a running process is `unsafe`, which this workspace
         // forbids, so the test runs itself once more with the variables set.
         if std::env::var_os(SEED).is_none() {
-            let child = std::process::Command::new(std::env::current_exe().unwrap())
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+            child
                 .args(["--exact", "key::tests::keys_load_from_the_environment"])
                 .env(SEED, format!("{seed}\n"))
                 .env(PUBLIC, public)
-                .env(BAD, &seed[..63])
-                .output()
-                .unwrap();
+                .env(BAD, &seed[..63]);
+            #[cfg(unix)]
+            child.env(
+                NOT_UNICODE,
+                <std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(&[0xff; 64]),
+            );
+            let child = child.output().unwrap();
             assert!(child.status.success(), "{child:?}");
             assert!(String::from_utf8_lossy(&child.stdout).contains("1 passed"));
             return;
@@ -478,6 +487,12 @@ pub(crate) mod tests {
         assert_eq!(PublicKey::from_env(PUBLIC), Ok(key.public_key()));
         assert_eq!(SigningKey::from_env(BAD).err(), Some(KeyError::Malformed));
         assert_eq!(PublicKey::from_env(BAD), Err(KeyError::Malformed));
+        #[cfg(unix)]
+        {
+            let error = SigningKey::from_env(NOT_UNICODE).err();
+            assert_eq!(error, Some(KeyError::Malformed));
+            assert_eq!(PublicKey::from_env(NOT_UNICODE), Err(KeyError::Malformed));
+        }
     }
 
     #[test]
