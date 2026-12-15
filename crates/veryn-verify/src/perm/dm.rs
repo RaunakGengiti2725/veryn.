@@ -1077,7 +1077,11 @@ impl Solver<'_> {
                     class if class.needs_context() && !matches!(class, CallClass::Guard(_)) => {
                         UnknownCause::ContextUnsupported
                     }
-                    class if class.needs_context() || matches!(class, CallClass::NonGuard(_)) => {
+                    // A pure rule clobbers only through a closure it was given; see below.
+                    class
+                        if class.needs_context()
+                            || matches!(class, CallClass::NonGuard(rule) if !rule.pure) =>
+                    {
                         requires_live = true;
                         let cause = if class.needs_context() {
                             UnknownCause::ContextUnsupported
@@ -1110,6 +1114,16 @@ impl Solver<'_> {
                         UnknownCause::DynamicCall
                     }
                     CallClass::Opaque | CallClass::Summary(_) => UnknownCause::OpaqueCall,
+                    // A trusted call clobbers only when it can run a closure.
+                    CallClass::Guard(_)
+                    | CallClass::Loader(_)
+                    | CallClass::Sink(_)
+                    | CallClass::Explicit(_)
+                    | CallClass::NonGuard(_)
+                        if events.opaque_call =>
+                    {
+                        UnknownCause::OpaqueCall
+                    }
                     CallClass::Guard(_)
                     | CallClass::Loader(_)
                     | CallClass::Sink(_)

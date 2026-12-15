@@ -10,6 +10,7 @@ use veryn_core::evidence::UnknownCause;
 use veryn_core::id::SemanticKey;
 use veryn_core::ir::{
     AllocKind, Callee, FunctionCoverage, FunctionIr, Instr, InstrRef, Operand, Point, Terminator,
+    UnsupportedReason,
 };
 
 use super::{BehaviorSummary, Coverage, FactTemplate, MayTemplate, OpaqueReach, Root, Summaries};
@@ -94,7 +95,9 @@ pub(crate) fn summarize(
             }
         }
     }
-    let mut summaries = Summaries::default();
+    // Before any summary, so that a helper that gives a closure away is
+    // summarized with the same answer its callers get.
+    let mut summaries = inert_only(functions);
     for component in callgraph::components(&nodes, &edges) {
         if callgraph::is_recursive(&component, &edges) {
             let members: Vec<&FunctionIr> = component.iter().map(|key| by_key[key]).collect();
@@ -123,6 +126,46 @@ pub(crate) fn summarize(
 /// make their IR partial; see the `summary_ineligible_*` tests.
 fn eligible(key: &SemanticKey, function: &FunctionIr) -> bool {
     key.qualified_symbol() != MODULE_SYMBOL && function.coverage() == FunctionCoverage::Complete
+}
+
+/// No helper summaries, only which of a file's functions are inert. If two functions
+/// share a key, both must be.
+pub(crate) fn inert_only(functions: &[&FunctionIr]) -> Summaries {
+    let mut inert: BTreeSet<SemanticKey> = functions.iter().map(|f| f.key().clone()).collect();
+    for function in functions {
+        if !is_inert(function) {
+            inert.remove(function.key());
+        }
+    }
+    let mut summaries = Summaries::default();
+    summaries.set_inert(inert);
+    summaries
+}
+
+/// Whether a body only reads and allocates. This is a list of what is allowed, so a
+/// new instruction or reason is never inert by accident. Partial coverage does not
+/// decide: it means an unsupported instruction or an `Unknown` terminator, and both are
+/// checked here, while a captured read alone already makes a body partial. A closure allocated in the
+/// body is not followed: whoever runs the body may run that closure too.
+fn is_inert(function: &FunctionIr) -> bool {
+    function.blocks().iter().all(|block| {
+        !matches!(block.terminator(), Terminator::Unknown(_))
+            && block.instrs().iter().all(|instr| match instr {
+                Instr::Assign { .. }
+                | Instr::FieldRead { .. }
+                | Instr::IsNullish { .. }
+                | Instr::Alloc {
+                    kind: AllocKind::Object | AllocKind::Array(_),
+                    ..
+                } => true,
+                Instr::Unsupported {
+                    reason: UnsupportedReason::CapturedRead,
+                    operands,
+                    ..
+                } => operands.is_empty(),
+                _ => false,
+            })
+    })
 }
 
 /// The caller-nameable root of a helper value, if it has one.
@@ -277,7 +320,7 @@ pub(super) fn summarize_one(
     }
     let calls = CallModel::with_summaries(policy, nested);
     let mut summary = describe(function, &analysis, nested);
-    summary.may_effects = calls.effects(function, analysis.values.cfg());
+    summary.may_effects = calls.effects(function, &analysis.values);
     summary
 }
 
