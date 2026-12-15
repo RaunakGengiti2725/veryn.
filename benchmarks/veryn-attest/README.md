@@ -20,7 +20,7 @@ they protect nothing.
 ## Reading a case
 
 Call `veryn_attest::verify` with the bytes of `cases/<name>.json`, the key from
-`public.key` and all three digests from `presented.txt`. The outcome is `Valid` when
+`public.key`, all three digests from `presented.txt` and no builder. The outcome is `Valid` when
 it returns a statement, and otherwise the `Debug` form of the `Refusal`. It must equal
 the content of `cases/<name>.expect` without the newline. A harness scores every case:
 a refused `valid` is a failure, and so is any other case that is accepted or refused

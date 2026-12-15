@@ -2,7 +2,7 @@
 //!
 //! # Wire format
 //!
-//! An in-toto Statement v1 with a SLSA provenance v1 predicate, written by
+//! A Statement v1 (in-toto) whose predicate is SLSA provenance v1, written by
 //! [`veryn_core::canon`] in compact form (no whitespace, no trailing newline, members
 //! in exactly this order):
 //!

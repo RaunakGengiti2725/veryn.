@@ -6,7 +6,7 @@ use std::path::Path;
 use veryn_attest::{Expected, PublicKey, SigningKey, Statement, sign, verify};
 use veryn_core::id::ContentDigest;
 
-fn presented(dir: &Path) -> Expected {
+fn presented(dir: &Path) -> Expected<'static> {
     let text = fs::read_to_string(dir.join("presented.txt")).unwrap();
     let digests: BTreeMap<&str, ContentDigest> = text
         .lines()
@@ -20,6 +20,7 @@ fn presented(dir: &Path) -> Expected {
         tree: digests["tree"],
         policy: Some(digests["policy"]),
         report: Some(digests["report"]),
+        builder: None,
     }
 }
 

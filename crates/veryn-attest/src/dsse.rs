@@ -96,6 +96,9 @@ pub enum Refusal {
     /// A valid record of a check that produced a different report.
     #[error("record is for a different report")]
     ReportMismatch,
+    /// A valid record of a check run by someone other than the builder the caller named.
+    #[error("record is from a different builder")]
+    BuilderMismatch,
 }
 
 /// DSSE pre-authentication encoding: the bytes that are signed.

@@ -54,9 +54,7 @@ proptest = { version = "=1.12.0", default-features = false, features = ["std"] }
 # the project lead: 9.x depends on a BSL-1.0 crate on every target. Only the FSEvents
 # backend is enabled on macOS; Linux (inotify) and Windows backends carry no feature.
 notify = { version = "=8.2.2", default-features = false, features = ["macos_fsevent"] }
-# Ed25519 signatures over check records (veryn-attest only). MIT, pure Rust, and with the
-# defaults off it has no dependencies: no RNG, no PEM, no X25519. ed25519-dalek and its
-# curve crate are BSD-3-Clause, which deny.toml does not allow.
+# Ed25519 for veryn-attest: MIT, no dependencies with defaults off (ed25519-dalek is BSD-3-Clause).
 ed25519-compact = { version = "=2.6.1", default-features = false }
 
 tree-sitter = "=0.27.2"

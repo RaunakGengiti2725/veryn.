@@ -10,13 +10,17 @@ use veryn_core::id::ContentDigest;
 /// The tree is always required: a record that is valid but about another tree says
 /// nothing about this one. Policy and report are compared when the caller has them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Expected {
+pub struct Expected<'a> {
     /// Digest of the tree the caller is asking about.
     pub tree: ContentDigest,
     /// Digest of the policy the check must have run under, if the caller pins one.
     pub policy: Option<ContentDigest>,
     /// Digest of the report the check must have produced, if the caller pins one.
     pub report: Option<ContentDigest>,
+    /// Who must have run the check, if the caller pins one. With `None` nothing about
+    /// the builder is checked: the caller must compare [`Statement::builder_id`] of
+    /// the returned statement itself before trusting who ran the check.
+    pub builder: Option<&'a str>,
 }
 
 /// Signs `statement` and returns the record: a DSSE envelope as compact JSON with no
@@ -30,12 +34,17 @@ pub fn sign(statement: &Statement, key: &SigningKey) -> String {
 /// 1. it is a DSSE envelope with a signature by `key` ([`dsse::open`]);
 /// 2. its signed payload type is [`PAYLOAD_TYPE`];
 /// 3. its payload is exactly a statement this crate writes ([`Statement::parse`]);
-/// 4. the statement's tree digest equals `expected.tree`, and its policy and report
-///    digests equal `expected.policy` and `expected.report` where those are given.
+/// 4. the statement's tree digest equals `expected.tree`, and its policy digest, report
+///    digest and builder equal `expected.policy`, `expected.report` and
+///    `expected.builder` where those are given.
 ///
 /// Returns the verified statement. On any refusal nothing from the record is returned,
 /// so unverified content cannot be mistaken for verified.
-pub fn verify(record: &[u8], key: &PublicKey, expected: &Expected) -> Result<Statement, Refusal> {
+pub fn verify(
+    record: &[u8],
+    key: &PublicKey,
+    expected: &Expected<'_>,
+) -> Result<Statement, Refusal> {
     let (payload_type, body) = dsse::open(record, key)?;
     if payload_type != PAYLOAD_TYPE {
         return Err(Refusal::WrongPayloadType);
@@ -56,6 +65,12 @@ pub fn verify(record: &[u8], key: &PublicKey, expected: &Expected) -> Result<Sta
     {
         return Err(Refusal::ReportMismatch);
     }
+    if expected
+        .builder
+        .is_some_and(|builder| builder != statement.builder_id())
+    {
+        return Err(Refusal::BuilderMismatch);
+    }
     Ok(statement)
 }
 
@@ -69,19 +84,21 @@ mod tests {
     use proptest::prelude::*;
     use veryn_core::id::ContentDigest;
 
-    fn tree_only() -> Expected {
+    fn tree_only() -> Expected<'static> {
         Expected {
             tree: digest(0x11),
             policy: None,
             report: None,
+            builder: None,
         }
     }
 
-    fn all_three() -> Expected {
+    fn all_three() -> Expected<'static> {
         Expected {
             tree: digest(0x11),
             policy: Some(digest(0x22)),
             report: Some(digest(0x33)),
+            builder: None,
         }
     }
 
@@ -134,6 +151,7 @@ mod tests {
                     tree: digest(0x22),
                     policy: Some(digest(0x11)),
                     report: None,
+                    builder: None,
                 },
                 Refusal::TreeMismatch,
             ),
@@ -142,12 +160,44 @@ mod tests {
                     tree: digest(0x11),
                     policy: Some(digest(0x33)),
                     report: Some(digest(0x22)),
+                    builder: None,
                 },
                 Refusal::PolicyMismatch,
             ),
         ] {
             assert_eq!(check(&record, &expected), Err(refusal));
         }
+    }
+
+    #[test]
+    fn the_builder_is_compared_when_the_caller_names_one() {
+        let record = sign(&vector(), &test_key(0));
+        let named = |builder| Expected {
+            builder: Some(builder),
+            ..all_three()
+        };
+        assert_eq!(
+            check(&record, &named("https://example.com/ci")),
+            Ok(vector())
+        );
+        for other in [
+            "https://example.com/ci/",
+            "https://example.com/CI",
+            "ci",
+            "",
+        ] {
+            assert_eq!(
+                check(&record, &named(other)),
+                Err(Refusal::BuilderMismatch),
+                "{other}"
+            );
+        }
+        // Digests are judged first.
+        let expected = Expected {
+            tree: digest(0x12),
+            ..named("other")
+        };
+        assert_eq!(check(&record, &expected), Err(Refusal::TreeMismatch));
     }
 
     #[test]
@@ -291,6 +341,7 @@ mod tests {
                 tree: want_tree,
                 policy: pin_policy.then_some(want_policy),
                 report: pin_report.then_some(want_report),
+                builder: None,
             };
             let matches = flips[0].is_none()
                 && (!pin_policy || flips[1].is_none())

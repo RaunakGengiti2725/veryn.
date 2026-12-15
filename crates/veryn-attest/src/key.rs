@@ -5,9 +5,9 @@
 //!
 //! # Text form
 //!
-//! In a file or an environment variable, either key is exactly 64 hexadecimal digits
-//! (`0-9`, `a-f`, `A-F`), most significant digit of each byte first, in the byte order
-//! of RFC 8032. ASCII whitespace after the last digit is ignored, so a file may end
+//! Whether it comes from a key file or from the environment, a key is exactly 64
+//! hexadecimal digits (`0-9`, `a-f`, `A-F`), most significant digit of each byte
+//! first, in the byte order of RFC 8032. ASCII whitespace after the last digit is ignored, so a file may end
 //! with a newline. Nothing may come before the first digit or between digits: no `0x`,
 //! no PEM armour, no comments. A key file is read up to [`MAX_KEY_TEXT_BYTES`].
 //!
