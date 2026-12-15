@@ -174,3 +174,29 @@ fn reach_typescript_has_no_jsx_value() {
     assert!(!r.is_empty());
     assert!(r.iter().all(|r| *r == Reach::File), "{r:?}");
 }
+
+#[test]
+fn reach_awaited_receiver_is_owner() {
+    let source = |value: &str| {
+        format!(
+            "from docflow.store import db\n\n\nasync def f(doc_id, flag):\n    if flag:\n        doc = {value}\n"
+        )
+    };
+    let u = unit(Python, &source("await db.load_document(doc_id)"));
+    assert_eq!(reaches(&u), [Reach::Owner(def(&u, "f"))]);
+    assert!(!u.inventory.lexical.file_gap());
+    assert!(u.inventory.exports.complete);
+
+    let u = unit(Python, &source("await await db.load_document(doc_id)"));
+    let ops = &u.inventory.mapped.operations;
+    let assignment: Vec<_> = u
+        .inventory
+        .lexical
+        .unsupported
+        .iter()
+        .filter(|g| g.operation.is_some_and(|i| ops[i].syntax == "assignment"))
+        .map(|g| g.reach)
+        .collect();
+    assert_eq!(assignment, [Reach::File]);
+    assert!(!u.inventory.exports.complete);
+}
