@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 const SCRIPT: &str = include_str!("view3d/viewer.js");
 const STYLE: &str = include_str!("view3d/viewer.css");
 const SCRIPT_HASH: &str = "5lwLQ0UBXrnXoWQ0uIyuDVelVZLpgYN5ftWNm4QdVW0=";
-const PROJECT_SCRIPT_HASH: &str = "hDemFFrjL+0LOtOKn2iAjqziwfvwzopDJszV3nE6C0k=";
+const PROJECT_SCRIPT_HASH: &str = "l2tsEnmTjGSYOVdK9zGXNMHuVzqpJhsrxt5U8ZHKT74=";
 const STYLE_HASH: &str = "PHGW5U9vFor591P8oDOsH7Q9KYn5gOxqboI8eRT7FPU=";
 
 pub struct Report {
@@ -202,7 +202,7 @@ fn deep_clean(deep: &Value) -> bool {
 }
 
 // Only fixed vocabulary and integer counts enter the HTML header.
-fn project_summary(project: &Value, sinks: usize) -> String {
+fn project_summary(project: &Value, sinks: usize, failed: usize, unmatched: usize) -> String {
     let c = &project["coverage"];
     let deep = &project["analysis"];
     let guards = project["syntax_guards"].as_array().map(Vec::len);
@@ -211,7 +211,10 @@ fn project_summary(project: &Value, sinks: usize) -> String {
         Some("no policy") => "no policy",
         _ => "unknown",
     };
-    let complete = project["inputs"]["policy_present"] == true
+    let shared = project["shared"].as_object();
+    let complete = shared.is_none_or(|files| {
+        failed == 0 && unmatched == 0 && files.values().all(|file| deep_clean(&file["report"]))
+    }) && project["inputs"]["policy_present"] == true
         && policy == "loaded"
         && guards.is_some()
         && sinks == 0
@@ -234,20 +237,20 @@ fn project_summary(project: &Value, sinks: usize) -> String {
         .as_u64()
         .map_or_else(|| "unknown".into(), |n| n.to_string());
     let guards = guards.map_or_else(|| "unknown".into(), |n| n.to_string());
-    let note = if deep.is_null() {
+    let counts = shared.map_or_else(String::new, |files| format!(
+        " | Shared files: {} | Failed shared files: {failed} | Unmatched shared sinks: {unmatched}", files.len()
+    ));
+    let note = if deep.is_null() && shared.is_none_or(|files| files.len() == failed) {
         " | No deep analysis ran."
     } else {
         ""
     };
     format!(
-        "Coverage: {status} | Policy: {policy} | Syntax-only sinks: {sinks} | Unanalyzed sink sites: {sites} | Syntax guards (not drawn): {guards}{note}"
+        "Coverage: {status} | Policy: {policy} | Syntax-only sinks: {sinks} | Unanalyzed sink sites: {sites} | Syntax guards (not drawn): {guards}{counts}{note}"
     )
 }
 
 fn project_report(project: &Value) -> Result<Report, String> {
-    if project.get("shared").is_some() {
-        return Err("the 3D view does not support shared route reports".into());
-    }
     let sinks = project["syntax_sinks"]
         .as_array()
         .ok_or("expected a syntax_sinks array")?;
@@ -262,7 +265,82 @@ fn project_report(project: &Value) -> Result<Report, String> {
         },
         deep => deep_report(deep)?,
     };
-    report.summary = Some(project_summary(project, sinks.len()));
+    let mut failed = 0;
+    let mut unmatched = 0;
+    if let Some(shared) = project.get("shared") {
+        const INVALID: &str = "invalid shared route report";
+        let files = shared
+            .as_object()
+            .filter(|files| !files.is_empty())
+            .ok_or(INVALID)?;
+        for (path, file) in files {
+            let fields = file.as_object().filter(|f| f.len() == 4).ok_or(INVALID)?;
+            let grammar = file["grammar"].as_str().ok_or(INVALID)?;
+            let rows = file["unmatched"].as_array().ok_or(INVALID)?;
+            match (fields.get("report"), fields.get("failure")) {
+                (Some(inner @ Value::Object(_)), Some(Value::Null)) => {
+                    add_obligations(inner, &mut report.graph, &mut report.details)
+                        .map_err(|reason| format!("{INVALID}: {reason}"))?;
+                }
+                (Some(Value::Null), Some(Value::String(failure)))
+                    if matches!(failure.as_str(), "Compile" | "Panic") =>
+                {
+                    failed += 1;
+                    let key = json!([path, grammar, failure]);
+                    report.graph.labels.insert(
+                        Node::Sink(format!("shared-file:{key}")),
+                        [
+                            format!("{grammar}: analysis failed ({failure})"),
+                            path.clone(),
+                        ],
+                    );
+                }
+                _ => return Err(INVALID.into()),
+            }
+            unmatched += rows.len();
+            let mut ordinals = BTreeMap::new();
+            for row in rows {
+                let language = row["language"].as_str().ok_or(INVALID)?;
+                let callee = row["callee"].as_str().ok_or(INVALID)?;
+                let at = row["at"].as_str().ok_or(INVALID)?;
+                let causes = row["causes"]
+                    .as_array()
+                    .filter(|list| !list.is_empty() && list.iter().all(Value::is_string))
+                    .ok_or(INVALID)?;
+                let mut key = json!([
+                    path,
+                    language,
+                    row["site"],
+                    at,
+                    callee,
+                    row["start"],
+                    row["end"],
+                    causes
+                ]);
+                let ordinal = ordinals.entry(key.to_string()).or_insert(0usize);
+                key.as_array_mut().unwrap().push(json!(*ordinal));
+                *ordinal += 1;
+                report.graph.labels.insert(
+                    Node::Sink(format!("shared:{key}")),
+                    [format!("{language}: {callee}"), at.into()],
+                );
+            }
+        }
+        // Recompute the placeholder after merging, not once per empty report.
+        report.graph.labels.remove(&Node::NoData);
+        if report
+            .graph
+            .edges
+            .values()
+            .any(|e| e.via.contains(&Node::NoData))
+        {
+            report
+                .graph
+                .labels
+                .insert(Node::NoData, [NO_DATA.into(), String::new()]);
+        }
+    }
+    report.summary = Some(project_summary(project, sinks.len(), failed, unmatched));
     let mut ordinals = BTreeMap::new();
     for sink in sinks {
         let language = sink["language"]
@@ -304,12 +382,14 @@ pub fn report(bytes: &[u8]) -> Result<Report, String> {
     deep_report(&value)
 }
 
-fn deep_report(value: &Value) -> Result<Report, String> {
+fn add_obligations(
+    value: &Value,
+    graph: &mut Graph,
+    details: &mut BTreeMap<String, Value>,
+) -> Result<(), String> {
     if value["schema"] != "veryn.analysis/0" {
         return Err("expected veryn.analysis/0".into());
     }
-    let mut graph = Graph::default();
-    let mut details = BTreeMap::new();
     for item in value["obligations"]
         .as_array()
         .ok_or("expected an obligations array")?
@@ -318,6 +398,13 @@ fn deep_report(value: &Value) -> Result<Report, String> {
         let edge = &graph.edges[item["id"].as_str().unwrap()];
         details.insert(edge.id.clone(), detail(item, edge.class));
     }
+    Ok(())
+}
+
+fn deep_report(value: &Value) -> Result<Report, String> {
+    let mut graph = Graph::default();
+    let mut details = BTreeMap::new();
+    add_obligations(value, &mut graph, &mut details)?;
     if graph.edges.is_empty() || graph.edges.values().any(|e| e.via.contains(&Node::NoData)) {
         graph
             .labels
@@ -412,12 +499,33 @@ pub fn model_with_diff(after: &Report, before: Option<&Report>, diff: Option<&Di
         let mut point = json!({"kind":kind, "label":label, "layer":layer,
             "x":axis(rank % side), "y":([1,0,-1][layer]), "z":axis(rank / side)});
         if let Node::Sink(key) = node
-            && key.starts_with("syntax:")
+            && (key.starts_with("syntax:")
+                || key.starts_with("shared:")
+                || key.starts_with("shared-file:"))
         {
             point["syntax"] = json!(true);
             point["key"] = json!(key);
             point["class"] = json!("Unknown");
-            point["cause"] = json!("UnsupportedLanguage");
+            point["cause"] = if let Some(raw) = key.strip_prefix("shared:") {
+                let parts: Value = serde_json::from_str(raw).expect("serialized unmatched sink");
+                let causes: Vec<_> = parts[7]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|v| v.as_str().unwrap())
+                    .collect();
+                json!(causes.join(", "))
+            } else if let Some(raw) = key.strip_prefix("shared-file:") {
+                let parts: Value = serde_json::from_str(raw).expect("serialized failed file");
+                point["kind"] = json!("File");
+                if parts[2] == "Compile" {
+                    json!("UnsupportedResolution")
+                } else {
+                    json!("FrontendPanic")
+                }
+            } else {
+                json!("UnsupportedLanguage")
+            };
             point["inBefore"] = json!(before.is_some_and(|r| r.graph.labels.contains_key(node)));
             point["inAfter"] = json!(after.graph.labels.contains_key(node));
         }
@@ -486,7 +594,7 @@ pub fn html_with_diff(after: &Report, before: Option<&Report>, diff: Option<&Dif
             r##"nodes[i].syntax ? colors.Unknown : active ? "#ffbe43" : "#183249""##,
         ).replace(
             "byId(\"details\").textContent = edges.filter",
-            r#"byId("details").textContent = node.syntax ? `Unknown (UnsupportedLanguage)\n${node.inAfter && node.inBefore ? "Both reports" : node.inBefore ? "Before only" : "After"}` : edges.filter"#,
+            r#"byId("details").textContent = node.syntax ? `Unknown (${oneLine(node.cause)})\n${node.inAfter && node.inBefore ? "Both reports" : node.inBefore ? "Before only" : "After"}` : edges.filter"#,
         );
         (project_script.as_str(), PROJECT_SCRIPT_HASH)
     };
