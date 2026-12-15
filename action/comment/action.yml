@@ -19,6 +19,9 @@ inputs:
   author:
     description: Login whose comments the action can update.
     default: github-actions[bot]
+  map:
+    description: Upload a 3D map and link it from the comment when available.
+    default: "true"
 runs:
   using: composite
   steps:
@@ -38,11 +41,16 @@ runs:
       shell: bash
       env:
         PR: ${{ inputs.pr }}
+        MAP: ${{ inputs.map }}
       run: |
         set -euo pipefail
         export LC_ALL=C
         if ! [[ "$PR" =~ ^[1-9][0-9]{0,9}$ && "${GITHUB_REPOSITORY:-}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
           echo "veryn comment action: expected a pull request number and owner/repository" >&2
+          exit 2
+        fi
+        if [[ "$MAP" != true && "$MAP" != false ]]; then
+          echo "veryn comment action: map must be true or false" >&2
           exit 2
         fi
     - name: target
@@ -99,19 +107,69 @@ runs:
       env:
         BASE: ${{ inputs.base }}
         HEAD_PATH: ${{ inputs.head }}
+        MAP: ${{ inputs.map }}
       run: |
         set -euo pipefail
         status=0
-        "$RUNNER_TEMP/veryn/veryn" diff "$BASE" "$HEAD_PATH" --format json > "$RUNNER_TEMP/veryn/diff.json" || status=$?
+        set -- diff "$BASE" "$HEAD_PATH" --format json
+        if [[ "${MAP:-}" == true ]]; then
+          set -- "$@" --before-out "$RUNNER_TEMP/veryn/before.json" --after-out "$RUNNER_TEMP/veryn/after.json"
+        fi
+        "$RUNNER_TEMP/veryn/veryn" "$@" > "$RUNNER_TEMP/veryn/diff.json" || status=$?
         case "$status" in
           0|3) echo "status=$status" >> "$GITHUB_OUTPUT" ;;
           *) exit "$status" ;;
         esac
-    - name: render
+    - name: view
+      id: view
+      if: inputs.map == 'true'
       shell: bash
       run: |
         set -euo pipefail
-        "$RUNNER_TEMP/veryn/veryn" comment "$RUNNER_TEMP/veryn/diff.json" --out "$RUNNER_TEMP/veryn/comment.md"
+        status=0
+        dir="$RUNNER_TEMP/veryn"
+        if mkdir -p "$dir/map" && "$dir/veryn" view "$dir/after.json" --before "$dir/before.json" --diff "$dir/diff.json" --3d --out "$dir/map/veryn-map.html"; then
+          echo "ok=true" >> "$GITHUB_OUTPUT"
+        else
+          status=$?
+          echo "ok=false" >> "$GITHUB_OUTPUT"
+          echo "::warning::veryn 3D map not available (veryn view exited $status)"
+        fi
+    - name: upload
+      id: upload
+      if: inputs.map == 'true' && steps.view.outputs.ok == 'true'
+      continue-on-error: true
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: veryn-map
+        path: ${{ runner.temp }}/veryn/map/veryn-map.html
+        if-no-files-found: error
+        retention-days: 7
+    - name: render
+      shell: bash
+      env:
+        VIEW_OK: ${{ steps.view.outputs.ok }}
+        UPLOAD_OUTCOME: ${{ steps.upload.outcome }}
+        ARTIFACT_ID: ${{ steps.upload.outputs.artifact-id }}
+      run: |
+        set -euo pipefail
+        export LC_ALL=C
+        set -- comment "$RUNNER_TEMP/veryn/diff.json" --out "$RUNNER_TEMP/veryn/comment.md"
+        if [[ "${VIEW_OK:-}" == true ]]; then
+          repo="${GITHUB_REPOSITORY:-}"
+          url="${GITHUB_SERVER_URL:-}/$repo/actions/runs/${GITHUB_RUN_ID:-}/artifacts/${ARTIFACT_ID:-}"
+          if [[ "${UPLOAD_OUTCOME:-}" == success &&
+                "${GITHUB_SERVER_URL:-}" =~ ^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?$ &&
+                "$repo" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ &&
+                "$repo" != *..* && "$repo" != ./* && "$repo" != */. &&
+                "${GITHUB_RUN_ID:-}" =~ ^[1-9][0-9]{0,19}$ &&
+                "${ARTIFACT_ID:-}" =~ ^[1-9][0-9]{0,19}$ && ${#url} -le 2000 ]]; then
+            set -- "$@" --map-url "$url"
+          else
+            echo "::warning::veryn 3D map link not available (upload failed or artifact id rejected)"
+          fi
+        fi
+        "$RUNNER_TEMP/veryn/veryn" "$@"
     - name: post
       shell: bash
       env:
