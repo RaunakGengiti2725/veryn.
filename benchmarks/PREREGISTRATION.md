@@ -119,3 +119,35 @@ judge and show Martian's published scores alongside the new scores.
 The headline target is the highest core F2 in that same run, not a score
 from a different judge. For context, the pinned Opus 4.5 leader scored
 65.1; the spread across the three published judges reaches 8.3 F2 points.
+
+**A3. B2 judge isolation, refused calls and the RQ2 target**
+
+2026-12-15, before any judge call and before any review pass. A2 stands
+except where this amendment changes it.
+
+Judge command. The default `VERYN_JUDGE_CMD` is now
+`claude -p --safe-mode --no-session-persistence --tools= --system-prompt-file system.txt --model claude-sonnet-5-5`.
+It runs in a directory that holds only `system.txt`, which contains the
+system message Martian sends: `You are a precise code review evaluator. Always respond with valid JSON.`
+Personal instructions, plugins, hooks and tools are turned off. The model and
+the prompt template are unchanged. Martian sets temperature 0; this
+command cannot set it.
+
+Replies. As in Martian's script, remove one leading code fence and read
+`match`, which must be a JSON boolean. Martian asks again when a reply
+does not parse. We do not. Any failed or unparsed reply counts as a
+disagreement and leaves the calibration without a score.
+
+Refused calls. A call that the provider refuses because of a usage limit
+returns no judgment. Keep the refusal on disk, stop, and send the same
+prompt again on the next run. Report the number of refusals. The limit
+of 200 counts every call that was not refused. Those calls are made once,
+even if they fail or are interrupted.
+
+RQ2 target. In addition to the RQ2 precision and recall floors, core F2
+must be at least 10 points above the highest core F2 of any other tool
+in the same scoring run. The headline score uses the 40 pull requests
+that remain after holding out the 10 practice pull requests listed in
+`benchmarks/r4/PRACTICE-PREREG.md`. Every tool is scored on the same 40.
+The score on all 50 is shown beside it, labeled as including the practice
+pull requests.
