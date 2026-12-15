@@ -18,7 +18,8 @@
 //! - `SIGNATURE` is the 64-byte Ed25519 signature (RFC 8032, no context, no prehash)
 //!   of `PAE(UTF8(PAYLOAD_TYPE), SERIALIZED_BODY)`. The payload type is signed too.
 //! - `keyid` is optional in DSSE and never used for a security decision. This crate
-//!   does not write it, and ignores it when reading.
+//!   does not write it, and ignores it when reading. Some DSSE tooling expects one, so
+//!   whether to write it is open.
 //!
 //! The pre-authentication encoding ([`pae`]):
 //!
@@ -30,9 +31,9 @@
 //!
 //! Base64 is RFC 4648. Written: the standard alphabet (`+`, `/`) with `=` padding.
 //! Read: the standard or the URL-safe alphabet (`-`, `_`), as DSSE requires of a
-//! verifier. Stricter than DSSE states: padding is required, and the unused low bits
-//! of the last character must be zero, so one byte string has one accepted spelling
-//! per alphabet.
+//! verifier, but not both in one string. Stricter than DSSE states: padding is
+//! required, and the unused low bits of the last character must be zero, so one byte
+//! string has one accepted spelling per alphabet.
 //!
 //! # Reading
 //!
@@ -124,12 +125,38 @@ pub fn seal(payload_type: &str, body: &[u8], key: &SigningKey) -> String {
     }))
 }
 
+/// Reads `T` from a JSON object only. A derived `Deserialize` for a struct also takes
+/// an array of the fields in order, which is not an envelope.
+struct ObjectOnly<T>(T);
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for ObjectOnly<T> {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visitor<T>(std::marker::PhantomData<T>);
+
+        impl<'de, T: Deserialize<'de>> serde::de::Visitor<'de> for Visitor<T> {
+            type Value = T;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a JSON object")
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, map: A) -> Result<T, A::Error> {
+                T::deserialize(serde::de::value::MapAccessDeserializer::new(map))
+            }
+        }
+
+        deserializer
+            .deserialize_map(Visitor(std::marker::PhantomData))
+            .map(Self)
+    }
+}
+
 #[derive(Deserialize)]
 struct Envelope {
     payload: String,
     #[serde(rename = "payloadType")]
     payload_type: String,
-    signatures: Vec<Signature>,
+    signatures: Vec<ObjectOnly<Signature>>,
 }
 
 #[derive(Deserialize)]
@@ -148,7 +175,7 @@ pub fn open(envelope: &[u8], key: &PublicKey) -> Result<(String, Vec<u8>), Refus
     if envelope.len() > MAX_ENVELOPE_BYTES {
         return Err(Refusal::TooLarge);
     }
-    let envelope: Envelope =
+    let ObjectOnly(envelope): ObjectOnly<Envelope> =
         serde_json::from_slice(envelope).map_err(|_| Refusal::MalformedEnvelope)?;
     let body = base64_decode(&envelope.payload).ok_or(Refusal::BadBase64)?;
     if envelope.signatures.is_empty() {
@@ -157,7 +184,7 @@ pub fn open(envelope: &[u8], key: &PublicKey) -> Result<(String, Vec<u8>), Refus
     let message = pae(&envelope.payload_type, &body);
     let mut verified = false;
     // No early exit: an undecodable `sig` refuses the envelope wherever it sits.
-    for signature in &envelope.signatures {
+    for ObjectOnly(signature) in &envelope.signatures {
         let signature = base64_decode(&signature.sig).ok_or(Refusal::BadBase64)?;
         verified |= key.verifies(&message, &signature);
     }
@@ -194,13 +221,20 @@ fn base64_decode(text: &str) -> Option<Vec<u8>> {
     }
     let mut out = Vec::with_capacity(text.len() / 4 * 3);
     let (mut pending, mut bits) = (0_u32, 0_u32);
+    let mut alphabet = None;
     for digit in digits.bytes() {
         let value = match digit {
             b'A'..=b'Z' => digit - b'A',
             b'a'..=b'z' => digit - b'a' + 26,
             b'0'..=b'9' => digit - b'0' + 52,
-            b'+' | b'-' => 62,
-            b'/' | b'_' => 63,
+            b'+' | b'/' | b'-' | b'_' => {
+                // The first of these digits picks the alphabet for the whole string.
+                let url_safe = matches!(digit, b'-' | b'_');
+                if *alphabet.get_or_insert(url_safe) != url_safe {
+                    return None;
+                }
+                if matches!(digit, b'+' | b'-') { 62 } else { 63 }
+            }
             _ => return None,
         };
         pending = (pending << 6) | u32::from(value);
@@ -308,6 +342,10 @@ pub(crate) mod tests {
             " Zm9v",
             "Zm9*",
             "Zm9\u{e9}",
+            // Both alphabets in one string.
+            "+_+_",
+            "-/-/",
+            "-_+/",
             // Unused low bits set: `Zh==` would also decode to "f".
             "Zh==",
             "Zm9=",
@@ -435,6 +473,15 @@ pub(crate) mod tests {
             ),
             (
                 envelope.replace(&signature, "{\"sig\":7}"),
+                Refusal::MalformedEnvelope,
+            ),
+            // Arrays standing in for the envelope or for a signature object.
+            (
+                format!(r#"["{VECTOR_PAYLOAD}","application/vnd.in-toto+json",[{signature}]]"#),
+                Refusal::MalformedEnvelope,
+            ),
+            (
+                envelope.replace(&signature, &format!(r#"["{VECTOR_SIGNATURE}"]"#)),
                 Refusal::MalformedEnvelope,
             ),
             // Repeated members.
