@@ -17,13 +17,24 @@ fn action() -> String {
     read("action/comment/action.yml")
 }
 
+const UPLOAD: &str =
+    "      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2";
+
 // Only accept the literal blocks and indentation used by this composite.
 fn steps(text: &str) -> Vec<(&str, &str)> {
     let mut blocks = text.split("\n    - name: ");
     assert!(blocks.next().unwrap().ends_with("  steps:"));
+    let mut uploaded = false;
     blocks
         .map(|block| {
             let (name, fields) = block.split_once('\n').unwrap();
+            if name == "upload" {
+                assert!(!uploaded);
+                uploaded = true;
+                assert!(fields.lines().any(|line| line == UPLOAD));
+                assert!(!fields.contains("run:") && !fields.contains("shell:"));
+                return (name, "");
+            }
             assert_eq!(
                 fields
                     .lines()
@@ -90,13 +101,15 @@ fn comment_action_is_composite_with_pinned_inputs() {
             "    default: RaunakGengiti2725/veryn",
             "  author:",
             "    default: github-actions[bot]",
+            "  map:",
+            "    default: \"true\"",
         ]
     );
     assert_eq!(
         steps(&text).iter().map(|s| s.0).collect::<Vec<_>>(),
         [
-            "version", "pr", "target", "download", "verify", "extract", "diff", "render", "post",
-            "verdict"
+            "version", "pr", "target", "download", "verify", "extract", "diff", "view", "upload",
+            "render", "post", "verdict"
         ]
     );
     assert!(text.contains("- name: diff\n      id: diff\n"));
@@ -128,12 +141,25 @@ fn comment_action_inputs_reach_shell_only_through_env() {
         assert!(!body.contains("${{"));
     }
     let mut env = false;
+    let mut upload = false;
+    let mut with = false;
     let mut values = BTreeSet::new();
     for line in text.lines() {
+        if line.starts_with("    - name: ") {
+            upload = line == "    - name: upload";
+        }
         if !line.starts_with("        ") {
             env = line == "      env:";
+            with = upload && line == "      with:";
         }
         if line.contains("${{") {
+            if with {
+                assert_eq!(
+                    line,
+                    "        path: ${{ runner.temp }}/veryn/map/veryn-map.html"
+                );
+                continue;
+            }
             assert!(env, "{line}");
             values.insert(line.trim());
         }
@@ -148,6 +174,10 @@ fn comment_action_inputs_reach_shell_only_through_env() {
         "AUTHOR: ${{ inputs.author }}",
         "GH_TOKEN: ${{ github.token }}",
         "STATUS: ${{ steps.diff.outputs.status }}",
+        "MAP: ${{ inputs.map }}",
+        "VIEW_OK: ${{ steps.view.outputs.ok }}",
+        "ARTIFACT_ID: ${{ steps.upload.outputs.artifact-id }}",
+        "UPLOAD_OUTCOME: ${{ steps.upload.outcome }}",
     ] {
         assert!(values.contains(binding), "{binding}");
     }
@@ -163,15 +193,37 @@ fn comment_action_has_no_remote_scripts_or_privilege() {
         "| sh",
         "| bash",
         "sudo",
-        "continue-on-error",
+        "permissions:",
         "|| true",
-        "uses:",
     ] {
         assert!(!text.contains(token) && !sticky.contains(token), "{token}");
     }
-    for token in ["eval", "source "] {
+    for token in ["eval", "source ", "uses:", "continue-on-error"] {
         assert!(!sticky.contains(token), "{token}");
     }
+    let release = read(".github/workflows/release.yml");
+    assert!(
+        release
+            .lines()
+            .any(|line| line.trim() == format!("- {}", UPLOAD.trim()))
+    );
+    let upload = text
+        .split_once("    - name: upload\n")
+        .unwrap()
+        .1
+        .split_once("\n    - name: ")
+        .unwrap()
+        .0;
+    for line in [UPLOAD, "      continue-on-error: true"] {
+        let key = line.trim().split_once(':').unwrap().0;
+        assert_eq!(
+            text.lines().filter(|l| l.contains(key)).collect::<Vec<_>>(),
+            [line]
+        );
+        assert!(upload.lines().any(|l| l == line));
+    }
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../action/comment");
+    assert_eq!(fs::read_dir(dir).unwrap().count(), 2);
 }
 
 const MARKER: &str = "<!-- veryn-comment v1 -->";
@@ -384,6 +436,219 @@ fn diff_step_passes_only_0_and_3() {
                     .code(),
                 Some(status.parse().unwrap())
             );
+        }
+    }
+}
+
+fn map_runner(name: &str) -> Runner {
+    let runner = Runner::new(name);
+    fs::write(
+        runner.0.join("veryn/veryn"),
+        r#"#!/bin/bash
+set -eu
+printf '%s\n' "$@" > "$RUNNER_TEMP/log"
+exit "${CODE:-0}"
+"#,
+    )
+    .unwrap();
+    runner
+}
+
+#[test]
+fn comment_action_map_input_validated() {
+    let runner = Runner::new("map-input");
+    for map in ["maybe", "TRUE", "", "true", "false"] {
+        let out = runner
+            .bash()
+            .args(["-c", &script(&action(), "pr")])
+            .env("MAP", map)
+            .output()
+            .unwrap();
+        let valid = matches!(map, "true" | "false");
+        assert_eq!(out.status.code(), Some(if valid { 0 } else { 2 }), "{map}");
+        assert!(out.stdout.is_empty());
+        assert_eq!(out.stderr.is_empty(), valid);
+    }
+}
+
+#[test]
+fn comment_action_map_flags_only_when_enabled() {
+    let runner = map_runner("map-flags");
+    let dir = runner.0.join("veryn").display().to_string();
+    for map in ["false", "true"] {
+        let out = runner
+            .bash()
+            .args(["-c", &script(&action(), "diff")])
+            .env("MAP", map)
+            .env("BASE", "base dir")
+            .env("HEAD_PATH", "head dir")
+            .env("CODE", "3")
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        let mut args = "diff\nbase dir\nhead dir\n--format\njson\n".to_owned();
+        if map == "true" {
+            args.push_str(&format!(
+                "--before-out\n{dir}/before.json\n--after-out\n{dir}/after.json\n"
+            ));
+        }
+        assert_eq!(fs::read_to_string(runner.0.join("log")).unwrap(), args);
+    }
+}
+
+#[test]
+fn comment_action_view_failure_warns_and_continues() {
+    let runner = map_runner("map-view");
+    let dir = runner.0.join("veryn").display().to_string();
+    for code in ["65", "0"] {
+        fs::write(runner.0.join("output"), "").unwrap();
+        let out = runner
+            .bash()
+            .args(["-c", &script(&action(), "view")])
+            .env("CODE", code)
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        assert_eq!(
+            fs::read_to_string(runner.0.join("log")).unwrap(),
+            format!(
+                "view\n{dir}/after.json\n--before\n{dir}/before.json\n--diff\n{dir}/diff.json\n--3d\n--out\n{dir}/map/veryn-map.html\n"
+            )
+        );
+        assert_eq!(
+            fs::read_to_string(runner.0.join("output")).unwrap(),
+            format!("ok={}\n", code == "0")
+        );
+        assert_eq!(
+            String::from_utf8(out.stdout).unwrap(),
+            if code == "0" {
+                ""
+            } else {
+                "::warning::veryn 3D map not available (veryn view exited 65)\n"
+            }
+        );
+    }
+}
+
+#[test]
+fn comment_action_map_url_validated() {
+    let runner = map_runner("map-url");
+    let dir = runner.0.join("veryn").display().to_string();
+    let host = "https://git.example:8443";
+    let repo = "team/project";
+    let check = |server: &str,
+                 repository: &str,
+                 run: &str,
+                 artifact: &str,
+                 view: &str,
+                 outcome: &str,
+                 valid: bool| {
+        let out = runner
+            .bash()
+            .args(["-c", &script(&action(), "render")])
+            .env("GITHUB_SERVER_URL", server)
+            .env("GITHUB_REPOSITORY", repository)
+            .env("GITHUB_RUN_ID", run)
+            .env("ARTIFACT_ID", artifact)
+            .env("VIEW_OK", view)
+            .env("UPLOAD_OUTCOME", outcome)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let mut args = format!("comment\n{dir}/diff.json\n--out\n{dir}/comment.md\n");
+        if valid {
+            args.push_str(&format!(
+                "--map-url\n{server}/{repository}/actions/runs/{run}/artifacts/{artifact}\n"
+            ));
+        }
+        assert_eq!(fs::read_to_string(runner.0.join("log")).unwrap(), args);
+        assert_eq!(
+            String::from_utf8(out.stdout).unwrap(),
+            if valid || view != "true" {
+                ""
+            } else {
+                "::warning::veryn 3D map link not available (upload failed or artifact id rejected)\n"
+            }
+        );
+    };
+    check(host, repo, "12", "34", "true", "success", true);
+    check(
+        "https://github.com",
+        repo,
+        "12",
+        "34",
+        "true",
+        "success",
+        true,
+    );
+    check(host, repo, "12", "34", "true", "failure", false);
+    check(host, repo, "12", "", "false", "skipped", false);
+    for bad in [
+        "http://git.example",
+        "https://git.example/path",
+        "https://git example",
+        "https://git.example:123456",
+        &format!("https://{}", "a".repeat(2000)),
+    ] {
+        check(bad, repo, "12", "34", "true", "success", false);
+    }
+    for bad in [
+        "team/..",
+        "team/a..b",
+        "team/project/x",
+        "team/.",
+        "team/a b",
+        "./project",
+    ] {
+        check(host, bad, "12", "34", "true", "success", false);
+    }
+    for bad in ["0", "abc", "", "1\n2", "01", "123456789012345678901"] {
+        check(host, repo, bad, "34", "true", "success", false);
+        check(host, repo, "12", bad, "true", "success", false);
+    }
+}
+
+#[test]
+fn comment_action_upload_is_pinned_and_soft() {
+    let text = action();
+    assert!(text.contains("    - name: view\n      id: view\n      if: inputs.map == 'true'\n"));
+    let upload = text
+        .split_once("    - name: upload\n")
+        .unwrap()
+        .1
+        .split_once("\n    - name: render\n")
+        .unwrap()
+        .0;
+    assert_eq!(
+        upload.lines().collect::<Vec<_>>(),
+        [
+            "      id: upload",
+            "      if: inputs.map == 'true' && steps.view.outputs.ok == 'true'",
+            "      continue-on-error: true",
+            UPLOAD,
+            "      with:",
+            "        name: veryn-map",
+            "        path: ${{ runner.temp }}/veryn/map/veryn-map.html",
+            "        if-no-files-found: error",
+            "        retention-days: 7",
+        ]
+    );
+}
+
+#[test]
+fn comment_action_verdict_ignores_map() {
+    let runner = Runner::new("map-verdict");
+    for status in [0, 3] {
+        for (map, ok) in [("true", "true"), ("true", "false"), ("false", "")] {
+            let out = runner
+                .bash()
+                .args(["-c", &script(&action(), "verdict")])
+                .env("STATUS", status.to_string())
+                .env("MAP", map)
+                .env("VIEW_OK", ok)
+                .output()
+                .unwrap();
+            assert_eq!(out.status.code(), Some(status));
         }
     }
 }

@@ -5,12 +5,14 @@ use std::collections::{BTreeMap, BTreeSet};
 
 const SCRIPT: &str = include_str!("view3d/viewer.js");
 const STYLE: &str = include_str!("view3d/viewer.css");
-const SCRIPT_HASH: &str = "1pEAF+mKVMcO1q3ChGm72hnWygh2E2MT2UrFnnBOZTw=";
+const SCRIPT_HASH: &str = "5lwLQ0UBXrnXoWQ0uIyuDVelVZLpgYN5ftWNm4QdVW0=";
+const PROJECT_SCRIPT_HASH: &str = "hDemFFrjL+0LOtOKn2iAjqziwfvwzopDJszV3nE6C0k=";
 const STYLE_HASH: &str = "PHGW5U9vFor591P8oDOsH7Q9KYn5gOxqboI8eRT7FPU=";
 
 pub struct Report {
     graph: Graph,
     details: BTreeMap<String, Value>,
+    summary: Option<String>,
 }
 
 pub struct Diff {
@@ -24,9 +26,29 @@ struct Mark {
     id: String,
     class: String,
     attention: bool,
+    root: Option<Value>,
 }
 
 pub fn diff(bytes: &[u8]) -> Result<Diff, String> {
+    fn root(item: &Value, side: &str) -> Result<Option<Value>, String> {
+        let slice = &item[side]["slice"];
+        if slice.is_null() {
+            return Ok(None);
+        }
+        let invalid = || format!("invalid slice on {side}");
+        if slice.as_object().map(serde_json::Map::len) != Some(3) {
+            return Err(invalid());
+        }
+        let path = slice["repo_path"].as_str().ok_or_else(invalid)?;
+        let symbol = slice["qualified_symbol"].as_str().ok_or_else(invalid)?;
+        let disambiguator = slice["disambiguator"]
+            .as_u64()
+            .and_then(|n| u32::try_from(n).ok())
+            .ok_or_else(invalid)?;
+        let text = format!("{symbol} in {path} #{disambiguator}");
+        Ok(Some(json!({"side":side,"text":line_safe(&text)})))
+    }
+
     let value: Value = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
     if value["schema"] != "veryn.diff/0" {
         return Err("expected veryn.diff/0".into());
@@ -45,6 +67,9 @@ pub fn diff(bytes: &[u8]) -> Result<Diff, String> {
         let class = item["class"]
             .as_str()
             .ok_or("expected string entry class")?;
+        // Validate both sides, even when only one can supply the label.
+        let base = root(item, "base")?;
+        let head = root(item, "head")?;
         let state = match item.get("head") {
             Some(Value::Null) => None,
             Some(head) => Some(head["state"].as_str().ok_or("expected string head state")?),
@@ -56,6 +81,7 @@ pub fn diff(bytes: &[u8]) -> Result<Diff, String> {
             id: id.into(),
             class: class.into(),
             attention,
+            root: if state.is_some() { head } else { base },
         });
     }
     // A duplicate ID must not let a gained mark hide a loss on the same path.
@@ -90,7 +116,13 @@ impl Diff {
             .iter()
             .zip(placed)
             .filter(|(_, used)| !used)
-            .map(|(m, _)| json!({"id":m.id,"class":m.class,"attention":m.attention}))
+            .map(|(m, _)| {
+                let mut row = json!({"id":m.id,"class":m.class,"attention":m.attention});
+                if let Some(root) = &m.root {
+                    row["root"] = root.clone();
+                }
+                row
+            })
             .collect()
     }
 }
@@ -154,8 +186,125 @@ fn detail(item: &Value, class: EdgeClass) -> Value {
         "principal":req["principal"].as_str(),"resource":resource,"evidence":evidence,"hint":line_safe(&hint)})
 }
 
+fn deep_clean(deep: &Value) -> bool {
+    let coverage = &deep["coverage"];
+    [
+        &coverage["skipped_files"],
+        &coverage["unmodeled_sinks"],
+        &coverage["unknown_functions"],
+        &deep["unknowns"],
+    ]
+    .iter()
+    .all(|items| items.as_array().is_some_and(Vec::is_empty))
+        && deep["functions"]
+            .as_array()
+            .is_some_and(|functions| functions.iter().all(|f| f["coverage"] == "Complete"))
+}
+
+// Only fixed vocabulary and integer counts enter the HTML header.
+fn project_summary(project: &Value, sinks: usize) -> String {
+    let c = &project["coverage"];
+    let deep = &project["analysis"];
+    let guards = project["syntax_guards"].as_array().map(Vec::len);
+    let policy = match project["policy_status"].as_str() {
+        Some("loaded") => "loaded",
+        Some("no policy") => "no policy",
+        _ => "unknown",
+    };
+    let complete = project["inputs"]["policy_present"] == true
+        && policy == "loaded"
+        && guards.is_some()
+        && sinks == 0
+        && c["matching_available"] == true
+        && c["enumeration_complete"] == true
+        && c["lower_bound"] == false
+        && ["unanalyzed_sink_sites", "dynamic_calls", "unmatched_calls"]
+            .iter()
+            .all(|key| c[*key].as_u64() == Some(0))
+        && c["files"].as_array().is_some_and(|files| {
+            files.iter().all(|file| {
+                file["status"] == "indexed"
+                    && file["enumeration_complete"] == true
+                    && file["causes"].as_array().is_some_and(Vec::is_empty)
+            })
+        })
+        && deep_clean(deep);
+    let status = if complete { "complete" } else { "partial" };
+    let sites = c["unanalyzed_sink_sites"]
+        .as_u64()
+        .map_or_else(|| "unknown".into(), |n| n.to_string());
+    let guards = guards.map_or_else(|| "unknown".into(), |n| n.to_string());
+    let note = if deep.is_null() {
+        " | No deep analysis ran."
+    } else {
+        ""
+    };
+    format!(
+        "Coverage: {status} | Policy: {policy} | Syntax-only sinks: {sinks} | Unanalyzed sink sites: {sites} | Syntax guards (not drawn): {guards}{note}"
+    )
+}
+
+fn project_report(project: &Value) -> Result<Report, String> {
+    if project.get("shared").is_some() {
+        return Err("the 3D view does not support shared route reports".into());
+    }
+    let sinks = project["syntax_sinks"]
+        .as_array()
+        .ok_or("expected a syntax_sinks array")?;
+    let mut report = match project
+        .get("analysis")
+        .ok_or("expected an analysis member")?
+    {
+        Value::Null => Report {
+            graph: Graph::default(),
+            details: BTreeMap::new(),
+            summary: None,
+        },
+        deep => deep_report(deep)?,
+    };
+    report.summary = Some(project_summary(project, sinks.len()));
+    let mut ordinals = BTreeMap::new();
+    for sink in sinks {
+        let language = sink["language"]
+            .as_str()
+            .ok_or("expected a syntax sink language")?;
+        let callee = sink["callee"]
+            .as_str()
+            .ok_or("expected a syntax sink callee")?;
+        let at = sink["at"]
+            .as_str()
+            .ok_or("expected a syntax sink location")?;
+        let site = &sink["site"];
+        let start = &sink["start"];
+        let end = &sink["end"];
+        let ordinal = ordinals
+            .entry(json!([language, site, at, callee, start, end]).to_string())
+            .or_insert(0usize);
+        let key = json!([language, site, at, callee, start, end, *ordinal]);
+        *ordinal += 1;
+        report.graph.labels.insert(
+            Node::Sink(format!("syntax:{key}")),
+            [format!("{language}: {callee}"), at.into()],
+        );
+    }
+    if report.graph.labels.is_empty() {
+        report
+            .graph
+            .labels
+            .insert(Node::NoData, [NO_DATA.into(), String::new()]);
+    }
+    Ok(report)
+}
+
 pub fn report(bytes: &[u8]) -> Result<Report, String> {
     let value: Value = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+    if value["schema"] == "veryn.analysis/1" {
+        return project_report(&value);
+    }
+    deep_report(&value)
+}
+
+fn deep_report(value: &Value) -> Result<Report, String> {
     if value["schema"] != "veryn.analysis/0" {
         return Err("expected veryn.analysis/0".into());
     }
@@ -174,7 +323,11 @@ pub fn report(bytes: &[u8]) -> Result<Report, String> {
             .labels
             .insert(Node::NoData, [NO_DATA.into(), String::new()]);
     }
-    Ok(Report { graph, details })
+    Ok(Report {
+        graph,
+        details,
+        summary: None,
+    })
 }
 
 // Match individual paths, not just obligation IDs: one of several guards
@@ -256,8 +409,19 @@ pub fn model_with_diff(after: &Report, before: Option<&Report>, diff: Option<&Di
         ranks[layer] += 1;
         let side = (counts[layer] - 1).isqrt() + 1;
         let axis = |i: usize| (2.0 * i as f64 + 1.0 - side as f64) / side as f64;
-        nodes.push(json!({"kind":kind, "label":label, "layer":layer,
-            "x":axis(rank % side), "y":([1,0,-1][layer]), "z":axis(rank / side)}));
+        let mut point = json!({"kind":kind, "label":label, "layer":layer,
+            "x":axis(rank % side), "y":([1,0,-1][layer]), "z":axis(rank / side)});
+        if let Node::Sink(key) = node
+            && key.starts_with("syntax:")
+        {
+            point["syntax"] = json!(true);
+            point["key"] = json!(key);
+            point["class"] = json!("Unknown");
+            point["cause"] = json!("UnsupportedLanguage");
+            point["inBefore"] = json!(before.is_some_and(|r| r.graph.labels.contains_key(node)));
+            point["inAfter"] = json!(after.graph.labels.contains_key(node));
+        }
+        nodes.push(point);
     }
     let mut old = before.map(|r| paths(&r.graph, &index)).unwrap_or_default();
     let mut edges = Vec::new();
@@ -304,6 +468,28 @@ pub fn html(after: &Report, before: Option<&Report>) -> String {
 }
 
 pub fn html_with_diff(after: &Report, before: Option<&Report>, diff: Option<&Diff>) -> String {
+    let mut header = String::new();
+    if let Some(summary) = &after.summary {
+        let prefix = if before.is_some() { "After: " } else { "" };
+        header.push_str(&format!("<div>{prefix}{summary}</div>"));
+    }
+    if let Some(summary) = before.and_then(|r| r.summary.as_ref()) {
+        header.push_str(&format!("<div>Before: {summary}</div>"));
+    }
+    // Preserve the legacy viewer and its CSP byte for byte on /0-only pages.
+    let project_script;
+    let (script, script_hash) = if header.is_empty() {
+        (SCRIPT, SCRIPT_HASH)
+    } else {
+        project_script = SCRIPT.replace(
+            r##"active ? "#ffbe43" : "#183249""##,
+            r##"nodes[i].syntax ? colors.Unknown : active ? "#ffbe43" : "#183249""##,
+        ).replace(
+            "byId(\"details\").textContent = edges.filter",
+            r#"byId("details").textContent = node.syntax ? `Unknown (UnsupportedLanguage)\n${node.inAfter && node.inBefore ? "Both reports" : node.inBefore ? "Before only" : "After"}` : edges.filter"#,
+        );
+        (project_script.as_str(), PROJECT_SCRIPT_HASH)
+    };
     let toggle = if before.is_some() {
         r#"<div><button id="show-after" aria-pressed="true">After</button><button id="show-before" aria-pressed="false">Before</button></div>"#
     } else {
@@ -319,10 +505,10 @@ pub fn html_with_diff(after: &Report, before: Option<&Report>, diff: Option<&Dif
     format!(
         r#"<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-{SCRIPT_HASH}'; style-src 'sha256-{STYLE_HASH}'; img-src 'none'; connect-src 'none'; form-action 'none'; base-uri 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-{script_hash}'; style-src 'sha256-{STYLE_HASH}'; img-src 'none'; connect-src 'none'; form-action 'none'; base-uri 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>WhyFlow | 3D view</title><style>{STYLE}</style><script>{SCRIPT}</script></head>
-<body><header><h1>WhyFlow <small>3D</small></h1>{toggle}<label>Check <select id="check"><option value="">All checks</option></select></label><label>Entrypoint <select id="root"></select></label><button id="reset">Reset view</button></header>
+<title>WhyFlow | 3D view</title><style>{STYLE}</style><script>{script}</script></head>
+<body><header><h1>WhyFlow <small>3D</small></h1>{header}{toggle}<label>Check <select id="check"><option value="">All checks</option></select></label><label>Entrypoint <select id="root"></select></label><button id="reset">Reset view</button></header>
 <main><section><canvas tabindex="0" aria-label="Obligation paths" aria-describedby="help"></canvas>
 <p id="help">Drag to rotate. Scroll or press + and - to zoom. Select a node or use the arrow keys.</p></section>
 <aside><div><button id="prev" aria-label="Previous node">Back</button><button id="next">Next node</button></div>

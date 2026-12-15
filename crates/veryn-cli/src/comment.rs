@@ -540,6 +540,30 @@ fn format_entry_line(entry: &EntryDoc) -> String {
     line
 }
 
+fn format_attention_line(entry: &EntryDoc) -> String {
+    let mut line = format_entry_line(entry);
+    let advice = crate::recipe::advice(
+        entry
+            .head
+            .as_ref()
+            .map(|h| (h.state.as_str(), h.at.as_str())),
+    );
+    let requirement = crate::recipe::Requirement {
+        pred: &entry.requirement.pred,
+        principal: entry.requirement.principal.as_deref(),
+        action: &entry.requirement.action,
+        resource: entry.requirement.resource.as_deref(),
+    };
+    let text = crate::recipe::markdown(&advice, &requirement, code_span);
+    if line.ends_with('\n') {
+        line.pop();
+    }
+    line.push_str(" recipe: ");
+    line.push_str(&text);
+    line.push('\n');
+    line
+}
+
 fn format_unknown_line(entry: &EntryDoc, head: &StateDoc) -> String {
     format!(
         "- {} {}: {} (class: `{}`, id: {})\n",
@@ -701,7 +725,7 @@ fn render(doc: &DiffDoc, map_url: Option<&str>) -> String {
         .entries
         .iter()
         .filter(|e| e.needs_attention())
-        .map(format_entry_line)
+        .map(format_attention_line)
         .collect();
 
     let gained_items: Vec<String> = doc
