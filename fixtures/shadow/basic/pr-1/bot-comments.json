@@ -1,0 +1,38 @@
+[
+  {
+    "path": "src/workspace.ts",
+    "line": 9,
+    "side": "RIGHT",
+    "body": "Possible missing permission check before this update.",
+    "user": {
+      "login": "review-bot"
+    }
+  },
+  {
+    "path": "src/workspace.ts",
+    "line": 3,
+    "side": "RIGHT",
+    "body": "Unused import?",
+    "user": {
+      "login": "review-bot"
+    }
+  },
+  {
+    "path": "README.md",
+    "line": null,
+    "subject_type": "file",
+    "body": "Consider documenting this.",
+    "user": {
+      "login": "review-bot"
+    }
+  },
+  {
+    "path": "src/workspace.ts",
+    "line": 9,
+    "side": "RIGHT",
+    "body": "Agreed.",
+    "user": {
+      "login": "maintainer"
+    }
+  }
+]

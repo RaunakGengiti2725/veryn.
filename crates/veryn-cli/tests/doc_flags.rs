@@ -409,6 +409,10 @@ fn doc_flags_parse_usage() {
             entry(&["--format"], &["text", "json"]),
         ),
         ("statusline".to_string(), entry(&["--report"], &[])),
+        (
+            "shadow".to_string(),
+            entry(&["--bot", "--format"], &["summary", "json"]),
+        ),
         ("hook".to_string(), entry(&[], &[])),
         ("hooks".to_string(), entry(&["--dir", "--print"], &[])),
     ]);
