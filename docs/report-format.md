@@ -150,6 +150,7 @@ can also identify a function and location. On a `veryn_core::report::Taint`,
 | `DepthCap` | The byte scan or semantic nesting exceeded a depth limit. |
 | `DynamicCall` | A dynamic or computed call reaches the principal or a resource. |
 | `FrontendPanic` | The language frontend panicked while processing the file. |
+| `GuardActionMismatch` | A guard call carries a literal action that differs from the obligation's action. |
 | `InterproceduralNotSupported` | The sink lies outside the entrypoint and requires unsupported cross-function analysis. |
 | `JoinApproximation` | Joining paths lost a fact without identifying a path where it is definitely missing. |
 | `MayMutation` | A call not modeled as pure may change a guarded value. |
