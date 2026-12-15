@@ -18,3 +18,46 @@ it expects a fresh `$RUNNER_TEMP/veryn` directory.
 
 See the [workflow example and limitations](../docs/ci.md) before use.
 The action has not run on a hosted runner.
+
+## Comment on pull requests
+
+Use `action/comment` to post one comment and update it in place on later
+runs. The action updates only comments by `author` (default:
+`github-actions[bot]`). It ignores comments by anyone else, even if they
+carry the same marker.
+
+Pin the action to a commit and choose a release that includes `veryn comment`.
+Keep the two checkouts separate and serialize runs for each pull request so
+two jobs cannot both create the first comment.
+
+```yaml
+on: pull_request
+permissions:
+  contents: read
+  pull-requests: write
+concurrency: veryn-comment-${{ github.event.pull_request.number }}
+jobs:
+  comment:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: head
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: base
+          persist-credentials: false
+      - uses: RaunakGengiti2725/veryn/action/comment@<commit-sha>
+        with:
+          version: <release-tag>
+          pr: ${{ github.event.pull_request.number }}
+          base: base
+          head: head
+```
+
+After posting, the check fails exactly when `veryn diff` exits 3. Exit 0
+passes. Other diff errors stop the job before posting. Pull requests from
+forks get a read-only token, so posting fails there.
