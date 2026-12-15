@@ -298,7 +298,14 @@ fn whyflow_project_matches_inner() {
     assert_eq!(outer.matches("<text class=\"coverage\"").count(), 1);
     let line = coverage_line(&outer);
     assert!(line.contains("Coverage: partial"));
-    assert_eq!(outer.replace(&format!("{HEADER}{line}</text>"), ""), inner);
+    let desc_end = "</desc><rect ";
+    let title_end = ">WhyFlow</text>";
+    assert_eq!(inner.matches(desc_end).count(), 1);
+    assert_eq!(inner.matches(title_end).count(), 1);
+    let expected = inner
+        .replace(desc_end, &format!(" {line}{desc_end}"))
+        .replace(title_end, &format!("{title_end}{HEADER}{line}</text>"));
+    assert_eq!(outer, expected);
 }
 
 #[test]
@@ -637,4 +644,107 @@ fn whyflow_shared_agrees_with_3d() {
         text.matches("data-obligation=").count(),
         model["edges"].as_array().unwrap().len()
     );
+}
+
+fn description(image: &str) -> &str {
+    assert_eq!(image.matches("<desc").count(), 1);
+    assert_eq!(image.matches("</desc>").count(), 1);
+    let body = image.split_once('>').unwrap().1;
+    let (text, rest) = body
+        .strip_prefix("<title>WhyFlow</title><desc>")
+        .unwrap()
+        .split_once("</desc>")
+        .unwrap();
+    assert!(rest.starts_with("<rect "));
+    assert!(!text.contains('<'));
+    assert!(!image.contains(" id="));
+    text
+}
+
+const COLUMNS: &str =
+    "From left to right, the columns show entrypoints, guards or assumptions, and sinks.";
+
+#[test]
+fn whyflow_description_counts_cards_and_obligations() {
+    let mut first = item("one", json!("Unresolved"));
+    first["evidence"] = json!([{"fact_origins":[{"at":"x","site":{"callee_hint":"recorded"}}]}]);
+    let mut second = item("two", json!({"Unknown":["UnsupportedResolution"]}));
+    second["slice_root"] = first["slice_root"].clone();
+    let rows = [first, second];
+    let image = report(&rows).into_string();
+    assert_eq!(image, report(&rows).as_str());
+    assert_eq!(image.matches(r#"class="entry""#).count(), 1);
+    assert_eq!(image.matches(r#"class="sink""#).count(), 2);
+    assert!(image.contains(r#"class="missing""#));
+    assert!(image.contains("<title>guard fact: recorded x</title>"));
+    assert!(image.contains("<title>one: Unresolved</title>"));
+    assert!(image.contains("<title>two: Unknown: UnsupportedResolution</title>"));
+    let text = description(&image);
+    assert!(!text.contains("no guard data in this report"));
+    assert_eq!(
+        text,
+        format!("{COLUMNS} This drawing shows 4 cards and 2 obligations.")
+    );
+}
+
+#[test]
+fn whyflow_description_no_data() {
+    let image = report(&[]).into_string();
+    assert_eq!(image, report(&[]).as_str());
+    assert_eq!(
+        description(&image),
+        format!(
+            "{COLUMNS} This drawing shows 0 cards and 0 obligations. There is no guard data in this report."
+        )
+    );
+    assert!(image.contains("<title>no guard data in this report </title>"));
+}
+
+#[test]
+fn whyflow_description_shared_summary() {
+    let mut doc = shared_project();
+    doc["shared"]["a.py"]["unmatched"] = json!([unmatched(json!(["DynamicCall"]))]);
+    let image = project_svg(&doc);
+    assert_eq!(image, project_svg(&doc));
+    let shared = "Shared files: 1 | Failed shared files: 0 | Unmatched shared sinks: 1";
+    assert!(image.contains(&format!(">{shared}</text>")));
+    assert!(image.contains("<title>Unknown (DynamicCall): python: save a.py:5</title>"));
+    assert_eq!(
+        description(&image),
+        format!(
+            "{COLUMNS} This drawing shows 1 card and 0 obligations. There is no guard data in this report. {} | {shared}",
+            coverage_line(&image)
+        )
+    );
+}
+
+#[test]
+fn whyflow_description_two_images() {
+    let before = report(&[item("earlier", json!("Unresolved"))]);
+    let after = svg(&serde_json::to_vec(&project_document()).unwrap()).unwrap();
+    assert_eq!(
+        description(before.as_str()),
+        format!("{COLUMNS} This drawing shows 2 cards and 1 obligation.")
+    );
+    assert_eq!(
+        description(after.as_str()),
+        format!(
+            "{COLUMNS} This drawing shows 16 cards and 8 obligations. {}",
+            coverage_line(after.as_str())
+        )
+    );
+    let pair = html(&after, Some(&before));
+    assert_eq!(pair, html(&after, Some(&before)));
+    assert_eq!(pair.matches("<desc>").count(), 2);
+    assert_eq!(pair.matches(" id=").count(), 2);
+    for (name, image) in [("before", &before), ("after", &after)] {
+        assert_eq!(pair.matches(&format!(r#" id="{name}""#)).count(), 1);
+        assert!(pair.contains(&format!(
+            r#"<section class="{name}">{}</section>"#,
+            image.as_str()
+        )));
+    }
+    let single = html(&after, None);
+    assert_eq!(single.matches("<desc>").count(), 1);
+    assert!(single.contains(after.as_str()));
 }
