@@ -58,14 +58,29 @@ pub fn render(report: &Report) -> String {
 
 // A control character in a repository path must never introduce a new line
 // or change how the terminal displays the rest of the report.
-fn line(out: &mut String, text: String) {
+pub(crate) fn is_hidden(ch: char) -> bool {
+    ch.is_control()
+        || matches!(ch,
+            '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{206f}'
+        )
+}
+
+pub(crate) fn escape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
     for ch in text.chars() {
         if ch.is_control() {
             out.extend(ch.escape_default());
+        } else if is_hidden(ch) {
+            out.extend(ch.escape_unicode());
         } else {
             out.push(ch);
         }
     }
+    out
+}
+
+fn line(out: &mut String, text: String) {
+    out.push_str(&escape(&text));
     out.push('\n');
 }
 

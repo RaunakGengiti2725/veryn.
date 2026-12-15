@@ -460,6 +460,36 @@ pub fn model(after: &Report, before: Option<&Report>) -> Value {
     model_with_diff(after, before, None)
 }
 
+pub(crate) enum UnknownSink {
+    Syntax,
+    Shared,
+    File,
+}
+
+pub(crate) fn unknown_sink(key: &str) -> Option<(UnknownSink, String)> {
+    if key.starts_with("syntax:") {
+        return Some((UnknownSink::Syntax, "UnsupportedLanguage".into()));
+    }
+    if let Some(raw) = key.strip_prefix("shared:") {
+        let parts: Value = serde_json::from_str(raw).expect("serialized unmatched sink");
+        let causes: Vec<_> = parts[7]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect();
+        return Some((UnknownSink::Shared, causes.join(", ")));
+    }
+    let raw = key.strip_prefix("shared-file:")?;
+    let parts: Value = serde_json::from_str(raw).expect("serialized failed file");
+    let cause = if parts[2] == "Compile" {
+        "UnsupportedResolution"
+    } else {
+        "FrontendPanic"
+    };
+    Some((UnknownSink::File, cause.into()))
+}
+
 pub fn model_with_diff(after: &Report, before: Option<&Report>, diff: Option<&Diff>) -> Value {
     let mut labels: BTreeMap<&Node, &[String; 2]> = BTreeMap::new();
     if let Some(before) = before {
@@ -499,33 +529,15 @@ pub fn model_with_diff(after: &Report, before: Option<&Report>, diff: Option<&Di
         let mut point = json!({"kind":kind, "label":label, "layer":layer,
             "x":axis(rank % side), "y":([1,0,-1][layer]), "z":axis(rank / side)});
         if let Node::Sink(key) = node
-            && (key.starts_with("syntax:")
-                || key.starts_with("shared:")
-                || key.starts_with("shared-file:"))
+            && let Some((kind, cause)) = unknown_sink(key)
         {
             point["syntax"] = json!(true);
             point["key"] = json!(key);
             point["class"] = json!("Unknown");
-            point["cause"] = if let Some(raw) = key.strip_prefix("shared:") {
-                let parts: Value = serde_json::from_str(raw).expect("serialized unmatched sink");
-                let causes: Vec<_> = parts[7]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .map(|v| v.as_str().unwrap())
-                    .collect();
-                json!(causes.join(", "))
-            } else if let Some(raw) = key.strip_prefix("shared-file:") {
-                let parts: Value = serde_json::from_str(raw).expect("serialized failed file");
+            point["cause"] = json!(cause);
+            if matches!(kind, UnknownSink::File) {
                 point["kind"] = json!("File");
-                if parts[2] == "Compile" {
-                    json!("UnsupportedResolution")
-                } else {
-                    json!("FrontendPanic")
-                }
-            } else {
-                json!("UnsupportedLanguage")
-            };
+            }
             point["inBefore"] = json!(before.is_some_and(|r| r.graph.labels.contains_key(node)));
             point["inAfter"] = json!(after.graph.labels.contains_key(node));
         }

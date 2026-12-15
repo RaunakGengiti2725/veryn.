@@ -281,6 +281,7 @@ impl Scope<'_> {
                     action: action.clone(),
                     principal,
                     resource,
+                    opaque_sql: parsed.opaque_call(),
                 };
                 return self.check(f, &sink, None).map(Some);
             }
@@ -309,6 +310,7 @@ impl Scope<'_> {
                     action: action.clone(),
                     principal,
                     resource,
+                    opaque_sql: parsed.opaque_call(),
                 };
                 return self.check(f, &sink, Some(array)).map(Some);
             }

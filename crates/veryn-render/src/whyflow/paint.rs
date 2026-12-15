@@ -1,7 +1,8 @@
 use super::{
     EdgeClass, Graph, Node,
-    layout::{Card, HEIGHT, PITCH, WIDTH},
+    layout::{Card, HEIGHT, PITCH, WIDTH, shorten},
 };
+use crate::view3d::{UnknownSink, unknown_sink};
 use std::{collections::BTreeMap, fmt::Write};
 
 fn escape(text: &str) -> String {
@@ -48,16 +49,41 @@ pub(super) fn draw(graph: &Graph, cards: &BTreeMap<&Node, Card>, summary: Option
     use EdgeClass::*;
     let h = cards.values().map(|c| c.y).max().unwrap_or(162) + HEIGHT + 36;
     let width = PITCH * 3;
+    let count = cards.len() - usize::from(cards.contains_key(&Node::NoData));
+    let obligations = graph.edges.len();
+    let mut description = format!(
+        "From left to right, the columns show entrypoints, guards or assumptions, and sinks. \
+         This drawing shows {count} card{} and {obligations} obligation{}.",
+        if count == 1 { "" } else { "s" },
+        if obligations == 1 { "" } else { "s" },
+    );
+    if graph.edges.is_empty() {
+        write!(description, " There is {}.", super::NO_DATA).unwrap();
+    }
+    if let Some(summary) = summary {
+        description.push(' ');
+        description.push_str(summary);
+    }
+    let description = escape(&description);
     let mut out = format!(
-        r##"<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{h}" viewBox="0 0 {width} {h}" font-family="monospace" font-size="12" fill="#183249"><title>WhyFlow</title><rect width="100%" height="100%" fill="#f3f7fa"/><text x="56" y="57" font-size="26" font-weight="bold">WhyFlow</text>"##
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{h}" viewBox="0 0 {width} {h}" font-family="monospace" font-size="12" fill="#183249"><title>WhyFlow</title><desc>{description}</desc><rect width="100%" height="100%" fill="#f3f7fa"/><text x="56" y="57" font-size="26" font-weight="bold">WhyFlow</text>"##
     );
     if let Some(summary) = summary {
+        let mut lines = summary.splitn(2, " | Shared files: ");
         write!(
             out,
             r#"<text class="coverage" x="56" y="98">{}</text>"#,
-            escape(summary)
+            escape(lines.next().unwrap())
         )
         .unwrap();
+        if let Some(shared) = lines.next() {
+            write!(
+                out,
+                r#"<text class="coverage" x="56" y="112">Shared files: {}</text>"#,
+                escape(shared)
+            )
+            .unwrap();
+        }
     }
     for (i, class) in [
         Established,
@@ -134,9 +160,18 @@ pub(super) fn draw(graph: &Graph, cards: &BTreeMap<&Node, Card>, summary: Option
         };
         let [first, second] = card.lines.each_ref().map(|s| escape(s));
         let title = escape(&graph.labels[node].join(" "));
-        if matches!(node, Node::Sink(key) if key.starts_with("syntax:")) {
+        if let Node::Sink(key) = node
+            && let Some((kind, cause)) = unknown_sink(key)
+        {
+            let class = match kind {
+                UnknownSink::Syntax => "syntax",
+                UnknownSink::Shared => "shared",
+                UnknownSink::File => "file",
+            };
+            let line = escape(&shorten(&format!("Unknown ({cause})")));
+            let cause = escape(&cause);
             let (color, dash) = EdgeClass::Unknown.style();
-            write!(out,r##"<g class="sink syntax" data-state="Unknown" data-cause="UnsupportedLanguage" transform="translate({x} {y})"><title>Unknown (UnsupportedLanguage): {title}</title><rect width="{WIDTH}" height="{HEIGHT}" rx="8" fill="#ffffff" stroke="{color}" stroke-dasharray="{dash}"/><text x="14" y="27" font-weight="bold">{first}</text><text x="14" y="48" fill="#435f73">{second}</text><text x="14" y="62" font-size="10" fill="{color}">Unknown (UnsupportedLanguage)</text></g>"##).unwrap();
+            write!(out,r##"<g class="sink {class}" data-state="Unknown" data-cause="{cause}" transform="translate({x} {y})"><title>Unknown ({cause}): {title}</title><rect width="{WIDTH}" height="{HEIGHT}" rx="8" fill="#ffffff" stroke="{color}" stroke-dasharray="{dash}"/><text x="14" y="27" font-weight="bold">{first}</text><text x="14" y="48" fill="#435f73">{second}</text><text x="14" y="62" font-size="10" fill="{color}">{line}</text></g>"##).unwrap();
             continue;
         }
         write!(out,r##"<g class="{kind}" transform="translate({x} {y})"><title>{title}</title><rect width="{WIDTH}" height="{HEIGHT}" rx="8" fill="#ffffff" stroke="#7993a7" stroke-dasharray="{dash}"/><text x="14" y="27" font-weight="bold">{first}</text><text x="14" y="48" fill="#435f73">{second}</text></g>"##).unwrap();

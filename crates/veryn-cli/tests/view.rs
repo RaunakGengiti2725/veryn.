@@ -75,10 +75,20 @@ fn view_refuses_overwrite_and_bad_extension() {
 fn view_cp01_matches_pinned_digest() {
     let out = output("svg");
     view(&fixture(), &out, 0);
-    let bytes = fs::read(out).unwrap();
+    let image = fs::read_to_string(out).unwrap();
+    let description = "<desc>From left to right, the columns show entrypoints, guards or assumptions, and sinks. \
+                       This drawing shows 12 cards and 3 obligations.</desc>";
+    let body = image.split_once('>').unwrap().1;
+    assert!(body.starts_with(&format!("<title>WhyFlow</title>{description}")));
+    assert_eq!(image.matches(description).count(), 1);
+    let original = image.replacen(description, "", 1);
     assert_eq!(
-        ContentDigest::of_bytes(&bytes).to_string(),
+        ContentDigest::of_bytes(original.as_bytes()).to_string(),
         "b3:7b92ef490e56b35a508e8a9a72e734f7f20a393e13d24f9674effb9f04430c2c"
+    );
+    assert_eq!(
+        ContentDigest::of_bytes(image.as_bytes()).to_string(),
+        "b3:2353fc933f78f9bc443623b9599bf1bab34987dc866e3d37bd568b1ff25abe60"
     );
 }
 
@@ -116,21 +126,14 @@ fn render_svg_input(doc: &[u8], before: Option<&Path>, ext: &str, code: i32) -> 
 #[test]
 fn view_project_svg_mixed_fixture() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/universal/mixed");
-    let mixed = analyze_view_fixture(&root, false);
-    assert!(mixed.get("shared").is_some());
-    let (_, err) = render_svg_input(mixed.to_string().as_bytes(), None, "svg", 2);
-    assert!(err.contains("shared route") && err.contains("SVG view"));
-
-    let syntax_only = output("mixed-without-python");
-    fs::create_dir(&syntax_only).unwrap();
-    for entry in fs::read_dir(&root).unwrap() {
-        let entry = entry.unwrap();
-        if entry.file_name() != "workflow.py" {
-            fs::copy(entry.path(), syntax_only.join(entry.file_name())).unwrap();
-        }
-    }
-    let p = analyze_view_fixture(&syntax_only, false);
-    assert!(p.get("shared").is_none());
+    let p = analyze_view_fixture(&root, false);
+    let unmatched: usize = p["shared"]
+        .as_object()
+        .unwrap()
+        .values()
+        .map(|file| file["unmatched"].as_array().unwrap().len())
+        .sum();
+    assert!(unmatched > 0);
     assert_eq!(p["schema"], "veryn.analysis/1");
     let sinks = p["syntax_sinks"].as_array().unwrap();
     assert!(!sinks.is_empty());
@@ -140,6 +143,8 @@ fn view_project_svg_mixed_fixture() {
     assert_eq!(text, render());
     assert_eq!(text.matches("class=\"sink syntax\"").count(), sinks.len());
     assert!(text.contains("Coverage: partial"));
+    assert_eq!(text.matches(r#"class="sink shared""#).count(), unmatched);
+    assert!(text.contains("workflow.py"));
 }
 
 #[test]
@@ -153,7 +158,7 @@ fn view_project_svg_shared_refused() {
             "syntax_sinks":[],"syntax_guards":[],"shared":shared});
         for ext in ["svg", "html"] {
             let (_, err) = render_svg_input(doc.to_string().as_bytes(), None, ext, 2);
-            assert!(err.contains("shared route") && err.contains("SVG view"));
+            assert!(err.contains("invalid shared route report"));
         }
     }
 }

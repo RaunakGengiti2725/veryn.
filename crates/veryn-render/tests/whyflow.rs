@@ -298,7 +298,14 @@ fn whyflow_project_matches_inner() {
     assert_eq!(outer.matches("<text class=\"coverage\"").count(), 1);
     let line = coverage_line(&outer);
     assert!(line.contains("Coverage: partial"));
-    assert_eq!(outer.replace(&format!("{HEADER}{line}</text>"), ""), inner);
+    let desc_end = "</desc><rect ";
+    let title_end = ">WhyFlow</text>";
+    assert_eq!(inner.matches(desc_end).count(), 1);
+    assert_eq!(inner.matches(title_end).count(), 1);
+    let expected = inner
+        .replace(desc_end, &format!(" {line}{desc_end}"))
+        .replace(title_end, &format!("{title_end}{HEADER}{line}</text>"));
+    assert_eq!(outer, expected);
 }
 
 #[test]
@@ -373,4 +380,371 @@ fn whyflow_project_text_inert() {
     let mut plain = item("a", json!("Unresolved"));
     plain["site"]["callee_hint"] = json!("call\u{202e}");
     assert!(!report(&[plain]).into_string().contains('\u{202e}'));
+}
+
+fn shared_file(items: &[Value]) -> Value {
+    let mut inner = project_document()["analysis"].take();
+    inner["obligations"] = json!(items);
+    json!({"grammar":"python","report":inner,"unmatched":[],"failure":null})
+}
+
+fn shared_project() -> Value {
+    let mut doc = project_document();
+    doc["analysis"]["obligations"] = json!([]);
+    doc["shared"] = json!({"a.py": shared_file(&[])});
+    doc
+}
+
+fn unmatched(causes: Value) -> Value {
+    json!({"language":"python","callee":"save","site":1,"at":"a.py:5","start":3,"end":7,"causes":causes})
+}
+
+#[test]
+fn whyflow_shared_obligations_drawn_with_own_state() {
+    let mut doc = shared_project();
+    doc["analysis"]["obligations"] =
+        json!([item("deep", json!({"Resolved":"EstablishedUnderModel"}))]);
+    doc["shared"]["a.py"] = shared_file(&[item("a", json!({"Unknown":["UnsupportedResolution"]}))]);
+    doc["shared"]["b.py"] = shared_file(&[item("b", json!({"Resolved":"StaticCandidate"}))]);
+    let text = project_svg(&doc);
+    assert_eq!(text.matches("data-obligation=").count(), 3);
+    for (id, class) in [("deep", "Established"), ("a", "Unknown"), ("b", "Possible")] {
+        let (_, rest) = text
+            .split_once(&format!(r#"data-obligation="{id}""#))
+            .unwrap();
+        let group = rest.split_once("</g></g>").unwrap().0;
+        assert!(group.contains(&format!(r#"class="edge-{class}""#)));
+        if class == "Unknown" {
+            assert!(!group.contains("edge-Established"));
+        }
+    }
+}
+
+#[test]
+fn whyflow_shared_unmatched_is_unknown_with_causes() {
+    let mut doc = shared_project();
+    let short = ["A", "B"];
+    let long = ["DynamicCall", "UnsupportedResolution", "C", "D", "E"];
+    doc["shared"]["a.py"]["unmatched"] = json!([unmatched(json!(short)), unmatched(json!(long))]);
+    let text = project_svg(&doc);
+    assert!(!text.contains("data-obligation="));
+    assert!(text.contains(r#"class="missing""#));
+    assert_eq!(text.matches(r#"class="sink shared""#).count(), 2);
+    for causes in [short.join(", "), long.join(", ")] {
+        let prefix = format!(r#"class="sink shared" data-state="Unknown" data-cause="{causes}""#);
+        let card = text
+            .split_once(&prefix)
+            .unwrap()
+            .1
+            .split_once("</g>")
+            .unwrap()
+            .0;
+        assert!(card.contains(&format!(
+            "<title>Unknown ({causes}): python: save a.py:5</title>"
+        )));
+        assert!(card.contains(r#"stroke-dasharray="3 3""#));
+        assert!(!card.contains("UnsupportedLanguage"));
+        if causes == short.join(", ") {
+            assert!(card.ends_with(">Unknown (A, B)</text>"));
+        } else {
+            assert!(card.ends_with(">Unknown (DynamicCall, UnsupportedR...</text>"));
+        }
+    }
+}
+
+#[test]
+fn whyflow_shared_failure_visible_without_sinks() {
+    let mut doc = shared_project();
+    doc["analysis"] = Value::Null;
+    for (path, failure) in [("a.py", "Compile"), ("b.py", "Panic")] {
+        doc["shared"][path] =
+            json!({"grammar":"python","report":null,"failure":failure,"unmatched":[]});
+    }
+    let text = project_svg(&doc);
+    assert_eq!(text.matches(r#"class="sink file""#).count(), 2);
+    for (failure, path, cause) in [
+        ("Compile", "a.py", "UnsupportedResolution"),
+        ("Panic", "b.py", "FrontendPanic"),
+    ] {
+        let prefix = format!(r#"class="sink file" data-state="Unknown" data-cause="{cause}""#);
+        let card = text
+            .split_once(&prefix)
+            .unwrap()
+            .1
+            .split_once("</g>")
+            .unwrap()
+            .0;
+        assert!(card.contains(&format!(
+            "<title>Unknown ({cause}): python: analysis failed ({failure}) {path}</title>"
+        )));
+        assert!(card.contains(r#"stroke-dasharray="3 3""#));
+        assert!(card.ends_with(&format!(">Unknown ({cause})</text>")));
+    }
+    assert!(coverage_line(&text).contains("Coverage: partial"));
+    assert!(text.contains("Failed shared files: 2"));
+    assert!(text.contains(r#"class="missing""#));
+    assert!(!text.contains("data-obligation="));
+}
+
+#[test]
+fn whyflow_shared_header_matches_3d() {
+    let check = |doc: &Value| {
+        let text = project_svg(doc);
+        assert_eq!(text.matches(r#"<text class="coverage""#).count(), 2);
+        let first = coverage_line(&text);
+        let second = text
+            .split_once(r#"<text class="coverage" x="56" y="112">"#)
+            .unwrap()
+            .1
+            .split_once("</text>")
+            .unwrap()
+            .0;
+        assert!(second.starts_with("Shared files: "));
+        for line in [first, second] {
+            assert!(line.chars().count() * 8 + 56 <= 1320, "{line}");
+        }
+        let parsed = veryn_render::view3d::report(&serde_json::to_vec(doc).unwrap()).unwrap();
+        let page = veryn_render::view3d::html(&parsed, None);
+        assert!(page.contains(&format!("<div>{first} | {second}</div>")));
+    };
+    let clean = shared_project();
+    check(&clean);
+    for (path, value) in [
+        (
+            "/shared/a.py/unmatched",
+            json!([unmatched(json!(["DynamicCall"]))]),
+        ),
+        (
+            "/shared/a.py",
+            json!({"grammar":"python","failure":"Compile","report":null,"unmatched":[]}),
+        ),
+        ("/shared/a.py/report/unknowns", json!([{}])),
+        (
+            "/shared/a.py/report/coverage/skipped_files",
+            json!(["a.py"]),
+        ),
+        ("/shared/a.py/report/coverage/unmodeled_sinks", json!([{}])),
+        (
+            "/shared/a.py/report/coverage/unknown_functions",
+            json!([{}]),
+        ),
+        ("/shared/a.py/report/functions/0/coverage", json!("Partial")),
+        ("/analysis", Value::Null),
+    ] {
+        let mut doc = clean.clone();
+        *doc.pointer_mut(path).unwrap() = value;
+        check(&doc);
+    }
+}
+
+#[test]
+fn whyflow_shared_malformed_refused() {
+    let mut missing = shared_file(&[]);
+    missing.as_object_mut().unwrap().remove("failure");
+    let mut extra = shared_file(&[]);
+    extra["extra"] = json!(true);
+    let mut no_causes = unmatched(json!([]));
+    no_causes.as_object_mut().unwrap().remove("causes");
+    for (path, value) in [
+        ("/shared", Value::Null),
+        ("/shared", json!({})),
+        ("/shared", json!([])),
+        ("/shared/a.py", missing),
+        ("/shared/a.py", extra),
+        ("/shared/a.py/grammar", json!(1)),
+        ("/shared/a.py/report", Value::Null),
+        ("/shared/a.py/failure", json!("Panic")),
+        (
+            "/shared/a.py",
+            json!({"grammar":"python","report":null,"failure":"Other","unmatched":[]}),
+        ),
+        ("/shared/a.py/unmatched", json!({})),
+        ("/shared/a.py/unmatched", json!([no_causes])),
+        ("/shared/a.py/unmatched", json!([unmatched(json!([]))])),
+        (
+            "/shared/a.py/unmatched",
+            json!([unmatched(json!(["A", 7]))]),
+        ),
+        ("/shared/a.py/report/schema", json!("veryn.analysis/1")),
+    ] {
+        let mut doc = shared_project();
+        *doc.pointer_mut(path).unwrap() = value;
+        check_error(&doc);
+    }
+    let mut duplicate = shared_project();
+    let entry = item("same", json!("Unresolved"));
+    duplicate["analysis"]["obligations"] = json!([entry]);
+    duplicate["shared"]["a.py"] = shared_file(&[entry]);
+    check_error(&duplicate);
+
+    fn check_error(doc: &Value) {
+        let bytes = serde_json::to_vec(doc).unwrap();
+        let expected = veryn_render::view3d::report(&bytes).err().unwrap();
+        assert_eq!(svg(&bytes).err().unwrap(), expected);
+    }
+}
+
+#[test]
+fn whyflow_shared_text_inert() {
+    let mut doc = shared_project();
+    let label = "\r\n\u{2028}\u{2029}\u{202e}\u{2066}\u{200f}\u{61c}\u{7f}\u{85}</svg><script>&\"'";
+    let cause = format!("{}&tail", "x".repeat(24));
+    let mut row = unmatched(json!([cause, label]));
+    for field in ["callee", "at"] {
+        row[field] = json!(label);
+    }
+    doc["shared"]["a.py"]["unmatched"] = json!([row]);
+    doc["shared"][label] = json!({"grammar":label,"report":null,"failure":"Panic","unmatched":[]});
+    let text = project_svg(&doc);
+    assert!(text.contains(&format!(">Unknown ({}&amp;...</text>", "x".repeat(24))));
+    assert!(!text.contains("<script"));
+    assert_eq!(text.matches("</svg>").count(), 1);
+    assert!(text.ends_with("</svg>\n"));
+    assert!(
+        !text
+            .strip_suffix('\n')
+            .unwrap()
+            .chars()
+            .any(|c| c.is_control()
+                || matches!(c, '\u{2028}' | '\u{2029}' | '\u{61c}' | '\u{200e}' | '\u{200f}' |
+            '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
+    );
+    assert!(text.contains("&lt;/svg&gt;&lt;script&gt;&amp;&quot;&apos;"));
+}
+
+#[test]
+fn whyflow_shared_agrees_with_3d() {
+    let mut doc = shared_project();
+    doc["analysis"]["obligations"] = json!([item("deep", json!("Unresolved"))]);
+    doc["syntax_sinks"] = json!([syntax_document()["syntax_sinks"][0]]);
+    doc["shared"]["a.py"] = shared_file(&[item("shared", json!({"Unknown":["A"]}))]);
+    doc["shared"]["a.py"]["unmatched"] = json!([unmatched(json!(["FrontendPanic"]))]);
+    doc["shared"]["b.py"] =
+        json!({"grammar":"python","report":null,"failure":"Panic","unmatched":[]});
+    let text = project_svg(&doc);
+    let parsed = veryn_render::view3d::report(&serde_json::to_vec(&doc).unwrap()).unwrap();
+    let model = veryn_render::view3d::model(&parsed, None);
+    let mut causes: Vec<_> = text
+        .split(r#"data-state="Unknown" data-cause=""#)
+        .skip(1)
+        .map(|rest| rest.split_once('"').unwrap().0)
+        .collect();
+    let mut expected: Vec<_> = model["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|node| node["syntax"] == true)
+        .map(|node| node["cause"].as_str().unwrap())
+        .collect();
+    causes.sort_unstable();
+    expected.sort_unstable();
+    assert_eq!(causes.len(), 3);
+    assert_eq!(causes, expected);
+    assert_eq!(
+        text.matches("data-obligation=").count(),
+        model["edges"].as_array().unwrap().len()
+    );
+}
+
+fn description(image: &str) -> &str {
+    assert_eq!(image.matches("<desc").count(), 1);
+    assert_eq!(image.matches("</desc>").count(), 1);
+    let body = image.split_once('>').unwrap().1;
+    let (text, rest) = body
+        .strip_prefix("<title>WhyFlow</title><desc>")
+        .unwrap()
+        .split_once("</desc>")
+        .unwrap();
+    assert!(rest.starts_with("<rect "));
+    assert!(!text.contains('<'));
+    assert!(!image.contains(" id="));
+    text
+}
+
+const COLUMNS: &str =
+    "From left to right, the columns show entrypoints, guards or assumptions, and sinks.";
+
+#[test]
+fn whyflow_description_counts_cards_and_obligations() {
+    let mut first = item("one", json!("Unresolved"));
+    first["evidence"] = json!([{"fact_origins":[{"at":"x","site":{"callee_hint":"recorded"}}]}]);
+    let mut second = item("two", json!({"Unknown":["UnsupportedResolution"]}));
+    second["slice_root"] = first["slice_root"].clone();
+    let rows = [first, second];
+    let image = report(&rows).into_string();
+    assert_eq!(image, report(&rows).as_str());
+    assert_eq!(image.matches(r#"class="entry""#).count(), 1);
+    assert_eq!(image.matches(r#"class="sink""#).count(), 2);
+    assert!(image.contains(r#"class="missing""#));
+    assert!(image.contains("<title>guard fact: recorded x</title>"));
+    assert!(image.contains("<title>one: Unresolved</title>"));
+    assert!(image.contains("<title>two: Unknown: UnsupportedResolution</title>"));
+    let text = description(&image);
+    assert!(!text.contains("no guard data in this report"));
+    assert_eq!(
+        text,
+        format!("{COLUMNS} This drawing shows 4 cards and 2 obligations.")
+    );
+}
+
+#[test]
+fn whyflow_description_no_data() {
+    let image = report(&[]).into_string();
+    assert_eq!(image, report(&[]).as_str());
+    assert_eq!(
+        description(&image),
+        format!(
+            "{COLUMNS} This drawing shows 0 cards and 0 obligations. There is no guard data in this report."
+        )
+    );
+    assert!(image.contains("<title>no guard data in this report </title>"));
+}
+
+#[test]
+fn whyflow_description_shared_summary() {
+    let mut doc = shared_project();
+    doc["shared"]["a.py"]["unmatched"] = json!([unmatched(json!(["DynamicCall"]))]);
+    let image = project_svg(&doc);
+    assert_eq!(image, project_svg(&doc));
+    let shared = "Shared files: 1 | Failed shared files: 0 | Unmatched shared sinks: 1";
+    assert!(image.contains(&format!(">{shared}</text>")));
+    assert!(image.contains("<title>Unknown (DynamicCall): python: save a.py:5</title>"));
+    assert_eq!(
+        description(&image),
+        format!(
+            "{COLUMNS} This drawing shows 1 card and 0 obligations. There is no guard data in this report. {} | {shared}",
+            coverage_line(&image)
+        )
+    );
+}
+
+#[test]
+fn whyflow_description_two_images() {
+    let before = report(&[item("earlier", json!("Unresolved"))]);
+    let after = svg(&serde_json::to_vec(&project_document()).unwrap()).unwrap();
+    assert_eq!(
+        description(before.as_str()),
+        format!("{COLUMNS} This drawing shows 2 cards and 1 obligation.")
+    );
+    assert_eq!(
+        description(after.as_str()),
+        format!(
+            "{COLUMNS} This drawing shows 16 cards and 8 obligations. {}",
+            coverage_line(after.as_str())
+        )
+    );
+    let pair = html(&after, Some(&before));
+    assert_eq!(pair, html(&after, Some(&before)));
+    assert_eq!(pair.matches("<desc>").count(), 2);
+    assert_eq!(pair.matches(" id=").count(), 2);
+    for (name, image) in [("before", &before), ("after", &after)] {
+        assert_eq!(pair.matches(&format!(r#" id="{name}""#)).count(), 1);
+        assert!(pair.contains(&format!(
+            r#"<section class="{name}">{}</section>"#,
+            image.as_str()
+        )));
+    }
+    let single = html(&after, None);
+    assert_eq!(single.matches("<desc>").count(), 1);
+    assert!(single.contains(after.as_str()));
 }
