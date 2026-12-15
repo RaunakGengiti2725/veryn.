@@ -196,7 +196,16 @@ fn view3d_project_shared_refused() {
 #[test]
 fn view3d_project_bytes_deterministic() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/universal/mixed");
-    let doc = analyze_view_fixture(&root, false);
+    let syntax_only = output("mixed-without-python");
+    fs::create_dir(&syntax_only).unwrap();
+    for entry in fs::read_dir(&root).unwrap() {
+        let entry = entry.unwrap();
+        if entry.file_name() != "workflow.py" {
+            fs::copy(entry.path(), syntax_only.join(entry.file_name())).unwrap();
+        }
+    }
+    let doc = analyze_view_fixture(&syntax_only, false);
+    assert!(doc.get("shared").is_none());
     assert_eq!(doc["schema"], "veryn.analysis/1");
     let render = || fs::read_to_string(render_project(&doc, &[], 0).0).unwrap();
     let page = render();
@@ -229,6 +238,12 @@ fn view3d_project_bytes_deterministic() {
         );
     }
     assert!(page.contains("Coverage: partial"));
+
+    let shared = analyze_view_fixture(&root, false);
+    assert!(shared.get("shared").is_some());
+    let (out, stderr) = render_project(&shared, &[], 2);
+    assert!(stderr.contains("the 3D view does not support shared route reports"));
+    assert!(!out.exists());
 }
 
 #[test]
@@ -267,4 +282,49 @@ fn view3d_project_mixed_schemas() {
         assert!(page.contains(&format!("{prefix}: Coverage: partial")));
         assert!(view_data(&page)["comparison"]["complete"].is_boolean());
     }
+}
+
+#[test]
+fn view3d_unplaced_roots_end_to_end() {
+    let root = fixture().parent().unwrap().to_owned();
+    let diff = Command::new(env!("CARGO_BIN_EXE_veryn"))
+        .arg("diff")
+        .arg(&root)
+        .arg(&root)
+        .args(["--format", "json"])
+        .output()
+        .unwrap();
+    assert!(matches!(diff.status.code(), Some(0 | 3)), "{diff:?}");
+    let path = output("unplaced-diff.json");
+    fs::write(&path, &diff.stdout).unwrap();
+    let doc: serde_json::Value = serde_json::from_slice(&diff.stdout).unwrap();
+    let entries = doc["entries"].as_array().unwrap();
+    let after = serde_json::json!({"schema":"veryn.analysis/0","obligations":[]});
+    let (out, _) = render_project(&after, &["--diff", path.to_str().unwrap()], 0);
+    let data = view_data(&fs::read_to_string(out).unwrap());
+    let rows = data["unplaced"].as_array().unwrap();
+    assert_eq!(rows.len(), entries.len());
+    let mut count = 0;
+    for entry in entries {
+        let row = rows.iter().find(|row| row["id"] == entry["id"]).unwrap();
+        let side = if entry["head"].is_null() {
+            "base"
+        } else {
+            "head"
+        };
+        let slice = &entry[side]["slice"];
+        if slice.is_null() {
+            assert!(row.get("root").is_none());
+        } else {
+            let text = format!(
+                "{} in {} #{}",
+                slice["qualified_symbol"].as_str().unwrap(),
+                slice["repo_path"].as_str().unwrap(),
+                slice["disambiguator"].as_u64().unwrap()
+            );
+            assert_eq!(row["root"], serde_json::json!({"side":side,"text":text}));
+            count += 1;
+        }
+    }
+    assert!(count > 0);
 }

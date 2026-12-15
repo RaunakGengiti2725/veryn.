@@ -50,6 +50,7 @@ document.addEventListener("DOMContentLoaded", () => {
     refreshFilter();
   });
   const mark = entry => `diff: ${entry.diff ?? entry.class}${entry.attention ? " / needs attention" : ""}`;
+  const rootLine = e => e.root ? `entrypoint (${e.root.side}): ${oneLine(e.root.text)}` : "entrypoint: not recorded";
   if (comparison) {
     let notice = "Red marks follow veryn diff. An edge without a red mark is not shown to be protected; Unknown stays Unknown.";
     if (!comparison.comparable || !comparison.complete || comparison.policy_changed) {
@@ -57,7 +58,7 @@ document.addEventListener("DOMContentLoaded", () => {
     }
     if (unplaced.length) {
       notice += ` ${unplaced.length} diff entries have no edge in this map.`;
-      byId("unplaced").textContent = unplaced.map(e => `${oneLine(e.id)}\n${oneLine(mark(e))}`).join("\n\n");
+      byId("unplaced").textContent = unplaced.map(e => `${oneLine(e.id)}\n${oneLine(mark(e))}\n${rootLine(e)}`).join("\n\n");
     }
     byId("notice").textContent = notice;
   }
