@@ -81,11 +81,22 @@ follow the same `region.startLine` and `properties.utf8Column` rule as result lo
   `partial`, `unknown_functions`, `unknown_observations`, `unmodeled_sinks` and
   `obligations`.
 - Project report (with `--coverage`, and whenever `--format gcc` prints the project view):
-  `deep` (the same eight counters, present only when there is a deep report), `project`
+  `deep` (the same eight counters for the TypeScript deep report, present only when that
+  report ran; a run where only the shared route ran has no `deep` property), `project`
   (policy status, matching, enumeration completeness, lower-bound flag and the project
   counters), `files` (files that are skipped, partial or not enumeration-complete),
   `excluded_dirs`, `non_source`, `languages`, and `incomplete` (the sorted list of the
   reasons the report is incomplete, described below; empty when it is complete).
+- When any file took the shared route (JavaScript, TSX and Python): `shared`, one object
+  per shared-route file in path order with `path`, `grammar`, `deep` (the same eight
+  counters for that file, or `null` when the file has no report) and `failure` (the shared
+  route failure, such as `"Compile"`, or `null`); `obligations`, the project totals by
+  class (`total`, `established`, `candidate`, `bounded`, `reproduced`, `unknown`,
+  `conflict`, `unresolved`) over the deep, shared and unmatched shared obligations; and,
+  when at least one shared route failed, `shared_failures`, the paths whose shared route
+  failed. A shared sink the policy matched
+  but no analysis reached is a result with message
+  `Unknown(<causes>) shared sink grammar="<grammar>" callee="<callee>"`.
 
 ## Coverage gaps are never silent
 

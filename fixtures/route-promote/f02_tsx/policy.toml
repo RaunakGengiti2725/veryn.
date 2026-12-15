@@ -1,0 +1,40 @@
+schema_version = 0
+
+[[entrypoint]]
+match = { file = "src/workspace.tsx", export = "updateWorkspace" }
+principal = "param:0"
+
+[[guard]]
+callee = { import = "./auth", name = "requireWorkspaceAdmin" }
+kind = "async_throws"
+establishes = { pred = "WorkspaceAdmin", args = ["arg:0", "arg:1"] }
+
+[[implies]]
+from = "WorkspaceAdmin(p, r)"
+to = "Allowed(p, 'update', r)"
+
+[[predicate]]
+name = "WorkspaceAdmin"
+invalidated_by = ["field_write", "alias_mutation", "await"]
+
+[[loader]]
+callee = { import = "./db", name = "db", method = "loadWorkspace" }
+returns_row = { table = "workspaces", key_arg = 0 }
+
+[[sink]]
+callee = { import = "./db", name = "db", method = "query" }
+sql_arg = 0
+params_arg = 1
+dialect = "postgres"
+
+[sink.tables.workspaces]
+key = "id"
+action_for = { UPDATE = "update", DELETE = "delete" }
+
+# Shared-route guards for tsx. The native guards above stay so the
+# implications validate; the shared route binds only these.
+
+[[guard]]
+callee = { lang = "tsx", module = "./auth", name = "requireWorkspaceAdmin" }
+kind = "async_throws"
+establishes = { pred = "WorkspaceAdmin", args = ["arg:0", "arg:1"] }

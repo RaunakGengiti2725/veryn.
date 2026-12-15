@@ -7,7 +7,7 @@ use std::sync::Arc;
 use veryn_core::fact::{InvalidationKind, MayEffectMask};
 use veryn_core::id::SiteKey;
 use veryn_core::ir::{
-    BlockId, Callee, Field, FunctionIr, Instr, InstrRef, Operand, Point, Terminator,
+    BlockId, Callee, ConstValue, Field, FunctionIr, Instr, InstrRef, Operand, Point, Terminator,
 };
 
 use super::closure::Closure;
@@ -505,6 +505,38 @@ impl Transfer<'_> {
         }
     }
 
+    /// Literal actions carried by a guard call: string constants, written or
+    /// proven by value numbering, at argument positions that no role of the
+    /// guard binds. A guard that binds a resource carries any such literal;
+    /// any other guard carries only a literal naming a declared action.
+    fn carried(&self, guard: &Guard, at: InstrRef, args: &[Operand]) -> BTreeSet<String> {
+        let bound: BTreeSet<u32> = guard
+            .establishes
+            .args
+            .iter()
+            .filter_map(|role| match role {
+                ArgRole::Arg { index, .. } => Some(*index),
+                ArgRole::Ret => None,
+            })
+            .collect();
+        let resource = self.closure.binds_resource(guard);
+        let text = |operand: &Operand| match operand {
+            Operand::Const(ConstValue::Str(text)) => Some(text.clone()),
+            operand => match value_at(self.vn, Point::Instr(at), operand)
+                .and_then(|id| self.vn.value_key(id))
+            {
+                Some(ValueKey::Const(ConstValue::Str(text))) => Some(text.clone()),
+                _ => None,
+            },
+        };
+        (0u32..)
+            .zip(args)
+            .filter(|(index, _)| !bound.contains(index))
+            .filter_map(|(_, operand)| text(operand))
+            .filter(|text| resource || self.closure.is_action(text))
+            .collect()
+    }
+
     /// DM uses the same guard bindings, closure and deferred-result rules,
     /// after applying its own definite kills and may-effect taints.
     pub(super) fn generate(
@@ -554,6 +586,7 @@ impl Transfer<'_> {
                     });
                 }
                 let mut generated = self.closure.generate(guard, site, bound, select);
+                Closure::withhold(&mut generated, site, &self.carried(guard, at, args));
                 // Record possible dependencies at the call. A later phi can
                 // lose the exact promise/boolean without ruling out its use.
                 if !generated.unsupported.is_empty() {

@@ -131,7 +131,7 @@ enum Rank {
     Bounded,
 }
 
-const CAUSE_MEANINGS: [(&str, &str); 19] = [
+const CAUSE_MEANINGS: [(&str, &str); 20] = [
     ("BudgetExceeded", "A count-based work limit ran out."),
     (
         "ContextUnsupported",
@@ -148,6 +148,10 @@ const CAUSE_MEANINGS: [(&str, &str); 19] = [
     (
         "FrontendPanic",
         "The language frontend panicked while processing the file.",
+    ),
+    (
+        "GuardActionMismatch",
+        "A guard call carries a literal action that differs from the obligation's action.",
     ),
     (
         "InterproceduralNotSupported",
@@ -821,7 +825,7 @@ mod tests {
                 Some((name, meaning))
             })
             .collect();
-        assert_eq!(parsed.len(), 19);
+        assert_eq!(parsed.len(), 20);
         assert_eq!(parsed.as_slice(), CAUSE_MEANINGS.as_slice());
 
         let mut enum_names: Vec<&str> = veryn_core::evidence::UnknownCause::ALL

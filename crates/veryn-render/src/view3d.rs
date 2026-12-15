@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 const SCRIPT: &str = include_str!("view3d/viewer.js");
 const STYLE: &str = include_str!("view3d/viewer.css");
-const SCRIPT_HASH: &str = "xfqbPGsh7nYx8k6itlrMhFEPN+iN6x7X2P5ft+dymA0=";
+const SCRIPT_HASH: &str = "1pEAF+mKVMcO1q3ChGm72hnWygh2E2MT2UrFnnBOZTw=";
 const STYLE_HASH: &str = "PHGW5U9vFor591P8oDOsH7Q9KYn5gOxqboI8eRT7FPU=";
 
 pub struct Report {
@@ -233,10 +233,19 @@ pub fn model_with_diff(after: &Report, before: Option<&Report>, diff: Option<&Di
     let mut ranks = [0; 3];
     let mut index = BTreeMap::new();
     let mut nodes = Vec::new();
+    let mut roots = Vec::new();
     for (node, label) in labels {
         index.insert(node, nodes.len());
         let kind = match node {
-            Node::Entrypoint(_) => "Entrypoint",
+            Node::Entrypoint(key) => {
+                let entry: Value = serde_json::from_str(key).expect("serialized slice root");
+                let mut text = format!("{} in {}", label[0], label[1]);
+                if let Some(d) = entry["disambiguator"].as_u64() {
+                    text.push_str(&format!(" #{d}"));
+                }
+                roots.push(json!({"value":nodes.len(),"text":line_safe(&text)}));
+                "Entrypoint"
+            }
             Node::Guard(_) => "Guard",
             Node::Assumption(..) => "Assumption",
             Node::NoData => "No data",
@@ -287,7 +296,7 @@ pub fn model_with_diff(after: &Report, before: Option<&Report>, diff: Option<&Di
         .map(|key| json!({"value":key,"text":line_safe(key)}))
         .collect();
     json!({"nodes":nodes,"edges":edges,"comparison":comparison,"unplaced":unplaced,
-        "details":after.details,"detailsBefore":before.map(|r| &r.details),"checks":checks})
+        "details":after.details,"detailsBefore":before.map(|r| &r.details),"checks":checks,"roots":roots})
 }
 
 pub fn html(after: &Report, before: Option<&Report>) -> String {
@@ -313,7 +322,7 @@ pub fn html_with_diff(after: &Report, before: Option<&Report>, diff: Option<&Dif
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-{SCRIPT_HASH}'; style-src 'sha256-{STYLE_HASH}'; img-src 'none'; connect-src 'none'; form-action 'none'; base-uri 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>WhyFlow | 3D view</title><style>{STYLE}</style><script>{SCRIPT}</script></head>
-<body><header><h1>WhyFlow <small>3D</small></h1>{toggle}<label>Check <select id="check"><option value="">All checks</option></select></label><button id="reset">Reset view</button></header>
+<body><header><h1>WhyFlow <small>3D</small></h1>{toggle}<label>Check <select id="check"><option value="">All checks</option></select></label><label>Entrypoint <select id="root"></select></label><button id="reset">Reset view</button></header>
 <main><section><canvas tabindex="0" aria-label="Obligation paths" aria-describedby="help"></canvas>
 <p id="help">Drag to rotate. Scroll or press + and - to zoom. Select a node or use the arrow keys.</p></section>
 <aside><div><button id="prev" aria-label="Previous node">Back</button><button id="next">Next node</button></div>

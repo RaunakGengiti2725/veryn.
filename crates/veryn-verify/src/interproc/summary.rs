@@ -18,7 +18,7 @@ use crate::bind::input::BindingInput;
 use crate::budget::{Budget, DEFAULT_MAX_FINALLY_CONTEXTS};
 use crate::perm::must::{self, Analysis};
 use crate::perm::transfer::{CallModel, value_at};
-use crate::perm::{Argument, FactKey, Triggers};
+use crate::perm::{Argument, FactKey, Triggers, Unsupported};
 use crate::policy::Policy;
 use crate::vn::{ValueId, ValueKey, ValueNumbering};
 
@@ -262,11 +262,13 @@ pub(super) fn summarize_one(
             })
             .chain([Point::Terminator(block)]);
         for point in points {
-            if analysis
-                .before(point)
-                .is_some_and(|state| !state.unsupported.is_empty())
-            {
-                context.insert(UnknownCause::ContextUnsupported);
+            // A permission withheld for a mismatching literal action keeps
+            // its own cause; every other dependency needs context.
+            for issue in analysis.before(point).iter().flat_map(|s| &s.unsupported) {
+                context.insert(match issue {
+                    Unsupported::ActionMismatch { .. } => UnknownCause::GuardActionMismatch,
+                    _ => UnknownCause::ContextUnsupported,
+                });
             }
         }
     }

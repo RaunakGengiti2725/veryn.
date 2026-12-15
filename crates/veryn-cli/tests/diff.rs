@@ -889,3 +889,152 @@ fn diff_side_slice_deterministic() {
     };
     assert_eq!(run("1"), run("4"));
 }
+
+fn report_pair() -> (String, String) {
+    (
+        fixture("f03_alt_branch_join"),
+        fixture("f03_alt_branch_join_edit"),
+    )
+}
+
+fn check_reports(base: &str, head: &str, schema: &str, pretty: bool) {
+    let dir = temp_dir("reports");
+    let before = dir.join("before.json");
+    let after = dir.join("after.json");
+    let mut args = vec!["diff", base, head, "--format", "json"];
+    if pretty {
+        args.push("--pretty");
+    }
+    let plain = veryn(&args);
+    args.extend([
+        "--before-out",
+        before.to_str().unwrap(),
+        "--after-out",
+        after.to_str().unwrap(),
+    ]);
+    let out = veryn(&args);
+    assert_eq!(code(&out), code(&plain));
+    assert_eq!(out.stdout, plain.stdout);
+    assert!(!out.stdout.is_empty());
+    for (path, root) in [(before, base), (after, head)] {
+        let bytes = fs::read(path).unwrap();
+        assert!(bytes.starts_with(format!("{{\"schema\":\"{schema}\"").as_bytes()));
+        assert_eq!(bytes, veryn(&["analyze", root, "--format", "json"]).stdout);
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn diff_report_outs_match_analyze() {
+    let (base, head) = report_pair();
+    for pretty in [false, true] {
+        check_reports(&base, &head, "veryn.analysis/0", pretty);
+    }
+}
+
+#[test]
+fn diff_report_outs_project_report() {
+    check_reports(MIXED, MIXED, "veryn.analysis/1", false);
+}
+
+#[test]
+fn diff_report_outs_feed_view() {
+    let (base, head) = report_pair();
+    let dir = temp_dir("view");
+    let paths = ["before.json", "after.json", "diff.json", "view.html"].map(|name| dir.join(name));
+    let [before, after, diff, view] = paths.each_ref().map(|path| path.to_str().unwrap());
+    let out = veryn(&[
+        "diff",
+        &base,
+        &head,
+        "--format",
+        "json",
+        "--before-out",
+        before,
+        "--after-out",
+        after,
+    ]);
+    assert_eq!(code(&out), 3); // The f03 pair is incomplete, as in diff_unrelated_edit.
+    fs::write(diff, out.stdout).unwrap();
+    let out = veryn(&[
+        "view", after, "--before", before, "--diff", diff, "--3d", "--out", view,
+    ]);
+    assert_eq!(code(&out), 0, "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(fs::metadata(view).unwrap().len() > 0);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn diff_report_outs_usage() {
+    let dir = temp_dir("usage");
+    let paths = ["x", "y"].map(|name| dir.join(name));
+    let [x, y] = paths.each_ref().map(|path| path.to_str().unwrap());
+    for flags in [
+        &["--before-out"][..],
+        &["--after-out"],
+        &["--before-out", "--pretty"],
+        &["--after-out", x, "--after-out", y],
+        &["--before-out", x, "--before-out", y],
+        &["--before-out", x, "--after-out", x],
+        &[&format!("--after-out={x}")],
+    ] {
+        let mut args = vec!["diff", MIXED, MIXED];
+        args.extend_from_slice(flags);
+        let out = veryn(&args);
+        assert_eq!(code(&out), 64, "{flags:?}");
+        assert!(out.stdout.is_empty());
+        assert!(out.stderr.starts_with(b"usage: veryn diff "));
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
+    }
+    fs::remove_dir(dir).unwrap();
+}
+
+#[test]
+fn diff_report_outs_write_failure() {
+    let dir = temp_dir("failure");
+    let missing = dir.join("missing-dir/a.json");
+    let out = veryn(&[
+        "diff",
+        MIXED,
+        MIXED,
+        "--after-out",
+        missing.to_str().unwrap(),
+    ]);
+    assert_eq!(code(&out), 1);
+    assert!(out.stdout.is_empty());
+    assert!(out.stderr.starts_with(b"veryn: "));
+    fs::remove_dir(dir).unwrap();
+}
+
+#[test]
+fn diff_report_outs_one_side() {
+    let (base, head) = report_pair();
+    let dir = temp_dir("one-side");
+    let after = dir.join("after.json");
+    let mut args = vec!["diff", &base, &head, "--format", "summary"];
+    let plain = veryn(&args);
+    args.extend(["--after-out", after.to_str().unwrap()]);
+    let out = veryn(&args);
+    assert_eq!(code(&out), code(&plain));
+    assert_eq!(out.stdout, plain.stdout);
+    assert_eq!(
+        fs::read(after).unwrap(),
+        veryn(&["analyze", &head, "--format", "json"]).stdout
+    );
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn diff_report_outs_deep_project_report() {
+    let dir = temp_dir("deep-project");
+    fs::write(dir.join("policy.toml"), "schema_version = 0\n").unwrap();
+    fs::write(dir.join("a.ts"), "f()").unwrap();
+    fs::write(dir.join("a.py"), "f()").unwrap();
+    let p = dir.to_str().unwrap();
+    let out = veryn(&["analyze", p, "--format", "json"]);
+    let json = String::from_utf8(out.stdout).unwrap();
+    assert!(json.contains(r#""analysis":{"schema":"veryn.analysis/0""#));
+    check_reports(p, p, "veryn.analysis/1", false);
+    fs::remove_dir_all(dir).unwrap();
+}

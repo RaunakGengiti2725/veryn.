@@ -108,10 +108,11 @@ fn qualifies(matrix: &str, id: &str) -> bool {
 }
 
 #[test]
-fn promoted_registry_stays_empty() {
-    // The product half (CLI stats, hook brief, README Tier 1 rule) changes
-    // this deliberately. No grammar may be listed before it integrates.
-    assert!(PROMOTED.is_empty());
+fn promoted_registry_is_exact() {
+    // The product half (CLI stats, hook brief, README limits) is in place, so
+    // these grammars take the shared route in production. Any change to the
+    // list is deliberate and moves the README and limits prose with it.
+    assert_eq!(PROMOTED, &["javascript", "python", "tsx"]);
 }
 
 #[test]
@@ -140,21 +141,24 @@ fn promotion_requires_all_passed() {
 
 #[test]
 fn typescript_cannot_be_promoted() {
-    for id in ["typescript", "tsx"] {
-        assert!(cold::admit(id).is_none(), "{id}");
-        assert!(!PROMOTED.contains(&id), "{id}");
-        let matrix = format!("lane\tscenario\tstate\tdetail\ntree-sitter/{id}\ta\tPassed\tok\n");
-        assert!(!qualifies(&matrix, id), "{id}");
-    }
+    let id = "typescript";
+    assert!(cold::admit(id).is_none(), "{id}");
+    assert!(!PROMOTED.contains(&id), "{id}");
+    let matrix = format!("lane\tscenario\tstate\tdetail\ntree-sitter/{id}\ta\tPassed\tok\n");
+    assert!(!qualifies(&matrix, id), "{id}");
     assert_eq!(cold::admit("python"), Some(Grammar::Python));
-    // Listing TypeScript explicitly still leaves it on the legacy route.
+    // Listing TypeScript explicitly still leaves it on the legacy route. The
+    // reference is the empty registry, since production now promotes the
+    // Python file of this fixture.
     let snap = snapshot(&Path::new(ROOT).join("fixtures/universal/mixed"));
-    let ts = [Grammar::Typescript, Grammar::Tsx];
+    let ts = [Grammar::Typescript];
     let listed = cold::analyze_project_promoted(&snap, &Promotion::explicit(&ts)).unwrap();
     assert!(listed.shared().is_empty());
     assert_eq!(
         to_pretty_document(&listed),
-        to_pretty_document(&cold::analyze_project(&snap).unwrap())
+        to_pretty_document(
+            &cold::analyze_project_promoted(&snap, &Promotion::explicit(&[])).unwrap()
+        )
     );
 }
 
@@ -175,20 +179,30 @@ fn empty_registry_changes_nothing() {
         ),
     ] {
         let snap = snapshot(&Path::new(ROOT).join("fixtures").join(name));
-        let base = to_pretty_document(&cold::analyze_project(&snap).unwrap());
+        // The empty registry is the pre-promotion route; the hashes are the
+        // ones production produced before any grammar was promoted.
+        let base = to_pretty_document(
+            &cold::analyze_project_promoted(&snap, &Promotion::explicit(&[])).unwrap(),
+        );
         assert_eq!(
             blake3::hash(base.as_bytes()).to_hex().as_str(),
             expected,
             "{name}"
         );
         assert!(!base.contains("\"shared\""), "{name}");
-        let empty = cold::analyze_project_promoted(&snap, &Promotion::explicit(&[])).unwrap();
-        assert_eq!(to_pretty_document(&empty), base, "{name}");
+        // Production and the observed driver agree with each other, and with
+        // the empty registry wherever no promoted file is present.
+        let production = to_pretty_document(&cold::analyze_project(&snap).unwrap());
         let observed = Driver::new(2)
             .unwrap()
             .analyze_project_observed(&snap, Some(1), |_, _| {})
             .unwrap();
-        assert_eq!(to_pretty_document(&observed), base, "{name}");
+        assert_eq!(to_pretty_document(&observed), production, "{name}");
+        if name.starts_with("ts/") {
+            assert_eq!(production, base, "{name}");
+        } else {
+            assert!(production.contains("\"shared\""), "{name}");
+        }
     }
 }
 
@@ -962,4 +976,121 @@ fn cli_cannot_promote() {
         files
     }
     assert!(check(&Path::new(ROOT).join("crates/veryn-cli/src")) > 0);
+}
+
+#[test]
+fn tsx_is_admitted() {
+    assert_eq!(cold::admit("tsx"), Some(Grammar::Tsx));
+    let matrix =
+        fs::read_to_string(Path::new(ROOT).join("fixtures/conformance/matrix.tsv")).unwrap();
+    assert!(qualifies(&matrix, "tsx"));
+}
+
+/// Obligation states of one shared file on the production route.
+fn shared_states(report: &ProjectReport, name: &str) -> Vec<TaskState> {
+    let file = &report.shared()[&path(name)];
+    assert_eq!(file.failure, None, "{name}");
+    states(file.report.as_ref().unwrap())
+}
+
+#[test]
+fn pyi_stub_reports_no_obligation() {
+    const STUB: &[u8] = b"async def run(u, ws) -> None: ...\n";
+    let (text, a) = (scoped_text(), source("src/a.py"));
+    let with =
+        cold::analyze_project(&project(&text, &[("src/a.py", &a), ("src/a.pyi", STUB)])).unwrap();
+    let without = cold::analyze_project(&project(&text, &[("src/a.py", &a)])).unwrap();
+    // The stub stays on the Python grammar and contributes nothing.
+    let stub = &with.shared()[&path("src/a.pyi")];
+    assert_eq!(stub.grammar, "python");
+    assert_eq!(stub.failure, None);
+    assert!(stub.unmatched.is_empty());
+    assert!(stub.report.as_ref().unwrap().obligations.is_empty());
+    // The implementation's verdicts do not depend on the stub.
+    let real = shared_states(&with, "src/a.py");
+    assert_eq!(real, shared_states(&without, "src/a.py"));
+    assert_eq!(
+        real,
+        [TaskState::Resolved(ResolvedClass::EstablishedUnderModel)]
+    );
+}
+
+/// A TSX page guarded by a TypeScript guard on the production route. The
+/// guard binds by its import specifier, never by its name alone.
+#[test]
+fn mixed_tsx_imports_ts_guard() {
+    let run = |dir: &str| {
+        let snap = snapshot(&Path::new(HERE).join("tsx_ts_guard").join(dir));
+        let report = cold::analyze_project(&snap).unwrap();
+        assert_eq!(
+            report.shared().keys().collect::<Vec<_>>(),
+            [&path("src/page.tsx")],
+            "{dir}"
+        );
+        shared_states(&report, "src/page.tsx")
+    };
+    let (real, fake, absent) = (run("real"), run("fake"), run("absent"));
+    // The guard runs on one branch only and the sink follows the join.
+    let branch = run("branch");
+    assert_eq!(
+        real,
+        [TaskState::Resolved(ResolvedClass::EstablishedUnderModel)]
+    );
+    assert_eq!(fake, [TaskState::Unknown(vec![UnknownCause::OpaqueCall])]);
+    assert_eq!(
+        absent,
+        [TaskState::Resolved(ResolvedClass::StaticCandidate)]
+    );
+    assert_ne!(real, fake);
+    assert_eq!(
+        branch,
+        [TaskState::Resolved(ResolvedClass::StaticCandidate)]
+    );
+    for (name, states) in [("fake", &fake), ("absent", &absent), ("branch", &branch)] {
+        assert!(
+            !states.contains(&TaskState::Resolved(ResolvedClass::EstablishedUnderModel)),
+            "{name}"
+        );
+    }
+}
+
+/// The same TSX source on the shared route and as a `.ts` copy on the legacy
+/// route: (a) `./auth` resolves to a file that does not export the guard;
+/// (b) `src/admin/page.tsx` imports `./auth`, which resolves to a same-named
+/// no-op in `src/admin/auth.ts`, while the policy author meant `src/auth.ts`.
+/// Both routes must give the same verdict.
+#[test]
+fn tsx_ts_guard_twins_agree_with_typescript() {
+    let run = |dir: &str, page: &str| {
+        let snap = snapshot(&Path::new(HERE).join("tsx_ts_guard").join(dir));
+        let report = cold::analyze_project(&snap).unwrap();
+        if page.ends_with(".tsx") {
+            assert_eq!(
+                report.shared().keys().collect::<Vec<_>>(),
+                [&path(page)],
+                "{dir}"
+            );
+            shared_states(&report, page)
+        } else {
+            assert!(report.shared().is_empty(), "{dir}");
+            states(report.analysis().unwrap())
+        }
+    };
+    let missing = run("missing_export_tsx", "src/page.tsx");
+    assert_eq!(missing, run("missing_export_ts", "src/page.ts"));
+    assert_eq!(
+        missing,
+        [TaskState::Unknown(vec![UnknownCause::OpaqueCall])]
+    );
+    // Known limit, not a proof: a relative policy module is matched against
+    // each importer's own import string, not one project file, so the
+    // same-named function in src/admin/auth.ts is trusted as the guard. Both
+    // routes share the limit; this pin records it until the policy module is
+    // anchored to a file.
+    let two_dirs = run("two_dirs_tsx", "src/admin/page.tsx");
+    assert_eq!(two_dirs, run("two_dirs_ts", "src/admin/page.ts"));
+    assert_eq!(
+        two_dirs,
+        [TaskState::Resolved(ResolvedClass::EstablishedUnderModel)]
+    );
 }

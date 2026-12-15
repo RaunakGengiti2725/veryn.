@@ -464,6 +464,36 @@ fn incomplete_reasons(report: &ProjectReport) -> BTreeSet<&'static str> {
     incomplete
 }
 
+/// Project obligation totals by evidence class, as gcc's `project obligations` note.
+fn obligation_totals(report: &ProjectReport) -> Value {
+    use veryn_core::evidence::EvidenceClass::*;
+    let mut counts = [0usize; 8];
+    for obligation in report.obligations() {
+        let slot = match obligation.class() {
+            Some(EstablishedUnderModel) => 1,
+            Some(StaticCandidate) => 2,
+            Some(BoundedCheckCompleted) => 3,
+            Some(ReproducedRegression | ReproducedViolation) => 4,
+            Some(Unknown) => 5,
+            Some(Conflict) => 6,
+            None => 7,
+            Some(ConventionDeviation) => unreachable!("advisories cannot resolve tasks"),
+        };
+        counts[0] += 1;
+        counts[slot] += 1;
+    }
+    json!({
+        "bounded": counts[3],
+        "candidate": counts[2],
+        "conflict": counts[6],
+        "established": counts[1],
+        "reproduced": counts[4],
+        "total": counts[0],
+        "unknown": counts[5],
+        "unresolved": counts[7]
+    })
+}
+
 /// The project route: the same report that `project::render(report, true)` prints.
 pub fn render_project(report: &ProjectReport, pretty: bool) -> String {
     let mut results = Vec::new();
@@ -471,17 +501,6 @@ pub fn render_project(report: &ProjectReport, pretty: bool) -> String {
     let mut deep = Deep::default();
     if let Some(inner) = report.analysis() {
         deep_results(inner, &mut results, &mut deep);
-    }
-    for file in report.shared().values() {
-        if let Some(inner) = &file.report {
-            deep_results(inner, &mut results, &mut deep);
-        }
-        for unknown in &file.unmatched {
-            let causes: Vec<_> = unknown.causes.iter().map(|c| c.as_str()).collect();
-            let text = format!("Unknown({})", causes.join(","));
-            results.push(result(UNKNOWN, text, Some(&unknown.observation.at), None));
-            deep.obligations += 1;
-        }
     }
     let failures: Vec<_> = report
         .shared_failures()
@@ -522,6 +541,32 @@ pub fn render_project(report: &ProjectReport, pretty: bool) -> String {
             }));
         }
     }
+    // The shared route follows the project coverage note, as in gcc output.
+    // Each shared file keeps its own counters, like gcc's per-file note.
+    let mut shared = Vec::new();
+    for (path, file) in report.shared() {
+        let counts = file.report.as_ref().map(|inner| {
+            let mut counts = Deep::default();
+            deep_results(inner, &mut results, &mut counts);
+            counts.properties()
+        });
+        for unknown in &file.unmatched {
+            let causes: Vec<_> = unknown.causes.iter().map(|c| c.as_str()).collect();
+            let text = format!(
+                "Unknown({}) shared sink grammar={:?} callee={:?}",
+                causes.join(","),
+                file.grammar,
+                unknown.observation.callee
+            );
+            results.push(result(UNKNOWN, text, Some(&unknown.observation.at), None));
+        }
+        shared.push(json!({
+            "deep": counts,
+            "failure": file.failure.map(|f| format!("{f:?}")),
+            "grammar": file.grammar,
+            "path": path.as_str()
+        }));
+    }
     let excluded: Vec<&str> = c.excluded_dirs.iter().map(|d| d.as_str()).collect();
     let non_source: Vec<Value> = c
         .non_source
@@ -548,8 +593,12 @@ pub fn render_project(report: &ProjectReport, pretty: bool) -> String {
         let text = format!("IncompleteCoverage({})", list.join(","));
         results.push(result(INCOMPLETE, text, None, None));
     }
-    if report.analysis().is_some() || !report.shared().is_empty() {
+    if report.analysis().is_some() {
         properties.insert("deep".into(), deep.properties());
+    }
+    if !report.shared().is_empty() {
+        properties.insert("shared".into(), Value::Array(shared));
+        properties.insert("obligations".into(), obligation_totals(report));
     }
     properties.insert("excluded_dirs".into(), json!(excluded));
     properties.insert("files".into(), Value::Array(files));
@@ -631,7 +680,18 @@ mod tests {
             assert_eq!(results[3]["ruleIndex"], INCOMPLETE);
             let props = &run["properties"]["veryn"];
             assert_eq!(props["incomplete"], json!(["shared_route_failure"]));
-            assert_eq!(props["deep"]["obligations"], 3);
+            // The deep property counts only the legacy route; the shared route
+            // keeps per-file counters and the project totals count all three.
+            assert_eq!(props["deep"]["obligations"], 0);
+            assert_eq!(props["shared"][0]["path"], "src/a.py");
+            assert_eq!(props["shared"][0]["deep"]["obligations"], 2);
+            assert_eq!(props["shared"][0]["failure"], Value::Null);
+            assert_eq!(props["shared"][1]["path"], "z.py");
+            assert_eq!(props["shared"][1]["deep"], Value::Null);
+            assert_eq!(props["shared"][1]["failure"], "Compile");
+            assert_eq!(props["obligations"]["total"], 3);
+            assert_eq!(props["obligations"]["established"], 1);
+            assert_eq!(props["obligations"]["unknown"], 2);
             assert_eq!(props["shared_failures"], json!(["z.py"]));
             assert_eq!(
                 render_project(&mixed.with_shared(Default::default()), pretty),
@@ -641,6 +701,49 @@ mod tests {
             assert!(!successful.contains("shared_route_not_counted"));
             assert!(!successful.contains("shared_route_failure"));
         }
+    }
+
+    /// `deep` appears only when the legacy route ran; `shared` and
+    /// `obligations` appear only when the shared route ran.
+    #[test]
+    fn sarif_deep_and_shared_properties_follow_routes() {
+        use crate::shared_fixture::{Case, injected};
+        for case in [
+            Case::Plain,
+            Case::Failure,
+            Case::Mixed,
+            Case::Lost,
+            Case::Successful,
+        ] {
+            let report = injected(case);
+            let doc: Value = serde_json::from_str(&render_project(&report, false)).unwrap();
+            let props = &doc["runs"][0]["properties"]["veryn"];
+            assert_eq!(props.get("deep").is_some(), report.analysis().is_some());
+            let shared = !report.shared().is_empty();
+            assert_eq!(props.get("shared").is_some(), shared);
+            assert_eq!(props.get("obligations").is_some(), shared);
+            if shared {
+                let paths: Vec<_> = report.shared().keys().map(|p| p.as_str()).collect();
+                let listed: Vec<_> = props["shared"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|f| f["path"].as_str().unwrap())
+                    .collect();
+                assert_eq!(listed, paths);
+                assert_eq!(props["obligations"]["total"], report.obligations().count());
+            }
+        }
+        let doc: Value = serde_json::from_str(&render_project(
+            &injected(Case::Plain).with_shared(Default::default()),
+            false,
+        ))
+        .unwrap();
+        assert!(
+            doc["runs"][0]["properties"]["veryn"]
+                .get("shared")
+                .is_none()
+        );
     }
 
     #[test]

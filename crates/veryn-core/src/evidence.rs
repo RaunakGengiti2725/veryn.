@@ -210,6 +210,8 @@ named_label! {
         DynamicCall => "DynamicCall",
         /// The frontend panicked on this file (I12).
         FrontendPanic => "FrontendPanic",
+        /// A guard call carries a literal action that differs from the obligation's action (§7.5).
+        GuardActionMismatch => "GuardActionMismatch",
         /// The sink is outside an entrypoint function, before A12 (§6.3).
         InterproceduralNotSupported => "InterproceduralNotSupported",
         /// Only the MUST join collapse lost the fact; no path is definitely missing it (§7.6).
@@ -669,7 +671,7 @@ mod tests {
 
     #[test]
     fn unknown_causes_are_written_by_variant_name() {
-        assert_eq!(UnknownCause::ALL.len(), 19);
+        assert_eq!(UnknownCause::ALL.len(), 20);
         for cause in UnknownCause::ALL {
             assert_eq!(to_compact_string(cause), quoted(&format!("{cause:?}")));
         }

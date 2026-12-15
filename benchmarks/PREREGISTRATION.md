@@ -82,3 +82,40 @@ No sentence in this repository says veryn beats or replaces a named product unle
 ## Amendments
 
 A1 (2026-12-14, before any run on any dataset): filled the B1 pin; pre-registered the B1 matcher because the dataset publishes none; replaced a past-tense pilot sentence with the development set (khoj replaced by n8n, a TypeScript case, because veryn analyze reads TypeScript only today); recorded the published B1 baseline (19 of 30 detected, 17 of 30 paired).
+
+**A2. B2 offline comparison and judge calibration**
+
+This amendment supersedes the pending B2 pin and the three-judge procedure
+for new runs. Use Martian Code Review Bench at
+`e0891d4e1223461ed592be4d3f26d852f3b16b9a` and its published Opus 4.5
+evaluations as the reference. [Provenance](martian/e0891d4/PROVENANCE.md)
+lists the inputs. Pool all PRs before scoring. A matched in-profile golden
+is a TP and an unmatched one is an FN. A candidate is an FP only when
+neither it nor any duplicate sibling matched any golden. A match outside
+the profile does not add a TP or an FP. Compute F2 from unrounded counts
+and round metrics to the nearest permille, with ties rounded up.
+
+Use `VERYN_JUDGE_CMD`, default `claude -p --model claude-sonnet-5-5`,
+with the exact `JUDGE_PROMPT` from `offline/code_review_benchmark/step3_judge_comments.py`
+(template SHA-256 `43882bd12af0f8f41cd284ff1dc248919f06895e25cdcd7fd50d7a80c53214fc`).
+Cache each response by SHA-256 of the filled prompt. Make no more than
+200 calls. Do not change models or retry a failed calibration without
+another preregistration.
+
+Use the dataset commit string as the seed. The three reference tools are
+the three slugs pinned in `martian_scores_reproduce_published`, in test
+order. Select 100 pairs from recorded true-positive matches and 100 from
+false-positive candidates paired with a golden on the same PR. For each
+class, cycle through tools, and within each tool cycle through PRs in URL
+order, skipping exhausted strata. Within each stratum take distinct pairs
+in ascending SHA-256 order of the compact UTF-8 JSON array
+`[seed, tool, PR URL, golden text, candidate text]`.
+
+Report the two-by-two table, raw agreement, failures and Cohen's kappa.
+Count failed or unparsed replies as disagreements, never discard them.
+Require kappa of at least 0.600 before proceeding. Defer the comparison
+until the agent review brief is complete. Score all tools with the same
+judge and show Martian's published scores alongside the new scores.
+The headline target is the highest core F2 in that same run, not a score
+from a different judge. For context, the pinned Opus 4.5 leader scored
+65.1; the spread across the three published judges reaches 8.3 F2 points.
