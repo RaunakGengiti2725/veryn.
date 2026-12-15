@@ -379,6 +379,32 @@ impl<'a> Scope<'a> {
         };
         verdict::indexed_unknown(obligation, *self.policy.version(), self.inputs, causes)
     }
+
+    /// A read of a table the policy declares `reference`: the same obligation
+    /// as [`Self::unknown`] would carry, resolved under the declared-reference
+    /// assumption alone.
+    fn declared_reference(
+        &self,
+        site: &SiteKey,
+        action: String,
+        table: &str,
+    ) -> Result<Evaluation, compile::Error> {
+        let obligation = Obligation {
+            slice_root: site.function().clone(),
+            site: site.clone(),
+            stable_requirement: StableRequirement {
+                pred: PredicateKind::Allowed,
+                action,
+                principal_role: self
+                    .entry
+                    .principal
+                    .as_ref()
+                    .map_or_else(|| "<unbound>".into(), ToString::to_string),
+                resource_binding: format!("sql-reference:{table}"),
+            },
+        };
+        verdict::declared_reference(obligation, *self.policy.version(), self.inputs)
+    }
 }
 
 pub(crate) fn collect(

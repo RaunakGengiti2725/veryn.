@@ -7,7 +7,9 @@
 //! network filesystems), set `VERYN_NO_FS_EVENTS=1`: a wait that times out then
 //! checks only that a rescan gives the cold capture. CI must not set it. A test whose
 //! source cannot be made because the inotify watch limit is exhausted prints SKIPPED
-//! and passes; any other failure to make one fails the test.
+//! and passes, except where `CI` is set: there it fails, because a passing test hides
+//! its output and the skip would go unseen. Any other failure to make one fails the
+//! test.
 
 use std::fs;
 use std::io::Write;
@@ -46,11 +48,15 @@ fn settle(mut done: impl FnMut() -> bool) -> bool {
 }
 
 /// A source for `root`, or `None` (after saying so) when the inotify watch limit is
-/// exhausted.
+/// exhausted. Under `CI` an exhausted limit is a failure, not a skip.
 fn source(root: &Path, capacity: usize) -> Option<NotifySource> {
     match NotifySource::watch(root, capacity) {
         Ok(source) => Some(source),
         Err(NotifyError::TooManyWatches) => {
+            assert!(
+                std::env::var_os("CI").is_none(),
+                "the inotify watch limit is exhausted on CI: the notify tests did not run"
+            );
             eprintln!("SKIPPED: the inotify watch limit is exhausted");
             None
         }

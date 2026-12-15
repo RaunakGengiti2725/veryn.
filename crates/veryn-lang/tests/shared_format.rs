@@ -231,14 +231,26 @@ fn adapter_unavailable() {
         .iter()
         .filter(|g| !ACTIVE.contains(g) && !WAVE1_ACTIVE.contains(g))
     {
-        if g == Grammar::Kotlin {
-            // Kotlin is active with its legacy-admitted table; a foreign
+        if matches!(g, Grammar::Kotlin | Grammar::Scala | Grammar::Lua) {
+            // Each is active with its legacy-admitted table; a foreign
             // table is still rejected for it below.
             assert_eq!(adapter(g).map(|a| a.grammar), Some(g));
             let unit = map(g, &p, b"run()").unwrap();
             assert_eq!(unit.mapping_version, Some(shared::VERSION));
             assert!(unit.complete && unit.unsupported.is_empty(), "{unit:?}");
             assert_eq!(unit.operations.len(), 6, "{unit:?}");
+        } else if matches!(g, Grammar::C | Grammar::Cpp | Grammar::Dart) {
+            assert_eq!(adapter(g).map(|a| a.grammar), Some(g));
+            let unit = map(g, &p, b"run()").unwrap();
+            assert_eq!(unit.mapping_version, Some(shared::VERSION));
+            assert!(!unit.complete && !unit.index.complete);
+            assert_eq!(unit.operations.len(), 7);
+            assert_eq!(unit.unsupported.len(), 7);
+            assert!(
+                unit.unsupported
+                    .iter()
+                    .all(|x| x.cause == UnknownCause::ParseError)
+            );
         } else if g == Grammar::Rust {
             // Rust is active with its admitted table only; a top-level
             // `run()` is a parse error there, so the unit stays incomplete.
@@ -263,7 +275,16 @@ fn adapter_unavailable() {
             })
             .is_err()
         );
-        if g == Grammar::Kotlin || g == Grammar::Rust {
+        if matches!(
+            g,
+            Grammar::Kotlin
+                | Grammar::Rust
+                | Grammar::Scala
+                | Grammar::Lua
+                | Grammar::C
+                | Grammar::Cpp
+                | Grammar::Dart
+        ) {
             continue;
         }
         let unit = map(g, &p, b"run()").unwrap();

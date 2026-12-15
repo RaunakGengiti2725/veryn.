@@ -1,7 +1,7 @@
 # `veryn init`: a starter policy draft
 
 ```
-veryn init <dir> [--print] [--force]
+veryn init <dir> [--print] [--force] [--from <coderabbit|greptile> <config>]
 ```
 
 `veryn init` reads the source files in `<dir>` and writes a draft policy to
@@ -108,9 +108,43 @@ The end of the draft may list:
    that each column uniquely identifies a row and the guard accepts that identifier.
    The binder tries `key` first, then the listed columns in order. A guard on a
    different value does not cover the lookup. INSERT still uses only `parent_key`.
+   For a table every user may read, such as a public catalogue, set
+   `reference = { kinds = ["SELECT"], reason = "..." }` after review: its SELECTs
+   then resolve under assumption A5 without a key or guard. Writes stay keyed.
+   This applies only to a SELECT that reads just that table, with no join, no row lock,
+   and no SQL function or type cast outside a short list of built-ins.
    For an entrypoint, set the parameter that holds the acting user.
 4. Add the predicates, loaders and implications your project needs. init never proposes
    them.
 5. Save the result as `policy.toml` and run `veryn analyze <dir>`.
 
 Until step 5, nothing in the draft affects any result.
+
+## Migrating from CodeRabbit or Greptile (`--from`)
+
+Pass `--from coderabbit <config>` (for `.coderabbit.yaml`) or `--from greptile <config>`
+(for `greptile.json`) to append an offline, verdict-free migration report as a commented
+block at the end of `policy.draft.toml`:
+
+```sh
+veryn init . --from coderabbit .coderabbit.yaml
+veryn init . --from greptile greptile.json --print
+```
+
+- **Fail closed**: the config file is read and validated (UTF-8, at most 1,048,576 bytes)
+  before capturing the project or touching `policy.draft.toml`. Any error exits 1 without
+  creating or replacing the draft, even with `--force`.
+- **Path filters**: CodeRabbit `reviews.path_filters` (`!glob` excludes, `glob` includes)
+  and Greptile `ignorePatterns` (string split on LF or array of strings) are listed for
+  reference only. veryn has no user path filter: it analyzes every source file it can
+  capture and reports what it cannot analyze as `Unknown`.
+- **Review instructions**: CodeRabbit `reviews.path_instructions` and Greptile
+  `instructions` (reported for path `**`) are listed as comments. veryn checks policy
+  predicates rather than prose; to enforce a rule, write it as a guard in `policy.toml`.
+- **Not migrated**: every other key is listed by dotted name only (sorted ascending); its
+  value is never printed.
+- **Limits**: CodeRabbit configs are parsed with a strict hand-written YAML subset (any
+  unsupported syntax fails closed with the line number). Greptile configs are parsed with
+  `serde_json`, which keeps the last value when a JSON object contains duplicate keys.
+  Nothing in the migration block changes any `veryn analyze`, `diff`, `comment` or
+  `review` result.

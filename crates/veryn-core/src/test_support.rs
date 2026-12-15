@@ -82,11 +82,11 @@ pub(crate) mod evidence_fixtures {
     }
 
     pub(crate) fn all_assumptions() -> BTreeSet<AssumptionId> {
-        AssumptionId::ALL.iter().copied().collect()
+        AssumptionId::GUARD_PROOF.iter().copied().collect()
     }
 
     pub(crate) fn all_held() -> BTreeMap<AssumptionId, AssumptionCheck> {
-        AssumptionId::ALL
+        AssumptionId::GUARD_PROOF
             .iter()
             .map(|&a| (a, AssumptionCheck::Held))
             .collect()
