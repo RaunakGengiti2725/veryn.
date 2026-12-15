@@ -28,7 +28,9 @@ An `Unknown` result is never a pass. Each `Unknown` obligation carries one or mo
 
 ## Syntax-only sinks
 
-`Unknown(UnsupportedLanguage)` is the state of a sensitive call that the policy matches in a file with syntax-only coverage. In this version that covers every grammar except TypeScript under deep analysis. In JSON reports it is encoded as `{"Unknown":["UnsupportedLanguage"]}` and appears under `syntax_sinks`. What you can change: nothing in this version.
+`Unknown(UnsupportedLanguage)` is the state of a sensitive call that the policy matches in a file with syntax-only coverage. In this version that covers the other 15 pinned grammars, and TypeScript, JavaScript, TSX and Python outside deep analysis. Deep analysis covers TypeScript, JavaScript, TSX and Python, each only for a project with policy.toml. On JavaScript and TSX, a guard defined in a JavaScript or TSX file of the analyzed project does not bind yet; on Python, a relatively imported guard is not modeled; on all three, a row loader is not modeled. Those obligations stay Unknown. In JSON reports it is encoded as `{"Unknown":["UnsupportedLanguage"]}` and appears under `syntax_sinks`. What you can change: nothing in this version.
+
+A relative policy module (for example ./auth) is matched against each importer's own import string, not against one project file, so a same-named function in another directory imported as ./auth is trusted as the guard.
 
 ## What Unknown does not mean
 

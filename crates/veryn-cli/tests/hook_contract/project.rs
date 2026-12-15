@@ -119,8 +119,15 @@ fn capture(root: &str) -> ProjectSnapshot {
     .unwrap()
 }
 
+/// This scorer models only the legacy and syntax routes ("shared route not
+/// counted by this scorer"), so its reports come from the empty registry; the
+/// production brief counts the shared route and is pinned in hook_providers.rs.
+fn legacy(input: &ProjectSnapshot) -> ProjectReport {
+    crate::shared_fixture::legacy_only(input)
+}
+
 fn fixture(root: &str) -> ProjectReport {
-    cold::analyze_project(&capture(root)).unwrap()
+    legacy(&capture(root))
 }
 
 fn synthetic(policy: Option<&str>, files: &[(&str, &str)]) -> ProjectReport {
@@ -140,7 +147,7 @@ fn synthetic(policy: Option<&str>, files: &[(&str, &str)]) -> ProjectReport {
         [CapturedPath::from_bytes(b"vendor")].into(),
     )
     .unwrap();
-    cold::analyze_project(&input).unwrap()
+    legacy(&input)
 }
 
 fn event(r: &ProjectReport, session: &str, kind: &str, path: &str) -> Result<Event, Reason> {
@@ -154,7 +161,8 @@ fn edit(r: &ProjectReport, path: &str) -> Outcome {
 #[test]
 fn project_event_wire_parity() {
     for root in [MIXED, BASIC, CP01] {
-        let r = fixture(root);
+        // The binary writes the production route.
+        let r = cold::analyze_project(&capture(root)).unwrap();
         for pretty in [false, true] {
             let mut args = vec!["analyze", root, "--coverage", "--format", "json"];
             let bytes = if pretty {
@@ -261,7 +269,7 @@ resource = "arg:0"
         base.excluded_dirs().clone(),
     )
     .unwrap();
-    cold::analyze_project(&input).unwrap()
+    legacy(&input)
 }
 
 #[test]

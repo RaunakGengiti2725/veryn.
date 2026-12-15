@@ -1,0 +1,7 @@
+# F02 TSX twin
+
+Inert input for static analysis only. Do not execute it.
+
+Twin of `fixtures/ts/f02_reassign_invalidates`. The source is the TypeScript source unchanged, in `.tsx` files, with the relative imports kept. The policy is the TypeScript fixture's with the entrypoint file renamed, plus one TSX shared-route guard per native guard with the same module, name, kind and establishes. The native guards stay so the implications validate; the shared route binds only the TSX guards.
+
+The guarded row is replaced by a second load before the update. Expect the same obligation classes as the TypeScript original: one `StaticCandidate`, no `EstablishedUnderModel` and no shared failure.

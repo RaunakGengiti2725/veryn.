@@ -1,0 +1,36 @@
+schema_version = 0
+
+[[entrypoint]]
+match = { file = "src/workspace.py", export = "update_workspace" }
+principal = "param:0"
+
+[[guard]]
+callee = { import = "authlib", name = "require_workspace_admin" }
+kind = "async_throws"
+establishes = { pred = "WorkspaceAdmin", args = ["arg:0", "arg:1"] }
+
+[[implies]]
+from = "WorkspaceAdmin(p, r)"
+to = "Allowed(p, 'update', r)"
+
+[[predicate]]
+name = "WorkspaceAdmin"
+invalidated_by = ["field_write", "alias_mutation", "await"]
+
+[[sink]]
+callee = { import = "dblib", name = "db", method = "query" }
+sql_arg = 0
+params_arg = 1
+dialect = "postgres"
+
+[sink.tables.workspaces]
+key = "id"
+action_for = { UPDATE = "update", DELETE = "delete" }
+
+# Shared-route guards for python. The native guards above stay so the
+# implications validate; the shared route binds only these.
+
+[[guard]]
+callee = { lang = "python", module = "authlib", name = "require_workspace_admin" }
+kind = "async_throws"
+establishes = { pred = "WorkspaceAdmin", args = ["arg:0", "arg:1"] }
