@@ -41,7 +41,9 @@ not run analysis, does not run `veryn diff`, and makes no network requests.
   Open unknowns (every entry whose head state is `Unknown`, with its causes),
   Reading order (files with attention items, sorted by attention count
   descending, then path), and Limits (repeating the document's `comparison`
-  field).
+  field). Each Needs attention row ends with the same fix recipe as the agent
+  brief (veryn review --for-agent): where to add the missing check, or why
+  there is none.
 - **States**: state names (`EstablishedUnderModel`, `StaticCandidate`,
   `Unknown(<causes>)`, and so on) are printed verbatim and never renamed or
   summarized.
