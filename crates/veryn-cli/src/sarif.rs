@@ -304,7 +304,7 @@ impl Deep {
 }
 
 /// The located results of a deep report, in gcc order, and its counters.
-fn deep_results(report: &Report, results: &mut Vec<Value>) -> Deep {
+fn deep_results(report: &Report, results: &mut Vec<Value>, counts: &mut Deep) {
     for finding in &report.obligations {
         let (rule, class) = obligation(&finding.task.state);
         let text = format!("{class} id={}", finding.task.id);
@@ -334,21 +334,19 @@ fn deep_results(report: &Report, results: &mut Vec<Value>) -> Deep {
     for sink in &inventory.unmodeled_sinks {
         results.push(result(SINK, "UnmodeledSink".into(), Some(&sink.at), None));
     }
-    Deep {
-        files: inventory.files.len(),
-        skipped: inventory.skipped_files.len(),
-        excluded_dirs: inventory.excluded_dirs.len(),
-        partial: report
-            .functions
-            .iter()
-            .filter(|f| f.coverage == Coverage::Partial)
-            .count(),
-        unknown_functions: inventory.unknown_functions.len(),
-        unknown_observations: report.unknowns.len(),
-        unlocated_observations,
-        unmodeled_sinks: inventory.unmodeled_sinks.len(),
-        obligations: report.obligations.len(),
-    }
+    counts.files += inventory.files.len();
+    counts.skipped += inventory.skipped_files.len();
+    counts.excluded_dirs += inventory.excluded_dirs.len();
+    counts.partial += report
+        .functions
+        .iter()
+        .filter(|f| f.coverage == Coverage::Partial)
+        .count();
+    counts.unknown_functions += inventory.unknown_functions.len();
+    counts.unknown_observations += report.unknowns.len();
+    counts.unlocated_observations += unlocated_observations;
+    counts.unmodeled_sinks += inventory.unmodeled_sinks.len();
+    counts.obligations += report.obligations.len();
 }
 
 fn document(results: Vec<Value>, properties: Value, pretty: bool) -> String {
@@ -384,7 +382,8 @@ fn document(results: Vec<Value>, properties: Value, pretty: bool) -> String {
 /// The legacy route: the same report that `gcc::render` prints.
 pub fn render(report: &Report, pretty: bool) -> String {
     let mut results = Vec::new();
-    let counters = deep_results(report, &mut results);
+    let mut counters = Deep::default();
+    deep_results(report, &mut results, &mut counters);
     if counters.has_gap() {
         let text = format!("IncompleteCoverage({})", counters.gaps());
         results.push(result(INCOMPLETE, text, None, None));
@@ -396,6 +395,8 @@ pub fn render(report: &Report, pretty: bool) -> String {
 /// applies to each side, so a SARIF run without a gap result is exactly a side that
 /// `veryn diff` calls complete.
 fn incomplete_reasons(report: &ProjectReport) -> BTreeSet<&'static str> {
+    use veryn_core::report::project::ProjectObligation;
+
     let mut incomplete = BTreeSet::new();
     let c = report.coverage();
     let mut flag = |cond: bool, reason| {
@@ -405,7 +406,10 @@ fn incomplete_reasons(report: &ProjectReport) -> BTreeSet<&'static str> {
     };
     flag(!report.inputs().policy_present, "no_policy");
     flag(report.analysis().is_none(), "no_deep_analysis");
-    flag(!report.shared().is_empty(), "shared_route_not_counted");
+    flag(
+        report.shared_failures().next().is_some(),
+        "shared_route_failure",
+    );
     flag(!c.enumeration_complete, "enumeration_incomplete");
     flag(c.lower_bound, "lower_bound");
     flag(c.unanalyzed_sink_sites > 0, "unanalyzed_sink_sites");
@@ -418,7 +422,12 @@ fn incomplete_reasons(report: &ProjectReport) -> BTreeSet<&'static str> {
         flag(!file.enumeration_complete, "file_enumeration_incomplete");
         flag(file.causes.contains("ParseError"), "parse_error");
     }
-    if let Some(deep) = report.analysis() {
+    for deep in report.analysis().into_iter().chain(
+        report
+            .shared()
+            .values()
+            .filter_map(|file| file.report.as_ref()),
+    ) {
         flag(!deep.coverage.skipped_files.is_empty(), "skipped_files");
         flag(!deep.coverage.unmodeled_sinks.is_empty(), "unmodeled_sinks");
         flag(
@@ -438,14 +447,19 @@ fn incomplete_reasons(report: &ProjectReport) -> BTreeSet<&'static str> {
                 .any(|f| f.coverage != Coverage::Complete),
             "functions_not_complete",
         );
-        // A repeated id would hide one obligation behind another.
-        let mut ids = BTreeSet::new();
-        for finding in &deep.obligations {
-            flag(
-                !ids.insert(finding.task.id.to_string()),
-                "duplicate_obligation_id",
-            );
-        }
+    }
+    // Use the same cross-route identities as diff, including unmatched sites.
+    let mut ids = BTreeSet::new();
+    for item in report.obligations() {
+        let id = match item {
+            ProjectObligation::Analysis(finding) | ProjectObligation::Shared { finding, .. } => {
+                finding.task.id.to_string()
+            }
+            ProjectObligation::SharedUnmatched { unknown, .. } => {
+                veryn_core::id::ObligationId::derive(&unknown.observation.site).to_string()
+            }
+        };
+        flag(!ids.insert(id), "duplicate_obligation_id");
     }
     incomplete
 }
@@ -454,9 +468,28 @@ fn incomplete_reasons(report: &ProjectReport) -> BTreeSet<&'static str> {
 pub fn render_project(report: &ProjectReport, pretty: bool) -> String {
     let mut results = Vec::new();
     let mut properties = Map::new();
-    let deep = report
-        .analysis()
-        .map(|inner| deep_results(inner, &mut results));
+    let mut deep = Deep::default();
+    if let Some(inner) = report.analysis() {
+        deep_results(inner, &mut results, &mut deep);
+    }
+    for file in report.shared().values() {
+        if let Some(inner) = &file.report {
+            deep_results(inner, &mut results, &mut deep);
+        }
+        for unknown in &file.unmatched {
+            let causes: Vec<_> = unknown.causes.iter().map(|c| c.as_str()).collect();
+            let text = format!("Unknown({})", causes.join(","));
+            results.push(result(UNKNOWN, text, Some(&unknown.observation.at), None));
+            deep.obligations += 1;
+        }
+    }
+    let failures: Vec<_> = report
+        .shared_failures()
+        .map(|(path, _)| path.as_str())
+        .collect();
+    if !failures.is_empty() {
+        properties.insert("shared_failures".into(), json!(failures));
+    }
     for sink in report.syntax_sinks() {
         let s = &sink.0;
         let text = format!(
@@ -515,7 +548,7 @@ pub fn render_project(report: &ProjectReport, pretty: bool) -> String {
         let text = format!("IncompleteCoverage({})", list.join(","));
         results.push(result(INCOMPLETE, text, None, None));
     }
-    if let Some(deep) = &deep {
+    if report.analysis().is_some() || !report.shared().is_empty() {
         properties.insert("deep".into(), deep.properties());
     }
     properties.insert("excluded_dirs".into(), json!(excluded));
@@ -549,10 +582,82 @@ mod tests {
     use veryn_core::evidence::UnknownCause;
 
     #[test]
-    fn sarif_marks_shared_not_counted() {
-        let (plain, promoted) = crate::shared_fixture::promoted();
-        assert!(render_project(&promoted, false).contains("shared_route_not_counted"));
-        assert!(!render_project(&plain, false).contains("shared_route_not_counted"));
+    fn sarif_counts_shared_route() {
+        use crate::shared_fixture::{Case, injected};
+        for pretty in [false, true] {
+            let mixed = injected(Case::Mixed);
+            let doc: Value = serde_json::from_str(&render_project(&mixed, pretty)).unwrap();
+            let run = &doc["runs"][0];
+            let results = run["results"].as_array().unwrap();
+            assert_eq!(results.len(), 4);
+            let shared = mixed
+                .shared()
+                .first_key_value()
+                .unwrap()
+                .1
+                .report
+                .as_ref()
+                .unwrap();
+            let reference: Value = serde_json::from_str(&render(shared, pretty)).unwrap();
+            assert_eq!(
+                &results[..2],
+                reference["runs"][0]["results"].as_array().unwrap()
+            );
+            for (i, entry) in results[..3].iter().enumerate() {
+                let loc = &entry["locations"][0]["physicalLocation"];
+                assert_eq!(loc["artifactLocation"]["uri"], "src/a.py");
+                assert_eq!(loc["region"]["startLine"], i + 1);
+                assert_eq!(entry["properties"]["utf8Column"], 1);
+                assert_eq!(entry["kind"], if i == 0 { "pass" } else { "open" });
+                assert_eq!(
+                    entry["ruleId"],
+                    if i == 0 { RULES[0].0 } else { RULES[UNKNOWN].0 }
+                );
+                assert_eq!(entry["level"], "none");
+            }
+            assert!(
+                results[1]["message"]["text"]
+                    .as_str()
+                    .unwrap()
+                    .contains("Unknown(DynamicCall)")
+            );
+            assert!(
+                results[2]["message"]["text"]
+                    .as_str()
+                    .unwrap()
+                    .contains("Unknown(UnsupportedConstruct)")
+            );
+            assert!(results[2].get("partialFingerprints").is_none());
+            assert_eq!(results[3]["ruleIndex"], INCOMPLETE);
+            let props = &run["properties"]["veryn"];
+            assert_eq!(props["incomplete"], json!(["shared_route_failure"]));
+            assert_eq!(props["deep"]["obligations"], 3);
+            assert_eq!(props["shared_failures"], json!(["z.py"]));
+            assert_eq!(
+                render_project(&mixed.with_shared(Default::default()), pretty),
+                render_project(&injected(Case::Plain), pretty)
+            );
+            let successful = render_project(&injected(Case::Successful), pretty);
+            assert!(!successful.contains("shared_route_not_counted"));
+            assert!(!successful.contains("shared_route_failure"));
+        }
+    }
+
+    #[test]
+    fn sarif_shared_failure_is_incomplete() {
+        use crate::shared_fixture::{Case, injected};
+        let failure = injected(Case::Failure);
+        assert_eq!(failure.obligations().count(), 0);
+        assert_eq!(
+            incomplete_reasons(&failure),
+            BTreeSet::from(["shared_route_failure"])
+        );
+        let doc: Value = serde_json::from_str(&render_project(&failure, false)).unwrap();
+        assert_eq!(doc["runs"][0]["results"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            doc["runs"][0]["results"][0]["message"]["text"],
+            "IncompleteCoverage(shared_route_failure)"
+        );
     }
 
     #[test]
