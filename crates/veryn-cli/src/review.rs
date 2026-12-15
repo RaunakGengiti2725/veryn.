@@ -310,15 +310,72 @@ impl BehaviorGroup {
             .resource
             .as_deref()
             .map_or_else(|| "(no resource)".into(), span);
-        let counts = CLASSES
-            .into_iter()
-            .filter_map(|class| {
-                let count = self.counts[class];
-                (count > 0).then(|| format!("{class} {count}"))
-            })
-            .collect::<Vec<_>>()
-            .join(", ");
+        let counts = class_counts(&self.counts);
         format!("- {} on {resource}: {counts}", span(&self.action))
+    }
+}
+
+fn class_counts(counts: &BTreeMap<String, u64>) -> String {
+    CLASSES
+        .into_iter()
+        .filter_map(|class| {
+            let count = counts[class];
+            (count > 0).then(|| format!("{class} {count}"))
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+struct Slice {
+    repo_path: String,
+    qualified_symbol: String,
+    disambiguator: u64,
+}
+veryn_core::canonical_struct!(Slice {
+    repo_path,
+    qualified_symbol,
+    disambiguator
+});
+
+fn slice(side: &Value) -> Option<Option<Slice>> {
+    match side.get("slice") {
+        None | Some(Value::Null) => Some(None),
+        Some(Value::Object(fields)) if fields.len() == 3 => Some(Some(Slice {
+            repo_path: fields.get("repo_path")?.as_str()?.into(),
+            qualified_symbol: fields.get("qualified_symbol")?.as_str()?.into(),
+            disambiguator: fields.get("disambiguator")?.as_u64()?,
+        })),
+        _ => None,
+    }
+}
+
+struct RiskySlice {
+    slice: Option<Slice>,
+    attention: u64,
+    counts: BTreeMap<String, u64>,
+}
+veryn_core::canonical_struct!(RiskySlice {
+    slice,
+    attention,
+    counts
+});
+
+impl RiskySlice {
+    fn markdown(&self) -> String {
+        let label = match &self.slice {
+            Some(s) => format!(
+                "{} in {} #{}",
+                span(&s.qualified_symbol),
+                span(&s.repo_path),
+                s.disambiguator
+            ),
+            None => "(no slice)".into(),
+        };
+        format!(
+            "- {label}: {} need attention ({})",
+            self.attention,
+            class_counts(&self.counts)
+        )
     }
 }
 
@@ -330,6 +387,7 @@ veryn_core::canonical_struct!(FileCount { path, count });
 
 struct Brief {
     behavior_delta: Vec<BehaviorGroup>,
+    risky_slices: Vec<RiskySlice>,
     comparison: String,
     comparable: bool,
     complete: bool,
@@ -346,16 +404,16 @@ impl Brief {
         if doc["schema"] != "veryn.diff/0" {
             return None;
         }
-        let entries = doc["entries"]
-            .as_array()?
-            .iter()
-            .map(Entry::read)
-            .collect::<Option<Vec<_>>>()?;
+        let raw = doc["entries"].as_array()?;
+        let entries = raw.iter().map(Entry::read).collect::<Option<Vec<_>>>()?;
         let mut counts: BTreeMap<_, _> = CLASSES.map(|c| (c.to_owned(), 0)).into();
         let mut paths = BTreeMap::new();
         let mut groups = BTreeMap::new();
+        let mut slices = BTreeMap::new();
         let mut attention = 0;
-        for entry in &entries {
+        for (entry, item) in entries.iter().zip(raw) {
+            let base = slice(item.get("base")?)?;
+            let head = slice(item.get("head")?)?;
             *counts.get_mut(&entry.class)? += 1;
             if entry.class != "unchanged" {
                 let action = entry.requirement["action"].as_deref()?;
@@ -376,6 +434,25 @@ impl Brief {
             let site = entry.head.as_ref().or(entry.base.as_ref())?;
             if entry.attention() {
                 attention += 1;
+                // Choose the side before inspecting its slice: a missing head
+                // root must not move the entry to the old function.
+                let root = if entry.head.is_some() { head } else { base };
+                let key = match &root {
+                    Some(s) => (
+                        false,
+                        s.repo_path.clone(),
+                        s.qualified_symbol.clone(),
+                        s.disambiguator,
+                    ),
+                    None => (true, String::new(), String::new(), 0),
+                };
+                let group = slices.entry(key).or_insert_with(|| RiskySlice {
+                    slice: root,
+                    attention: 0,
+                    counts: CLASSES.map(|c| (c.to_owned(), 0)).into(),
+                });
+                group.attention += 1;
+                *group.counts.get_mut(&entry.class)? += 1;
                 // Strip only the final line and column, keeping colons in paths.
                 let path = site.at.rsplitn(3, ':').nth(2).unwrap_or(&site.at);
                 *paths.entry(path.to_owned()).or_insert(0) += 1;
@@ -395,8 +472,11 @@ impl Brief {
         let mut behavior_delta: Vec<_> = groups.into_values().collect();
         // The stable sort preserves the map's lexical order within each tie.
         behavior_delta.sort_by_key(|g| (Reverse(g.attention), Reverse(g.total)));
+        let mut risky_slices: Vec<_> = slices.into_values().collect();
+        risky_slices.sort_by_key(|g| Reverse(g.attention));
         Some(Self {
             behavior_delta,
+            risky_slices,
             comparison: doc["comparison"].as_str()?.into(),
             comparable: doc["comparable"].as_bool()?,
             complete: doc["complete"].as_bool()?,
@@ -461,6 +541,7 @@ impl Brief {
         let mut remaining = LIMIT.checked_sub(out.len())?;
         for (title, n) in sections.iter().map(|(t, v)| (*t, v.len())).chain([
             ("Behavior delta", self.behavior_delta.len()),
+            ("Risky slices", self.risky_slices.len()),
             ("Reading order", self.files.len()),
         ]) {
             remaining = remaining.checked_sub(heading(title, n).len() + omission(n).len())?;
@@ -483,6 +564,11 @@ impl Brief {
             "Behavior delta",
             self.behavior_delta.len(),
             &mut self.behavior_delta.iter().map(BehaviorGroup::markdown),
+        );
+        section(
+            "Risky slices",
+            self.risky_slices.len(),
+            &mut self.risky_slices.iter().map(RiskySlice::markdown),
         );
         for (title, entries) in sections {
             section(
@@ -541,6 +627,7 @@ impl ToCanonical for Data<'_> {
         out.object(|o| {
             o.field("comparison", &b.comparison);
             o.field("behavior_delta", &List(&b.behavior_delta, b.max));
+            o.field("risky_slices", &List(&b.risky_slices, b.max));
             o.field("needs_attention", &List(&needs, b.max));
             o.field("fix_recipes", &List(&recipes, b.max));
             o.field("gained", &List(&gained, b.max));
