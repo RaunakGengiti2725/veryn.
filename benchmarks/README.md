@@ -16,6 +16,7 @@ veryn checks whether a change preserves authorization behavior against a policy 
 | E1 | Detection quality | Score each external set under its own protocol. Keep the scores separate. | units from each protocol | harness: none yet |
 | P4 | Throughput and memory | Report files per second, peak resident memory and the time for the first run. | files per second, bytes and milliseconds | `crates/veryn-cli/benches/perf.rs`. For the separate baseline, see `crates/veryn-cli/benches/cold_baseline.rs` and `docs/cold-baseline.md`. |
 | B1 | Language breadth | Count conformance lanes (one route plus grammar each) in each status of the generated matrix in the README. Lanes are not languages: several lanes can share one language. | lanes per matrix status | Breadth line: `crates/veryn-cli/benches/breadth.rs`. |
+| F5 | Unknown share in handlers | Count obligations with an exact policy entrypoint match and list their Unknown causes. | percent of handler obligations | `crates/veryn-cli/benches/f5.rs` |
 
 **Corpora.** S1 measures the grammars bound in `fixtures/soundness`, listed in
 `fixtures/soundness/README.md`. The catalog contains 166 cases from 20 families
@@ -133,6 +134,32 @@ the stats include deep analysis. The default `fixtures` root has no policy,
 so it measures discovery and syntax only (`deep: false`). A failed analysis or
 a change in file or function counts suppresses that directory's line.
 The harness continues with the remaining directories and exits with an error.
+
+## Running the F5 harness
+
+Run once per repository with a distinct public label. Use a capital ASCII
+letter first, then up to 39 ASCII letters, digits or spaces. Keep private
+identifiers out of labels. Use an absolute output path outside the project.
+
+```sh
+cargo bench -p veryn-cli --bench f5 -- --root "$ROOT" --policy "$ROOT/policy.toml" --label "Service A" --out "$OUT"
+```
+
+The harness runs `veryn analyze` once with `--coverage --format json` and
+appends one JSON line. It records the first eight hex digits of the policy
+SHA-256 and the language with the most files, breaking ties by name. Every
+entrypoint must specify a file, symbol and disambiguator. The harness refuses
+exports, missing disambiguators, unloaded policies and missing analysis.
+
+Both analysis and shared findings count when all three slice root fields
+match. Each handler obligation contributes once to the denominator. The
+numerator counts Unknown obligations. The share rounds to the nearest
+thousandth and displays as a percentage with one decimal place. A dash
+means zero handlers or a shared route failure. Other obligations, syntax
+sinks, unmatched shared sinks and skipped files appear separately.
+
+For each cause, listing counts Unknown handler obligations that include it.
+Only counts those with that cause alone. Listing counts can overlap.
 
 ## Measured results
 

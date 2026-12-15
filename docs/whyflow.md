@@ -64,6 +64,11 @@ Choose a predicate in **Check** to show only matching paths. The count
 includes each obligation once, even if it has several paths. Hiding an
 obligation does not make it pass. Choose **All checks** to clear the filter.
 
+Every report string the 3D view displays (labels, ids, states, diff marks
+and details) is shown on one line: control characters, line and paragraph
+separators and bidirectional formatting characters are shown as spaces.
+Ids are still matched by their exact bytes.
+
 Line colors distinguish WhyFlow classes. Omit `--before` for a single
 report. With `--before`, select **Before** or **After** to switch between
 reports without moving the camera. The map opens on **After**.
