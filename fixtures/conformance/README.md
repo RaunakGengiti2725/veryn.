@@ -16,6 +16,8 @@ claimed: `matrix.tsv` is the generated record of every lane and scenario.
 
 ## Files
 
+See [registered grammars](../../docs/grammars.md) for the file suffixes and parser releases used by these examples.
+
 - `scenarios.toml` is the single list of scenarios and the only place that
   states expected outcomes.
 - `<grammar>/cases.<ext>` holds one idiomatic function or method per scenario,
