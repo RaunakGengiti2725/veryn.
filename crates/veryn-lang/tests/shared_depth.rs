@@ -76,6 +76,8 @@ fn function(g: Grammar, name: &str, edges: usize, body: &str) -> String {
         Grammar::C | Grammar::Cpp | Grammar::Dart => {
             format!("int {name}(int x) {{ {body}return {x}; }}\n")
         }
+        Grammar::Elixir => format!("def {name}(x) do\n{body}{x}\nend\n"),
+        Grammar::Bash => format!("function {name} {{ {body}echo $(({x})); }}\n"),
         Grammar::Lua => format!("function {name}(x) {body}return {x} end\n"),
         Grammar::Rust => format!("fn {name}(x: i64) -> i64 {{ {body}return {x}; }}\n"),
         _ => panic!("no depth fixture for {g:?}"),
@@ -175,16 +177,22 @@ fn closure_operations(g: Grammar, outer: usize, inner: usize) -> usize {
 fn wave2(g: Grammar) -> bool {
     matches!(
         g,
-        Grammar::Scala | Grammar::C | Grammar::Cpp | Grammar::Lua | Grammar::Dart
+        Grammar::Elixir
+            | Grammar::Bash
+            | Grammar::Scala
+            | Grammar::C
+            | Grammar::Cpp
+            | Grammar::Lua
+            | Grammar::Dart
     )
 }
 // Mapping may expose syntax to the depth check even when no body lowers.
-// Nested Dart definitions instead reject the entire mapping.
+// Bash and Elixir definitions and nested Dart definitions reject the entire mapping.
 fn assert_wave2(g: Grammar, l: &Lowered, edges: &[usize], nested: bool) {
     let ops = &l.inventory.mapped.operations;
     assert!(l.bodies.is_empty());
     assert_eq!(l.inventory.mapped.index.definitions.len(), edges.len());
-    let rejected = nested && g == Grammar::Dart;
+    let rejected = matches!(g, Grammar::Bash | Grammar::Elixir) || (nested && g == Grammar::Dart);
     assert_eq!(ops.is_empty(), rejected, "{g:?}");
     let mut expected = vec![(None, UnsupportedConstruct)];
     for (id, &n) in edges.iter().enumerate() {

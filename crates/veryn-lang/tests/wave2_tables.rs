@@ -218,7 +218,7 @@ fn wave2_excluded_shapes_stay_gaps() {
 
 #[test]
 fn wave2_parse_error_is_not_mapped() {
-    for g in LANGS {
+    for g in LANGS.into_iter().chain([Elixir, Bash]) {
         let u = run(g, "check(").inventory.mapped;
         assert!(
             !u.complete && u.unsupported.iter().any(|x| x.cause == ParseError),
@@ -278,5 +278,74 @@ fn wave2_baseline_digests_unchanged() {
             expected,
             "{g:?}"
         );
+    }
+}
+
+#[test]
+fn call_free_tables_equal_admitted_set() {
+    use Kind::*;
+    for (g, rows) in [
+        (Bash, &[("program", Module), ("comment", Trivia)][..]),
+        (
+            Elixir,
+            &[
+                ("source", Module),
+                ("comment", Trivia),
+                ("arguments", Arguments),
+                ("identifier", Name),
+            ][..],
+        ),
+    ] {
+        let a = adapter(g).unwrap_or_else(|| panic!("{g:?}"));
+        validate_adapter(a).unwrap();
+        assert!(a.hooks.is_empty());
+        assert_eq!(a.rules.len(), rows.len());
+        for &(node, kind) in rows {
+            assert!(
+                a.rules
+                    .iter()
+                    .any(|r| r.node == node && r.kind == kind && r.fields.is_empty())
+            );
+        }
+    }
+}
+
+fn assert_no_call(g: Grammar, src: &str) {
+    let l = run(g, src);
+    let u = &l.inventory.mapped;
+    assert!(u.index.complete && !u.complete, "{src}");
+    assert!(
+        !u.operations
+            .iter()
+            .any(|o| o.kind == Kind::Call || o.role == Role::Callee)
+    );
+    assert!(l.bodies.is_empty() && l.sites.iter().all(Option::is_none));
+    assert!(
+        l.gaps
+            .iter()
+            .any(|gap| gap.cause == UnsupportedConstruct && gap.location.offset < src.len()),
+        "{src}"
+    );
+}
+#[test]
+fn elixir_definitions_are_not_calls() {
+    for src in [
+        "def check(u, x) do x end",
+        "defmodule M do def check(u,x) do x end end",
+        "if check(u, x) do sink(x) end",
+        "case u do\n true -> sink(x)\nend",
+        "check(u, x)",
+    ] {
+        assert_no_call(Elixir, src);
+    }
+}
+#[test]
+fn bash_commands_are_not_calls() {
+    for src in [
+        r#"check "$u" "$x" && sink "$x""#,
+        r#"function f { sink "$x"; }"#,
+        r#"x=$(check "$u")"#,
+    ] {
+        assert_no_call(Bash, src);
     }
 }

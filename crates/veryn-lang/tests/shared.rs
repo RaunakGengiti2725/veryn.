@@ -365,6 +365,23 @@ fn shared_index_parity() {
             assert_eq!(u.mapping_version, adapter(g).map(|a| a.version));
             assert!(u.complete && u.unsupported.is_empty(), "{u:?}");
             assert_eq!(u.operations.len(), 6, "{u:?}");
+        } else if matches!(g, Grammar::Elixir | Grammar::Bash) {
+            use UnknownCause::{ParseError as P, UnsupportedConstruct as U};
+            assert_eq!(adapter(g).map(|a| a.grammar), Some(g));
+
+            assert_eq!(u.mapping_version, Some(shared::VERSION));
+            assert!(!u.complete);
+            let (count, causes) = if g == Grammar::Bash {
+                (7, &[P, U, U, U, P, P, P][..])
+            } else {
+                (6, &[U][..])
+            };
+            assert_eq!(u.index.complete, g == Grammar::Elixir);
+            assert_eq!(u.operations.len(), count);
+            assert_eq!(
+                u.unsupported.iter().map(|x| x.cause).collect::<Vec<_>>(),
+                causes
+            );
         } else if matches!(g, Grammar::C | Grammar::Cpp | Grammar::Dart) {
             assert_eq!(adapter(g).map(|a| a.grammar), Some(g));
 
