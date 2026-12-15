@@ -11,13 +11,21 @@
 //! with a newline. Nothing may come before the first digit or between digits: no `0x`,
 //! no PEM armour, no comments. A key file is read up to [`MAX_KEY_TEXT_BYTES`].
 //!
+//! # Key files
+//!
+//! A key file must be a regular file. On Unix a signing-key file must also be closed to
+//! its group and to everyone else (no bit of mode `077` set); a public-key file has no
+//! such rule. A symbolic link is followed and the file it points to is the one judged.
+//! Both checks look at the path before the file is opened, so they do not defend
+//! against someone who can swap the file in between. Other platforms check only that
+//! it is a regular file.
+//!
 //! # Handling of key material
 //!
-//! No error and no `Debug` output of a signing key carries any part of a key. The
-//! signing key held here, and the seed it was built from, are overwritten by
-//! `ed25519-compact` with volatile writes. The buffer a key file was read into gets a
-//! plain overwrite, which the compiler is free to drop: this crate has no `unsafe` to
-//! force it. A value in the environment cannot be wiped at all, so prefer a file.
+//! No error and no `Debug` output of a signing key carries any part of a key. Wiping
+//! is best effort: the held secret is wiped on drop by `ed25519-compact`; copies made
+//! on the stack, the environment value and the caller's text are not. Prefer a file to
+//! the environment.
 
 use std::fmt;
 use std::io::Read as _;
@@ -32,6 +40,12 @@ pub enum KeyError {
     /// The key file could not be read.
     #[error("key file could not be read: {0}")]
     Read(std::io::ErrorKind),
+    /// The path is not a regular file (a directory, a FIFO, a device).
+    #[error("key file is not a regular file")]
+    NotRegularFile,
+    /// The signing-key file can be accessed by its group or by everyone.
+    #[error("signing key file is accessible to group or others")]
+    TooPermissive,
     /// The key file is longer than [`MAX_KEY_TEXT_BYTES`].
     #[error("key file is longer than {MAX_KEY_TEXT_BYTES} bytes")]
     TooLong,
@@ -66,8 +80,19 @@ fn decode(text: &[u8]) -> Result<[u8; 32], KeyError> {
     Ok(bytes)
 }
 
-/// Reads a key file, never more than the bound.
-fn read_file(path: &Path) -> Result<Vec<u8>, KeyError> {
+/// Reads a key file, never more than the bound. `private` is set for a signing key.
+fn read_file(path: &Path, private: bool) -> Result<Vec<u8>, KeyError> {
+    // Judged by path before opening, because opening a FIFO can block for ever.
+    let metadata = std::fs::metadata(path).map_err(|error| KeyError::Read(error.kind()))?;
+    if !metadata.is_file() {
+        return Err(KeyError::NotRegularFile);
+    }
+    #[cfg(unix)]
+    if private && std::os::unix::fs::PermissionsExt::mode(&metadata.permissions()) & 0o077 != 0 {
+        return Err(KeyError::TooPermissive);
+    }
+    #[cfg(not(unix))]
+    let _ = private;
     let mut text = Vec::new();
     std::fs::File::open(path)
         .and_then(|file| {
@@ -109,7 +134,7 @@ impl SigningKey {
 
     /// From a file holding the text form.
     pub fn from_file(path: &Path) -> Result<Self, KeyError> {
-        let mut text = read_file(path)?;
+        let mut text = read_file(path, true)?;
         let seed = decode(&text);
         text.fill(0);
         Self::from_seed(seed?)
@@ -157,7 +182,7 @@ impl PublicKey {
 
     /// From a file holding the text form.
     pub fn from_file(path: &Path) -> Result<Self, KeyError> {
-        Self::from_bytes(decode(&read_file(path)?)?)
+        Self::from_bytes(decode(&read_file(path, false)?)?)
     }
 
     /// From an environment variable holding the text form.
@@ -172,6 +197,10 @@ impl PublicKey {
 
     /// Whether `signature` is this key's signature of `message`. A signature of the
     /// wrong length, with a non-canonical scalar, or with a small-order point is not.
+    ///
+    /// This is the cofactored check: the signer can make more than one valid signature
+    /// for a record, and two verifiers may disagree on such edge-case signatures, but
+    /// no third party can alter a signature.
     pub(crate) fn verifies(&self, message: &[u8], signature: &[u8]) -> bool {
         ed25519_compact::Signature::from_slice(signature)
             .and_then(|signature| self.0.verify(message, &signature))
@@ -387,8 +416,16 @@ pub(crate) mod tests {
         fn file(&self, name: &str, contents: &str) -> std::path::PathBuf {
             let path = self.0.join(name);
             std::fs::write(&path, contents).unwrap();
+            #[cfg(unix)]
+            set_mode(&path, 0o600);
             path
         }
+    }
+
+    #[cfg(unix)]
+    fn set_mode(path: &Path, mode: u32) {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
     }
 
     impl Drop for TempDir {
@@ -427,11 +464,11 @@ pub(crate) mod tests {
             PublicKey::from_file(&missing),
             Err(KeyError::Read(std::io::ErrorKind::NotFound))
         );
-        // A directory opens on some systems and then fails to read.
-        assert!(matches!(
-            SigningKey::from_file(&dir.0),
-            Err(KeyError::Read(_))
-        ));
+        assert_eq!(
+            SigningKey::from_file(&dir.0).err(),
+            Some(KeyError::NotRegularFile)
+        );
+        assert_eq!(PublicKey::from_file(&dir.0), Err(KeyError::NotRegularFile));
         for (index, text) in malformed().iter().enumerate() {
             let path = dir.file(&format!("bad-{index}"), text);
             assert_eq!(
@@ -452,6 +489,62 @@ pub(crate) mod tests {
         assert_eq!(
             PublicKey::from_file(&dir.0.join("binary")),
             Err(KeyError::Malformed)
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_signing_key_file_must_be_private() {
+        let dir = TempDir::new("mode");
+        let [seed, public, ..] = RFC8032[0];
+        let path = dir.file("seed", seed);
+        for mode in [0o640, 0o604, 0o610, 0o601, 0o644, 0o777] {
+            set_mode(&path, mode);
+            assert_eq!(
+                SigningKey::from_file(&path).err(),
+                Some(KeyError::TooPermissive),
+                "{mode:o}"
+            );
+        }
+        for mode in [0o600, 0o400] {
+            set_mode(&path, mode);
+            assert!(SigningKey::from_file(&path).is_ok(), "{mode:o}");
+        }
+        // A public key is not a secret: its file may be readable by anyone.
+        let path = dir.file("public", public);
+        set_mode(&path, 0o644);
+        assert!(PublicKey::from_file(&path).is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_key_file_must_be_a_regular_file() {
+        let dir = TempDir::new("kind");
+        // Opening a FIFO with no writer would block: it must be refused unopened.
+        let fifo = dir.0.join("fifo");
+        let made = std::process::Command::new("mkfifo").arg(&fifo).status();
+        assert!(made.unwrap().success());
+        set_mode(&fifo, 0o600);
+        assert_eq!(
+            SigningKey::from_file(&fifo).err(),
+            Some(KeyError::NotRegularFile)
+        );
+        assert_eq!(PublicKey::from_file(&fifo), Err(KeyError::NotRegularFile));
+
+        // A symlink is followed, and the file it points to is the one judged.
+        let target = dir.file("seed", RFC8032[0][0]);
+        let link = dir.0.join("link");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        assert!(SigningKey::from_file(&link).is_ok());
+        set_mode(&target, 0o644);
+        assert_eq!(
+            SigningKey::from_file(&link).err(),
+            Some(KeyError::TooPermissive)
+        );
+        std::os::unix::fs::symlink(&dir.0, dir.0.join("to-directory")).unwrap();
+        assert_eq!(
+            SigningKey::from_file(&dir.0.join("to-directory")).err(),
+            Some(KeyError::NotRegularFile)
         );
     }
 
