@@ -13,18 +13,10 @@ fn span(value: &str) -> String {
     let json = serde_json::to_string(value).expect("a string is valid JSON data");
     let mut quoted = String::with_capacity(json.len());
     for ch in json.chars() {
-        match ch {
-            '\u{85}'
-            | '\u{2028}'
-            | '\u{2029}'
-            | '\u{61c}'
-            | '\u{200e}'
-            | '\u{200f}'
-            | '\u{202a}'..='\u{202e}'
-            | '\u{2066}'..='\u{2069}' => {
-                write!(quoted, "\\u{:04x}", ch as u32).expect("writing to a string cannot fail");
-            }
-            _ => quoted.push(ch),
+        if crate::summary::is_hidden(ch) {
+            write!(quoted, "\\u{:04x}", ch as u32).expect("writing to a string cannot fail");
+        } else {
+            quoted.push(ch);
         }
     }
     quoted
@@ -322,4 +314,24 @@ fn brief_shared_failure_refuses() {
         },
     );
     assert_eq!(render(&mixed.with_shared(files), &path), Err(()));
+}
+
+#[test]
+fn brief_span_escapes_every_hidden_character() {
+    for ch in ('\0'..='\x1f')
+        .chain('\x7f'..='\u{9f}')
+        .chain(['\u{61c}', '\u{200e}', '\u{200f}'])
+        .chain('\u{2028}'..='\u{202e}')
+        .chain('\u{2066}'..='\u{206f}')
+    {
+        let original = format!("a{ch}b");
+        let quoted = span(&original);
+        assert_eq!(serde_json::from_str::<String>(&quoted).unwrap(), original);
+        assert!(!quoted.contains(ch), "raw U+{:04X}", ch as u32);
+        if ch >= '\x7f' {
+            assert_eq!(quoted, format!(r#""a\u{:04x}b""#, ch as u32));
+        }
+    }
+    let ordinary = "雪\u{200d}\u{2065}\u{202f}\u{00a0}";
+    assert_eq!(span(ordinary), format!("\"{ordinary}\""));
 }
