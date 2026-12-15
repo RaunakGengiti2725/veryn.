@@ -110,3 +110,10 @@ The [provider hooks](hooks.md) use the same project brief. Unlike the
 in-memory simulator, each Claude Code invocation analyzes the current
 directory independently, including after an edit. It keeps no delivery
 history across processes.
+
+The provider adapters share one five-second budget for input and analysis.
+Once an event has at least one validated path to analyze, a timeout returns
+`Unknown, time budget` in the usual advisory. Claude Code and Codex keep
+the original `PreToolUse` or `PostToolUse` event name. Cursor receives
+`additional_context` only on `postToolUse` for `Write`. Its `afterFileEdit`
+event only records a path. A late result cannot cause another delivery.
