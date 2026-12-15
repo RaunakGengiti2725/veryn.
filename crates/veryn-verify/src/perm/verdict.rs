@@ -40,7 +40,7 @@ fn evidence(
         checker: checker_id()?,
         inputs_digest,
         assumptions: if proof {
-            AssumptionId::ALL.iter().copied().collect()
+            AssumptionId::GUARD_PROOF.iter().copied().collect()
         } else {
             BTreeSet::new()
         },
@@ -116,6 +116,35 @@ pub(crate) fn indexed_unknown(
         action: obligation.stable_requirement.action.clone(),
         principal: None,
         resource: None,
+        candidates: BTreeSet::new(),
+    };
+    let task = assemble(obligation, requirement, policy_version, item)?;
+    Ok(Evaluation {
+        task,
+        must_proved: false,
+        dm: None,
+    })
+}
+
+/// A read of a table the policy declares `reference`. It is proven only under
+/// the declared-reference assumption: no guard is involved, so it carries no
+/// fact origins, no path witness and none of the guard-proof assumptions.
+pub(crate) fn declared_reference(
+    obligation: Obligation,
+    policy_version: ContentDigest,
+    inputs: ContentDigest,
+) -> Result<Evaluation, Error> {
+    let mut item = evidence(
+        obligation.id(),
+        inputs,
+        EvidenceClass::EstablishedUnderModel,
+    )?;
+    item.assumptions = BTreeSet::from([AssumptionId::DeclaredReferenceTable]);
+    let requirement = Requirement {
+        pred: obligation.stable_requirement.pred.clone(),
+        action: obligation.stable_requirement.action.clone(),
+        principal: Some(obligation.stable_requirement.principal_role.clone()),
+        resource: Some(obligation.stable_requirement.resource_binding.clone()),
         candidates: BTreeSet::new(),
     };
     let task = assemble(obligation, requirement, policy_version, item)?;

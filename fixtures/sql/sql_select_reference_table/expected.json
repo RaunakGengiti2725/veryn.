@@ -1,0 +1,106 @@
+{
+  "schema": "veryn.analysis/0",
+  "analyzer": {
+    "name": "veryn-cold",
+    "version": "0.0.0",
+    "ir_version": 2,
+    "deps": {
+      "oxc": "0.162.0"
+    }
+  },
+  "inputs": {
+    "snapshot": "b3:055a305fcce75271c5755d6d70d50fa57fd5ef194e214d366538d5bcb2206773",
+    "parser_ir_version": 2,
+    "resolver_config_hash": "none",
+    "package_resolution_hash": "none",
+    "framework_pack_versions": [],
+    "policy_version": "b3:e7fc0857189b52f2525103d19ebe4eda388d6b6fb65d71b397f3cc2c68563569",
+    "rule_versions": [
+      "perm-dataflow/0"
+    ],
+    "bounds": {
+      "max_transfers_per_fn": 100000,
+      "max_dm_states": 64,
+      "max_scc_iters": 64,
+      "depth_cap": 64,
+      "vn_max_rounds": 64,
+      "prescan_max_bytes": 2097152,
+      "prescan_max_depth": 1024,
+      "prescan_max_tokens": 2049
+    }
+  },
+  "obligations": [
+    {
+      "id": "b3:18c5ab3705aea668011aa74fc7dfff6dabe2b060160be456a281d9b43dd4e37f",
+      "stable_requirement": {
+        "pred": "Allowed",
+        "action": "read",
+        "principal_role": "param:0",
+        "resource_binding": "sql-reference:ref_items"
+      },
+      "requirement": {
+        "pred": "Allowed",
+        "principal": "param:0",
+        "action": "read",
+        "resource": "sql-reference:ref_items",
+        "candidates": []
+      },
+      "slice_root": {
+        "repo_path": "src/main.ts",
+        "qualified_symbol": "lookup",
+        "disambiguator": 0
+      },
+      "site": {
+        "kind": "sink",
+        "callee_hint": "query",
+        "ordinal": 0,
+        "at": "src/main.ts:4:9"
+      },
+      "state": {
+        "Resolved": "EstablishedUnderModel"
+      },
+      "evidence": [
+        {
+          "id": "b3:f6abb5e349fd791d513107ea367111a5fd14c574066427bc8e6cd92cee0d1c28",
+          "obligation": "b3:18c5ab3705aea668011aa74fc7dfff6dabe2b060160be456a281d9b43dd4e37f",
+          "class": "EstablishedUnderModel",
+          "checker": "perm-dataflow/0",
+          "inputs_digest": "b3:327feb7cd84a255afb6180e8a2fb3d5c0ea5304d8374d7124dad4dd22614ac61",
+          "assumptions": [
+            "A5-declared-reference-table"
+          ],
+          "assumption_checks": {},
+          "bounds": null,
+          "witness_extent": null,
+          "witness_trace": null,
+          "coverage": "Complete",
+          "fact_origins": [],
+          "path_witness": null,
+          "near_misses": [],
+          "unknown_causes": []
+        }
+      ],
+      "taints": []
+    }
+  ],
+  "functions": [
+    {
+      "key": {
+        "repo_path": "src/main.ts",
+        "qualified_symbol": "lookup",
+        "disambiguator": 0
+      },
+      "coverage": "Complete"
+    }
+  ],
+  "coverage": {
+    "files": [
+      "src/main.ts"
+    ],
+    "skipped_files": [],
+    "excluded_dirs": [],
+    "unmodeled_sinks": [],
+    "unknown_functions": []
+  },
+  "unknowns": []
+}

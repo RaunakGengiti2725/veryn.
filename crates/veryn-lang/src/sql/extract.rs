@@ -5,10 +5,10 @@ use super::{
 use Error::{MissingKey, UnsupportedMarker, UnsupportedSql};
 use sqlparser::{
     ast::{
-        AssignmentTarget, BinaryOperator as Op, CastKind, Expr, FunctionArg, FunctionArgExpr,
-        FunctionArguments, GroupByExpr, InTarget, Insert, LimitClause, LockClause, LockType,
-        OrderBy, OrderByKind, OrderBySort, Query, SelectItem, SetExpr, Statement, UnaryOperator,
-        Value, Values,
+        AssignmentTarget, BinaryOperator as Op, CastKind, DataType, Expr, FunctionArg,
+        FunctionArgExpr, FunctionArguments, GroupByExpr, InTarget, Insert, LimitClause, LockClause,
+        LockType, ObjectName, OrderBy, OrderByKind, OrderBySort, Query, SelectItem, SetExpr,
+        Statement, UnaryOperator, Value, Values,
     },
     tokenizer::{Span, Token, TokenWithSpan},
 };
@@ -137,6 +137,8 @@ struct Scope<'a> {
     alias: Option<&'a str>,
     joined: &'a [Joined<'a>],
     markers: Markers,
+    /// No row lock, and no call or cast outside the built-in lists so far.
+    plain: bool,
 }
 
 /// Whether `prefix` names a relation with this table and alias.
@@ -145,6 +147,48 @@ fn sees(table: &[String], alias: Option<&str>, prefix: &[String]) -> bool {
         Some(alias) => prefix == [alias],
         None => prefix == table || (prefix.len() == 1 && prefix.last() == table.last()),
     }
+}
+
+/// Built-in functions that compute only from their arguments: they read no
+/// table, run no SQL text and write nothing.
+const PLAIN_FUNCTIONS: [&str; 15] = [
+    "abs", "avg", "ceil", "coalesce", "concat", "count", "floor", "length", "lower", "max", "min",
+    "nullif", "round", "sum", "upper",
+];
+
+/// Whether `name` is one unquoted component on the list. A qualified or
+/// quoted name can denote a user-defined function.
+fn plain_function(name: &ObjectName) -> bool {
+    let [part] = name.0.as_slice() else {
+        return false;
+    };
+    part.as_ident().is_some_and(|id| {
+        id.quote_style.is_none()
+            && PLAIN_FUNCTIONS
+                .iter()
+                .any(|listed| id.value.eq_ignore_ascii_case(listed))
+    })
+}
+
+/// Built-in scalar types. A cast to any other type can run user-defined code
+/// (a cast function, a type input function or a domain check).
+fn plain_type(data_type: &DataType) -> bool {
+    matches!(
+        data_type,
+        DataType::Text
+            | DataType::Varchar(_)
+            | DataType::Uuid
+            | DataType::SmallInt(_)
+            | DataType::Int(_)
+            | DataType::Integer(_)
+            | DataType::BigInt(_)
+            | DataType::Numeric(_)
+            | DataType::Real
+            | DataType::DoublePrecision
+            | DataType::Boolean
+            | DataType::Date
+            | DataType::Timestamp(..)
+    )
 }
 
 enum Operand<'a> {
@@ -229,9 +273,11 @@ impl Scope<'_> {
             Expr::Cast {
                 kind: CastKind::Cast | CastKind::DoubleColon,
                 expr,
+                data_type,
                 format: None,
                 ..
             } => {
+                self.plain &= plain_type(data_type);
                 self.operand(expr)?;
             }
             Expr::In {
@@ -307,6 +353,7 @@ impl Scope<'_> {
                 if !args.clauses.is_empty() {
                     return Err(UnsupportedSql);
                 }
+                self.plain &= plain_function(&f.name);
                 for arg in &args.args {
                     let FunctionArg::Unnamed(FunctionArgExpr::Expr(expr)) = arg else {
                         return Err(UnsupportedSql);
@@ -527,18 +574,24 @@ fn inserted(scope: &mut Scope<'_>, insert: &Insert) -> Result<Vec<(String, Optio
     Ok(pairs)
 }
 
+/// Top-level (column, marker slot) pairs.
+type Pairs = Vec<(String, Option<usize>)>;
+
+/// The equalities of a supported statement, and whether it takes no row lock
+/// and makes no call or cast outside the built-in lists.
 pub(super) fn equalities(
     statement: &Statement,
     table: &[String],
     alias: Option<&str>,
     joined: &[Joined<'_>],
     markers: Markers,
-) -> Result<Vec<(String, Option<usize>)>, Error> {
+) -> Result<(Pairs, bool), Error> {
     let mut scope = Scope {
         table,
         alias,
         joined,
         markers,
+        plain: true,
     };
     let selection = match statement {
         Statement::Update(u)
@@ -580,7 +633,7 @@ pub(super) fn equalities(
             if !scope.markers.by_span.is_empty() {
                 return Err(UnsupportedSql);
             }
-            return Ok(pairs);
+            return Ok((pairs, scope.plain));
         }
         Statement::Query(q)
             if q.fetch.is_none()
@@ -607,6 +660,7 @@ pub(super) fn equalities(
             {
                 return Err(UnsupportedSql);
             }
+            scope.plain &= q.locks.is_empty();
             scope.projection(&s.projection)?;
             // `ON` conditions are validated and their markers consumed, but
             // they never yield a binding, for any join kind.
@@ -672,5 +726,5 @@ pub(super) fn equalities(
     if !scope.markers.by_span.is_empty() {
         return Err(UnsupportedSql);
     }
-    Ok(pairs)
+    Ok((pairs, scope.plain))
 }
