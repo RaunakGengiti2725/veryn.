@@ -60,3 +60,5 @@ Examples:
 ## What a selected grammar does not tell you
 
 Selecting a grammar means only that veryn. knows which parser to use. It does not mean that a feature or analysis supports that language, or that the file parses without errors. The example files belong to the [conformance corpus](../fixtures/conformance/README.md), which records what is measured for each language.
+
+See [Syntax examples for C#, Go, Java, PHP and Ruby](wave1-syntax.md) for examples of what each adapter recognizes and leaves unmapped.
