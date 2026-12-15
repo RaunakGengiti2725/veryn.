@@ -104,6 +104,7 @@ fn deny_config_policy() {
             "Apache-2.0",
             "Apache-2.0 WITH LLVM-exception",
             "CC0-1.0",
+            "ISC",
             "MIT",
             "MIT-0",
             "Unicode-3.0",

@@ -585,12 +585,16 @@ fn protected_catch_var_cannot_exchange_facts_with_undefined() {
             let summary = run(&root, "summary", false);
             assert!(json.contains(r#""obligations":[{"id":"b3:a745081cdb39bc7721570012632b2e42b2bef9b81848ff9d3a98c34d87a31727""#));
             if overwrite.is_empty() {
+                // The payload of a call-only try is an opaque value: it never
+                // trades facts with `undefined`, so neither side is proved.
                 assert!(
-                    json.contains(r#""state":{"Unknown":["UnsupportedConstruct"]}"#),
+                    json.contains(r#""state":{"Resolved":"StaticCandidate"}"#),
                     "{json}"
                 );
-                assert!(json.contains(r#""fact_origins":[],"path_witness":null,"near_misses":[],"unknown_causes":["UnsupportedConstruct"]"#));
-                assert!(summary.contains("Unknown(UnsupportedConstruct) src/workspace.ts::renameJoin sink=saveWorkspace#0 at=src/workspace.ts:7:5"));
+                assert!(json.contains(r#""fact_origins":[],"path_witness":{"steps":[{"at":"src/workspace.ts:4:15","note":"completion unwind"}"#));
+                let need = if sink == "e" { "e#1" } else { "undefined" };
+                assert!(summary.contains(&format!("StaticCandidate src/workspace.ts::renameJoin sink=saveWorkspace#0 at=src/workspace.ts:7:5 need=Allowed(user#0,update,{need})")));
+                assert!(summary.contains("established=0 static_candidate=1 unknown=0"));
             } else {
                 assert!(
                     json.contains(r#""state":{"Resolved":"EstablishedUnderModel"}"#),

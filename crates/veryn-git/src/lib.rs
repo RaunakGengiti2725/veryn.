@@ -86,6 +86,7 @@ mod git;
 mod overlay;
 mod repo;
 mod tree;
+pub mod watch;
 
 #[doc(hidden)]
 pub use capture::project_with;

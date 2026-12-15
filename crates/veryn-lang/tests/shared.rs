@@ -346,7 +346,19 @@ fn shared_index_parity() {
         };
         let u = mapped(g, s);
         assert_eq!(u.index, index(g, &p, s.as_bytes()).unwrap());
-        if g == Grammar::Kotlin {
+        if g == Grammar::Rust {
+            // Rust is active with its admitted table only. A top-level `run()`
+            // parses as an expression statement that the table leaves unmapped.
+            assert_eq!(u.mapping_version, Some(shared::VERSION));
+            assert!(!u.complete && !u.index.complete);
+            assert_eq!(u.operations.len(), 7);
+            assert_eq!(u.unsupported.len(), 7);
+            assert!(
+                u.unsupported
+                    .iter()
+                    .all(|d| d.cause == UnknownCause::ParseError)
+            );
+        } else if g == Grammar::Kotlin {
             // Kotlin is active with its legacy-admitted table (module, call,
             // arguments, name, member), which maps a bare call completely.
             assert_eq!(u.mapping_version, Some(shared::VERSION));

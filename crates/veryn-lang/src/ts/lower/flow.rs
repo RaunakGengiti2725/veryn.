@@ -217,12 +217,55 @@ impl Context<'_, '_, '_> {
             .collect()
     }
 
+    // `const [a, , b, ...r] = init` with only plain identifiers, holes and an
+    // optional plain rest. Defaults, nested patterns, `var`, loop heads and a
+    // missing initializer keep the destructuring stop.
+    fn array_elements<'b, 'a>(
+        &self,
+        v: &VariableDeclaration<'a>,
+        d: &'b VariableDeclarator<'a>,
+    ) -> Option<Vec<&'b BindingIdentifier<'a>>> {
+        let BindingPattern::ArrayPattern(pattern) = &d.id else {
+            return None;
+        };
+        if !matches!(
+            v.kind,
+            VariableDeclarationKind::Const | VariableDeclarationKind::Let
+        ) || d.init.is_none()
+            || matches!(
+                self.index.sem.nodes().parent_kind(v.node_id.get()),
+                AstKind::ForStatement(_) | AstKind::ForInStatement(_) | AstKind::ForOfStatement(_)
+            )
+        {
+            return None;
+        }
+        let mut names = Vec::new();
+        for element in &pattern.elements {
+            match element {
+                ArrayPatternElement::Elision(_) => {}
+                ArrayPatternElement::BindingIdentifier(binding) => names.push(binding.as_ref()),
+                _ => return None,
+            }
+        }
+        if let Some(rest) = &pattern.rest {
+            let BindingPattern::BindingIdentifier(binding) = &rest.argument else {
+                return None;
+            };
+            names.push(binding.as_ref());
+        }
+        Some(names)
+    }
+
     fn prebind(&mut self, v: &VariableDeclaration<'_>) -> Build<()> {
         for d in &v.declarations {
             if let Some(b) = d.id.get_binding_identifier() {
                 self.bind(b)?;
             } else if let Some(fields) = self.object_fields(v, d) {
                 for (binding, _) in fields {
+                    self.bind(binding)?;
+                }
+            } else if let Some(names) = self.array_elements(v, d) {
+                for binding in names {
                     self.bind(binding)?;
                 }
             }
@@ -306,6 +349,26 @@ impl Context<'_, '_, '_> {
                         if target != dst {
                             self.assign(dst, Operand::Local(target), binding.span)?;
                         }
+                    }
+                    continue;
+                }
+                if let Some(init) = &d.init
+                    && let Some(names) = self.array_elements(v, d)
+                {
+                    // The iterator protocol can run arbitrary code: each
+                    // element is its own escaped value, equal to no other,
+                    // and the initializer escapes like any Unsupported operand.
+                    let value = self.expr(init)?;
+                    let source = self.builder.temp();
+                    self.assign(source, value, init.span())?;
+                    for binding in names {
+                        let dst = self.bind(binding)?;
+                        let element = self.unsupported(
+                            Reason::Destructuring,
+                            vec![Operand::Local(source)],
+                            binding.span,
+                        )?;
+                        self.assign(dst, element, binding.span)?;
                     }
                     continue;
                 }
