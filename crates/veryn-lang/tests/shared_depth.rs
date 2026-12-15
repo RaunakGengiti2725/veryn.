@@ -72,6 +72,7 @@ fn function(g: Grammar, name: &str, edges: usize, body: &str) -> String {
         Grammar::Php => format!("function {name}() {{ {body}return {x}; }}\n"),
         Grammar::Ruby => format!("def {name}(x)\n{body} {x}\nend\n"),
         Grammar::Kotlin => format!("fun {name}(x: Any): Any {{ {body}return {x} }}\n"),
+        Grammar::Rust => format!("fn {name}(x: i64) -> i64 {{ {body}return {x}; }}\n"),
         _ => panic!("no depth fixture for {g:?}"),
     }
 }
@@ -110,9 +111,12 @@ fn state(l: &Lowered, id: usize) -> Result<FunctionCoverage, UnknownCause> {
 /// The state of an owner whose expression stays under the cap.
 fn shallow(g: Grammar, edges: usize) -> Result<FunctionCoverage, UnknownCause> {
     match g {
-        Grammar::Go | Grammar::Java | Grammar::Csharp | Grammar::Php | Grammar::Kotlin => {
-            Err(UnsupportedConstruct)
-        }
+        Grammar::Go
+        | Grammar::Java
+        | Grammar::Csharp
+        | Grammar::Php
+        | Grammar::Kotlin
+        | Grammar::Rust => Err(UnsupportedConstruct),
         // A Ruby method commits, and its live end returns a fresh unknown
         // value, so its coverage is Partial. The deep fixture nests receiverless
         // `f(...)` calls, which stay unsupported.
@@ -163,11 +167,32 @@ fn closure_operations(g: Grammar, outer: usize, inner: usize) -> usize {
     }
 }
 
+/// Rust depth is unreachable under the eight-row table: function_item takes the root fallback.
+/// Pins the measured fail-closed values: no operations at all, the root and
+/// every definition owner gap as UnsupportedConstruct, and no DepthCap.
+fn assert_rust_unreachable(l: &Lowered, owners: usize) {
+    assert!(l.inventory.mapped.operations.is_empty());
+    assert!(l.bodies.is_empty());
+    assert_eq!(l.inventory.mapped.index.definitions.len(), owners);
+    let gaps: Vec<_> = l.gaps.iter().map(|gap| (gap.owner, gap.cause)).collect();
+    let expected: Vec<_> = std::iter::once(None)
+        .chain((0..owners).map(Some))
+        .map(|owner| (owner, UnsupportedConstruct))
+        .collect();
+    assert_eq!(gaps, expected);
+    assert!(l.gaps.iter().all(|gap| gap.cause != DepthCap));
+}
+
 #[test]
 fn shared_depth_boundary_per_grammar() {
     for g in active() {
         for edges in [64, 65] {
             let l = run(g, function(g, "run", edges, ""));
+            if g == Grammar::Rust {
+                assert_rust_unreachable(&l, 1);
+                assert_eq!(state(&l, 0), Err(UnsupportedConstruct), "{edges}");
+                continue;
+            }
             let ops = &l.inventory.mapped.operations;
             let group: Vec<_> = (0..ops.len())
                 .filter(|&i| ops[i].owner == Some(0))
@@ -200,6 +225,14 @@ fn shared_depth_sibling_stays_complete() {
         let sibling = function(g, "sibling", 0, "");
         let alone = run(g, sibling.clone());
         let both = run(g, function(g, "deep", 65, "") + &sibling);
+        if g == Grammar::Rust {
+            assert_rust_unreachable(&alone, 1);
+            assert_rust_unreachable(&both, 2);
+            assert_eq!(state(&both, 0), Err(UnsupportedConstruct));
+            assert_eq!(state(&both, 1), Err(UnsupportedConstruct));
+            assert_eq!(state(&alone, 0), Err(UnsupportedConstruct));
+            continue;
+        }
         assert_eq!(state(&both, 0), Err(DepthCap), "{g:?}");
         assert_eq!(state(&alone, 0), shallow(g, 0), "{g:?}");
         assert_eq!(state(&both, 1), state(&alone, 0), "{g:?}");
@@ -298,6 +331,13 @@ fn shared_depth_resets_at_nested_function() {
             }
             let child = function(g, "child", inner, "");
             let l = run(g, function(g, "outer", outer, &child));
+            if g == Grammar::Rust {
+                assert_rust_unreachable(&l, 2);
+                for id in 0..2 {
+                    assert_eq!(state(&l, id), Err(UnsupportedConstruct), "{outer} {inner}");
+                }
+                continue;
+            }
             for (id, edges) in [outer, inner].into_iter().enumerate() {
                 assert_eq!(
                     state(&l, id),
@@ -318,6 +358,17 @@ fn shared_depth_cap_is_64_edges() {
     assert_eq!(depth::DEPTH_CAP_EDGES, 64);
     for g in active() {
         let l = run(g, function(g, "run", 0, ""));
+        if g == Grammar::Rust {
+            assert_rust_unreachable(&l, 1);
+            assert!(
+                l.inventory
+                    .mapped
+                    .operations
+                    .iter()
+                    .all(|op| op.owner != Some(0))
+            );
+            continue;
+        }
         let ops = &l.inventory.mapped.operations;
         let root = ops.iter().position(|op| op.owner == Some(0)).unwrap();
         assert_eq!(depth::edges(ops, root), 0);
