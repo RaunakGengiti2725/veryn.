@@ -1,13 +1,23 @@
 # Compare two cold analyses
 
 ```text
-veryn diff <base-dir> <head-dir> [--format <summary|json>] [--pretty] [--threads <n>]
+veryn diff <base-dir> <head-dir> [--format <summary|json>] [--pretty] [--threads <n>] [--before-out <path>] [--after-out <path>]
 ```
 
 `veryn diff` runs the same cold analysis as `veryn analyze <dir>` on each
 directory, independently, and compares the deep obligations of the two
 reports. It reads no Git history. Point it at two checkouts, for example a
 copy of the tree before an edit and the tree after it.
+
+Use `--before-out` to save the base report, `--after-out` to save the head
+report, or both with different paths. Each file contains the compact JSON
+that `veryn analyze <dir> --format json` would print. `--format` and
+`--pretty` affect only the comparison on stdout.
+
+After both analyses finish, `veryn diff` builds the comparison, writes the
+base report first and the head report second, then prints the comparison.
+If a write fails, the command exits with status 1 and prints nothing on
+stdout. If the head write fails, the base file may remain.
 
 This is a comparison of two cold analyses. It is not a relational proof that
 the head behaves like the base. Missing data never makes a change look fine.

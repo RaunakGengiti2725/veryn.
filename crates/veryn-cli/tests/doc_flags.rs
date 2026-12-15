@@ -374,7 +374,16 @@ fn doc_flags_parse_usage() {
         ),
         (
             "diff".to_string(),
-            entry(&["--format", "--pretty", "--threads"], &["summary", "json"]),
+            entry(
+                &[
+                    "--format",
+                    "--pretty",
+                    "--threads",
+                    "--before-out",
+                    "--after-out",
+                ],
+                &["summary", "json"],
+            ),
         ),
         (
             "view".to_string(),
