@@ -590,8 +590,8 @@ fn matrix_all_lanes() {
     assert_eq!(
         counts(&rows),
         BTreeMap::from([
-            (State::Passed, 100),
-            (State::Failed, 238),
+            (State::Passed, 108),
+            (State::Failed, 230),
             (State::Unsupported, 2),
             (State::NotRun, 60)
         ]),
@@ -3817,9 +3817,11 @@ fn shared_lanes_never_prove_a_non_proof_case() {
     // scenarios: alias, both_arms, failure_exits, imported_check,
     // loader_equal, sql_key, stable_loop and straight (TSX since SH-TAINT B,
     // Python `failure_exits` since typed except handlers lower, JavaScript
-    // `loader_equal` since the JavaScript lane admits `await`). Every other
-    // scenario is asserted not to be proved inside the helper.
-    assert_eq!(assert_never_prove(&catalog, &sh), (318, 32));
+    // `loader_equal` since the JavaScript lane admits `await`). The Java lane
+    // proves alias, both_arms and straight since WAVE1-S binds its single
+    // static imports. Every other scenario is asserted not to be proved
+    // inside the helper.
+    assert_eq!(assert_never_prove(&catalog, &sh), (318, 35));
 }
 
 #[test]
@@ -4475,8 +4477,9 @@ const TWIN_MEASURED: [(&str, &str, State, &str); 60] = [
 /// Proof cases the shared route proves on the twin corpus. The JavaScript
 /// lane adds the 7 proofs of its TypeScript twin lane (was 20), and the
 /// awaited loader_equal case adds one proof in each of the javascript,
-/// python, tsx and typescript lanes (was 27).
-const TWIN_PROOFS: usize = 31;
+/// python, tsx and typescript lanes (was 27). The Java lane adds its three
+/// static-import proofs, which the twin edits leave alone (WAVE1-S, was 31).
+const TWIN_PROOFS: usize = 34;
 
 #[test]
 fn shared_lanes_twin_rows() {
@@ -5077,20 +5080,20 @@ const WAVE1_MEASURED: [(&str, &str, State, &str); 120] = [
     (
         "tree-sitter/java",
         "alias",
-        State::Failed,
-        "verdict Unknown, expected EstablishedUnderModel",
+        State::Passed,
+        "proof at the bound checker",
     ),
     (
         "tree-sitter/java",
         "both_arms",
-        State::Failed,
-        "verdict Unknown, expected EstablishedUnderModel",
+        State::Passed,
+        "proof at the bound checker",
     ),
     (
         "tree-sitter/java",
         "distinct_join",
-        State::Failed,
-        "paired controls not passed: both_arms, one_arm",
+        State::Passed,
+        "exact causes",
     ),
     (
         "tree-sitter/java",
@@ -5132,19 +5135,19 @@ const WAVE1_MEASURED: [(&str, &str, State, &str); 120] = [
         "tree-sitter/java",
         "loop_rebound",
         State::Failed,
-        "paired controls not passed: rebound, stable_loop",
+        "paired controls not passed: stable_loop",
     ),
     (
         "tree-sitter/java",
         "one_arm",
-        State::Failed,
-        "verdict Unknown, expected StaticCandidate",
+        State::Passed,
+        "definite missing-step witness",
     ),
     (
         "tree-sitter/java",
         "rebound",
-        State::Failed,
-        "verdict Unknown, expected StaticCandidate",
+        State::Passed,
+        "definite missing-step witness",
     ),
     (
         "tree-sitter/java",
@@ -5179,20 +5182,20 @@ const WAVE1_MEASURED: [(&str, &str, State, &str); 120] = [
     (
         "tree-sitter/java",
         "straight",
-        State::Failed,
-        "verdict Unknown, expected EstablishedUnderModel",
+        State::Passed,
+        "proof at the bound checker",
     ),
     (
         "tree-sitter/java",
         "wrong_principal",
-        State::Failed,
-        "verdict Unknown, expected StaticCandidate",
+        State::Passed,
+        "definite missing-step witness",
     ),
     (
         "tree-sitter/java",
         "wrong_resource",
-        State::Failed,
-        "verdict Unknown, expected StaticCandidate",
+        State::Passed,
+        "definite missing-step witness",
     ),
     (
         "tree-sitter/javascript",
@@ -5666,7 +5669,7 @@ fn connected_lanes_never_prove_a_non_proof_case() {
 /// Every wave-1 lane difference against tree-sitter/typescript in state or
 /// verdict class: (lane, scenario, this "state, verdict", typescript
 /// "state, verdict", evidence naming an in-repo test and row).
-const WAVE1_DISAGREEMENTS: [(&str, &str, &str, &str, &str); 100] = [
+const WAVE1_DISAGREEMENTS: [(&str, &str, &str, &str, &str); 92] = [
     (
         "tree-sitter/csharp",
         "alias",
@@ -5949,27 +5952,6 @@ const WAVE1_DISAGREEMENTS: [(&str, &str, &str, &str, &str); 100] = [
     ),
     (
         "tree-sitter/java",
-        "alias",
-        "Failed, Unknown",
-        "Passed, EstablishedUnderModel",
-        "shared_reports_never_prove_below_a_non_proof_entry tree-sitter/java alias: the java lane reports Unknown on this scenario and never proves; the TypeScript lane reports its measured state since subscript callees and shadowing function locals no longer degrade its whole file, so the difference is coverage, not a proof",
-    ),
-    (
-        "tree-sitter/java",
-        "both_arms",
-        "Failed, Unknown",
-        "Passed, EstablishedUnderModel",
-        "shared_reports_never_prove_below_a_non_proof_entry tree-sitter/java both_arms: the java lane reports Unknown on this scenario and never proves; the TypeScript lane reports its measured state since subscript callees and shadowing function locals no longer degrade its whole file, so the difference is coverage, not a proof",
-    ),
-    (
-        "tree-sitter/java",
-        "distinct_join",
-        "Failed, Unknown",
-        "Passed, Unknown",
-        "shared_reports_never_prove_below_a_non_proof_entry tree-sitter/java distinct_join: the java lane reports Unknown on this scenario and never proves; the TypeScript lane reports its measured state since subscript callees and shadowing function locals no longer degrade its whole file, so the difference is coverage, not a proof",
-    ),
-    (
-        "tree-sitter/java",
         "dynamic_call",
         "Failed, Unknown",
         "Passed, Unknown",
@@ -6019,20 +6001,6 @@ const WAVE1_DISAGREEMENTS: [(&str, &str, &str, &str, &str); 100] = [
     ),
     (
         "tree-sitter/java",
-        "one_arm",
-        "Failed, Unknown",
-        "Passed, StaticCandidate",
-        "shared_reports_never_prove_below_a_non_proof_entry tree-sitter/java one_arm: the java lane reports Unknown on this scenario and never proves; the TypeScript lane reports its measured state since subscript callees and shadowing function locals no longer degrade its whole file, so the difference is coverage, not a proof",
-    ),
-    (
-        "tree-sitter/java",
-        "rebound",
-        "Failed, Unknown",
-        "Passed, StaticCandidate",
-        "shared_reports_never_prove_below_a_non_proof_entry tree-sitter/java rebound: the java lane reports Unknown on this scenario and never proves; the TypeScript lane reports its measured state since subscript callees and shadowing function locals no longer degrade its whole file, so the difference is coverage, not a proof",
-    ),
-    (
-        "tree-sitter/java",
         "shadowed_check",
         "Failed, Unknown",
         "Passed, Unknown",
@@ -6065,27 +6033,6 @@ const WAVE1_DISAGREEMENTS: [(&str, &str, &str, &str, &str); 100] = [
         "Failed, Unknown",
         "Passed, EstablishedUnderModel",
         "shared_reports_never_prove_below_a_non_proof_entry tree-sitter/java stable_loop: the java lane reports Unknown on this scenario and never proves; the TypeScript lane reports its measured state since subscript callees and shadowing function locals no longer degrade its whole file, so the difference is coverage, not a proof",
-    ),
-    (
-        "tree-sitter/java",
-        "straight",
-        "Failed, Unknown",
-        "Passed, EstablishedUnderModel",
-        "shared_reports_never_prove_below_a_non_proof_entry tree-sitter/java straight: the java lane reports Unknown on this scenario and never proves; the TypeScript lane reports its measured state since subscript callees and shadowing function locals no longer degrade its whole file, so the difference is coverage, not a proof",
-    ),
-    (
-        "tree-sitter/java",
-        "wrong_principal",
-        "Failed, Unknown",
-        "Passed, StaticCandidate",
-        "shared_reports_never_prove_below_a_non_proof_entry tree-sitter/java wrong_principal: the java lane reports Unknown on this scenario and never proves; the TypeScript lane reports its measured state since subscript callees and shadowing function locals no longer degrade its whole file, so the difference is coverage, not a proof",
-    ),
-    (
-        "tree-sitter/java",
-        "wrong_resource",
-        "Failed, Unknown",
-        "Passed, StaticCandidate",
-        "shared_reports_never_prove_below_a_non_proof_entry tree-sitter/java wrong_resource: the java lane reports Unknown on this scenario and never proves; the TypeScript lane reports its measured state since subscript callees and shadowing function locals no longer degrade its whole file, so the difference is coverage, not a proof",
     ),
     (
         "tree-sitter/php",

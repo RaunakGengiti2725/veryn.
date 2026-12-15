@@ -716,6 +716,320 @@ impl Tree<'_> {
 }
 
 impl Tree<'_> {
+    // Java single-member static imports. The resolver already refused to
+    // treat these references as captures. Re-derive the whole shape here
+    // from the syntax tree instead of trusting that: a clean root-scope
+    // `import static Q.m;`, no competing import, and only bare calls `m(..)`
+    // directly in static methods of a top-level class that has no
+    // supertypes, no type parameters and no member spelled `m`.
+    pub(super) fn java_static_imports(&mut self) {
+        let l = &self.inventory.lexical;
+        if self.inventory.mapped.index.grammar != Grammar::Java || !self.java_gaps_isolated() {
+            return;
+        }
+        let mut remaining = scope::MAX_NAME_BYTES;
+        for (id, d) in l.declarations.iter().enumerate() {
+            let Origin::Import {
+                module,
+                item: Import::Named(name),
+            } = &d.origin
+            else {
+                continue;
+            };
+            if d.invalid.is_some()
+                || d.key.scope != l.scopes[0].key
+                || !self.java_directive(d.operation, name)
+            {
+                continue;
+            }
+            let uses: Vec<&scope::Reference> = l
+                .references
+                .iter()
+                .filter(|r| r.binding == Ok(id))
+                .collect();
+            // Every reference bound to this declaration must be an admitted
+            // call. A value read or a write leaves every call opaque; a
+            // capture already invalidated the declaration.
+            let mut calls = vec![];
+            for r in &uses {
+                let Some(call) = self.ops[r.operation].parent else {
+                    calls.clear();
+                    break;
+                };
+                if r.write || *r.key.name != **name || !self.java_admitted(r.operation, call, name)
+                {
+                    calls.clear();
+                    break;
+                }
+                calls.push((call, r.operation));
+            }
+            if calls.is_empty() || l.captures.iter().any(|c| c.declaration == id) {
+                continue;
+            }
+            for (call, callee) in calls {
+                let Some(left) = remaining.checked_sub(module.len() + name.len()) else {
+                    return;
+                };
+                remaining = left;
+                self.proof.targets.insert(
+                    call,
+                    Callee::Import {
+                        specifier: module.to_string(),
+                        imported_name: (**name).into(),
+                        member_path: vec![],
+                    },
+                );
+                self.proof.skip.insert(callee);
+            }
+        }
+    }
+
+    // File-wide gaps leave a static import trusted only when each one sits
+    // strictly inside the body block of a method or constructor that a
+    // top-level class declares directly. Checked here from the tree, apart
+    // from the resolver's own decision.
+    fn java_gaps_isolated(&self) -> bool {
+        self.inventory.lexical.unsupported.iter().all(|g| {
+            if g.reach != scope::Reach::File {
+                return true;
+            }
+            let (Some(i), Reason::Unsupported) = (g.operation, g.reason) else {
+                return false;
+            };
+            // The member of a top-level class whose body block holds the gap.
+            // Local classes inside that body stay inside it.
+            let top_member = |j: usize| {
+                matches!(
+                    self.ops[j].syntax.as_str(),
+                    "method_declaration" | "constructor_declaration"
+                ) && self.ops[j].parent.is_some_and(|b| {
+                    self.ops[b].syntax == "class_body"
+                        && self.ops[b].parent.is_some_and(|c| {
+                            self.ops[c].syntax == "class_declaration"
+                                && self.ops[c].parent == Some(0)
+                        })
+                })
+            };
+            let mut block = i;
+            loop {
+                let Some(p) = self.ops[block].parent else {
+                    return false;
+                };
+                if top_member(p) {
+                    break;
+                }
+                block = p;
+            }
+            block != i && self.ops[block].syntax == "block" && self.ops[block].role == Role::Body
+        })
+    }
+
+    fn java_directive(&self, import: usize, name: &str) -> bool {
+        let ident = |j: usize| {
+            let t = self.text(j);
+            self.ops[j].syntax == "identifier"
+                && t.bytes().next().is_some_and(|b| !b.is_ascii_digit())
+                && t.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'$')
+        };
+        if self.text(import) != name
+            || !ident(import)
+            || self
+                .ops
+                .iter()
+                .any(|o| o.syntax == "ERROR" || o.span.is_empty())
+        {
+            return false;
+        }
+        let Some(q) = self.ops[import].parent else {
+            return false;
+        };
+        let Some(directive) = self.ops[q].parent else {
+            return false;
+        };
+        let shape: Vec<&str> = self.children[directive]
+            .iter()
+            .map(|&k| self.ops[k].syntax.as_str())
+            .collect();
+        if self.ops[directive].parent != Some(0)
+            || self.ops[directive].syntax != "import_declaration"
+            || shape != ["import", "static", "scoped_identifier", ";"]
+            || self.children[q].last() != Some(&import)
+            || self.text(directive).contains('\\')
+        {
+            return false;
+        }
+        let mut step = q;
+        loop {
+            let &[left, dot, right] = self.children[step].as_slice() else {
+                return false;
+            };
+            if self.ops[dot].syntax != "." || !ident(right) {
+                return false;
+            }
+            if ident(left) {
+                break;
+            }
+            if self.ops[left].syntax != "scoped_identifier" {
+                return false;
+            }
+            step = left;
+        }
+        // No other import shares the simple name; no static on-demand import.
+        self.children[0].iter().all(|&j| {
+            if j == directive || self.ops[j].syntax != "import_declaration" {
+                return true;
+            }
+            let kinds = || {
+                self.children[j]
+                    .iter()
+                    .map(|&k| self.ops[k].syntax.as_str())
+            };
+            if kinds().any(|k| k == "asterisk") {
+                return !kinds().any(|k| k == "static");
+            }
+            self.children[j]
+                .iter()
+                .find(|&&k| {
+                    matches!(
+                        self.ops[k].syntax.as_str(),
+                        "scoped_identifier" | "identifier"
+                    )
+                })
+                .and_then(|&k| {
+                    if self.ops[k].syntax == "identifier" {
+                        Some(k)
+                    } else {
+                        self.children[k].last().copied()
+                    }
+                })
+                .is_some_and(|k| self.text(k) != name)
+        })
+    }
+
+    fn java_bare_call(&self, callee: usize, call: usize) -> bool {
+        self.ops[callee].role == Role::Callee
+            && self.ops[callee].kind == Kind::Name
+            && self.ops[call].syntax == "method_invocation"
+            && matches!(self.children[call].as_slice(), &[c, a]
+                if c == callee && self.ops[a].syntax == "argument_list")
+    }
+
+    fn java_admitted(&self, callee: usize, call: usize, name: &str) -> bool {
+        const OBJECT: [&str; 9] = [
+            "equals",
+            "hashCode",
+            "toString",
+            "getClass",
+            "clone",
+            "finalize",
+            "notify",
+            "notifyAll",
+            "wait",
+        ];
+        if OBJECT.contains(&name) || !self.java_bare_call(callee, call) {
+            return false;
+        }
+        // The nearest enclosing method, with nothing in between that opens
+        // another body: lambdas, class bodies, initializers, constructors.
+        let mut method = call;
+        loop {
+            let Some(p) = self.ops[method].parent else {
+                return false;
+            };
+            method = p;
+            let syntax = self.ops[p].syntax.as_str();
+            if syntax == "method_declaration" {
+                break;
+            }
+            if self.ops[p].kind == Kind::Function
+                || matches!(
+                    syntax,
+                    "class_declaration"
+                        | "interface_declaration"
+                        | "enum_declaration"
+                        | "record_declaration"
+                        | "annotation_type_declaration"
+                        | "constructor_declaration"
+                        | "compact_constructor_declaration"
+                        | "field_declaration"
+                        | "lambda_expression"
+                        | "class_body"
+                        | "object_creation_expression"
+                        | "static_initializer"
+                        | "switch_expression"
+                )
+            {
+                return false;
+            }
+        }
+        let is_static = self.children[method].iter().any(|&m| {
+            self.ops[m].syntax == "modifiers"
+                && self.children[m]
+                    .iter()
+                    .any(|&k| self.ops[k].syntax == "static")
+        });
+        let Some(body) = self.ops[method].parent else {
+            return false;
+        };
+        let Some(class) = self.ops[body].parent else {
+            return false;
+        };
+        if !is_static
+            || self.ops[body].syntax != "class_body"
+            || self.ops[class].syntax != "class_declaration"
+            || self.ops[class].parent != Some(0)
+            || !self.children[class].iter().all(|&k| {
+                matches!(
+                    self.ops[k].syntax.as_str(),
+                    "modifiers" | "class" | "identifier" | "class_body"
+                )
+            })
+        {
+            return false;
+        }
+        let named = |m: usize, kind: &str| -> Vec<usize> {
+            self.children[m]
+                .iter()
+                .copied()
+                .filter(|&k| self.ops[k].syntax == kind)
+                .collect()
+        };
+        let members = self.children[body]
+            .iter()
+            .all(|&m| match self.ops[m].syntax.as_str() {
+                "{" | "}" | ";" | "line_comment" | "block_comment" | "constructor_declaration" => {
+                    true
+                }
+                "method_declaration" => {
+                    matches!(named(m, "identifier").as_slice(), &[k] if self.text(k) != name)
+                }
+                "field_declaration" => {
+                    let declarators = named(m, "variable_declarator");
+                    !declarators.is_empty()
+                        && declarators.iter().all(|&v| {
+                            self.children[v].first().is_some_and(|&k| {
+                                self.ops[k].syntax == "identifier" && self.text(k) != name
+                            })
+                        })
+                }
+                _ => false,
+            });
+        // Inside the method the spelling only ever appears as a bare callee.
+        let end = self.ops[method].span.end;
+        members
+            && (method + 1..self.ops.len())
+                .take_while(|&k| self.ops[k].span.start < end)
+                .filter(|&k| self.ops[k].syntax == "identifier" && self.text(k) == name)
+                .all(|k| {
+                    self.ops[k]
+                        .parent
+                        .is_some_and(|p| self.java_bare_call(k, p))
+                })
+    }
+}
+
+impl Tree<'_> {
     // A call through an accepted import target is named by the imported
     // binding (the called member, else the imported name), so a local alias
     // does not change its site identity. Optional calls are never trusted

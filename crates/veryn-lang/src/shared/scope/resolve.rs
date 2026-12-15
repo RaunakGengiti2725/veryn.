@@ -2,6 +2,8 @@ use super::*;
 use crate::shared::{Kind, Operation, Role};
 use std::collections::BTreeMap;
 
+mod static_import;
+
 pub(super) struct Tree<'a> {
     pub(super) grammar: Grammar,
     pub(super) ops: &'a [Operation],
@@ -223,10 +225,19 @@ impl Table {
                 .get_mut(&self.out.declarations[d].key.name)
                 .ok_or(UnknownCause::UnsupportedConstruct)?;
             group.written |= reference.write;
-            if !Arc::ptr_eq(
-                &self.out.scopes[outer].key.owner,
-                &reference.key.scope.owner,
-            ) {
+            // A Java static import named by an admitted receiverless call
+            // in a static method is a member lookup, not a value capture.
+            let admitted = t.grammar == Grammar::Java
+                && !reference.write
+                && matches!(&self.out.declarations[d].origin,
+                    Origin::Import { item: Import::Named(m), .. } if **m == **name)
+                && t.java_static_import(reference.operation, self.out.declarations[d].operation);
+            if !admitted
+                && !Arc::ptr_eq(
+                    &self.out.scopes[outer].key.owner,
+                    &reference.key.scope.owner,
+                )
+            {
                 group.captured = true;
                 self.out.captures.push(Capture {
                     reference: r,
@@ -236,6 +247,7 @@ impl Table {
             self.out.references[r].binding = Ok(d);
         }
         let file_gap = self.out.file_gap();
+        let java_isolated = t.grammar == Grammar::Java && t.java_isolated(&self.out.unsupported);
         for (d, &scope) in self.declared_in.iter().enumerate() {
             let name = &self.out.declarations[d].key.name;
             let shadows = self.lookup(self.out.scopes[scope].parent, name);
@@ -253,7 +265,18 @@ impl Table {
                 Some(Reason::Written)
             } else if group.captured {
                 Some(Reason::Captured)
-            } else if file_gap || self.confined.get(scope) == Some(&true) {
+            } else if (file_gap
+                && !(java_isolated
+                    && scope == 0
+                    && matches!(
+                        decl.origin,
+                        Origin::Import {
+                            item: Import::Named(_),
+                            ..
+                        }
+                    )))
+                || self.confined.get(scope) == Some(&true)
+            {
                 Some(Reason::Unsupported)
             } else {
                 None
@@ -615,6 +638,17 @@ pub(super) fn collect(m: &MappedUnit, bytes: &[u8]) -> Result<Lexical, UnknownCa
     }
     if incomplete {
         table.gap(0, Reason::Unsupported);
+    }
+    // Java decodes a Unicode escape before it recognizes comments and tokens
+    // (JLS 3.3), so one escape anywhere can end a comment or a literal and
+    // turn the text after it into code that this parse does not show. No
+    // operation holds that code, so the gap names none and reaches the file.
+    if t.grammar == Grammar::Java && bytes.windows(2).any(|w| w == b"\\u") {
+        table.out.unsupported.push(Gap {
+            operation: None,
+            reason: Reason::Unsupported,
+            reach: Reach::File,
+        });
     }
     let root = ScopeKey {
         owner: Arc::new(m.index.module.clone()),
