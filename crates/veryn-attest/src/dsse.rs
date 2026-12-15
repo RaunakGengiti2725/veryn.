@@ -57,7 +57,11 @@ pub const PAYLOAD_TYPE: &str = "application/vnd.in-toto+json";
 /// (parsing, and one signature check per listed signature) an untrusted file can cause.
 pub const MAX_ENVELOPE_BYTES: usize = 64 * 1024;
 
-/// Why an envelope is not accepted. Each is a refusal: nothing was verified.
+/// Why a record is not accepted. Each is a refusal: the record must be treated as
+/// unverified, whatever it claims.
+///
+/// [`open`] returns the first five; the rest come from [`crate::verify`], in the order
+/// listed, after the signature has been verified.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum Refusal {
     /// Longer than [`MAX_ENVELOPE_BYTES`].
@@ -76,6 +80,21 @@ pub enum Refusal {
     /// and payload type.
     #[error("no signature verifies under the presented key")]
     BadSignature,
+    /// Signed, but as something other than an in-toto JSON statement.
+    #[error("payload type is not {PAYLOAD_TYPE}")]
+    WrongPayloadType,
+    /// Signed, but the payload is not a statement this crate writes.
+    #[error(transparent)]
+    Statement(#[from] crate::StatementError),
+    /// A valid record of a check over a different tree.
+    #[error("record is for a different tree")]
+    TreeMismatch,
+    /// A valid record of a check under a different policy.
+    #[error("record is for a different policy")]
+    PolicyMismatch,
+    /// A valid record of a check that produced a different report.
+    #[error("record is for a different report")]
+    ReportMismatch,
 }
 
 /// DSSE pre-authentication encoding: the bytes that are signed.

@@ -6,6 +6,10 @@
 //!
 //! The statement travels in a [DSSE v1] envelope signed with Ed25519. See [`dsse`].
 //!
+//! [`sign`] writes a record. [`verify`] accepts one only when the signature is the
+//! presented key's, the payload is a statement, and the statement is about the tree
+//! the caller presents. Every other outcome is a typed [`Refusal`].
+//!
 //! This crate performs no network I/O and knows nothing about transparency logs or
 //! certificates: trust comes only from the public key the caller presents.
 //!
@@ -20,10 +24,12 @@
 pub mod dsse;
 pub mod key;
 pub mod statement;
+mod verify;
 
 pub use dsse::Refusal;
 pub use key::{KeyError, PublicKey, SigningKey};
 pub use statement::{Statement, StatementError};
+pub use verify::{Expected, sign, verify};
 
 use veryn_core::canon::{ObjectWriter, ToCanonical, ValueWriter, Written};
 
