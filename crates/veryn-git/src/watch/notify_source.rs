@@ -12,7 +12,7 @@
 //! | open, read, close after read (capture's own reads raise these) | nothing |
 //! | the rescan flag: FSEvents `MustScanSubDirs`, inotify `IN_Q_OVERFLOW` | `Overflow` |
 //! | a kind it could not name, or no path | `Unrecognized` |
-//! | any error | `Failed`, for good: make a new source to watch again |
+//! | any error; on inotify, the root itself removed or renamed | `Failed`, for good: make a new source to watch again |
 //!
 //! `Started` is queued once, after the backend has confirmed the watch.
 //!
@@ -39,8 +39,9 @@
 //!   is the same directory afterwards, and this version of `notify` cannot ask
 //!   FSEvents to watch the path to the root.
 //! - A root deleted and made again between two reconciles under the same inode
-//!   number: by identity it is the same directory. A live backend reports the
-//!   removal of the root; a source that does not leaves it to the staleness bound.
+//!   number, on a filesystem that records no birth time: by identity it is the same
+//!   directory. inotify reports the removal of the root, which fails the source; a
+//!   source that does not leaves it to the staleness bound.
 //! - Network and virtual filesystems (NFS, SMB, FUSE, shared folders), for changes
 //!   made on the other side.
 //! - A backend thread that died (`notify` panics on a path that is not UTF-8 or a flag
@@ -181,7 +182,12 @@ impl NotifySource {
                     }
                 }
             }
-            let events = translate(result);
+            // FSEvents watches a path, not a directory: its stream goes on for whatever
+            // is at the root's path, and it repeats a removal from before the stream
+            // began (seen here: `Remove` for a root that was made again before the
+            // watch). There the watcher's own comparison of directories decides.
+            let dies_with = (!cfg!(target_os = "macos")).then_some(to.as_path());
+            let events = translate(result, dies_with);
             // One lock for the whole report, so its events are numbered in order.
             let mut queue = lock(&sink);
             for event in events {
@@ -251,13 +257,34 @@ impl ChangeSource for NotifySource {
 
 /// What the watcher is told for one report of the backend. Total: there is no report
 /// that panics or is passed on unexamined. See the table in the module docs.
-fn translate(result: notify::Result<notify::Event>) -> Vec<SourceEvent> {
+/// `dies_with` is the watched root where the watch is on the directory and ends with
+/// it, `None` where it is on the path.
+fn translate(result: notify::Result<notify::Event>, dies_with: Option<&Path>) -> Vec<SourceEvent> {
     let event = match result {
         Ok(event) => event,
         Err(_) => return vec![SourceEvent::Failed],
     };
     if event.need_rescan() {
         return vec![SourceEvent::Overflow];
+    }
+    // The watched root itself was removed or renamed (or something was renamed onto
+    // it): the watch dies with the directory, and whatever is at the path next is
+    // not watched. In notify 8.2.2, inotify reports IN_DELETE_SELF as `Remove` of
+    // the watched path (src/inotify.rs:305) and IN_MOVE_SELF as `Modify(Name(From))`
+    // of it (src/inotify.rs:268), and asks for both only on the root
+    // (src/inotify.rs:436). Other events about the root (a changed link count shows
+    // as metadata) are events like any other.
+    let unwatches = matches!(
+        event.kind,
+        EventKind::Remove(_) | EventKind::Modify(ModifyKind::Name(_))
+    );
+    if unwatches
+        && event
+            .paths
+            .iter()
+            .any(|path| Some(path.as_path()) == dies_with)
+    {
+        return vec![SourceEvent::Failed];
     }
     let changed = |paths: Vec<std::path::PathBuf>| -> Vec<SourceEvent> {
         if paths.is_empty() {
@@ -378,10 +405,33 @@ mod tests {
             ),
             (rescan(K::Access(A::Read), &[]), vec![Overflow]),
             (Err(notify::Error::generic("anything")), vec![Failed]),
+            // The watched root itself removed, renamed away or renamed onto: the
+            // watch does not survive it.
+            (event(K::Remove(RemoveKind::Folder), &["/r"]), vec![Failed]),
+            (event(name(RenameMode::From), &["/r"]), vec![Failed]),
+            (event(name(RenameMode::Any), &["/r"]), vec![Failed]),
+            (event(name(RenameMode::Both), &["/r/a", "/r"]), vec![Failed]),
+            // Anything else about the root is an event like any other, and so is a
+            // removal of something that merely lies below it.
+            (
+                event(K::Remove(RemoveKind::Folder), &["/r/sub"]),
+                vec![changed("/r/sub")],
+            ),
+            (
+                event(K::Modify(ModifyKind::Metadata(MetadataKind::Any)), &["/r"]),
+                vec![changed("/r")],
+            ),
         ];
+        // Where the watch is on the path (FSEvents), the root's removal is an event.
+        let removed = event(K::Remove(RemoveKind::Folder), &["/r"]);
+        assert_eq!(translate(removed, None), vec![changed("/r")]);
         for (report, expected) in cases {
             let shown = format!("{report:?}");
-            assert_eq!(translate(report), expected, "{shown}");
+            assert_eq!(
+                translate(report, Some(Path::new("/r"))),
+                expected,
+                "{shown}"
+            );
         }
     }
 

@@ -310,6 +310,59 @@ fn a_symlink_in_the_tree_is_not_followed_by_the_watch() {
     }
 }
 
+/// The watched root itself is removed, or renamed away, and a directory is made in its
+/// place. An inotify watch dies with its directory, and the new directory may carry
+/// the old inode number, so on Linux the source reports its own failure: polls alone,
+/// with no reconcile to compare directories, leave the watcher without a source.
+/// Elsewhere the reconcile finds another directory at the root. Either way only a
+/// new source for the new directory is trusted again.
+#[test]
+fn a_removed_or_renamed_root_fails_the_source_for_good() {
+    type Break = fn(&Path, &Path);
+    let cases: [(&str, Break); 2] = [
+        ("remove", |root, _| fs::remove_dir_all(root).unwrap()),
+        ("rename", |root, aside| fs::rename(root, aside).unwrap()),
+    ];
+    for (name, break_root) in cases {
+        let Some((dir, mut watcher, mut source)) = watched("notifyroot", 1024) else {
+            return;
+        };
+        let aside = Dir::new("notifyaside");
+        let root = dir.path().to_path_buf();
+        break_root(&root, &aside.path().join("old"));
+        write(&root, "src/app.ts", "export const app = 1;\n");
+        let unwatched = Reliability::Unknown(UnknownReason::SourceFailed);
+        if cfg!(target_os = "linux") {
+            let failed = settle(|| {
+                watcher.poll(&mut source);
+                watcher.reliability() == unwatched
+            });
+            if !failed {
+                assert!(!events_expected(), "{name}: the source did not fail");
+                eprintln!("SKIPPED a_removed_or_renamed_root_...: VERYN_NO_FS_EVENTS is set");
+                return;
+            }
+        }
+        watcher.poll(&mut source);
+        let found = watcher.reconcile(later()).unwrap();
+        assert_eq!(found.scan, Scan::Full, "{name}");
+        assert_eq!(found.reliability, unwatched, "{name}");
+        // Whatever the old source still reports, it is not believed.
+        write(&root, "src/new.ts", "new\n");
+        thread::sleep(Duration::from_millis(100));
+        watcher.poll(&mut source);
+        assert_eq!(watcher.reconcile(later()).unwrap().reliability, unwatched);
+
+        let Some(mut again) = self::source(&root, 1024) else {
+            return;
+        };
+        watcher.poll(&mut again);
+        let found = watcher.reconcile(later()).unwrap();
+        assert_eq!(found.reliability, Reliability::Trusted, "{name}");
+        assert_eq!(tracked(&watcher), fresh(&root), "{name}");
+    }
+}
+
 /// A source says which directory it watches. One made for a subdirectory is not a
 /// source for the root.
 #[test]

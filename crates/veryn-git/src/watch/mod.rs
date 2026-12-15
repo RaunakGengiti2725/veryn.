@@ -44,6 +44,11 @@
 //!
 //! Only a completed full rescan improves the state. Events and hints only lower it.
 //!
+//! A step that publishes results must itself compare the inputs it publishes for with
+//! the ones on disk and swap only if they match: by a rescan, a full capture of those
+//! inputs, or hints it knows to be complete. It must never stamp a result as current
+//! from a `Trusted` reconcile alone.
+//!
 //! # Stat data is never proof
 //!
 //! No path is skipped because its `(mtime, size, inode)` looks unchanged: a pending
