@@ -87,6 +87,30 @@ fn mapped(name: &str, grammar: Grammar, path: &RepoPath, src: &str) -> SyntaxInd
         // other unmapped node, so the mapping stays incomplete.
         assert!(unit.mapping_version.is_some(), "{src}");
         assert!(!unit.complete, "{src}");
+    } else if grammar == Grammar::Rust {
+        // Rust has only its admitted rules. Measured: every example here
+        // declares a function, which falls back to the root: no operations
+        // and one UnsupportedConstruct, while the universal index keeps the
+        // definition and both calls.
+        assert!(unit.mapping_version.is_some(), "{src}");
+        assert!(!unit.complete, "{src}");
+        assert!(unit.operations.is_empty(), "{src}");
+        assert_eq!(unit.unsupported.len(), 1, "{src}");
+        assert_eq!(
+            unit.unsupported[0].cause,
+            UnknownCause::UnsupportedConstruct,
+            "{src}"
+        );
+        assert_eq!(result.definitions.len(), 1, "{src}");
+        assert_eq!(
+            result
+                .calls
+                .iter()
+                .map(|c| c.span.start)
+                .collect::<Vec<_>>(),
+            [21, 43],
+            "{src}"
+        );
     } else {
         // The other control grammars have no shared mapping rules yet.
         assert_eq!(unit.mapping_version, None, "{src}");

@@ -380,7 +380,7 @@ fn doc_flags_parse_usage() {
             "view".to_string(),
             entry(&["--before", "--diff", "--out"], &[]),
         ),
-        ("comment".to_string(), entry(&["--out"], &[])),
+        ("comment".to_string(), entry(&["--map-url", "--out"], &[])),
         (
             "review".to_string(),
             entry(

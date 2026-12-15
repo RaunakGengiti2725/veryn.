@@ -9,6 +9,7 @@ mod javascript;
 mod kotlin;
 mod php;
 mod ruby;
+mod rust;
 
 /// Static mapping format. A language module under `shared/adapters/<id>.rs`
 /// exports `pub(super) static ADAPTER: Adapter`. Only the engine registers it.
@@ -108,6 +109,7 @@ pub fn adapter(grammar: Grammar) -> Option<&'static Adapter> {
                 Grammar::Javascript => javascript::ADAPTER,
                 Grammar::Php => php::ADAPTER,
                 Grammar::Ruby => ruby::ADAPTER,
+                Grammar::Rust => rust::ADAPTER,
                 Grammar::Kotlin => kotlin::ADAPTER,
                 _ => return None,
             };
