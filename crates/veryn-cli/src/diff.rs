@@ -32,8 +32,7 @@ use veryn_core::{
 use veryn_store::capture::{self, ProjectOptions};
 use veryn_verify::cold;
 
-pub const USAGE: &str =
-    "usage: veryn diff <base-dir> <head-dir> [--format <summary|json>] [--pretty] [--threads <n>]";
+pub const USAGE: &str = "usage: veryn diff <base-dir> <head-dir> [--format <summary|json>] [--pretty] [--threads <n>] [--before-out <path>] [--after-out <path>]";
 
 const SCHEMA: &str = "veryn.diff/0";
 const COMPARISON: &str = "two cold analyses; not a relational proof";
@@ -48,6 +47,8 @@ struct Options<'a> {
     json: bool,
     pretty: bool,
     threads: Option<usize>,
+    before_out: Option<&'a Path>,
+    after_out: Option<&'a Path>,
 }
 
 fn directory(arg: &OsString) -> Option<&Path> {
@@ -60,6 +61,7 @@ fn parse(args: &[OsString]) -> Option<Options<'_>> {
     };
     let (base, head) = (directory(base)?, directory(head)?);
     let (mut format, mut pretty, mut threads) = (None, false, None);
+    let (mut before_out, mut after_out) = (None, None);
     let mut rest = flags.iter();
     while let Some(flag) = rest.next() {
         match flag.to_str()? {
@@ -67,6 +69,8 @@ fn parse(args: &[OsString]) -> Option<Options<'_>> {
             "--format=summary" if format.is_none() => format = Some("summary"),
             "--format=json" if format.is_none() => format = Some("json"),
             "--pretty" if !pretty => pretty = true,
+            "--before-out" if before_out.is_none() => before_out = Some(directory(rest.next()?)?),
+            "--after-out" if after_out.is_none() => after_out = Some(directory(rest.next()?)?),
             "--threads" if threads.is_none() => {
                 let n = super::decimal(rest.next()?)?;
                 if !cold::Driver::supports_threads(n) {
@@ -76,6 +80,11 @@ fn parse(args: &[OsString]) -> Option<Options<'_>> {
             }
             _ => return None,
         }
+    }
+    if let (Some(before), Some(after)) = (before_out, after_out)
+        && before.as_os_str() == after.as_os_str()
+    {
+        return None;
     }
     let json = match format.unwrap_or("summary") {
         "json" => true,
@@ -88,6 +97,8 @@ fn parse(args: &[OsString]) -> Option<Options<'_>> {
         json,
         pretty,
         threads,
+        before_out,
+        after_out,
     })
 }
 
@@ -142,7 +153,24 @@ fn run(options: &Options<'_>) -> Result<(String, u8), Box<dyn std::error::Error>
     } else {
         diff.summary()
     };
+    if let Some(path) = options.before_out {
+        write_report(path, &base)?;
+    }
+    if let Some(path) = options.after_out {
+        write_report(path, &head)?;
+    }
     Ok((document, if diff.clean() { 0 } else { 3 }))
+}
+
+fn write_report(path: &Path, report: &ProjectReport) -> io::Result<()> {
+    let document = if report.legacy_output_eligible()
+        && let Some(inner) = report.analysis()
+    {
+        to_compact_document(inner)
+    } else {
+        to_compact_document(report)
+    };
+    std::fs::write(path, document)
 }
 
 /// Classes in precedence order; entries are ordered by class, then id.
