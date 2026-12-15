@@ -51,6 +51,7 @@ fn benchmarks_doc_has_sections_in_order() {
             "Results format",
             "Running the S1 and S2 harness",
             "Running the P4 harness",
+            "Running the F5 harness",
             "Measured results",
             "Limits",
         ]
@@ -62,7 +63,7 @@ fn benchmarks_doc_metric_ids() {
     let doc = document();
     assert_eq!(
         first_column(section(&doc, "Metrics")),
-        ["S1", "S2", "P1", "P2", "P3", "E1", "P4", "B1"]
+        ["S1", "S2", "P1", "P2", "P3", "E1", "P4", "B1", "F5"]
     );
 }
 

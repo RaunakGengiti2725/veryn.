@@ -44,7 +44,7 @@ fn parse(line: &str) -> Value {
     assert_eq!(v["schema"], "verynbench/0");
     assert!(matches!(
         v["metric"].as_str().unwrap(),
-        "S1" | "S2" | "P1" | "P2" | "P3" | "E1" | "P4" | "B1"
+        "S1" | "S2" | "P1" | "P2" | "P3" | "E1" | "P4" | "B1" | "F5"
     ));
     assert!(clean_commit(&v["commit"]));
     if v["metric"] == "P1" {
@@ -140,10 +140,14 @@ fn render(lines: &[Value]) -> String {
         }
     );
     let mut shallow = false;
-    for metric in ["S1", "S2", "P1", "P3", "P4", "B1"] {
+    for metric in ["S1", "S2", "P1", "P3", "P4", "B1", "F5"] {
         let group: Vec<_> = lines.iter().filter(|l| l["metric"] == metric).collect();
         let Some(line) = group.first() else { continue };
         writeln!(out, "\n{metric}: `{}`\n", line["harness"].as_str().unwrap()).unwrap();
+        if metric == "F5" {
+            render_f5(&group, &mut out);
+            continue;
+        }
         if metric == "S1"
             && let Some(corpus) = line["params"]["corpus"].as_str()
         {
@@ -493,4 +497,100 @@ fn bench_results_reject_invalid_hook_latency() {
     }
     reject(json!([{"p50_ms":2,"p95_ms":1,"p99_ms":3}]));
     reject(json!([{"p50_ms":1,"p95_ms":3,"p99_ms":2}]));
+}
+
+fn render_f5(group: &[&Value], out: &mut String) {
+    let mut labels = std::collections::BTreeSet::new();
+    for line in group {
+        let [r] = line["results"].as_array().unwrap().as_slice() else {
+            panic!("expected one repository per F5 line")
+        };
+        let label = r["label"].as_str().unwrap();
+        assert!(labels.insert(label), "duplicate F5 label");
+        let share = match &r["unknown_share_permille"] {
+            Value::Null => "-".to_owned(),
+            n => {
+                let n = n.as_u64().unwrap();
+                format!("{}.{} percent", n / 10, n % 10)
+            }
+        };
+        let incomplete = r["incomplete"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(cell)
+            .collect::<Vec<_>>()
+            .join(", ");
+        let columns = [
+            ("repository", cell(&r["label"])),
+            ("language", cell(&r["language"])),
+            (
+                "policy SHA-256 prefix",
+                cell(&line["params"]["policy_sha256"]),
+            ),
+            ("files", cell(&r["source_files"])),
+            ("handlers", cell(&r["handler_obligations"])),
+            ("Unknown", cell(&r["unknown"])),
+            ("Unknown share", share),
+            ("StaticCandidate", cell(&r["static_candidate"])),
+            ("EstablishedUnderModel", cell(&r["established_under_model"])),
+            ("other states", cell(&r["other_state"])),
+            ("other obligations", cell(&r["other_obligations"])),
+            ("syntax sinks", cell(&r["syntax_sinks"])),
+            ("shared unmatched", cell(&r["shared_unmatched"])),
+            ("skipped files", cell(&r["skipped_files"])),
+            ("incomplete", incomplete),
+        ];
+        writeln!(
+            out,
+            "| {} |",
+            columns.each_ref().map(|(heading, _)| *heading).join(" | ")
+        )
+        .unwrap();
+        writeln!(out, "|{}", " --- |".repeat(columns.len())).unwrap();
+        writeln!(out, "| {} |\n", columns.map(|(_, value)| value).join(" | ")).unwrap();
+        writeln!(out, "| cause | listing | only |\n| --- | ---: | ---: |").unwrap();
+        for c in r["causes"].as_array().unwrap() {
+            writeln!(
+                out,
+                "| {} | {} | {} |",
+                cell(&c["cause"]),
+                c["listing"],
+                c["only"]
+            )
+            .unwrap();
+        }
+        out.push('\n');
+    }
+}
+
+fn f5_sample(label: &str, share: Value) -> Value {
+    let mut line = sample(
+        "F5",
+        json!({"label":label,"language":"Example","source_files":1,
+        "handler_obligations":100,"unknown":83,"unknown_share_permille":share,"static_candidate":17,
+        "established_under_model":0,"other_state":0,"other_obligations":1,"syntax_sinks":2,
+        "shared_unmatched":3,"skipped_files":4,"incomplete":[],"causes":[{"cause":"OpaqueCall","listing":83,"only":82}]}),
+    );
+    line["params"] = json!({"label":label,"policy_sha256":"abc12345"});
+    line
+}
+
+#[test]
+fn bench_table_renders_f5() {
+    let mut incomplete = f5_sample("Second", Value::Null);
+    incomplete["results"][0]["incomplete"] = json!(["shared_route_failure"]);
+    let text = render(&[f5_sample("First", json!(830)), incomplete]);
+    assert!(text.contains("| First | Example | abc12345 | 1 | 100 | 83 | 83.0 percent |"));
+    assert!(text.contains("| Second | Example | abc12345 | 1 | 100 | 83 | - | 17 | 0 | 0 | 1 | 2 | 3 | 4 | shared_route_failure |"));
+    assert_eq!(text.matches("| OpaqueCall | 83 | 82 |").count(), 2);
+}
+
+#[test]
+#[should_panic(expected = "duplicate F5 label")]
+fn bench_table_rejects_duplicate_f5_label() {
+    render(&[
+        f5_sample("Repeat", Value::Null),
+        f5_sample("Repeat", json!(830)),
+    ]);
 }
