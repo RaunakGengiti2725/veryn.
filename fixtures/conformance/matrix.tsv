@@ -19,46 +19,46 @@ tree-sitter/bash	stable_loop	NotRun	adapter not connected to the conformance har
 tree-sitter/bash	straight	NotRun	adapter not connected to the conformance harness
 tree-sitter/bash	wrong_principal	NotRun	adapter not connected to the conformance harness
 tree-sitter/bash	wrong_resource	NotRun	adapter not connected to the conformance harness
-tree-sitter/c	alias	NotRun	adapter not connected to the conformance harness
-tree-sitter/c	both_arms	NotRun	adapter not connected to the conformance harness
-tree-sitter/c	distinct_join	NotRun	adapter not connected to the conformance harness
-tree-sitter/c	dynamic_call	NotRun	adapter not connected to the conformance harness
-tree-sitter/c	failure_exits	NotRun	adapter not connected to the conformance harness
-tree-sitter/c	failure_swallowed	NotRun	adapter not connected to the conformance harness
-tree-sitter/c	imported_check	NotRun	adapter not connected to the conformance harness
-tree-sitter/c	loader_equal	NotRun	adapter not connected to the conformance harness
-tree-sitter/c	loader_other	NotRun	adapter not connected to the conformance harness
-tree-sitter/c	loop_rebound	NotRun	adapter not connected to the conformance harness
-tree-sitter/c	one_arm	NotRun	adapter not connected to the conformance harness
-tree-sitter/c	rebound	NotRun	adapter not connected to the conformance harness
-tree-sitter/c	shadowed_check	NotRun	adapter not connected to the conformance harness
-tree-sitter/c	sql_key	NotRun	adapter not connected to the conformance harness
-tree-sitter/c	sql_nonliteral	NotRun	adapter not connected to the conformance harness
-tree-sitter/c	sql_wrong_key	NotRun	adapter not connected to the conformance harness
-tree-sitter/c	stable_loop	NotRun	adapter not connected to the conformance harness
-tree-sitter/c	straight	NotRun	adapter not connected to the conformance harness
-tree-sitter/c	wrong_principal	NotRun	adapter not connected to the conformance harness
-tree-sitter/c	wrong_resource	NotRun	adapter not connected to the conformance harness
-tree-sitter/cpp	alias	NotRun	adapter not connected to the conformance harness
-tree-sitter/cpp	both_arms	NotRun	adapter not connected to the conformance harness
-tree-sitter/cpp	distinct_join	NotRun	adapter not connected to the conformance harness
-tree-sitter/cpp	dynamic_call	NotRun	adapter not connected to the conformance harness
-tree-sitter/cpp	failure_exits	NotRun	adapter not connected to the conformance harness
-tree-sitter/cpp	failure_swallowed	NotRun	adapter not connected to the conformance harness
-tree-sitter/cpp	imported_check	NotRun	adapter not connected to the conformance harness
-tree-sitter/cpp	loader_equal	NotRun	adapter not connected to the conformance harness
-tree-sitter/cpp	loader_other	NotRun	adapter not connected to the conformance harness
-tree-sitter/cpp	loop_rebound	NotRun	adapter not connected to the conformance harness
-tree-sitter/cpp	one_arm	NotRun	adapter not connected to the conformance harness
-tree-sitter/cpp	rebound	NotRun	adapter not connected to the conformance harness
-tree-sitter/cpp	shadowed_check	NotRun	adapter not connected to the conformance harness
-tree-sitter/cpp	sql_key	NotRun	adapter not connected to the conformance harness
-tree-sitter/cpp	sql_nonliteral	NotRun	adapter not connected to the conformance harness
-tree-sitter/cpp	sql_wrong_key	NotRun	adapter not connected to the conformance harness
-tree-sitter/cpp	stable_loop	NotRun	adapter not connected to the conformance harness
-tree-sitter/cpp	straight	NotRun	adapter not connected to the conformance harness
-tree-sitter/cpp	wrong_principal	NotRun	adapter not connected to the conformance harness
-tree-sitter/cpp	wrong_resource	NotRun	adapter not connected to the conformance harness
+tree-sitter/c	alias	Failed	verdict Unknown, expected EstablishedUnderModel
+tree-sitter/c	both_arms	Failed	verdict Unknown, expected EstablishedUnderModel
+tree-sitter/c	distinct_join	Failed	paired controls not passed: both_arms, one_arm
+tree-sitter/c	dynamic_call	Failed	causes ["UnsupportedConstruct"]
+tree-sitter/c	failure_exits	Failed	verdict Unknown, expected EstablishedUnderModel
+tree-sitter/c	failure_swallowed	Failed	verdict Unknown, expected StaticCandidate
+tree-sitter/c	imported_check	Failed	verdict Unknown, expected EstablishedUnderModel
+tree-sitter/c	loader_equal	Failed	verdict Unknown, expected EstablishedUnderModel
+tree-sitter/c	loader_other	Failed	verdict Unknown, expected StaticCandidate
+tree-sitter/c	loop_rebound	Failed	paired controls not passed: rebound, stable_loop
+tree-sitter/c	one_arm	Failed	verdict Unknown, expected StaticCandidate
+tree-sitter/c	rebound	Failed	verdict Unknown, expected StaticCandidate
+tree-sitter/c	shadowed_check	Failed	causes ["UnsupportedConstruct"]
+tree-sitter/c	sql_key	Failed	verdict Unknown, expected EstablishedUnderModel
+tree-sitter/c	sql_nonliteral	Failed	causes ["UnsupportedConstruct"]
+tree-sitter/c	sql_wrong_key	Failed	verdict Unknown, expected StaticCandidate
+tree-sitter/c	stable_loop	Failed	verdict Unknown, expected EstablishedUnderModel
+tree-sitter/c	straight	Failed	verdict Unknown, expected EstablishedUnderModel
+tree-sitter/c	wrong_principal	Failed	verdict Unknown, expected StaticCandidate
+tree-sitter/c	wrong_resource	Failed	verdict Unknown, expected StaticCandidate
+tree-sitter/cpp	alias	Failed	verdict Unknown, expected EstablishedUnderModel
+tree-sitter/cpp	both_arms	Failed	verdict Unknown, expected EstablishedUnderModel
+tree-sitter/cpp	distinct_join	Failed	paired controls not passed: both_arms, one_arm
+tree-sitter/cpp	dynamic_call	Failed	causes ["UnsupportedConstruct"]
+tree-sitter/cpp	failure_exits	Failed	verdict Unknown, expected EstablishedUnderModel
+tree-sitter/cpp	failure_swallowed	Failed	verdict Unknown, expected StaticCandidate
+tree-sitter/cpp	imported_check	Failed	verdict Unknown, expected EstablishedUnderModel
+tree-sitter/cpp	loader_equal	Failed	verdict Unknown, expected EstablishedUnderModel
+tree-sitter/cpp	loader_other	Failed	verdict Unknown, expected StaticCandidate
+tree-sitter/cpp	loop_rebound	Failed	paired controls not passed: rebound, stable_loop
+tree-sitter/cpp	one_arm	Failed	verdict Unknown, expected StaticCandidate
+tree-sitter/cpp	rebound	Failed	verdict Unknown, expected StaticCandidate
+tree-sitter/cpp	shadowed_check	Failed	causes ["UnsupportedConstruct"]
+tree-sitter/cpp	sql_key	Failed	verdict Unknown, expected EstablishedUnderModel
+tree-sitter/cpp	sql_nonliteral	Failed	causes ["UnsupportedConstruct"]
+tree-sitter/cpp	sql_wrong_key	Failed	verdict Unknown, expected StaticCandidate
+tree-sitter/cpp	stable_loop	Failed	verdict Unknown, expected EstablishedUnderModel
+tree-sitter/cpp	straight	Failed	verdict Unknown, expected EstablishedUnderModel
+tree-sitter/cpp	wrong_principal	Failed	verdict Unknown, expected StaticCandidate
+tree-sitter/cpp	wrong_resource	Failed	verdict Unknown, expected StaticCandidate
 tree-sitter/csharp	alias	Failed	verdict Unknown, expected EstablishedUnderModel
 tree-sitter/csharp	both_arms	Failed	verdict Unknown, expected EstablishedUnderModel
 tree-sitter/csharp	distinct_join	Failed	paired controls not passed: both_arms, one_arm
@@ -79,26 +79,26 @@ tree-sitter/csharp	stable_loop	Failed	verdict Unknown, expected EstablishedUnder
 tree-sitter/csharp	straight	Failed	verdict Unknown, expected EstablishedUnderModel
 tree-sitter/csharp	wrong_principal	Failed	verdict Unknown, expected StaticCandidate
 tree-sitter/csharp	wrong_resource	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/dart	alias	NotRun	adapter not connected to the conformance harness
-tree-sitter/dart	both_arms	NotRun	adapter not connected to the conformance harness
-tree-sitter/dart	distinct_join	NotRun	adapter not connected to the conformance harness
-tree-sitter/dart	dynamic_call	NotRun	adapter not connected to the conformance harness
-tree-sitter/dart	failure_exits	NotRun	adapter not connected to the conformance harness
-tree-sitter/dart	failure_swallowed	NotRun	adapter not connected to the conformance harness
-tree-sitter/dart	imported_check	NotRun	adapter not connected to the conformance harness
-tree-sitter/dart	loader_equal	NotRun	adapter not connected to the conformance harness
-tree-sitter/dart	loader_other	NotRun	adapter not connected to the conformance harness
-tree-sitter/dart	loop_rebound	NotRun	adapter not connected to the conformance harness
-tree-sitter/dart	one_arm	NotRun	adapter not connected to the conformance harness
-tree-sitter/dart	rebound	NotRun	adapter not connected to the conformance harness
-tree-sitter/dart	shadowed_check	NotRun	adapter not connected to the conformance harness
-tree-sitter/dart	sql_key	NotRun	adapter not connected to the conformance harness
-tree-sitter/dart	sql_nonliteral	NotRun	adapter not connected to the conformance harness
-tree-sitter/dart	sql_wrong_key	NotRun	adapter not connected to the conformance harness
-tree-sitter/dart	stable_loop	NotRun	adapter not connected to the conformance harness
-tree-sitter/dart	straight	NotRun	adapter not connected to the conformance harness
-tree-sitter/dart	wrong_principal	NotRun	adapter not connected to the conformance harness
-tree-sitter/dart	wrong_resource	NotRun	adapter not connected to the conformance harness
+tree-sitter/dart	alias	Failed	verdict Unknown, expected EstablishedUnderModel
+tree-sitter/dart	both_arms	Failed	verdict Unknown, expected EstablishedUnderModel
+tree-sitter/dart	distinct_join	Failed	paired controls not passed: both_arms, one_arm
+tree-sitter/dart	dynamic_call	Failed	causes ["UnsupportedConstruct"]
+tree-sitter/dart	failure_exits	Failed	verdict Unknown, expected EstablishedUnderModel
+tree-sitter/dart	failure_swallowed	Failed	verdict Unknown, expected StaticCandidate
+tree-sitter/dart	imported_check	Failed	verdict Unknown, expected EstablishedUnderModel
+tree-sitter/dart	loader_equal	Failed	verdict Unknown, expected EstablishedUnderModel
+tree-sitter/dart	loader_other	Failed	verdict Unknown, expected StaticCandidate
+tree-sitter/dart	loop_rebound	Failed	paired controls not passed: rebound, stable_loop
+tree-sitter/dart	one_arm	Failed	verdict Unknown, expected StaticCandidate
+tree-sitter/dart	rebound	Failed	verdict Unknown, expected StaticCandidate
+tree-sitter/dart	shadowed_check	Failed	causes ["UnsupportedConstruct"]
+tree-sitter/dart	sql_key	Failed	verdict Unknown, expected EstablishedUnderModel
+tree-sitter/dart	sql_nonliteral	Failed	causes ["UnsupportedConstruct"]
+tree-sitter/dart	sql_wrong_key	Failed	verdict Unknown, expected StaticCandidate
+tree-sitter/dart	stable_loop	Failed	verdict Unknown, expected EstablishedUnderModel
+tree-sitter/dart	straight	Failed	verdict Unknown, expected EstablishedUnderModel
+tree-sitter/dart	wrong_principal	Failed	verdict Unknown, expected StaticCandidate
+tree-sitter/dart	wrong_resource	Failed	verdict Unknown, expected StaticCandidate
 tree-sitter/elixir	alias	NotRun	adapter not connected to the conformance harness
 tree-sitter/elixir	both_arms	NotRun	adapter not connected to the conformance harness
 tree-sitter/elixir	distinct_join	NotRun	adapter not connected to the conformance harness
@@ -179,46 +179,46 @@ tree-sitter/javascript	stable_loop	Passed	proof at the bound checker
 tree-sitter/javascript	straight	Passed	proof at the bound checker
 tree-sitter/javascript	wrong_principal	Passed	definite missing-step witness
 tree-sitter/javascript	wrong_resource	Passed	definite missing-step witness
-tree-sitter/kotlin	alias	NotRun	adapter not connected to the conformance harness
-tree-sitter/kotlin	both_arms	NotRun	adapter not connected to the conformance harness
-tree-sitter/kotlin	distinct_join	NotRun	adapter not connected to the conformance harness
-tree-sitter/kotlin	dynamic_call	NotRun	adapter not connected to the conformance harness
-tree-sitter/kotlin	failure_exits	NotRun	adapter not connected to the conformance harness
-tree-sitter/kotlin	failure_swallowed	NotRun	adapter not connected to the conformance harness
-tree-sitter/kotlin	imported_check	NotRun	adapter not connected to the conformance harness
-tree-sitter/kotlin	loader_equal	NotRun	adapter not connected to the conformance harness
-tree-sitter/kotlin	loader_other	NotRun	adapter not connected to the conformance harness
-tree-sitter/kotlin	loop_rebound	NotRun	adapter not connected to the conformance harness
-tree-sitter/kotlin	one_arm	NotRun	adapter not connected to the conformance harness
-tree-sitter/kotlin	rebound	NotRun	adapter not connected to the conformance harness
-tree-sitter/kotlin	shadowed_check	NotRun	adapter not connected to the conformance harness
-tree-sitter/kotlin	sql_key	NotRun	adapter not connected to the conformance harness
-tree-sitter/kotlin	sql_nonliteral	NotRun	adapter not connected to the conformance harness
-tree-sitter/kotlin	sql_wrong_key	NotRun	adapter not connected to the conformance harness
-tree-sitter/kotlin	stable_loop	NotRun	adapter not connected to the conformance harness
-tree-sitter/kotlin	straight	NotRun	adapter not connected to the conformance harness
-tree-sitter/kotlin	wrong_principal	NotRun	adapter not connected to the conformance harness
-tree-sitter/kotlin	wrong_resource	NotRun	adapter not connected to the conformance harness
-tree-sitter/lua	alias	NotRun	adapter not connected to the conformance harness
-tree-sitter/lua	both_arms	NotRun	adapter not connected to the conformance harness
-tree-sitter/lua	distinct_join	NotRun	adapter not connected to the conformance harness
-tree-sitter/lua	dynamic_call	NotRun	adapter not connected to the conformance harness
-tree-sitter/lua	failure_exits	NotRun	adapter not connected to the conformance harness
-tree-sitter/lua	failure_swallowed	NotRun	adapter not connected to the conformance harness
-tree-sitter/lua	imported_check	NotRun	adapter not connected to the conformance harness
-tree-sitter/lua	loader_equal	NotRun	adapter not connected to the conformance harness
-tree-sitter/lua	loader_other	NotRun	adapter not connected to the conformance harness
-tree-sitter/lua	loop_rebound	NotRun	adapter not connected to the conformance harness
-tree-sitter/lua	one_arm	NotRun	adapter not connected to the conformance harness
-tree-sitter/lua	rebound	NotRun	adapter not connected to the conformance harness
-tree-sitter/lua	shadowed_check	NotRun	adapter not connected to the conformance harness
-tree-sitter/lua	sql_key	NotRun	adapter not connected to the conformance harness
-tree-sitter/lua	sql_nonliteral	NotRun	adapter not connected to the conformance harness
-tree-sitter/lua	sql_wrong_key	NotRun	adapter not connected to the conformance harness
-tree-sitter/lua	stable_loop	NotRun	adapter not connected to the conformance harness
-tree-sitter/lua	straight	NotRun	adapter not connected to the conformance harness
-tree-sitter/lua	wrong_principal	NotRun	adapter not connected to the conformance harness
-tree-sitter/lua	wrong_resource	NotRun	adapter not connected to the conformance harness
+tree-sitter/kotlin	alias	Failed	verdict Unknown, expected EstablishedUnderModel
+tree-sitter/kotlin	both_arms	Failed	verdict Unknown, expected EstablishedUnderModel
+tree-sitter/kotlin	distinct_join	Failed	paired controls not passed: both_arms, one_arm
+tree-sitter/kotlin	dynamic_call	Failed	causes ["UnsupportedConstruct"]
+tree-sitter/kotlin	failure_exits	Failed	verdict Unknown, expected EstablishedUnderModel
+tree-sitter/kotlin	failure_swallowed	Failed	verdict Unknown, expected StaticCandidate
+tree-sitter/kotlin	imported_check	Failed	verdict Unknown, expected EstablishedUnderModel
+tree-sitter/kotlin	loader_equal	Failed	verdict Unknown, expected EstablishedUnderModel
+tree-sitter/kotlin	loader_other	Failed	verdict Unknown, expected StaticCandidate
+tree-sitter/kotlin	loop_rebound	Failed	paired controls not passed: rebound, stable_loop
+tree-sitter/kotlin	one_arm	Failed	verdict Unknown, expected StaticCandidate
+tree-sitter/kotlin	rebound	Failed	verdict Unknown, expected StaticCandidate
+tree-sitter/kotlin	shadowed_check	Failed	causes ["UnsupportedConstruct"]
+tree-sitter/kotlin	sql_key	Failed	verdict Unknown, expected EstablishedUnderModel
+tree-sitter/kotlin	sql_nonliteral	Failed	causes ["UnsupportedConstruct"]
+tree-sitter/kotlin	sql_wrong_key	Failed	verdict Unknown, expected StaticCandidate
+tree-sitter/kotlin	stable_loop	Failed	verdict Unknown, expected EstablishedUnderModel
+tree-sitter/kotlin	straight	Failed	verdict Unknown, expected EstablishedUnderModel
+tree-sitter/kotlin	wrong_principal	Failed	verdict Unknown, expected StaticCandidate
+tree-sitter/kotlin	wrong_resource	Failed	verdict Unknown, expected StaticCandidate
+tree-sitter/lua	alias	Failed	verdict Unknown, expected EstablishedUnderModel
+tree-sitter/lua	both_arms	Failed	verdict Unknown, expected EstablishedUnderModel
+tree-sitter/lua	distinct_join	Failed	paired controls not passed: both_arms, one_arm
+tree-sitter/lua	dynamic_call	Failed	causes ["UnsupportedConstruct"]
+tree-sitter/lua	failure_exits	Failed	verdict Unknown, expected EstablishedUnderModel
+tree-sitter/lua	failure_swallowed	Failed	verdict Unknown, expected StaticCandidate
+tree-sitter/lua	imported_check	Failed	verdict Unknown, expected EstablishedUnderModel
+tree-sitter/lua	loader_equal	Failed	verdict Unknown, expected EstablishedUnderModel
+tree-sitter/lua	loader_other	Failed	verdict Unknown, expected StaticCandidate
+tree-sitter/lua	loop_rebound	Failed	paired controls not passed: rebound, stable_loop
+tree-sitter/lua	one_arm	Failed	verdict Unknown, expected StaticCandidate
+tree-sitter/lua	rebound	Failed	verdict Unknown, expected StaticCandidate
+tree-sitter/lua	shadowed_check	Failed	causes ["UnsupportedConstruct"]
+tree-sitter/lua	sql_key	Failed	verdict Unknown, expected EstablishedUnderModel
+tree-sitter/lua	sql_nonliteral	Failed	causes ["UnsupportedConstruct"]
+tree-sitter/lua	sql_wrong_key	Failed	verdict Unknown, expected StaticCandidate
+tree-sitter/lua	stable_loop	Failed	verdict Unknown, expected EstablishedUnderModel
+tree-sitter/lua	straight	Failed	verdict Unknown, expected EstablishedUnderModel
+tree-sitter/lua	wrong_principal	Failed	verdict Unknown, expected StaticCandidate
+tree-sitter/lua	wrong_resource	Failed	verdict Unknown, expected StaticCandidate
 tree-sitter/php	alias	Failed	verdict Unknown, expected EstablishedUnderModel
 tree-sitter/php	both_arms	Failed	verdict Unknown, expected EstablishedUnderModel
 tree-sitter/php	distinct_join	Failed	paired controls not passed: both_arms, one_arm
@@ -279,46 +279,46 @@ tree-sitter/ruby	stable_loop	Unsupported	shared route reported 0 obligations in 
 tree-sitter/ruby	straight	Failed	verdict Unknown, expected EstablishedUnderModel
 tree-sitter/ruby	wrong_principal	Failed	verdict Unknown, expected StaticCandidate
 tree-sitter/ruby	wrong_resource	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/rust	alias	NotRun	adapter not connected to the conformance harness
-tree-sitter/rust	both_arms	NotRun	adapter not connected to the conformance harness
-tree-sitter/rust	distinct_join	NotRun	adapter not connected to the conformance harness
-tree-sitter/rust	dynamic_call	NotRun	adapter not connected to the conformance harness
-tree-sitter/rust	failure_exits	NotRun	adapter not connected to the conformance harness
-tree-sitter/rust	failure_swallowed	NotRun	adapter not connected to the conformance harness
-tree-sitter/rust	imported_check	NotRun	adapter not connected to the conformance harness
-tree-sitter/rust	loader_equal	NotRun	adapter not connected to the conformance harness
-tree-sitter/rust	loader_other	NotRun	adapter not connected to the conformance harness
-tree-sitter/rust	loop_rebound	NotRun	adapter not connected to the conformance harness
-tree-sitter/rust	one_arm	NotRun	adapter not connected to the conformance harness
-tree-sitter/rust	rebound	NotRun	adapter not connected to the conformance harness
-tree-sitter/rust	shadowed_check	NotRun	adapter not connected to the conformance harness
-tree-sitter/rust	sql_key	NotRun	adapter not connected to the conformance harness
-tree-sitter/rust	sql_nonliteral	NotRun	adapter not connected to the conformance harness
-tree-sitter/rust	sql_wrong_key	NotRun	adapter not connected to the conformance harness
-tree-sitter/rust	stable_loop	NotRun	adapter not connected to the conformance harness
-tree-sitter/rust	straight	NotRun	adapter not connected to the conformance harness
-tree-sitter/rust	wrong_principal	NotRun	adapter not connected to the conformance harness
-tree-sitter/rust	wrong_resource	NotRun	adapter not connected to the conformance harness
-tree-sitter/scala	alias	NotRun	adapter not connected to the conformance harness
-tree-sitter/scala	both_arms	NotRun	adapter not connected to the conformance harness
-tree-sitter/scala	distinct_join	NotRun	adapter not connected to the conformance harness
-tree-sitter/scala	dynamic_call	NotRun	adapter not connected to the conformance harness
-tree-sitter/scala	failure_exits	NotRun	adapter not connected to the conformance harness
-tree-sitter/scala	failure_swallowed	NotRun	adapter not connected to the conformance harness
-tree-sitter/scala	imported_check	NotRun	adapter not connected to the conformance harness
-tree-sitter/scala	loader_equal	NotRun	adapter not connected to the conformance harness
-tree-sitter/scala	loader_other	NotRun	adapter not connected to the conformance harness
-tree-sitter/scala	loop_rebound	NotRun	adapter not connected to the conformance harness
-tree-sitter/scala	one_arm	NotRun	adapter not connected to the conformance harness
-tree-sitter/scala	rebound	NotRun	adapter not connected to the conformance harness
-tree-sitter/scala	shadowed_check	NotRun	adapter not connected to the conformance harness
-tree-sitter/scala	sql_key	NotRun	adapter not connected to the conformance harness
-tree-sitter/scala	sql_nonliteral	NotRun	adapter not connected to the conformance harness
-tree-sitter/scala	sql_wrong_key	NotRun	adapter not connected to the conformance harness
-tree-sitter/scala	stable_loop	NotRun	adapter not connected to the conformance harness
-tree-sitter/scala	straight	NotRun	adapter not connected to the conformance harness
-tree-sitter/scala	wrong_principal	NotRun	adapter not connected to the conformance harness
-tree-sitter/scala	wrong_resource	NotRun	adapter not connected to the conformance harness
+tree-sitter/rust	alias	Failed	verdict Unknown, expected EstablishedUnderModel
+tree-sitter/rust	both_arms	Failed	verdict Unknown, expected EstablishedUnderModel
+tree-sitter/rust	distinct_join	Failed	paired controls not passed: both_arms, one_arm
+tree-sitter/rust	dynamic_call	Failed	causes ["UnsupportedConstruct"]
+tree-sitter/rust	failure_exits	Failed	verdict Unknown, expected EstablishedUnderModel
+tree-sitter/rust	failure_swallowed	Failed	verdict Unknown, expected StaticCandidate
+tree-sitter/rust	imported_check	Failed	verdict Unknown, expected EstablishedUnderModel
+tree-sitter/rust	loader_equal	Failed	verdict Unknown, expected EstablishedUnderModel
+tree-sitter/rust	loader_other	Failed	verdict Unknown, expected StaticCandidate
+tree-sitter/rust	loop_rebound	Failed	paired controls not passed: rebound, stable_loop
+tree-sitter/rust	one_arm	Failed	verdict Unknown, expected StaticCandidate
+tree-sitter/rust	rebound	Failed	verdict Unknown, expected StaticCandidate
+tree-sitter/rust	shadowed_check	Failed	causes ["UnsupportedConstruct"]
+tree-sitter/rust	sql_key	Failed	verdict Unknown, expected EstablishedUnderModel
+tree-sitter/rust	sql_nonliteral	Failed	causes ["UnsupportedConstruct"]
+tree-sitter/rust	sql_wrong_key	Failed	verdict Unknown, expected StaticCandidate
+tree-sitter/rust	stable_loop	Failed	verdict Unknown, expected EstablishedUnderModel
+tree-sitter/rust	straight	Failed	verdict Unknown, expected EstablishedUnderModel
+tree-sitter/rust	wrong_principal	Failed	verdict Unknown, expected StaticCandidate
+tree-sitter/rust	wrong_resource	Failed	verdict Unknown, expected StaticCandidate
+tree-sitter/scala	alias	Failed	verdict Unknown, expected EstablishedUnderModel
+tree-sitter/scala	both_arms	Failed	verdict Unknown, expected EstablishedUnderModel
+tree-sitter/scala	distinct_join	Failed	paired controls not passed: both_arms, one_arm
+tree-sitter/scala	dynamic_call	Failed	causes ["UnsupportedConstruct"]
+tree-sitter/scala	failure_exits	Failed	verdict Unknown, expected EstablishedUnderModel
+tree-sitter/scala	failure_swallowed	Failed	verdict Unknown, expected StaticCandidate
+tree-sitter/scala	imported_check	Failed	verdict Unknown, expected EstablishedUnderModel
+tree-sitter/scala	loader_equal	Failed	verdict Unknown, expected EstablishedUnderModel
+tree-sitter/scala	loader_other	Failed	verdict Unknown, expected StaticCandidate
+tree-sitter/scala	loop_rebound	Failed	paired controls not passed: rebound, stable_loop
+tree-sitter/scala	one_arm	Failed	verdict Unknown, expected StaticCandidate
+tree-sitter/scala	rebound	Failed	verdict Unknown, expected StaticCandidate
+tree-sitter/scala	shadowed_check	Failed	causes ["UnsupportedConstruct"]
+tree-sitter/scala	sql_key	Failed	verdict Unknown, expected EstablishedUnderModel
+tree-sitter/scala	sql_nonliteral	Failed	causes ["UnsupportedConstruct"]
+tree-sitter/scala	sql_wrong_key	Failed	verdict Unknown, expected StaticCandidate
+tree-sitter/scala	stable_loop	Failed	verdict Unknown, expected EstablishedUnderModel
+tree-sitter/scala	straight	Failed	verdict Unknown, expected EstablishedUnderModel
+tree-sitter/scala	wrong_principal	Failed	verdict Unknown, expected StaticCandidate
+tree-sitter/scala	wrong_resource	Failed	verdict Unknown, expected StaticCandidate
 tree-sitter/swift	alias	NotRun	adapter not connected to the conformance harness
 tree-sitter/swift	both_arms	NotRun	adapter not connected to the conformance harness
 tree-sitter/swift	distinct_join	NotRun	adapter not connected to the conformance harness
@@ -400,23 +400,23 @@ oxc/typescript	straight	Passed	proof at the bound checker
 oxc/typescript	wrong_principal	Passed	definite missing-step witness
 oxc/typescript	wrong_resource	Passed	definite missing-step witness
 lane tree-sitter/bash: Passed=0 Failed=0 Unsupported=0 NotRun=20
-lane tree-sitter/c: Passed=0 Failed=0 Unsupported=0 NotRun=20
-lane tree-sitter/cpp: Passed=0 Failed=0 Unsupported=0 NotRun=20
+lane tree-sitter/c: Passed=0 Failed=20 Unsupported=0 NotRun=0
+lane tree-sitter/cpp: Passed=0 Failed=20 Unsupported=0 NotRun=0
 lane tree-sitter/csharp: Passed=0 Failed=20 Unsupported=0 NotRun=0
-lane tree-sitter/dart: Passed=0 Failed=0 Unsupported=0 NotRun=20
+lane tree-sitter/dart: Passed=0 Failed=20 Unsupported=0 NotRun=0
 lane tree-sitter/elixir: Passed=0 Failed=0 Unsupported=0 NotRun=20
 lane tree-sitter/go: Passed=0 Failed=20 Unsupported=0 NotRun=0
 lane tree-sitter/java: Passed=0 Failed=20 Unsupported=0 NotRun=0
 lane tree-sitter/javascript: Passed=20 Failed=0 Unsupported=0 NotRun=0
-lane tree-sitter/kotlin: Passed=0 Failed=0 Unsupported=0 NotRun=20
-lane tree-sitter/lua: Passed=0 Failed=0 Unsupported=0 NotRun=20
+lane tree-sitter/kotlin: Passed=0 Failed=20 Unsupported=0 NotRun=0
+lane tree-sitter/lua: Passed=0 Failed=20 Unsupported=0 NotRun=0
 lane tree-sitter/php: Passed=0 Failed=20 Unsupported=0 NotRun=0
 lane tree-sitter/python: Passed=20 Failed=0 Unsupported=0 NotRun=0
 lane tree-sitter/ruby: Passed=0 Failed=18 Unsupported=2 NotRun=0
-lane tree-sitter/rust: Passed=0 Failed=0 Unsupported=0 NotRun=20
-lane tree-sitter/scala: Passed=0 Failed=0 Unsupported=0 NotRun=20
+lane tree-sitter/rust: Passed=0 Failed=20 Unsupported=0 NotRun=0
+lane tree-sitter/scala: Passed=0 Failed=20 Unsupported=0 NotRun=0
 lane tree-sitter/swift: Passed=0 Failed=0 Unsupported=0 NotRun=20
 lane tree-sitter/tsx: Passed=20 Failed=0 Unsupported=0 NotRun=0
 lane tree-sitter/typescript: Passed=20 Failed=0 Unsupported=0 NotRun=0
 lane oxc/typescript: Passed=20 Failed=0 Unsupported=0 NotRun=0
-total 400: Passed=100 Failed=98 Unsupported=2 NotRun=200
+total 400: Passed=100 Failed=238 Unsupported=2 NotRun=60
