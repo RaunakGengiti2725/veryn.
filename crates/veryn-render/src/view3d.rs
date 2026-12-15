@@ -5,8 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 const SCRIPT: &str = include_str!("view3d/viewer.js");
 const STYLE: &str = include_str!("view3d/viewer.css");
-const SCRIPT_HASH: &str = "1pEAF+mKVMcO1q3ChGm72hnWygh2E2MT2UrFnnBOZTw=";
-const PROJECT_SCRIPT_HASH: &str = "5JHFP6TMi1rBHv7Qxo/pOHHJ1Qq/m/CtgbO9ehs4z/8=";
+const SCRIPT_HASH: &str = "5lwLQ0UBXrnXoWQ0uIyuDVelVZLpgYN5ftWNm4QdVW0=";
+const PROJECT_SCRIPT_HASH: &str = "hDemFFrjL+0LOtOKn2iAjqziwfvwzopDJszV3nE6C0k=";
 const STYLE_HASH: &str = "PHGW5U9vFor591P8oDOsH7Q9KYn5gOxqboI8eRT7FPU=";
 
 pub struct Report {
@@ -26,9 +26,29 @@ struct Mark {
     id: String,
     class: String,
     attention: bool,
+    root: Option<Value>,
 }
 
 pub fn diff(bytes: &[u8]) -> Result<Diff, String> {
+    fn root(item: &Value, side: &str) -> Result<Option<Value>, String> {
+        let slice = &item[side]["slice"];
+        if slice.is_null() {
+            return Ok(None);
+        }
+        let invalid = || format!("invalid slice on {side}");
+        if slice.as_object().map(serde_json::Map::len) != Some(3) {
+            return Err(invalid());
+        }
+        let path = slice["repo_path"].as_str().ok_or_else(invalid)?;
+        let symbol = slice["qualified_symbol"].as_str().ok_or_else(invalid)?;
+        let disambiguator = slice["disambiguator"]
+            .as_u64()
+            .and_then(|n| u32::try_from(n).ok())
+            .ok_or_else(invalid)?;
+        let text = format!("{symbol} in {path} #{disambiguator}");
+        Ok(Some(json!({"side":side,"text":line_safe(&text)})))
+    }
+
     let value: Value = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
     if value["schema"] != "veryn.diff/0" {
         return Err("expected veryn.diff/0".into());
@@ -47,6 +67,9 @@ pub fn diff(bytes: &[u8]) -> Result<Diff, String> {
         let class = item["class"]
             .as_str()
             .ok_or("expected string entry class")?;
+        // Validate both sides, even when only one can supply the label.
+        let base = root(item, "base")?;
+        let head = root(item, "head")?;
         let state = match item.get("head") {
             Some(Value::Null) => None,
             Some(head) => Some(head["state"].as_str().ok_or("expected string head state")?),
@@ -58,6 +81,7 @@ pub fn diff(bytes: &[u8]) -> Result<Diff, String> {
             id: id.into(),
             class: class.into(),
             attention,
+            root: if state.is_some() { head } else { base },
         });
     }
     // A duplicate ID must not let a gained mark hide a loss on the same path.
@@ -92,7 +116,13 @@ impl Diff {
             .iter()
             .zip(placed)
             .filter(|(_, used)| !used)
-            .map(|(m, _)| json!({"id":m.id,"class":m.class,"attention":m.attention}))
+            .map(|(m, _)| {
+                let mut row = json!({"id":m.id,"class":m.class,"attention":m.attention});
+                if let Some(root) = &m.root {
+                    row["root"] = root.clone();
+                }
+                row
+            })
             .collect()
     }
 }

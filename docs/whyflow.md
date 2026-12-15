@@ -81,6 +81,12 @@ their disambiguator (`#n`). The Check and Entrypoint filters combine.
 Hiding an obligation does not make it pass. Choose **All entrypoints** to
 clear this filter.
 
+For each diff entry without an edge in the map, the 3D view shows the
+entrypoint (slice root) and labels its source: `head` if present, otherwise
+`base`. If that side has no slice root, as with a shared-route sink or an
+older diff, the panel says `entrypoint: not recorded`. A malformed slice
+makes the diff invalid (exit `65`). The label does not change the verdict.
+
 Every report string the 3D view displays (labels, ids, states, diff marks
 and details) is shown on one line: control characters, line and paragraph
 separators and bidirectional formatting characters are shown as spaces.
