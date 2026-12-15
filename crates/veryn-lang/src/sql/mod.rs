@@ -33,6 +33,8 @@ pub enum Error {
 pub struct Parsed {
     kind: Kind,
     table: Vec<String>,
+    // The tables a SELECT joins onto its primary table, in written order.
+    joined: Vec<Vec<String>>,
     slots: usize,
     // Keep *all* top-level column equalities, including those with a
     // non-marker counterpart. Policy supplies the key only after discovery.
@@ -47,6 +49,12 @@ impl Parsed {
     /// Exact unquoted components, in written order.
     pub fn table(&self) -> &[String] {
         &self.table
+    }
+
+    /// Exact unquoted components of every joined table, in written order.
+    /// Empty unless the statement is a SELECT with admitted joins.
+    pub fn joined(&self) -> &[Vec<String>] {
+        &self.joined
     }
 
     /// Required parameter count after successful extraction. Includes SET,
