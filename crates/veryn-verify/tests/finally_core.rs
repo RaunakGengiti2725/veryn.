@@ -598,6 +598,7 @@ fn sink(f: &FunctionIr, name: &str) -> Sink {
             index: 0,
             field: None,
         },
+        opaque_sql: false,
     }
 }
 

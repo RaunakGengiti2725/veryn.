@@ -640,6 +640,7 @@ fn hand_built_ir_near_miss_uses_the_live_guard_site() {
             index: 0,
             field: None,
         },
+        opaque_sql: false,
     };
     let check = compile::check(
         &f,

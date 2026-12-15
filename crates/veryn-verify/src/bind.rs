@@ -311,6 +311,7 @@ impl<'a> Scope<'a> {
                         index: *index,
                         field: field.clone(),
                     },
+                    opaque_sql: false,
                 };
                 return self.check(function, &sink, None);
             }
@@ -644,6 +645,7 @@ impl Scope<'_> {
                 action: helper.action.clone(),
                 principal: principal.clone(),
                 resource: resource(lifted),
+                opaque_sql: helper.opaque_sql,
             };
             return compile::check_lifted(
                 function,

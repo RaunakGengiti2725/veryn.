@@ -83,9 +83,9 @@ pub fn parse(dialect: Dialect, text: &str) -> Result<Parsed, Error> {
     } else {
         markers.and_then(|m| extract::equalities(statement, &table, alias, &joins, m))
     };
-    let (equalities, plain) = match checked {
-        Ok((pairs, plain)) => (Ok(pairs), plain),
-        Err(error) => (Err(error), false),
+    let (equalities, plain, opaque) = match checked {
+        Ok((pairs, plain, opaque)) => (Ok(pairs), plain, opaque),
+        Err(error) => (Err(error), false, false),
     };
     Ok(Parsed {
         kind,
@@ -94,6 +94,7 @@ pub fn parse(dialect: Dialect, text: &str) -> Result<Parsed, Error> {
         slots,
         equalities,
         plain,
+        opaque,
     })
 }
 
