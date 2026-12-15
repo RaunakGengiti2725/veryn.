@@ -192,9 +192,6 @@ impl Svg {
 pub fn svg(bytes: &[u8]) -> Result<Svg, String> {
     let report: Value = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
     if report["schema"] == "veryn.analysis/1" {
-        if report.get("shared").is_some() {
-            return Err("the SVG view does not support shared route reports".into());
-        }
         let project = crate::view3d::project_report(&report)?;
         return finish(project.graph, project.summary.as_deref());
     }
