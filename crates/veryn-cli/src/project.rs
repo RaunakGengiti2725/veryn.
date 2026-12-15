@@ -160,15 +160,7 @@ pub fn render(report: &ProjectReport, editor: bool) -> String {
 }
 
 fn subtotal(out: &mut String, deep: &veryn_core::report::Report) {
-    // The legacy summary escapes controls but not Unicode separators or bidi marks.
-    for ch in summary::render(deep).chars() {
-        if matches!(ch, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{206f}')
-        {
-            out.extend(ch.escape_unicode());
-        } else {
-            out.push(ch);
-        }
-    }
+    out.push_str(&summary::render(deep));
 }
 
 #[test]

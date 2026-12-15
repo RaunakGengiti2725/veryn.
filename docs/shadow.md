@@ -4,6 +4,7 @@ Run `veryn shadow` on your team's saved pull requests to see where veryn
 and your current review bot flagged the same lines. The tally compares
 locations only. It cannot tell you whether two reviewers found the same
 problem or whether either was right.
+The summary escapes Unicode line separators and bidirectional formatting marks in pull request names and bot logins.
 
 ```text
 usage: veryn shadow <dir> --bot <login> [--format <summary|json>]
