@@ -17,6 +17,7 @@ pub mod cold;
 pub mod interproc;
 pub mod perm;
 pub mod policy;
+pub mod refactor;
 pub mod resolution;
 
 #[cfg(test)]
