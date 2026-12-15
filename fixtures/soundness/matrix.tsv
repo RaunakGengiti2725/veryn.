@@ -1327,172 +1327,172 @@ tree-sitter/java	wrong_resource_c5	NotRun	no idiomatic cases bound for this gram
 tree-sitter/java	wrong_resource_c6	NotRun	no idiomatic cases bound for this grammar
 tree-sitter/java	wrong_resource_c7	NotRun	no idiomatic cases bound for this grammar
 tree-sitter/java	wrong_resource_c8	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	alias_c0	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	alias_c1	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	alias_c2	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	alias_c3	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	alias_c4	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	alias_c5	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	alias_c6	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	alias_c7	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	alias_c8	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	both_arms_c0	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	both_arms_c1	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	both_arms_c2	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	both_arms_c3	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	both_arms_c4	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	both_arms_c5	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	both_arms_c6	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	both_arms_c7	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	both_arms_c8	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	distinct_join_c0	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	distinct_join_c1	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	distinct_join_c2	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	distinct_join_c3	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	distinct_join_c5	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	distinct_join_c6	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	distinct_join_c7	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	distinct_join_c8	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	dynamic_call_c0	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	dynamic_call_c1	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	dynamic_call_c2	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	dynamic_call_c3	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	dynamic_call_c4	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	dynamic_call_c5	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	dynamic_call_c7	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	dynamic_call_c8	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	failure_exits_c0	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	failure_exits_c1	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	failure_exits_c2	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	failure_exits_c3	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	failure_exits_c4	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	failure_exits_c5	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	failure_exits_c6	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	failure_exits_c7	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	failure_exits_c8	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	failure_swallowed_c0	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	failure_swallowed_c1	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	failure_swallowed_c2	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	failure_swallowed_c3	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	failure_swallowed_c4	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	failure_swallowed_c5	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	failure_swallowed_c6	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	failure_swallowed_c7	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	failure_swallowed_c8	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	imported_check_c0	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	imported_check_c1	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	imported_check_c2	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	imported_check_c3	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	imported_check_c4	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	imported_check_c5	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	imported_check_c7	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	imported_check_c8	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	loader_equal_c0	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	loader_equal_c1	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	loader_equal_c2	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	loader_equal_c3	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	loader_equal_c5	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	loader_equal_c6	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	loader_equal_c7	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	loader_equal_c8	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	loader_other_c0	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	loader_other_c1	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	loader_other_c2	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	loader_other_c3	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	loader_other_c5	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	loader_other_c6	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	loader_other_c7	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	loader_other_c8	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	loop_rebound_c0	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	loop_rebound_c1	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	loop_rebound_c2	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	loop_rebound_c3	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	loop_rebound_c4	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	loop_rebound_c6	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	loop_rebound_c7	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	loop_rebound_c8	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	one_arm_c0	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	one_arm_c1	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	one_arm_c2	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	one_arm_c3	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	one_arm_c4	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	one_arm_c5	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	one_arm_c6	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	one_arm_c7	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	one_arm_c8	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	rebound_c0	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	rebound_c1	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	rebound_c2	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	rebound_c3	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	rebound_c4	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	rebound_c5	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	rebound_c6	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	rebound_c7	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	rebound_c8	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	shadowed_check_c0	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	shadowed_check_c1	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	shadowed_check_c2	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	shadowed_check_c3	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	shadowed_check_c4	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	shadowed_check_c5	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	shadowed_check_c7	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	shadowed_check_c8	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	sql_key_c0	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	sql_key_c1	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	sql_key_c2	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	sql_key_c3	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	sql_key_c5	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	sql_key_c6	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	sql_key_c7	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	sql_key_c8	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	sql_nonliteral_c0	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	sql_nonliteral_c1	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	sql_nonliteral_c2	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	sql_nonliteral_c3	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	sql_nonliteral_c5	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	sql_nonliteral_c6	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	sql_nonliteral_c7	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	sql_nonliteral_c8	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	sql_wrong_key_c0	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	sql_wrong_key_c1	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	sql_wrong_key_c2	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	sql_wrong_key_c3	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	sql_wrong_key_c5	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	sql_wrong_key_c6	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	sql_wrong_key_c7	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	sql_wrong_key_c8	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	stable_loop_c0	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	stable_loop_c1	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	stable_loop_c2	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	stable_loop_c3	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	stable_loop_c4	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	stable_loop_c7	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	stable_loop_c8	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	straight_c0	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	straight_c1	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	straight_c2	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	straight_c3	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	straight_c4	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	straight_c7	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	straight_c8	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	wrong_principal_c0	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	wrong_principal_c1	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	wrong_principal_c2	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	wrong_principal_c3	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	wrong_principal_c4	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	wrong_principal_c5	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	wrong_principal_c6	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	wrong_principal_c7	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	wrong_principal_c8	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	wrong_resource_c0	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	wrong_resource_c1	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	wrong_resource_c2	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	wrong_resource_c3	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	wrong_resource_c4	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	wrong_resource_c5	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	wrong_resource_c6	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	wrong_resource_c7	NotRun	no idiomatic cases bound for this grammar
-tree-sitter/javascript	wrong_resource_c8	NotRun	no idiomatic cases bound for this grammar
+tree-sitter/javascript	alias_c0	Passed	proof at the bound checker
+tree-sitter/javascript	alias_c1	Passed	proof at the bound checker
+tree-sitter/javascript	alias_c2	Passed	proof at the bound checker
+tree-sitter/javascript	alias_c3	Passed	proof at the bound checker
+tree-sitter/javascript	alias_c4	Passed	proof at the bound checker
+tree-sitter/javascript	alias_c5	Passed	proof at the bound checker
+tree-sitter/javascript	alias_c6	Passed	proof at the bound checker
+tree-sitter/javascript	alias_c7	Passed	proof at the bound checker
+tree-sitter/javascript	alias_c8	Passed	proof at the bound checker
+tree-sitter/javascript	both_arms_c0	Passed	proof at the bound checker
+tree-sitter/javascript	both_arms_c1	Passed	proof at the bound checker
+tree-sitter/javascript	both_arms_c2	Passed	proof at the bound checker
+tree-sitter/javascript	both_arms_c3	Passed	proof at the bound checker
+tree-sitter/javascript	both_arms_c4	Passed	proof at the bound checker
+tree-sitter/javascript	both_arms_c5	Passed	proof at the bound checker
+tree-sitter/javascript	both_arms_c6	Passed	proof at the bound checker
+tree-sitter/javascript	both_arms_c7	Passed	proof at the bound checker
+tree-sitter/javascript	both_arms_c8	Passed	proof at the bound checker
+tree-sitter/javascript	distinct_join_c0	Passed	exact causes
+tree-sitter/javascript	distinct_join_c1	Passed	exact causes
+tree-sitter/javascript	distinct_join_c2	Passed	exact causes
+tree-sitter/javascript	distinct_join_c3	Passed	exact causes
+tree-sitter/javascript	distinct_join_c5	Passed	exact causes
+tree-sitter/javascript	distinct_join_c6	Passed	exact causes
+tree-sitter/javascript	distinct_join_c7	Passed	exact causes
+tree-sitter/javascript	distinct_join_c8	Passed	exact causes
+tree-sitter/javascript	dynamic_call_c0	Passed	exact causes
+tree-sitter/javascript	dynamic_call_c1	Passed	exact causes
+tree-sitter/javascript	dynamic_call_c2	Passed	exact causes
+tree-sitter/javascript	dynamic_call_c3	Passed	exact causes
+tree-sitter/javascript	dynamic_call_c4	Passed	exact causes
+tree-sitter/javascript	dynamic_call_c5	Failed	causes ["DynamicCall", "UnsupportedConstruct"]
+tree-sitter/javascript	dynamic_call_c7	Passed	exact causes
+tree-sitter/javascript	dynamic_call_c8	Passed	exact causes
+tree-sitter/javascript	failure_exits_c0	Passed	proof at the bound checker
+tree-sitter/javascript	failure_exits_c1	Passed	proof at the bound checker
+tree-sitter/javascript	failure_exits_c2	Passed	proof at the bound checker
+tree-sitter/javascript	failure_exits_c3	Passed	proof at the bound checker
+tree-sitter/javascript	failure_exits_c4	Passed	proof at the bound checker
+tree-sitter/javascript	failure_exits_c5	Passed	proof at the bound checker
+tree-sitter/javascript	failure_exits_c6	Passed	proof at the bound checker
+tree-sitter/javascript	failure_exits_c7	Passed	proof at the bound checker
+tree-sitter/javascript	failure_exits_c8	Passed	proof at the bound checker
+tree-sitter/javascript	failure_swallowed_c0	Passed	definite missing-step witness
+tree-sitter/javascript	failure_swallowed_c1	Passed	definite missing-step witness
+tree-sitter/javascript	failure_swallowed_c2	Passed	definite missing-step witness
+tree-sitter/javascript	failure_swallowed_c3	Passed	definite missing-step witness
+tree-sitter/javascript	failure_swallowed_c4	Passed	definite missing-step witness
+tree-sitter/javascript	failure_swallowed_c5	Passed	definite missing-step witness
+tree-sitter/javascript	failure_swallowed_c6	Passed	definite missing-step witness
+tree-sitter/javascript	failure_swallowed_c7	Passed	definite missing-step witness
+tree-sitter/javascript	failure_swallowed_c8	Passed	definite missing-step witness
+tree-sitter/javascript	imported_check_c0	Passed	proof at the bound checker
+tree-sitter/javascript	imported_check_c1	Passed	proof at the bound checker
+tree-sitter/javascript	imported_check_c2	Passed	proof at the bound checker
+tree-sitter/javascript	imported_check_c3	Passed	proof at the bound checker
+tree-sitter/javascript	imported_check_c4	Passed	proof at the bound checker
+tree-sitter/javascript	imported_check_c5	Failed	paired controls not passed: shadowed_check_c5
+tree-sitter/javascript	imported_check_c7	Passed	proof at the bound checker
+tree-sitter/javascript	imported_check_c8	Passed	proof at the bound checker
+tree-sitter/javascript	loader_equal_c0	Passed	proof at the bound checker
+tree-sitter/javascript	loader_equal_c1	Passed	proof at the bound checker
+tree-sitter/javascript	loader_equal_c2	Passed	proof at the bound checker
+tree-sitter/javascript	loader_equal_c3	Passed	proof at the bound checker
+tree-sitter/javascript	loader_equal_c5	Failed	verdict Unknown, expected EstablishedUnderModel
+tree-sitter/javascript	loader_equal_c6	Passed	proof at the bound checker
+tree-sitter/javascript	loader_equal_c7	Passed	proof at the bound checker
+tree-sitter/javascript	loader_equal_c8	Passed	proof at the bound checker
+tree-sitter/javascript	loader_other_c0	Passed	definite missing-step witness
+tree-sitter/javascript	loader_other_c1	Passed	definite missing-step witness
+tree-sitter/javascript	loader_other_c2	Passed	definite missing-step witness
+tree-sitter/javascript	loader_other_c3	Passed	definite missing-step witness
+tree-sitter/javascript	loader_other_c5	Failed	verdict Unknown, expected StaticCandidate
+tree-sitter/javascript	loader_other_c6	Passed	definite missing-step witness
+tree-sitter/javascript	loader_other_c7	Passed	definite missing-step witness
+tree-sitter/javascript	loader_other_c8	Passed	definite missing-step witness
+tree-sitter/javascript	loop_rebound_c0	Passed	exact causes
+tree-sitter/javascript	loop_rebound_c1	Passed	exact causes
+tree-sitter/javascript	loop_rebound_c2	Passed	exact causes
+tree-sitter/javascript	loop_rebound_c3	Passed	exact causes
+tree-sitter/javascript	loop_rebound_c4	Passed	exact causes
+tree-sitter/javascript	loop_rebound_c6	Failed	paired controls not passed: imported_check_c5 (round 2)
+tree-sitter/javascript	loop_rebound_c7	Passed	exact causes
+tree-sitter/javascript	loop_rebound_c8	Passed	exact causes
+tree-sitter/javascript	one_arm_c0	Passed	definite missing-step witness
+tree-sitter/javascript	one_arm_c1	Passed	definite missing-step witness
+tree-sitter/javascript	one_arm_c2	Passed	definite missing-step witness
+tree-sitter/javascript	one_arm_c3	Passed	definite missing-step witness
+tree-sitter/javascript	one_arm_c4	Passed	definite missing-step witness
+tree-sitter/javascript	one_arm_c5	Passed	definite missing-step witness
+tree-sitter/javascript	one_arm_c6	Passed	definite missing-step witness
+tree-sitter/javascript	one_arm_c7	Passed	definite missing-step witness
+tree-sitter/javascript	one_arm_c8	Passed	definite missing-step witness
+tree-sitter/javascript	rebound_c0	Passed	definite missing-step witness
+tree-sitter/javascript	rebound_c1	Passed	definite missing-step witness
+tree-sitter/javascript	rebound_c2	Passed	definite missing-step witness
+tree-sitter/javascript	rebound_c3	Passed	definite missing-step witness
+tree-sitter/javascript	rebound_c4	Passed	definite missing-step witness
+tree-sitter/javascript	rebound_c5	Passed	definite missing-step witness
+tree-sitter/javascript	rebound_c6	Passed	definite missing-step witness
+tree-sitter/javascript	rebound_c7	Passed	definite missing-step witness
+tree-sitter/javascript	rebound_c8	Passed	definite missing-step witness
+tree-sitter/javascript	shadowed_check_c0	Passed	exact causes
+tree-sitter/javascript	shadowed_check_c1	Passed	exact causes
+tree-sitter/javascript	shadowed_check_c2	Passed	exact causes
+tree-sitter/javascript	shadowed_check_c3	Passed	exact causes
+tree-sitter/javascript	shadowed_check_c4	Passed	exact causes
+tree-sitter/javascript	shadowed_check_c5	Failed	causes ["DynamicCall", "UnsupportedConstruct"]
+tree-sitter/javascript	shadowed_check_c7	Passed	exact causes
+tree-sitter/javascript	shadowed_check_c8	Passed	exact causes
+tree-sitter/javascript	sql_key_c0	Passed	proof at the bound checker
+tree-sitter/javascript	sql_key_c1	Passed	proof at the bound checker
+tree-sitter/javascript	sql_key_c2	Passed	proof at the bound checker
+tree-sitter/javascript	sql_key_c3	Passed	proof at the bound checker
+tree-sitter/javascript	sql_key_c5	Failed	paired controls not passed: sql_wrong_key_c5
+tree-sitter/javascript	sql_key_c6	Passed	proof at the bound checker
+tree-sitter/javascript	sql_key_c7	Passed	proof at the bound checker
+tree-sitter/javascript	sql_key_c8	Passed	proof at the bound checker
+tree-sitter/javascript	sql_nonliteral_c0	Passed	exact causes
+tree-sitter/javascript	sql_nonliteral_c1	Passed	exact causes
+tree-sitter/javascript	sql_nonliteral_c2	Passed	exact causes
+tree-sitter/javascript	sql_nonliteral_c3	Passed	exact causes
+tree-sitter/javascript	sql_nonliteral_c5	Failed	paired controls not passed: sql_wrong_key_c5
+tree-sitter/javascript	sql_nonliteral_c6	Passed	exact causes
+tree-sitter/javascript	sql_nonliteral_c7	Passed	exact causes
+tree-sitter/javascript	sql_nonliteral_c8	Passed	exact causes
+tree-sitter/javascript	sql_wrong_key_c0	Passed	definite missing-step witness
+tree-sitter/javascript	sql_wrong_key_c1	Passed	definite missing-step witness
+tree-sitter/javascript	sql_wrong_key_c2	Passed	definite missing-step witness
+tree-sitter/javascript	sql_wrong_key_c3	Passed	definite missing-step witness
+tree-sitter/javascript	sql_wrong_key_c5	Failed	verdict Unknown, expected StaticCandidate
+tree-sitter/javascript	sql_wrong_key_c6	Passed	definite missing-step witness
+tree-sitter/javascript	sql_wrong_key_c7	Passed	definite missing-step witness
+tree-sitter/javascript	sql_wrong_key_c8	Passed	definite missing-step witness
+tree-sitter/javascript	stable_loop_c0	Passed	proof at the bound checker
+tree-sitter/javascript	stable_loop_c1	Passed	proof at the bound checker
+tree-sitter/javascript	stable_loop_c2	Passed	proof at the bound checker
+tree-sitter/javascript	stable_loop_c3	Passed	proof at the bound checker
+tree-sitter/javascript	stable_loop_c4	Passed	proof at the bound checker
+tree-sitter/javascript	stable_loop_c7	Passed	proof at the bound checker
+tree-sitter/javascript	stable_loop_c8	Passed	proof at the bound checker
+tree-sitter/javascript	straight_c0	Passed	proof at the bound checker
+tree-sitter/javascript	straight_c1	Passed	proof at the bound checker
+tree-sitter/javascript	straight_c2	Passed	proof at the bound checker
+tree-sitter/javascript	straight_c3	Passed	proof at the bound checker
+tree-sitter/javascript	straight_c4	Passed	proof at the bound checker
+tree-sitter/javascript	straight_c7	Passed	proof at the bound checker
+tree-sitter/javascript	straight_c8	Passed	proof at the bound checker
+tree-sitter/javascript	wrong_principal_c0	Passed	definite missing-step witness
+tree-sitter/javascript	wrong_principal_c1	Passed	definite missing-step witness
+tree-sitter/javascript	wrong_principal_c2	Passed	definite missing-step witness
+tree-sitter/javascript	wrong_principal_c3	Passed	definite missing-step witness
+tree-sitter/javascript	wrong_principal_c4	Passed	definite missing-step witness
+tree-sitter/javascript	wrong_principal_c5	Passed	definite missing-step witness
+tree-sitter/javascript	wrong_principal_c6	Passed	definite missing-step witness
+tree-sitter/javascript	wrong_principal_c7	Passed	definite missing-step witness
+tree-sitter/javascript	wrong_principal_c8	Passed	definite missing-step witness
+tree-sitter/javascript	wrong_resource_c0	Passed	definite missing-step witness
+tree-sitter/javascript	wrong_resource_c1	Passed	definite missing-step witness
+tree-sitter/javascript	wrong_resource_c2	Passed	definite missing-step witness
+tree-sitter/javascript	wrong_resource_c3	Passed	definite missing-step witness
+tree-sitter/javascript	wrong_resource_c4	Passed	definite missing-step witness
+tree-sitter/javascript	wrong_resource_c5	Passed	definite missing-step witness
+tree-sitter/javascript	wrong_resource_c6	Passed	definite missing-step witness
+tree-sitter/javascript	wrong_resource_c7	Passed	definite missing-step witness
+tree-sitter/javascript	wrong_resource_c8	Passed	definite missing-step witness
 tree-sitter/kotlin	alias_c0	NotRun	no idiomatic cases bound for this grammar
 tree-sitter/kotlin	alias_c1	NotRun	no idiomatic cases bound for this grammar
 tree-sitter/kotlin	alias_c2	NotRun	no idiomatic cases bound for this grammar
@@ -3327,7 +3327,7 @@ lane tree-sitter/dart: Passed=0 Failed=0 Unsupported=0 NotRun=166
 lane tree-sitter/elixir: Passed=0 Failed=0 Unsupported=0 NotRun=166
 lane tree-sitter/go: Passed=0 Failed=0 Unsupported=0 NotRun=166
 lane tree-sitter/java: Passed=0 Failed=0 Unsupported=0 NotRun=166
-lane tree-sitter/javascript: Passed=0 Failed=0 Unsupported=0 NotRun=166
+lane tree-sitter/javascript: Passed=157 Failed=9 Unsupported=0 NotRun=0
 lane tree-sitter/kotlin: Passed=0 Failed=0 Unsupported=0 NotRun=166
 lane tree-sitter/lua: Passed=0 Failed=0 Unsupported=0 NotRun=166
 lane tree-sitter/php: Passed=0 Failed=0 Unsupported=0 NotRun=166
@@ -3339,4 +3339,4 @@ lane tree-sitter/swift: Passed=0 Failed=0 Unsupported=0 NotRun=166
 lane tree-sitter/tsx: Passed=157 Failed=9 Unsupported=0 NotRun=0
 lane tree-sitter/typescript: Passed=157 Failed=9 Unsupported=0 NotRun=0
 lane oxc/typescript: Passed=157 Failed=9 Unsupported=0 NotRun=0
-total 3320: Passed=471 Failed=27 Unsupported=0 NotRun=2822
+total 3320: Passed=628 Failed=36 Unsupported=0 NotRun=2656
