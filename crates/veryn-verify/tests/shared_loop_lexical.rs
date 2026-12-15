@@ -71,6 +71,13 @@ resource = "arg:0"
         let [finding] = report.obligations.as_slice() else {
             panic!("{grammar:?} expected one sink for {body}")
         };
+        // Where JavaScript has a gap, the gap is the only cause.
+        let expected = match (grammar, js_gap) {
+            (Javascript, Some(_)) if expected == TaskState::Unknown(vec![OpaqueCall]) => {
+                TaskState::Unknown(vec![UnsupportedConstruct])
+            }
+            _ => expected.clone(),
+        };
         assert_eq!(finding.task.state, expected, "{grammar:?} {body}");
     }
 }
@@ -217,14 +224,15 @@ fn outer_binding_unchanged_after_loop() {
 
 #[test]
 fn loop_const_copy_does_not_carry_a_later_guard() {
+    // `load` is given a parameter, so it may change `doc` as well.
     check(
         "requirePublisher(user, doc); let prev = doc; for (const c of cs) { const a = load(c); if (cond) { prev = a; } else { requirePublisher(user, a); publish(prev); } }",
-        TaskState::Unknown(vec![UnsupportedConstruct]),
+        TaskState::Unknown(vec![OpaqueCall]),
         committed,
     );
     check_with_js(
         "requirePublisher(user, doc); let prev = doc; while (cond) { const a = load(cs); if (cs.flag) { prev = a; } else { requirePublisher(user, a); publish(prev); } }",
-        TaskState::Unknown(vec![UnsupportedConstruct]),
+        TaskState::Unknown(vec![OpaqueCall]),
         committed,
         Some("while_statement"),
     );

@@ -20,13 +20,15 @@ use veryn_verify::cold;
 
 // Expected verdict for each publish sink, in source order:
 // E = Resolved(EstablishedUnderModel), S = Resolved(StaticCandidate),
-// G = a located gap whose causes are exactly {UnsupportedConstruct}.
+// G = a located gap whose causes are exactly {UnsupportedConstruct},
+// DynamicCall and OpaqueCall = Unknown with exactly that cause.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum V {
     E,
     S,
     G,
     DynamicCall,
+    OpaqueCall,
 }
 
 // The guard kind the policy declares for requirePublisher.
@@ -43,7 +45,7 @@ enum K {
 // Candidate = every obligation is StaticCandidate (the shared route gaps);
 // Proves = every obligation is EstablishedUnderModel (the shared route gaps);
 // Unknown = every obligation is Unknown (the Oxc route stops at a finalizer
-// or at a deferred construct).
+// or at a deferred construct, or a caller object was given away).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Ox {
     Same,
@@ -356,13 +358,16 @@ const ROWS: &[Row] = &[
         &[V::S],
         Ox::Same,
     ),
+    // N10 and N11: the guard's result may be the object it was given, and `then`
+    // is unknown code that receives it, whatever `k` is. N1 is the twin without
+    // the call, and it stays a StaticCandidate.
     (
         "N10 then_not_awaited",
         K::AsyncThrows,
         Some("requirePublisher(user, doc).then(k); publish(doc);"),
         Some("require_publisher(user, doc).then(k)\npublish(doc)"),
-        &[V::S],
-        &[V::S],
+        &[V::OpaqueCall],
+        &[V::OpaqueCall],
         Ox::Same,
     ),
     (
@@ -370,10 +375,12 @@ const ROWS: &[Row] = &[
         K::AsyncThrows,
         Some("await requirePublisher(user, doc).then(k); publish(doc);"),
         Some("await require_publisher(user, doc).then(k)\npublish(doc)"),
-        &[V::S],
-        &[V::S],
+        &[V::OpaqueCall],
+        &[V::OpaqueCall],
         Ox::Same,
     ),
+    // On the Oxc route the global `Promise` and the guard's result may both be
+    // caller objects, and the unknown `all` receives them.
     (
         "N12 combinator",
         K::AsyncThrows,
@@ -381,7 +388,7 @@ const ROWS: &[Row] = &[
         Some("await asyncio.gather(require_publisher(user, doc))\npublish(doc)"),
         &[V::G],
         &[V::G],
-        Ox::Candidate,
+        Ox::Unknown,
     ),
     (
         "N13 conditional_await",
@@ -836,6 +843,79 @@ const CANDIDATE: TaskState = TaskState::Resolved(ResolvedClass::StaticCandidate)
 // The trigger policy's Publisher predicate: an await kills the fact.
 const TRIGGER: &str = "[[predicate]]\nname = \"Publisher\"\ninvalidated_by = [\"alias_mutation\", \"await\", \"field_write\"]\n";
 
+// `k` is a parameter of `run`, so calling it or awaiting what it returns gives
+// a caller object away, and through it any other parameter may change. The
+// rows below change their verdict for that reason only. In the two tables `k`
+// is an imported function for them, which is given no caller object. Here the
+// same bodies run with `k` as a parameter: label, trigger policy, TS and TSX
+// verdicts, Python verdicts.
+type Given = (&'static str, bool, &'static [V], &'static [V]);
+const GIVEN: &[Given] = &[
+    ("C7", false, &[V::DynamicCall], &[V::DynamicCall]),
+    ("C8", false, &[V::DynamicCall], &[V::DynamicCall]),
+    ("C10", false, &[V::DynamicCall], &[V::DynamicCall]),
+    (
+        "C14",
+        false,
+        &[V::E, V::DynamicCall],
+        &[V::E, V::DynamicCall],
+    ),
+    ("N3", false, &[V::DynamicCall], &[V::DynamicCall]),
+    ("N14", false, &[V::DynamicCall], &[V::G]),
+    ("N16", false, &[V::DynamicCall], &[V::DynamicCall]),
+    ("N18", false, &[V::DynamicCall], &[V::DynamicCall]),
+    ("N20", false, &[V::DynamicCall], &[V::DynamicCall]),
+    ("N21", false, &[V::DynamicCall], &[V::DynamicCall]),
+    ("N24", false, &[V::DynamicCall], &[V::DynamicCall]),
+    ("N27", false, &[V::DynamicCall], &[V::DynamicCall]),
+    ("N28", false, &[V::DynamicCall], &[V::DynamicCall]),
+    ("F1", false, &[V::DynamicCall], &[V::DynamicCall]),
+    ("F2", false, &[V::DynamicCall], &[V::DynamicCall]),
+    ("F3", false, &[V::DynamicCall], &[V::DynamicCall]),
+    ("F5", false, &[V::DynamicCall], &[V::DynamicCall]),
+    ("F6", false, &[V::DynamicCall], &[V::DynamicCall]),
+    ("W2", false, &[V::DynamicCall], &[V::DynamicCall]),
+    ("W2", true, &[V::DynamicCall], &[V::DynamicCall]),
+    ("W3", false, &[V::DynamicCall], &[V::DynamicCall]),
+    ("W3", true, &[V::DynamicCall], &[V::DynamicCall]),
+    ("W4", false, &[V::DynamicCall], &[V::DynamicCall]),
+    ("W4", true, &[V::DynamicCall], &[V::DynamicCall]),
+    ("W5", false, &[V::DynamicCall], &[V::DynamicCall]),
+    ("W5", true, &[V::DynamicCall], &[V::DynamicCall]),
+    ("W6", false, &[V::DynamicCall], &[V::DynamicCall]),
+    ("W6", true, &[V::DynamicCall], &[V::DynamicCall]),
+    ("W8", false, &[V::DynamicCall], &[V::DynamicCall]),
+    ("W8", true, &[V::DynamicCall], &[V::DynamicCall]),
+    ("W9", false, &[V::DynamicCall], &[V::DynamicCall]),
+    ("W9", true, &[V::DynamicCall], &[V::DynamicCall]),
+];
+
+fn is_given(label: &str) -> bool {
+    GIVEN.iter().any(|row| row.0 == label)
+}
+
+/// The same source with `k` imported instead of passed by the caller. The
+/// import shares a line with another one, so every location stays the same.
+fn with_imported_k(source: &str) -> String {
+    let mut text = source.to_owned();
+    for (from, to) in [
+        ("doc, x, k)", "doc, x)"),
+        (
+            "import { publish } from \"./store\";",
+            "import { publish } from \"./store\"; import { k } from \"./helpers\";",
+        ),
+        (
+            "from docflow.store import publish\n",
+            "from docflow.store import publish; from docflow.helpers import k\n",
+        ),
+    ] {
+        text = text.replace(from, to);
+    }
+    assert!(!text.contains("x, k)"));
+    assert!(text.contains("import { k } from") || text.contains("helpers import k\n"));
+    text
+}
+
 /// The label of a row: the first word of its name.
 fn label(name: &str) -> &str {
     name.split(' ').next().expect("a row name has a label")
@@ -913,6 +993,11 @@ fn row_cell(row: &Row, g: Grammar) -> Cell {
     } else {
         (ts_source(ts.expect("every row has a TS body")), want_ts)
     };
+    let source = if is_given(label(name)) {
+        with_imported_k(&source)
+    } else {
+        source
+    };
     Cell {
         label: label(name),
         g,
@@ -929,6 +1014,11 @@ fn trigger_cell(row: &TriggerRow, g: Grammar, trigger: bool) -> Cell {
         py_source(py)
     } else {
         ts_source(ts)
+    };
+    let source = if is_given(label(name)) {
+        with_imported_k(&source)
+    } else {
+        source
     };
     Cell {
         label: label(name),
@@ -1045,23 +1135,20 @@ fn check(cell: &Cell, r: &Run) {
                     assert!(body.fact_origins.is_empty(), "{at}: fact origins");
                 }
             }
-            V::DynamicCall => {
+            V::DynamicCall | V::OpaqueCall => {
+                let cause = if *v == V::DynamicCall {
+                    UnknownCause::DynamicCall
+                } else {
+                    UnknownCause::OpaqueCall
+                };
                 let Outcome::Checked { task, .. } = o else {
                     panic!("{at}: expected Checked, got {o:?}");
                 };
-                assert_eq!(
-                    task.state,
-                    TaskState::Unknown(vec![UnknownCause::DynamicCall]),
-                    "{at}"
-                );
+                assert_eq!(task.state, TaskState::Unknown(vec![cause]), "{at}");
                 let log = task.ledger.evidence_log().collect::<Vec<_>>();
                 assert_eq!(log.len(), 1, "{at}");
                 let body = log[0].body();
-                assert_eq!(
-                    body.unknown_causes,
-                    BTreeSet::from([UnknownCause::DynamicCall]),
-                    "{at}"
-                );
+                assert_eq!(body.unknown_causes, BTreeSet::from([cause]), "{at}");
                 assert!(
                     body.path_witness.is_none() && body.fact_origins.is_empty(),
                     "{at}"
@@ -1328,6 +1415,7 @@ fn ox_holds(rel: Ox, ts: &[V], ox: &[TaskState]) -> bool {
                     V::E => *s == EUM,
                     V::S => *s == CANDIDATE,
                     V::DynamicCall => *s == TaskState::Unknown(vec![UnknownCause::DynamicCall]),
+                    V::OpaqueCall => *s == TaskState::Unknown(vec![UnknownCause::OpaqueCall]),
                     V::G => false,
                 })
         }
@@ -1349,6 +1437,48 @@ type OxRun = (
     Ox,
 );
 
+/// The rows of `GIVEN` with `k` passed by the caller, on both routes.
+#[test]
+fn async_parameter_call_gives_caller_objects_away() {
+    let mut cells = Vec::new();
+    for (name, trigger, want_ts, want_py) in GIVEN {
+        let (kind, ts, py, rel) = ROWS
+            .iter()
+            .filter(|row| !trigger && label(row.0) == *name)
+            .map(|row| (row.1, row.2.unwrap(), row.3.unwrap(), row.6))
+            .chain(
+                TRIGGER_ROWS
+                    .iter()
+                    .filter(|row| label(row.0) == *name)
+                    .map(|row| (row.1, row.2, row.3, row.6)),
+            )
+            .next()
+            .expect("a row with this label");
+        for g in fixtures::ALL {
+            let (source, want) = if g == Python {
+                (py_source(py), *want_py)
+            } else {
+                (ts_source(ts), *want_ts)
+            };
+            cells.push(Cell {
+                label: name,
+                g,
+                trigger: *trigger,
+                source,
+                policy: config(g, kind, *trigger),
+                want,
+            });
+        }
+        let states = oxc(ts, kind, *trigger);
+        assert!(
+            ox_holds(rel, want_ts, &states),
+            "{name} {trigger}: Oxc relation {rel:?} fails for {states:?}"
+        );
+    }
+    assert_eq!(cells.len(), GIVEN.len() * 3);
+    verdicts("async_parameter_call_gives_caller_objects_away", &cells);
+}
+
 #[test]
 fn async_oxc_differential() {
     suspension_oxc(&suspension_cells());
@@ -1364,7 +1494,15 @@ fn async_oxc_differential() {
     assert_eq!(runs.len(), 66 + 18);
     let states = runs
         .iter()
-        .map(|run| oxc(run.2, run.3, run.4))
+        .map(|run| {
+            let source = ts_source(run.2);
+            let source = if is_given(run.0) {
+                with_imported_k(&source)
+            } else {
+                source
+            };
+            oxc_source(&source, config(Typescript, run.3, run.4))
+        })
         .collect::<Vec<_>>();
     for (run, ox) in runs.iter().zip(&states) {
         writeln!(std::io::stdout().lock(), "oxc {} {} {ox:?}", run.0, run.1).unwrap();
@@ -1381,6 +1519,9 @@ fn async_oxc_differential() {
             ox_holds(*rel, ts, ox),
             "{name} {policy}: Oxc relation {rel:?} fails for {ox:?}"
         );
+        if *name == "N12" {
+            assert_eq!(*ox, [TaskState::Unknown(vec![UnknownCause::OpaqueCall])]);
+        }
     }
     for ((name, policy, _, _, _, ts, _), ox) in runs.iter().zip(&states) {
         for (i, v) in ts.iter().enumerate() {
@@ -1513,10 +1654,10 @@ fn async_table_integrity() {
             .map(|entry| entry.0.to_string())
             .collect::<BTreeSet<_>>()
     };
-    assert_eq!(with_ox(Ox::Candidate), set_of(&["N7", "N8", "N12"]));
+    assert_eq!(with_ox(Ox::Candidate), set_of(&["N7", "N8"]));
     assert_eq!(with_ox(Ox::Proves), BTreeSet::new());
     let mut unknown = BTreeSet::from_iter(labels("F", 1, 6));
-    unknown.extend(set_of(&["G1", "G2", "W9"]));
+    unknown.extend(set_of(&["G1", "G2", "W9", "N12"]));
     assert_eq!(with_ox(Ox::Unknown), unknown);
     let mut same = expected.clone();
     for name in with_ox(Ox::Candidate)
@@ -1526,8 +1667,8 @@ fn async_table_integrity() {
     {
         same.remove(&name);
     }
-    // 75 labels minus 3 Oxc Candidate rows minus 9 Oxc Unknown rows; no row is Oxc Proves (asserted above).
-    assert_eq!(same.len(), 75 - 3 - 9);
+    // 75 labels minus 2 Oxc Candidate rows minus 10 Oxc Unknown rows; no row is Oxc Proves (asserted above).
+    assert_eq!(same.len(), 75 - 2 - 10);
     assert_eq!(with_ox(Ox::Same), same);
 
     // (g) The guard kinds.

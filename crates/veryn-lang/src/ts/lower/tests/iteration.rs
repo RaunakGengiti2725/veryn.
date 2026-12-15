@@ -8,7 +8,7 @@ fn closes(f: &FunctionIr, b: BlockId) -> Vec<LocalId> {
         .filter_map(|i| {
             if let Instr::Unsupported {
                 dst: None,
-                reason: Reason::ControlFlow,
+                reason: Reason::Iteration,
                 operands,
             } = i
             {
@@ -58,7 +58,7 @@ fn iteration_branches_on_availability_before_binding() {
         let [
             Instr::Unsupported {
                 dst: Some(available),
-                reason: Reason::ControlFlow,
+                reason: Reason::Iteration,
                 operands,
             },
         ] = header.instrs()
@@ -77,7 +77,7 @@ fn iteration_branches_on_availability_before_binding() {
         let [
             Instr::Unsupported {
                 dst: Some(value),
-                reason: Reason::Expression,
+                reason: Reason::Iteration,
                 operands,
             },
             Instr::Assign { dst, src },

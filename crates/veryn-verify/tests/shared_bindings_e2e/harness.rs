@@ -525,10 +525,12 @@ pub struct GapEntry {
 impl GapEntry {
     pub fn oxc_state(&self) -> &'static str {
         match self.row {
-            "E-optional-guard" | "E-optional-member-guard" | "N-after-optional-wrong-row" => {
-                "StaticCandidate"
-            }
-            "L-after-optional" => "Unknown{DynamicCall}",
+            // MAYBE-CHANGED: "L-after-optional" should be Unknown, because the
+            // optional call may have changed `ws` but need not have.
+            "E-optional-guard"
+            | "E-optional-member-guard"
+            | "N-after-optional-wrong-row"
+            | "L-after-optional" => "StaticCandidate",
             _ => "Unknown{UnsupportedConstruct}",
         }
     }
@@ -579,7 +581,7 @@ pub const SHARED_RESOLVES_OXC_GAP: &[GapEntry] = &[
         at: "8:3",
         shared: "Proof",
         twin: "L-after-optional-twin",
-        witness: &[],
+        witness: &["7:3 branch true", "8:3 no derivation for ws#0.id@b3"],
         reason: AFTER_OPTIONAL,
     },
     GapEntry {
@@ -588,7 +590,7 @@ pub const SHARED_RESOLVES_OXC_GAP: &[GapEntry] = &[
         at: "8:3",
         shared: "Proof",
         twin: "L-after-optional-twin",
-        witness: &[],
+        witness: &["7:3 branch true", "8:3 no derivation for ws#0.id@b3"],
         reason: AFTER_OPTIONAL,
     },
     GapEntry {

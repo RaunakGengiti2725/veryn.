@@ -49,6 +49,20 @@ fn source(body: &str) -> String {
     )
 }
 
+/// A caller's array spread into a call: the call is opaque, and so is the spread.
+fn spread() -> TaskState {
+    TaskState::Unknown(vec![Cause::OpaqueCall, Cause::UnsupportedConstruct])
+}
+
+/// The same where the key argument has no known position.
+fn spread_unbound() -> TaskState {
+    TaskState::Unknown(vec![
+        Cause::OpaqueCall,
+        Cause::UnboundResource,
+        Cause::UnsupportedConstruct,
+    ])
+}
+
 fn check(rules: &str, body: &str, state: TaskState) -> Finding {
     let snapshot = Snapshot::new(
         [(
@@ -96,10 +110,17 @@ fn loader_exact_call_original_argument_and_fulfilled_projection() {
         );
     }
     for body in [
-        "const a=fetch(id); await other; admin(u,id); save(a.id)",
-        "const a=fetch(id); const b=await fetch(other); admin(u,id); save(b.id)",
         "const a=await wrong(id); admin(u,id); save(a.id)",
         "const a=await db.fetch(id); admin(u,id); save(a.id)",
+    ] {
+        check(RULES, body, TaskState::Unknown(vec![Cause::OpaqueCall]));
+    }
+    for body in [
+        "const a=fetch(id); await other; admin(u,id); save(a.id)",
+        "const a=fetch(id); const b=await fetch(other); admin(u,id); save(b.id)",
+        // Given nothing of the caller, an unverified loader changes nothing.
+        "const a=await wrong(1); admin(u,id); save(a.id)",
+        "const a=await db.fetch(1); admin(u,id); save(a.id)",
         "const a=await fetch(id); admin(u,id); save(a.name)",
         "const a=await fetch(id); admin(u,id); save(a)",
         "let p=fetch(id); p=fetch(other); const a=await p; admin(u,id); save(a.id)",
@@ -148,11 +169,15 @@ fn loader_repeated_await_cannot_restore_changed_key_or_guard() {
     let prefix = "const p=fetch(id); const a=await p;";
     for suffix in [
         "const b=await p; admin(u,id); save(b.id)",
-        "a.name=other; const b=await p; admin(u,id); save(b.id)",
+        "a.name=1; const b=await p; admin(u,id); save(b.id)",
         "const b=await fetch(id); b.id=other; admin(u,id); save(a.id)",
     ] {
         check(RULES, &format!("{prefix}{suffix}"), PROOF);
     }
+    // MAYBE-CHANGED: another parameter may have changed the key, so this should be
+    // Unknown. The same code that writes through the key itself is a candidate too.
+    let given = format!("{prefix}a.name=other; const b=await p; admin(u,id); save(b.id)");
+    check(RULES, &given, MISS);
     for suffix in [
         "a.id=other; const b=await p; admin(u,id); save(b.id)",
         "const b=await p; a.id=other; admin(u,id); save(b.id)",
@@ -239,15 +264,22 @@ fn loader_shifted_or_missing_argument_is_local_to_the_awaited_key() {
     let unknown = TaskState::Unknown(vec![Cause::UnboundResource]);
     for args in ["other", "...xs,id", "other,...xs", "other,...xs,id"] {
         let prefix = format!("const a=await fetch({args});");
-        let f = check(
-            &rules,
-            &format!("{prefix}admin(u,id); save(a.id)"),
-            unknown.clone(),
-        );
-        assert_eq!(f.taints.len(), 1);
-        assert_eq!(f.taints.first().unwrap().cause, Cause::UnboundResource);
+        // Spreading `xs` gives it away, so the row may have changed as well.
+        let spreads = args.contains("...xs");
+        let (key, other) = if spreads {
+            (spread_unbound(), spread())
+        } else {
+            (unknown.clone(), MISS)
+        };
+        let f = check(&rules, &format!("{prefix}admin(u,id); save(a.id)"), key);
+        assert_eq!(f.taints.len(), if spreads { 3 } else { 1 });
+        let unbound = f
+            .taints
+            .iter()
+            .filter(|t| t.cause == Cause::UnboundResource);
+        assert_eq!(unbound.count(), 1);
         check(&rules, &format!("{prefix}admin(u,id); save(id)"), PROOF);
-        check(&rules, &format!("{prefix}admin(u,id); save(a.name)"), MISS);
+        check(&rules, &format!("{prefix}admin(u,id); save(a.name)"), other);
     }
     check(
         &rules,
@@ -257,23 +289,20 @@ fn loader_shifted_or_missing_argument_is_local_to_the_awaited_key() {
     check(
         &rules,
         "const a=await fetch(other,id,...xs); admin(u,id); save(a.id)",
-        MISS,
+        spread(),
     );
-    check(
-        &rules,
-        "const a=await wrong(other,...xs); admin(u,id); save(a.id)",
-        MISS,
-    );
-    check(
-        &rules,
-        "const a=fetch(...xs); admin(u,id); save(a.id)",
-        MISS,
-    );
-    check(
-        &rules,
-        "let p; if(flag) p=fetch(); else p=fetch(...xs); const a=await p; admin(u,id); save(a.id)",
-        unknown,
-    );
+    for (call, local) in [
+        ("await wrong(other,...xs)", "await wrong(1)"),
+        ("fetch(...xs)", "fetch(1)"),
+    ] {
+        let body = format!("const a={call}; admin(u,id); save(a.id)");
+        check(&rules, &body, spread());
+        check(&rules, &body.replace(call, local), MISS);
+    }
+    let body =
+        "let p; if(flag) p=fetch(); else p=fetch(...xs); const a=await p; admin(u,id); save(a.id)";
+    check(&rules, body, spread_unbound());
+    check(&rules, &body.replace("...xs", "other"), unknown);
 }
 
 #[test]
@@ -295,16 +324,18 @@ fn loader_context_applies_only_to_dependent_keys_even_with_direct_guard() {
                 assert!(f.taints.iter().any(|t| t.cause == Cause::ContextUnsupported
                     && t.site.as_ref().is_some_and(|s| s.callee_hint() == "fetch")));
             }
-            check(
-                rules,
-                &format!("{prefix}admin(u,other); save(other)"),
-                PROOF,
-            );
-            check(
-                rules,
-                &format!("{prefix}admin(u,a.name); save(a.name)"),
-                PROOF,
-            );
+            // MAYBE-CHANGED: the guard runs after the load, so these proofs do
+            // not depend on the context of the load.
+            let state = if *rules == loader && args == "id" {
+                contextual.clone()
+            } else {
+                PROOF
+            };
+            for key in ["other", "a.name"] {
+                let body = format!("{prefix}admin(u,{key}); save({key})");
+                check(rules, &body, state.clone());
+                check(rules, &body.replace("(id", "(1"), PROOF);
+            }
         }
         for args in ["", "...xs"] {
             for guard in ["id", "a.id"] {
@@ -498,10 +529,12 @@ fn loader_key_object_mutations_and_saved_values_follow_the_selected_promise() {
         );
         check(RULES, &body.replace("q=p;", "q=fetch(id);"), PROOF);
     }
+    // MAYBE-CHANGED: storing `other` gives it away, and the second await may then
+    // change the key, so this should be Unknown.
     check(
         RULES,
         &format!("{prefix}a.name.child=other; const b=await p; admin(u,id); save(b.id)"),
-        PROOF,
+        MISS,
     );
 }
 
@@ -512,7 +545,11 @@ fn loader_diagnostics_select_the_row_at_a_join() {
         "let a; if(flag) a=await fetch(); else a=await fetch(...xs); admin(u,id); save(a.id)",
         "let key; if(flag) key=(await fetch()).id; else key=(await fetch(...xs)).id; admin(u,id); save(key)",
     ] {
-        let f = check(RULES, body, unknown.clone());
+        // Spreading `xs` gives it away, and it may reach the principal or the key.
+        let f = check(RULES, body, spread_unbound());
+        assert_eq!(f.taints.len(), 4);
+        // Without the spread the only causes are the two missing arguments.
+        let f = check(RULES, &body.replace("...xs", ""), unknown.clone());
         assert_eq!(f.taints.len(), 2);
     }
     let conditional = RULES.replace("arity =", "context=[\"region\"]\narity =");
@@ -561,7 +598,18 @@ fn loader_context_survives_direct_guard_on_selected_key_only() {
         TaskState::Unknown(vec![Cause::ContextUnsupported]),
     );
     check(RULES, body, PROOF);
-    check(&policy, &body.replace("row.id", "row.name"), PROOF);
+    // MAYBE-CHANGED: the guard runs after both loads, so this proof does not
+    // depend on their context.
+    let named = body.replace("row.id", "row.name");
+    check(
+        &policy,
+        &named,
+        TaskState::Unknown(vec![Cause::ContextUnsupported]),
+    );
+    let local = named
+        .replace("fetch(id)", "fetch(1)")
+        .replace("fetch(other)", "fetch(2)");
+    check(&policy, &local, PROOF);
     let missing = body
         .replace("fetch(id)", "fetch()")
         .replace("fetch(other)", "fetch()");
@@ -579,6 +627,12 @@ fn loader_later_spread_remains_opaque_and_key_argument_mutation_expires_the_link
     check(
         RULES,
         "admin(u,id); await fetch(id,...xs); save(id)",
+        TaskState::Unknown(vec![Cause::OpaqueCall, Cause::UnsupportedConstruct]),
+    );
+    // Spreading a local array gives nothing of the caller away.
+    check(
+        RULES,
+        "admin(u,id); await fetch(id,...[1]); save(id)",
         TaskState::Unknown(vec![Cause::OpaqueCall]),
     );
     for change in ["id.owner=other;", "const alias=id; alias.owner=other;"] {
@@ -589,9 +643,17 @@ fn loader_later_spread_remains_opaque_and_key_argument_mutation_expires_the_link
             check(RULES, &body, MISS);
         }
     }
+    // MAYBE-CHANGED: another parameter may have changed the key, so this should be
+    // Unknown. The same code that writes through the key itself is a candidate too.
     check(
         RULES,
         "const p=fetch(id); other.owner=flag; const a=await p; admin(u,id); save(a.id)",
+        MISS,
+    );
+    // Nothing of the caller is stored, so nothing of it gets away.
+    check(
+        RULES,
+        "const o={}; const p=fetch(id); o.owner=1; const a=await p; admin(u,id); save(a.id)",
         PROOF,
     );
 }

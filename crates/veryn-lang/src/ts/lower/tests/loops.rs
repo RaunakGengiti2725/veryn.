@@ -143,7 +143,7 @@ fn discarded_updates_overwrite_the_old_slot() {
                 if let [
                     Instr::Unsupported {
                         dst: Some(value),
-                        reason: Reason::Expression,
+                        reason: Reason::Operator,
                         operands,
                     },
                     Instr::Assign {

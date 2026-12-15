@@ -430,6 +430,9 @@ fn effects(r: &adapter::Run, field_write: bool, early: bool) {
     let ir = &r.lowered.bodies[i].ir;
     let values = vn::number(ir, &CallModel::new(&r.policy), Default::default()).unwrap();
     let param = |n| values.param(n).unwrap();
+    // The caller may pass objects that reach each other, so giving one parameter
+    // away gives all of them away.
+    let params: std::collections::BTreeSet<_> = (0..).map_while(|n| values.param(n)).collect();
     let mut alloc = None;
     let mut guard = None;
     let mut projection = None;
@@ -448,12 +451,10 @@ fn effects(r: &adapter::Run, field_write: bool, early: bool) {
             } => {
                 assert_eq!(alloc, None);
                 alloc = e.def;
-                let expected = if early {
-                    [param(1), param(2)].into()
-                } else if field_write {
+                let expected = if field_write && !early {
                     [param(2)].into()
                 } else {
-                    [param(1)].into()
+                    params.clone()
                 };
                 assert_eq!(e.escaped, expected, "{ir}");
                 assert!(e.clobbered.is_empty());
@@ -467,13 +468,10 @@ fn effects(r: &adapter::Run, field_write: bool, early: bool) {
                     assert!(e.opaque_call);
                     let f = alloc.unwrap();
                     assert_eq!(e.escaped, [f, e.def.unwrap()].into(), "{ir}");
-                    let expected = if field_write {
-                        [param(0), param(1), param(2), param(3), guard.unwrap(), f].into()
-                    } else if let Some(field) = projection {
-                        [param(1), field, f].into()
-                    } else {
-                        [param(1), f].into()
-                    };
+                    // The guard may have returned the object it checked.
+                    let mut expected = params.clone();
+                    expected.extend([guard.unwrap(), f]);
+                    expected.extend(projection);
                     assert_eq!(e.clobbered, expected, "{ir}");
                 }
             }

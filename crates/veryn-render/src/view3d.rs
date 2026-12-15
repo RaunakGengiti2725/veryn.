@@ -630,7 +630,7 @@ pub fn html_with_diff(after: &Report, before: Option<&Report>, diff: Option<&Dif
 <title>WhyFlow | 3D view</title><style>{STYLE}</style><script>{script}</script></head>
 <body><header><h1>WhyFlow <small>3D</small></h1>{header}{toggle}<label>Check <select id="check"><option value="">All checks</option></select></label><label>Entrypoint <select id="root"></select></label><button id="reset">Reset view</button></header>
 <main><section><canvas tabindex="0" aria-label="Obligation paths" aria-describedby="help"></canvas>
-<p id="help">Drag to rotate. Scroll or press + and - to zoom. Select a node or use the arrow keys.</p></section>
+<p id="help">Drag to rotate or scroll to zoom. With the map focused, use Left and Right to select a node, Up and Down to rotate, and + or - to zoom.</p></section>
 <aside><div><button id="prev" aria-label="Previous node">Back</button><button id="next">Next node</button></div>
 <p id="notice"></p><pre id="unplaced"></pre><p id="filtered"></p>
 <article aria-live="polite"><small id="kind"></small><h2 id="name"></h2><p id="location"></p><pre id="details"></pre></article></aside></main>

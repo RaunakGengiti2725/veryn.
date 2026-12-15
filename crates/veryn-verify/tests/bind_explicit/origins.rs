@@ -108,7 +108,7 @@ fn sink_origin_is_required_even_for_an_exact_slot_before_a_spread() {
         if method {
             policy = policy.replace("name = \"save\"", "name = \"db\", method = \"save\"");
         }
-        for args in ["id", "id,...xs", "...xs,id"] {
+        for args in ["id", "id,...[1]", "id,...xs", "...xs,id"] {
             let body = format!("admin(u,id);\n  {target}({args})");
             let clean = one(&policy, &input(&imports, "h", &body));
             let shadow = one(&policy, &input(&imports, "g", &body));
@@ -124,6 +124,11 @@ fn sink_origin_is_required_even_for_an_exact_slot_before_a_spread() {
             if args.starts_with("...") {
                 unknown(&clean, Cause::UnboundResource);
                 causes.push(Cause::UnboundResource);
+            } else if args == "id,...xs" {
+                // Reading the elements of `xs` gives it away before the save
+                // runs, and it may reach `id`. A local array keeps the proof.
+                // The shadowed call is Unknown either way and gains no cause.
+                unknown(&clean, Cause::UnsupportedConstruct);
             } else {
                 established(&clean, "a.ts:4:3");
             }
@@ -214,7 +219,20 @@ fn shadowed_non_guards_lose_purity_without_killing_unrelated_facts() {
                         .any(|t| t.cause == cause && t.at.to_string() == "a.ts:5:3")
                 );
             }
-            established(&one(&policy, &src.replace("g(id)", "g(other)")), "a.ts:4:3");
+            // `other` may reach `id`, so only a pure call may be given it. A
+            // local object reaches nothing of the caller.
+            let given = one(&policy, &src.replace("g(id)", "g(other)"));
+            if pure && member == "h" {
+                established(&given, "a.ts:4:3");
+            } else {
+                let cause = if member == "g" {
+                    Cause::OpaqueCall
+                } else {
+                    Cause::MayMutation
+                };
+                unknown(&given, cause);
+            }
+            established(&one(&policy, &src.replace("g(id)", "g({})")), "a.ts:4:3");
         }
     }
 }
@@ -247,16 +265,42 @@ fn only_verified_loaders_contribute_keys_or_shifted_slot_diagnostics() {
                 established(&good, "a.ts:5:3");
                 assert!(good.task.requirement.candidates.contains("id#0"));
             }
-            "id,...xs" => assert_eq!(good.task.state, MISS),
-            _ => unknown(&good, Cause::UnboundResource),
+            // The spread reads `xs`, a parameter, through code that may change `id`.
+            "id,...xs" => {
+                unknown_causes(&good, vec![Cause::OpaqueCall, Cause::UnsupportedConstruct]);
+            }
+            _ => unknown_causes(
+                &good,
+                vec![
+                    Cause::OpaqueCall,
+                    Cause::UnboundResource,
+                    Cause::UnsupportedConstruct,
+                ],
+            ),
         }
-        assert_eq!(bad.task.state, MISS);
+        // The unverified loader is given `id`, so it may change what `id` holds
+        // and the missing link is no longer certain.
+        assert!(
+            matches!(&bad.task.state, TaskState::Unknown(causes) if causes.contains(&Cause::OpaqueCall))
+        );
         assert_eq!(bad.task.requirement.candidates, ["a#0.id@0".into()].into());
-        assert!(bad.taints.is_empty());
         assert!(evidence(&bad).fact_origins.is_empty());
-        assert!(evidence(&bad).path_witness.is_some());
-        assert_eq!(evidence(&bad).near_misses.len(), 1);
-        assert_eq!(evidence(&bad).near_misses.first().unwrap().covers, "id#0");
+        // Given nothing of the caller, it still contributes no key.
+        let local = "const a=await g({});\n  admin(u,id);\n  save(a.id)";
+        let local = one(&policy, &input(imports, "g", local));
+        assert_eq!(local.task.state, MISS);
+        assert_eq!(
+            local.task.requirement.candidates,
+            ["a#0.id@0".into()].into()
+        );
+        assert!(local.taints.is_empty());
+        assert!(evidence(&local).fact_origins.is_empty());
+        assert!(evidence(&local).path_witness.is_some());
+        assert_eq!(evidence(&local).near_misses.len(), 1);
+        assert_eq!(evidence(&local).near_misses.first().unwrap().covers, "id#0");
+        // Only a definite candidate has a witness path and near misses.
+        assert!(evidence(&bad).path_witness.is_none());
+        assert!(evidence(&bad).near_misses.is_empty());
     }
 }
 

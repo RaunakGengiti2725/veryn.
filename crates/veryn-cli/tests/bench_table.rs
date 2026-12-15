@@ -114,6 +114,18 @@ fn cell(v: &Value) -> String {
     }
 }
 
+fn throughput(value: &Value) -> String {
+    if value.is_null() {
+        return "not measured".into();
+    }
+    let rate = value.as_f64().expect("numeric P4 throughput");
+    if rate > 0.0 && rate < 0.05 {
+        "<0.1".into()
+    } else {
+        format!("{rate:.1}")
+    }
+}
+
 fn render(lines: &[Value]) -> String {
     let first = &lines[0];
     let machine = &first["machine"];
@@ -157,7 +169,8 @@ fn render(lines: &[Value]) -> String {
             out.push_str(
                 "`first ms` is the first timed run, not a cold start. The harness excludes the \
                  warmup runs (`params.warmup` in the results line) from every timing column; \
-                 the raw file keeps their times.\n\n",
+                 the raw file keeps their times. The table rounds files per second to one \
+                 decimal place and shows positive rates below 0.05 as `<0.1`.\n\n",
             );
         }
         let columns: &[&str] = match metric {
@@ -260,11 +273,14 @@ fn render(lines: &[Value]) -> String {
                         {
                             return "-".into();
                         }
-                        cell(
-                            source
-                                .get(key)
-                                .unwrap_or_else(|| panic!("missing {metric} field {key}")),
-                        )
+                        let value = source
+                            .get(key)
+                            .unwrap_or_else(|| panic!("missing {metric} field {key}"));
+                        if metric == "P4" && key == "files_per_second" {
+                            throughput(value)
+                        } else {
+                            cell(value)
+                        }
                     })
                     .collect();
                 writeln!(out, "| {} |", cells.join(" | ")).unwrap();
@@ -356,17 +372,64 @@ fn perf() -> Value {
 }
 
 #[test]
+fn bench_table_p4_display_precision() {
+    for (rate, expected) in [
+        (json!(241.93548387096774), "241.9"),
+        (json!(241.93548387096777), "241.9"),
+        (json!(8), "8.0"),
+        (json!(0), "0.0"),
+        (json!(0.0001), "<0.1"),
+        (json!(0.0499), "<0.1"),
+        (json!(0.05), "0.1"),
+        (Value::Null, "not measured"),
+    ] {
+        let mut report = perf();
+        report["results"][0]["files_per_second"] = rate;
+        let table = render(&[report]);
+        let row = table
+            .lines()
+            .find(|s| s.starts_with("| fixtures |"))
+            .unwrap();
+        assert_eq!(row.split(" | ").nth(8), Some(expected), "{row}");
+    }
+}
+
+#[test]
+fn bench_docs_raw_path_base() {
+    let root = Path::new(ROOT);
+    let doc = fs::read_to_string(root.join("benchmarks/README.md")).unwrap();
+    let field = doc
+        .lines()
+        .find(|line| line.starts_with("| `raw` |"))
+        .unwrap();
+    assert!(field.contains("relative to the repository root"), "{field}");
+    assert!(field.contains("or `null`"), "{field}");
+
+    let example = files()
+        .iter()
+        .flat_map(|path| read(path))
+        .find(|line| line["raw"].is_string())
+        .expect("at least one saved raw path");
+    let raw = example["raw"].as_str().unwrap();
+    assert!(
+        raw.starts_with("benchmarks/results/raw/") && root.join(raw).is_file(),
+        "{raw}"
+    );
+}
+
+#[test]
 fn bench_table_renders_null_as_not_measured() {
     let table = render(&[perf()]);
     assert!(table.contains(
         "P4: `example`\n\n`first ms` is the first timed run, not a cold start. The harness \
          excludes the warmup runs (`params.warmup` in the results line) from every timing \
-         column; the raw file keeps their times.\n\n| dir |"
+         column; the raw file keeps their times. The table rounds files per second to one \
+         decimal place and shows positive rates below 0.05 as `<0.1`.\n\n| dir |"
     ));
     assert_eq!(table.matches("not measured").count(), 2);
     assert!(
         table.contains(
-            "| fixtures | 3 | 4 | no | 5 | 6 | not measured | 7 | 8 | not measured | 1 |"
+            "| fixtures | 3 | 4 | no | 5 | 6 | not measured | 7 | 8.0 | not measured | 1 |"
         )
     );
     assert!(table.contains("deep `no`:"));

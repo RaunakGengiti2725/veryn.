@@ -54,12 +54,10 @@ impl Context<'_, '_, '_> {
             .filter_map(|(case, &body)| case.test.as_ref().map(|test| (test, body)))
             .peekable();
         while let Some((test, body)) = tests.next() {
-            let value = self.expr(test)?;
-            let cond = self.unsupported(
-                Reason::Expression,
-                vec![Operand::Local(saved), value],
-                test.span(),
-            )?;
+            // The test keeps its own effects. The strict comparison, like `===`,
+            // passes neither value to unknown code.
+            self.expr(test)?;
+            let cond = self.unsupported(Reason::Expression, vec![], test.span())?;
             let next = tests.peek().is_some().then(|| self.new_block());
             self.end(
                 Terminator::Branch {

@@ -151,7 +151,7 @@ fn selection_is_separate_from_fallthrough() {
         else {
             panic!()
         };
-        assert_eq!(operands.len(), 2);
+        assert_eq!(operands, &[]);
         assert!(
             matches!(block.terminator(),Terminator::Branch{cond:Operand::Local(id),..} if id==test)
         );
@@ -183,11 +183,17 @@ fn discriminant_survives_test_writes_and_terminating_arms() {
         matches!(&f.block(f.entry()).unwrap().instrs()[1],Instr::Assign{dst,src:Operand::Local(src)} if dst==x && src==y)
     );
     let second = edges(f, f.entry())[1];
+    // The comparisons name no operand. The discriminant is saved before the first
+    // test can write `x`, and nothing writes the saved copy afterwards.
     for b in [f.entry(), second] {
         assert!(
-            matches!(f.block(b).unwrap().instrs().last(),Some(Instr::Unsupported{operands,..}) if operands[0]==Operand::Local(*saved))
+            matches!(f.block(b).unwrap().instrs().last(),Some(Instr::Unsupported{reason:Reason::Expression,operands,..}) if operands.is_empty())
         );
     }
+    assert_eq!(
+        instructions(f).filter(|i| i.dst() == Some(*saved)).count(),
+        1
+    );
     assert_eq!(edges(f, second), [at(f, "err"), at(f, "no")]);
     for name in ["yes", "no"] {
         assert!(matches!(
