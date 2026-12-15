@@ -536,6 +536,46 @@ fn a_root_that_is_gone_or_replaced_is_an_error_not_a_removal() {
     assert_eq!(fs::read_dir(other.join("src")).unwrap().count(), 1);
 }
 
+/// A rescan finds the root unusable, and afterwards the very same directory is the
+/// root again: its device and inode never changed, as they need not for a directory
+/// that was deleted and made again (Linux hands out the inode number again). The
+/// watcher saw the root unusable, so the source counts as failed until it starts
+/// again, whatever the identity says.
+#[test]
+fn a_root_seen_unusable_needs_a_new_start_even_when_the_same_directory_returns() {
+    let rig = Rig::cold("rootback", &FILES, WatchLimits::default());
+    let (root, away, given) = (rig.root(), rig.beside("away"), rig.beside("given"));
+    std::os::unix::fs::symlink(root, &given).unwrap();
+    let mut watcher = Watcher::new(&given, policy(), options(), WatchLimits::default()).unwrap();
+    let started = |sequence| Sequenced {
+        sequence,
+        event: SourceEvent::Started,
+    };
+    watcher.observe(started(0));
+    let first = watcher.reconcile(later()).unwrap();
+    assert_eq!(first.reliability, Reliability::Trusted);
+
+    // The directory moves and the given root follows it: the same directory, at a
+    // path that is not the root's.
+    fs::rename(root, &away).unwrap();
+    fs::remove_file(&given).unwrap();
+    std::os::unix::fs::symlink(&away, &given).unwrap();
+    let elsewhere = CaptureError::OutsideRoot { path: key("") };
+    assert_eq!(watcher.rescan(later()), Err(elsewhere));
+    fs::rename(&away, root).unwrap();
+    fs::remove_file(&given).unwrap();
+    std::os::unix::fs::symlink(root, &given).unwrap();
+
+    let recovered = watcher.reconcile(later()).unwrap();
+    assert_eq!(recovered.scan, Scan::Full);
+    assert!(recovered.changes.is_empty());
+    let unwatched = Reliability::Unknown(UnknownReason::SourceFailed);
+    assert_eq!(recovered.reliability, unwatched);
+    watcher.observe(started(1));
+    let again = watcher.reconcile(later()).unwrap();
+    assert_eq!(again.reliability, Reliability::Trusted);
+}
+
 /// Sequence numbers wrap: the event after `u64::MAX` carries zero and is no gap.
 #[test]
 fn sequence_numbers_wrap_without_a_gap() {

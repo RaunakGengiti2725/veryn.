@@ -38,6 +38,9 @@
 //! - A directory above the root moved away, the tree edited, and moved back. The root
 //!   is the same directory afterwards, and this version of `notify` cannot ask
 //!   FSEvents to watch the path to the root.
+//! - A root deleted and made again between two reconciles under the same inode
+//!   number: by identity it is the same directory. A live backend reports the
+//!   removal of the root; a source that does not leaves it to the staleness bound.
 //! - Network and virtual filesystems (NFS, SMB, FUSE, shared folders), for changes
 //!   made on the other side.
 //! - A backend thread that died (`notify` panics on a path that is not UTF-8 or a flag

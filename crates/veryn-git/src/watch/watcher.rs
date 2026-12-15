@@ -329,8 +329,9 @@ impl Watcher {
     /// Compares the root with the one of the last full capture. Another directory at
     /// the root's path means a source that started before the change has been
     /// watching a directory that is no longer the root: it counts as failed until it
-    /// starts again, whatever directory it says it watches. Says whether the root is another directory: the tracked state
-    /// is then of the old one, whatever the source says.
+    /// starts again, whatever directory it says it watches. Says whether the root is
+    /// another directory: the tracked state is then of the old one, whatever the
+    /// source says.
     fn check_root(&mut self) -> bool {
         let root = refresh::root_identity(&self.target());
         let moved = self.reconciled && root != self.captured_root;
@@ -390,6 +391,19 @@ impl Watcher {
         let tracked = match refresh::full(&self.target()) {
             Ok(tracked) => tracked,
             Err(error) => {
+                // The root itself was unusable. Whatever is there afterwards may be
+                // another directory under the same device and inode (the number of a
+                // deleted directory is handed out again), so the source must start
+                // again, as after a moved root. An error below the root says nothing
+                // of the kind.
+                let at_root = match &error {
+                    CaptureError::Root(_) | CaptureError::RootNotDirectory => true,
+                    CaptureError::OutsideRoot { path } => path.as_str().is_empty(),
+                    _ => false,
+                };
+                if at_root {
+                    self.fail_source();
+                }
                 self.reliability = Reliability::Unknown(UnknownReason::RescanFailed);
                 return Err(error);
             }
