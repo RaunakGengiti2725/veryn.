@@ -1,20 +1,93 @@
-//! Ed25519 keys (RFC 8032).
+//! Ed25519 keys (RFC 8032) and where they come from.
 //!
 //! A signing key is the 32-byte RFC 8032 private key (the seed); a public key is the
 //! 32-byte compressed point. Signing is deterministic and needs no random numbers.
 //!
-//! Key material never appears in an error or in `Debug` output of a signing key. The
-//! signing key held here is overwritten by `ed25519-compact` when it is dropped.
+//! # Text form
+//!
+//! In a file or an environment variable, either key is exactly 64 hexadecimal digits
+//! (`0-9`, `a-f`, `A-F`), most significant digit of each byte first, in the byte order
+//! of RFC 8032. ASCII whitespace after the last digit is ignored, so a file may end
+//! with a newline. Nothing may come before the first digit or between digits: no `0x`,
+//! no PEM armour, no comments. A key file is read up to [`MAX_KEY_TEXT_BYTES`].
+//!
+//! # Handling of key material
+//!
+//! No error and no `Debug` output of a signing key carries any part of a key. The
+//! signing key held here, and the seed it was built from, are overwritten by
+//! `ed25519-compact` with volatile writes. The buffer a key file was read into gets a
+//! plain overwrite, which the compiler is free to drop: this crate has no `unsafe` to
+//! force it. A value in the environment cannot be wiped at all, so prefer a file.
 
 use std::fmt;
+use std::io::Read as _;
+use std::path::Path;
+
+/// Longest key file that is read: the 64 digits and generous room for line endings.
+pub const MAX_KEY_TEXT_BYTES: usize = 256;
 
 /// Why a key was not accepted. No variant carries any part of the key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum KeyError {
+    /// The key file could not be read.
+    #[error("key file could not be read: {0}")]
+    Read(std::io::ErrorKind),
+    /// The key file is longer than [`MAX_KEY_TEXT_BYTES`].
+    #[error("key file is longer than {MAX_KEY_TEXT_BYTES} bytes")]
+    TooLong,
+    /// The environment variable is not set.
+    #[error("key environment variable is not set")]
+    EnvUnset,
+    /// Not exactly 64 hexadecimal digits followed by optional whitespace.
+    #[error("key is not 64 hexadecimal digits")]
+    Malformed,
     /// An all-zero seed, or a public key that is not a canonical point or has small
     /// order (such a key accepts forged signatures).
     #[error("key is not a valid Ed25519 key")]
     Invalid,
+}
+
+/// Decodes the text form of a 32-byte key.
+fn decode(text: &[u8]) -> Result<[u8; 32], KeyError> {
+    let (pairs, rest) = text.trim_ascii_end().as_chunks::<2>();
+    if pairs.len() != 32 || !rest.is_empty() {
+        return Err(KeyError::Malformed);
+    }
+    let nibble = |digit: u8| {
+        char::from(digit)
+            .to_digit(16)
+            .map(|value| value as u8)
+            .ok_or(KeyError::Malformed)
+    };
+    let mut bytes = [0_u8; 32];
+    for (byte, [high, low]) in bytes.iter_mut().zip(pairs) {
+        *byte = (nibble(*high)? << 4) | nibble(*low)?;
+    }
+    Ok(bytes)
+}
+
+/// Reads a key file, never more than the bound.
+fn read_file(path: &Path) -> Result<Vec<u8>, KeyError> {
+    let mut text = Vec::new();
+    std::fs::File::open(path)
+        .and_then(|file| {
+            file.take(MAX_KEY_TEXT_BYTES as u64 + 1)
+                .read_to_end(&mut text)
+        })
+        .map_err(|error| KeyError::Read(error.kind()))?;
+    if text.len() > MAX_KEY_TEXT_BYTES {
+        text.fill(0);
+        return Err(KeyError::TooLong);
+    }
+    Ok(text)
+}
+
+/// Reads a variable. A value that is not Unicode cannot be hex digits either.
+fn read_env(name: &str) -> Result<String, KeyError> {
+    std::env::var(name).map_err(|error| match error {
+        std::env::VarError::NotPresent => KeyError::EnvUnset,
+        std::env::VarError::NotUnicode(_) => KeyError::Malformed,
+    })
 }
 
 /// The private half: signs records.
@@ -23,9 +96,28 @@ pub struct SigningKey(ed25519_compact::KeyPair);
 impl SigningKey {
     /// From the 32-byte RFC 8032 private key.
     pub fn from_seed(seed: [u8; 32]) -> Result<Self, KeyError> {
-        ed25519_compact::KeyPair::try_from_seed(ed25519_compact::Seed::new(seed))
-            .map(Self)
-            .map_err(|_| KeyError::Invalid)
+        let mut seed = ed25519_compact::Seed::new(seed);
+        let pair = ed25519_compact::KeyPair::try_from_seed(seed);
+        seed.wipe_mut();
+        pair.map(Self).map_err(|_| KeyError::Invalid)
+    }
+
+    /// From the text form (see the module documentation).
+    pub fn from_hex(text: &str) -> Result<Self, KeyError> {
+        Self::from_seed(decode(text.as_bytes())?)
+    }
+
+    /// From a file holding the text form.
+    pub fn from_file(path: &Path) -> Result<Self, KeyError> {
+        let mut text = read_file(path)?;
+        let seed = decode(&text);
+        text.fill(0);
+        Self::from_seed(seed?)
+    }
+
+    /// From an environment variable holding the text form.
+    pub fn from_env(name: &str) -> Result<Self, KeyError> {
+        Self::from_hex(&read_env(name)?)
     }
 
     /// The matching public key.
@@ -56,6 +148,21 @@ impl PublicKey {
         let key = ed25519_compact::PublicKey::new(bytes);
         key.validate().map_err(|_| KeyError::Invalid)?;
         Ok(Self(key))
+    }
+
+    /// From the text form (see the module documentation).
+    pub fn from_hex(text: &str) -> Result<Self, KeyError> {
+        Self::from_bytes(decode(text.as_bytes())?)
+    }
+
+    /// From a file holding the text form.
+    pub fn from_file(path: &Path) -> Result<Self, KeyError> {
+        Self::from_bytes(decode(&read_file(path)?)?)
+    }
+
+    /// From an environment variable holding the text form.
+    pub fn from_env(name: &str) -> Result<Self, KeyError> {
+        Self::from_hex(&read_env(name)?)
     }
 
     /// The 32-byte compressed point.
@@ -204,7 +311,208 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn debug_of_a_signing_key_shows_no_key_bytes() {
-        assert_eq!(format!("{:?}", test_key(0)), "SigningKey(<redacted>)");
+    fn keys_load_from_text() {
+        let [seed, public, ..] = RFC8032[0];
+        for text in [
+            seed.to_owned(),
+            seed.to_uppercase(),
+            format!("{seed}\n"),
+            format!("{seed}\r\n \t"),
+        ] {
+            let key = SigningKey::from_hex(&text).unwrap();
+            assert_eq!(key.public_key().to_string(), public);
+        }
+        let key = PublicKey::from_hex(&format!("{}\n", public.to_uppercase())).unwrap();
+        assert_eq!(key, test_key(0).public_key());
+        // The text form of a public key is what `Display` writes.
+        assert_eq!(PublicKey::from_hex(&key.to_string()), Ok(key));
+    }
+
+    /// Text that is not a key, each built around real key digits.
+    fn malformed() -> Vec<String> {
+        let seed = RFC8032[0][0];
+        vec![
+            String::new(),
+            "\n".to_owned(),
+            seed[..63].to_owned(),
+            seed[..62].to_owned(),
+            format!("{seed}0"),
+            format!("{seed}{seed}"),
+            format!(" {seed}"),
+            format!("0x{seed}"),
+            format!("0x{}", &seed[2..]),
+            format!("{}\n{}", &seed[..32], &seed[32..]),
+            format!("{}g", &seed[..63]),
+            format!("+{}", &seed[1..]),
+            format!("{}\u{e9}", &seed[..62]),
+            format!("{seed}\n# comment"),
+        ]
+    }
+
+    #[test]
+    fn malformed_text_is_refused() {
+        for text in malformed() {
+            assert_eq!(
+                SigningKey::from_hex(&text).err(),
+                Some(KeyError::Malformed),
+                "{text:?}"
+            );
+            assert_eq!(
+                PublicKey::from_hex(&text),
+                Err(KeyError::Malformed),
+                "{text:?}"
+            );
+        }
+        assert_eq!(
+            SigningKey::from_hex(&"0".repeat(64)).err(),
+            Some(KeyError::Invalid)
+        );
+        assert_eq!(PublicKey::from_hex(&"0".repeat(64)), Err(KeyError::Invalid));
+    }
+
+    /// A fresh directory under the system temporary directory, removed on drop.
+    struct TempDir(std::path::PathBuf);
+
+    impl TempDir {
+        fn new(label: &str) -> Self {
+            let path = std::env::temp_dir()
+                .join(format!("veryn-attest-test-{label}-{}", std::process::id()));
+            std::fs::create_dir(&path).unwrap();
+            Self(path)
+        }
+
+        fn file(&self, name: &str, contents: &str) -> std::path::PathBuf {
+            let path = self.0.join(name);
+            std::fs::write(&path, contents).unwrap();
+            path
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn keys_load_from_files() {
+        let dir = TempDir::new("load");
+        let [seed, public, ..] = RFC8032[0];
+        let key = SigningKey::from_file(&dir.file("seed", &format!("{seed}\n"))).unwrap();
+        assert_eq!(key.public_key().to_string(), public);
+        let key = PublicKey::from_file(&dir.file("public", public)).unwrap();
+        assert_eq!(key, test_key(0).public_key());
+
+        // Whitespace up to the bound is read; one byte more is not.
+        let padding = " ".repeat(MAX_KEY_TEXT_BYTES - 64);
+        let full = dir.file("full", &format!("{seed}{padding}"));
+        assert!(SigningKey::from_file(&full).is_ok());
+        let over = dir.file("over", &format!("{seed}{padding} "));
+        assert_eq!(SigningKey::from_file(&over).err(), Some(KeyError::TooLong));
+        assert_eq!(PublicKey::from_file(&over), Err(KeyError::TooLong));
+    }
+
+    #[test]
+    fn unreadable_and_malformed_key_files_are_refused() {
+        let dir = TempDir::new("refuse");
+        let missing = dir.0.join("missing");
+        assert_eq!(
+            SigningKey::from_file(&missing).err(),
+            Some(KeyError::Read(std::io::ErrorKind::NotFound))
+        );
+        assert_eq!(
+            PublicKey::from_file(&missing),
+            Err(KeyError::Read(std::io::ErrorKind::NotFound))
+        );
+        // A directory opens on some systems and then fails to read.
+        assert!(matches!(
+            SigningKey::from_file(&dir.0),
+            Err(KeyError::Read(_))
+        ));
+        for (index, text) in malformed().iter().enumerate() {
+            let path = dir.file(&format!("bad-{index}"), text);
+            assert_eq!(
+                SigningKey::from_file(&path).err(),
+                Some(KeyError::Malformed),
+                "{text:?}"
+            );
+            assert_eq!(
+                PublicKey::from_file(&path),
+                Err(KeyError::Malformed),
+                "{text:?}"
+            );
+        }
+        let zero = dir.file("zero", &"0".repeat(64));
+        assert_eq!(SigningKey::from_file(&zero).err(), Some(KeyError::Invalid));
+        // Bytes that are not UTF-8.
+        std::fs::write(dir.0.join("binary"), [0xff_u8; 64]).unwrap();
+        assert_eq!(
+            PublicKey::from_file(&dir.0.join("binary")),
+            Err(KeyError::Malformed)
+        );
+    }
+
+    #[test]
+    fn keys_load_from_the_environment() {
+        const SEED: &str = "VERYN_ATTEST_TEST_SEED";
+        const PUBLIC: &str = "VERYN_ATTEST_TEST_PUBLIC";
+        const BAD: &str = "VERYN_ATTEST_TEST_BAD";
+        let [seed, public, ..] = RFC8032[0];
+
+        // Setting a variable in a running process is `unsafe`, which this workspace
+        // forbids, so the test runs itself once more with the variables set.
+        if std::env::var_os(SEED).is_none() {
+            let child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "key::tests::keys_load_from_the_environment"])
+                .env(SEED, format!("{seed}\n"))
+                .env(PUBLIC, public)
+                .env(BAD, &seed[..63])
+                .output()
+                .unwrap();
+            assert!(child.status.success(), "{child:?}");
+            assert!(String::from_utf8_lossy(&child.stdout).contains("1 passed"));
+            return;
+        }
+        let key = SigningKey::from_env(SEED).unwrap();
+        assert_eq!(key.public_key().to_string(), public);
+        assert_eq!(PublicKey::from_env(PUBLIC), Ok(key.public_key()));
+        assert_eq!(SigningKey::from_env(BAD).err(), Some(KeyError::Malformed));
+        assert_eq!(PublicKey::from_env(BAD), Err(KeyError::Malformed));
+    }
+
+    #[test]
+    fn an_unset_or_unnameable_variable_is_refused() {
+        for name in ["VERYN_ATTEST_TEST_NEVER_SET", "", "A=B", "A\0B"] {
+            assert_eq!(SigningKey::from_env(name).err(), Some(KeyError::EnvUnset));
+            assert_eq!(PublicKey::from_env(name), Err(KeyError::EnvUnset));
+        }
+    }
+
+    #[test]
+    fn no_error_or_debug_output_carries_key_bytes() {
+        let seed = RFC8032[0][0];
+        let dir = TempDir::new("leak");
+        let mut shown = vec![format!("{:?}", test_key(0))];
+        for text in malformed() {
+            let path = dir.file("key", &text);
+            for error in [
+                SigningKey::from_hex(&text).unwrap_err(),
+                SigningKey::from_file(&path).unwrap_err(),
+            ] {
+                shown.push(format!("{error} {error:?}"));
+            }
+        }
+        let long = dir.file("key", &format!("{seed}{}", " ".repeat(MAX_KEY_TEXT_BYTES)));
+        let error = SigningKey::from_file(&long).unwrap_err();
+        shown.push(format!("{error} {error:?}"));
+
+        // Neither the hex digits nor the bytes in the form `Debug` gives a byte array.
+        let bytes = format!("{:?}", unhex::<32>(seed));
+        for text in shown {
+            for start in 0..seed.len() - 8 {
+                assert!(!text.contains(&seed[start..start + 8]), "{text}");
+            }
+            assert!(!text.contains(&bytes[1..12]), "{text}");
+        }
     }
 }
