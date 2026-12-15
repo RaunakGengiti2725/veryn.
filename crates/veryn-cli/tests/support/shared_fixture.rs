@@ -144,3 +144,10 @@ pub(crate) fn injected(case: Case) -> ProjectReport {
     }
     project.with_shared(files)
 }
+
+/// A project analyzed with the empty registry: the legacy and syntax routes
+/// only, for scorers that do not model the shared route.
+#[allow(dead_code)]
+pub(crate) fn legacy_only(snap: &veryn_core::snapshot::ProjectSnapshot) -> ProjectReport {
+    cold::analyze_project_promoted(snap, &Promotion::explicit(&[])).unwrap()
+}

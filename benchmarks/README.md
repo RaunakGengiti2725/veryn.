@@ -17,6 +17,7 @@ veryn checks whether a change preserves authorization behavior against a policy 
 | P4 | Throughput and memory | Report files per second, peak resident memory and the time for the first run. | files per second, bytes and milliseconds | `crates/veryn-cli/benches/perf.rs`. For the separate baseline, see `crates/veryn-cli/benches/cold_baseline.rs` and `docs/cold-baseline.md`. |
 | B1 | Language breadth | Count conformance lanes (one route plus grammar each) in each status of the generated matrix in the README. Lanes are not languages: several lanes can share one language. | lanes per matrix status | Breadth line: `crates/veryn-cli/benches/breadth.rs`. |
 | F5 | Unknown share in handlers | Count obligations with an exact policy entrypoint match and list their Unknown causes. | percent of handler obligations | `crates/veryn-cli/benches/f5.rs` |
+| B2 | Judge calibration | Compare 200 verdicts with Martian's published Opus 4.5 judgments. | agreement and Cohen's kappa in permille | `crates/veryn-cli/benches/martian.rs` (not run) |
 
 **Corpora.** S1 measures the grammars bound in `fixtures/soundness`, listed in
 `fixtures/soundness/README.md`. The catalog contains 166 cases from 20 families
@@ -160,6 +161,39 @@ sinks, unmatched shared sinks and skipped files appear separately.
 
 For each cause, listing counts Unknown handler obligations that include it.
 Only counts those with that cause alone. Listing counts can overlap.
+
+## Running the B2 harness
+
+B2 checks whether a judge agrees with the reference labels. It does not
+measure how well veryn reviews code. Read the B2 sampling rule in
+[the preregistration](PREREGISTRATION.md) before running the judge.
+
+Set `DATA` to the absolute path of the pinned Martian checkout and `CACHE`
+to an empty, writable directory outside the checkout. The harness reads
+the Opus evaluations and the judge prompt from `offline/`. It checks their
+hashes and the ordered sample before sending any prompts.
+
+```sh
+cargo bench -p veryn-cli --bench martian -- calibrate --data "$DATA" --cache "$CACHE"
+```
+
+The default judge command is
+`claude -p --safe-mode --no-session-persistence --tools= --system-prompt-file system.txt --model claude-sonnet-5-5`.
+The harness splits `VERYN_JUDGE_CMD` on whitespace without interpreting
+quotes. Include `--model` and use a program on `PATH` or an absolute path
+because the judge runs in `<cache>/judge`.
+
+Keep the same cache for the entire run. A cache hit makes no call. If the
+provider refuses a call because of a usage limit, the run stops. Run the
+same command again to resume. Only calls the provider did not refuse
+count toward the limit of 200.
+
+The JSON line reports new calls, the number of refusals for this sample
+(`judge_refused`), the two-by-two table, agreement and kappa. The
+reference label defines each row of the table. Failed calls
+and invalid replies count as disagreements and leave the score null.
+Proceed only if `passed` is true: every reply must parse and kappa must
+reach 600 permille.
 
 ## Measured results
 

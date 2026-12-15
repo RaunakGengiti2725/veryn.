@@ -1,9 +1,9 @@
 //! Independent constraints on grammar-specific table entries.
 use super::{Field, Grammar, Hook, Kind, Order, Role, Rule};
-use Grammar::{Csharp, Go, Java, Javascript, Php, Ruby};
+use Grammar::{Csharp, Go, Java, Javascript, Php, Ruby, Rust};
 
 pub(super) fn wave(g: Grammar) -> bool {
-    matches!(g, Go | Java | Csharp | Javascript | Php | Ruby)
+    matches!(g, Go | Java | Csharp | Javascript | Php | Ruby | Rust)
 }
 
 /// Constructs that reject only the owner that contains them. The walker
@@ -47,6 +47,12 @@ pub(super) fn production(g: Grammar, r: &Rule) -> bool {
         (Go, Module, "source_file")
             | (Csharp, Module, "compilation_unit")
             | (Java | Javascript | Php | Ruby, Module, "program")
+            | (Rust, Module, "source_file")
+            | (Rust, Name, "identifier" | "field_identifier")
+            | (Rust, Arguments, "arguments")
+            | (Rust, Call, "call_expression")
+            | (Rust, Member, "field_expression")
+            | (Rust, Trivia, "line_comment" | "block_comment")
             | (Go | Java | Csharp, Block, "block")
             | (Go, Block, "statement_list")
             | (Javascript, Block, "statement_block")
@@ -151,7 +157,7 @@ pub(super) fn operands(g: Grammar, r: &Rule, hook: Option<&Hook>) -> Result<(), 
             ("name", Callee, true),
             ("arguments", Arguments, true),
         ],
-        (Go | Csharp | Javascript | Php, Kind::Call, _) => {
+        (Go | Csharp | Javascript | Php | Rust, Kind::Call, _) => {
             &[("function", Callee, true), ("arguments", Arguments, true)]
         }
         (Java, Kind::Call, _) => &[
@@ -168,6 +174,7 @@ pub(super) fn operands(g: Grammar, r: &Rule, hook: Option<&Hook>) -> Result<(), 
         (Java, Kind::Member, _) => &[("object", Receiver, true), ("field", Property, true)],
         (Csharp, Kind::Member, _) => &[("expression", Receiver, true), ("name", Property, true)],
         (Php, Kind::Member, _) => &[("object", Receiver, true), ("name", Property, true)],
+        (Rust, Kind::Member, _) => &[("value", Receiver, true), ("field", Property, true)],
         (Javascript, Kind::Member, _) => {
             &[("object", Receiver, true), ("property", Property, true)]
         }

@@ -1,0 +1,31 @@
+schema_version = 0
+
+[[entrypoint]]
+match = { file = "src/admin/page.ts", export = "updateWorkspace" }
+principal = "param:0"
+
+# The implication needs a legacy guard that establishes WorkspaceAdmin; the
+# shared route binds only the TSX guard below.
+[[guard]]
+callee = { import = "./auth", name = "requireWorkspaceAdmin" }
+kind = "async_throws"
+establishes = { pred = "WorkspaceAdmin", args = ["arg:0", "arg:1"] }
+
+[[guard]]
+callee = { lang = "tsx", module = "./auth", name = "requireWorkspaceAdmin" }
+kind = "async_throws"
+establishes = { pred = "WorkspaceAdmin", args = ["arg:0", "arg:1"] }
+
+[[implies]]
+from = "WorkspaceAdmin(p, r)"
+to = "Allowed(p, 'update', r)"
+
+[[sink]]
+callee = { import = "./db", name = "db", method = "query" }
+sql_arg = 0
+params_arg = 1
+dialect = "postgres"
+
+[sink.tables.workspaces]
+key = "id"
+action_for = { UPDATE = "update" }

@@ -353,6 +353,43 @@ fn notes(properties: &Value) -> Vec<String> {
             ]
         )
     ));
+    // The shared route, file by file in path order, then the project totals.
+    if let Some(shared) = properties.get("shared") {
+        for file in shared.as_array().unwrap() {
+            if !file["deep"].is_null() {
+                lines.push(format!(
+                    "veryn: note: shared route {}",
+                    counters(&file["deep"], &DEEP)
+                ));
+            }
+            if !file["failure"].is_null() {
+                lines.push(format!(
+                    "veryn: note: shared route failure path={:?} grammar={:?} failure={}",
+                    s(&file["path"]),
+                    s(&file["grammar"]),
+                    s(&file["failure"])
+                ));
+            }
+        }
+        lines.push(format!(
+            "veryn: note: project obligations {}",
+            counters(
+                &properties["obligations"],
+                &[
+                    "total",
+                    "established",
+                    "candidate",
+                    "bounded",
+                    "reproduced",
+                    "unknown",
+                    "conflict",
+                    "unresolved"
+                ]
+            )
+        ));
+    } else {
+        assert!(properties.get("obligations").is_none());
+    }
     lines
 }
 

@@ -82,6 +82,9 @@ impl Sandbox {
             // know a key ignores it.
             .args(["-c", "init.defaultObjectFormat=sha1"])
             .args(["-c", "init.defaultRefFormat=files"])
+            // A commit must not leave detached maintenance running: it would take and
+            // drop `objects/maintenance.lock` while a test compares the git directory.
+            .args(["-c", "maintenance.auto=false", "-c", "gc.auto=0"])
             .args([
                 "-c",
                 "protocol.file.allow=always",

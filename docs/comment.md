@@ -1,7 +1,7 @@
 # Render a pull-request comment from a diff
 
 ```text
-veryn comment <diff.json> [--out <path>]
+veryn comment <diff.json> [--out <path>] [--map-url <url>]
 ```
 
 `veryn comment` reads one `veryn.diff/0` JSON document written by
@@ -26,6 +26,11 @@ not run analysis, does not run `veryn diff`, and makes no network requests.
 - **Counts**: class counts (`removed`, `added`, `lost`, `gained`,
   `new_unknown`, `changed`, `unchanged`) are computed from `entries` and are
   never truncated.
+- **Map link**: the optional `--map-url` flag adds a `### Map` section with
+  one link before Behavior delta. Only `https://` URLs of at most 2,000 bytes
+  made of ASCII letters, digits, and `-._~:/?#@!$&+,;=%` are accepted;
+  anything else is a usage error. The map shows the same two reports and adds
+  no evidence. The CI action passes the artifact URL (a later step).
 - **Section order**: Behavior delta (entries whose class is not `unchanged`,
   grouped by `(action, resource)` with null resources written as plain
   `(no resource)` outside code spans, showing nonzero class counts in the
@@ -36,7 +41,9 @@ not run analysis, does not run `veryn diff`, and makes no network requests.
   Open unknowns (every entry whose head state is `Unknown`, with its causes),
   Reading order (files with attention items, sorted by attention count
   descending, then path), and Limits (repeating the document's `comparison`
-  field).
+  field). Each Needs attention row ends with the same fix recipe as the agent
+  brief (veryn review --for-agent): where to add the missing check, or why
+  there is none.
 - **States**: state names (`EstablishedUnderModel`, `StaticCandidate`,
   `Unknown(<causes>)`, and so on) are printed verbatim and never renamed or
   summarized.
