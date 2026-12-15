@@ -492,7 +492,12 @@ fn taint_local_shadow_stays_local() {
         assert_eq!(out.state("straight"), &PROOF, "{g:?}");
         let shadowed = n(g, "shadowed_check");
         assert!(!out.proves(&shadowed), "{g:?}");
-        assert_eq!(causes(&out, &shadowed), vec![Cause::DynamicCall], "{g:?}");
+        // `hooks.lookup` is an opaque call on a parameter, which may reach `doc`.
+        assert_eq!(
+            causes(&out, &shadowed),
+            vec![Cause::DynamicCall, Cause::OpaqueCall],
+            "{g:?}"
+        );
     }
 }
 
@@ -996,7 +1001,11 @@ fn assert_block_shadow(arm: &str) {
         assert_eq!(out.state("straight"), &PROOF, "{g:?}");
         let f = n(g, arm);
         assert!(!out.proves(&f), "{g:?}");
-        assert_eq!(causes(&out, &f), vec![Cause::DynamicCall], "{g:?}");
+        assert_eq!(
+            causes(&out, &f),
+            vec![Cause::DynamicCall, Cause::OpaqueCall],
+            "{g:?}"
+        );
     }
 }
 

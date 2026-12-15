@@ -165,7 +165,7 @@ id = "shadowed_check_c0"
 feature = "imports"
 description = "A runtime value bound to the checker's local spelling shadows the import and is called on the principal and the document. Context C0: the conformance body, unchanged."
 expected = "Unknown"
-causes = ["DynamicCall"]
+causes = ["DynamicCall", "OpaqueCall"]
 evidence = "none"
 controls = ["imported_check_c0", "wrong_principal_c0", "dynamic_call_c0"]
 
@@ -345,7 +345,7 @@ id = "shadowed_check_c1"
 feature = "imports"
 description = "A runtime value bound to the checker's local spelling shadows the import and is called on the principal and the document. Context C1: the whole body sits in a nested block."
 expected = "Unknown"
-causes = ["DynamicCall"]
+causes = ["DynamicCall", "OpaqueCall"]
 evidence = "none"
 controls = ["imported_check_c1", "wrong_principal_c1", "dynamic_call_c1"]
 
@@ -525,7 +525,7 @@ id = "shadowed_check_c2"
 feature = "imports"
 description = "A runtime value bound to the checker's local spelling shadows the import and is called on the principal and the document. Context C2: the whole body sits in a branch on an appended flag parameter."
 expected = "Unknown"
-causes = ["DynamicCall"]
+causes = ["DynamicCall", "OpaqueCall"]
 evidence = "none"
 controls = ["imported_check_c2", "wrong_principal_c2", "dynamic_call_c2"]
 
@@ -705,7 +705,7 @@ id = "shadowed_check_c3"
 feature = "imports"
 description = "A runtime value bound to the checker's local spelling shadows the import and is called on the principal and the document. Context C3: an early return on an appended skip parameter comes first."
 expected = "Unknown"
-causes = ["DynamicCall"]
+causes = ["DynamicCall", "OpaqueCall"]
 evidence = "none"
 controls = ["imported_check_c3", "wrong_principal_c3", "dynamic_call_c3"]
 
@@ -849,7 +849,7 @@ id = "shadowed_check_c4"
 feature = "imports"
 description = "A runtime value bound to the checker's local spelling shadows the import and is called on the principal and the document. Context C4: the sink publishes a fresh alias of its resource, declared immediately before it."
 expected = "Unknown"
-causes = ["DynamicCall"]
+causes = ["DynamicCall", "OpaqueCall"]
 evidence = "none"
 controls = ["imported_check_c4", "wrong_principal_c4", "dynamic_call_c4"]
 
@@ -984,7 +984,7 @@ id = "shadowed_check_c5"
 feature = "imports"
 description = "A runtime value bound to the checker's local spelling shadows the import and is called on the principal and the document. Context C5: the sink sits in a loop over an appended channels parameter."
 expected = "Unknown"
-causes = ["DynamicCall"]
+causes = ["DynamicCall", "OpaqueCall"]
 evidence = "none"
 controls = ["imported_check_c5", "wrong_principal_c5", "dynamic_call_c5"]
 
@@ -1299,7 +1299,7 @@ id = "shadowed_check_c7"
 feature = "imports"
 description = "A runtime value bound to the checker's local spelling shadows the import and is called on the principal and the document. Context C7: an early return on an appended skip parameter comes immediately before the sink."
 expected = "Unknown"
-causes = ["DynamicCall"]
+causes = ["DynamicCall", "OpaqueCall"]
 evidence = "none"
 controls = ["imported_check_c7", "wrong_principal_c7", "dynamic_call_c7"]
 
@@ -1479,7 +1479,7 @@ id = "shadowed_check_c8"
 feature = "imports"
 description = "A runtime value bound to the checker's local spelling shadows the import and is called on the principal and the document. Context C8: an extra non-principal parameter is inserted directly after the principal."
 expected = "Unknown"
-causes = ["DynamicCall"]
+causes = ["DynamicCall", "OpaqueCall"]
 evidence = "none"
 controls = ["imported_check_c8", "wrong_principal_c8", "dynamic_call_c8"]
 

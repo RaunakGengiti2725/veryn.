@@ -482,6 +482,8 @@ pub fn reason_text(reason: UnsupportedReason) -> &'static str {
         UnsupportedReason::DynamicCode => "DynamicCode",
         UnsupportedReason::ControlFlow => "ControlFlow",
         UnsupportedReason::Expression | UnsupportedReason::CapturedRead => "Expression",
+        UnsupportedReason::Iteration => "Iteration",
+        UnsupportedReason::Operator => "Operator",
     }
 }
 

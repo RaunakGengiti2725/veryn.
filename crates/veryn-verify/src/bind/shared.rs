@@ -97,6 +97,7 @@ pub fn report(
     )?;
     suppressed(&lowered, &input, policy, &mut report)?;
     located_binder_unknowns(path, &mut report);
+    located_opaque_calls(&mut report);
     let operations = &lowered.inventory.mapped.operations;
     for &op in &lowered.unindexed {
         let at = operations.get(op).map(|op| Coord {
@@ -138,6 +139,34 @@ fn located_binder_unknowns(path: &RepoPath, report: &mut Report) {
                 function: Some(finding.task.obligation.site.function().clone()),
                 at: Some(finding.at.clone()),
             });
+        }
+    }
+    report.unknowns.extend(records);
+}
+
+/// One located unknown record per opaque call that contributes to an Unknown
+/// finding, at the call itself. A call that no finding depends on gets none,
+/// and an opaque sink keeps its location on the finding. Reporting only.
+fn located_opaque_calls(report: &mut Report) {
+    let mut records = Vec::new();
+    for finding in &report.obligations {
+        let veryn_core::task::TaskState::Unknown(causes) = &finding.task.state else {
+            continue;
+        };
+        if !causes.contains(&UnknownCause::OpaqueCall) {
+            continue;
+        }
+        for taint in &finding.taints {
+            if taint.cause == UnknownCause::OpaqueCall
+                && let Some(site) = &taint.site
+            {
+                records.push(Unknown {
+                    path: taint.at.path().clone(),
+                    cause: taint.cause,
+                    function: Some(site.function().clone()),
+                    at: Some(taint.at.clone()),
+                });
+            }
         }
     }
     report.unknowns.extend(records);

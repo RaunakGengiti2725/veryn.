@@ -43,9 +43,10 @@ enum Want {
     Candidate,
     Gap,
     Dynamic,
+    Unsupported,
 }
 
-use Want::{Candidate, Dynamic, Gap, Proof};
+use Want::{Candidate, Dynamic, Gap, Proof, Unsupported};
 
 /// One table of bodies that share a grammar family, a function head and a
 /// tail setting.
@@ -105,6 +106,12 @@ fn matches(r: &Run, want: Want) -> bool {
         Proof => single_state(r) == Some(&proof()),
         Candidate => single_state(r) == Some(&TaskState::Resolved(ResolvedClass::StaticCandidate)),
         Dynamic => single_state(r) == Some(&TaskState::Unknown(vec![UnknownCause::DynamicCall])),
+        Unsupported => {
+            single_state(r)
+                == Some(&TaskState::Unknown(vec![
+                    UnknownCause::UnsupportedConstruct,
+                ]))
+        }
         Gap => {
             r.outcomes
                 == [Outcome::Gap {
@@ -286,23 +293,23 @@ const PY_NEVER: &[(&str, Want)] = &[
         Candidate,
     ),
     (
-        "try:\n        require_publisher(user, doc)\n    except E:\n        pass",
+        "try:\n        require_publisher(user, doc)\n    except ValueError:\n        pass",
         Candidate,
     ),
     (
-        "try:\n        require_publisher(user, doc)\n    except E as e:\n        k = e",
+        "try:\n        require_publisher(user, doc)\n    except ValueError as e:\n        k = e",
         Candidate,
     ),
     (
-        "try:\n        require_publisher(user, doc)\n    except E:\n        pass\n    except:\n        raise",
+        "try:\n        require_publisher(user, doc)\n    except ValueError:\n        pass\n    except:\n        raise",
         Candidate,
     ),
     (
-        "try:\n        require_publisher(user, doc)\n    except E:\n        raise\n    except:\n        pass",
+        "try:\n        require_publisher(user, doc)\n    except ValueError:\n        raise\n    except:\n        pass",
         Candidate,
     ),
     (
-        "try:\n        k = x.y\n    except E:\n        pass\n    else:\n        require_publisher(user, doc)",
+        "try:\n        k = x.y\n    except ValueError:\n        pass\n    else:\n        require_publisher(user, doc)",
         Candidate,
     ),
     (
@@ -310,7 +317,7 @@ const PY_NEVER: &[(&str, Want)] = &[
         Candidate,
     ),
     (
-        "try:\n        v = x[k]\n        require_publisher(user, doc)\n    except:\n        pass",
+        "try:\n        v = [1][0]\n        require_publisher(user, doc)\n    except:\n        pass",
         Candidate,
     ),
     (
@@ -335,9 +342,9 @@ const PY_NEVER: &[(&str, Want)] = &[
     ),
     // An unresolved builtin exception name fails closed as a whole-owner Gap
     // (D308(3), D312), while an `except` expression that lowers is analysed,
-    // and its handler is reachable, so the `except x[k]` row is Candidate.
+    // and its handler is reachable, so the `except make()` row is Candidate.
     (
-        "try:\n        require_publisher(user, doc)\n    except x[k]:\n        pass",
+        "try:\n        require_publisher(user, doc)\n    except make():\n        pass",
         Candidate,
     ),
     (
@@ -373,7 +380,7 @@ const PY_HANDLER_NEVER: &[(&str, Want)] = &[
         Candidate,
     ),
     (
-        "try:\n        require_publisher(user, doc)\n    except E:\n        publish(doc)\n        return",
+        "try:\n        require_publisher(user, doc)\n    except ValueError:\n        publish(doc)\n        return",
         Candidate,
     ),
     (
@@ -455,6 +462,65 @@ fn try_never_proves_ts() {
             head: TS_HEAD,
             tail: false,
             rows: TS_HANDLER_NEVER,
+        },
+    ]);
+}
+
+/// The exception class or the collection is a parameter. Matching the class or
+/// reading the element gives it away, and it may reach `doc`. The tables above
+/// hold the same bodies with a builtin class or a local list.
+const PY_GIVEN: &[(&str, Want)] = &[
+    (
+        "try:\n        require_publisher(user, doc)\n    except E:\n        pass",
+        Unsupported,
+    ),
+    (
+        "try:\n        require_publisher(user, doc)\n    except E as e:\n        k = e",
+        Unsupported,
+    ),
+    (
+        "try:\n        require_publisher(user, doc)\n    except E:\n        pass\n    except:\n        raise",
+        Unsupported,
+    ),
+    (
+        "try:\n        require_publisher(user, doc)\n    except E:\n        raise\n    except:\n        pass",
+        Unsupported,
+    ),
+    (
+        "try:\n        k = x.y\n    except E:\n        pass\n    else:\n        require_publisher(user, doc)",
+        Unsupported,
+    ),
+    (
+        "try:\n        v = x[k]\n        require_publisher(user, doc)\n    except:\n        pass",
+        Unsupported,
+    ),
+    (
+        "try:\n        require_publisher(user, doc)\n    except x[k]:\n        pass",
+        Unsupported,
+    ),
+];
+
+const PY_HANDLER_GIVEN: &[(&str, Want)] = &[(
+    "try:\n        require_publisher(user, doc)\n    except E:\n        publish(doc)\n        return",
+    Unsupported,
+)];
+
+#[test]
+fn try_parameter_class_gives_caller_objects_away() {
+    check_never(&[
+        Table {
+            name: "PY_GIVEN",
+            grammars: &[Python],
+            head: PY_HEAD,
+            tail: true,
+            rows: PY_GIVEN,
+        },
+        Table {
+            name: "PY_HANDLER_GIVEN",
+            grammars: &[Python],
+            head: PY_HEAD,
+            tail: false,
+            rows: PY_HANDLER_GIVEN,
         },
     ]);
 }

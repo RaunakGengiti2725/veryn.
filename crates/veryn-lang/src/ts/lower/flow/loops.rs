@@ -32,7 +32,7 @@ impl Context<'_, '_, '_> {
             }
             // Numeric coercion and arithmetic are opaque. Never reuse the
             // input identity for the value observed on the next iteration.
-            let next = self.unsupported(Reason::Expression, vec![Operand::Local(slot)], u.span)?;
+            let next = self.unsupported(Reason::Operator, vec![Operand::Local(slot)], u.span)?;
             self.assign(slot, next, u.span)?;
         } else {
             self.expr(update)?;

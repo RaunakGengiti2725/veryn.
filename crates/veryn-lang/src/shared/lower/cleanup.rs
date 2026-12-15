@@ -51,7 +51,7 @@ impl State<'_> {
             i,
             Instr::Unsupported {
                 dst: None,
-                reason: veryn_core::ir::UnsupportedReason::ControlFlow,
+                reason: veryn_core::ir::UnsupportedReason::Iteration,
                 operands: vec![iterable],
             },
         )?;

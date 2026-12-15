@@ -17,14 +17,29 @@
 //!   different paths can't produce the same `Proj` for different contents.
 //! - A field write bumps the epoch of `(v, field)` for every `v` the written base may be
 //!   through phis, including matching projection paths rooted in overlapping inputs.
-//!   Only the written field is bumped. When the base may be a heap object (an escaped
-//!   value or a value read from a field, including a parameter's projection), the write
-//!   also bumps that field on every live escaped or heap-read value, since a stored
-//!   reference may be any of them. So distinct parameters and non-escaped locals are
-//!   assumed not to alias, but heap-read projections are not. This is asymmetric with
-//!   opaque calls: a call on a projection clobbers only escaped values, so it leaves a
-//!   sibling projection that never escaped unchanged. A clobber bumps every field of the clobbered
-//!   value. Possible overlap never makes two values interchangeable in a proof.
+//!   Only the written field is bumped. When the base may be a heap object (a possible
+//!   caller object, an escaped value or a value read from a field), the write also bumps
+//!   that field on every live value of those three kinds, since a reference the caller
+//!   passed or the program stored may be any of them. A clobber bumps every field of the
+//!   clobbered value. Possible overlap never makes two values interchangeable in a proof.
+//! - **Possible caller objects.** Parameters may reach each other (a reply that holds its
+//!   request), and a guard may return the object it checked. So every value may be an
+//!   object the caller supplied unless its origin rules that out: a constant, `Undef`, a
+//!   nullish test, the primitive result of an operator
+//!   ([`UnsupportedReason::Operator`]), an object allocated here (also by a summarized
+//!   helper), a loader's row, or an opaque call's result, which is escaped anyway. An awaited value follows its
+//!   source, a projection its base and a phi its inputs. Once one such value is given
+//!   away, all of them are escaped. Three assumptions remain: code that was not given the
+//!   handler's parameters does not hold, return or change them while the handler runs,
+//!   iterating over a collection does not change other objects, and reading a computed
+//!   property does not change other objects. So the steps of a loop
+//!   ([`UnsupportedReason::Iteration`]), a computed read
+//!   ([`UnsupportedReason::ComputedRead`]) and the lookup of a computed callee
+//!   ([`UnsupportedReason::ComputedCallee`]) escape their operands and clobber only what
+//!   escaped by itself. A call in the loop's body, an explicit call on the collection, a
+//!   computed write, the call of a computed callee and a spread have the full rule. The
+//!   value read may still be any caller object, so writing through it or giving it away
+//!   has the full rule too.
 //! - **Escape set** (§7.4): a value escapes when passed to an opaque call (as an argument,
 //!   receiver, or dynamic target), stored into a field, placed in an array, captured by a
 //!   closure, or used by an `Unsupported` construct. The results of opaque calls and
@@ -243,6 +258,8 @@ pub struct BlockValues {
     pub phis: Vec<Phi>,
     /// Escaped values at exit (roots; see [`ValueNumbering::is_escaped_at_exit`]).
     pub escaped_at_exit: BTreeSet<ValueId>,
+    /// Whether a possible caller object was given away before the exit.
+    caller_given_at_exit: bool,
 }
 
 /// The value effects of one instruction.
@@ -278,6 +295,7 @@ pub struct ValueNumbering {
     reads: BTreeMap<(Point, LocalId), ValueId>,
     phi_inputs: BTreeMap<ValueId, BTreeSet<ValueId>>,
     rows: Rows,
+    origins: Origins,
     normal_edges: BTreeMap<InstrRef, BlockId>,
     region_edges: BTreeMap<InstrRef, Option<BlockId>>,
     handler_inputs: BTreeMap<BlockId, Vec<ValueId>>,
@@ -400,6 +418,8 @@ impl ValueNumbering {
                 roots: &values.escaped_at_exit,
                 phi_inputs: &self.phi_inputs,
                 rows: &self.rows,
+                origins: &self.origins,
+                caller_given: values.caller_given_at_exit,
             }
             .contains(value)
         })
@@ -473,6 +493,7 @@ pub(crate) fn number_with_projection(
         interner: Interner::default(),
         phi_inputs: BTreeMap::new(),
         rows: Rows::default(),
+        origins: Origins::default(),
         aliases_changed: false,
     };
     let entry_state = run.entry_state();
@@ -549,12 +570,14 @@ pub(crate) fn number_with_projection(
             exit: exit.env,
             phis,
             escaped_at_exit: exit.escaped,
+            caller_given_at_exit: exit.caller_given,
         });
     }
     let Run {
         interner,
         phi_inputs,
         rows,
+        origins,
         ..
     } = run;
     let def_labels = def_labels(function, &cfg);
@@ -583,6 +606,7 @@ pub(crate) fn number_with_projection(
             handler_inputs,
             phi_inputs,
             rows,
+            origins,
             rounds,
         },
         record.projection,
@@ -637,6 +661,8 @@ struct State {
     env: Vec<ValueId>,
     mem: BTreeMap<ValueId, Mem>,
     escaped: BTreeSet<ValueId>,
+    /// Whether a possible caller object was given away, which escapes all of them.
+    caller_given: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -718,18 +744,68 @@ fn may_alias(
 /// writes and escape only. Never use the alternatives to prove equality.
 type Rows = BTreeMap<ValueId, BTreeSet<ValueId>>;
 
+/// What is known about where fresh values come from.
+#[derive(Clone, Debug, Default)]
+struct Origins {
+    /// Results that cannot be an object the caller supplied. Any other
+    /// instruction result may be one, so a new kind of result fails closed.
+    not_caller: BTreeSet<ValueId>,
+    /// Await result -> every source it ever had, across rounds. Awaiting a
+    /// value that is not a promise returns that value.
+    awaited: BTreeMap<ValueId, BTreeSet<ValueId>>,
+}
+
+impl Origins {
+    fn may_be_caller_object(
+        &self,
+        values: &[ValueKey],
+        phi_inputs: &BTreeMap<ValueId, BTreeSet<ValueId>>,
+        value: ValueId,
+    ) -> bool {
+        let mut seen = BTreeSet::new();
+        let mut pending = vec![value];
+        while let Some(next) = pending.pop() {
+            if !seen.insert(next) {
+                continue;
+            }
+            match &values[next.index()] {
+                ValueKey::Param(_) | ValueKey::This => return true,
+                ValueKey::Const(_) | ValueKey::Undef(_) => {}
+                ValueKey::Proj { base, .. } => pending.push(*base),
+                ValueKey::Phi(..) => pending.extend(phi_inputs.get(&next).into_iter().flatten()),
+                ValueKey::Def(_) => match self.awaited.get(&next) {
+                    Some(sources) => pending.extend(sources),
+                    None if self.not_caller.contains(&next) => {}
+                    None => return true,
+                },
+            }
+        }
+        false
+    }
+}
+
 /// Escape closure over a set of roots.
 struct Escape<'a> {
     values: &'a [ValueKey],
     roots: &'a BTreeSet<ValueId>,
     phi_inputs: &'a BTreeMap<ValueId, BTreeSet<ValueId>>,
     rows: &'a Rows,
+    origins: &'a Origins,
+    caller_given: bool,
 }
 
 impl Escape<'_> {
     /// Whether `value` is escaped: a root, a `Proj` of an escaped base, or a phi with an
-    /// escaped input. Iterative, so deep chains can't exhaust the stack.
+    /// escaped input, or a possible caller object once any was given away.
+    /// Iterative, so deep chains can't exhaust the stack.
     fn contains(&self, value: ValueId) -> bool {
+        if self.caller_given
+            && self
+                .origins
+                .may_be_caller_object(self.values, self.phi_inputs, value)
+        {
+            return true;
+        }
         let mut seen = BTreeSet::new();
         let mut pending = vec![value];
         while let Some(next) = pending.pop() {
@@ -846,6 +922,7 @@ struct Run<'a> {
     /// Every input any phi ever had, across rounds (conservative for escape closure).
     phi_inputs: BTreeMap<ValueId, BTreeSet<ValueId>>,
     rows: Rows,
+    origins: Origins,
     // Loop-carried row provenance can grow after local ids stabilize.
     aliases_changed: bool,
 }
@@ -865,6 +942,7 @@ impl Run<'_> {
             env,
             mem: BTreeMap::new(),
             escaped: BTreeSet::new(),
+            caller_given: false,
         }
     }
 
@@ -1023,19 +1101,52 @@ impl Run<'_> {
                 mem.insert(value, merged);
             }
         }
-        State { env, mem, escaped }
+        let caller_given = incoming.iter().any(|(_, _, state)| state.caller_given);
+        State {
+            env,
+            mem,
+            escaped,
+            caller_given,
+        }
     }
 
-    /// Escapes a value. Escaping a phi escapes every input, even when the phi already
-    /// counted as escaped through one of them. `newly` gets values not escaped before.
+    /// The parameters, and the receiver once the function uses it. The rounds
+    /// repeat until nothing changes, so events before its first use see it too.
+    fn caller_objects(&self) -> impl Iterator<Item = ValueId> + '_ {
+        let params = 0..self.function.params().len() as u32;
+        params
+            .map(ValueKey::Param)
+            .chain([ValueKey::This])
+            .filter_map(|key| self.interner.ids.get(&key).copied())
+    }
+
+    fn may_be_caller_object(&self, value: ValueId) -> bool {
+        self.origins
+            .may_be_caller_object(&self.interner.values, &self.phi_inputs, value)
+    }
+
+    /// Escapes a value that is given away. Escaping a phi escapes every input, even
+    /// when the phi already counted as escaped through one of them. Giving away a
+    /// possible caller object escapes all of them. `newly` gets values not escaped
+    /// before; the parameters stand for the caller objects, so that a summary of
+    /// this function reports them.
     fn escape(&self, state: &mut State, value: ValueId, newly: &mut BTreeSet<ValueId>) {
+        self.escape_only(state, value, newly);
+        if !state.caller_given && self.may_be_caller_object(value) {
+            state.caller_given = true;
+            newly.extend(self.caller_objects());
+        }
+    }
+
+    /// Escapes a value and the phi inputs it may be, but not the other caller objects.
+    fn escape_only(&self, state: &mut State, value: ValueId, newly: &mut BTreeSet<ValueId>) {
         let mut seen = BTreeSet::new();
         let mut pending = vec![value];
         while let Some(next) = pending.pop() {
             if !seen.insert(next) {
                 continue;
             }
-            let before = self.is_escaped(state, next);
+            let before = self.is_held(state, next);
             if state.escaped.insert(next) && !before {
                 newly.insert(next);
             }
@@ -1043,6 +1154,15 @@ impl Run<'_> {
                 pending.extend(inputs.iter().copied());
             }
         }
+    }
+
+    /// Records that a fresh result is already held elsewhere. Nothing is given away
+    /// here, so the caller objects keep their state.
+    fn mark_escaped(&self, state: &mut State, value: ValueId, newly: &mut BTreeSet<ValueId>) {
+        if !self.is_held(state, value) {
+            newly.insert(value);
+        }
+        state.escaped.insert(value);
     }
 
     /// Every value the state can reach: locals' values, memory and escape roots, and the
@@ -1055,6 +1175,7 @@ impl Run<'_> {
             .chain(state.mem.keys())
             .chain(state.escaped.iter())
             .copied()
+            .chain(self.caller_objects())
             .collect();
         while let Some(next) = pending.pop() {
             if !live.insert(next) {
@@ -1103,9 +1224,9 @@ impl Run<'_> {
     }
 
     /// Bumps `(v, field)` for every `v` the written base may be. A base that
-    /// may be a heap object (an escaped value, or a reference read from the
-    /// heap) may also be any other heap object, so the write bumps the same
-    /// field on every live escaped or heap-read value as well (§7.4: a write
+    /// may be a heap object (a possible caller object, an escaped value, or a
+    /// reference read from the heap) may also be any other heap object, so the
+    /// write bumps the same field on every live one as well (§7.4: a write
     /// through an alias invalidates). Only the written field is bumped.
     fn heap_write(
         &self,
@@ -1122,6 +1243,7 @@ impl Run<'_> {
             .filter(|&v| {
                 self.is_escaped(state, v)
                     || matches!(self.interner.values[v.index()], ValueKey::Proj { .. })
+                    || self.may_be_caller_object(v)
             })
             .collect();
         let reaches_heap = connected.iter().any(|v| heap.contains(v));
@@ -1143,12 +1265,17 @@ impl Run<'_> {
 
     /// Bumps every field of every escaped value reachable from the state.
     fn clobber(&self, state: &mut State, at: InstrRef) -> BTreeSet<ValueId> {
-        let escape = Escape {
-            values: &self.interner.values,
-            roots: &state.escaped,
-            phi_inputs: &self.phi_inputs,
-            rows: &self.rows,
-        };
+        self.clobber_given(state, at, state.caller_given)
+    }
+
+    /// [`Run::clobber`], but the caller objects count as escaped only if `caller_given`.
+    fn clobber_given(
+        &self,
+        state: &mut State,
+        at: InstrRef,
+        caller_given: bool,
+    ) -> BTreeSet<ValueId> {
+        let escape = self.closure(state, caller_given);
         let clobbered: BTreeSet<ValueId> = self
             .live_values(state)
             .into_iter()
@@ -1167,13 +1294,24 @@ impl Run<'_> {
     }
 
     fn is_escaped(&self, state: &State, value: ValueId) -> bool {
+        self.closure(state, state.caller_given).contains(value)
+    }
+
+    /// Whether `value` escaped by itself, not only because some caller object was given
+    /// away. Reports of new escapes use this, so that none is left out.
+    fn is_held(&self, state: &State, value: ValueId) -> bool {
+        self.closure(state, false).contains(value)
+    }
+
+    fn closure<'s>(&'s self, state: &'s State, caller_given: bool) -> Escape<'s> {
         Escape {
             values: &self.interner.values,
             roots: &state.escaped,
             phi_inputs: &self.phi_inputs,
             rows: &self.rows,
+            origins: &self.origins,
+            caller_given,
         }
-        .contains(value)
     }
 
     fn operand(&mut self, state: &State, operand: &Operand) -> ValueId {
@@ -1356,6 +1494,14 @@ impl Run<'_> {
                     }
                     _ => None,
                 };
+                // A guard may return an object it was given. A loader returns a
+                // row, and an opaque result is escaped already.
+                if applied == Some(false)
+                    || applied.is_none()
+                        && (effect == CallEffect::Opaque || self.model.returns_row(callee))
+                {
+                    self.origins.not_caller.insert(result);
+                }
                 if let Some(result_escapes) = applied {
                     escape_result = result_escapes;
                 } else if effect == CallEffect::Opaque {
@@ -1368,14 +1514,21 @@ impl Run<'_> {
                 }
                 Some(result)
             }
-            Instr::IsNullish { .. } => Some(self.interner.intern(fresh)),
+            Instr::IsNullish { .. } => {
+                let result = self.interner.intern(fresh);
+                self.origins.not_caller.insert(result);
+                Some(result)
+            }
             Instr::Await { src, .. } => {
                 effects.suspends = true;
                 effects.clobbered = self.clobber(state, at);
                 let source = self.operand(state, src);
                 let result = self.interner.intern(fresh);
                 self.record_row(result, source);
-                escape_result = self.is_escaped(state, source);
+                let sources = self.origins.awaited.entry(result).or_default();
+                self.aliases_changed |= sources.insert(source);
+                // A result that may be a caller object follows its source by itself.
+                escape_result = self.is_held(state, source);
                 Some(result)
             }
             Instr::FieldRead { obj, field, .. } => Some(self.project(state, obj, field)),
@@ -1401,7 +1554,9 @@ impl Run<'_> {
                 for input in inputs {
                     self.escape(state, input, &mut effects.escaped);
                 }
-                Some(self.interner.intern(fresh))
+                let result = self.interner.intern(fresh);
+                self.origins.not_caller.insert(result);
+                Some(result)
             }
             Instr::Unsupported {
                 dst,
@@ -1412,19 +1567,39 @@ impl Run<'_> {
                     .iter()
                     .map(|operand| self.operand(state, operand))
                     .collect();
+                // The loop's own steps run only the collection's iterator, and a
+                // computed read or callee lookup only a getter. They are assumed not to
+                // change the other caller objects, not even those that were given away
+                // before. The call of the callee is its own instruction with the full rule.
+                let own_only = matches!(
+                    reason,
+                    UnsupportedReason::Iteration
+                        | UnsupportedReason::ComputedRead
+                        | UnsupportedReason::ComputedCallee
+                );
                 for input in inputs {
-                    self.escape(state, input, &mut effects.escaped);
+                    if own_only {
+                        self.escape_only(state, input, &mut effects.escaped);
+                    } else {
+                        self.escape(state, input, &mut effects.escaped);
+                    }
                 }
                 // A captured read with no operands reads a declared binding:
                 // it runs no code and writes no state, so nothing is
                 // clobbered. Its result is still fresh and escaped below.
                 if !(*reason == UnsupportedReason::CapturedRead && operands.is_empty()) {
-                    effects.clobbered = self.clobber(state, at);
+                    let caller_given = state.caller_given && !own_only;
+                    effects.clobbered = self.clobber_given(state, at, caller_given);
                 }
                 match dst {
                     Some(_) => {
                         let result = self.interner.intern(fresh);
-                        self.escape(state, result, &mut effects.escaped);
+                        // The operands keep the full rule, but a primitive
+                        // result is no object, so not one of the caller's.
+                        if *reason == UnsupportedReason::Operator {
+                            self.origins.not_caller.insert(result);
+                        }
+                        self.mark_escaped(state, result, &mut effects.escaped);
                         Some(result)
                     }
                     None => None,
@@ -1439,7 +1614,7 @@ impl Run<'_> {
                 unwind = Some(Self::failure_state(state, columns));
             }
             if escape_result {
-                self.escape(state, value, &mut effects.escaped);
+                self.mark_escaped(state, value, &mut effects.escaped);
             }
             state.env[dst.index()] = value;
             effects.def = Some(value);
@@ -1508,6 +1683,7 @@ impl Run<'_> {
                 env: live.iter().map(|id| state.env[id.index()]).collect(),
                 mem: state.mem.clone(),
                 escaped: state.escaped.clone(),
+                caller_given: state.caller_given,
             },
         }
     }

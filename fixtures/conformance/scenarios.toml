@@ -164,7 +164,7 @@ id = "shadowed_check"
 feature = "imports"
 description = "A runtime value bound to the checker's local spelling shadows the import and is called on the principal and the document."
 expected = "Unknown"
-causes = ["DynamicCall"]
+causes = ["DynamicCall", "OpaqueCall"]
 evidence = "none"
 controls = ["imported_check", "wrong_principal", "dynamic_call"]
 

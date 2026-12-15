@@ -159,13 +159,13 @@ fn ir_pure_operators() {
             expr(&format!("f(x) {op} g(y)")),
             r##"  %t0 = call dynamic(f)(x) @call/"f"#0
   %t1 = call dynamic(g)(y) @call/"g"#0
-  %t2 = unsupported Expression()
+  %t2 = unsupported Operator()
   return %t2"##,
             "{op}"
         );
         assert_eq!(
             expr(&format!("a {op} (a=b)")),
-            "  %t0 = a\n  a = b\n  %t1 = unsupported Expression()\n  return %t1",
+            "  %t0 = a\n  a = b\n  %t1 = unsupported Operator()\n  return %t1",
             "{op}"
         );
     }
@@ -173,7 +173,7 @@ fn ir_pure_operators() {
         assert_eq!(
             expr(&format!("{op} f(x)")),
             r##"  %t0 = call dynamic(f)(x) @call/"f"#0
-  %t1 = unsupported Expression()
+  %t1 = unsupported Operator()
   return %t1"##,
             "{op}"
         );
@@ -182,14 +182,14 @@ fn ir_pure_operators() {
 
 #[test]
 fn ir_unchanged_forms() {
-    for (e, args) in [
-        ("a + b", "a, b"),
-        ("a in b", "a, b"),
-        ("a instanceof B", "a, B"),
+    for (e, reason, args) in [
+        ("a + b", "Operator", "a, b"),
+        ("a in b", "Expression", "a, b"),
+        ("a instanceof B", "Expression", "a, B"),
     ] {
         assert_eq!(
             expr(e),
-            format!("  %t0 = unsupported Expression({args})\n  return %t0")
+            format!("  %t0 = unsupported {reason}({args})\n  return %t0")
         );
         let out = lower(&format!("return {e};")).unwrap();
         let map = &out.locations[out.module.functions()[0].key()];

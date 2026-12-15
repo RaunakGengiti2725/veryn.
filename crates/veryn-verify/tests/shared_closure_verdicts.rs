@@ -180,10 +180,10 @@ const ROWS: &[Row] = &[
         K::AsyncThrows,
         P::Plain,
         Some(
-            "await requirePublisher(user, doc);\nconst f = async () => { await x; };\nawait f();\npublish(doc);",
+            "await requirePublisher(user, doc);\nconst f = async () => { await null; };\nawait f();\npublish(doc);",
         ),
         Some(
-            "await require_publisher(user, doc)\nasync def f():\n    await x\nawait f()\npublish(doc)",
+            "await require_publisher(user, doc)\nasync def f():\n    await None\nawait f()\npublish(doc)",
         ),
         &[V::E],
         &[V::E],
@@ -217,8 +217,8 @@ const ROWS: &[Row] = &[
         "C14 field_opaque_call_without_capture",
         K::Throws,
         P::Field,
-        Some("doc.owner;\nrequirePublisher(user, doc);\nx();\npublish(doc.owner);"),
-        Some("doc.owner\nrequire_publisher(user, doc)\nx()\npublish(doc.owner)"),
+        Some("doc.owner;\nrequirePublisher(user, doc);\n(() => 1)();\npublish(doc.owner);"),
+        Some("doc.owner\nrequire_publisher(user, doc)\n(lambda: 1)()\npublish(doc.owner)"),
         &[V::E],
         &[V::E],
         &[V::E],
@@ -363,8 +363,8 @@ const ROWS: &[Row] = &[
         "N10 sink_on_closure_result",
         K::Throws,
         P::Plain,
-        Some("requirePublisher(user, doc);\nconst f = () => doc;\npublish(f());"),
-        Some("require_publisher(user, doc)\nf = lambda: doc\npublish(f())"),
+        Some("requirePublisher(user, doc);\nconst f = () => 1;\npublish(f());"),
+        Some("require_publisher(user, doc)\nf = lambda: 1\npublish(f())"),
         &[V::S],
         &[V::S],
         &[V::S],
@@ -406,10 +406,10 @@ const ROWS: &[Row] = &[
         K::AsyncThrows,
         P::Plain,
         Some(
-            "const p = requirePublisher(user, doc);\nconst f = async () => { await p; };\nawait f();\npublish(doc);",
+            "const p = requirePublisher(user, doc);\nconst f = async () => { await null; };\nawait f();\npublish(doc);",
         ),
         Some(
-            "p = require_publisher(user, doc)\nasync def f():\n    await p\nawait f()\npublish(doc)",
+            "p = require_publisher(user, doc)\nasync def f():\n    await None\nawait f()\npublish(doc)",
         ),
         &[V::S],
         &[V::S],
@@ -1202,6 +1202,70 @@ fn oxc(text: &str, policy: String) -> Vec<TaskState> {
 }
 
 /// The Oxc state that an expected `V` in the Oxc field stands for.
+// The closure, or the function that is called, holds a caller object here, so
+// running it may change any other parameter. The rows with the same labels in
+// the main table give nothing of the caller away and keep their verdict.
+// Label, guard kind, policy, TS body, Python body, shared and Oxc verdict.
+type Given = (&'static str, K, P, &'static str, &'static str, V, V);
+const GIVEN: &[Given] = &[
+    (
+        "C11",
+        K::AsyncThrows,
+        P::Plain,
+        "await requirePublisher(user, doc);\nconst f = async () => { await x; };\nawait f();\npublish(doc);",
+        "await require_publisher(user, doc)\nasync def f():\n    await x\nawait f()\npublish(doc)",
+        V::U(&[UnknownCause::DynamicCall]),
+        V::U(&[UnknownCause::OpaqueCall]),
+    ),
+    (
+        "C14",
+        K::Throws,
+        P::Field,
+        "doc.owner;\nrequirePublisher(user, doc);\nx();\npublish(doc.owner);",
+        "doc.owner\nrequire_publisher(user, doc)\nx()\npublish(doc.owner)",
+        V::U(&[UnknownCause::DynamicCall]),
+        V::U(&[UnknownCause::DynamicCall]),
+    ),
+    (
+        "N10",
+        K::Throws,
+        P::Plain,
+        "requirePublisher(user, doc);\nconst f = () => doc;\npublish(f());",
+        "require_publisher(user, doc)\nf = lambda: doc\npublish(f())",
+        V::U(&[UnknownCause::DynamicCall]),
+        V::U(&[UnknownCause::OpaqueCall]),
+    ),
+    (
+        "N14",
+        K::AsyncThrows,
+        P::Plain,
+        "const p = requirePublisher(user, doc);\nconst f = async () => { await p; };\nawait f();\npublish(doc);",
+        "p = require_publisher(user, doc)\nasync def f():\n    await p\nawait f()\npublish(doc)",
+        V::U(&[UnknownCause::DynamicCall]),
+        V::U(&[UnknownCause::OpaqueCall]),
+    ),
+];
+
+#[test]
+fn closure_call_gives_caller_objects_away() {
+    for (name, k, p, ts, py, shared, ox) in GIVEN {
+        let cells = fixtures::ALL.map(|g| Cell {
+            label: name,
+            g,
+            source: if g == Python {
+                py_source(py, *k)
+            } else {
+                ts_source(ts, *k)
+            },
+            policy: config(g, *k, *p),
+            want: std::slice::from_ref(shared),
+        });
+        verdicts("closure_call_gives_caller_objects_away", &cells);
+        let states = oxc(&ts_source(ts, *k), config(Typescript, *k, *p));
+        assert_eq!(states, [oxc_state(name, *ox)], "{name}");
+    }
+}
+
 fn oxc_state(name: &str, v: V) -> TaskState {
     match v {
         V::E => EUM,

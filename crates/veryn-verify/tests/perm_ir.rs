@@ -368,6 +368,20 @@ fn basic() -> (Body, LocalId, LocalId) {
     (f, user, ws)
 }
 
+/// An object for a control: a parameter, which may be any other object the caller
+/// supplied, or one allocated here, which can't be.
+fn object(f: &mut Body, name: &str, caller: bool) -> LocalId {
+    if caller {
+        return f.b.param(name);
+    }
+    let dst = f.b.local(name);
+    f.push(Instr::Alloc {
+        dst,
+        kind: AllocKind::Object,
+    });
+    dst
+}
+
 fn requirement(result: &Analysis) -> FactKey {
     allowed(
         result.values.param(0).unwrap(),
@@ -760,9 +774,11 @@ fn must_field_write_through_copy_and_named_trigger() {
 
 #[test]
 fn must_write_through_phi_revokes_input_but_unrelated_write_does_not() {
-    for through_phi in [true, false] {
+    // The other parameter may be w itself, with or without the phi.
+    for target in ["phi", "parameter", "local"] {
         let (mut f, u, w) = basic();
         let other = f.b.param("other");
+        let local = object(&mut f, "local", false);
         let c = f.b.param("c");
         let o = f.b.local("o");
         let a = f.b.block();
@@ -779,7 +795,12 @@ fn must_write_through_phi_revokes_input_but_unrelated_write_does_not() {
             f.end(Terminator::Goto(join));
         }
         f.at = join;
-        f.write(if through_phi { o } else { other }, "f", u);
+        let written = match target {
+            "phi" => o,
+            "parameter" => other,
+            _ => local,
+        };
+        f.write(written, "f", u);
         f.call(import("./db", "save", &[]), SiteKind::Sink, "save", &[w]);
         let f = f.finish();
         let result = run(&f, ADMIN);
@@ -789,7 +810,8 @@ fn must_write_through_phi_revokes_input_but_unrelated_write_does_not() {
                 .unwrap()
                 .facts
                 .contains_key(&requirement(&result)),
-            !through_phi
+            target == "local",
+            "{target}"
         );
     }
 }
@@ -1249,9 +1271,10 @@ fn must_escape_then_opaque_call_clobbers_without_direct_argument() {
 #[test]
 fn must_may_effect_union_is_independent_of_proof() {
     let mut masks = Vec::new();
-    for reaches_ws in [true, false] {
+    for given in ["resource", "parameter", "local"] {
         let (mut f, u, w) = basic();
         let c = f.b.param("cond");
+        let local = object(&mut f, "local", false);
         let a = f.b.block();
         let b = f.b.block();
         let join = f.b.block();
@@ -1266,11 +1289,16 @@ fn must_may_effect_union_is_independent_of_proof() {
         );
         f.end(Terminator::Goto(join));
         f.at = b;
+        let argument = match given {
+            "resource" => w,
+            "parameter" => c,
+            _ => local,
+        };
         f.call(
             import("./unknown", "audit", &[]),
             SiteKind::Call,
             "audit",
-            &[if reaches_ws { w } else { c }],
+            &[argument],
         );
         f.end(Terminator::Goto(join));
         f.at = join;
@@ -1283,11 +1311,12 @@ fn must_may_effect_union_is_independent_of_proof() {
             at_end(&result, join)
                 .facts
                 .contains_key(&requirement(&result)),
-            !reaches_ws
+            given == "local",
+            "{given}"
         );
         masks.push(result.effects);
     }
-    assert_eq!(masks[0], masks[1]);
+    assert!(masks.iter().all(|mask| *mask == masks[0]));
 }
 
 #[test]
@@ -1366,12 +1395,17 @@ principal = "param:0.user"
 "#,
         ADMIN.replace("arg:0", "arg:0.user")
     );
-    for event in ["unrelated", "write", "opaque"] {
+    for event in ["unrelated", "other field", "write", "opaque"] {
         let (result, end) = straight(&text, |f, u, w| {
             f.guard("admin", &[u, w]);
             match event {
                 "write" => f.write(u, "user", w),
-                "unrelated" => f.write(u, "role", w),
+                "unrelated" => {
+                    let local = object(f, "local", false);
+                    f.write(local, "role", w);
+                }
+                // `user` may be its own `user.user`, so this may change the principal.
+                "other field" => f.write(u, "role", w),
                 _ => {
                     f.call(
                         import("./unknown", "audit", &[]),
@@ -1537,9 +1571,10 @@ fn must_unreachable_blocks_neither_prove_nor_weaken_a_join() {
 
 #[test]
 fn must_back_edge_revisits_header_and_exit() {
-    for mutate in [true, false] {
+    for target in ["resource", "parameter", "local"] {
         let (mut f, u, w) = basic();
         let c = f.b.param("cond");
+        let local = object(&mut f, "local", false);
         let header = f.b.block();
         let body = f.b.block();
         let exit = f.b.block();
@@ -1548,7 +1583,12 @@ fn must_back_edge_revisits_header_and_exit() {
         f.at = header;
         f.branch(c, exit, body);
         f.at = body;
-        f.write(if mutate { w } else { c }, "name", u);
+        let written = match target {
+            "resource" => w,
+            "parameter" => c,
+            _ => local,
+        };
+        f.write(written, "name", u);
         f.end(Terminator::Goto(header));
         f.at = exit;
         let result = run(&f.finish(), ADMIN);
@@ -1557,7 +1597,8 @@ fn must_back_edge_revisits_header_and_exit() {
                 at_end(&result, block)
                     .facts
                     .contains_key(&requirement(&result)),
-                !mutate
+                target == "local",
+                "{target}"
             );
         }
     }
@@ -1614,33 +1655,36 @@ fn must_unsupported_arguments_clobber_inputs_and_generate_nothing() {
         UnsupportedReason::SpreadArgument,
         UnsupportedReason::NamedArgument,
     ] {
-        for passed in [true, false] {
+        for input in ["resource", "parameter", "local"] {
+            let reached = input != "local";
             let (result, end) = straight(ADMIN, |f, u, w| {
-                let other = f.b.param("other");
+                let other = object(f, "other", reached);
                 f.guard("admin", &[u, w]);
                 let dst = f.b.temp();
                 f.push(Instr::Unsupported {
                     dst: Some(dst),
                     reason,
-                    operands: vec![Local(if passed { w } else { other })],
+                    operands: vec![Local(if input == "resource" { w } else { other })],
                 });
             });
             let effects = result
                 .values
                 .instr(InstrRef {
                     block: end,
-                    index: 1,
+                    index: 1 + u32::from(!reached),
                 })
                 .unwrap();
             assert_eq!(
                 effects.clobbered.contains(&result.values.param(1).unwrap()),
-                passed
+                reached,
+                "{input}"
             );
             assert_eq!(
                 at_end(&result, end)
                     .facts
                     .contains_key(&requirement(&result)),
-                !passed
+                !reached,
+                "{input}"
             );
             assert_eq!(result.values.coverage(), FunctionCoverage::Partial);
         }
@@ -2088,12 +2132,13 @@ fn dm_opaque_escapes_and_non_guards_distinguish_possible_mutation() {
         "change empty",
         "pure",
         "unrelated",
+        "other parameter",
         "escape",
         "again",
         "unsupported",
     ] {
         let f = program(|f, u, w| {
-            let c = f.b.param("other");
+            let c = object(f, "other", mode == "other parameter");
             if mode == "escape" {
                 let dst = f.b.temp();
                 f.push(Instr::Alloc {
@@ -2107,7 +2152,7 @@ fn dm_opaque_escapes_and_non_guards_distinguish_possible_mutation() {
             match mode {
                 "change" | "change empty" => observe(f, "change", &[w]),
                 "pure" => observe(f, "read", &[w]),
-                "escape" | "unrelated" => observe(f, "audit", &[c]),
+                "escape" | "unrelated" | "other parameter" => observe(f, "audit", &[c]),
                 "unsupported" => f.push(Instr::Unsupported {
                     dst: None,
                     reason: UnsupportedReason::ComputedWrite,
@@ -2189,17 +2234,24 @@ fn dm_unguarded_path_beats_taint_and_causes_are_sorted_unique() {
 
 #[test]
 fn dm_partial_function_can_prove_and_unknown_terminators_override_every_sink() {
-    let f = program(|f, u, w| {
-        let unrelated = f.b.param("other");
-        f.guard("admin", &[u, w]);
-        f.push(Instr::Unsupported {
-            dst: None,
-            reason: UnsupportedReason::Expression,
-            operands: vec![Local(unrelated)],
+    for caller in [false, true] {
+        let f = program(|f, u, w| {
+            let other = object(f, "other", caller);
+            f.guard("admin", &[u, w]);
+            f.push(Instr::Unsupported {
+                dst: None,
+                reason: UnsupportedReason::Expression,
+                operands: vec![Local(other)],
+            });
         });
-    });
-    assert_eq!(f.coverage(), FunctionCoverage::Partial);
-    proof(&verdict(&f, ADMIN));
+        assert_eq!(f.coverage(), FunctionCoverage::Partial);
+        let result = verdict(&f, ADMIN);
+        if caller {
+            unknown(&result, UnknownCause::UnsupportedConstruct);
+        } else {
+            proof(&result);
+        }
+    }
 
     for reason in [
         UnsupportedReason::ControlFlow,
@@ -2396,10 +2448,10 @@ establishes = {{ pred = "Admin", args = ["arg:0","arg:1"] }}
 context = ["region"]
 "#
     );
-    for relevant in [true, false] {
+    for (relevant, caller) in [(true, true), (false, true), (false, false)] {
         let f = program(|f, u, w| {
             let c = f.b.param("c");
-            let other = f.b.param("other");
+            let other = object(f, "other", caller);
             let a = f.b.block();
             let b = f.b.block();
             let join = f.b.block();
@@ -2431,6 +2483,7 @@ context = ["region"]
         if relevant {
             unknown(&result, UnknownCause::ContextUnsupported);
         } else {
+            // The admin check follows the conditional call, so a parameter proves too.
             proof(&result);
         }
     }
@@ -2438,14 +2491,14 @@ context = ["region"]
         "{ADMIN}{}",
         CALLS.replace("pure = true", "pure = true\ncontext = [\"region\"]")
     );
-    for relevant in [true, false] {
+    for (relevant, caller) in [(true, true), (false, true), (false, false)] {
         let f = program(|f, u, w| {
-            let other = f.b.param("other");
+            let other = object(f, "other", caller);
             f.guard("admin", &[u, w]);
             observe(f, "read", &[if relevant { w } else { other }]);
         });
         let result = verdict(&f, &conditional);
-        if relevant {
+        if relevant || caller {
             unknown(&result, UnknownCause::ContextUnsupported);
         } else {
             proof(&result);
@@ -2530,11 +2583,20 @@ establishes = {{ pred = "Equal", args = ["arg:0","arg:1"] }}
         "backward",
         "transitive",
         "killed",
+        "killed, other parameter",
         "wrong action",
         "wrong principal",
     ] {
-        let f = program(|f, u, w| {
+        let f = {
+            let (mut body, u, w) = basic();
+            let f = &mut body;
             let other = f.b.param("other");
+            // A write to a local row leaves the principal and the other row alone.
+            let w = if mode == "killed" {
+                object(f, "row", false)
+            } else {
+                w
+            };
             let middle = f.b.param("middle");
             f.guard(
                 "admin",
@@ -2552,10 +2614,12 @@ establishes = {{ pred = "Equal", args = ["arg:0","arg:1"] }}
                     f.guard("equal", &[w, other]);
                 }
             }
-            if mode == "killed" {
+            if mode.starts_with("killed") {
                 f.write(w, "key", middle);
             }
-        });
+            save_call(f, w);
+            body.finish()
+        };
         let mut desc = descriptor(&f);
         if mode == "wrong action" {
             desc.action = "delete".into();
@@ -2570,6 +2634,8 @@ establishes = {{ pred = "Equal", args = ["arg:0","arg:1"] }}
                 );
             }
             _ => {
+                // A write to a parameter may reach the principal and the other row, whose
+                // permission is then lost too, so no near miss is left. The verdict stays the same.
                 candidate(&result);
                 assert_eq!(
                     body(&result).near_misses.len(),
@@ -2990,10 +3056,11 @@ fn dm_policy_exemptions_and_phi_writes_have_verdict_twins() {
         &verdict(&f, &format!("{ADMIN}{LOGIN}")),
         UnknownCause::OpaqueCall,
     );
-    for via_phi in [true, false] {
+    for target in ["phi", "parameter", "local"] {
         let f = program(|f, u, w| {
             let c = f.b.param("cond");
             let other = f.b.param("other");
+            let local = object(f, "local", false);
             let x = f.b.local("x");
             f.guard("admin", &[u, w]);
             let a = f.b.block();
@@ -3009,13 +3076,18 @@ fn dm_policy_exemptions_and_phi_writes_have_verdict_twins() {
                 f.end(Terminator::Goto(join));
             }
             f.at = join;
-            f.write(if via_phi { x } else { other }, "tenantId", u);
+            let written = match target {
+                "phi" => x,
+                "parameter" => other,
+                _ => local,
+            };
+            f.write(written, "tenantId", u);
         });
         let result = verdict(&f, ADMIN);
-        if via_phi {
-            assert!(candidate(&result)[1].note.contains("tenantId"));
-        } else {
-            proof(&result);
+        match target {
+            "phi" => assert!(candidate(&result)[1].note.contains("tenantId")),
+            "parameter" => unknown(&result, UnknownCause::UnsupportedConstruct),
+            _ => proof(&result),
         }
     }
 }
@@ -3373,11 +3445,11 @@ fn dm_phi_delayed_results_keep_their_edge_and_deferred_cause() {
 fn dm_conditional_clobber_of_a_saved_result_requires_a_use() {
     for kind in ["returns_bool", "async_throws", "async_returns_bool"] {
         let text = format!("{}{CONDITIONAL}", ADMIN.replace("throws", kind));
-        for mode in ["used", "unused", "unrelated"] {
+        for mode in ["used", "unused", "unrelated", "other parameter"] {
             let f = program(|f, u, w| {
-                let other = f.b.param("other");
+                let other = object(f, "other", mode != "unrelated");
                 let v = f.guard("admin", &[u, w]);
-                if mode == "unrelated" {
+                if matches!(mode, "unrelated" | "other parameter") {
                     f.guard("conditional", &[other, other]);
                 } else {
                     f.guard("conditional", &[u, w]);
@@ -3388,7 +3460,7 @@ fn dm_conditional_clobber_of_a_saved_result_requires_a_use() {
             });
             let result = checked(&f, &text, &descriptor(&f));
             match mode {
-                "used" => unknown(&result, UnknownCause::ContextUnsupported),
+                "used" | "other parameter" => unknown(&result, UnknownCause::ContextUnsupported),
                 "unrelated" => proof(&result),
                 _ => {
                     candidate(&result);
@@ -3424,14 +3496,29 @@ fn dm_conditional_clobber_of_a_live_arm_survives_must_intersection() {
 
 #[test]
 fn dm_phi_resource_taint_is_scoped_to_the_selected_input() {
-    for mode in ["principal", "one resource", "guarded"] {
+    for mode in [
+        "principal",
+        "one resource",
+        "one resource, other parameter",
+        "guarded",
+    ] {
         let (mut f, u, w) = basic();
+        // A local resource, so that giving it away leaves the principal alone.
+        let w = if mode == "one resource" {
+            object(&mut f, "row", false)
+        } else {
+            w
+        };
         let other = f.b.param("other");
         let chosen = f.b.local("chosen");
         observe(
             &mut f,
             "opaque",
-            &[if mode == "one resource" { w } else { u }],
+            &[if mode.starts_with("one resource") {
+                w
+            } else {
+                u
+            }],
         );
         f.guard("admin", &[u, w]);
         let (a, b, join) = fork(&mut f);
@@ -3448,7 +3535,9 @@ fn dm_phi_resource_taint_is_scoped_to_the_selected_input() {
         let f = f.finish();
         let result = checked(&f, ADMIN, &descriptor(&f));
         match mode {
-            "principal" => unknown(&result, UnknownCause::OpaqueCall),
+            "principal" | "one resource, other parameter" => {
+                unknown(&result, UnknownCause::OpaqueCall)
+            }
             "one resource" => assert_eq!(candidate(&result)[0].note, "branch false"),
             _ => unknown(&result, UnknownCause::UnsupportedConstruct),
         }

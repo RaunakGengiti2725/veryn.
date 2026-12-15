@@ -168,7 +168,7 @@ fn route_promote_f03_tsx_relative_unknown() {
 
 #[test]
 fn route_promote_f03_py_loader_unknown() {
-    f03_pinned("f03_py", &["DynamicCall"]);
+    f03_pinned("f03_py", &["OpaqueCall"]);
 }
 
 fn join_establishes(name: &str) {
@@ -249,19 +249,32 @@ fn route_promote_f01_py_no_proof() {
     no_proof("ts/f01_login_vs_admin", "f01_py");
 }
 
+/// The f02 twins: the original is a `StaticCandidate`. The shared route has no
+/// row loader, so each load may change the principal and the twin is Unknown.
+fn f02_pinned(name: &str) {
+    let o = original("ts/f02_reassign_invalidates");
+    assert_eq!(o.rows.len(), 1);
+    assert_eq!(o.count("StaticCandidate"), 1);
+    let t = twin(name);
+    let (pred, action, role, ..) = o.rows[0].clone();
+    let causes = vec!["OpaqueCall".to_owned()];
+    let want = (pred, action, role, "Unknown".to_owned(), causes);
+    assert_eq!(t.rows, [want], "{name}");
+}
+
 #[test]
 fn route_promote_f02_js_no_proof() {
-    no_proof("ts/f02_reassign_invalidates", "f02_js");
+    f02_pinned("f02_js");
 }
 
 #[test]
 fn route_promote_f02_tsx_no_proof() {
-    no_proof("ts/f02_reassign_invalidates", "f02_tsx");
+    f02_pinned("f02_tsx");
 }
 
 #[test]
 fn route_promote_f02_py_no_proof() {
-    no_proof("ts/f02_reassign_invalidates", "f02_py");
+    f02_pinned("f02_py");
 }
 
 #[test]

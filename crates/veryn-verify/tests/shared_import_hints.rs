@@ -927,14 +927,72 @@ fn shared_outputs_are_unchanged_except_hints() {
             }
         }
     }
+    // The rows that giving a caller object away moves, in plain text: a digest
+    // alone would not show which way they went.
+    for (g, file, label, at, causes) in [
+        (Typescript, "cases.ts", "real", "110:3", "[OpaqueCall]"),
+        (Typescript, "cases.ts", "twin", "110:3", "[OpaqueCall]"),
+        (Tsx, "cases.tsx", "real", "110:3", "[OpaqueCall]"),
+        (Tsx, "cases.tsx", "twin", "110:3", "[OpaqueCall]"),
+        (Python, "cases.py", "real", "103:5", "[OpaqueCall]"),
+        (Python, "cases.py", "twin", "103:5", "[OpaqueCall]"),
+        (
+            Typescript,
+            "cases.ts",
+            "real",
+            "121:3",
+            "[DynamicCall, OpaqueCall]",
+        ),
+        (
+            Typescript,
+            "cases.ts",
+            "twin",
+            "121:3",
+            "[DynamicCall, OpaqueCall]",
+        ),
+        (
+            Tsx,
+            "cases.tsx",
+            "real",
+            "121:3",
+            "[DynamicCall, OpaqueCall]",
+        ),
+        (
+            Tsx,
+            "cases.tsx",
+            "twin",
+            "121:3",
+            "[DynamicCall, OpaqueCall]",
+        ),
+        (
+            Python,
+            "cases.py",
+            "real",
+            "114:5",
+            "[DynamicCall, OpaqueCall]",
+        ),
+        (
+            Python,
+            "cases.py",
+            "twin",
+            "114:5",
+            "[DynamicCall, OpaqueCall]",
+        ),
+    ] {
+        let row = format!("{g:?} {label} {file}:{at} \"Unknown\" {causes}");
+        assert_eq!(table.matches(&format!("{row}\n")).count(), 1, "{row}");
+    }
     let digest = blake3_hex(&table);
     assert_eq!((rows_total, digest.as_str()), BASE_TABLE, "{table}");
 }
 
-/// The base row count and table digest, measured before the hint rule.
+/// The row count and table digest. Measured again after the hint rule, when
+/// giving one caller object away began to reach the others: the twelve rows named
+/// above became less certain and each contributing opaque call gained a located
+/// record. No row was added or removed, and none became a proof.
 const BASE_TABLE: (usize, &str) = (
     120,
-    "b3:a06113cf155e5feb2036340a008ec26eed9509eac0a7a8317a7554b332093276",
+    "b3:66154523a1694392d9143684fe1f3f5e81815ac19ed3f95fb5d673cf799f1abd",
 );
 
 fn class(s: &TaskState) -> String {
