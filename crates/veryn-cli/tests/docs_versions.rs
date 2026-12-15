@@ -92,6 +92,10 @@ fn docs_versions_schema_strings_match_output() {
         ("veryn links fixtures/links/typescript", "schema"),
         ("veryn links --rpc fixtures/links-rpc/go", "schema"),
         ("veryn analyze $F --format json --stats-out $OUT", "schema"),
+        (
+            "veryn shadow fixtures/shadow/basic --bot review-bot --format json",
+            "schema",
+        ),
         ("veryn analyze $F --format sarif", "version"),
         ("veryn hooks init cursor --print", "version"),
         ("veryn init $F --print", "schema_version"),
