@@ -1,0 +1,11 @@
+You are reviewing one file of a pull request. Find every real defect that this file's change introduces or exposes: logic errors, wrong conditions or edge cases, broken error handling, race conditions, data loss or corruption, API or contract breaks, security problems, performance regressions, missing tests for changed behavior, and comments or documentation that no longer match the code. Ignore style, naming and formatting preferences. Do not praise the change. The rest of the pull request is not shown.
+
+Pull request title: {title}
+
+Pull request description:
+{description}
+
+Unified diff of {path}:
+{diff}
+
+Reply with only a JSON array and no other text. Each element is an object with "path" (the file path from the diff), "line" (a line number in the new version of the file, or null) and "body" (one or two sentences that state the defect and why it is wrong). List at most 3 defects, most severe first. Reply [] if you find none.
