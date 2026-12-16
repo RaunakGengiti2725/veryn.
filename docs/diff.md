@@ -65,6 +65,15 @@ still make that side comparable, but `shared_route_failure` keeps it incomplete.
 If either side has no deep report, the summary prints each side's syntax sink
 count labeled `Unknown(UnsupportedLanguage)` and no class counts.
 
+The direct text summary also lists languages with unanalyzed sink sites,
+syntax sinks or incomplete enumeration on either side, in language order.
+The summary labels these sites **counted, not compared**. They do not
+classify changes to protections. Each side shows files, unanalyzed sink sites, syntax sinks
+and whether enumeration finished. `missing` means that side has no row for
+the language. Syntax sinks are matched to files by exact path. If a path
+has no file row, the summary reports it separately without guessing a
+language. Saved comparisons contain only the aggregate counts.
+
 ## Exit status
 
 | Code | Meaning |
