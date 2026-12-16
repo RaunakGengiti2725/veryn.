@@ -720,6 +720,130 @@ fn helper_without_a_usable_summary() {
     proves(&["const row = same(ws);", GUARD, WRITE]);
 }
 
+/// A helper that only passes a call on is judged like that call: each row has the same
+/// result with the call written directly. `other` is a parameter that the helper captures.
+#[test]
+fn helper_that_only_passes_a_call_on() {
+    let later = log("1");
+    let load = "const load = async (q) => { return await other.find(q); };";
+    let bag = format!("const bag = {{ f: {CHANGE} }};");
+    let read = "const bag = { f: () => ws.id };";
+    let take = "const load = async (q) => { return await bag.find(q); };";
+    let hand = "const load = async (q) => { return await other.find(q, f); };";
+    let put = "const load = async (q) => { bag.f = q; return await other.find(bag); };";
+    let given = format!("await load({CHANGE});");
+    let direct = format!("await other.find({CHANGE});");
+    let into_result = format!("const r = await load(id); r.f = {CHANGE};");
+    let into_direct = format!("const r = await other.find(id); r.f = {CHANGE};");
+    let into_bag = format!("bag.f = {CHANGE};");
+    let f = format!("const f = {CHANGE};");
+    let made = "const f = make(ws, other);";
+    let part = "const bag = one();";
+    // The closure reaches the outside call, which may keep it. The second form is the call
+    // written directly.
+    for (helper, call) in [
+        (vec![load, &given], vec![direct.as_str()]),
+        // Through the captured receiver and a captured argument.
+        (
+            vec![&bag, take, "await load(id);"],
+            vec![&bag, "await bag.find(id);"],
+        ),
+        (
+            vec![&f, hand, "await load(id);"],
+            vec![&f, "await other.find(id, f);"],
+        ),
+        // Put later into what the call was given or returned.
+        (
+            vec!["const bag = {};", take, "await load(id);", &into_bag],
+            vec!["const bag = {};", "await bag.find(id);", &into_bag],
+        ),
+        (vec![load, &into_result], vec![&into_direct]),
+        // The literal argument holds nothing, so only the captured value gives the closure.
+        (
+            vec![made, hand, "await load(1);"],
+            vec![made, "await other.find(1, f);"],
+        ),
+        (
+            vec![part, &into_bag, take, "await load(1);"],
+            vec![part, &into_bag, "await bag.find(1);"],
+        ),
+        (
+            vec![part, take, "await load(1);", &into_bag],
+            vec![part, "await bag.find(1);", &into_bag],
+        ),
+    ] {
+        for before in [helper, call] {
+            opaque(&[&before[..], &[GUARD, &later, WRITE]].concat());
+        }
+    }
+    // A second check does not help here: a call that is given a closure and a parameter may
+    // store the one in the other, which may be the row, and then the check itself may run it.
+    for before in [&[load, &given][..], &[&direct]] {
+        opaque(&[before, &[GUARD, &later, GUARD, WRITE]].concat());
+    }
+    // A captured store. Only the first result is checked: the second check is still wrongly
+    // proven here, because such a helper does more than pass a call on.
+    opaque(&["const bag = {};", put, &given, GUARD, &later, WRITE]);
+    // Nothing that may change the row reaches it.
+    for before in [
+        &[load, "await load(id);"][..],
+        &[load, "await load(() => ws.id);"],
+        &["const f = makeRead(ws);", hand, "await load(1);"],
+        &[part, take, "await load(1);"],
+        &[part, "bag.f = () => ws.id;", take, "await load(1);"],
+        // The closure exists, but the helper does not capture it.
+        &[&f, load, "await load(id);"],
+        &[&bag, load, "await load(id);"],
+    ] {
+        proves(&[before, &[GUARD, &later, WRITE]].concat());
+    }
+    // Known loss: a captured object that the handler writes as a literal is not read by the
+    // helper's body, so the body is not known. The direct call is proven.
+    opaque(&[read, take, "await load(id);", GUARD, &later, WRITE]);
+    proves(&[read, "await bag.find(id);", GUARD, &later, WRITE]);
+    // After the check the call itself may change the row.
+    opaque(&[load, GUARD, &given, WRITE]);
+    opaque(&[&bag, take, GUARD, "await load(id);", WRITE]);
+    opaque(&[&f, hand, GUARD, "await load(id);", WRITE]);
+}
+
+/// On TSX and Python a captured name is not known to be one, so such a helper still counts
+/// as one that may keep a closure. These are known losses.
+#[test]
+fn helper_that_only_passes_a_call_on_in_other_languages() {
+    let later = log("1");
+    let load = "const load = async (q) => { return await other.find(q); };";
+    for steps in [
+        vec![load, "await load(id);", GUARD, &later, WRITE],
+        vec![load, GUARD, "await load(id);", WRITE],
+    ] {
+        let found = state("src/a.tsx", &steps.join("\n"));
+        assert!(
+            matches!(found, TaskState::Unknown(_)),
+            "{found:?} {steps:?}"
+        );
+    }
+}
+
+/// A helper that makes a closure, or calls one that does, does more than pass a call on.
+#[test]
+fn helper_that_passes_its_own_closure_on() {
+    let later = log("1");
+    for load in [
+        "const load = async (q) => { return await other.find(q, () => { ws.id = q; }); };",
+        "const load = async (q) => { const f = () => { ws.id = q; }; return await other.find(f); };",
+        "const load = async (q) => { return await other.find(make(q, id)); };",
+    ] {
+        opaque(&[load, "await load(id);", GUARD, &later, WRITE]);
+    }
+    // The captured helper is a second cause.
+    let nested = "const inner = async (q) => { return await other.find(q, () => { ws.id = q; }); }; const load = async (q) => { return await inner(q); };";
+    let body = [nested, "await load(id);", GUARD, &later, WRITE].join("\n");
+    assert_opaque_among(state("src/a.ts", &body), &body);
+    let reads = "const load = async (q) => { return await other.find(q, () => 1); };";
+    proves(&[reads, "await load(id);", GUARD, &later, WRITE]);
+}
+
 /// A call may keep a closure it was given, and any later call may run it.
 #[test]
 fn closure_that_an_earlier_call_kept() {

@@ -204,6 +204,12 @@ pub trait CallModel {
         false
     }
 
+    /// Whether a helper without a summary only passes on what it is given and what it
+    /// captured, see [`crate::interproc::Summaries::only_passes_on`].
+    fn only_passes_on(&self, _helper: &SemanticKey) -> bool {
+        false
+    }
+
     /// Repeated awaits of this call may expose the same object.
     fn returns_row(&self, _callee: &Callee) -> bool {
         false
@@ -557,6 +563,7 @@ pub(crate) fn number_with_projection(
         origins: Origins::default(),
         holds: BTreeMap::new(),
         given_back: BTreeMap::new(),
+        captured: BTreeMap::new(),
         aliases_changed: false,
     };
     let entry_state = run.entry_state();
@@ -1010,6 +1017,8 @@ struct Run<'a> {
     holds: BTreeMap<ValueId, BTreeSet<ValueId>>,
     /// Result of an opaque call -> every input it had. It may be one of them.
     given_back: BTreeMap<ValueId, BTreeSet<ValueId>>,
+    /// The captured values of every closure that this function allocates.
+    captured: BTreeMap<SemanticKey, BTreeSet<ValueId>>,
     // Loop-carried row provenance can grow after local ids stabilize.
     aliases_changed: bool,
 }
@@ -1818,6 +1827,21 @@ impl Run<'_> {
                     inputs.push(self.operand(state, arg));
                 }
                 let result = self.interner.intern(fresh);
+                // A helper that only passes a call on is judged like that call. The call
+                // is also given what the helper captured, so these values are inputs too.
+                // They are known only if this function allocates the helper.
+                let passed_on = match callee {
+                    Callee::Local(key)
+                        if effect == CallEffect::Opaque
+                            && self.model.summary(callee).is_none()
+                            && self.model.only_passes_on(key) =>
+                    {
+                        self.captured.get(key).cloned()
+                    }
+                    _ => None,
+                };
+                let passes_on = passed_on.is_some();
+                inputs.extend(passed_on.into_iter().flatten());
                 let runs_closure = self.reaches_closure(state, &inputs);
                 // A helper of this file without a summary counts too, unless its body is
                 // known to allocate no such closure or the policy says what it does.
@@ -1828,7 +1852,7 @@ impl Run<'_> {
                             summary.keeps_closure,
                             summary.result_kept,
                         ),
-                        (Callee::Local(key), None) => {
+                        (Callee::Local(key), None) if !passes_on => {
                             let unknown =
                                 effect == CallEffect::Opaque && !self.model.gives_no_closure(key);
                             (unknown, unknown, unknown)
@@ -1938,6 +1962,12 @@ impl Run<'_> {
                 };
                 for &input in &inputs {
                     self.escape(state, input, &mut effects.escaped);
+                }
+                if let AllocKind::Closure { func, .. } = kind {
+                    let captured = self.captured.entry(func.clone()).or_default();
+                    for &input in &inputs {
+                        self.aliases_changed |= captured.insert(input);
+                    }
                 }
                 let result = self.interner.intern(fresh);
                 self.hold(result, inputs);

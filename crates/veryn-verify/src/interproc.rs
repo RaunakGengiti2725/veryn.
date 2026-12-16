@@ -199,6 +199,8 @@ pub struct Summaries {
     inert: BTreeSet<SemanticKey>,
     /// See [`Summaries::gives_no_closure`].
     closure_free: BTreeSet<SemanticKey>,
+    /// See [`Summaries::only_passes_on`].
+    passes_on: BTreeSet<SemanticKey>,
 }
 
 /// The map used where no helper is ever summarized.
@@ -206,6 +208,7 @@ pub static NO_SUMMARIES: Summaries = Summaries {
     by_callee: BTreeMap::new(),
     inert: BTreeSet::new(),
     closure_free: BTreeSet::new(),
+    passes_on: BTreeSet::new(),
 };
 
 impl Summaries {
@@ -228,8 +231,20 @@ impl Summaries {
         self.closure_free.contains(key)
     }
 
-    pub(crate) fn set_closure_free(&mut self, closure_free: BTreeSet<SemanticKey>) {
+    /// Like [`Summaries::gives_no_closure`], but the function also calls methods of values
+    /// or reads captured names. It adds no closure of its own, so what such a call may keep
+    /// or return comes from the arguments and from the captured values.
+    pub fn only_passes_on(&self, key: &SemanticKey) -> bool {
+        self.passes_on.contains(key)
+    }
+
+    pub(crate) fn set_closure_free(
+        &mut self,
+        closure_free: BTreeSet<SemanticKey>,
+        passes_on: BTreeSet<SemanticKey>,
+    ) {
         self.closure_free = closure_free;
+        self.passes_on = passes_on;
     }
 
     pub fn insert(&mut self, callee: Callee, summary: BehaviorSummary) {

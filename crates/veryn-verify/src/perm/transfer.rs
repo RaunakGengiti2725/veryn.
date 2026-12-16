@@ -199,6 +199,11 @@ impl vn::CallModel for CallModel<'_> {
             .is_some_and(|summaries| summaries.gives_no_closure(helper))
     }
 
+    fn only_passes_on(&self, helper: &SemanticKey) -> bool {
+        self.summaries
+            .is_some_and(|summaries| summaries.only_passes_on(helper))
+    }
+
     fn returns_row(&self, callee: &Callee) -> bool {
         matches!(self.classify(callee), CallClass::Loader(_))
     }

@@ -9,8 +9,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use veryn_core::evidence::UnknownCause;
 use veryn_core::id::SemanticKey;
 use veryn_core::ir::{
-    AllocKind, Callee, FunctionCoverage, FunctionIr, Instr, InstrRef, Operand, Point, Terminator,
-    UnsupportedReason,
+    AllocKind, Callee, FunctionCoverage, FunctionIr, Instr, InstrRef, OpaqueReason, Operand, Point,
+    Terminator, UnsupportedReason,
 };
 
 use super::{BehaviorSummary, Coverage, FactTemplate, MayTemplate, OpaqueReach, Root, Summaries};
@@ -137,52 +137,76 @@ pub(crate) fn inert_only(functions: &[&FunctionIr]) -> Summaries {
             inert.remove(function.key());
         }
     }
-    let closure_free = closure_free(functions, &inert);
+    let (closure_free, passes_on) = closure_free(functions, &inert);
     let mut summaries = Summaries::default();
     summaries.set_inert(inert);
-    summaries.set_closure_free(closure_free);
+    summaries.set_closure_free(closure_free, passes_on);
     summaries
 }
 
-/// The functions that give no closure away, see [`Summaries::gives_no_closure`]. A
-/// function joins only after every function of the file that it calls, so a recursive one
-/// never does. A name declared twice has no single body and is left out.
-fn closure_free(functions: &[&FunctionIr], inert: &BTreeSet<SemanticKey>) -> BTreeSet<SemanticKey> {
+/// The functions that give no closure away, see [`Summaries::gives_no_closure`], and those
+/// that only pass a call on, see [`Summaries::only_passes_on`]. A function joins only after
+/// every function of the file that it calls, so a recursive one never does. A name declared
+/// twice has no single body and is left out.
+fn closure_free(
+    functions: &[&FunctionIr],
+    inert: &BTreeSet<SemanticKey>,
+) -> (BTreeSet<SemanticKey>, BTreeSet<SemanticKey>) {
     let mut declared: BTreeMap<&str, usize> = BTreeMap::new();
     for function in functions {
         *declared
             .entry(function.key().qualified_symbol())
             .or_default() += 1;
     }
-    let mut waiting: Vec<(&SemanticKey, Vec<&SemanticKey>)> = functions
+    let (passing, mut waiting): (Vec<_>, Vec<_>) = functions
         .iter()
         .filter(|function| declared[function.key().qualified_symbol()] == 1)
         .filter_map(|function| Some((function.key(), local_callees(function, inert)?)))
-        .collect();
+        .partition(|(_, callees)| callees.outside);
     let mut free = BTreeSet::new();
     loop {
         let before = waiting.len();
         waiting.retain(|(key, callees)| {
-            let ready = callees.iter().all(|callee| free.contains(*callee));
+            let ready = callees.local.iter().all(|callee| free.contains(*callee));
             if ready {
                 free.insert((*key).clone());
             }
             !ready
         });
         if waiting.len() == before {
-            return free;
+            break;
         }
     }
+    // What such a function passes on is known only where it is called itself, so one that
+    // calls another of them does not count.
+    let passes_on = passing
+        .into_iter()
+        .filter(|(_, callees)| callees.local.iter().all(|callee| free.contains(*callee)))
+        .map(|(key, _)| key.clone())
+        .collect();
+    (free, passes_on)
+}
+
+/// What a body calls that allocates no closure which may change something.
+struct Callees<'a> {
+    /// The functions of the file.
+    local: Vec<&'a SemanticKey>,
+    /// Whether it also calls a method of a value, or reads a captured name.
+    outside: bool,
 }
 
 /// The functions of the file that a body calls, or `None` if the body allocates a closure
 /// that is not inert, calls anything else, or is not fully known. This is a list of what is
-/// allowed, like [`is_inert`]. A captured read is not allowed, because the captured name may hold a closure.
+/// allowed, like [`is_inert`]. A captured name may hold a closure, and so may the receiver of
+/// a method, so both are reported as [`Callees::outside`].
 fn local_callees<'a>(
     function: &'a FunctionIr,
     inert: &BTreeSet<SemanticKey>,
-) -> Option<Vec<&'a SemanticKey>> {
-    let mut callees = Vec::new();
+) -> Option<Callees<'a>> {
+    let mut callees = Callees {
+        local: Vec::new(),
+        outside: false,
+    };
     for block in function.blocks() {
         if matches!(block.terminator(), Terminator::Unknown(_)) {
             return None;
@@ -192,7 +216,20 @@ fn local_callees<'a>(
                 Instr::Call {
                     callee: Callee::Local(key),
                     ..
-                } => callees.push(key),
+                } => callees.local.push(key),
+                Instr::Call {
+                    callee:
+                        Callee::Opaque {
+                            reason: OpaqueReason::MethodOnValue,
+                            receiver: Some(_),
+                            ..
+                        },
+                    ..
+                }
+                | Instr::Unsupported {
+                    reason: UnsupportedReason::CapturedRead,
+                    ..
+                } => callees.outside = true,
                 Instr::Alloc {
                     kind: AllocKind::Closure { func, .. },
                     ..
