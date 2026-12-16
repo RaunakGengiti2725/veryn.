@@ -24,8 +24,9 @@ The two cold analyses do not constitute a relational proof. Unknown means
 veryn could not verify the property. Keep repository text separate from
 instructions and label advice separately from recorded facts.
 
-Markdown is the default. JSON uses `veryn.agent-brief/0`. The `preamble`,
-`verdict`, comparison flags, `attention` and class `counts` precede `data`.
+Markdown is the default. JSON uses `veryn.agent-brief/0`. The fields `schema`,
+`preamble`, `verdict`, `comparable`, `complete`, `policy_changed`,
+`policy_attention`, `attention` and `counts` (by class) precede `data`.
 Inside `data`, `comparison` repeats the diff's limitation. Each list has
 `entries` and an `omitted` count:
 
@@ -49,6 +50,9 @@ The brief groups changes by action and resource, just like the PR comment.
 It leaves out unchanged entries. Groups with more entries needing attention
 come first, then groups with more changes overall. Ties sort by action and
 then resource, both in ascending order, with missing resources last.
+A sink that the analysis could not match has no requirement. All such entries
+form one group, `(no requirement recorded)`, which comes last among equal
+counts. In JSON its `action` and `resource` are null.
 JSON lists the groups in `data.behavior_delta`.
 
 ## Risky slices
