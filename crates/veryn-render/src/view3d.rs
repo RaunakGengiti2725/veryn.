@@ -5,8 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 const SCRIPT: &str = include_str!("view3d/viewer.js");
 const STYLE: &str = include_str!("view3d/viewer.css");
-const SCRIPT_HASH: &str = "JqU9Czt05uVlPrbmlJw+/0cOeOiBb479U2Pga4+0NWM=";
-const PROJECT_SCRIPT_HASH: &str = "X3aqb6pak9u+vsnKklgRdX0fCxdLRDm8ZivLIocYBTA=";
+const SCRIPT_HASH: &str = "gvI7zw5+83Bq3cUmel/I5jBRp0uV706v4hoOgWyfmm8=";
+const PROJECT_SCRIPT_HASH: &str = "aqkUg4BgSsilvdeuty2/SqqDf/KvNGp6Poaf4uiExBs=";
 const STYLE_HASH: &str = "PHGW5U9vFor591P8oDOsH7Q9KYn5gOxqboI8eRT7FPU=";
 
 pub struct Report {
