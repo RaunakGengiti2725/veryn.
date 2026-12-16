@@ -94,6 +94,25 @@ fn wave2_unpromoted_project_unchanged() {
     assert!(!base.contains("\"shared\""));
     assert_eq!(
         blake3::hash(base.as_bytes()).to_hex().as_str(),
+        "a09bfbdcd3beec5e0282eb303fcb639eebe49c1b2c36d47d5f1aa5d66475d663"
+    );
+    // Every file without an analyzer is listed. The list and the digest that
+    // covers it are the only parts of the report that this listing changes.
+    let rows = ["c", "cc", "dart", "lua", "scala"].map(|ext| {
+        format!(
+            "        {{\n          \"path\": \"src/demo.{ext}\",\n          \"reason\": \"unsupported_language\"\n        }}"
+        )
+    });
+    let listed = format!("\"skipped_files\": [\n{}\n      ]", rows.join(",\n"));
+    let digest = "b3:2404f6b2dc4638c01248775c23a1f87d6c9c282d0ce5da2f363e2382bd6edec5";
+    assert_eq!(base.matches(&listed).count(), 1);
+    assert_eq!(base.matches(digest).count(), 1);
+    let unlisted = base.replace(&listed, "\"skipped_files\": []").replace(
+        digest,
+        "b3:011d2b75a52c0ae9fab6ee4fd84db591095cda341d50fd551b62e7a70afe4ffa",
+    );
+    assert_eq!(
+        blake3::hash(unlisted.as_bytes()).to_hex().as_str(),
         "888e82dd19533b1e6f373b216f5aaea4818fc1e0ad09c55b454f77fa179ee056"
     );
 }

@@ -33,9 +33,11 @@ not run analysis, does not run `veryn diff`, and makes no network requests.
   no evidence. The CI action passes the artifact URL (a later step).
 - **Section order**: Behavior delta (entries whose class is not `unchanged`,
   grouped by `(action, resource)` with null resources written as plain
-  `(no resource)` outside code spans, showing nonzero class counts in the
-  fixed `Counts` order, sorted by attention count descending, total count
-  descending, action, and resource with null after every string, or `None.`
+  `(no resource)` outside code spans, and all entries without a requirement in
+  one group with the label `(no requirement recorded)`, showing nonzero class
+  counts in the fixed `Counts` order, sorted by attention count descending,
+  total count descending, action, and resource with null after every string,
+  with the group without a requirement last among equal counts, or `None.`
   when all entries are unchanged), Needs attention (`lost`, `removed`,
   `new_unknown`, and `added` unless head is `EstablishedUnderModel`), Gained,
   Open unknowns (every entry whose head state is `Unknown`, with its causes),

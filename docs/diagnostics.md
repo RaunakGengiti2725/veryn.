@@ -101,6 +101,10 @@ only the deep analysis subtotal. Do not add it to `discovery`.
   inventory by reason. `unmodeled_sinks` and `unknown_functions` count
   entries in the inventory sets of those names.
 
+`measurements` holds parser measurements. If shared routes produced results,
+`shared` lists them by file, and a top-level `obligations_by_state` counts
+the obligations of the whole report. See [Statistics](stats.md).
+
 Invalid options return 64. Capture or analysis errors return 1 before the
 command writes statistics. If the statistics write fails, the command reports
 the error on stderr, leaves stdout empty, and returns 1. A partial file may

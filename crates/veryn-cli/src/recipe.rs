@@ -34,8 +34,7 @@ pub(crate) fn markdown(
 ) -> String {
     match advice {
         Advice::Absent => "none; the head records no obligation for this requirement".into(),
-        Advice::Unknown => "none; resolve the Unknown causes first, then rerun veryn diff".into(),
-        Advice::Other => "none for this head state".into(),
+        Advice::Unknown | Advice::Other => without_requirement(advice).into(),
         Advice::AddCheck(at) => {
             let principal = req
                 .principal
@@ -49,5 +48,15 @@ pub(crate) fn markdown(
                 span(at)
             )
         }
+    }
+}
+
+/// The recipe for an entry without a requirement. Both readers accept such an
+/// entry only with Unknown states, so there is never a check to add.
+pub(crate) fn without_requirement(advice: &Advice<'_>) -> &'static str {
+    match advice {
+        Advice::Absent => "none; the head records no obligation at this site",
+        Advice::Unknown => "none; resolve the Unknown causes first, then rerun veryn diff",
+        Advice::Other | Advice::AddCheck(_) => "none for this head state",
     }
 }

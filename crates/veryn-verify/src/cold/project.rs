@@ -177,6 +177,37 @@ fn run(
         let text = s.policy().map(|p| &**p.text());
         shared::apply(*s.digest(), text, &jobs, promotion, &mut inventory, s)?
     };
+    if analysis.is_none() && !shared.is_empty() {
+        let mut incomplete_langs = std::collections::BTreeSet::new();
+        for row in &mut inventory.coverage.files {
+            let Ok(repo) = RepoPath::from_bytes(&row.path.to_bytes()) else {
+                continue;
+            };
+            if !jobs.contains_key(&repo) || shared.contains_key(&repo) || row.sink_sites > 0 {
+                continue;
+            }
+            if row.status != "failed" {
+                let cause = if row.language == "typescript" {
+                    "IncompleteIndex"
+                } else {
+                    "UnsupportedLanguage"
+                };
+                row.causes.insert(cause);
+                if row.status == "indexed" {
+                    row.status = "partial";
+                }
+            }
+            row.enumeration_complete = false;
+            incomplete_langs.insert(row.language.clone());
+        }
+        if !incomplete_langs.is_empty() {
+            for lang in &mut inventory.coverage.languages {
+                if incomplete_langs.contains(&lang.language) {
+                    lang.enumeration_complete = false;
+                }
+            }
+        }
+    }
     Ok(ProjectReport::new(
         inputs,
         analysis,

@@ -74,6 +74,18 @@ fn binding(parsed: &sql::Parsed, target: &SinkTable) -> Result<(String, u32, boo
     Err(Cause::UnboundResource)
 }
 
+/// Whether an UPDATE assigns a column that says which row this is or who owns
+/// it. The guard covers the row the WHERE clause selects, not the new value.
+/// SQLite also writes an `INTEGER PRIMARY KEY` under its row id names.
+fn moves_row(parsed: &sql::Parsed, target: &SinkTable, dialect: Dialect) -> bool {
+    let row_id = ["rowid", "_rowid_", "oid"];
+    std::iter::once(&target.key)
+        .chain(&target.parent_key)
+        .chain(&target.alternate_keys)
+        .any(|column| parsed.assigns(column))
+        || dialect == Dialect::Sqlite && row_id.iter().any(|name| parsed.assigns(name))
+}
+
 /// The SELECT action of the first joined table that is a policy table. A
 /// joined name matches a policy table exactly or by its last component, so a
 /// schema-qualified join of a policy table fails closed.
@@ -281,7 +293,7 @@ impl Scope<'_> {
                     action: action.clone(),
                     principal,
                     resource,
-                    opaque_sql: parsed.opaque_call(),
+                    opaque_sql: parsed.opaque_call() || moves_row(&parsed, target, rule.dialect),
                 };
                 return self.check(f, &sink, None).map(Some);
             }
@@ -310,7 +322,7 @@ impl Scope<'_> {
                     action: action.clone(),
                     principal,
                     resource,
-                    opaque_sql: parsed.opaque_call(),
+                    opaque_sql: parsed.opaque_call() || moves_row(&parsed, target, rule.dialect),
                 };
                 return self.check(f, &sink, Some(array)).map(Some);
             }

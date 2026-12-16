@@ -1,0 +1,1816 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "description": "Identifies the report format.",
+      "const": "veryn.analysis/1"
+    },
+    "inputs": {
+      "description": "Identifies the project inputs.",
+      "$ref": "#/$defs/ProjectInputs"
+    },
+    "policy_status": {
+      "description": "Reports whether a policy was loaded.",
+      "enum": [
+        "loaded",
+        "no policy"
+      ]
+    },
+    "analysis": {
+      "description": "Contains the deep report or null.",
+      "oneOf": [
+        {
+          "$ref": "#/$defs/Report"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "coverage": {
+      "description": "Records project coverage.",
+      "$ref": "#/$defs/ProjectCoverage"
+    },
+    "syntax_sinks": {
+      "description": "Lists syntax observations of sinks, not verification results.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/SyntaxSink"
+      }
+    },
+    "syntax_guards": {
+      "description": "Lists syntax observations of guards, not verification results.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Observation"
+      }
+    },
+    "shared": {
+      "description": "Maps paths to per-file results when files take the shared analysis route.",
+      "type": "object",
+      "properties": {},
+      "required": [],
+      "additionalProperties": {
+        "$ref": "#/$defs/SharedFile"
+      }
+    }
+  },
+  "required": [
+    "schema",
+    "inputs",
+    "policy_status",
+    "analysis",
+    "coverage",
+    "syntax_sinks",
+    "syntax_guards"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "UnknownCause": {
+      "enum": [
+        "BudgetExceeded",
+        "ContextUnsupported",
+        "DepthCap",
+        "DynamicCall",
+        "FrontendPanic",
+        "GuardActionMismatch",
+        "InterproceduralNotSupported",
+        "JoinApproximation",
+        "MayMutation",
+        "OpaqueCall",
+        "ParseError",
+        "PromiseChain",
+        "SkippedFile",
+        "Timeout",
+        "UnboundResource",
+        "UnmodeledDecorator",
+        "UnresolvedSql",
+        "UnsupportedConstruct",
+        "UnsupportedResolution",
+        "UnsupportedSql"
+      ]
+    },
+    "EvidenceClass": {
+      "enum": [
+        "ReproducedRegression",
+        "ReproducedViolation",
+        "EstablishedUnderModel",
+        "BoundedCheckCompleted",
+        "StaticCandidate",
+        "ConventionDeviation",
+        "Conflict",
+        "Unknown"
+      ]
+    },
+    "ResolvedClass": {
+      "enum": [
+        "ReproducedRegression",
+        "ReproducedViolation",
+        "EstablishedUnderModel",
+        "BoundedCheckCompleted",
+        "StaticCandidate"
+      ]
+    },
+    "Assumption": {
+      "enum": [
+        "A1-guard-semantics-per-policy",
+        "A2-property-reads-pure",
+        "A3-policy-complete-for-entry",
+        "A4-no-guard-monkeypatching",
+        "A5-declared-reference-table"
+      ]
+    },
+    "AssumptionCheck": {
+      "enum": [
+        "Held",
+        "Violated",
+        "NotObserved"
+      ]
+    },
+    "SiteKind": {
+      "enum": [
+        "guard",
+        "sink",
+        "loader",
+        "call"
+      ]
+    },
+    "Coverage": {
+      "enum": [
+        "Complete",
+        "Partial",
+        "Unknown"
+      ]
+    },
+    "SkipReason": {
+      "enum": [
+        "too_large",
+        "non_utf8",
+        "non_utf8_path",
+        "unportable_path",
+        "symlink",
+        "declaration_file",
+        "unsupported_language",
+        "read_error:permission_denied",
+        "read_error:not_found",
+        "read_error:not_regular_file",
+        "read_error:other"
+      ]
+    },
+    "FunctionKey": {
+      "type": "object",
+      "properties": {
+        "repo_path": {
+          "description": "Gives the repository-relative file path.",
+          "type": "string"
+        },
+        "qualified_symbol": {
+          "description": "Names the symbol in its enclosing context.",
+          "type": "string"
+        },
+        "disambiguator": {
+          "description": "Distinguishes symbols with the same name and path.",
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "repo_path",
+        "qualified_symbol",
+        "disambiguator"
+      ],
+      "additionalProperties": false
+    },
+    "CallLink": {
+      "type": "object",
+      "properties": {
+        "function": {
+          "description": "Identifies the containing function when known.",
+          "$ref": "#/$defs/FunctionKey"
+        },
+        "ordinal": {
+          "description": "Distinguishes occurrences of the same kind and hint in the function.",
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "function",
+        "ordinal"
+      ],
+      "additionalProperties": false
+    },
+    "Site": {
+      "type": "object",
+      "properties": {
+        "function": {
+          "description": "Identifies the containing function when known.",
+          "$ref": "#/$defs/FunctionKey"
+        },
+        "kind": {
+          "description": "Classifies the site, for example as a guard or sink.",
+          "$ref": "#/$defs/SiteKind"
+        },
+        "callee_hint": {
+          "description": "Gives a name hint for the call, not a guarantee of its runtime target.",
+          "type": "string"
+        },
+        "ordinal": {
+          "description": "Distinguishes occurrences of the same kind and hint in the function.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "chain": {
+          "description": "Lists the calls leading to this site.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/CallLink"
+          }
+        }
+      },
+      "required": [
+        "function",
+        "kind",
+        "callee_hint",
+        "ordinal"
+      ],
+      "additionalProperties": false
+    },
+    "FindingSite": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "description": "Classifies the site, for example as a guard or sink.",
+          "$ref": "#/$defs/SiteKind"
+        },
+        "callee_hint": {
+          "description": "Gives a name hint for the call, not a guarantee of its runtime target.",
+          "type": "string"
+        },
+        "ordinal": {
+          "description": "Distinguishes occurrences of the same kind and hint in the function.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "at": {
+          "description": "Gives the source location as path, one-based line and one-based UTF-8 byte column.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "callee_hint",
+        "ordinal",
+        "at"
+      ],
+      "additionalProperties": false
+    },
+    "State": {
+      "oneOf": [
+        {
+          "enum": [
+            "Unresolved"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "Resolved": {
+              "description": "The task has a result class.",
+              "$ref": "#/$defs/ResolvedClass"
+            }
+          },
+          "required": [
+            "Resolved"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "Unknown": {
+              "description": "Lists the distinct causes of the unknown result.",
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/UnknownCause"
+              }
+            }
+          },
+          "required": [
+            "Unknown"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "Conflict": {
+              "description": "The sorted IDs identify items in unexplained contradictory pairs.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "required": [
+            "Conflict"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "Scope": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "Function": {
+              "description": "Names a function in the claim scope.",
+              "$ref": "#/$defs/FunctionKey"
+            }
+          },
+          "required": [
+            "Function"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "Site": {
+              "description": "Names a site in the claim scope.",
+              "$ref": "#/$defs/Site"
+            }
+          },
+          "required": [
+            "Site"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "Partial": {
+      "type": "object",
+      "properties": {
+        "excluded": {
+          "description": "Lists elements outside the claim.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Scope"
+          }
+        },
+        "reasons": {
+          "description": "Lists reasons for incomplete coverage.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/UnknownCause"
+          }
+        }
+      },
+      "required": [
+        "excluded",
+        "reasons"
+      ],
+      "additionalProperties": false
+    },
+    "EvidenceCoverage": {
+      "oneOf": [
+        {
+          "enum": [
+            "Complete",
+            "None"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "Partial": {
+              "description": "Records exclusions and reasons for partial coverage.",
+              "$ref": "#/$defs/Partial"
+            }
+          },
+          "required": [
+            "Partial"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "StableRequirement": {
+      "type": "object",
+      "properties": {
+        "pred": {
+          "description": "Names the required predicate.",
+          "type": "string"
+        },
+        "action": {
+          "description": "Names the operation the requirement concerns.",
+          "type": "string"
+        },
+        "principal_role": {
+          "description": "Identifies the principal's role in the stable requirement.",
+          "type": "string"
+        },
+        "resource_binding": {
+          "description": "Describes how the stable requirement identifies the resource.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "pred",
+        "action",
+        "principal_role",
+        "resource_binding"
+      ],
+      "additionalProperties": false
+    },
+    "Requirement": {
+      "type": "object",
+      "properties": {
+        "pred": {
+          "description": "Names the required predicate.",
+          "type": "string"
+        },
+        "principal": {
+          "description": "Displays the current principal value when available.",
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "action": {
+          "description": "Names the operation the requirement concerns.",
+          "type": "string"
+        },
+        "resource": {
+          "description": "Displays the current resource value when available.",
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "candidates": {
+          "description": "Lists candidate resource values for the current requirement.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "pred",
+        "principal",
+        "action",
+        "resource",
+        "candidates"
+      ],
+      "additionalProperties": false
+    },
+    "FactOrigin": {
+      "type": "object",
+      "properties": {
+        "at": {
+          "description": "Gives the source location as path, one-based line and one-based UTF-8 byte column.",
+          "type": "string"
+        },
+        "site": {
+          "description": "Identifies a program site, such as the sink being checked.",
+          "$ref": "#/$defs/Site"
+        },
+        "fact": {
+          "description": "Displays the established fact.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "at",
+        "site",
+        "fact"
+      ],
+      "additionalProperties": false
+    },
+    "NearMiss": {
+      "type": "object",
+      "properties": {
+        "at": {
+          "description": "Gives the source location as path, one-based line and one-based UTF-8 byte column.",
+          "type": "string"
+        },
+        "guard": {
+          "description": "Identifies the guard site.",
+          "$ref": "#/$defs/Site"
+        },
+        "covers": {
+          "description": "Names the resource the guard covered.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "at",
+        "guard",
+        "covers"
+      ],
+      "additionalProperties": false
+    },
+    "WitnessStep": {
+      "type": "object",
+      "properties": {
+        "at": {
+          "description": "Gives the source location as path, one-based line and one-based UTF-8 byte column.",
+          "type": "string"
+        },
+        "note": {
+          "description": "Describes what happened at that location.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "at",
+        "note"
+      ],
+      "additionalProperties": false
+    },
+    "PathWitness": {
+      "type": "object",
+      "properties": {
+        "steps": {
+          "description": "Lists witness steps in path order.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/WitnessStep"
+          }
+        }
+      },
+      "required": [
+        "steps"
+      ],
+      "additionalProperties": false
+    },
+    "Checks": {
+      "type": "object",
+      "properties": {
+        "A1-guard-semantics-per-policy": {
+          "description": "Records the replay outcome for A1-guard-semantics-per-policy.",
+          "$ref": "#/$defs/AssumptionCheck"
+        },
+        "A2-property-reads-pure": {
+          "description": "Records the replay outcome for A2-property-reads-pure.",
+          "$ref": "#/$defs/AssumptionCheck"
+        },
+        "A3-policy-complete-for-entry": {
+          "description": "Records the replay outcome for A3-policy-complete-for-entry.",
+          "$ref": "#/$defs/AssumptionCheck"
+        },
+        "A4-no-guard-monkeypatching": {
+          "description": "Records the replay outcome for A4-no-guard-monkeypatching.",
+          "$ref": "#/$defs/AssumptionCheck"
+        },
+        "A5-declared-reference-table": {
+          "description": "Records the replay outcome for A5-declared-reference-table.",
+          "$ref": "#/$defs/AssumptionCheck"
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "Dimensions": {
+      "type": "object",
+      "properties": {
+        "max_steps": {
+          "description": "Records the max steps dimension.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "max_interleavings": {
+          "description": "Records the max interleavings dimension.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "call_depth": {
+          "description": "Records the call depth dimension.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "input_size": {
+          "description": "Records the input size dimension.",
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "Evidence": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "description": "Identifies this evidence item.",
+          "type": "string"
+        },
+        "obligation": {
+          "description": "Identifies the task obligation this item concerns.",
+          "type": "string"
+        },
+        "class": {
+          "description": "Names the item's evidence class.",
+          "$ref": "#/$defs/EvidenceClass"
+        },
+        "checker": {
+          "description": "Identifies the producing checker and its version.",
+          "type": "string"
+        },
+        "inputs_digest": {
+          "description": "Identifies the compact analysis inputs used to compute this item.",
+          "type": "string"
+        },
+        "assumptions": {
+          "description": "Lists the assumptions on which the claim depends.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Assumption"
+          }
+        },
+        "assumption_checks": {
+          "description": "Records what replay observed about each checked assumption.",
+          "$ref": "#/$defs/Checks"
+        },
+        "bounds": {
+          "description": "Describes the search space a bounded check covered, not its work budget.",
+          "oneOf": [
+            {
+              "$ref": "#/$defs/Dimensions"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "witness_extent": {
+          "description": "Describes the size of a reproducing run.",
+          "oneOf": [
+            {
+              "$ref": "#/$defs/Dimensions"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "witness_trace": {
+          "description": "Records functions entered and sites executed in that run.",
+          "oneOf": [
+            {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Scope"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "coverage": {
+          "description": "On evidence, describes the scope of the claim.",
+          "$ref": "#/$defs/EvidenceCoverage"
+        },
+        "fact_origins": {
+          "description": "Lists the guard derivations supporting a proof.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FactOrigin"
+          }
+        },
+        "path_witness": {
+          "description": "Records a path from entry to the sink on which the required fact is definitely missing.",
+          "oneOf": [
+            {
+              "$ref": "#/$defs/PathWitness"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "near_misses": {
+          "description": "Lists matching predicates, actions and principals that cover a different resource.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/NearMiss"
+          }
+        },
+        "unknown_causes": {
+          "description": "Lists why an item is unknown.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/UnknownCause"
+          }
+        }
+      },
+      "required": [
+        "id",
+        "obligation",
+        "class",
+        "checker",
+        "inputs_digest",
+        "assumptions",
+        "assumption_checks",
+        "bounds",
+        "witness_extent",
+        "witness_trace",
+        "coverage",
+        "fact_origins",
+        "path_witness",
+        "near_misses",
+        "unknown_causes"
+      ],
+      "additionalProperties": false
+    },
+    "Taint": {
+      "type": "object",
+      "properties": {
+        "cause": {
+          "description": "Explains the source of uncertainty.",
+          "$ref": "#/$defs/UnknownCause"
+        },
+        "at": {
+          "description": "Gives the source location as path, one-based line and one-based UTF-8 byte column.",
+          "type": "string"
+        },
+        "site": {
+          "description": "Identifies a program site, such as the sink being checked.",
+          "oneOf": [
+            {
+              "$ref": "#/$defs/Site"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "reached": {
+          "description": "Lists the affected value labels.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "cause",
+        "at",
+        "site",
+        "reached"
+      ],
+      "additionalProperties": false
+    },
+    "Finding": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "description": "Identifies the obligation.",
+          "type": "string"
+        },
+        "stable_requirement": {
+          "description": "Supplies the requirement used with the root and site to derive the obligation ID.",
+          "$ref": "#/$defs/StableRequirement"
+        },
+        "requirement": {
+          "description": "Displays current bindings, with unavailable values left absent.",
+          "$ref": "#/$defs/Requirement"
+        },
+        "slice_root": {
+          "description": "Identifies the root function of the analysis slice.",
+          "$ref": "#/$defs/FunctionKey"
+        },
+        "site": {
+          "description": "Identifies a program site, such as the sink being checked.",
+          "$ref": "#/$defs/FindingSite"
+        },
+        "state": {
+          "description": "Records the task state after aggregation.",
+          "$ref": "#/$defs/State"
+        },
+        "evidence": {
+          "description": "Lists the evidence items recorded for the obligation.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Evidence"
+          }
+        },
+        "taints": {
+          "description": "Lists sources of uncertainty that reached the finding.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Taint"
+          }
+        }
+      },
+      "required": [
+        "id",
+        "stable_requirement",
+        "requirement",
+        "slice_root",
+        "site",
+        "state",
+        "evidence",
+        "taints"
+      ],
+      "additionalProperties": false
+    },
+    "Function": {
+      "type": "object",
+      "properties": {
+        "key": {
+          "description": "Identifies a function.",
+          "$ref": "#/$defs/FunctionKey"
+        },
+        "coverage": {
+          "description": "Reports whether analysis was complete, partial or unknown.",
+          "$ref": "#/$defs/Coverage"
+        }
+      },
+      "required": [
+        "key",
+        "coverage"
+      ],
+      "additionalProperties": false
+    },
+    "Skipped": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "description": "Names the skipped file.",
+          "type": "string"
+        },
+        "reason": {
+          "description": "Explains why capture skipped the file.",
+          "$ref": "#/$defs/SkipReason"
+        }
+      },
+      "required": [
+        "path",
+        "reason"
+      ],
+      "additionalProperties": false
+    },
+    "Unmodeled": {
+      "type": "object",
+      "properties": {
+        "site": {
+          "description": "Identifies a program site, such as the sink being checked.",
+          "$ref": "#/$defs/Site"
+        },
+        "at": {
+          "description": "Gives the source location as path, one-based line and one-based UTF-8 byte column.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "site",
+        "at"
+      ],
+      "additionalProperties": false
+    },
+    "Inventory": {
+      "type": "object",
+      "properties": {
+        "files": {
+          "description": "Lists files in the inventory.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "skipped_files": {
+          "description": "Lists files skipped during capture and the reasons.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Skipped"
+          }
+        },
+        "excluded_dirs": {
+          "description": "Lists directories excluded from capture.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "unmodeled_sinks": {
+          "description": "Lists sink sites the analyzer could not model.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Unmodeled"
+          }
+        },
+        "unknown_functions": {
+          "description": "Identifies functions with unknown coverage.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FunctionKey"
+          }
+        }
+      },
+      "required": [
+        "files",
+        "skipped_files",
+        "excluded_dirs",
+        "unmodeled_sinks",
+        "unknown_functions"
+      ],
+      "additionalProperties": false
+    },
+    "Unknown": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "description": "Names the affected file.",
+          "type": "string"
+        },
+        "cause": {
+          "description": "Explains the gap.",
+          "$ref": "#/$defs/UnknownCause"
+        },
+        "function": {
+          "description": "Identifies the containing function when known.",
+          "oneOf": [
+            {
+              "$ref": "#/$defs/FunctionKey"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "at": {
+          "description": "Gives the source location as path, one-based line and one-based UTF-8 byte column.",
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "path",
+        "cause",
+        "function",
+        "at"
+      ],
+      "additionalProperties": false
+    },
+    "Bounds": {
+      "type": "object",
+      "properties": {
+        "max_transfers_per_fn": {
+          "description": "Limits dataflow transfers per function.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "max_dm_states": {
+          "description": "Caps states for the definitely-missing analysis.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "max_scc_iters": {
+          "description": "Records the iteration limit for groups of mutually dependent functions.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "depth_cap": {
+          "description": "Records the per-function syntax depth limit for TypeScript lowering.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "vn_max_rounds": {
+          "description": "Limits value-numbering rounds.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "prescan_max_bytes": {
+          "description": "Caps bytes in the preliminary scan.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "prescan_max_depth": {
+          "description": "Caps nesting in the preliminary scan.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "prescan_max_tokens": {
+          "description": "Caps tokens in the preliminary scan.",
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "max_transfers_per_fn",
+        "max_dm_states",
+        "max_scc_iters",
+        "depth_cap",
+        "vn_max_rounds",
+        "prescan_max_bytes",
+        "prescan_max_depth",
+        "prescan_max_tokens"
+      ],
+      "additionalProperties": false
+    },
+    "Inputs": {
+      "type": "object",
+      "properties": {
+        "snapshot": {
+          "description": "Identifies the captured input by digest.",
+          "type": "string"
+        },
+        "parser_ir_version": {
+          "description": "Identifies the lowered representation used for analysis.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "resolver_config_hash": {
+          "description": "Identifies the resolver configuration.",
+          "type": "string"
+        },
+        "package_resolution_hash": {
+          "description": "Identifies the package resolution inputs.",
+          "type": "string"
+        },
+        "framework_pack_versions": {
+          "description": "Lists the versions of the framework packs used for this report.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "policy_version": {
+          "description": "Identifies the policy model by digest.",
+          "type": "string"
+        },
+        "rule_versions": {
+          "description": "Lists the active checker IDs and versions.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "bounds": {
+          "description": "Records the work limits for this analysis.",
+          "$ref": "#/$defs/Bounds"
+        }
+      },
+      "required": [
+        "snapshot",
+        "parser_ir_version",
+        "resolver_config_hash",
+        "package_resolution_hash",
+        "framework_pack_versions",
+        "policy_version",
+        "rule_versions",
+        "bounds"
+      ],
+      "additionalProperties": false
+    },
+    "Dependencies": {
+      "type": "object",
+      "properties": {
+        "oxc": {
+          "description": "Records the Oxc release.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "oxc"
+      ],
+      "additionalProperties": false
+    },
+    "Analyzer": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "description": "Names the producing package.",
+          "type": "string"
+        },
+        "version": {
+          "description": "Identifies the package version.",
+          "type": "string"
+        },
+        "ir_version": {
+          "description": "Identifies the intermediate representation.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "deps": {
+          "description": "Lists dependency versions.",
+          "$ref": "#/$defs/Dependencies"
+        }
+      },
+      "required": [
+        "name",
+        "version",
+        "ir_version",
+        "deps"
+      ],
+      "additionalProperties": false
+    },
+    "Report": {
+      "type": "object",
+      "properties": {
+        "schema": {
+          "description": "Identifies the report format.",
+          "const": "veryn.analysis/0"
+        },
+        "analyzer": {
+          "description": "Identifies the producer.",
+          "$ref": "#/$defs/Analyzer"
+        },
+        "inputs": {
+          "description": "Identifies the snapshot and configuration, including active rules that matched no sites.",
+          "$ref": "#/$defs/Inputs"
+        },
+        "obligations": {
+          "description": "Lists the checks in the analysis.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Finding"
+          }
+        },
+        "functions": {
+          "description": "Lists functions and their coverage.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Function"
+          }
+        },
+        "coverage": {
+          "description": "Records the file inventory and gaps.",
+          "$ref": "#/$defs/Inventory"
+        },
+        "unknowns": {
+          "description": "Lists sources of uncertainty in the analysis.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Unknown"
+          }
+        }
+      },
+      "required": [
+        "schema",
+        "analyzer",
+        "inputs",
+        "obligations",
+        "functions",
+        "coverage",
+        "unknowns"
+      ],
+      "additionalProperties": false
+    },
+    "ParserBounds": {
+      "type": "object",
+      "properties": {
+        "max_bytes": {
+          "description": "Limits bytes during parsing.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "max_depth": {
+          "description": "Limits depth during parsing.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "max_nodes": {
+          "description": "Limits nodes during parsing.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "max_progress_checks": {
+          "description": "Limits progress checks during parsing.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "max_key_bytes": {
+          "description": "Limits key bytes during parsing.",
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "max_bytes",
+        "max_depth",
+        "max_nodes",
+        "max_progress_checks",
+        "max_key_bytes"
+      ],
+      "additionalProperties": false
+    },
+    "ProjectInputs": {
+      "type": "object",
+      "properties": {
+        "project_digest": {
+          "description": "Identifies the captured project.",
+          "type": "string"
+        },
+        "policy_present": {
+          "description": "Indicates whether the project provides a policy.",
+          "type": "boolean"
+        },
+        "policy_digest": {
+          "description": "Identifies the policy file when present.",
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "policy_version": {
+          "description": "Identifies the policy model by digest.",
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "registry_version": {
+          "description": "Identifies the grammar registry version.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "parser_version": {
+          "description": "Names the parser release.",
+          "type": "string"
+        },
+        "grammars": {
+          "description": "Maps grammar identifiers to versions.",
+          "type": "object",
+          "properties": {},
+          "required": [],
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "bounds": {
+          "description": "Records parser work limits.",
+          "$ref": "#/$defs/ParserBounds"
+        }
+      },
+      "required": [
+        "project_digest",
+        "policy_present",
+        "policy_digest",
+        "policy_version",
+        "registry_version",
+        "parser_version",
+        "grammars",
+        "bounds"
+      ],
+      "additionalProperties": false
+    },
+    "LanguageRow": {
+      "type": "object",
+      "properties": {
+        "language": {
+          "description": "Names the language.",
+          "type": "string"
+        },
+        "files": {
+          "description": "Counts files in this language.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "functions": {
+          "description": "Counts functions.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "sink_sites": {
+          "description": "Counts sink sites.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "unanalyzed_sink_sites": {
+          "description": "Counts sink sites without a resolved analysis.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "enumeration_complete": {
+          "description": "Indicates whether enumeration was complete.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "language",
+        "files",
+        "functions",
+        "sink_sites",
+        "unanalyzed_sink_sites",
+        "enumeration_complete"
+      ],
+      "additionalProperties": false
+    },
+    "Diagnostic": {
+      "type": "object",
+      "properties": {
+        "cause": {
+          "description": "Explains the diagnostic.",
+          "$ref": "#/$defs/UnknownCause"
+        },
+        "at": {
+          "description": "Gives the source location as path, one-based line and one-based UTF-8 byte column.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "cause",
+        "at"
+      ],
+      "additionalProperties": false
+    },
+    "FileCause": {
+      "enum": [
+        "BudgetExceeded",
+        "ContextUnsupported",
+        "DepthCap",
+        "DynamicCall",
+        "FrontendPanic",
+        "GuardActionMismatch",
+        "InterproceduralNotSupported",
+        "JoinApproximation",
+        "MayMutation",
+        "OpaqueCall",
+        "ParseError",
+        "PromiseChain",
+        "SkippedFile",
+        "Timeout",
+        "UnboundResource",
+        "UnmodeledDecorator",
+        "UnresolvedSql",
+        "UnsupportedConstruct",
+        "UnsupportedResolution",
+        "UnsupportedSql",
+        "too_large",
+        "non_utf8_path",
+        "unportable_path",
+        "symlink",
+        "declaration_file",
+        "unsupported_language",
+        "read_error:permission_denied",
+        "read_error:not_found",
+        "read_error:not_regular_file",
+        "read_error:other",
+        "unknown_language",
+        "AmbiguousCallSpan",
+        "StrictSourceUnavailable",
+        "IncompleteIndex",
+        "DefinitionSpanGap",
+        "CalleeSpanGap",
+        "CallSpanGap"
+      ]
+    },
+    "FileRow": {
+      "type": "object",
+      "properties": {
+        "language": {
+          "description": "Names the language.",
+          "type": "string"
+        },
+        "path": {
+          "description": "Names the captured file.",
+          "type": "string"
+        },
+        "status": {
+          "description": "Reports the indexing status.",
+          "enum": [
+            "indexed",
+            "skipped",
+            "failed",
+            "partial"
+          ]
+        },
+        "causes": {
+          "description": "Lists gaps in the file inventory.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FileCause"
+          }
+        },
+        "diagnostics": {
+          "description": "Lists diagnostics and their locations.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Diagnostic"
+          }
+        },
+        "functions": {
+          "description": "Counts functions.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "sink_sites": {
+          "description": "Counts sink sites.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "unanalyzed_sink_sites": {
+          "description": "Counts sink sites without a resolved analysis.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "enumeration_complete": {
+          "description": "Indicates whether enumeration was complete.",
+          "type": "boolean"
+        },
+        "unmatched_calls": {
+          "description": "Counts unmatched calls.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "dynamic_calls": {
+          "description": "Counts dynamic calls.",
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "language",
+        "path",
+        "status",
+        "causes",
+        "diagnostics",
+        "functions",
+        "sink_sites",
+        "unanalyzed_sink_sites",
+        "enumeration_complete",
+        "unmatched_calls",
+        "dynamic_calls"
+      ],
+      "additionalProperties": false
+    },
+    "ProjectCoverage": {
+      "type": "object",
+      "properties": {
+        "matching_available": {
+          "description": "Indicates whether policy matching was available.",
+          "type": "boolean"
+        },
+        "lower_bound": {
+          "description": "Indicates whether the counts are lower bounds.",
+          "type": "boolean"
+        },
+        "languages": {
+          "description": "Lists counts by language.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/LanguageRow"
+          }
+        },
+        "files": {
+          "description": "Lists per-file coverage.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FileRow"
+          }
+        },
+        "functions": {
+          "description": "Counts functions.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "sink_sites": {
+          "description": "Counts sink sites.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "unanalyzed_sink_sites": {
+          "description": "Counts sink sites without a resolved analysis.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "enumeration_complete": {
+          "description": "Indicates whether enumeration was complete.",
+          "type": "boolean"
+        },
+        "unmatched_calls": {
+          "description": "Counts unmatched calls.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "dynamic_calls": {
+          "description": "Counts dynamic calls.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "excluded_dirs": {
+          "description": "Lists directories excluded from capture.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "non_source": {
+          "description": "Maps non-source paths to their roles.",
+          "type": "object",
+          "properties": {},
+          "required": [],
+          "additionalProperties": {
+            "enum": [
+              "documentation",
+              "oracle",
+              "metadata"
+            ]
+          }
+        }
+      },
+      "required": [
+        "matching_available",
+        "lower_bound",
+        "languages",
+        "files",
+        "functions",
+        "sink_sites",
+        "unanalyzed_sink_sites",
+        "enumeration_complete",
+        "unmatched_calls",
+        "dynamic_calls",
+        "excluded_dirs",
+        "non_source"
+      ],
+      "additionalProperties": false
+    },
+    "Observation": {
+      "type": "object",
+      "properties": {
+        "language": {
+          "description": "Names the language.",
+          "type": "string"
+        },
+        "owner": {
+          "description": "Identifies the enclosing function.",
+          "$ref": "#/$defs/FunctionKey"
+        },
+        "site": {
+          "description": "Identifies a program site, such as the sink being checked.",
+          "$ref": "#/$defs/Site"
+        },
+        "at": {
+          "description": "Gives the source location as path, one-based line and one-based UTF-8 byte column.",
+          "type": "string"
+        },
+        "callee": {
+          "description": "Names the observed callee.",
+          "type": "string"
+        },
+        "start": {
+          "description": "Gives the starting byte offset.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "end": {
+          "description": "Gives the exclusive ending byte offset.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "scope_unverified": {
+          "description": "Marks the observation as unverified.",
+          "const": true
+        },
+        "legacy_site": {
+          "description": "Identifies the corresponding deep site when available.",
+          "oneOf": [
+            {
+              "$ref": "#/$defs/Site"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "language",
+        "owner",
+        "site",
+        "at",
+        "callee",
+        "start",
+        "end",
+        "scope_unverified",
+        "legacy_site"
+      ],
+      "additionalProperties": false
+    },
+    "SyntaxSink": {
+      "type": "object",
+      "properties": {
+        "language": {
+          "description": "Names the language.",
+          "type": "string"
+        },
+        "owner": {
+          "description": "Identifies the enclosing function.",
+          "$ref": "#/$defs/FunctionKey"
+        },
+        "site": {
+          "description": "Identifies a program site, such as the sink being checked.",
+          "$ref": "#/$defs/Site"
+        },
+        "at": {
+          "description": "Gives the source location as path, one-based line and one-based UTF-8 byte column.",
+          "type": "string"
+        },
+        "callee": {
+          "description": "Names the observed callee.",
+          "type": "string"
+        },
+        "start": {
+          "description": "Gives the starting byte offset.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "end": {
+          "description": "Gives the exclusive ending byte offset.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "scope_unverified": {
+          "description": "Marks the observation as unverified.",
+          "const": true
+        },
+        "legacy_site": {
+          "description": "Identifies the corresponding deep site when available.",
+          "oneOf": [
+            {
+              "$ref": "#/$defs/Site"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "state": {
+          "description": "Records an unverified sink observation.",
+          "type": "object",
+          "properties": {
+            "Unknown": {
+              "description": "Identifies the unsupported language.",
+              "const": [
+                "UnsupportedLanguage"
+              ]
+            }
+          },
+          "required": [
+            "Unknown"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "language",
+        "owner",
+        "site",
+        "at",
+        "callee",
+        "start",
+        "end",
+        "scope_unverified",
+        "legacy_site",
+        "state"
+      ],
+      "additionalProperties": false
+    },
+    "Unmatched": {
+      "type": "object",
+      "properties": {
+        "language": {
+          "description": "Names the language.",
+          "type": "string"
+        },
+        "owner": {
+          "description": "Identifies the enclosing function.",
+          "$ref": "#/$defs/FunctionKey"
+        },
+        "site": {
+          "description": "Identifies a program site, such as the sink being checked.",
+          "$ref": "#/$defs/Site"
+        },
+        "at": {
+          "description": "Gives the source location as path, one-based line and one-based UTF-8 byte column.",
+          "type": "string"
+        },
+        "callee": {
+          "description": "Names the observed callee.",
+          "type": "string"
+        },
+        "start": {
+          "description": "Gives the starting byte offset.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "end": {
+          "description": "Gives the exclusive ending byte offset.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "scope_unverified": {
+          "description": "Marks the observation as unverified.",
+          "const": true
+        },
+        "legacy_site": {
+          "description": "Identifies the corresponding deep site when available.",
+          "oneOf": [
+            {
+              "$ref": "#/$defs/Site"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "causes": {
+          "description": "Lists causes for the unmatched sink.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/UnknownCause"
+          }
+        }
+      },
+      "required": [
+        "language",
+        "owner",
+        "site",
+        "at",
+        "callee",
+        "start",
+        "end",
+        "scope_unverified",
+        "legacy_site",
+        "causes"
+      ],
+      "additionalProperties": false
+    },
+    "SharedFile": {
+      "type": "object",
+      "properties": {
+        "grammar": {
+          "description": "Names the grammar for the file.",
+          "type": "string"
+        },
+        "report": {
+          "description": "Contains the file report or null on failure.",
+          "oneOf": [
+            {
+              "$ref": "#/$defs/Report"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "unmatched": {
+          "description": "Lists unmatched sink observations.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Unmatched"
+          }
+        },
+        "failure": {
+          "description": "Records the shared analysis failure when present.",
+          "oneOf": [
+            {
+              "enum": [
+                "Compile",
+                "Panic"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "grammar",
+        "report",
+        "unmatched",
+        "failure"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

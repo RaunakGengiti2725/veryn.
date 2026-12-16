@@ -15,6 +15,14 @@ In a deep report (`veryn_core::report::Report`), read `obligations` for
 the checks, then compare `coverage` and `unknowns` with the work you
 expected. A resolved check says nothing about a file the analyzer skipped.
 
+## Comparing counts
+
+Saved outputs reuse field names across formats, so reconcile them by format:
+
+- [Project report](versions.md#project-report): `shared` keys per-file entries by relative repository path. Each entry's `unmatched` field is an array of unmatched sink records, and `report: null` with `failure` set means the file report is absent rather than a zero count.
+- [Statistics](stats.md#shared-route): `shared` uses the same relative path keys, but `unmatched` is the integer count of unmatched sink sites and `report: null` again marks an absent file report, not zero obligations. Because one unmatched site can record multiple causes, `unmatched_by_cause` can sum to more than `unmatched`.
+- [Statusline](statusline.md#output-format): on a current valid report, each `unmatched` entry adds one `unknown` even when `report` is `null` after a file failure, and any file failure marks coverage incomplete rather than a pass.
+
 ## Task states
 
 Each finding's `state` encodes a `veryn_core::task::TaskState`. The

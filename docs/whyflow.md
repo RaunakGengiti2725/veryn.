@@ -40,6 +40,14 @@ reproduced regressions and reproduced violations. The line title distinguishes
 them. A dotted `Convention` line is advisory and runs beside the state line.
 An unfamiliar state appears as `Unknown` with the label `unrecognized state`.
 
+In the SVG source, the description (`<desc>`) follows the root `<title>`.
+It counts displayed cards and obligations in this drawing, not project-wide
+totals. Each obligation ID counts once, even if it has several paths.
+Paths that share a card reuse it, so it counts once. The count excludes
+the `no guard data in this report` placeholder. With no obligations, the
+description adds "There is no guard data in this report."
+For project reports, the coverage summary follows these counts.
+
 ## Project reports in SVG
 
 The SVG header shows the same coverage summary as the 3D view. When the
@@ -80,6 +88,10 @@ Entrypoints sit above guards and assumptions. Sinks sit below them. Drag
 to rotate, scroll to zoom, and select a node to read its full label and
 the recorded states of its paths. With the map in focus, use Left and
 Right to select nodes, Up and Down to rotate, and `+` and `-` to zoom.
+
+At the first node, **Previous node** takes you to the last. At the last
+node, **Next node** takes you back to the first. **Reset view** restores
+the original rotation and zoom without changing your selection or filters.
 
 Select a node to inspect each obligation on its paths. `check` shows the
 requirement predicate, falling back to the stable requirement when needed.

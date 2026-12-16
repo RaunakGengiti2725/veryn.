@@ -5,6 +5,8 @@ use std::{env, fs};
 
 #[path = "bench_docs.rs"]
 mod bench_docs;
+#[path = "bench_table/padded_p1.rs"]
+mod padded_p1;
 
 const ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
 const FALLBACK: &str =
@@ -47,10 +49,14 @@ fn parse(line: &str) -> Value {
         "S1" | "S2" | "P1" | "P2" | "P3" | "E1" | "P4" | "B1" | "F5" | "B2"
     ));
     assert!(clean_commit(&v["commit"]));
-    if v["metric"] == "P1" {
+    if v["harness"] == padded_p1::HARNESS {
+        padded_p1::validate(&v).unwrap();
+    } else if v["metric"] == "P1" {
+        assert!(v["params"].get("project").is_none());
         let rows = v["results"].as_array().unwrap();
         assert!(!rows.is_empty());
         for row in rows {
+            assert!(row.get("project").is_none() || row["project"] == "tests/data/basic");
             let percentiles = ["p50_ms", "p95_ms", "p99_ms"].map(|key| {
                 row[key]
                     .as_f64()
@@ -153,7 +159,13 @@ fn render(lines: &[Value]) -> String {
     );
     let mut shallow = false;
     for metric in ["S1", "S2", "P1", "P3", "P4", "B1", "F5", "B2"] {
-        let group: Vec<_> = lines.iter().filter(|l| l["metric"] == metric).collect();
+        let mut group: Vec<_> = lines.iter().filter(|l| l["metric"] == metric).collect();
+        if metric == "P1" {
+            let padded: Vec<_> = group
+                .extract_if(.., |l| l["harness"] == padded_p1::HARNESS)
+                .collect();
+            padded_p1::render_padded(&padded, &mut out);
+        }
         let Some(line) = group.first() else { continue };
         writeln!(out, "\n{metric}: `{}`\n", line["harness"].as_str().unwrap()).unwrap();
         if metric == "F5" {
