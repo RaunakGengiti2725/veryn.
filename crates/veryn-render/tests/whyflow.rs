@@ -748,3 +748,50 @@ fn whyflow_description_two_images() {
     assert_eq!(single.matches("<desc>").count(), 1);
     assert!(single.contains(after.as_str()));
 }
+
+const VIEWPORT: &str = r#"<meta name="viewport" content="width=device-width, initial-scale=1">"#;
+
+fn has_device_width(page: &str) -> bool {
+    let head = page
+        .split_once("<head>")
+        .and_then(|(_, rest)| rest.split_once("</head>"));
+    page.matches(r#"name="viewport""#).count() == 1
+        && head.is_some_and(|(head, _)| head.contains(&format!("{VIEWPORT}<title>WhyFlow</title>")))
+}
+
+#[test]
+fn whyflow_html_device_width() {
+    let after = report(&sample());
+    let before = report(&sample()[..2]);
+    for page in [html(&after, None), html(&after, Some(&before))] {
+        assert!(has_device_width(&page));
+    }
+}
+
+#[test]
+fn whyflow_html_rejects_viewport_drift() {
+    let page = html(&report(&sample()), None);
+    assert!(has_device_width(&page));
+    let absent = page.replacen(VIEWPORT, "", 1);
+    assert!(!has_device_width(&absent));
+    assert!(!has_device_width(&page.replacen(
+        VIEWPORT,
+        &VIEWPORT.repeat(2),
+        1
+    )));
+    assert!(!has_device_width(&absent.replacen(
+        "<body>",
+        &format!("<body>{VIEWPORT}"),
+        1
+    )));
+    assert!(!has_device_width(&page.replacen(
+        "width=device-width",
+        "width=1024",
+        1
+    )));
+    assert!(!has_device_width(&page.replacen(
+        "initial-scale=1",
+        "initial-scale=1, maximum-scale=1",
+        1
+    )));
+}

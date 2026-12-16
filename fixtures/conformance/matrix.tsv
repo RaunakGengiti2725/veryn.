@@ -139,26 +139,26 @@ tree-sitter/go	stable_loop	Failed	verdict Unknown, expected EstablishedUnderMode
 tree-sitter/go	straight	Failed	verdict Unknown, expected EstablishedUnderModel
 tree-sitter/go	wrong_principal	Failed	verdict Unknown, expected StaticCandidate
 tree-sitter/go	wrong_resource	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/java	alias	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/java	both_arms	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/java	distinct_join	Failed	paired controls not passed: both_arms, one_arm
+tree-sitter/java	alias	Passed	proof at the bound checker
+tree-sitter/java	both_arms	Passed	proof at the bound checker
+tree-sitter/java	distinct_join	Passed	exact causes
 tree-sitter/java	dynamic_call	Failed	causes ["UnsupportedConstruct"]
 tree-sitter/java	failure_exits	Failed	verdict Unknown, expected EstablishedUnderModel
 tree-sitter/java	failure_swallowed	Failed	verdict Unknown, expected StaticCandidate
 tree-sitter/java	imported_check	Failed	verdict Unknown, expected EstablishedUnderModel
 tree-sitter/java	loader_equal	Failed	verdict Unknown, expected EstablishedUnderModel
 tree-sitter/java	loader_other	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/java	loop_rebound	Failed	paired controls not passed: rebound, stable_loop
-tree-sitter/java	one_arm	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/java	rebound	Failed	verdict Unknown, expected StaticCandidate
+tree-sitter/java	loop_rebound	Failed	paired controls not passed: stable_loop
+tree-sitter/java	one_arm	Passed	definite missing-step witness
+tree-sitter/java	rebound	Passed	definite missing-step witness
 tree-sitter/java	shadowed_check	Failed	causes ["UnsupportedConstruct"]
 tree-sitter/java	sql_key	Failed	verdict Unknown, expected EstablishedUnderModel
 tree-sitter/java	sql_nonliteral	Failed	causes ["UnsupportedConstruct"]
 tree-sitter/java	sql_wrong_key	Failed	verdict Unknown, expected StaticCandidate
 tree-sitter/java	stable_loop	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/java	straight	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/java	wrong_principal	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/java	wrong_resource	Failed	verdict Unknown, expected StaticCandidate
+tree-sitter/java	straight	Passed	proof at the bound checker
+tree-sitter/java	wrong_principal	Passed	definite missing-step witness
+tree-sitter/java	wrong_resource	Passed	definite missing-step witness
 tree-sitter/javascript	alias	Passed	proof at the bound checker
 tree-sitter/javascript	both_arms	Passed	proof at the bound checker
 tree-sitter/javascript	distinct_join	Passed	exact causes
@@ -406,7 +406,7 @@ lane tree-sitter/csharp: Passed=0 Failed=20 Unsupported=0 NotRun=0
 lane tree-sitter/dart: Passed=0 Failed=20 Unsupported=0 NotRun=0
 lane tree-sitter/elixir: Passed=0 Failed=0 Unsupported=0 NotRun=20
 lane tree-sitter/go: Passed=0 Failed=20 Unsupported=0 NotRun=0
-lane tree-sitter/java: Passed=0 Failed=20 Unsupported=0 NotRun=0
+lane tree-sitter/java: Passed=8 Failed=12 Unsupported=0 NotRun=0
 lane tree-sitter/javascript: Passed=20 Failed=0 Unsupported=0 NotRun=0
 lane tree-sitter/kotlin: Passed=0 Failed=20 Unsupported=0 NotRun=0
 lane tree-sitter/lua: Passed=0 Failed=20 Unsupported=0 NotRun=0
@@ -419,4 +419,4 @@ lane tree-sitter/swift: Passed=0 Failed=0 Unsupported=0 NotRun=20
 lane tree-sitter/tsx: Passed=20 Failed=0 Unsupported=0 NotRun=0
 lane tree-sitter/typescript: Passed=20 Failed=0 Unsupported=0 NotRun=0
 lane oxc/typescript: Passed=20 Failed=0 Unsupported=0 NotRun=0
-total 400: Passed=100 Failed=238 Unsupported=2 NotRun=60
+total 400: Passed=108 Failed=230 Unsupported=2 NotRun=60

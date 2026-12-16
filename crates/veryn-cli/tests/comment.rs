@@ -2347,3 +2347,176 @@ fn comment_replaces_every_hidden_character() {
         .unwrap();
     assert_eq!(parse_code_spans(row)[2], expected);
 }
+
+const NO_REQUIREMENT: &str = "(no requirement recorded)";
+
+/// An entry for a sink that the analysis could not match to a task.
+fn unmatched_json(class: &str, id: &str) -> Value {
+    let state = || state_json("Unknown", &["UnsupportedResolution"], "app.py:4:5", &[]);
+    let side = |absent: &str| {
+        if class == absent {
+            Value::Null
+        } else {
+            state()
+        }
+    };
+    let mut entry = entry_json(class, id, "publishDraft", side("added"), side("removed"));
+    entry["requirement"] = Value::Null;
+    entry
+}
+
+/// A project with one Python sink that the analysis cannot match.
+fn unmatched_project(tmp: &TempDir) -> PathBuf {
+    let mixed = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/universal/mixed");
+    let dir = tmp.0.join("project");
+    fs::create_dir(&dir).unwrap();
+    for name in ["policy.toml", "workflow.py"] {
+        fs::copy(mixed.join(name), dir.join(name)).unwrap();
+    }
+    dir
+}
+
+#[test]
+fn comment_reads_unmatched_sinks_from_veryn_diff() {
+    let tmp = TempDir::new("unmatched");
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures");
+    let mixed = fixtures.join("universal/mixed");
+    let deep = fixtures.join("ts/f03_alt_branch_join");
+    let small = unmatched_project(&tmp);
+    for (base, head, class, recipe) in [
+        (&mixed, &mixed, "unchanged", None),
+        (
+            &small,
+            &deep,
+            "removed",
+            Some("none; the head records no obligation at this site"),
+        ),
+        (
+            &deep,
+            &small,
+            "added",
+            Some("none; resolve the Unknown causes first, then rerun veryn diff"),
+        ),
+    ] {
+        let (base, head) = (base.to_str().unwrap(), head.to_str().unwrap());
+        let diff = veryn(&["diff", base, head, "--format", "json"]);
+        assert_eq!(diff.status.code(), Some(3), "{diff:?}");
+        let doc: Value = serde_json::from_slice(&diff.stdout).unwrap();
+        let unmatched: Vec<&Value> = doc["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e["requirement"].is_null())
+            .collect();
+        assert_eq!(unmatched.len(), 1, "{class}");
+        assert_eq!(unmatched[0]["class"], class);
+        let id = unmatched[0]["id"].as_str().unwrap();
+
+        let path = tmp.write("diff.json", &diff.stdout);
+        let out = veryn(&["comment", path.to_str().unwrap()]);
+        assert_eq!(out.status.code(), Some(0), "{class}: {out:?}");
+        let md = String::from_utf8(out.stdout).unwrap();
+        assert!(!md.contains(CLEAN_SENTENCE), "{class}");
+        assert!(md.contains(id), "{class}:\n{md}");
+        let counts = section_slice(&md, "### Counts");
+        for (name, count) in doc["counts"].as_object().unwrap() {
+            assert!(
+                counts
+                    .lines()
+                    .flat_map(|l| l.split(", "))
+                    .any(|c| c == format!("{name}={count}")),
+                "{class}: {name}={count}\n{counts}"
+            );
+        }
+        let delta = section_slice(&md, "### Behavior delta");
+        let group = format!("- {NO_REQUIREMENT}: {class} 1");
+        assert_eq!(delta.lines().any(|l| l == group), recipe.is_some());
+        if let Some(recipe) = recipe {
+            let needs = section_slice(&md, "### Needs attention");
+            let line = needs.lines().find(|l| l.contains(id)).unwrap();
+            assert!(line.contains(&format!("`publishDraft` {NO_REQUIREMENT}: ")));
+            assert!(line.ends_with(&format!(" recipe: {recipe}")), "{line}");
+        }
+    }
+}
+
+#[test]
+fn comment_rejects_invalid_requirement() {
+    let tmp = TempDir::new("requirement");
+    let eum = || state_json("EstablishedUnderModel", &[], "app.py:4:5", &[]);
+    let candidate = || state_json("StaticCandidate", &[], "app.py:4:5", &["x"]);
+    let mut cases = Vec::new();
+    for (side, state) in [("head", eum()), ("base", eum()), ("head", candidate())] {
+        let mut entry = unmatched_json("changed", "b3:1");
+        entry[side] = state;
+        cases.push((entry, "missing or invalid `requirement` object"));
+    }
+    let mut absent = unmatched_json("changed", "b3:1");
+    absent.as_object_mut().unwrap().remove("requirement");
+    cases.push((absent, "missing or invalid `requirement` object"));
+    let mut text = unmatched_json("changed", "b3:1");
+    text["requirement"] = json!("Allowed");
+    cases.push((text, "missing or invalid `requirement` object"));
+    let mut partial = unmatched_json("changed", "b3:1");
+    partial["requirement"] = json!({"pred": "Allowed", "principal": null, "resource": null});
+    cases.push((partial, "missing or invalid string field `action`"));
+    for (entry, message) in cases {
+        let doc = diff_doc(true, true, false, vec![entry]);
+        let path = tmp.write("diff.json", doc.to_string().as_bytes());
+        let out = veryn(&["comment", path.to_str().unwrap()]);
+        assert_eq!(out.status.code(), Some(65), "{doc}");
+        assert!(out.stdout.is_empty());
+        let stderr = String::from_utf8(out.stderr).unwrap();
+        assert!(stderr.contains(message), "{message}: {stderr}");
+    }
+}
+
+#[test]
+fn comment_behavior_delta_groups_unmatched_sinks() {
+    let lost = |id: &str, action: &str, resource: Option<&str>| {
+        entry_with_effect(
+            "lost",
+            id,
+            "save",
+            action,
+            resource,
+            state_json("EstablishedUnderModel", &[], "a.ts:1:1", &[]),
+            state_json("StaticCandidate", &[], "a.ts:1:1", &["x"]),
+        )
+    };
+    let groups = |entries: Vec<Value>| -> Vec<String> {
+        let md = run_comment_json("unmatched-groups", &diff_doc(true, false, false, entries));
+        assert!(!md.contains(CLEAN_SENTENCE));
+        section_slice(&md, "### Behavior delta")
+            .lines()
+            .filter(|l| l.starts_with("- "))
+            .map(str::to_owned)
+            .collect()
+    };
+    // More entries first: both unmatched sinks are in one group.
+    assert_eq!(
+        groups(vec![
+            unmatched_json("added", "b3:1"),
+            unmatched_json("new_unknown", "b3:2"),
+            lost("b3:3", "read", Some("item")),
+        ]),
+        [
+            "- (no requirement recorded): added 1, new_unknown 1",
+            "- `read` on `item`: lost 1",
+        ]
+    );
+    // Equal counts: after every group with an action, also one without a resource.
+    assert_eq!(
+        groups(vec![
+            unmatched_json("added", "b3:1"),
+            lost("b3:2", "write", None),
+            lost("b3:3", "read", Some("item")),
+        ]),
+        [
+            "- `read` on `item`: lost 1",
+            "- `write` on (no resource): lost 1",
+            "- (no requirement recorded): added 1",
+        ]
+    );
+    assert!(groups(vec![unmatched_json("unchanged", "b3:1")]).is_empty());
+}

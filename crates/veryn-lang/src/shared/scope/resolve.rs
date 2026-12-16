@@ -2,6 +2,8 @@ use super::*;
 use crate::shared::{Kind, Operation, Role};
 use std::collections::BTreeMap;
 
+mod static_import;
+
 pub(super) struct Tree<'a> {
     pub(super) grammar: Grammar,
     pub(super) ops: &'a [Operation],
@@ -223,10 +225,19 @@ impl Table {
                 .get_mut(&self.out.declarations[d].key.name)
                 .ok_or(UnknownCause::UnsupportedConstruct)?;
             group.written |= reference.write;
-            if !Arc::ptr_eq(
-                &self.out.scopes[outer].key.owner,
-                &reference.key.scope.owner,
-            ) {
+            // A Java static import named by an admitted receiverless call
+            // in a static method is a member lookup, not a value capture.
+            let admitted = t.grammar == Grammar::Java
+                && !reference.write
+                && matches!(&self.out.declarations[d].origin,
+                    Origin::Import { item: Import::Named(m), .. } if **m == **name)
+                && t.java_static_import(reference.operation, self.out.declarations[d].operation);
+            if !admitted
+                && !Arc::ptr_eq(
+                    &self.out.scopes[outer].key.owner,
+                    &reference.key.scope.owner,
+                )
+            {
                 group.captured = true;
                 self.out.captures.push(Capture {
                     reference: r,
@@ -236,6 +247,7 @@ impl Table {
             self.out.references[r].binding = Ok(d);
         }
         let file_gap = self.out.file_gap();
+        let java_isolated = t.grammar == Grammar::Java && t.java_isolated(&self.out.unsupported);
         for (d, &scope) in self.declared_in.iter().enumerate() {
             let name = &self.out.declarations[d].key.name;
             let shadows = self.lookup(self.out.scopes[scope].parent, name);
@@ -253,7 +265,18 @@ impl Table {
                 Some(Reason::Written)
             } else if group.captured {
                 Some(Reason::Captured)
-            } else if file_gap || self.confined.get(scope) == Some(&true) {
+            } else if (file_gap
+                && !(java_isolated
+                    && scope == 0
+                    && matches!(
+                        decl.origin,
+                        Origin::Import {
+                            item: Import::Named(_),
+                            ..
+                        }
+                    )))
+                || self.confined.get(scope) == Some(&true)
+            {
                 Some(Reason::Unsupported)
             } else {
                 None
@@ -615,6 +638,20 @@ pub(super) fn collect(m: &MappedUnit, bytes: &[u8]) -> Result<Lexical, UnknownCa
     }
     if incomplete {
         table.gap(0, Reason::Unsupported);
+    }
+    // Java decodes a Unicode escape before it recognizes comments and tokens
+    // (JLS 3.3), so one escape anywhere can end a comment or a literal and
+    // turn the text after it into code that this parse does not show. No
+    // operation holds that code, so the gap names none and reaches the file.
+    // A Python encoding declaration can do the same to a comment (PEP 263).
+    if t.grammar == Grammar::Java && bytes.windows(2).any(|w| w == b"\\u")
+        || t.python && !python_encoding_is_transparent(bytes)
+    {
+        table.out.unsupported.push(Gap {
+            operation: None,
+            reason: Reason::Unsupported,
+            reach: Reach::File,
+        });
     }
     let root = ScopeKey {
         owner: Arc::new(m.index.module.clone()),
@@ -1188,5 +1225,95 @@ impl Tree<'_> {
             current = self.ops[j].parent;
         }
         false
+    }
+}
+
+/// Whether Python reads this source as the UTF-8 text that was parsed.
+///
+/// A comment on line 1 or 2 can declare the encoding (PEP 263), and some
+/// encodings decode plain ASCII text to a line end or a quote. Only names
+/// known to be harmless pass. Latin-1 and ASCII agree with UTF-8 on ASCII
+/// bytes alone, so they pass only in a file without any other byte. Python
+/// ignores line 2 after a line of code; it counts here all the same.
+fn python_encoding_is_transparent(bytes: &[u8]) -> bool {
+    let ascii = bytes.is_ascii();
+    let mut rest = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
+    for _ in 0..2 {
+        // Python ends a line at LF, CRLF and a lone CR.
+        let end = rest
+            .iter()
+            .position(|b| matches!(b, b'\n' | b'\r'))
+            .unwrap_or(rest.len());
+        let (line, tail) = rest.split_at(end);
+        if !declared_encodings(line).all(|name| {
+            let name = name.to_ascii_lowercase();
+            match name.replace('_', "-").as_str() {
+                "utf-8" | "utf8" => true,
+                "ascii" | "us-ascii" | "latin-1" | "latin1" | "iso-8859-1" => ascii,
+                _ => false,
+            }
+        }) {
+            return false;
+        }
+        rest = tail
+            .strip_prefix(b"\r\n")
+            .or_else(|| tail.get(1..))
+            .unwrap_or_default();
+    }
+    true
+}
+
+/// Every encoding name that a comment line declares: `coding`, then `:` or
+/// `=`, then spaces or tabs, then the name.
+fn declared_encodings(line: &[u8]) -> impl Iterator<Item = String> + '_ {
+    let start = line
+        .iter()
+        .position(|b| !matches!(b, b' ' | b'\t' | b'\x0c'))
+        .unwrap_or(line.len());
+    let comment = if line[start..].starts_with(b"#") {
+        &line[start..]
+    } else {
+        &[]
+    };
+    const WORD: &[u8] = b"coding";
+    comment
+        .windows(WORD.len() + 1)
+        .enumerate()
+        .filter(|(_, w)| w.starts_with(WORD) && matches!(w[WORD.len()], b':' | b'='))
+        .map(move |(i, w)| {
+            comment[i + w.len()..]
+                .iter()
+                .skip_while(|b| matches!(b, b' ' | b'\t'))
+                .take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+                .map(|&b| char::from(b))
+                .collect::<String>()
+        })
+        .filter(|name| !name.is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::python_encoding_is_transparent;
+
+    /// The parser refuses a Python file with a lone carriage return, so no
+    /// mapped file reaches this rule; the function is tested directly.
+    #[test]
+    fn python_source_encoding_line_ends() {
+        for (first, transparent) in [
+            ("\n", false),
+            ("\r\n", false),
+            ("\r", false),
+            ("#\r", false),
+            ("\n\n", true),
+            ("\r\n\r\n", true),
+            ("\r\r", true),
+        ] {
+            let src = format!("{first}# coding: utf-7\nx = 1\n");
+            assert_eq!(
+                python_encoding_is_transparent(src.as_bytes()),
+                transparent,
+                "{src:?}"
+            );
+        }
     }
 }

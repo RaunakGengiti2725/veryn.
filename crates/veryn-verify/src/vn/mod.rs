@@ -60,6 +60,18 @@
 //! [`CallEffect::NoEffect`]. A dynamic callee is always opaque. See [`CallEffect`] for each
 //! class's effect on values.
 //!
+//! - **Closures given to trusted calls.** A trusted call may run a closure it is given.
+//!   A value reaches a closure if it is one, or may hold one: an array holds its
+//!   elements, an object what is written into its fields, a closure its captures, a
+//!   projection what its base holds, a phi or awaited value what its inputs hold, and the result of
+//!   an unknown call or `Unsupported` construct what was given to it. An unknown call may
+//!   also store a closure it is given in any other input.
+//!   A caller object holds what is written into any other, since they may be the same
+//!   object. These relations ignore order and path. A call with an input that reaches a closure is
+//!   `Opaque` whatever the model says, unless [`CallModel::is_inert`] clears the closure.
+//!   One assumption remains: a declared sink has done its own write before it runs a
+//!   closure, so the write itself is decided in the state before the call.
+//!
 //! Iteration is round-robin in RPO ([`Cfg`]) and bounded by [`Limits::max_rounds`]. Hitting
 //! the bound returns [`VnError::BudgetExceeded`], never a partial result (I10). Display labels
 //! (`name#k`, `%t#k`) are display-only (I3).
@@ -161,6 +173,12 @@ pub trait CallModel {
     /// The effect of a call to `callee` at `site`.
     fn effect(&self, _callee: &Callee, _site: &SiteKey) -> CallEffect {
         CallEffect::Opaque
+    }
+
+    /// Whether running this closure can change nothing a caller can see. A trusted call
+    /// that can reach any other closure is `Opaque`.
+    fn is_inert(&self, _closure: &SemanticKey) -> bool {
+        false
     }
 
     /// Repeated awaits of this call may expose the same object.
@@ -276,7 +294,7 @@ pub struct InstrValues {
     pub field_writes: BTreeSet<(ValueId, Field)>,
     /// Whether the instruction is a suspension point (`await`).
     pub suspends: bool,
-    /// Whether the call was treated as opaque.
+    /// Whether the call was treated as opaque, also a trusted call that reaches a closure.
     pub opaque_call: bool,
 }
 
@@ -494,6 +512,7 @@ pub(crate) fn number_with_projection(
         phi_inputs: BTreeMap::new(),
         rows: Rows::default(),
         origins: Origins::default(),
+        holds: BTreeMap::new(),
         aliases_changed: false,
     };
     let entry_state = run.entry_state();
@@ -923,6 +942,8 @@ struct Run<'a> {
     phi_inputs: BTreeMap<ValueId, BTreeSet<ValueId>>,
     rows: Rows,
     origins: Origins,
+    /// Value -> every value that may have been put into it, across rounds.
+    holds: BTreeMap<ValueId, BTreeSet<ValueId>>,
     // Loop-carried row provenance can grow after local ids stabilize.
     aliases_changed: bool,
 }
@@ -1314,6 +1335,91 @@ impl Run<'_> {
         }
     }
 
+    fn hold(&mut self, holder: ValueId, values: impl IntoIterator<Item = ValueId>) {
+        for value in values {
+            if value != holder {
+                self.aliases_changed |= self.holds.entry(holder).or_default().insert(value);
+            }
+        }
+    }
+
+    /// Unknown code can store a closure it is given in any other input, as `push` does.
+    /// Only inputs that reach a closure spread, so a call without one costs nothing.
+    fn share_closures(&mut self, inputs: &[ValueId]) {
+        let closures: Vec<ValueId> = inputs
+            .iter()
+            .copied()
+            .filter(|&input| self.reaches_closure(&[input]))
+            .collect();
+        for &holder in inputs {
+            // A literal holds nothing, and equal literals are one value here.
+            if !matches!(self.interner.values[holder.index()], ValueKey::Const(_)) {
+                self.hold(holder, closures.iter().copied());
+            }
+        }
+    }
+
+    /// Whether code that gets one of `inputs` can run a closure that may change
+    /// something. Follows what each value may be and may hold.
+    fn reaches_closure(&self, inputs: &[ValueId]) -> bool {
+        let values = &self.interner.values;
+        let mut seen = BTreeSet::new();
+        let mut pending = inputs.to_vec();
+        while let Some(next) = pending.pop() {
+            if !seen.insert(next) {
+                continue;
+            }
+            match &values[next.index()] {
+                ValueKey::Def(at) => {
+                    if let Instr::Alloc {
+                        kind: AllocKind::Closure { func, .. },
+                        ..
+                    } = &self.function.blocks()[at.block.index()].instrs()[at.index as usize]
+                        && !self.model.is_inert(func)
+                    {
+                        return true;
+                    }
+                    pending.extend(self.origins.awaited.get(&next).into_iter().flatten());
+                }
+                ValueKey::Proj { base, .. } => pending.push(*base),
+                ValueKey::Phi(..) => {
+                    pending.extend(self.phi_inputs.get(&next).into_iter().flatten());
+                }
+                _ => {}
+            }
+            for (&holder, held) in &self.holds {
+                if self.may_hold_for(holder, next) {
+                    pending.extend(held);
+                }
+            }
+        }
+        false
+    }
+
+    /// Whether something put into `holder` can be found through `value`: `holder` may be
+    /// `value` or a part of it, or both may be objects of the caller.
+    fn may_hold_for(&self, holder: ValueId, value: ValueId) -> bool {
+        if self.may_be_caller_object(holder) && self.may_be_caller_object(value) {
+            return true;
+        }
+        let mut part = holder;
+        loop {
+            if may_alias(
+                &self.interner.values,
+                &self.phi_inputs,
+                &self.rows,
+                value,
+                part,
+            ) {
+                return true;
+            }
+            match &self.interner.values[part.index()] {
+                ValueKey::Proj { base, .. } => part = *base,
+                _ => return false,
+            }
+        }
+    }
+
     fn operand(&mut self, state: &State, operand: &Operand) -> ValueId {
         match operand {
             Operand::Local(local) => state.env[local.index()],
@@ -1468,7 +1574,7 @@ impl Run<'_> {
                 callee, args, site, ..
             } => {
                 let mut inputs = Vec::with_capacity(args.len() + 1);
-                let effect = match callee {
+                let mut effect = match callee {
                     Callee::Dynamic(target) => {
                         inputs.push(self.operand(state, target));
                         CallEffect::Opaque
@@ -1488,8 +1594,12 @@ impl Run<'_> {
                     inputs.push(self.operand(state, arg));
                 }
                 let result = self.interner.intern(fresh);
+                let runs_closure = self.reaches_closure(&inputs);
+                if runs_closure {
+                    effect = CallEffect::Opaque;
+                }
                 let applied = match (callee, self.model.summary(callee)) {
-                    (Callee::Local(_) | Callee::Import { .. }, Some(summary)) => {
+                    (Callee::Local(_) | Callee::Import { .. }, Some(summary)) if !runs_closure => {
                         self.apply_summary(state, at, summary, &inputs, &mut effects)
                     }
                     _ => None,
@@ -1506,9 +1616,11 @@ impl Run<'_> {
                     escape_result = result_escapes;
                 } else if effect == CallEffect::Opaque {
                     effects.opaque_call = true;
-                    for input in inputs {
+                    for &input in &inputs {
                         self.escape(state, input, &mut effects.escaped);
                     }
+                    self.share_closures(&inputs);
+                    self.hold(result, inputs);
                     effects.clobbered = self.clobber(state, at);
                     escape_result = true;
                 }
@@ -1536,6 +1648,7 @@ impl Run<'_> {
                 let base = self.operand(state, obj);
                 let stored = self.operand(state, val);
                 self.heap_write(state, base, field, at, &mut effects);
+                self.hold(base, [stored]);
                 self.escape(state, stored, &mut effects.escaped);
                 None
             }
@@ -1551,10 +1664,11 @@ impl Run<'_> {
                         .map(|local| state.env[local.index()])
                         .collect(),
                 };
-                for input in inputs {
+                for &input in &inputs {
                     self.escape(state, input, &mut effects.escaped);
                 }
                 let result = self.interner.intern(fresh);
+                self.hold(result, inputs);
                 self.origins.not_caller.insert(result);
                 Some(result)
             }
@@ -1577,7 +1691,7 @@ impl Run<'_> {
                         | UnsupportedReason::ComputedRead
                         | UnsupportedReason::ComputedCallee
                 );
-                for input in inputs {
+                for &input in &inputs {
                     if own_only {
                         self.escape_only(state, input, &mut effects.escaped);
                     } else {
@@ -1591,9 +1705,19 @@ impl Run<'_> {
                     let caller_given = state.caller_given && !own_only;
                     effects.clobbered = self.clobber_given(state, at, caller_given);
                 }
+                // A computed write or a spread into an object puts the other operands
+                // into the first.
+                if let Some((&first, rest)) = inputs.split_first()
+                    && *reason != UnsupportedReason::Operator
+                {
+                    self.hold(first, rest.iter().copied());
+                }
                 match dst {
                     Some(_) => {
                         let result = self.interner.intern(fresh);
+                        if *reason != UnsupportedReason::Operator {
+                            self.hold(result, inputs.iter().copied());
+                        }
                         // The operands keep the full rule, but a primitive
                         // result is no object, so not one of the caller's.
                         if *reason == UnsupportedReason::Operator {

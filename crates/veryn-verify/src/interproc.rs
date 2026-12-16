@@ -177,14 +177,30 @@ impl BehaviorSummary {
 #[derive(Clone, Debug, Default)]
 pub struct Summaries {
     by_callee: BTreeMap<Callee, BehaviorSummary>,
+    /// The functions of the file whose bodies only read and allocate; see
+    /// [`Summaries::is_inert`].
+    inert: BTreeSet<SemanticKey>,
 }
 
 /// The map used where no helper is ever summarized.
 pub static NO_SUMMARIES: Summaries = Summaries {
     by_callee: BTreeMap::new(),
+    inert: BTreeSet::new(),
 };
 
 impl Summaries {
+    /// Whether running the function can change nothing: its body
+    /// only assigns its own locals, reads, and allocates arrays and
+    /// empty objects. Any other function, and one that is not known, may change
+    /// whatever it can reach.
+    pub fn is_inert(&self, key: &SemanticKey) -> bool {
+        self.inert.contains(key)
+    }
+
+    pub(crate) fn set_inert(&mut self, inert: BTreeSet<SemanticKey>) {
+        self.inert = inert;
+    }
+
     pub fn insert(&mut self, callee: Callee, summary: BehaviorSummary) {
         self.by_callee.insert(callee, summary);
     }
