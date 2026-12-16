@@ -918,3 +918,180 @@ fn brief_risky_slices_end_to_end() {
     check_risky_attention(&j);
     assert!(md.contains("- `updateWorkspace` in `src/workspace.ts` #0: "));
 }
+
+const NO_REQUIREMENT: &str = "(no requirement recorded)";
+
+/// An entry for a sink that the analysis could not match to a task.
+fn unmatched(class: &str) -> Value {
+    let mut item = entry(class, "Unknown");
+    item["requirement"] = Value::Null;
+    if !item["base"].is_null() {
+        item["base"] = state("Unknown");
+    }
+    item
+}
+
+#[test]
+fn brief_reads_unmatched_sinks_from_veryn_diff() {
+    let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures");
+    let mixed = fixtures.join("universal/mixed");
+    let deep = fixtures.join("ts/f03_alt_branch_join");
+    // A project with one Python sink that the analysis cannot match.
+    let small = file().with_extension("project");
+    fs::create_dir_all(&small).unwrap();
+    for name in ["policy.toml", "workflow.py"] {
+        fs::copy(mixed.join(name), small.join(name)).unwrap();
+    }
+    for (base, head, class) in [
+        (&mixed, &mixed, "unchanged"),
+        (&small, &deep, "removed"),
+        (&deep, &small, "added"),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_veryn"))
+            .arg("diff")
+            .args([base, head])
+            .args(["--format", "json"])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(3), "{output:?}");
+        let doc: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let (md, j) = formats(&doc);
+        assert!(!md.contains(SUCCESS) && j["verdict"] != SUCCESS);
+        assert_eq!(j["counts"], doc["counts"]);
+        assert_eq!(j["attention"], doc["attention"]);
+        let list = if class == "removed" {
+            "needs_attention"
+        } else {
+            "open_unknowns"
+        };
+        let entries = j["data"][list]["entries"].as_array().unwrap();
+        let found: Vec<_> = entries
+            .iter()
+            .filter(|e| e["requirement"].is_null())
+            .collect();
+        assert_eq!(found.len(), 1, "{class}");
+        assert_eq!(found[0]["class"], class);
+        let id = found[0]["id"].as_str().unwrap();
+        assert!(md.contains(&format!("- `{id}` `{class}` {NO_REQUIREMENT} base: ")));
+        let group = format!("- {NO_REQUIREMENT}: {class} 1");
+        assert_eq!(
+            delta_lines(&md).contains(&group.as_str()),
+            class != "unchanged"
+        );
+    }
+}
+
+#[test]
+fn brief_rejects_invalid_requirement() {
+    let path = file();
+    let mut cases = Vec::new();
+    for (side, name) in [("head", EUM), ("base", EUM), ("head", "StaticCandidate")] {
+        let mut item = unmatched("changed");
+        item[side] = state(name);
+        cases.push(item);
+    }
+    let mut absent = unmatched("changed");
+    absent.as_object_mut().unwrap().remove("requirement");
+    cases.push(absent);
+    for value in [
+        json!("Allowed"),
+        json!({"pred":"Allowed","principal":null,"resource":null}),
+    ] {
+        let mut item = unmatched("changed");
+        item["requirement"] = value;
+        cases.push(item);
+    }
+    for item in cases {
+        fs::write(&path, document(vec![item], 0).to_string()).unwrap();
+        for format in ["markdown", "json"] {
+            rejected(
+                command()
+                    .arg("--for-agent")
+                    .arg(&path)
+                    .args(["--format", format])
+                    .output()
+                    .unwrap(),
+                65,
+            );
+        }
+    }
+}
+
+#[test]
+fn brief_unmatched_sinks_have_their_own_group() {
+    let lost = |action, resource| entry_req("lost", "StaticCandidate", action, resource);
+    let many = document(
+        vec![
+            unmatched("added"),
+            unmatched("new_unknown"),
+            lost("read", Some("item")),
+        ],
+        3,
+    );
+    let tied = document(
+        vec![
+            unmatched("added"),
+            lost("write", None),
+            lost("read", Some("item")),
+        ],
+        3,
+    );
+    let (md, j) = formats(&many);
+    assert_eq!(
+        delta_lines(&md),
+        [
+            "- (no requirement recorded): added 1, new_unknown 1",
+            "- `read` on `item`: lost 1",
+        ]
+    );
+    let group = &j["data"]["behavior_delta"]["entries"][0];
+    assert_eq!(
+        (&group["action"], &group["resource"], &group["total"]),
+        (&Value::Null, &Value::Null, &json!(2))
+    );
+    assert!(group.as_object().unwrap().contains_key("action"));
+    assert_eq!(
+        delta_lines(&run(&tied, &[])),
+        [
+            "- `read` on `item`: lost 1",
+            "- `write` on (no resource): lost 1",
+            "- (no requirement recorded): added 1",
+        ]
+    );
+    for mut doc in [many, tied] {
+        for item in doc["entries"].as_array_mut().unwrap() {
+            item["callee_hint"] = json!("example");
+        }
+        let path = file();
+        fs::write(&path, doc.to_string()).unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_veryn"))
+            .arg("comment")
+            .arg(path)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let comment = String::from_utf8(out.stdout).unwrap();
+        assert_eq!(delta_lines(&run(&doc, &[])), delta_lines(&comment));
+    }
+}
+
+#[test]
+fn brief_recipe_for_unmatched_sinks() {
+    let doc = document(vec![unmatched("removed"), unmatched("added")], 2);
+    let (md, j) = formats(&doc);
+    let lines: Vec<_> = md.lines().filter(|l| l.contains(" recipe: ")).collect();
+    assert_eq!(lines.len(), 2);
+    assert!(lines[0].ends_with(" recipe: none; the head records no obligation at this site"));
+    assert!(
+        lines[1]
+            .ends_with(" recipe: none; resolve the Unknown causes first, then rerun veryn diff")
+    );
+    let recipe = |reason| {
+        json!({"id":"a","kind":"none","reason":reason,"pred":null,"principal":null,
+            "action":null,"resource":null,"before":null})
+    };
+    assert_eq!(
+        j["data"]["fix_recipes"]["entries"],
+        json!([recipe("head_absent"), recipe("head_unknown")])
+    );
+}
