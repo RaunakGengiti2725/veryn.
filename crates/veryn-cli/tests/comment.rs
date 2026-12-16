@@ -199,6 +199,72 @@ fn section_slice<'a>(doc: &'a str, heading: &str) -> &'a str {
     }
 }
 
+const COMMENT_GUIDE: &str = include_str!("../../../docs/comment.md");
+
+fn zero_counts_example(guide: &str) -> Option<Vec<&str>> {
+    let mut lines = guide.lines();
+    lines.find(|line| *line == "## When all seven counts are zero")?;
+    let mut section = lines.take_while(|line| !line.starts_with("## "));
+    if section.by_ref().find(|line| line.starts_with("```"))? != "```text" {
+        return None;
+    }
+    let mut example = Vec::new();
+    while let Some(line) = section.next() {
+        if line.starts_with("```") {
+            return (line == "```" && !section.any(|s| s.starts_with("```"))).then_some(example);
+        }
+        example.push(line);
+    }
+    None
+}
+
+#[test]
+fn comment_zero_counts_example_matches_rendered_text() {
+    let out = run_comment_json("zero-counts", &diff_doc(false, true, false, vec![]));
+    assert_eq!(out.matches(MARKER).count(), 1);
+    assert!(!out.contains(CLEAN_SENTENCE));
+    let mut lines = out.lines();
+    assert_eq!(lines.next(), Some(MARKER));
+    let mut visible: Vec<_> = lines.take(7).collect();
+    assert_eq!(visible[0], "## veryn. diff: not comparable");
+    assert_eq!([visible[1], visible[3], visible[5]], ["", "", ""]);
+    assert_eq!(visible[4], "### Counts");
+    assert_eq!(
+        visible[6],
+        "removed=0, added=0, lost=0, gained=0, new_unknown=0, changed=0, unchanged=0"
+    );
+    visible[0] = visible[0].strip_prefix("## ").unwrap();
+    visible[4] = visible[4].strip_prefix("### ").unwrap();
+
+    let example = zero_counts_example(COMMENT_GUIDE).unwrap();
+    assert_eq!(example.len(), 7);
+    assert!(example.iter().all(|line| !line.contains(MARKER)));
+    assert_eq!(example, visible);
+
+    let clean = run_comment_json("zero-clean", &diff_doc(true, true, false, vec![]));
+    assert_eq!(clean.lines().nth(1), Some("## veryn. diff: clean"));
+    assert_eq!(clean.lines().nth(7), Some(example[6]));
+}
+
+#[test]
+fn comment_zero_counts_example_rejects_drift() {
+    let guide = COMMENT_GUIDE.replace("\r\n", "\n");
+    let example = zero_counts_example(&guide).unwrap();
+    for (original, replacement) in [
+        (
+            "Comparison is not comparable; review the full diff JSON.\n",
+            "",
+        ),
+        ("removed=0, added=0", "added=0, removed=0"),
+        ("lost=0", "lost=1"),
+    ] {
+        let edited = guide.replace(original, replacement);
+        assert_ne!(zero_counts_example(&edited).unwrap(), example, "{original}");
+    }
+    let unclosed = guide.replace("unchanged=0\n```", "unchanged=0");
+    assert_eq!(zero_counts_example(&unclosed), None);
+}
+
 #[test]
 fn comment_clean_document_says_clean() {
     let doc = diff_doc(
