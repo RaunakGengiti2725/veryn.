@@ -52,11 +52,11 @@ impl Project {
         if syntax {
             // The TOML library owns the excerpt and the explanation.
             assert!(
-                message.starts_with(&format!("veryn: {expected}\n")),
+                message.starts_with(&format!("veryn: policy.toml: {expected}\n")),
                 "{message}"
             );
         } else {
-            assert_eq!(message, format!("veryn: {expected}\n"));
+            assert_eq!(message, format!("veryn: policy.toml: {expected}\n"));
             assert_eq!(message.lines().count(), 1);
         }
         for debug in ["Some(", "PolicyError", "panicked at", "stack backtrace"] {
@@ -86,12 +86,11 @@ fn check_location(variant: &str, message: &str, section: &str, key: &str) {
     // These are known omissions, not optional fields. An improved message
     // must remove its entry here as well as update the expected text.
     let expected: &[&str] = match variant {
-        "ImplicationCycle" => &["file", "section", "index", "key"],
-        "UnsupportedSchemaVersion" => &["file", "section"],
-        "MixedSinkForms" => &["file", "key"],
-        "DuplicateRule" => &["file", "callee"],
-        "Symlink" => &[],
-        _ => &["file"],
+        "ImplicationCycle" => &["section", "index", "key"],
+        "UnsupportedSchemaVersion" => &["section"],
+        "MixedSinkForms" => &["key"],
+        "DuplicateRule" => &["callee"],
+        _ => &[],
     };
     let mut parts = vec![("file", "policy.toml")];
     if variant == "Syntax" {
@@ -383,12 +382,12 @@ fn policy_encodings_and_file_types() {
     let empty = project.rejected("<root>: missing key `schema_version`", false);
     check_location("Empty", &empty, "<root>", "schema_version");
     project.write([0xff]);
-    let invalid = project.rejected("policy file: not valid UTF-8", false);
+    let invalid = project.rejected("not valid UTF-8", false);
     check_location("Encoding", &invalid, "", "");
 
     let directory = Project::new();
     fs::create_dir(directory.0.join("policy.toml")).unwrap();
-    let message = directory.rejected("policy file: not a regular file", false);
+    let message = directory.rejected("not a regular file", false);
     check_location("Directory", &message, "", "");
 }
 
@@ -398,6 +397,87 @@ fn policy_symlink_is_rejected_even_when_the_target_is_valid() {
     let project = Project::new();
     fs::write(project.0.join("real.toml"), VERSION).unwrap();
     std::os::unix::fs::symlink("real.toml", project.0.join("policy.toml")).unwrap();
-    let message = project.rejected("policy file: 'policy.toml' is a symlink", false);
+    let message = project.rejected("is a symlink", false);
     check_location("Symlink", &message, "", "");
+}
+
+#[test]
+fn init_rejects_invalid_policy_before_creating_or_replacing_a_draft() {
+    for existing in [false, true] {
+        let project = Project::new();
+        project.write("schema_version=1");
+        let draft = project.0.join("policy.draft.toml");
+        if existing {
+            fs::write(&draft, "keep me").unwrap();
+        }
+        for flag in [None, Some("--print"), Some("--force")] {
+            let out = Command::new(env!("CARGO_BIN_EXE_veryn"))
+                .current_dir(&project.0)
+                .args(["init", "."])
+                .args(flag)
+                .output()
+                .unwrap();
+            assert_eq!(out.status.code(), Some(1), "{out:?}");
+            assert!(out.stdout.is_empty());
+            assert_eq!(out.stderr, b"veryn: policy.toml: unsupported schema_version 1; this analyzer reads schema_version 0\n");
+            if existing {
+                assert_eq!(fs::read(&draft).unwrap(), b"keep me");
+            } else {
+                assert!(!draft.try_exists().unwrap());
+            }
+        }
+    }
+}
+
+#[test]
+fn capture_errors_name_the_policy_for_each_command() {
+    let project = Project::new();
+    project.write([0xff]);
+    for command in ["init", "links"] {
+        let out = Command::new(env!("CARGO_BIN_EXE_veryn"))
+            .current_dir(&project.0)
+            .args([command, "."])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        assert!(out.stdout.is_empty());
+        assert_eq!(out.stderr, b"veryn: policy.toml: not valid UTF-8\n");
+    }
+}
+
+#[test]
+fn diff_names_the_first_broken_policy() {
+    let project = Project::new();
+    let base = "base tree";
+    let head = "head tree";
+    for side in [base, head] {
+        fs::create_dir(project.0.join(side)).unwrap();
+    }
+    let write =
+        |side: &str, text: &str| fs::write(project.0.join(side).join("policy.toml"), text).unwrap();
+    let check = |left, right, side: &str, reason: &str| {
+        let out = Command::new(env!("CARGO_BIN_EXE_veryn"))
+            .current_dir(&project.0)
+            .args(["diff", left, right])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        assert!(out.stdout.is_empty());
+        let path = PathBuf::from(side).join("policy.toml");
+        assert_eq!(
+            out.stderr,
+            format!("veryn: {}: {reason}\n", path.display()).as_bytes()
+        );
+    };
+    let reason = "unsupported schema_version 1; this analyzer reads schema_version 0";
+    write(head, "schema_version=1");
+    check(base, head, head, reason);
+    write(base, "");
+    check(base, head, base, "<root>: missing key `schema_version`");
+    check(head, base, head, reason);
+    write(head, VERSION);
+    check(base, head, base, "<root>: missing key `schema_version`");
+    write(base, VERSION);
+    fs::write(project.0.join(head).join("policy.toml"), [0xff]).unwrap();
+    check(base, head, head, "not valid UTF-8");
 }

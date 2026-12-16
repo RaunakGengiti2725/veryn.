@@ -1,3 +1,4 @@
+use crate::summary::{error_path, print_error};
 use std::{ffi::OsString, fs, io::Write, path::Path, process::ExitCode};
 use veryn_render::{
     view3d,
@@ -7,8 +8,8 @@ use veryn_render::{
 pub const USAGE: &str = "usage: veryn view <after-report.json> [--before <before-report.json>] [--3d [--diff <diff.json>]] --out <path.svg|path.html> (--3d requires .html)";
 
 fn read<T>(path: &Path, parse: impl FnOnce(&[u8]) -> Result<T, String>) -> Result<T, String> {
-    let bytes = fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    parse(&bytes).map_err(|e| format!("{}: {e}", path.display()))
+    let bytes = fs::read(path).map_err(|e| format!("{}: {e}", error_path(path)))?;
+    parse(&bytes).map_err(|e| format!("{}: {e}", error_path(path)))
 }
 
 fn write(
@@ -33,7 +34,7 @@ fn write(
     };
     fs::File::create_new(out)
         .and_then(|mut file| file.write_all(document.as_bytes()))
-        .map_err(|e| format!("{}: {e}", out.display()))
+        .map_err(|e| format!("{}: {e}", error_path(out)))
 }
 
 pub fn main(args: &[OsString]) -> ExitCode {
@@ -77,7 +78,7 @@ pub fn main(args: &[OsString]) -> ExitCode {
         Some(path) => match read(path, view3d::diff) {
             Ok(value) => Some(value),
             Err(e) => {
-                eprintln!("veryn: {e}");
+                print_error(e);
                 return ExitCode::from(65);
             }
         },
@@ -86,7 +87,7 @@ pub fn main(args: &[OsString]) -> ExitCode {
     match write(Path::new(after), before, out, three_d, diff.as_ref()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("veryn: {e}");
+            print_error(e);
             ExitCode::from(2)
         }
     }

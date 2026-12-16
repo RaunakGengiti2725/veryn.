@@ -60,7 +60,7 @@ pub fn main(args: &[OsString]) -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("veryn: {}", crate::summary::escape(&error));
+            crate::summary::print_error(crate::summary::escape(&error));
             ExitCode::FAILURE
         }
     }

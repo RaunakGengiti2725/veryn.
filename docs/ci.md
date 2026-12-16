@@ -1,6 +1,10 @@
 # Run veryn in CI
 
-Pin the action to a full commit SHA by replacing `<commit-sha>` with the
+The first release has not yet been published. The download step cannot
+run successfully yet. For now, [build and run veryn offline](install.md).
+
+Once a release is available, pin the action to a full commit SHA by
+replacing `<commit-sha>` with the
 reviewed revision. Set `version` to a published release tag that has an
 archive for your runner. The tag below illustrates the syntax.
 
@@ -14,7 +18,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-      - uses: RaunakGengiti2725/veryn/action@<commit-sha>
+      - uses: RaunakGengiti2725/veryn./action@<commit-sha>
         with:
           version: v0.1.0
           path: .
@@ -28,18 +32,21 @@ for output formats and runner requirements.
 ## Require owner review
 
 Add these lines to `CODEOWNERS`, replace `@your-team` with the responsible
-team and require code owner approval in your branch rules.
+team and require code owner approval in your branch rules. Keep `CODEOWNERS`
+in `.github` so the second line protects the owner list too.
 
 ```text
-/.veryn/ @your-team
+/policy.toml @your-team
+/.github/ @your-team
 /.claude/ @your-team
+/.cursor/ @your-team
+/.codex/ @your-team
 ```
 
-Policy files in `.veryn/` can change what the project asks veryn to check.
-Have owners review policy changes separately from the code they govern.
-
-Agent hook settings in `.claude/` can change which local commands run and
-when they run. Have owners review those changes before teammates enable them.
+With `path: services/api`, use `/services/api/policy.toml @your-team` on
+the first line. A policy change can remove a check, so it needs owner
+review. The workflow decides whether veryn. runs at all. The last three
+folders hold the hook settings that `veryn hooks init` writes.
 
 ## What this action does not do yet
 
@@ -47,5 +54,5 @@ when they run. Have owners review those changes before teammates enable them.
 - It uses the policy in the checked-out tree, not a trusted-base policy.
 - It provides neither a `merge_group` gate nor an exact merge-tree verdict.
 - It does not support SARIF output and upload or Windows runners.
-- The action has only static tests and local shell probes. It has never run on a hosted runner.
+- The action has only static tests and local shell probes. It has never run on a hosted runner. We have not verified whether hosted runners accept the final period in `veryn.` in a `uses:` reference.
 - The checksum file comes from the same release, so it detects corruption but not tampering. Signed provenance is planned for a later release.

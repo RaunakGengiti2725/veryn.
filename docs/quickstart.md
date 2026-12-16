@@ -12,6 +12,8 @@ cargo +1.100.1 build --offline --locked -p veryn-cli --bin veryn
 cargo +1.100.1 install --locked --path crates/veryn-cli
 ```
 
+Check the installed version with `veryn --version`. Run `veryn --help` to see the commands before you start.
+
 See [install.md](install.md) for offline and minimum-toolchain details.
 
 ## 2. Write a starter policy

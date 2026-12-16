@@ -104,6 +104,51 @@ fn staged_binary_preserves_existing_destination() {
 }
 
 #[test]
+fn first_commands_after_install() {
+    for (doc, heading) in [
+        (
+            include_str!("../../../docs/install.md"),
+            "## Install with cargo",
+        ),
+        (include_str!("../../../docs/quickstart.md"), "## 1. Install"),
+        (
+            include_str!("../../../docs/npm.md"),
+            "## How the launcher selects a binary",
+        ),
+    ] {
+        let section = doc
+            .split_once(heading)
+            .unwrap()
+            .1
+            .split("\n## ")
+            .next()
+            .unwrap();
+        let commands: Vec<_> = section
+            .split('`')
+            .skip(1)
+            .step_by(2)
+            .filter_map(|code| code.strip_prefix("veryn "))
+            .collect();
+        assert_eq!(commands, ["--version", "--help"], "{heading}");
+        for flag in commands {
+            let out = Command::new(BUILT).arg(flag).output().unwrap();
+            assert!(
+                out.status.success() && out.stderr.is_empty(),
+                "{heading}: {out:?}"
+            );
+            if flag == "--version" {
+                assert_eq!(
+                    out.stdout,
+                    concat!("veryn ", env!("CARGO_PKG_VERSION"), "\n").as_bytes()
+                );
+            } else {
+                assert!(out.stdout.starts_with(b"usage: veryn analyze "));
+            }
+        }
+    }
+}
+
+#[test]
 fn install_doc_commands() {
     let doc = include_str!("../../../docs/install.md");
     for line in [

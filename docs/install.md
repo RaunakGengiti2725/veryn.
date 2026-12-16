@@ -57,6 +57,9 @@ Cargo installs `veryn` in its bin directory (normally `$HOME/.cargo/bin`).
 If that directory is on your `PATH`, you can run `veryn` from any directory.
 Without network access, use the offline build instructions above.
 
+Run `veryn --version` to check which version your shell finds.
+Run `veryn --help` to list the commands.
+
 For next steps, see [the guide index](README.md).
 
 ## Prebuilt binaries

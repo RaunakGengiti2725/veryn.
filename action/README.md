@@ -10,7 +10,7 @@ It does not fail the job on findings: veryn analyze exits 0 whenever the analysi
 | `version` | Required release tag, such as `v0.1.0`. Start with an ASCII letter or digit. Use only those characters and `.`, `_` or `-`. `latest` is not allowed. |
 | `path` | Project directory. Defaults to `.`. |
 | `format` | `gcc` (default), `json` or `summary`. |
-| `repository` | Release source. Defaults to `RaunakGengiti2725/veryn`. Use only a repository you trust to supply executable code. |
+| `repository` | Release source. Defaults to `RaunakGengiti2725/veryn.`. Use only a repository you trust to supply executable code. |
 
 Use a Linux or macOS runner (X64 or ARM64) with Bash, `gh`, `tar` and
 `sha256sum` (Linux) or `shasum` (macOS). Run the action once per job:
@@ -23,8 +23,11 @@ The action has not run on a hosted runner.
 
 Use `action/comment` to post one comment and update it in place on later
 runs. The action updates only comments by `author` (default:
-`github-actions[bot]`). It ignores comments by anyone else, even if they
-carry the same marker.
+`github-actions[bot]`). Login comparisons ignore case, but the marker must
+match exactly. The action ignores comments by anyone else, even if they
+carry the same marker. Use a login of 1 to 39 ASCII letters, digits,
+underscores or hyphens, starting with a letter or digit. An optional
+`[bot]` suffix does not count toward the limit.
 
 Pin the action to a commit and choose a release that includes `veryn comment
 --map-url`, `veryn diff --before-out --after-out` and `veryn view --3d`.
@@ -51,7 +54,7 @@ jobs:
           ref: ${{ github.event.pull_request.base.sha }}
           path: base
           persist-credentials: false
-      - uses: RaunakGengiti2725/veryn/action/comment@<commit-sha>
+      - uses: RaunakGengiti2725/veryn./action/comment@<commit-sha>
         with:
           version: <release-tag>
           pr: ${{ github.event.pull_request.number }}

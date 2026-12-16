@@ -15,7 +15,7 @@ inputs:
     default: .
   repository:
     description: Repository that publishes the release archives.
-    default: RaunakGengiti2725/veryn
+    default: RaunakGengiti2725/veryn.
   author:
     description: Login whose comments the action can update.
     default: github-actions[bot]
@@ -42,9 +42,15 @@ runs:
       env:
         PR: ${{ inputs.pr }}
         MAP: ${{ inputs.map }}
+        AUTHOR: ${{ inputs.author }}
       run: |
         set -euo pipefail
         export LC_ALL=C
+        login='^[A-Za-z0-9][A-Za-z0-9_-]{0,38}(\[bot\])?$'
+        if ! [[ "${AUTHOR:-}" =~ $login ]]; then
+          echo "veryn comment action: expected a GitHub login with an optional [bot] suffix for author" >&2
+          exit 2
+        fi
         if ! [[ "$PR" =~ ^[1-9][0-9]{0,9}$ && "${GITHUB_REPOSITORY:-}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
           echo "veryn comment action: expected a pull request number and owner/repository" >&2
           exit 2
