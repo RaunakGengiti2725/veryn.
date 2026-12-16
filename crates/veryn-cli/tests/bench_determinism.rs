@@ -208,6 +208,27 @@ fn smoke() -> Args {
 }
 
 #[test]
+fn scratch_paths_differ_even_when_the_clock_stands_still() {
+    assert_ne!(run::scratch_path(123), run::scratch_path(123));
+}
+
+#[test]
+fn parallel_soaks_use_distinct_directories() {
+    const WORKERS: usize = 16;
+    let options = smoke();
+    let start = std::sync::Barrier::new(WORKERS);
+    std::thread::scope(|scope| {
+        for _ in 0..WORKERS {
+            scope.spawn(|| {
+                start.wait();
+                let report = run::soak(&options).unwrap();
+                assert_eq!(report.exit(), 0);
+            });
+        }
+    });
+}
+
+#[test]
 fn soak_smoke_on_small_fixture() {
     let line = run::soak(&smoke()).unwrap().line();
     let parsed: Value = serde_json::from_str(&line).unwrap();
