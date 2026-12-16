@@ -11,3 +11,13 @@ The parser identifies the parts of a source file. Each language adapter maps som
 | `ruby` | In `sink(ws)`, the adapter recognizes a call with one argument. | In `f do x end`, the attached `do` block stays unmapped. | [ruby_guard_walk_pins and ruby_rejected_families_unsupported](../crates/veryn-lang/tests/wave1_ruby.rs) · [Ruby adapter](../crates/veryn-lang/src/shared/adapters/ruby.rs) |
 
 For results on complete scenarios, see the [feature matrix](../README.md#feature-matrix) and [conformance blockers](conformance-blockers.md).
+
+## Saved results by language
+
+These sections list scenarios that did not pass in the published matrix.
+
+- [csharp](conformance-blockers.md#tree-sittercsharp)
+- [go](conformance-blockers.md#tree-sittergo)
+- [java](conformance-blockers.md#tree-sitterjava)
+- [php](conformance-blockers.md#tree-sitterphp)
+- [ruby](conformance-blockers.md#tree-sitterruby)
