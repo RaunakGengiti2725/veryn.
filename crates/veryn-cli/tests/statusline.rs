@@ -453,9 +453,18 @@ fn statusline_counts_shared_route() {
     assert_eq!(run_statusline_ok(root.path(), &report), CP01_EXPECTED);
     use serde_json::json;
     doc["analysis"]["obligations"] = json!([]);
+    doc["analysis"]["unknowns"] = json!([]);
+    doc["analysis"]["functions"] = json!([]);
+    doc["analysis"]["coverage"]["skipped_files"] = json!([]);
+    doc["analysis"]["coverage"]["unmodeled_sinks"] = json!([]);
+    doc["analysis"]["coverage"]["unknown_functions"] = json!([]);
     doc["coverage"]["enumeration_complete"] = json!(true);
     doc["coverage"]["lower_bound"] = json!(false);
     doc["coverage"]["unanalyzed_sink_sites"] = json!(0);
+    doc["coverage"]["dynamic_calls"] = json!(0);
+    doc["coverage"]["unmatched_calls"] = json!(0);
+    doc["coverage"]["files"] = json!([]);
+    doc["syntax_sinks"] = json!([]);
     let shared_report = reports.path().join("report-shared.json");
     let render = |doc: &Value| {
         fs::write(&shared_report, serde_json::to_vec(doc).unwrap()).unwrap();
@@ -466,9 +475,15 @@ fn statusline_counts_shared_route() {
     doc["shared"] =
         json!({"src/x.py":{"grammar":"python","report":null,"unmatched":[],"failure":"Compile"}});
     assert_eq!(render(&doc), format!("{clean} · coverage incomplete"));
-    doc["shared"]["y.py"] = json!({"grammar":"python","failure":null,"report":{"obligations":[
-        {"state":{"Resolved":"EstablishedUnderModel"}},{"state":{"Unknown":["DynamicCall"]}}
-    ]},"unmatched":[{"causes":["UnsupportedConstruct"]}]});
+    doc["shared"]["y.py"] = json!({"grammar":"python","failure":null,"report":{
+        "obligations":[
+            {"id":"o1","state":{"Resolved":"EstablishedUnderModel"}},
+            {"id":"o2","state":{"Unknown":["DynamicCall"]}}
+        ],
+        "unknowns":[],
+        "functions":[],
+        "coverage":{"skipped_files":[],"unmodeled_sinks":[],"unknown_functions":[]}
+    },"unmatched":[{"site":{"file":"y.py","start":0,"end":1},"causes":["UnsupportedConstruct"]}]});
     assert_eq!(
         render(&doc),
         "veryn. · 3 obligations · 1 established · 0 candidate · 2 unknown · 0 conflict · 0 unresolved · coverage incomplete"
@@ -476,6 +491,16 @@ fn statusline_counts_shared_route() {
     let mut malformed = doc.clone();
     malformed["shared"]["y.py"]["unmatched"] = json!([{}]);
     assert_eq!(render(&malformed), "veryn. · UNRESOLVED (report invalid)");
+    let mut missing_site = doc.clone();
+    missing_site["shared"]["y.py"]["unmatched"] = json!([{"causes":["UnsupportedConstruct"]}]);
+    assert_eq!(
+        render(&missing_site),
+        "veryn. · UNRESOLVED (report invalid)"
+    );
+    let mut bad_site = doc.clone();
+    bad_site["shared"]["y.py"]["unmatched"] =
+        json!([{"site":"bad","causes":["UnsupportedConstruct"]}]);
+    assert_eq!(render(&bad_site), "veryn. · UNRESOLVED (report invalid)");
     assert!(render(&doc).ends_with("coverage incomplete"));
 
     let ws = root.path().join("src/workspace.ts");
@@ -487,4 +512,188 @@ fn statusline_counts_shared_route() {
         run_statusline_ok(root.path(), &shared_report),
         "veryn. \u{00b7} UNRESOLVED (report stale)"
     );
+}
+
+#[test]
+fn statusline_missing_required_fields_are_report_invalid() {
+    let root = TempDir::new("missing-fields-root");
+    let reports = TempDir::new("missing-fields-rep");
+    copy_dir(
+        &fixture_path("../../fixtures/ts/cp01_workspace_family"),
+        root.path(),
+    );
+    let report = reports.path().join("report.json");
+    write_coverage_report(root.path(), &report);
+    let base: Value =
+        serde_json::from_slice(&fs::read(&report).expect("read report")).expect("parse report");
+    let out_path = reports.path().join("mutated.json");
+
+    type Mutator = fn(&mut Value);
+    let cases: [(&str, Mutator); 15] = [
+        ("coverage.dynamic_calls", |d| {
+            d["coverage"]
+                .as_object_mut()
+                .unwrap()
+                .remove("dynamic_calls");
+        }),
+        ("coverage.unmatched_calls", |d| {
+            d["coverage"]
+                .as_object_mut()
+                .unwrap()
+                .remove("unmatched_calls");
+        }),
+        ("syntax_sinks", |d| {
+            d.as_object_mut().unwrap().remove("syntax_sinks");
+        }),
+        ("coverage.files", |d| {
+            d["coverage"].as_object_mut().unwrap().remove("files");
+        }),
+        ("coverage.files[0].status", |d| {
+            d["coverage"]["files"][0]
+                .as_object_mut()
+                .unwrap()
+                .remove("status");
+        }),
+        ("coverage.files[0].causes", |d| {
+            d["coverage"]["files"][0]
+                .as_object_mut()
+                .unwrap()
+                .remove("causes");
+        }),
+        ("coverage.files[0].enumeration_complete", |d| {
+            d["coverage"]["files"][0]
+                .as_object_mut()
+                .unwrap()
+                .remove("enumeration_complete");
+        }),
+        ("analysis.coverage", |d| {
+            d["analysis"].as_object_mut().unwrap().remove("coverage");
+        }),
+        ("analysis.coverage.skipped_files", |d| {
+            d["analysis"]["coverage"]
+                .as_object_mut()
+                .unwrap()
+                .remove("skipped_files");
+        }),
+        ("analysis.coverage.unmodeled_sinks", |d| {
+            d["analysis"]["coverage"]
+                .as_object_mut()
+                .unwrap()
+                .remove("unmodeled_sinks");
+        }),
+        ("analysis.coverage.unknown_functions", |d| {
+            d["analysis"]["coverage"]
+                .as_object_mut()
+                .unwrap()
+                .remove("unknown_functions");
+        }),
+        ("analysis.unknowns", |d| {
+            d["analysis"].as_object_mut().unwrap().remove("unknowns");
+        }),
+        ("analysis.functions", |d| {
+            d["analysis"].as_object_mut().unwrap().remove("functions");
+        }),
+        ("analysis.functions[0].coverage", |d| {
+            d["analysis"]["functions"][0]
+                .as_object_mut()
+                .unwrap()
+                .remove("coverage");
+        }),
+        ("analysis.obligations[0].id", |d| {
+            d["analysis"]["obligations"][0]
+                .as_object_mut()
+                .unwrap()
+                .remove("id");
+        }),
+    ];
+
+    for (name, mutate) in cases {
+        let mut doc = base.clone();
+        mutate(&mut doc);
+        fs::write(&out_path, serde_json::to_vec(&doc).expect("encode")).expect("write");
+        assert_eq!(
+            run_statusline_ok(root.path(), &out_path),
+            "veryn. \u{00b7} UNRESOLVED (report invalid)",
+            "removing {name} must produce report invalid"
+        );
+    }
+}
+
+#[test]
+fn statusline_wrong_type_required_fields_are_report_invalid() {
+    use serde_json::json;
+
+    let root = TempDir::new("wrong-type-root");
+    let reports = TempDir::new("wrong-type-rep");
+    copy_dir(
+        &fixture_path("../../fixtures/ts/cp01_workspace_family"),
+        root.path(),
+    );
+    let report = reports.path().join("report.json");
+    write_coverage_report(root.path(), &report);
+    let base: Value =
+        serde_json::from_slice(&fs::read(&report).expect("read report")).expect("parse report");
+    let out_path = reports.path().join("mutated.json");
+
+    type Mutator = fn(&mut Value);
+    let cases: [(&str, Mutator); 17] = [
+        ("coverage.dynamic_calls", |d| {
+            d["coverage"]["dynamic_calls"] = json!("0");
+        }),
+        ("coverage.unmatched_calls", |d| {
+            d["coverage"]["unmatched_calls"] = json!(false);
+        }),
+        ("syntax_sinks", |d| d["syntax_sinks"] = json!({})),
+        ("coverage.files", |d| d["coverage"]["files"] = json!({})),
+        ("coverage.files[0]", |d| {
+            d["coverage"]["files"][0] = json!("not-an-object");
+        }),
+        ("coverage.files[0].status", |d| {
+            d["coverage"]["files"][0]["status"] = json!(1);
+        }),
+        ("coverage.files[0].causes", |d| {
+            d["coverage"]["files"][0]["causes"] = json!("none");
+        }),
+        ("coverage.files[0].causes[0]", |d| {
+            d["coverage"]["files"][0]["causes"] = json!([123]);
+        }),
+        ("coverage.files[0].enumeration_complete", |d| {
+            d["coverage"]["files"][0]["enumeration_complete"] = json!("true");
+        }),
+        ("analysis.coverage", |d| {
+            d["analysis"]["coverage"] = json!([])
+        }),
+        ("analysis.coverage.skipped_files", |d| {
+            d["analysis"]["coverage"]["skipped_files"] = json!(0);
+        }),
+        ("analysis.coverage.unmodeled_sinks", |d| {
+            d["analysis"]["coverage"]["unmodeled_sinks"] = json!(false);
+        }),
+        ("analysis.coverage.unknown_functions", |d| {
+            d["analysis"]["coverage"]["unknown_functions"] = json!({});
+        }),
+        ("analysis.unknowns", |d| {
+            d["analysis"]["unknowns"] = json!({})
+        }),
+        ("analysis.functions", |d| {
+            d["analysis"]["functions"] = json!({})
+        }),
+        ("analysis.functions[0].coverage", |d| {
+            d["analysis"]["functions"][0]["coverage"] = json!(true);
+        }),
+        ("analysis.obligations[0].id", |d| {
+            d["analysis"]["obligations"][0]["id"] = json!(42);
+        }),
+    ];
+
+    for (name, mutate) in cases {
+        let mut doc = base.clone();
+        mutate(&mut doc);
+        fs::write(&out_path, serde_json::to_vec(&doc).expect("encode")).expect("write");
+        assert_eq!(
+            run_statusline_ok(root.path(), &out_path),
+            "veryn. \u{00b7} UNRESOLVED (report invalid)",
+            "wrong type for {name} must produce report invalid"
+        );
+    }
 }
