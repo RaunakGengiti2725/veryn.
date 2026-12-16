@@ -177,11 +177,14 @@ fn saved_links_accept_reordering() {
     for prefix in ["| `", "- ["] {
         let first = lines.iter().position(|l| l.starts_with(prefix)).unwrap();
         let last = lines.iter().rposition(|l| l.starts_with(prefix)).unwrap();
+        let original = lines[first];
         lines.swap(first, last);
+        assert_ne!(lines[first], original);
     }
     lines.push("\nSee the matrix for details.");
     let mut sections: Vec<_> = RESULTS.split("\n## ").collect();
     sections[1..].reverse();
+    assert_ne!(sections.join("\n## "), RESULTS);
     assert!(matches_guide(&lines.join("\n"), &sections.join("\n## ")));
 }
 

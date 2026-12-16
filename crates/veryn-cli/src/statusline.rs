@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeSet,
     ffi::OsString,
     fmt::Write as _,
     fs,
@@ -114,10 +115,75 @@ fn count_obligations(counts: &mut Counts, report: &Value) -> Result<(), &'static
     Ok(())
 }
 
+fn deep_report_incomplete(report: &Value) -> Result<bool, &'static str> {
+    let cov = report
+        .get("coverage")
+        .and_then(Value::as_object)
+        .ok_or("report invalid")?;
+    let mut incomplete = false;
+    for key in ["skipped_files", "unmodeled_sinks", "unknown_functions"] {
+        let items = cov
+            .get(key)
+            .and_then(Value::as_array)
+            .ok_or("report invalid")?;
+        if !items.is_empty() {
+            incomplete = true;
+        }
+    }
+    let unknowns = report
+        .get("unknowns")
+        .and_then(Value::as_array)
+        .ok_or("report invalid")?;
+    if !unknowns.is_empty() {
+        incomplete = true;
+    }
+    let functions = report
+        .get("functions")
+        .and_then(Value::as_array)
+        .ok_or("report invalid")?;
+    for func in functions {
+        let coverage = func
+            .as_object()
+            .and_then(|o| o.get("coverage"))
+            .and_then(Value::as_str)
+            .ok_or("report invalid")?;
+        if coverage != "Complete" {
+            incomplete = true;
+        }
+    }
+    Ok(incomplete)
+}
+
+fn collect_obligation_ids(
+    report: &Value,
+    seen: &mut BTreeSet<String>,
+) -> Result<bool, &'static str> {
+    let obligations = report
+        .get("obligations")
+        .and_then(Value::as_array)
+        .ok_or("report invalid")?;
+    let mut duplicate = false;
+    for item in obligations {
+        let id = item
+            .as_object()
+            .and_then(|o| o.get("id"))
+            .and_then(Value::as_str)
+            .ok_or("report invalid")?;
+        if !seen.insert(id.to_owned()) {
+            duplicate = true;
+        }
+    }
+    Ok(duplicate)
+}
+
 fn render_counts(obj: &serde_json::Map<String, Value>) -> Result<String, &'static str> {
     let mut c = Counts::default();
     let mut failed = false;
     let mut has_shared = false;
+    let mut has_shared_report = false;
+    let mut deep_incomplete = false;
+    let mut seen_ids = BTreeSet::new();
+    let mut seen_unmatched_sites = BTreeSet::new();
     if let Some(shared) = obj.get("shared") {
         let files = shared.as_object().ok_or("report invalid")?;
         has_shared = !files.is_empty();
@@ -133,7 +199,12 @@ fn render_counts(obj: &serde_json::Map<String, Value>) -> Result<String, &'stati
                 {
                     failed = true
                 }
-                (Some(report), Some(Value::Null)) => count_obligations(&mut c, report)?,
+                (Some(report), Some(Value::Null)) => {
+                    has_shared_report = true;
+                    count_obligations(&mut c, report)?;
+                    deep_incomplete |= deep_report_incomplete(report)?;
+                    deep_incomplete |= collect_obligation_ids(report, &mut seen_ids)?;
+                }
                 _ => return Err("report invalid"),
             }
             for sink in file["unmatched"].as_array().ok_or("report invalid")? {
@@ -144,6 +215,13 @@ fn render_counts(obj: &serde_json::Map<String, Value>) -> Result<String, &'stati
                         .any(|cause| cause.as_str().is_none_or(str::is_empty))
                 {
                     return Err("report invalid");
+                }
+                let site = sink
+                    .get("site")
+                    .filter(|v| v.is_object())
+                    .ok_or("report invalid")?;
+                if !seen_unmatched_sites.insert(site.to_string()) {
+                    deep_incomplete = true;
                 }
                 c.unknown += 1;
             }
@@ -174,14 +252,56 @@ fn render_counts(obj: &serde_json::Map<String, Value>) -> Result<String, &'stati
         .get("lower_bound")
         .and_then(Value::as_bool)
         .ok_or("report invalid")?;
+    let dynamic_calls = coverage
+        .get("dynamic_calls")
+        .and_then(Value::as_u64)
+        .ok_or("report invalid")?;
+    let unmatched_calls = coverage
+        .get("unmatched_calls")
+        .and_then(Value::as_u64)
+        .ok_or("report invalid")?;
+    let syntax_sinks = obj
+        .get("syntax_sinks")
+        .and_then(Value::as_array)
+        .ok_or("report invalid")?;
+    let has_syntax_sinks = !syntax_sinks.is_empty();
+    let files = coverage
+        .get("files")
+        .and_then(Value::as_array)
+        .ok_or("report invalid")?;
+    let mut file_incomplete = false;
+    for file in files {
+        let file = file.as_object().ok_or("report invalid")?;
+        let status = file
+            .get("status")
+            .and_then(Value::as_str)
+            .ok_or("report invalid")?;
+        let causes = file
+            .get("causes")
+            .and_then(Value::as_array)
+            .ok_or("report invalid")?;
+        if causes.iter().any(|c| c.as_str().is_none()) {
+            return Err("report invalid");
+        }
+        let file_enum_complete = file
+            .get("enumeration_complete")
+            .and_then(Value::as_bool)
+            .ok_or("report invalid")?;
+        if status != "indexed" || !causes.is_empty() || !file_enum_complete {
+            file_incomplete = true;
+        }
+    }
 
     let analysis = obj.get("analysis").ok_or("report invalid")?;
+    let has_deep = !analysis.is_null() || has_shared_report;
     let mut line = String::from("veryn.");
     if analysis.is_null() && !has_shared {
         let _ = write!(line, "{SEP}obligations unknown");
     } else {
         if !analysis.is_null() {
             count_obligations(&mut c, analysis)?;
+            deep_incomplete |= deep_report_incomplete(analysis)?;
+            deep_incomplete |= collect_obligation_ids(analysis, &mut seen_ids)?;
         }
         let total = c.total();
         let _ = write!(
@@ -200,7 +320,18 @@ fn render_counts(obj: &serde_json::Map<String, Value>) -> Result<String, &'stati
     if unanalyzed > 0 {
         let _ = write!(line, "{SEP}{unanalyzed} sinks unanalyzed");
     }
-    if !enumeration_complete || lower_bound || failed {
+    let incomplete = policy_status != "loaded"
+        || !has_deep
+        || failed
+        || !enumeration_complete
+        || lower_bound
+        || unanalyzed > 0
+        || dynamic_calls > 0
+        || unmatched_calls > 0
+        || has_syntax_sinks
+        || file_incomplete
+        || deep_incomplete;
+    if incomplete {
         let _ = write!(line, "{SEP}coverage incomplete");
     }
     if policy_status == "no policy" {
@@ -315,10 +446,23 @@ mod tests {
 #[test]
 fn shared_failure_never_passes() {
     let doc = serde_json::json!({
-    "analysis":{"obligations":[]},
-    "coverage":{"unanalyzed_sink_sites":0,"enumeration_complete":true,"lower_bound":false},
-    "policy_status":"loaded",
-    "shared":{"a.py":{"grammar":"python","failure":"Panic","report":null,"unmatched":[]}}
+        "analysis": {
+            "obligations": [],
+            "unknowns": [],
+            "functions": [],
+            "coverage": {"skipped_files": [], "unmodeled_sinks": [], "unknown_functions": []}
+        },
+        "coverage": {
+            "unanalyzed_sink_sites": 0,
+            "enumeration_complete": true,
+            "lower_bound": false,
+            "dynamic_calls": 0,
+            "unmatched_calls": 0,
+            "files": []
+        },
+        "syntax_sinks": [],
+        "policy_status": "loaded",
+        "shared": {"a.py": {"grammar": "python", "failure": "Panic", "report": null, "unmatched": []}}
     });
     assert!(
         render_counts(doc.as_object().unwrap())

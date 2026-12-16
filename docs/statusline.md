@@ -55,8 +55,17 @@ Optional trailing segments appear in this fixed order only when applicable:
 - ` · {B} bounded` when `B > 0` (`BoundedCheckCompleted`)
 - ` · {P} reproduced` when `P > 0` (`ReproducedRegression` or `ReproducedViolation`)
 - ` · {N} sinks unanalyzed` when `coverage.unanalyzed_sink_sites > 0`
-- ` · coverage incomplete` when `coverage.enumeration_complete` is `false`, `coverage.lower_bound` is `true`, or any `shared` file has `failure` `"Compile"` or `"Panic"`
+- ` · coverage incomplete` whenever `veryn diff` of the same directory with itself would report `complete=false`:
+  - `policy_status` is not `"loaded"`, or no deep analysis ran
+  - `coverage.enumeration_complete` is `false`, `coverage.lower_bound` is `true`, or `coverage.unanalyzed_sink_sites`, `coverage.dynamic_calls`, or `coverage.unmatched_calls` is nonzero
+  - `syntax_sinks` is nonempty
+  - any `coverage.files` entry is not `"indexed"`, has nonempty `causes`, or has `enumeration_complete: false`
+  - any `shared` file has `failure` `"Compile"` or `"Panic"`
+  - any deep report (`analysis` or `shared` file `report`) has nonempty `coverage.skipped_files`, `coverage.unmodeled_sinks`, `coverage.unknown_functions`, `unknowns`, or a function whose `coverage` is not `"Complete"`
+  - duplicate obligation IDs appear
 - ` · no policy` when `policy_status` is `"no policy"`
+
+Excluded directories (`.git`, `node_modules`, `.venv`, `venv`, `__pycache__`, `target`) alone do not mark coverage incomplete; `veryn analyze --coverage` (summary, GCC, JSON, SARIF) and `veryn analyze --stats-out <path>` list them.
 
 When `analysis` is `null` and `shared` is absent or empty (`{}`), the counts segment is `obligations unknown`, followed by any applicable trailing segments (`sinks unanalyzed`, `coverage incomplete`, `no policy`).
 

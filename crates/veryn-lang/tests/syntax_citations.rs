@@ -99,6 +99,42 @@ fn declared(src: &str, name: &str) -> bool {
     false
 }
 
+// Only standalone comments and fences in the guide's top-level layout.
+fn require_visible_header(doc: &str, header: &str) -> Check<()> {
+    let mut comment = false;
+    let mut fence = None;
+    for line in doc.lines().take_while(|line| *line != header) {
+        if comment {
+            comment = !line.contains("-->");
+            continue;
+        }
+        let body = line.trim_start_matches(' ');
+        if line.len() - body.len() > 3 {
+            continue;
+        }
+        if fence.is_none() && body.starts_with("<!--") {
+            comment = !body.contains("-->");
+            continue;
+        }
+        let Some(ch @ ('`' | '~')) = body.chars().next() else {
+            continue;
+        };
+        let suffix = body.trim_start_matches(ch);
+        let width = body.len() - suffix.len();
+        if let Some((marker, minimum)) = fence {
+            if ch == marker && width >= minimum && suffix.trim_matches([' ', '\t']).is_empty() {
+                fence = None;
+            }
+        } else if width >= 3 && (ch == '~' || !suffix.contains('`')) {
+            fence = Some((ch, width));
+        }
+    }
+    if comment || fence.is_some() {
+        return Err("hidden table");
+    }
+    Ok(())
+}
+
 fn check(doc: &str, sources: &[(&str, &str)]) -> Check<()> {
     let mut remaining: BTreeMap<_, _> = sources.iter().copied().collect();
     let mut headers = doc.lines().filter(|l| l.starts_with("| Grammar ID |"));
@@ -106,6 +142,7 @@ fn check(doc: &str, sources: &[(&str, &str)]) -> Check<()> {
     if headers.next().is_some() || cells(header)?[3] != "Source" {
         return Err("header");
     }
+    require_visible_header(doc, header)?;
     let mut lines = doc.lines().skip_while(|line| *line != header).skip(1);
     if cells(lines.next().ok_or("separator")?)? != ["---"; 4] {
         return Err("separator");
@@ -119,12 +156,23 @@ fn check(doc: &str, sources: &[(&str, &str)]) -> Check<()> {
         let src = remaining.remove(id).ok_or("duplicate or unknown")?;
         let (tests, adapter) = source.split_once(" · ").ok_or("links")?;
         let (label, test_path) = link(tests)?;
-        let (_, adapter_path) = link(adapter)?;
+        let (adapter_label, adapter_path) = link(adapter)?;
         let root = "../crates/veryn-lang";
         let destinations = test_path == format!("{root}/tests/wave1_{id}.rs")
             && adapter_path == format!("{root}/src/shared/adapters/{id}.rs");
         if !destinations {
             return Err("destination");
+        }
+        let expected_adapter = match id {
+            "csharp" => "C# adapter",
+            "go" => "Go adapter",
+            "java" => "Java adapter",
+            "php" => "PHP adapter",
+            "ruby" => "Ruby adapter",
+            _ => return Err("unknown adapter"),
+        };
+        if adapter_label != expected_adapter {
+            return Err("adapter label");
         }
         let names = [
             format!("{id}_guard_walk_pins"),
@@ -151,35 +199,42 @@ fn syntax_citations_match_sources() {
 
 #[test]
 fn syntax_citations_accept_reordering() {
-    let rows: Vec<_> = GUIDE.lines().filter(|l| l.starts_with("| `")).collect();
+    let guide = GUIDE.replace("\r\n", "\n");
+    let guide = guide.as_str();
+    let rows: Vec<_> = guide.lines().filter(|l| l.starts_with("| `")).collect();
     let reversed = rows.iter().rev().copied().collect::<Vec<_>>().join("\n");
     assert_ne!(reversed, rows.join("\n"));
     let first = cells(rows[0]).unwrap();
-    let changed = GUIDE.replace(&rows.join("\n"), &reversed).replacen(
+    let reordered = guide.replace(&rows.join("\n"), &reversed);
+    assert_ne!(reordered, guide);
+    assert!(reordered.contains(&reversed));
+    let changed = reordered.replacen(
         rows[0],
         &format!("| {} | `x | y` | Revised prose | {} |", first[0], first[3]),
         1,
     );
     assert!(changed.contains("`x | y` | Revised prose"));
-    assert_ne!(changed, GUIDE);
+    assert_ne!(changed, guide);
     assert_eq!(check(&changed, &SOURCES), Ok(()));
 }
 
 #[test]
 fn syntax_citations_reject_drift() {
-    let row = |key: &str| GUIDE.lines().find(|l| l.starts_with(key)).unwrap();
+    let guide = GUIDE.replace("\r\n", "\n");
+    let guide = guide.as_str();
+    let row = |key: &str| guide.lines().find(|l| l.starts_with(key)).unwrap();
     let go = row("| `go`");
     let java = row("| `java`");
     let swap = |a: &str, b: &str| {
-        GUIDE
+        guide
             .replace(a, "@SWAP@")
             .replace(b, a)
             .replace("@SWAP@", b)
     };
     for (changed, reason) in [
-        (GUIDE.replace(&format!("{go}\n"), ""), "missing"),
+        (guide.replace(&format!("{go}\n"), ""), "missing"),
         (
-            GUIDE.replace(go, &format!("{go}\n{go}")),
+            guide.replace(go, &format!("{go}\n{go}")),
             "duplicate or unknown",
         ),
         (swap("adapters/go.rs", "adapters/java.rs"), "destination"),
@@ -188,23 +243,23 @@ fn syntax_citations_reject_drift() {
             "destination",
         ),
         (
-            GUIDE.replace("go_guard_walk_pins", "go_guard_walk"),
+            guide.replace("go_guard_walk_pins", "go_guard_walk"),
             "label",
         ),
         (
-            GUIDE.replace(
+            guide.replace(
                 "go_rejected_families_unsupported",
                 "go_rejected_families_unsupported_more",
             ),
             "label",
         ),
-        (GUIDE.replace("wave1_go.rs", "wave1_java.rs"), "destination"),
+        (guide.replace("wave1_go.rs", "wave1_java.rs"), "destination"),
         (
-            GUIDE.replace("go_guard_walk_pins", "go_adapter_validates"),
+            guide.replace("go_guard_walk_pins", "go_adapter_validates"),
             "label",
         ),
     ] {
-        assert_ne!(changed, GUIDE);
+        assert_ne!(changed, guide);
         assert_eq!(check(&changed, &SOURCES), Err(reason), "{reason}");
     }
     let sig = "#[test]\nfn go_guard_walk_pins() {";
@@ -215,9 +270,74 @@ fn syntax_citations_reject_drift() {
     ] {
         let mut sources = SOURCES;
         let (_, src) = sources.iter_mut().find(|(id, _)| *id == "go").unwrap();
-        let changed = src.replace(sig, &replacement);
-        assert_ne!(changed, *src);
+        let original = src.replace("\r\n", "\n");
+        let changed = original.replace(sig, &replacement);
+        assert_ne!(changed, original);
         *src = &changed;
         assert_eq!(check(GUIDE, &sources), Err("declaration"));
+    }
+}
+
+#[test]
+fn syntax_citations_reject_crossed_adapter_labels() {
+    let labels = [
+        "C# adapter",
+        "Go adapter",
+        "Java adapter",
+        "PHP adapter",
+        "Ruby adapter",
+    ];
+    for (i, a) in labels.iter().enumerate() {
+        for b in &labels[i + 1..] {
+            let changed = GUIDE
+                .replace(a, "@SWAP@")
+                .replace(b, a)
+                .replace("@SWAP@", b);
+            assert_ne!(changed, GUIDE);
+            assert_eq!(
+                check(&changed, &SOURCES),
+                Err("adapter label"),
+                "{a} and {b}"
+            );
+        }
+    }
+    for label in ["go adapter", "Go adapter extra", "Go"] {
+        let changed = GUIDE.replace("Go adapter", label);
+        assert_ne!(changed, GUIDE);
+        assert_eq!(check(&changed, &SOURCES), Err("adapter label"), "{label}");
+    }
+}
+
+#[test]
+fn syntax_citations_require_visible_table() {
+    let guide = GUIDE.replace("\r\n", "\n");
+    let guide = guide.as_str();
+    let start = guide.find("| Grammar ID |").unwrap();
+    let tail = &guide[start..];
+    let table = tail
+        .split_once("\n\n")
+        .map_or(tail, |(rows, _)| rows)
+        .trim_end();
+    assert_eq!(table.lines().count(), SOURCES.len() + 2);
+    assert_eq!(check(&guide.replace('\n', "\r\n"), &SOURCES), Ok(()));
+    for (open, close) in [
+        ("<!--", "-->"),
+        ("```", "```"),
+        ("~~~", "~~~"),
+        ("````\n```", "````"),
+        ("~~~~\n~~~", "~~~~"),
+    ] {
+        for prefix in ["", " ", "  ", "   "] {
+            let begin = format!("{prefix}{}", open.replace('\n', &format!("\n{prefix}")));
+            for gap in ["\n\n", "\n"] {
+                let hidden = guide.replace(table, &format!("{begin}\n{table}{gap}{prefix}{close}"));
+                let closed =
+                    guide.replace(table, &format!("{begin}{gap}{prefix}{close}\n\n{table}"));
+                for doc in [&hidden, &hidden.replace('\n', "\r\n")] {
+                    assert_eq!(check(doc, &SOURCES), Err("hidden table"), "{begin:?}");
+                }
+                assert_eq!(check(&closed, &SOURCES), Ok(()));
+            }
+        }
     }
 }

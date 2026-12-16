@@ -1,12 +1,26 @@
 //! Reconstruct the strict capture inventory from the same immutable bytes.
 use super::*;
-use veryn_core::snapshot::{FileEntry, Language, ProjectSkipReason as Skip, SkipReason, Snapshot};
+use veryn_core::snapshot::{
+    FileEntry, Language, ProjectSkipReason as Skip, Route, SkipReason, Snapshot,
+};
 
-/// Frozen strict capture list. A universal registration must never extend it.
-const RECOGNIZED: [&str; 20] = [
-    "ts", "mts", "cts", "tsx", "js", "jsx", "mjs", "cjs", "py", "sql", "vue", "svelte", "astro",
-    "rb", "go", "java", "kt", "php", "cs", "rs",
-];
+/// Suffixes not in the grammar registry that remain listed as `UnsupportedLanguage`.
+/// A project containing any file that selects a registered grammar outside the
+/// TypeScript route (or any suffix below) is not eligible for `veryn.analysis/0`
+/// output, so legacy `analysis/0` bytes cannot change.
+const EXTRA_RECOGNIZED: [&str; 4] = ["sql", "vue", "svelte", "astro"];
+
+fn is_registry_grammar_name(name: &[u8]) -> bool {
+    if let Ok(repo) = RepoPath::from_bytes(name) {
+        return matches!(classify(&repo), SourceKind::Grammar(_));
+    }
+    name.iter()
+        .rposition(|&b| b == b'.')
+        .filter(|&i| i > 0)
+        .and_then(|i| std::str::from_utf8(&name[i + 1..]).ok())
+        .and_then(|ext| RepoPath::new(&format!("x.{ext}")).ok())
+        .is_some_and(|probe| matches!(classify(&probe), SourceKind::Grammar(_)))
+}
 
 // The registry folds the declaration suffix but strict capture is case-sensitive.
 pub(super) fn unavailable(name: &str) -> bool {
@@ -63,9 +77,12 @@ pub(super) fn project(
             }
         }
         eligible &= (declaration || ts) && !matches!(entry, ProjectEntry::InvalidPath(_));
+        let grammar_route = matches!(entry.route(), Some(Route::Grammar(_)))
+            || (entry.route().is_none() && is_registry_grammar_name(name));
+        let recognized = grammar_route || EXTRA_RECOGNIZED.contains(&ext);
         let skip = match entry.skip_reason() {
             Some(Skip::Symlink) => SkipReason::Symlink,
-            _ if !declaration && !RECOGNIZED.contains(&ext) => continue,
+            _ if !declaration && !recognized => continue,
             Some(Skip::NonUtf8Path) => SkipReason::NonUtf8Path,
             Some(Skip::UnportablePath) => SkipReason::UnportablePath,
             _ if declaration => SkipReason::DeclarationFile,
