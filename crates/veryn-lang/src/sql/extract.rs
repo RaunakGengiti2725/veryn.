@@ -585,16 +585,26 @@ fn inserted(scope: &mut Scope<'_>, insert: &Insert) -> Result<Vec<(String, Optio
 /// Top-level (column, marker slot) pairs.
 type Pairs = Vec<(String, Option<usize>)>;
 
-/// The equalities of a supported statement, whether it takes no row lock
-/// and makes no call or cast outside the built-in lists, and whether it makes
-/// such a call or cast.
+/// What a supported statement holds.
+pub(super) struct Checked {
+    pub pairs: Pairs,
+    /// The column of every SET assignment of an UPDATE.
+    pub assigned: Vec<String>,
+    /// It takes no row lock and makes no call or cast outside the built-in
+    /// lists.
+    pub plain: bool,
+    /// It makes such a call or cast.
+    pub opaque: bool,
+}
+
+/// Validate the statement and collect its equalities and assignments.
 pub(super) fn equalities(
     statement: &Statement,
     table: &[String],
     alias: Option<&str>,
     joined: &[Joined<'_>],
     markers: Markers,
-) -> Result<(Pairs, bool, bool), Error> {
+) -> Result<Checked, Error> {
     let mut scope = Scope {
         table,
         alias,
@@ -603,6 +613,7 @@ pub(super) fn equalities(
         plain: true,
         opaque: false,
     };
+    let mut assigned = Vec::new();
     let selection = match statement {
         Statement::Update(u)
             if u.on_cluster.is_none()
@@ -616,9 +627,8 @@ pub(super) fn equalities(
                 let AssignmentTarget::ColumnName(name) = &assignment.target else {
                     return Err(UnsupportedSql);
                 };
-                if components(name)?.len() != 1 {
-                    return Err(UnsupportedSql);
-                }
+                let [column] = components(name)?.try_into().map_err(|_| UnsupportedSql)?;
+                assigned.push(column);
                 scope.operand(&assignment.value)?;
             }
             if let Some(items) = &u.returning {
@@ -643,7 +653,12 @@ pub(super) fn equalities(
             if !scope.markers.by_span.is_empty() {
                 return Err(UnsupportedSql);
             }
-            return Ok((pairs, scope.plain, scope.opaque));
+            return Ok(Checked {
+                pairs,
+                assigned,
+                plain: scope.plain,
+                opaque: scope.opaque,
+            });
         }
         Statement::Query(q)
             if q.fetch.is_none()
@@ -736,5 +751,10 @@ pub(super) fn equalities(
     if !scope.markers.by_span.is_empty() {
         return Err(UnsupportedSql);
     }
-    Ok((pairs, scope.plain, scope.opaque))
+    Ok(Checked {
+        pairs,
+        assigned,
+        plain: scope.plain,
+        opaque: scope.opaque,
+    })
 }

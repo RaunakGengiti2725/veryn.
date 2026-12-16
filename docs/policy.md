@@ -1,0 +1,328 @@
+# `policy.toml` reference
+
+Put `policy.toml` at the root of the directory you pass to `veryn analyze`.
+You state what the calls in your project mean. veryn does not check that a
+guard does what you say it does. Results hold only under that policy.
+`Unknown` never counts as a pass. See [analysis limits](limits.md) for
+context, import matching and language coverage.
+
+## Complete example
+
+These are the two input files in [f01_login_vs_admin](../fixtures/ts/f01_login_vs_admin).
+The policy describes `requireLogin` as a check for authentication.
+
+`policy.toml`:
+
+```toml
+schema_version = 0
+
+[[entrypoint]]
+match = { file = "src/workspace.ts", export = "updateWorkspace" }
+principal = "param:0"
+
+[[guard]]
+callee = { import = "./auth", name = "requireLogin" }
+kind = "async_throws"
+establishes = { pred = "Authenticated", args = ["arg:0"] }
+
+[[sink]]
+callee = { import = "./db", name = "db", method = "query" }
+sql_arg = 0
+params_arg = 1
+dialect = "postgres"
+
+[sink.tables.workspaces]
+key = "id"
+action_for = { UPDATE = "update", DELETE = "delete" }
+```
+
+`src/workspace.ts`:
+
+```ts
+import { requireLogin } from "./auth";
+import { db } from "./db";
+
+export async function updateWorkspace(user, ws, name) {
+  await requireLogin(user);
+  await db.query("UPDATE workspaces SET name = $1 WHERE id = $2", [name, ws.id]);
+}
+```
+
+## Top level
+
+Write the version before any sections. Repeat a `[[section]]` for each
+entry. Use one rule per callee. veryn rejects unknown keys and duplicate rules.
+
+| Key | Presence | Value |
+| --- | --- | --- |
+| `schema_version` | required | Integer `0`. |
+| `entrypoint` | optional | Array of entrypoint tables. |
+| `guard` | optional | Array of guard tables. |
+| `implies` | optional | Array of implication tables. |
+| `predicate` | optional | Array of predicate tables. |
+| `loader` | optional | Array of loader tables. |
+| `non_guard` | optional | Array of non-guard tables. |
+| `sink` | optional | Array of explicit or SQL sink tables. |
+
+Indices and counts are integers from 0 through 4294967295. Positions start
+at zero. Write `N` in a role as decimal digits without leading zeros.
+If you give an `arity`, every argument index must be smaller than that count.
+
+An identifier starts with an ASCII letter or `_`, followed by ASCII letters,
+digits or `_`. A field name also allows `$` anywhere. An action name uses
+one or more ASCII letters, digits or characters from `_.:-`.
+Context lists contain distinct nonempty strings. `[]` means no context.
+
+## Imported callee
+
+Use this table for `callee` in any rule that takes one.
+For example, `db.query` in the complete policy uses `db` as the name and
+`query` as the method.
+
+| Key | Presence | Value |
+| --- | --- | --- |
+| `import` | required | Nonempty module string. |
+| `name` | required | Imported name, written as a field name. |
+| `method` | optional | Method on that import, written as a field name. |
+
+## Language callee
+
+Guards and explicit sinks also accept this alternative to an imported callee.
+Use one form, never a mix. A spelling alone does not prove what a call does.
+
+| Key | Presence | Value |
+| --- | --- | --- |
+| `lang` | required | Registered grammar ID, for example `python`. |
+| `name` | required | A single call name in that grammar, not a qualified path. |
+| `module` | optional | Nonblank module string without control characters. |
+
+```toml
+[[sink]]
+callee.lang = "python"
+callee.name = "save"
+callee.module = "store"
+action = "update"
+resource = "arg:0"
+```
+
+## entrypoint
+
+An entrypoint names a function and identifies the principal acting in it.
+Choose exactly one of `export` and `symbol`. See [policy entrypoints](policy-entrypoints.md)
+for sibling functions.
+
+| Key | Presence | Value |
+| --- | --- | --- |
+| `match` | required | Function selector table. |
+| `match.file` | required | Repository-relative file path. |
+| `match.export` | one of | Nonempty export name instead of `symbol`. |
+| `match.symbol` | one of | Nonempty symbol instead of `export`. |
+| `match.disambiguator` | optional | Sibling index, only with `symbol`. |
+| `principal` | required | `param:N` or `param:N.field`. |
+| `context` | optional | Context list. |
+
+```toml
+[[entrypoint]]
+match.file = "src/workspace.ts"
+match.symbol = "updateWorkspace"
+match.disambiguator = 0
+principal = "param:0"
+context = []
+```
+
+## guard
+
+A guard states which fact a successful call establishes.
+For `throws`, success means normal return. For `returns_bool`, it means a
+truthy result. The `async_` forms apply after `await`. `returns_checked`
+describes the returned value.
+
+| Key | Presence | Value |
+| --- | --- | --- |
+| `callee` | required | Imported or language callee. |
+| `kind` | required | `throws`, `async_throws`, `returns_bool`, `async_returns_bool` or `returns_checked`. |
+| `establishes` | required | Fact table. |
+| `establishes.pred` | required | Predicate identifier. |
+| `establishes.args` | required | Array of roles: `arg:N`, `arg:N.field` or `ret`. Only `returns_checked` takes `ret` and it requires it. |
+| `arity` | optional | Parameter count. |
+| `context` | optional | Context list. |
+
+```toml
+[[guard]]
+callee.import = "./auth"
+callee.name = "requireLogin"
+kind = "async_throws"
+establishes.pred = "Authenticated"
+establishes.args = ["arg:0"]
+arity = 1
+context = []
+```
+
+## implies
+
+An implication states which fact follows from a single premise.
+Write each fact as a predicate with comma-separated variables in parentheses.
+Use identifiers for variables. Only the second argument of `Allowed` takes
+a constant, and it requires a single-quoted action name. Guard roles cannot
+supply that constant. Implications cannot form cycles, even on one predicate.
+
+| Key | Presence | Value |
+| --- | --- | --- |
+| `from` | required | Premise string using a defined predicate. |
+| `to` | required | Conclusion string using a defined predicate and only variables from the premise. |
+| `context` | optional | Context list. |
+
+```toml
+[[implies]]
+from = "MemberOf(person, group)"
+to = "Authenticated(person)"
+context = []
+```
+
+## predicate
+
+A predicate entry states which events invalidate a fact.
+Without an entry, `alias_mutation` and `field_write` invalidate the fact.
+`invalidated_by` replaces that default list. Omitting either default trigger
+weakens the check. With `[]`, no trigger invalidates the fact.
+The example keeps both defaults and adds `await`.
+
+The first guard to establish a custom predicate sets its argument count.
+The built-in names take one argument (`Authenticated`, `InTx`), two
+(`Equal`, `MemberOf`, `WithinRoot`) or three (`Allowed`). Acceptance of a
+name does not imply that veryn models every use.
+
+| Key | Presence | Value |
+| --- | --- | --- |
+| `name` | required | Built-in or guard-defined predicate identifier. |
+| `invalidated_by` | required | Array of distinct triggers: `alias_mutation`, `await`, `field_write` or `field_write:field`. |
+| `context` | optional | Context list. |
+
+```toml
+[[predicate]]
+name = "Authenticated"
+invalidated_by = ["alias_mutation", "field_write", "await"]
+context = []
+```
+
+## loader
+
+A loader states which table supplies the returned row and which argument
+holds its key.
+
+| Key | Presence | Value |
+| --- | --- | --- |
+| `callee` | required | Imported callee. |
+| `returns_row` | required | Row description table. |
+| `returns_row.table` | required | Nonempty table name. |
+| `returns_row.key_arg` | required | Argument index. |
+| `arity` | optional | Parameter count. |
+| `context` | optional | Context list. |
+
+```toml
+[[loader]]
+callee = { import = "./store", name = "load" }
+returns_row.table = "workspaces"
+returns_row.key_arg = 0
+arity = 1
+context = []
+```
+
+## non_guard
+
+A non-guard names a call that establishes no guard fact.
+By default, `pure = false` means the call may change the guarded value.
+See `MayMutation` in [analysis limits](limits.md).
+Set `pure` to true only if the call does not mutate the guarded value.
+
+| Key | Presence | Value |
+| --- | --- | --- |
+| `callee` | required | Imported callee. |
+| `pure` | optional | Boolean, default `false`. |
+| `context` | optional | Context list. |
+
+```toml
+[[non_guard]]
+callee = { import = "./log", name = "record" }
+pure = false
+context = []
+```
+
+## sink: explicit
+
+An explicit sink names the action and the argument that supplies its resource.
+Do not combine this form with SQL keys.
+
+| Key | Presence | Value |
+| --- | --- | --- |
+| `callee` | required | Imported or language callee. |
+| `action` | required | Action name. |
+| `resource` | required | `arg:N` or `arg:N.field`. |
+| `arity` | optional | Parameter count. |
+| `context` | optional | Context list. |
+
+```toml
+[[sink]]
+callee = { import = "./store", name = "save" }
+action = "update"
+resource = "arg:0"
+arity = 1
+context = []
+```
+
+## sink: SQL
+
+A SQL sink identifies the statement and its parameters, then maps statement
+kinds to actions for each table. Choose exactly one parameter form.
+Replace `T` with a nonempty table name.
+
+| Key | Presence | Value |
+| --- | --- | --- |
+| `callee` | required | Imported callee. |
+| `sql_arg` | required | Statement argument index. |
+| `params_arg` | one of | Index of the argument containing the parameters. |
+| `params_from_arg` | one of | First trailing parameter index. Must exceed `sql_arg`. Omit `arity`. |
+| `dialect` | required | `generic`, `mysql`, `postgres` or `sqlite`. |
+| `tables` | required | Nonempty table of per-table rules. |
+| `tables.T.key` | required | Nonempty key column name. |
+| `tables.T.action_for` | required | Nonempty map from `SELECT`, `INSERT`, `UPDATE` or `DELETE` to action names. |
+| `tables.T.parent_key` | optional | Column identifier. Requires an `INSERT` action. |
+| `tables.T.alternate_keys` | optional | Nonempty array of column identifiers, distinct from each other and the key ignoring ASCII case. |
+| `tables.T.reference` | optional | Reference table declaration. Requires a `SELECT` action. |
+| `tables.T.reference.kinds` | required | Exactly `["SELECT"]` inside the reference table. |
+| `tables.T.reference.reason` | required | Nonblank explanation inside `reference`. |
+| `arity` | optional | Parameter count, only with `params_arg`. |
+| `context` | optional | Context list. |
+
+```toml
+[[sink]]
+callee.import = "./db"
+callee.name = "db"
+callee.method = "query"
+sql_arg = 0
+params_arg = 1
+dialect = "postgres"
+arity = 2
+context = []
+tables.labels.key = "id"
+tables.labels.action_for = { SELECT = "read", INSERT = "create" }
+tables.labels.parent_key = "group_id"
+tables.labels.alternate_keys = ["code"]
+tables.labels.reference.kinds = ["SELECT"]
+tables.labels.reference.reason = "Labels supply display text."
+```
+
+## Errors
+
+veryn reports one policy error at a time. Fix it and run `veryn analyze` again.
+For `schema_version = 1`, the command prints this line on standard error:
+
+```text
+veryn: unsupported schema_version 1; this analyzer reads schema_version 0
+```
+
+With version 0 and a `[[guard]]` containing only `kind = "throws"`, it prints:
+
+```text
+veryn: guard[0]: missing key `callee`
+```
