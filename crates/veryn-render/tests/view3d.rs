@@ -815,6 +815,36 @@ fn view3d_pane_one_line_function_pinned() {
 }
 
 #[test]
+fn view3d_caption_preserves_unicode_boundaries() {
+    let script = include_str!("../src/view3d/viewer.js");
+    // Pin the scalar iterator and its early exit in this dependency-free test.
+    let helper = r#"function shortCaption(text) {
+    let count = 0;
+    let prefixEnd = 0;
+    for (const scalar of text) {
+      count++;
+      if (count > 25) return text.slice(0, prefixEnd) + "...";
+      if (count <= 22) prefixEnd += scalar.length;
+    }
+    return text;
+  }"#;
+    assert_eq!(script.matches(helper).count(), 1);
+}
+
+#[test]
+fn view3d_caption_uses_sanitized_label() {
+    let script = include_str!("../src/view3d/viewer.js");
+    let (setup, draw) = script.split_once("function draw()").unwrap();
+    assert!(setup.contains(
+        "const captions = nodes.map((_, i) => shortCaption(oneLine(nodes[i].label[0])));"
+    ));
+    assert!(draw.contains("const caption = captions[i];"));
+    assert!(draw.contains("pen.strokeText(caption, x, y - 18);"));
+    assert!(draw.contains("pen.fillText(caption, x, y - 18);"));
+    assert!(script.contains(r#"byId("name").textContent = oneLine(node.label[0]);"#));
+}
+
+#[test]
 fn view3d_pane_strings_use_one_line() {
     let script = include_str!("../src/view3d/viewer.js");
     for raw in [
