@@ -38,6 +38,7 @@ veryn. diff v0: comparison of two cold analyses, not a relational proof
 comparable=true complete=false policy_changed=false
 incomplete base: enumeration_incomplete,file_causes,file_enumeration_incomplete,files_not_indexed,lower_bound
 incomplete head: enumeration_incomplete,file_causes,file_enumeration_incomplete,files_not_indexed,lower_bound
+language="typescript" counted, not compared: base: files=3 unanalyzed_sink_sites=0 syntax_sinks=0 enumeration_complete=false; head: files=3 unanalyzed_sink_sites=0 syntax_sinks=0 enumeration_complete=false
 removed=0 added=0 lost=1 gained=0 new_unknown=0 changed=0 unchanged=0
 lost src/workspace.ts:9:9 query EstablishedUnderModel -> StaticCandidate missing: no derivation for ws#0.id@0
 needs attention: attention_items=1 complete=false comparable=true policy_changed=false

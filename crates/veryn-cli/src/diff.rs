@@ -26,7 +26,7 @@ use veryn_core::{
     id::RepoPath,
     report::{
         Finding,
-        project::{ProjectObligation, ProjectReport},
+        project::{LanguageRow, ProjectObligation, ProjectReport},
     },
     task::TaskState,
 };
@@ -563,6 +563,74 @@ impl<'a> Side<'a> {
     }
 }
 
+struct LanguageCounts<'a> {
+    row: &'a LanguageRow,
+    syntax: usize,
+}
+
+impl LanguageCounts<'_> {
+    fn has_gap(&self) -> bool {
+        !self.row.enumeration_complete || self.row.unanalyzed_sink_sites > 0 || self.syntax > 0
+    }
+
+    fn summary(&self) -> String {
+        format!(
+            "files={} unanalyzed_sink_sites={} syntax_sinks={} enumeration_complete={}",
+            self.row.files,
+            self.row.unanalyzed_sink_sites,
+            self.syntax,
+            self.row.enumeration_complete
+        )
+    }
+}
+
+fn language_counts<'a>(
+    report: &'a ProjectReport,
+    side: &str,
+    out: &mut String,
+) -> BTreeMap<&'a str, LanguageCounts<'a>> {
+    let coverage = report.coverage();
+    // The inventory writer groups files by language, so each key occurs once.
+    let mut counts: BTreeMap<_, _> = coverage
+        .languages
+        .iter()
+        .map(|row| (row.language.as_str(), LanguageCounts { row, syntax: 0 }))
+        .collect();
+    if !report.syntax_sinks().is_empty() {
+        let files = coverage
+            .files
+            .iter()
+            .map(|file| (file.path.as_str(), file.language.as_str()))
+            .collect();
+        for sink in report.syntax_sinks() {
+            count_syntax(&mut counts, &files, sink.0.at.path().as_str(), side, out);
+        }
+    }
+    counts
+}
+
+fn count_syntax(
+    counts: &mut BTreeMap<&str, LanguageCounts<'_>>,
+    files: &BTreeMap<&str, &str>,
+    path: &str,
+    side: &str,
+    out: &mut String,
+) {
+    match files.get(path) {
+        None => line(
+            out,
+            format!("{side}: syntax sink at {path:?} has no file row; language unassigned"),
+        ),
+        Some(language) => match counts.get_mut(*language) {
+            Some(count) => count.syntax += 1,
+            None => line(
+                out,
+                format!("{side}: syntax sink at {path:?} has no language row"),
+            ),
+        },
+    }
+}
+
 struct Diff<'a> {
     base: Side<'a>,
     head: Side<'a>,
@@ -680,6 +748,27 @@ impl<'a> Diff<'a> {
                         "{name}: {why}; syntax_sinks={} sink_sites={} Unknown(UnsupportedLanguage)",
                         side.report.syntax_sinks().len(),
                         side.report.coverage().sink_sites
+                    ),
+                );
+            }
+        }
+        let base = language_counts(self.base.report, "base", &mut out);
+        let head = language_counts(self.head.report, "head", &mut out);
+        for language in base.keys().chain(head.keys()).collect::<BTreeSet<_>>() {
+            let left = base.get(language);
+            let right = head.get(language);
+            if left.is_some_and(LanguageCounts::has_gap)
+                || right.is_some_and(LanguageCounts::has_gap)
+            {
+                let show = |counts: Option<&LanguageCounts<'_>>| {
+                    counts.map_or_else(|| "missing".to_owned(), LanguageCounts::summary)
+                };
+                line(
+                    &mut out,
+                    format!(
+                        "language={language:?} counted, not compared: base: {}; head: {}",
+                        show(left),
+                        show(right)
                     ),
                 );
             }
@@ -1067,4 +1156,31 @@ fn line(out: &mut String, text: impl Display) {
         }
     }
     out.push('\n');
+}
+
+#[cfg(test)]
+#[test]
+fn syntax_uses_exact_file_rows_only() {
+    let row = LanguageRow {
+        enumeration_complete: true,
+        ..Default::default()
+    };
+    let mut counts = BTreeMap::from([(
+        "go",
+        LanguageCounts {
+            row: &row,
+            syntax: 0,
+        },
+    )]);
+    let files = BTreeMap::from([("a/file.ts", "go")]);
+    let mut out = String::new();
+    count_syntax(&mut counts, &files, "b/file.ts", "base", &mut out);
+    assert_eq!(
+        out,
+        "base: syntax sink at \"b/file.ts\" has no file row; language unassigned\n"
+    );
+    assert!(!counts["go"].has_gap());
+    count_syntax(&mut counts, &files, "a/file.ts", "head", &mut out);
+    assert_eq!(counts["go"].syntax, 1);
+    assert!(counts["go"].has_gap());
 }
