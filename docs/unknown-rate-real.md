@@ -1,12 +1,12 @@
 # Unknown rate on real handler code
 
-The analyzer reported Unknown for 67 of 91 handler obligations on TypeScript service A (73.6 percent). It proved none. One reader reviewed all 24 StaticCandidate findings and found no missing checks.
+The analyzer reported Unknown for 77 of 91 handler obligations on TypeScript service A (84.6 percent). It classified the other 14 as StaticCandidate.
 
-The measurement counts sink obligations whose slice root is a route handler closure named in the policy. The policy has not changed since it was frozen before the first run (SHA-256 prefix 140fc574). One run of the f5 benchmark on macos/aarch64 with Rust 1.100.1 at commit 5077b0aee0945778ffeaaa4c23e3e2b6bd4fd4f7 on 2026-12-15 UTC reproduced the counts at 6c62337ddd3147f28cb1463b77dbcd26ddef013d.
+The measurement counts sink obligations whose slice root is a route handler closure named in the policy. The f5 benchmark ran once on macos/aarch64 with Rust 1.100.1 at commit be99df356e9ea1c29fb09c8d923d34f32f0b07de on 2026-12-15 at 21:25 UTC (policy SHA-256 prefix b935ac30).
 
 ## Threshold
 
-The measurement fails the threshold: the 73.6 percent Unknown share exceeds both the 40 percent threshold and the 25 percent stretch target. Each Unknown obligation counts once, even if it lists several causes.
+The 40 percent threshold allows at most 36 Unknown obligations out of 91. The result is 41 above that limit, so the criterion fails and Phase A stays open. The Unknown share of 84.6 percent also exceeds the 25 percent stretch target. Each Unknown obligation counts once, even if it lists several causes.
 
 ## Results by repository
 
@@ -14,28 +14,32 @@ The analyzer skipped one file on TypeScript service A. The last column counts ob
 
 | Repository | Language | Source files | Handler obligations | Unknown | Unknown share | StaticCandidate | EstablishedUnderModel | Other obligations |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| TypeScript service A | TypeScript | 73 | 91 | 67 | 73.6 percent | 24 | 0 | 78 |
+| TypeScript service A | TypeScript | 73 | 91 | 77 | 84.6 percent | 14 | 0 | 78 |
+
+Earlier on 2026-12-15 UTC, commit 5077b0aee0945778ffeaaa4c23e3e2b6bd4fd4f7 reported Unknown for 67 of 91 handler obligations (73.6 percent) and 24 StaticCandidate findings (policy SHA-256 prefix 140fc574).
+
+The new policy was regenerated from the same rules. Both policies give the same counts on the earlier commit, so the runs are comparable. A later fix for a false EstablishedUnderModel verdict treats more calls as able to change what a guard checked, moving ten findings to Unknown.
 
 At commit bda711b113fe2b38873e61b36713a52117d83c09, the analyzer reported Unknown for 83 of 94 handler obligations (88.3 percent), a different total.
 
-**Manual review.** All 24 of 24 findings were false candidates. This classification comes from one reader's review of the code, not from the benchmark.
+**Manual review.** One reader reviewed the code behind all 24 findings in the earlier run and classified all 24 as false candidates. The benchmark did not make that classification. The 14 findings in the new run are the remaining members of that group. No new finding appeared.
 
 - In 19 cases, the key was the signed-in user's own ID: 17 reads used it as the key, one insert wrote it, and one read retrieved the user's own account row. The model has no rule for rows that belong to the caller.
 - In the other 5 cases, a role check in the route options protected the admin routes. The model does not see that check.
 
 ## Unknown handler obligations by cause
 
-The 67 Unknown handler obligations on TypeScript service A list 69 causes in total.
+The 77 Unknown handler obligations on TypeScript service A list 84 causes in total.
 
 | Cause | Obligations listing it | Obligations with only this cause |
 | --- | --- | --- |
 | UnsupportedSql | 31 | 31 |
+| OpaqueCall | 20 | 14 |
 | UnboundResource | 19 | 18 |
-| OpaqueCall | 10 | 9 |
-| UnsupportedConstruct | 7 | 5 |
+| UnsupportedConstruct | 12 | 5 |
 | BudgetExceeded | 2 | 2 |
 
-Of these obligations, 65 list one cause. The other two list UnsupportedConstruct alongside either UnboundResource (one obligation) or OpaqueCall (one obligation).
+Of these obligations, 70 list one cause and 7 list two.
 
 ## SQL outside the Phase A subset
 
