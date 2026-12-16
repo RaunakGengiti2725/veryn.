@@ -56,6 +56,8 @@ A side is incomplete when any of these hold. JSON lists the reasons under
   `functions_not_complete`
 - `duplicate_obligation_id`
 
+Excluded directories (`.git`, `node_modules`, `.venv`, `venv`, `__pycache__`, `target`) alone do not make a comparison incomplete; `veryn analyze --coverage` (summary, GCC, JSON, SARIF) and `veryn analyze --stats-out <path>` list them.
+
 The two sides are `comparable` only when each has at least one deep report
 from the TypeScript analysis or the shared route (JavaScript, TSX, Python).
 A shared file that failed analysis contributes no report. Another file can

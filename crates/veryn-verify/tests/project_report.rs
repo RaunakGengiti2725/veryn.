@@ -290,8 +290,8 @@ fn project_all_routes() {
 #[test]
 fn project_file_accounting() {
     for (name, eligible, files, skips) in [
-        (".ts", false, 0, 0),
-        ("x.TS", false, 0, 0),
+        (".ts", false, 0, 1),
+        ("x.TS", false, 0, 1),
         ("x.d.ts", true, 0, 1),
         ("x.tsx", false, 0, 1),
         ("x.cts", true, 1, 0),
@@ -336,17 +336,23 @@ fn project_file_accounting() {
     let r = analyze_project(&s).unwrap();
     assert!(!r.legacy_output_eligible());
     let skips = &r.analysis().unwrap().coverage.skipped_files;
-    assert_eq!(skips.len(), 3);
+    assert_eq!(skips.len(), 4);
     assert_eq!(
         skips.iter().filter(|s| s.path.as_str() != "q.sql").count(),
-        2
+        3
     );
     assert_eq!(
         skips
             .iter()
             .map(|s| s.path.to_bytes())
             .collect::<std::collections::BTreeSet<_>>(),
-        [b"q.sql".to_vec(), b"\xff.ts".to_vec(), br"\xff.ts".to_vec()].into()
+        [
+            b"q.sql".to_vec(),
+            b"\xff.ts".to_vec(),
+            br"\xff.ts".to_vec(),
+            b"bad/\xff/.ts".to_vec(),
+        ]
+        .into()
     );
     let c = r.coverage();
     assert_eq!(
@@ -652,4 +658,161 @@ fn project_skips_and_rejected_bytes() {
             SkipReason::ReadError(ReadErrorKind::NotRegularFile)
         ]
     );
+}
+
+fn mixed_case(ext: &str) -> String {
+    ext.chars()
+        .enumerate()
+        .map(|(i, c)| {
+            if i % 2 == 0 {
+                c.to_ascii_uppercase()
+            } else {
+                c.to_ascii_lowercase()
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn registry_suffixes_are_never_silently_dropped() {
+    use veryn_core::snapshot::SkipReason;
+    use veryn_lang::universal::{Grammar, REGISTRY, SourceKind, classify};
+
+    let hosts: [(&str, &str); 4] = [
+        ("host.ts", "export function f() { return 1; }\n"),
+        ("host.py", "def f():\n    return 1\n"),
+        ("host.js", "function f() { return 1; }\n"),
+        ("host.tsx", "export function f() { return 1; }\n"),
+    ];
+
+    let mut variants = Vec::new();
+    for &grammar in REGISTRY {
+        for &ext in grammar.extensions() {
+            variants.push((grammar, ext.to_owned()));
+            let upper = ext.to_ascii_uppercase();
+            if upper != ext {
+                variants.push((grammar, upper));
+            }
+            let mixed = mixed_case(ext);
+            if mixed != ext && mixed != ext.to_ascii_uppercase() {
+                variants.push((grammar, mixed));
+            }
+        }
+    }
+    // Special C/C++ names follow the registry: .c/.h -> c, .C/.H -> cpp.
+    assert_eq!(classify(&path("probe.c")), SourceKind::Grammar(Grammar::C));
+    assert_eq!(classify(&path("probe.h")), SourceKind::Grammar(Grammar::C));
+    assert_eq!(
+        classify(&path("probe.C")),
+        SourceKind::Grammar(Grammar::Cpp)
+    );
+    assert_eq!(
+        classify(&path("probe.H")),
+        SourceKind::Grammar(Grammar::Cpp)
+    );
+
+    for (host_name, host_src) in hosts {
+        for (expected_grammar, suffix) in &variants {
+            let probe = format!("probe.{suffix}");
+            let probe_path = path(&probe);
+            let actual_grammar = match classify(&probe_path) {
+                SourceKind::Grammar(g) => g,
+                other => panic!("expected grammar for {probe}, got {other:?}"),
+            };
+            if matches!(suffix.as_str(), "C" | "H") {
+                assert_eq!(actual_grammar, Grammar::Cpp, "{probe}");
+            } else {
+                assert_eq!(actual_grammar, *expected_grammar, "{probe}");
+            }
+
+            let r = analyze(Some(EMPTY), &[(host_name, host_src), (&probe, "")]);
+            let deep = r.analysis().expect("analysis report");
+            let in_deep_files = deep.coverage.files.iter().any(|p| p.as_str() == probe);
+            let in_shared = r.shared().contains_key(&probe_path);
+            let skipped = deep
+                .coverage
+                .skipped_files
+                .iter()
+                .find(|s| s.path.as_str() == probe);
+
+            if matches!(suffix.as_str(), "ts" | "mts" | "cts") {
+                assert!(
+                    in_deep_files && skipped.is_none(),
+                    "host={host_name} probe={probe} should be deeply analyzed on TS route"
+                );
+            } else {
+                if host_name == "host.ts" {
+                    assert!(
+                        !r.legacy_output_eligible(),
+                        "host=host.ts probe={probe} must not be eligible for analysis/0 output"
+                    );
+                }
+                assert!(
+                    skipped.is_some(),
+                    "host={host_name} probe={probe} (grammar={}) must be skipped on TS route",
+                    actual_grammar.id()
+                );
+                assert_eq!(
+                    skipped.unwrap().reason,
+                    SkipReason::UnsupportedLanguage,
+                    "host={host_name} probe={probe}"
+                );
+                if matches!(
+                    actual_grammar,
+                    Grammar::Javascript | Grammar::Python | Grammar::Tsx
+                ) {
+                    assert!(
+                        in_shared,
+                        "host={host_name} probe={probe} should take shared route"
+                    );
+                } else {
+                    assert!(
+                        !in_shared && !in_deep_files,
+                        "host={host_name} probe={probe} has no deep route and must stay skipped"
+                    );
+                }
+            }
+        }
+    }
+
+    // Extra recognized suffixes not in the registry keep UnsupportedLanguage.
+    for ext in ["vue", "svelte", "astro", "sql"] {
+        let probe = format!("probe.{ext}");
+        let r = analyze(
+            Some(EMPTY),
+            &[("host.ts", "export const x = 1;\n"), (&probe, "")],
+        );
+        let skips = &r.analysis().unwrap().coverage.skipped_files;
+        assert_eq!(skips.len(), 1, "{probe}");
+        assert_eq!(skips[0].path.as_str(), probe);
+        assert_eq!(skips[0].reason, SkipReason::UnsupportedLanguage);
+    }
+
+    // Declaration files keep their present answers.
+    for ext in [".d.ts", ".d.mts", ".d.cts"] {
+        let probe = format!("types{ext}");
+        let r = analyze(
+            Some(EMPTY),
+            &[("host.ts", "export const x = 1;\n"), (&probe, "")],
+        );
+        assert!(r.legacy_output_eligible(), "{probe}");
+        let skips = &r.analysis().unwrap().coverage.skipped_files;
+        assert_eq!(skips.len(), 1, "{probe}");
+        assert_eq!(skips[0].reason, SkipReason::DeclarationFile);
+    }
+    for ext in [".D.ts", ".D.mts", ".D.cts"] {
+        let probe = format!("types{ext}");
+        let r = analyze(
+            Some(EMPTY),
+            &[("host.ts", "export const x = 1;\n"), (&probe, "")],
+        );
+        assert!(!r.legacy_output_eligible(), "{probe}");
+        let row = r
+            .coverage()
+            .files
+            .iter()
+            .find(|f| f.path.as_str() == probe)
+            .unwrap();
+        assert!(row.causes.contains("StrictSourceUnavailable"), "{probe}");
+    }
 }
