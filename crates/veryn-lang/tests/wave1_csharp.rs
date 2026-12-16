@@ -1,7 +1,12 @@
 //! C# on the shared tree-sitter route: the activated table, walk and
 //! lowering pins, rejected families and fieldless operands.
 
-use veryn_core::{evidence::UnknownCause, id::RepoPath, ir::Instr};
+use std::collections::BTreeMap;
+use veryn_core::{
+    evidence::UnknownCause,
+    id::RepoPath,
+    ir::{Callee, Instr, OpaqueReason, Operand, Point, UnsupportedReason},
+};
 use veryn_lang::{
     shared::{
         Field, Kind, MappedUnit, Role, adapter,
@@ -317,6 +322,142 @@ fn csharp_guard_lowering_pins() {
         assert_eq!(l.sites, [None, None]);
         assert_eq!(l.bodies.iter().map(|b| b.owner).collect::<Vec<_>>(), [None]);
         assert_eq!(l.gaps[0].location.offset, 28);
+    }
+}
+
+// Follow each copy at the time it executes, including temporary reads of locals.
+fn call_parameters(l: &Lowered) -> Vec<Vec<usize>> {
+    let ir = &l.bodies.iter().find(|b| b.owner == Some(0)).unwrap().ir;
+    assert_eq!(ir.blocks().len(), 1);
+    let mut values: BTreeMap<_, _> = ir.params().iter().copied().zip(0..).collect();
+    let mut calls = Vec::new();
+    let mut receiver = None;
+    for instr in ir.blocks()[0].instrs() {
+        match instr {
+            Instr::Assign {
+                dst,
+                src: Operand::Local(src),
+            } => {
+                values.insert(*dst, values[src]);
+            }
+            Instr::Unsupported {
+                dst: Some(dst),
+                reason: UnsupportedReason::Expression,
+                operands,
+            } => {
+                assert!(operands.is_empty());
+                assert!(receiver.replace(*dst).is_none());
+            }
+            Instr::Call {
+                callee:
+                    Callee::Opaque {
+                        reason: OpaqueReason::MethodOnValue,
+                        receiver: Some(Operand::Local(local)),
+                        ..
+                    },
+                args,
+                ..
+            } => {
+                assert_eq!(receiver.take(), Some(*local));
+                calls.push(
+                    args.iter()
+                        .map(|arg| {
+                            let Operand::Local(local) = arg else {
+                                panic!("{arg:?}")
+                            };
+                            values[local]
+                        })
+                        .collect(),
+                );
+            }
+            _ => panic!("unexpected instruction in copy-only method: {instr:?}"),
+        }
+    }
+    assert!(receiver.is_none());
+    calls
+}
+
+#[test]
+fn wave1_csharp_direct_call() {
+    for (args, order) in [("left, right", [0, 1]), ("right, left", [1, 0])] {
+        let src = format!("class T {{ void F(A left, A right) {{ Pair({args}); }} }}");
+        let l = lowered(&src);
+        assert!(l.gaps.is_empty(), "{:?}", l.gaps);
+        let [Some((body, point))] = l.sites.as_slice() else {
+            panic!("{:?}", l.sites);
+        };
+        let body = &l.bodies[*body];
+        let ops = &l.inventory.mapped.operations;
+        let call = &ops[body.locations[&Point::Instr(*point)].operation];
+        assert_eq!(&src[call.span.clone()], format!("Pair({args})"));
+        let spans: Vec<_> = ops
+            .iter()
+            .filter(|op| op.role == Role::Argument)
+            .map(|op| &src[op.span.clone()])
+            .collect();
+        assert_eq!(spans, args.split(", ").collect::<Vec<_>>());
+        assert!(matches!(
+            body.ir.block(point.block).unwrap().instrs()[point.index as usize],
+            Instr::Call { .. }
+        ));
+        assert_eq!(call_parameters(&l), [order]);
+    }
+}
+
+#[test]
+fn wave1_csharp_nested_scope() {
+    let inside = lowered("class T { void F(A a) { { A x = a; Take(x); } } }");
+    assert!(inside.gaps.is_empty(), "{:?}", inside.gaps);
+    assert!(matches!(inside.sites.as_slice(), [Some(_)]));
+    let src = "class T { void F(A a) { { A x = a; } Take(x); } }";
+    let outside = lowered(src);
+    assert!(!gap_pins(&outside).is_empty());
+    no_committed_call(&outside, src);
+}
+
+#[test]
+fn wave1_csharp_sibling_declarations_currently_conflict() {
+    // The resolver currently treats C# variable_declaration like JavaScript var.
+    // Both names land in the function scope instead of separate sibling scopes.
+    for (first, second) in [("a", "b"), ("b", "a")] {
+        let src = format!(
+            "class T {{ void F(A a, A b) {{ {{ A x = {first}; Take(x); }} {{ A x = {second}; Take(x); }} }} }}"
+        );
+        let siblings = lowered(&src);
+        assert!(
+            matches!(gap_pins(&siblings).as_slice(), [(Some(0), _, "identifier")]),
+            "{src}: {:?}",
+            siblings.gaps
+        );
+        assert_eq!(siblings.gaps[0].location.offset, src.find("x =").unwrap());
+        no_committed_call(&siblings, &src);
+    }
+}
+
+#[test]
+fn wave1_csharp_reassignment() {
+    for (first, second, order) in [("a", "b", [0, 1]), ("b", "a", [1, 0])] {
+        let src = format!(
+            "class T {{ void F(A a, A b) {{ A x = {first}; Take(x); x = {second}; Take(x); }} }}"
+        );
+        let l = lowered(&src);
+        assert!(l.gaps.is_empty(), "{:?}", l.gaps);
+        assert_eq!(call_parameters(&l), order.map(|i| [i]));
+    }
+}
+
+#[test]
+fn wave1_csharp_unsupported() {
+    for body in [
+        "Take(ref a);",
+        "Take(out a);",
+        "Take(value: a);",
+        "A x = a, y = a; Take(x);",
+    ] {
+        let src = format!("class T {{ void F(A a) {{ {body} }} }}");
+        let l = lowered(&src);
+        assert!(!gap_pins(&l).is_empty(), "{src}");
+        no_committed_call(&l, &src);
     }
 }
 

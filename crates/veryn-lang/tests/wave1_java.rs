@@ -1,10 +1,11 @@
 //! Java on the shared tree-sitter route: the activated table, walk and
 //! lowering pins, rejected families, receiver gates and fieldless operands.
 
+use std::collections::BTreeMap;
 use veryn_core::{
     evidence::UnknownCause,
     id::RepoPath,
-    ir::{Instr, Operand, Terminator},
+    ir::{Callee, Instr, OpaqueReason, Operand, Point, Terminator, UnsupportedReason},
 };
 use veryn_lang::{
     shared::{
@@ -434,4 +435,130 @@ fn java_fieldless_operand_unsupported() {
     // `super` after a qualifier has no field under field_access and method_invocation.
     fieldless("x = Outer.super.f;", "field_access");
     fieldless("Outer.super.m();", "method_invocation");
+}
+
+// Resolve copies at the point of each call, before later writes change the local.
+fn call_parameters(l: &Lowered) -> Vec<Vec<usize>> {
+    assert!(l.gaps.is_empty(), "{:?}", l.gaps);
+    let ir = &l.bodies.iter().find(|b| b.owner == Some(0)).unwrap().ir;
+    assert_eq!(ir.blocks().len(), 1);
+    assert_eq!(ir.params().len(), 2);
+    let mut values: BTreeMap<_, _> = ir.params().iter().copied().zip(0..).collect();
+    let mut calls = Vec::new();
+    let mut receiver = None;
+    for instr in ir.blocks()[0].instrs() {
+        match instr {
+            Instr::Assign {
+                dst,
+                src: Operand::Local(src),
+            } => {
+                values.insert(*dst, values[src]);
+            }
+            Instr::Unsupported {
+                dst: Some(dst),
+                reason: UnsupportedReason::Expression,
+                operands,
+            } if operands.is_empty() => assert!(receiver.replace(*dst).is_none()),
+            Instr::Call {
+                callee:
+                    Callee::Opaque {
+                        reason: OpaqueReason::MethodOnValue,
+                        receiver: Some(Operand::Local(local)),
+                        ..
+                    },
+                args,
+                ..
+            } => {
+                assert_eq!(receiver.take(), Some(*local));
+                calls.push(
+                    args.iter()
+                        .map(|arg| {
+                            let Operand::Local(id) = arg else {
+                                panic!("{arg:?}")
+                            };
+                            values[id]
+                        })
+                        .collect(),
+                );
+            }
+            _ => panic!("unexpected instruction: {instr:?}"),
+        }
+    }
+    assert!(receiver.is_none());
+    assert_eq!(calls.len(), l.sites.len());
+    assert!(l.sites.iter().all(Option::is_some));
+    calls
+}
+
+#[test]
+fn wave1_java_direct_call() {
+    for (first, second, order) in [("left", "right", [0, 1]), ("right", "left", [1, 0])] {
+        let call = format!("pair({first}, {second})");
+        let src = format!("class T {{ void f(A left, A right) {{ {call}; }} }}");
+        let l = lowered(&src);
+        assert_eq!(call_parameters(&l), [order]);
+        let (body, point) = l.sites[0].unwrap();
+        let body = &l.bodies[body];
+        let ops = &l.inventory.mapped.operations;
+        let op = &ops[body.locations[&Point::Instr(point)].operation];
+        let start = src.find(&call).unwrap();
+        assert_eq!(op.span, start..start + call.len());
+        let a = start + "pair(".len();
+        let b = a + first.len() + 2;
+        let spans: Vec<_> = ops
+            .iter()
+            .filter(|o| o.role == Role::Argument)
+            .map(|o| o.span.clone())
+            .collect();
+        assert_eq!(spans, [a..a + first.len(), b..b + second.len()]);
+    }
+}
+
+#[test]
+fn wave1_java_nested_scope() {
+    let src = "class T { void f(A a, A b) { { A x = a; } take(x); } }";
+    let outside = lowered(src);
+    assert!(!gap_pins(&outside).is_empty());
+    no_committed_call(&outside, src);
+    for (first, second, order) in [("a", "b", [[0], [1]]), ("b", "a", [[1], [0]])] {
+        let src = format!(
+            "class T {{ void f(A a, A b) {{ {{ A x = {first}; take(x); }} {{ A y = {second}; take(y); }} }} }}"
+        );
+        assert_eq!(call_parameters(&lowered(&src)), order);
+
+        // The local table cannot yet represent distinct bindings with the same name.
+        let repeated = src.replace("A y", "A x").replace("take(y)", "take(x)");
+        let l = lowered(&repeated);
+        let [gap] = l.gaps.as_slice() else {
+            panic!("{repeated}: {:?}", l.gaps);
+        };
+        assert_eq!(gap.cause, UnknownCause::UnsupportedConstruct);
+        assert_eq!(gap.owner, Some(0));
+        assert_eq!(gap.location.offset, repeated.rfind("x =").unwrap());
+        no_committed_call(&l, &repeated);
+    }
+}
+
+#[test]
+fn wave1_java_reassignment() {
+    for (first, second, order) in [("a", "b", [[0], [1]]), ("b", "a", [[1], [0]])] {
+        let src = format!(
+            "class T {{ void f(A a, A b) {{ A x = {first}; take(x); x = {second}; take(x); }} }}"
+        );
+        assert_eq!(call_parameters(&lowered(&src)), order);
+    }
+}
+
+#[test]
+fn wave1_java_unsupported() {
+    for stmt in [
+        "A x = a, y = b; take(x);",
+        "A x; take(x);",
+        "take(\"\"\"\ntext\n\"\"\");",
+    ] {
+        let src = format!("class T {{ void f(A a, A b) {{ {stmt} }} }}");
+        let l = lowered(&src);
+        assert!(!gap_pins(&l).is_empty(), "{src}");
+        no_committed_call(&l, &src);
+    }
 }

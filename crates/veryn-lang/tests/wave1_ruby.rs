@@ -650,3 +650,409 @@ fn ruby_receiver_calls_admitted_without_heredoc() {
     receiver_rejected("load(<<~T)\n  body\nT\n  .publish(y)\n", 0..33, "publish");
     receiver_rejected("load(<<~T)\n  body\nT\n  &.publish(y)\n", 0..34, "publish");
 }
+
+#[test]
+fn wave1_ruby_direct_call() {
+    let src = "def f(db, user, doc)\n  db.sink(user, doc, 1, true)\nend\n";
+    let m = mapped(src);
+    assert!(
+        m.complete && m.unsupported.is_empty(),
+        "unexpected unsupported: {:?}",
+        m.unsupported
+    );
+    let l = lowered(src);
+    assert!(l.gaps.is_empty(), "unexpected gaps: {:?}", l.gaps);
+    assert_eq!(l.sites.iter().filter(|s| s.is_some()).count(), 1);
+    let body = l
+        .bodies
+        .iter()
+        .find(|b| b.owner.is_some())
+        .expect("lowered method body");
+    let params = body.ir.params();
+    assert_eq!(params.len(), 3);
+    let resolve_copy =
+        |body: &lower::Body, op: &veryn_core::ir::Operand| -> veryn_core::ir::Operand {
+            let mut cur = op.clone();
+            while let veryn_core::ir::Operand::Local(id) = cur {
+                let next =
+                    body.ir
+                        .blocks()
+                        .iter()
+                        .flat_map(|bb| bb.instrs())
+                        .find_map(|i| match i {
+                            Instr::Assign { dst, src } if *dst == id => Some(src.clone()),
+                            _ => None,
+                        });
+                match next {
+                    Some(src) => cur = src,
+                    None => break,
+                }
+            }
+            cur
+        };
+    let calls: Vec<_> = body
+        .ir
+        .blocks()
+        .iter()
+        .flat_map(|bb| bb.instrs())
+        .filter_map(|i| match i {
+            Instr::Call { args, .. } => Some(args.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].len(), 4);
+    assert_eq!(
+        resolve_copy(body, &calls[0][0]),
+        veryn_core::ir::Operand::Local(params[1])
+    );
+    assert_eq!(
+        resolve_copy(body, &calls[0][1]),
+        veryn_core::ir::Operand::Local(params[2])
+    );
+
+    // Paired negative control: swapping argument order flips operand order in the lowered call.
+    let swapped = "def f(db, user, doc)\n  db.sink(doc, user, 1, true)\nend\n";
+    let ls = lowered(swapped);
+    assert!(ls.gaps.is_empty(), "unexpected gaps: {:?}", ls.gaps);
+    let body_s = ls
+        .bodies
+        .iter()
+        .find(|b| b.owner.is_some())
+        .expect("swapped method body");
+    let params_s = body_s.ir.params();
+    let calls_s: Vec<_> = body_s
+        .ir
+        .blocks()
+        .iter()
+        .flat_map(|bb| bb.instrs())
+        .filter_map(|i| match i {
+            Instr::Call { args, .. } => Some(args.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(calls_s.len(), 1);
+    assert_eq!(
+        resolve_copy(body_s, &calls_s[0][0]),
+        veryn_core::ir::Operand::Local(params_s[2])
+    );
+    assert_eq!(
+        resolve_copy(body_s, &calls_s[0][1]),
+        veryn_core::ir::Operand::Local(params_s[1])
+    );
+    assert_ne!(
+        resolve_copy(body, &calls[0][0]),
+        resolve_copy(body_s, &calls_s[0][0])
+    );
+}
+
+fn exact_gaps(l: &lower::Lowered) -> Vec<(Option<usize>, Range<usize>, &str)> {
+    l.gaps
+        .iter()
+        .map(|gap| {
+            assert_eq!(gap.cause, UnknownCause::UnsupportedConstruct);
+            let i = gap.operation.unwrap();
+            let op = &l.inventory.mapped.operations[i];
+            assert_eq!(gap.location, op.location);
+            (gap.owner, op.span.clone(), op.syntax.as_str())
+        })
+        .collect()
+}
+
+fn follow_operand(
+    body: &veryn_core::ir::FunctionIr,
+    mut op: veryn_core::ir::Operand,
+) -> veryn_core::ir::Operand {
+    for _ in 0..8 {
+        let veryn_core::ir::Operand::Local(id) = op else {
+            break;
+        };
+        let Some(next) = body
+            .blocks()
+            .iter()
+            .flat_map(|b| b.instrs())
+            .find_map(|i| match i {
+                Instr::Assign { dst, src, .. } if *dst == id => Some(src.clone()),
+                _ => None,
+            })
+        else {
+            break;
+        };
+        op = next;
+    }
+    op
+}
+
+#[test]
+fn wave1_ruby_nested_scope() {
+    // Ruby has no block scope for if or begin, so separate method scopes carry the same local name.
+    let src = "\
+def outer(db, doc)
+  x = doc
+  db.sink(x)
+end
+def inner(db, doc)
+  x = 0
+  db.sink(x)
+end
+";
+    let m = mapped(src);
+    assert!(
+        m.complete && m.unsupported.is_empty(),
+        "unexpected unsupported: {:?}",
+        m.unsupported
+    );
+    let l = lowered(src);
+    assert!(l.gaps.is_empty(), "unexpected gaps: {:?}", l.gaps);
+    let doc_decls: Vec<_> = l
+        .inventory
+        .lexical
+        .declarations
+        .iter()
+        .enumerate()
+        .filter(|(_, d)| d.key.name.as_ref() == "doc")
+        .map(|(i, d)| (i, d.key.scope.clone()))
+        .collect();
+    assert_eq!(doc_decls.len(), 2, "two distinct doc parameter bindings");
+    assert_ne!(doc_decls[0].1, doc_decls[1].1, "distinct method scopes");
+    let x_decls: Vec<_> = l
+        .inventory
+        .lexical
+        .declarations
+        .iter()
+        .enumerate()
+        .filter(|(_, d)| d.key.name.as_ref() == "x")
+        .map(|(i, d)| (i, d.key.scope.clone()))
+        .collect();
+    assert_eq!(x_decls.len(), 2, "two distinct local x bindings");
+    assert_ne!(x_decls[0].1, x_decls[1].1, "distinct method scopes for x");
+    let method_bodies: Vec<_> = l.bodies.iter().filter(|b| b.owner.is_some()).collect();
+    assert_eq!(method_bodies.len(), 2);
+
+    // Follow copies: outer's db.sink(x) receives outer's parameter doc;
+    // inner's db.sink(x) receives the literal 0.
+    let outer_call = method_bodies[0]
+        .ir
+        .blocks()
+        .iter()
+        .flat_map(|b| b.instrs())
+        .find_map(|i| match i {
+            Instr::Call { args, .. } => Some(args.clone()),
+            _ => None,
+        })
+        .expect("outer should lower db.sink(x)");
+    assert_eq!(outer_call.len(), 1);
+    assert_eq!(
+        follow_operand(&method_bodies[0].ir, outer_call[0].clone()),
+        veryn_core::ir::Operand::Local(method_bodies[0].ir.params()[1]),
+        "outer db.sink(x) should resolve through copies to outer's param doc"
+    );
+
+    let inner_call = method_bodies[1]
+        .ir
+        .blocks()
+        .iter()
+        .flat_map(|b| b.instrs())
+        .find_map(|i| match i {
+            Instr::Call { args, .. } => Some(args.clone()),
+            _ => None,
+        })
+        .expect("inner should lower db.sink(x)");
+    assert_eq!(inner_call.len(), 1);
+    assert_eq!(
+        follow_operand(&method_bodies[1].ir, inner_call[0].clone()),
+        veryn_core::ir::Operand::Const(veryn_core::ir::ConstValue::Num("0".into())),
+        "inner db.sink(x) should resolve through copies to literal 0"
+    );
+
+    // An assignment inside `if` that is read after the `if` is refused with one exact gap at `x`
+    // and no committed call. The same call inside the branch is clean and receives `doc`.
+    let after_if = "def f(db, doc, c)\n  if c\n    x = doc\n  end\n  db.sink(x)\nend\n";
+    let l_after = lowered(after_if);
+    assert_eq!(exact_gaps(&l_after), vec![(Some(0), 53..54, "identifier")]);
+    assert_eq!(&after_if[53..54], "x");
+    assert!(l_after.sites.iter().all(Option::is_none));
+    assert!(
+        l_after
+            .bodies
+            .iter()
+            .flat_map(|b| b.ir.blocks())
+            .flat_map(|b| b.instrs())
+            .all(|i| !matches!(i, Instr::Call { .. }))
+    );
+
+    let inside_if = "def f(db, doc, c)\n  if c\n    x = doc\n    db.sink(x)\n  end\nend\n";
+    let l_inside = lowered(inside_if);
+    assert!(
+        l_inside.gaps.is_empty(),
+        "inside_if gaps: {:?}",
+        l_inside.gaps
+    );
+    assert_eq!(
+        l_inside.sites.iter().filter(|s| s.is_some()).count(),
+        1,
+        "inside_if should commit one call"
+    );
+    let inside_body = l_inside
+        .bodies
+        .iter()
+        .find(|b| b.owner.is_some())
+        .expect("method body");
+    let inside_call = inside_body
+        .ir
+        .blocks()
+        .iter()
+        .flat_map(|b| b.instrs())
+        .find_map(|i| match i {
+            Instr::Call { args, .. } => Some(args.clone()),
+            _ => None,
+        })
+        .expect("inside_if should lower db.sink(x)");
+    assert_eq!(
+        follow_operand(&inside_body.ir, inside_call[0].clone()),
+        veryn_core::ir::Operand::Local(inside_body.ir.params()[1]),
+        "inside_if db.sink(x) should resolve to param doc"
+    );
+}
+
+#[test]
+fn wave1_ruby_reassignment() {
+    let src = "\
+def f(db, doc, draft)
+  target = doc
+  db.sink(target)
+  target = draft
+  db.sink(target)
+end
+";
+    let m = mapped(src);
+    assert!(
+        m.complete && m.unsupported.is_empty(),
+        "unexpected unsupported: {:?}",
+        m.unsupported
+    );
+    let assigns: Vec<(&str, &str)> = m
+        .operations
+        .iter()
+        .enumerate()
+        .filter(|(_, o)| o.kind == Kind::Assign)
+        .map(|(idx, _)| {
+            let lhs = m
+                .operations
+                .iter()
+                .find(|c| c.parent == Some(idx) && c.role == Role::Target)
+                .unwrap();
+            let rhs = m
+                .operations
+                .iter()
+                .find(|c| c.parent == Some(idx) && c.role == Role::Value)
+                .unwrap();
+            (&src[lhs.span.clone()], &src[rhs.span.clone()])
+        })
+        .collect();
+    assert_eq!(assigns, vec![("target", "doc"), ("target", "draft")]);
+    let l = lowered(src);
+    let target_decls: Vec<_> = l
+        .inventory
+        .lexical
+        .declarations
+        .iter()
+        .filter(|d| d.key.name.as_ref() == "target")
+        .collect();
+    assert_eq!(
+        target_decls.len(),
+        2,
+        "two assignment declarations for target"
+    );
+    assert!(
+        target_decls
+            .iter()
+            .all(|d| d.invalid == Some(veryn_lang::shared::scope::Reason::Conflict)),
+        "expected Conflict on Ruby local reassignment: {target_decls:?}"
+    );
+    // Reassignment in one scope is not lowered for Ruby yet: one exact gap at the first `target`
+    // and no committed call.
+    assert_eq!(exact_gaps(&l), vec![(Some(0), 24..30, "identifier")]);
+    assert_eq!(&src[24..30], "target");
+    assert!(l.sites.iter().all(Option::is_none), "sites: {:?}", l.sites);
+    assert!(
+        l.bodies
+            .iter()
+            .flat_map(|b| b.ir.blocks())
+            .flat_map(|b| b.instrs())
+            .all(|i| !matches!(i, Instr::Call { .. }))
+    );
+}
+
+#[test]
+fn wave1_ruby_unsupported() {
+    // Clean control: receiver-bearing call with integer literal commits one call and no gaps.
+    let clean = "def f(db)\n  db.sink(1)\nend\n";
+    let l_clean = lowered(clean);
+    assert!(
+        l_clean.gaps.is_empty(),
+        "clean control gaps: {:?}",
+        l_clean.gaps
+    );
+    assert_eq!(
+        l_clean.sites.iter().filter(|s| s.is_some()).count(),
+        1,
+        "clean control should commit one call"
+    );
+
+    // Calls with a receiver isolate each unsupported argument (`symbol`, `array`, `heredoc`).
+    // `receiverless_call` pins the refusal of a call without a receiver.
+    for (label, src, expected_gaps, expect_incomplete) in [
+        (
+            "symbol",
+            "def f(db)\n  db.sink(:id)\nend\n",
+            vec![(Some(0), 20..23, "simple_symbol")],
+            true,
+        ),
+        (
+            "array",
+            "def f(db, a, b)\n  db.sink([a, *b])\nend\n",
+            vec![(Some(0), 26..27, "[")],
+            true,
+        ),
+        (
+            "heredoc",
+            "def f(db)\n  db.sink(<<~T)\n    body\n  T\nend\n",
+            vec![(Some(0), 20..24, "heredoc_beginning")],
+            true,
+        ),
+        (
+            "receiverless_call",
+            "def f(db)\n  sink(1)\nend\n",
+            vec![(Some(0), 12..19, "call")],
+            false,
+        ),
+    ] {
+        let m = mapped(src);
+        assert_eq!(!m.complete, expect_incomplete, "{label}: mapped.complete");
+        if expect_incomplete {
+            assert!(
+                m.unsupported
+                    .iter()
+                    .any(|u| u.cause == UnknownCause::UnsupportedConstruct),
+                "{label}: expected UnsupportedConstruct diagnostic, got {:?}",
+                m.unsupported
+            );
+        }
+        let l = lowered(src);
+        assert_eq!(exact_gaps(&l), expected_gaps, "{label}: exact gap pin");
+        assert!(
+            l.sites.iter().all(Option::is_none),
+            "{label}: expected no committed site, got {:?}",
+            l.sites
+        );
+        assert!(
+            l.bodies
+                .iter()
+                .flat_map(|b| b.ir.blocks())
+                .flat_map(|b| b.instrs())
+                .all(|i| !matches!(i, Instr::Call { .. })),
+            "{label}: expected no committed Instr::Call"
+        );
+    }
+}
