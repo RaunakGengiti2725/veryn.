@@ -1,0 +1,692 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "description": "Identifies the document format.",
+      "const": "veryn.diff/0"
+    },
+    "comparison": {
+      "description": "Describes the scope of the comparison.",
+      "const": "two cold analyses; not a relational proof"
+    },
+    "comparable": {
+      "description": "Indicates whether both analyses can be compared.",
+      "type": "boolean"
+    },
+    "complete": {
+      "description": "Indicates whether both sides have complete coverage.",
+      "type": "boolean"
+    },
+    "policy_changed": {
+      "description": "Indicates whether the policies differ.",
+      "type": "boolean"
+    },
+    "policy_attention": {
+      "description": "Indicates whether a policy change needs attention.",
+      "type": "boolean"
+    },
+    "attention": {
+      "description": "Counts entries that need attention.",
+      "type": "integer",
+      "minimum": 0
+    },
+    "counts": {
+      "description": "Counts entries in each change class.",
+      "$ref": "#/$defs/Counts"
+    },
+    "base": {
+      "description": "Summarizes the baseline analysis.",
+      "$ref": "#/$defs/Side"
+    },
+    "head": {
+      "description": "Summarizes the candidate analysis.",
+      "$ref": "#/$defs/Side"
+    },
+    "entries": {
+      "description": "Lists the compared obligations.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Entry"
+      }
+    }
+  },
+  "required": [
+    "schema",
+    "comparison",
+    "comparable",
+    "complete",
+    "policy_changed",
+    "policy_attention",
+    "attention",
+    "counts",
+    "base",
+    "head",
+    "entries"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "Class": {
+      "enum": [
+        "removed",
+        "added",
+        "lost",
+        "gained",
+        "new_unknown",
+        "changed",
+        "unchanged"
+      ]
+    },
+    "FunctionKey": {
+      "type": "object",
+      "properties": {
+        "repo_path": {
+          "description": "Gives the repository-relative file path.",
+          "type": "string"
+        },
+        "qualified_symbol": {
+          "description": "Names the symbol in its enclosing context.",
+          "type": "string"
+        },
+        "disambiguator": {
+          "description": "Distinguishes symbols with the same name and path.",
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "repo_path",
+        "qualified_symbol",
+        "disambiguator"
+      ],
+      "additionalProperties": false
+    },
+    "UnknownCause": {
+      "enum": [
+        "BudgetExceeded",
+        "ContextUnsupported",
+        "DepthCap",
+        "DynamicCall",
+        "FrontendPanic",
+        "GuardActionMismatch",
+        "InterproceduralNotSupported",
+        "JoinApproximation",
+        "MayMutation",
+        "OpaqueCall",
+        "ParseError",
+        "PromiseChain",
+        "SkippedFile",
+        "Timeout",
+        "UnboundResource",
+        "UnmodeledDecorator",
+        "UnresolvedSql",
+        "UnsupportedConstruct",
+        "UnsupportedResolution",
+        "UnsupportedSql"
+      ]
+    },
+    "Counts": {
+      "type": "object",
+      "properties": {
+        "removed": {
+          "description": "Counts entries classified as removed.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "added": {
+          "description": "Counts entries classified as added.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "lost": {
+          "description": "Counts entries classified as lost.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "gained": {
+          "description": "Counts entries classified as gained.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "new_unknown": {
+          "description": "Counts entries classified as new_unknown.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "changed": {
+          "description": "Counts entries classified as changed.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "unchanged": {
+          "description": "Counts entries classified as unchanged.",
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "removed",
+        "added",
+        "lost",
+        "gained",
+        "new_unknown",
+        "changed",
+        "unchanged"
+      ],
+      "additionalProperties": false
+    },
+    "Requirement": {
+      "type": "object",
+      "properties": {
+        "pred": {
+          "description": "Names the required predicate.",
+          "type": "string"
+        },
+        "principal": {
+          "description": "Displays the current principal value when available.",
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "action": {
+          "description": "Names the operation the requirement concerns.",
+          "type": "string"
+        },
+        "resource": {
+          "description": "Displays the current resource value when available.",
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "pred",
+        "principal",
+        "action",
+        "resource"
+      ],
+      "additionalProperties": false
+    },
+    "State": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "description": "Names the state on this side of the comparison.",
+              "enum": [
+                "Unknown"
+              ]
+            },
+            "causes": {
+              "description": "Lists the causes for an unknown state.",
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/UnknownCause"
+              }
+            },
+            "at": {
+              "description": "Gives the source location as path, one-based line and one-based UTF-8 byte column.",
+              "type": "string"
+            },
+            "missing": {
+              "description": "Lists the missing facts for a static candidate.",
+              "const": []
+            },
+            "slice": {
+              "description": "Identifies the root function of the analysis slice when available.",
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/FunctionKey"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "state",
+            "causes",
+            "at",
+            "missing",
+            "slice"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "description": "Names the state on this side of the comparison.",
+              "enum": [
+                "StaticCandidate"
+              ]
+            },
+            "causes": {
+              "description": "Lists the causes for an unknown state.",
+              "const": []
+            },
+            "at": {
+              "description": "Gives the source location as path, one-based line and one-based UTF-8 byte column.",
+              "type": "string"
+            },
+            "missing": {
+              "description": "Lists the missing facts for a static candidate.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "slice": {
+              "description": "Identifies the root function of the analysis slice when available.",
+              "$ref": "#/$defs/FunctionKey"
+            }
+          },
+          "required": [
+            "state",
+            "causes",
+            "at",
+            "missing",
+            "slice"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "description": "Names the state on this side of the comparison.",
+              "enum": [
+                "ReproducedRegression",
+                "ReproducedViolation",
+                "EstablishedUnderModel",
+                "BoundedCheckCompleted",
+                "Unresolved",
+                "Conflict"
+              ]
+            },
+            "causes": {
+              "description": "Lists the causes for an unknown state.",
+              "const": []
+            },
+            "at": {
+              "description": "Gives the source location as path, one-based line and one-based UTF-8 byte column.",
+              "type": "string"
+            },
+            "missing": {
+              "description": "Lists the missing facts for a static candidate.",
+              "const": []
+            },
+            "slice": {
+              "description": "Identifies the root function of the analysis slice when available.",
+              "$ref": "#/$defs/FunctionKey"
+            }
+          },
+          "required": [
+            "state",
+            "causes",
+            "at",
+            "missing",
+            "slice"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "Entry": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "description": "Identifies the obligation.",
+              "type": "string"
+            },
+            "class": {
+              "description": "Classifies the change to this obligation.",
+              "$ref": "#/$defs/Class"
+            },
+            "requirement": {
+              "description": "This object records the requirement for a matched obligation.",
+              "$ref": "#/$defs/Requirement"
+            },
+            "base": {
+              "description": "Gives the baseline state or null for a new entry.",
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/State"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "head": {
+              "description": "Gives the candidate state or null for a removed entry.",
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/State"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "attention": {
+              "description": "Indicates whether the entry needs attention.",
+              "type": "boolean"
+            },
+            "callee_hint": {
+              "description": "Gives a name hint for the call, not a guarantee of its runtime target.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "class",
+            "requirement",
+            "base",
+            "head",
+            "attention",
+            "callee_hint"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "description": "Identifies the obligation.",
+              "type": "string"
+            },
+            "class": {
+              "description": "Classifies the change to this obligation.",
+              "$ref": "#/$defs/Class"
+            },
+            "requirement": {
+              "description": "Only an unmatched shared sink lacks a requirement; the document cannot establish whether the analysis matched the sink.",
+              "type": "null"
+            },
+            "base": {
+              "description": "The unmatched sink has an Unknown state on this side.",
+              "$ref": "#/$defs/UnmatchedState"
+            },
+            "head": {
+              "description": "The unmatched sink has an Unknown state on this side.",
+              "$ref": "#/$defs/UnmatchedState"
+            },
+            "attention": {
+              "description": "Indicates whether the entry needs attention.",
+              "type": "boolean"
+            },
+            "callee_hint": {
+              "description": "Gives a name hint for the call, not a guarantee of its runtime target.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "class",
+            "requirement",
+            "base",
+            "head",
+            "attention",
+            "callee_hint"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "description": "Identifies the obligation.",
+              "type": "string"
+            },
+            "class": {
+              "description": "Classifies the change to this obligation.",
+              "$ref": "#/$defs/Class"
+            },
+            "requirement": {
+              "description": "Only an unmatched shared sink lacks a requirement; the document cannot establish whether the analysis matched the sink.",
+              "type": "null"
+            },
+            "base": {
+              "description": "The unmatched sink has an Unknown state on this side.",
+              "$ref": "#/$defs/UnmatchedState"
+            },
+            "head": {
+              "description": "The sink is absent on this side.",
+              "type": "null"
+            },
+            "attention": {
+              "description": "Indicates whether the entry needs attention.",
+              "type": "boolean"
+            },
+            "callee_hint": {
+              "description": "Gives a name hint for the call, not a guarantee of its runtime target.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "class",
+            "requirement",
+            "base",
+            "head",
+            "attention",
+            "callee_hint"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "description": "Identifies the obligation.",
+              "type": "string"
+            },
+            "class": {
+              "description": "Classifies the change to this obligation.",
+              "$ref": "#/$defs/Class"
+            },
+            "requirement": {
+              "description": "Only an unmatched shared sink lacks a requirement; the document cannot establish whether the analysis matched the sink.",
+              "type": "null"
+            },
+            "base": {
+              "description": "The sink is absent on this side.",
+              "type": "null"
+            },
+            "head": {
+              "description": "The unmatched sink has an Unknown state on this side.",
+              "$ref": "#/$defs/UnmatchedState"
+            },
+            "attention": {
+              "description": "Indicates whether the entry needs attention.",
+              "type": "boolean"
+            },
+            "callee_hint": {
+              "description": "Gives a name hint for the call, not a guarantee of its runtime target.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "class",
+            "requirement",
+            "base",
+            "head",
+            "attention",
+            "callee_hint"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "Side": {
+      "type": "object",
+      "properties": {
+        "project_digest": {
+          "description": "Identifies the captured project.",
+          "type": "string"
+        },
+        "policy_present": {
+          "description": "Indicates whether the project provides a policy.",
+          "type": "boolean"
+        },
+        "policy_digest": {
+          "description": "Identifies the policy file when present.",
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "policy_version": {
+          "description": "Identifies the policy model by digest.",
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "snapshot": {
+          "description": "Identifies the captured input by digest when available.",
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "deep_analysis": {
+          "description": "Reports whether deep analysis ran.",
+          "type": "boolean"
+        },
+        "complete": {
+          "description": "Indicates whether coverage is complete on this side.",
+          "type": "boolean"
+        },
+        "incomplete": {
+          "description": "Lists reasons the analysis is incomplete.",
+          "type": "array",
+          "items": {
+            "enum": [
+              "analysis_unknowns",
+              "duplicate_obligation_id",
+              "dynamic_calls",
+              "enumeration_incomplete",
+              "file_causes",
+              "file_enumeration_incomplete",
+              "files_not_indexed",
+              "functions_not_complete",
+              "lower_bound",
+              "no_deep_analysis",
+              "no_policy",
+              "parse_error",
+              "shared_route_failure",
+              "skipped_files",
+              "syntax_sinks",
+              "unanalyzed_sink_sites",
+              "unknown_functions",
+              "unmatched_calls",
+              "unmodeled_sinks"
+            ]
+          }
+        },
+        "obligations": {
+          "description": "Counts obligations.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "syntax_sinks": {
+          "description": "Counts syntax observations of sinks.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "sink_sites": {
+          "description": "Counts sink sites.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "unanalyzed_sink_sites": {
+          "description": "Counts sink sites without a resolved analysis.",
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "project_digest",
+        "policy_present",
+        "policy_digest",
+        "policy_version",
+        "snapshot",
+        "deep_analysis",
+        "complete",
+        "incomplete",
+        "obligations",
+        "syntax_sinks",
+        "sink_sites",
+        "unanalyzed_sink_sites"
+      ],
+      "additionalProperties": false
+    },
+    "UnmatchedState": {
+      "type": "object",
+      "properties": {
+        "state": {
+          "description": "Names the state on this side of the comparison.",
+          "enum": [
+            "Unknown"
+          ]
+        },
+        "causes": {
+          "description": "Lists the causes for an unknown state.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/UnknownCause"
+          }
+        },
+        "at": {
+          "description": "Gives the source location as path, one-based line and one-based UTF-8 byte column.",
+          "type": "string"
+        },
+        "missing": {
+          "description": "Lists the missing facts for a static candidate.",
+          "const": []
+        },
+        "slice": {
+          "description": "An unmatched sink has no slice root.",
+          "type": "null"
+        }
+      },
+      "required": [
+        "state",
+        "causes",
+        "at",
+        "missing",
+        "slice"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

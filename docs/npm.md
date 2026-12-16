@@ -2,7 +2,7 @@
 
 All five packages are private and unpublished. Their names are placeholders
 pending registry and trademark checks. The platform directories contain
-manifests, not release binaries. To run veryn. today, [build it from source](install.md).
+manifests, not release binaries. To run veryn. today, [build it from source](install.md#install-with-cargo).
 
 ## How the launcher selects a binary
 
