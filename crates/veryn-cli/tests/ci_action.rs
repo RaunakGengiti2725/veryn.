@@ -264,6 +264,204 @@ fn action_rejects_latest_and_glob_versions() {
     );
 }
 
+const ACTION_EXAMPLES: [(&str, &str, &str, &str); 2] = [
+    ("action/action.yml", "docs/ci.md", "action", "v0.1.0"),
+    (
+        "action/comment/action.yml",
+        "action/README.md",
+        "action/comment",
+        "<release-tag>",
+    ),
+];
+
+// Pair top-level fences before selecting the workflow. An unsupported fence
+// could hide another example, so accept only the guide's YAML and owner rules.
+fn example_workflow<'a>(lines: &'a [&'a str]) -> Result<&'a [&'a str], &'static str> {
+    if lines
+        .iter()
+        .any(|line| line.contains("<!--") || line.trim_start().starts_with('<'))
+    {
+        return Err("html");
+    }
+    // Include quoted or list-prefixed fences here so the exact match below rejects them.
+    let mut fences = lines
+        .iter()
+        .enumerate()
+        .filter(|(_, line)| line.contains("```") || line.contains("~~~"));
+    let mut workflow = None;
+    while let Some((start, opener)) = fences.next() {
+        let Some((end, &"```")) = fences.next() else {
+            return Err("fence");
+        };
+        match *opener {
+            "```yaml" if workflow.is_none() => workflow = Some(&lines[start + 1..end]),
+            "```text" => (),
+            _ => return Err("fence"),
+        }
+    }
+    workflow.ok_or("fence")
+}
+
+// Match only the literal input and workflow layouts used in these two examples.
+fn check_action_example(
+    manifest: &str,
+    doc: &str,
+    path: &str,
+    version: &str,
+) -> Result<(), &'static str> {
+    let manifest = manifest.replace("\r\n", "\n");
+    let inputs = manifest
+        .split_once("\ninputs:\n")
+        .and_then(|(_, rest)| rest.split_once("\nruns:\n"))
+        .ok_or("inputs")?
+        .0;
+    let mut entries = inputs.split("\n  repository:\n").skip(1);
+    let mut defaults = entries
+        .next()
+        .ok_or("repository")?
+        .lines()
+        .take_while(|line| line.starts_with("    "))
+        .filter_map(|line| line.strip_prefix("    default: "));
+    let repository = defaults.next().ok_or("default")?;
+    if repository != "RaunakGengiti2725/veryn."
+        || defaults.next().is_some()
+        || entries.next().is_some()
+    {
+        return Err("default");
+    }
+
+    let lines: Vec<_> = doc.lines().collect();
+    let workflow = example_workflow(&lines)?;
+    let start = workflow
+        .iter()
+        .position(|line| *line == "    steps:")
+        .ok_or("steps")?;
+    let mut selected = None;
+    for step in workflow[start + 1..].chunk_by(|_, next| !next.starts_with("      - ")) {
+        let target = step[0].strip_prefix("      - uses: ").ok_or("step")?;
+        if target.starts_with("actions/checkout@") {
+            continue;
+        }
+        if selected.replace((target, step)).is_some() {
+            return Err("duplicate step");
+        }
+    }
+    let (target, step) = selected.ok_or("step")?;
+    if target != format!("{repository}/{path}@<commit-sha>") {
+        return Err("uses");
+    }
+    if step.get(1) != Some(&"        with:") {
+        return Err("with");
+    }
+    let mut versions = Vec::new();
+    for line in &step[2..] {
+        let field = line.strip_prefix("          ").ok_or("input")?;
+        if let Some(value) = field.strip_prefix("version: ") {
+            versions.push(value);
+        }
+    }
+    if versions != [version] {
+        return Err("version");
+    }
+    Ok(())
+}
+
+#[test]
+fn action_repository_examples_match_defaults() {
+    for (manifest, doc, path, version) in ACTION_EXAMPLES {
+        let (manifest, doc) = (read(manifest), read(doc));
+        assert_eq!(check_action_example(&manifest, &doc, path, version), Ok(()));
+        assert_eq!(
+            check_action_example(
+                &manifest.replace('\n', "\r\n"),
+                &doc.replace('\n', "\r\n"),
+                path,
+                version,
+            ),
+            Ok(())
+        );
+    }
+}
+
+#[test]
+fn action_repository_examples_reject_drift() {
+    for (manifest, doc, path, version) in ACTION_EXAMPLES {
+        let (manifest, doc) = (read(manifest), read(doc));
+        let other = if path == "action" {
+            "action/comment"
+        } else {
+            "action"
+        };
+        let uses = format!("RaunakGengiti2725/veryn./{path}@<commit-sha>");
+        let input = format!("          version: {version}\n");
+        let changed = manifest.replace(
+            "default: RaunakGengiti2725/veryn.",
+            "default: RaunakGengiti2725/veryn",
+        );
+        assert_eq!(
+            check_action_example(&changed, &doc, path, version),
+            Err("default")
+        );
+
+        let checkout =
+            format!("    steps:\n      - uses: actions/checkout@v6\n        with:\n{input}");
+        let moved = doc
+            .replace(&input, "")
+            .replacen("    steps:\n", &checkout, 1);
+        let trimmed = doc.replace(&uses, &uses.replace("veryn.", "veryn"));
+        let swapped = doc.replace(&uses, &uses.replace(path, other));
+        let release = doc.replace(&uses, &uses.replace("<commit-sha>", version));
+        let extra = format!(
+            "      - uses: RaunakGengiti2725/veryn./{path}@other\n        with:\n{input}```"
+        );
+        let lines: Vec<_> = trimmed.lines().collect();
+        let conflict = example_workflow(&lines).unwrap().join("\n");
+        let quoted = conflict.replace('\n', "\n> ");
+        let commented =
+            doc.replacen("```yaml\n", "<!--\n```yaml\n", 1)
+                .replacen("\n```\n", "\n```\n-->\n", 1);
+        for (open, close) in [
+            ("```yaml", "```"),
+            ("```yml", "```"),
+            ("````yaml", "````"),
+            ("~~~yaml", "~~~"),
+        ] {
+            let duplicate = format!("{doc}\n{open}\n{conflict}\n{close}");
+            assert_eq!(
+                check_action_example(&manifest, &duplicate, path, version),
+                Err("fence"),
+                "{path}: {open}"
+            );
+        }
+        for (case, edited, reason) in [
+            ("period", trimmed, "uses"),
+            ("directory", swapped, "uses"),
+            ("release ref", release, "uses"),
+            ("checkout version", moved, "version"),
+            (
+                "duplicate step",
+                doc.replacen("\n```\n", &format!("\n{extra}\n"), 1),
+                "duplicate step",
+            ),
+            ("hidden", format!("````text\n{doc}\n````"), "fence"),
+            ("commented", commented, "html"),
+            (
+                "quoted",
+                format!("{doc}\n> ```yaml\n> {quoted}\n> ```"),
+                "fence",
+            ),
+            ("missing close", doc.replacen("\n```\n", "\n", 1), "fence"),
+        ] {
+            let decoy = format!("      - uses: {uses}\n        with:\n{input}\n{edited}");
+            assert_eq!(
+                check_action_example(&manifest, &decoy, path, version),
+                Err(reason),
+                "{path}: {case}"
+            );
+        }
+    }
+}
+
 #[test]
 fn ci_doc_covers_codeowners_and_gaps() {
     let doc = read("docs/ci.md");
