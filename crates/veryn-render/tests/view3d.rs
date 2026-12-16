@@ -1522,3 +1522,68 @@ fn view3d_help_rejects_drift() {
         assert!(!has_keyboard_help(&page.replacen(original, changed, 1)));
     }
 }
+
+fn node_labels_agree(page: &str) -> bool {
+    let Some((_, aside)) = page.split_once("<aside>") else {
+        return false;
+    };
+    let Some((aside, _)) = aside.split_once("</aside>") else {
+        return false;
+    };
+    let Some((_, previous)) = aside.split_once(r#"<button id="prev" "#) else {
+        return false;
+    };
+    let Some((attributes, content)) = previous.split_once('>') else {
+        return false;
+    };
+    page.matches(r#"id="prev""#).count() == 1
+        && page.matches(r#"id="next""#).count() == 1
+        && attributes == r#"aria-label="Previous node""#
+        && content.starts_with("Previous node</button>")
+        && content.contains(r#"<button id="next">Next node</button>"#)
+}
+
+#[test]
+fn view3d_node_labels_agree() {
+    let after = parsed(&sample());
+    let before = parsed(&sample()[..2]);
+    for page in [html(&after, None), html(&after, Some(&before))] {
+        assert!(node_labels_agree(&page));
+    }
+}
+
+#[test]
+fn view3d_node_labels_reject_drift() {
+    let page = html(&parsed(&sample()), None);
+    assert!(node_labels_agree(&page));
+    let previous = r#"<button id="prev" aria-label="Previous node">Previous node</button>"#;
+    let swapped = page
+        .replacen(r#"id="prev""#, r#"id="temp""#, 1)
+        .replacen(r#"id="next""#, r#"id="prev""#, 1)
+        .replacen(r#"id="temp""#, r#"id="next""#, 1);
+    for (case, changed) in [
+        (
+            "old visible label",
+            page.replacen(">Previous node<", ">Back<", 1),
+        ),
+        (
+            "wrong accessible name",
+            page.replacen(r#"aria-label="Previous node""#, r#"aria-label="Back""#, 1),
+        ),
+        ("swapped IDs", swapped),
+        (
+            "duplicate previous",
+            page.replacen(previous, &previous.repeat(2), 1),
+        ),
+        (
+            "label outside button",
+            page.replacen(
+                ">Previous node</button>",
+                "></button><span>Previous node</span>",
+                1,
+            ),
+        ),
+    ] {
+        assert!(!node_labels_agree(&changed), "{case}");
+    }
+}
