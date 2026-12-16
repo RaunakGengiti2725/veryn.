@@ -3,10 +3,11 @@
 //! non-comment child under call_expression or selector_expression, so it has
 //! no fieldless-operand test. It also hosts the wave-1 baseline digest test.
 
+use std::collections::BTreeMap;
 use veryn_core::{
     evidence::UnknownCause,
     id::{ContentDigest, RepoPath},
-    ir::Instr,
+    ir::{Instr, Operand, Point},
 };
 use veryn_lang::{
     shared::{
@@ -397,5 +398,120 @@ fn go_baseline_digests_unchanged() {
             expected,
             "{g:?}"
         );
+    }
+}
+
+// Resolve each copied argument before any later assignment can change its source.
+fn call_parameters(l: &Lowered) -> Vec<Vec<usize>> {
+    assert!(l.gaps.is_empty(), "{:?}", l.gaps);
+    let ir = &l.bodies.iter().find(|b| b.owner == Some(0)).unwrap().ir;
+    assert_eq!(ir.blocks().len(), 1);
+    assert_eq!(ir.params().len(), 2);
+    let mut values: BTreeMap<_, _> = ir.params().iter().copied().zip(0..).collect();
+    let mut calls = Vec::new();
+    for instr in ir.blocks()[0].instrs() {
+        match instr {
+            Instr::Assign {
+                dst,
+                src: Operand::Local(src),
+            } => {
+                values.insert(*dst, values[src]);
+            }
+            Instr::Call { args, .. } => calls.push(
+                args.iter()
+                    .map(|arg| {
+                        let Operand::Local(id) = arg else {
+                            panic!("{arg:?}")
+                        };
+                        values[id]
+                    })
+                    .collect(),
+            ),
+            _ => panic!("unexpected instruction: {instr:?}"),
+        }
+    }
+    assert_eq!(calls.len(), l.sites.len());
+    assert!(l.sites.iter().all(Option::is_some));
+    calls
+}
+
+#[test]
+fn wave1_go_direct_call() {
+    for (first, second, order) in [("left", "right", [0, 1]), ("right", "left", [1, 0])] {
+        let call = format!("pair({first}, {second})");
+        let src = format!("package p\nfunc run(left, right T) {{ {call} }}");
+        let l = lowered(&src);
+        assert_eq!(call_parameters(&l), [order]);
+        let (body, point) = l.sites[0].unwrap();
+        let body = &l.bodies[body];
+        let ops = &l.inventory.mapped.operations;
+        let op = &ops[body.locations[&Point::Instr(point)].operation];
+        assert_eq!(&src[op.span.clone()], call);
+        let args: Vec<_> = ops
+            .iter()
+            .filter(|op| op.role == Role::Argument)
+            .map(|op| &src[op.span.clone()])
+            .collect();
+        assert_eq!(args, [first, second]);
+    }
+}
+
+fn refused_at(src: &str, syntax: &str, marker: &str) {
+    let l = lowered(src);
+    let pins = gap_pins(&l);
+    let [(Some(0), _, node)] = pins.as_slice() else {
+        panic!("{src}: {pins:?}");
+    };
+    assert_eq!(*node, syntax, "{src}");
+    assert_eq!(
+        l.gaps[0].location.offset,
+        src.find(marker).unwrap(),
+        "{src}"
+    );
+    no_committed_call(&l, src);
+}
+
+#[test]
+fn wave1_go_reassignment() {
+    for (old, new, order) in [("a", "b", [[0], [1]]), ("b", "a", [[1], [0]])] {
+        let control = format!("package p\nfunc run(a, b T) {{ take({old}); take({new}) }}");
+        assert_eq!(call_parameters(&lowered(&control)), order);
+        // Scope resolution treats even a one-name expression_list target as
+        // an unknown write, so it rejects the body including the earlier call.
+        let src =
+            format!("package p\nfunc run(a, b T) {{ take({old}); {old} = {new}; take({old}) }}");
+        refused_at(&src, "call_expression", "take(");
+        let write = format!("{old} = {new}");
+        let src = format!("package p\nfunc run(a, b T) {{ {write}; take({old}) }}");
+        refused_at(&src, "expression_list", &write);
+    }
+}
+
+#[test]
+fn wave1_go_nested_scope() {
+    for (first, second) in [("a", "b"), ("b", "a")] {
+        for stmt in [
+            format!("{{ x := {first}; take(x) }}"),
+            format!("{{ x := {first} }}; take(x)"),
+            format!("{{ x := {first}; take(x) }}; {{ x := {second}; take(x) }}"),
+        ] {
+            let src = format!("package p\nfunc run(a, b T) {{ {stmt} }}");
+            refused_at(&src, ":=", ":=");
+        }
+    }
+}
+
+#[test]
+fn wave1_go_unsupported() {
+    for (params, stmt) in [
+        ("xs T", "f(xs...)"),
+        ("a, b, x, y T", "x, y = a, b; take(x)"),
+        ("a, b T", "a += b; take(a)"),
+        ("a, b T", "take(nil)"),
+    ] {
+        let src = format!("package p\nfunc run({params}) {{ {stmt} }}");
+        let l = lowered(&src);
+        assert!(!gap_pins(&l).is_empty(), "{src}");
+        no_committed_call(&l, &src);
     }
 }
