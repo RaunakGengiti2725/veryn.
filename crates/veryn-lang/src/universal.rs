@@ -21,9 +21,35 @@ pub const MAX_PROGRESS_CHECKS: usize = 100_000;
 /// Bound the aggregate cost of duplicating paths and qualified names.
 pub const MAX_KEY_BYTES: usize = 8 * 1024 * 1024;
 
+/// A physical position in the original source buffer.
+///
+/// In this Ruby example, `é😀` occupies six bytes and `ab` occupies two.
+/// The observed call starts four bytes farther along the UTF-8 line.
+///
+/// ```
+/// use veryn_core::id::RepoPath;
+/// use veryn_lang::universal::{Grammar, index};
+///
+/// let path = RepoPath::new("palette.rb").unwrap();
+/// for label in ["é😀", "ab"] {
+///     let prefix = format!("  label = \"{label}\"; ");
+///     let source = format!("def draw\n{prefix}paint(7)\nend\n");
+///     let syntax = index(Grammar::Ruby, &path, source.as_bytes()).unwrap();
+///     let call = &syntax.calls[0];
+///     assert_eq!(&source.as_bytes()[call.span.clone()], b"paint(7)");
+///     assert_eq!(call.location.offset, source.find("paint(7)").unwrap());
+///     assert_eq!(call.location.line, 2);
+///     assert_eq!(call.location.column, prefix.len() + 1);
+///     if !label.is_ascii() {
+///         assert_ne!(call.location.column, prefix.chars().count() + 1);
+///     }
+/// }
+/// ```
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Location {
+    /// Zero-based byte offset from the start of the original buffer.
     pub offset: usize,
+    /// One-based physical line number.
     pub line: usize,
     /// One-based UTF-8 byte column.
     pub column: usize,
