@@ -1,0 +1,284 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "route",
+    "client",
+    "link",
+    "unmatched",
+    "coverage"
+  ],
+  "properties": {
+    "schema": {
+      "description": "This identifier names the document format and version.",
+      "const": "veryn.links/0"
+    },
+    "route": {
+      "description": "There is one registration per method.",
+      "type": "array",
+      "items": {
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "method",
+              "path",
+              "handler",
+              "at",
+              "status",
+              "cause"
+            ],
+            "properties": {
+              "method": {
+                "description": "The method must agree unless the route accepts ANY.",
+                "type": "string"
+              },
+              "path": {
+                "description": "This is the normalized path or an empty string if undetermined.",
+                "type": "string"
+              },
+              "handler": {
+                "description": "The handler is empty unless it has a plain identifier.",
+                "type": "string"
+              },
+              "at": {
+                "description": "The location gives the relative path, line and byte column, starting at one.",
+                "type": "string"
+              },
+              "status": {
+                "description": "Only static observations participate in matching.",
+                "enum": [
+                  "static"
+                ]
+              },
+              "cause": {
+                "description": "A static record has an empty cause.",
+                "enum": [
+                  ""
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "method",
+              "path",
+              "handler",
+              "at",
+              "status",
+              "cause"
+            ],
+            "properties": {
+              "method": {
+                "description": "The method must agree unless the route accepts ANY.",
+                "type": "string"
+              },
+              "path": {
+                "description": "This is the normalized path or an empty string if undetermined.",
+                "type": "string"
+              },
+              "handler": {
+                "description": "The handler is empty unless it has a plain identifier.",
+                "type": "string"
+              },
+              "at": {
+                "description": "The location gives the relative path, line and byte column, starting at one.",
+                "type": "string"
+              },
+              "status": {
+                "description": "Only static observations participate in matching.",
+                "enum": [
+                  "unknown"
+                ]
+              },
+              "cause": {
+                "description": "A static record has an empty cause.",
+                "enum": [
+                  "DynamicMethod",
+                  "DynamicPath",
+                  "UnresolvedMount"
+                ]
+              }
+            }
+          }
+        ]
+      }
+    },
+    "client": {
+      "description": "This array lists recognized calls.",
+      "type": "array",
+      "items": {
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "method",
+              "path",
+              "at",
+              "status",
+              "cause"
+            ],
+            "properties": {
+              "method": {
+                "description": "The method must agree unless the route accepts ANY.",
+                "type": "string"
+              },
+              "path": {
+                "description": "This is the normalized path or an empty string if undetermined.",
+                "type": "string"
+              },
+              "at": {
+                "description": "The location gives the relative path, line and byte column, starting at one.",
+                "type": "string"
+              },
+              "status": {
+                "description": "Only static observations participate in matching.",
+                "enum": [
+                  "static"
+                ]
+              },
+              "cause": {
+                "description": "A static record has an empty cause.",
+                "enum": [
+                  ""
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "method",
+              "path",
+              "at",
+              "status",
+              "cause"
+            ],
+            "properties": {
+              "method": {
+                "description": "The method must agree unless the route accepts ANY.",
+                "type": "string"
+              },
+              "path": {
+                "description": "This is the normalized path or an empty string if undetermined.",
+                "type": "string"
+              },
+              "at": {
+                "description": "The location gives the relative path, line and byte column, starting at one.",
+                "type": "string"
+              },
+              "status": {
+                "description": "Only static observations participate in matching.",
+                "enum": [
+                  "unknown"
+                ]
+              },
+              "cause": {
+                "description": "A static record has an empty cause.",
+                "enum": [
+                  "DynamicMethod",
+                  "DynamicPath"
+                ]
+              }
+            }
+          }
+        ]
+      }
+    },
+    "link": {
+      "description": "This array lists each matching candidate.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "client",
+          "route",
+          "method",
+          "path",
+          "status"
+        ],
+        "properties": {
+          "client": {
+            "description": "A client points to the start of its call.",
+            "type": "string"
+          },
+          "route": {
+            "description": "A route points to its registration call or the @ of its decorator.",
+            "type": "string"
+          },
+          "method": {
+            "description": "This is the client's method.",
+            "type": "string"
+          },
+          "path": {
+            "description": "This is the route's normalized path.",
+            "type": "string"
+          },
+          "status": {
+            "description": "Linked means exactly one candidate matched.",
+            "enum": [
+              "linked",
+              "ambiguous"
+            ]
+          }
+        }
+      }
+    },
+    "unmatched": {
+      "description": "This array lists static clients with no matching static route, in client order.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "client"
+        ],
+        "properties": {
+          "client": {
+            "description": "A client points to the start of its call.",
+            "type": "string"
+          }
+        }
+      }
+    },
+    "coverage": {
+      "description": "These counts group files by language.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "scanned",
+        "not_scanned"
+      ],
+      "properties": {
+        "scanned": {
+          "description": "These files were scanned, grouped by language.",
+          "type": "object",
+          "properties": {},
+          "required": [],
+          "additionalProperties": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "not_scanned": {
+          "description": "These files were not scanned, grouped by language.",
+          "type": "object",
+          "properties": {},
+          "required": [],
+          "additionalProperties": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      }
+    }
+  }
+}

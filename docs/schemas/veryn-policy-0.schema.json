@@ -1,0 +1,639 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "A file that passes this schema can still be refused by veryn for duplicate rules, roles outside the declared arity, implication cycles, undefined predicates or invalid values.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version"
+  ],
+  "properties": {
+    "schema_version": {
+      "description": "The supported policy version is zero.",
+      "type": "integer",
+      "const": 0
+    },
+    "entrypoint": {
+      "description": "These entries identify principals at function boundaries.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Entrypoint"
+      }
+    },
+    "guard": {
+      "description": "These entries describe guard behavior.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Guard"
+      }
+    },
+    "implies": {
+      "description": "These rules derive facts from other facts.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Implication"
+      }
+    },
+    "predicate": {
+      "description": "These entries describe when facts expire.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Predicate"
+      }
+    },
+    "loader": {
+      "description": "These calls return rows identified by a key.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Loader"
+      }
+    },
+    "non_guard": {
+      "description": "These calls are not guards.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/NonGuard"
+      }
+    },
+    "sink": {
+      "description": "Each sink uses either explicit action and resource roles or SQL arguments.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Sink"
+      }
+    }
+  },
+  "$defs": {
+    "Export": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "file",
+        "export"
+      ],
+      "properties": {
+        "file": {
+          "description": "This is the repository-relative source path.",
+          "type": "string"
+        },
+        "export": {
+          "description": "This names the exported entrypoint.",
+          "type": "string"
+        }
+      }
+    },
+    "Symbol": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "file",
+        "symbol"
+      ],
+      "properties": {
+        "file": {
+          "description": "This is the repository-relative source path.",
+          "type": "string"
+        },
+        "symbol": {
+          "description": "This names a symbol in the file.",
+          "type": "string"
+        },
+        "disambiguator": {
+          "description": "This selects one of the symbols with the same name.",
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "Entrypoint": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "match",
+        "principal"
+      ],
+      "properties": {
+        "match": {
+          "description": "Choose either an export or a symbol.",
+          "oneOf": [
+            {
+              "$ref": "#/$defs/Export"
+            },
+            {
+              "$ref": "#/$defs/Symbol"
+            }
+          ]
+        },
+        "principal": {
+          "description": "Use param:N or param:N.field to identify the principal.",
+          "type": "string"
+        },
+        "context": {
+          "description": "These distinct, nonempty context labels apply to this rule.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "Callee": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "import",
+        "name"
+      ],
+      "properties": {
+        "import": {
+          "description": "This is the module import path.",
+          "type": "string"
+        },
+        "name": {
+          "description": "This names the imported function or object.",
+          "type": "string"
+        },
+        "method": {
+          "description": "This names a method of the imported object.",
+          "type": "string"
+        }
+      }
+    },
+    "SyntaxCallee": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "lang",
+        "name"
+      ],
+      "properties": {
+        "lang": {
+          "description": "This selects the language grammar for a syntax observation.",
+          "enum": [
+            "bash",
+            "c",
+            "cpp",
+            "csharp",
+            "dart",
+            "elixir",
+            "go",
+            "java",
+            "javascript",
+            "kotlin",
+            "lua",
+            "php",
+            "python",
+            "ruby",
+            "rust",
+            "scala",
+            "swift",
+            "tsx",
+            "typescript"
+          ]
+        },
+        "name": {
+          "description": "This is the terminal call name in the selected grammar.",
+          "type": "string"
+        },
+        "module": {
+          "description": "This supplies an optional module hint.",
+          "type": "string"
+        }
+      }
+    },
+    "Fact": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "pred",
+        "args"
+      ],
+      "properties": {
+        "pred": {
+          "description": "This names the predicate the guard establishes.",
+          "type": "string"
+        },
+        "args": {
+          "description": "These roles supply predicate arguments from arg:N, arg:N.field or ret.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "Guard": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "callee",
+        "kind",
+        "establishes"
+      ],
+      "properties": {
+        "callee": {
+          "description": "Use an imported callee or a language-specific syntax observation.",
+          "oneOf": [
+            {
+              "$ref": "#/$defs/Callee"
+            },
+            {
+              "$ref": "#/$defs/SyntaxCallee"
+            }
+          ]
+        },
+        "kind": {
+          "description": "This describes how the guard signals success.",
+          "enum": [
+            "throws",
+            "async_throws",
+            "returns_bool",
+            "async_returns_bool",
+            "returns_checked"
+          ]
+        },
+        "establishes": {
+          "description": "This is the fact established on success.",
+          "$ref": "#/$defs/Fact"
+        },
+        "arity": {
+          "description": "This is the number of parameters accepted by the callee.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "context": {
+          "description": "These distinct, nonempty context labels apply to this rule.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "Implication": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "from",
+        "to"
+      ],
+      "properties": {
+        "from": {
+          "description": "This predicate application is the premise.",
+          "type": "string"
+        },
+        "to": {
+          "description": "This predicate application follows from the premise.",
+          "type": "string"
+        },
+        "context": {
+          "description": "These distinct, nonempty context labels apply to this rule.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "Predicate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "invalidated_by"
+      ],
+      "properties": {
+        "name": {
+          "description": "This names a defined predicate.",
+          "type": "string"
+        },
+        "invalidated_by": {
+          "description": "This list replaces the default triggers alias_mutation and field_write; it can also include await or field_write:field.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "context": {
+          "description": "These distinct, nonempty context labels apply to this rule.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "Row": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "table",
+        "key_arg"
+      ],
+      "properties": {
+        "table": {
+          "description": "This names the table supplying the row.",
+          "type": "string"
+        },
+        "key_arg": {
+          "description": "This argument supplies the row key.",
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "Loader": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "callee",
+        "returns_row"
+      ],
+      "properties": {
+        "callee": {
+          "description": "This identifies an imported callee.",
+          "$ref": "#/$defs/Callee"
+        },
+        "returns_row": {
+          "description": "This describes the returned row.",
+          "$ref": "#/$defs/Row"
+        },
+        "arity": {
+          "description": "This is the number of parameters accepted by the callee.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "context": {
+          "description": "These distinct, nonempty context labels apply to this rule.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "NonGuard": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "callee"
+      ],
+      "properties": {
+        "callee": {
+          "description": "This identifies an imported callee.",
+          "$ref": "#/$defs/Callee"
+        },
+        "pure": {
+          "description": "The default is false, which means the call may change the guarded value.",
+          "type": "boolean"
+        },
+        "context": {
+          "description": "These distinct, nonempty context labels apply to this rule.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "Explicit": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "callee",
+        "action",
+        "resource"
+      ],
+      "properties": {
+        "callee": {
+          "description": "Use an imported callee or a language-specific syntax observation.",
+          "oneOf": [
+            {
+              "$ref": "#/$defs/Callee"
+            },
+            {
+              "$ref": "#/$defs/SyntaxCallee"
+            }
+          ]
+        },
+        "action": {
+          "description": "This names the required action.",
+          "type": "string"
+        },
+        "resource": {
+          "description": "Use arg:N or arg:N.field to identify the resource.",
+          "type": "string"
+        },
+        "arity": {
+          "description": "This is the number of parameters accepted by the callee.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "context": {
+          "description": "These distinct, nonempty context labels apply to this rule.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "Actions": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [],
+      "properties": {
+        "DELETE": {
+          "description": "This names the action for DELETE statements.",
+          "type": "string"
+        },
+        "INSERT": {
+          "description": "This names the action for INSERT statements.",
+          "type": "string"
+        },
+        "SELECT": {
+          "description": "This names the action for SELECT statements.",
+          "type": "string"
+        },
+        "UPDATE": {
+          "description": "This names the action for UPDATE statements.",
+          "type": "string"
+        }
+      }
+    },
+    "Reference": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kinds",
+        "reason"
+      ],
+      "properties": {
+        "kinds": {
+          "description": "Only SELECT can be a reference read.",
+          "const": [
+            "SELECT"
+          ]
+        },
+        "reason": {
+          "description": "This explains why the table is a reference.",
+          "type": "string"
+        }
+      }
+    },
+    "Table": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "key",
+        "action_for"
+      ],
+      "properties": {
+        "key": {
+          "description": "This column identifies the row.",
+          "type": "string"
+        },
+        "action_for": {
+          "description": "Map at least one statement kind to an action.",
+          "$ref": "#/$defs/Actions"
+        },
+        "parent_key": {
+          "description": "This column identifies the parent for INSERT.",
+          "type": "string"
+        },
+        "alternate_keys": {
+          "description": "These additional columns can identify a row.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "reference": {
+          "description": "This declares reference reads for a table with a SELECT action.",
+          "$ref": "#/$defs/Reference"
+        }
+      }
+    },
+    "Sql": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "callee",
+        "sql_arg",
+        "params_arg",
+        "dialect",
+        "tables"
+      ],
+      "properties": {
+        "callee": {
+          "description": "This identifies an imported callee.",
+          "$ref": "#/$defs/Callee"
+        },
+        "sql_arg": {
+          "description": "This argument supplies the SQL text.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "dialect": {
+          "description": "This selects the SQL dialect.",
+          "enum": [
+            "generic",
+            "mysql",
+            "postgres",
+            "sqlite"
+          ]
+        },
+        "tables": {
+          "description": "Map each table name to its statement actions and key columns.",
+          "type": "object",
+          "properties": {},
+          "required": [],
+          "additionalProperties": {
+            "$ref": "#/$defs/Table"
+          }
+        },
+        "context": {
+          "description": "These distinct, nonempty context labels apply to this rule.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "params_arg": {
+          "description": "This argument supplies the parameters as a collection.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "arity": {
+          "description": "This is the number of parameters accepted by the callee.",
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "VariadicSql": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "callee",
+        "sql_arg",
+        "params_from_arg",
+        "dialect",
+        "tables"
+      ],
+      "properties": {
+        "callee": {
+          "description": "This identifies an imported callee.",
+          "$ref": "#/$defs/Callee"
+        },
+        "sql_arg": {
+          "description": "This argument supplies the SQL text.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "dialect": {
+          "description": "This selects the SQL dialect.",
+          "enum": [
+            "generic",
+            "mysql",
+            "postgres",
+            "sqlite"
+          ]
+        },
+        "tables": {
+          "description": "Map each table name to its statement actions and key columns.",
+          "type": "object",
+          "properties": {},
+          "required": [],
+          "additionalProperties": {
+            "$ref": "#/$defs/Table"
+          }
+        },
+        "context": {
+          "description": "These distinct, nonempty context labels apply to this rule.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "params_from_arg": {
+          "description": "Parameters start at this argument after the SQL text.",
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "Sink": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/Explicit"
+        },
+        {
+          "$ref": "#/$defs/Sql"
+        },
+        {
+          "$ref": "#/$defs/VariadicSql"
+        }
+      ]
+    }
+  }
+}

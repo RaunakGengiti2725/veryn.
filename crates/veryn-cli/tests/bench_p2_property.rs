@@ -154,14 +154,53 @@ fn p2_socket_scan_flags_tcp() {
     assert!(!socket("use std::os::unix::net::UnixStream;"));
 }
 
+const README: &str = include_str!("../../../benchmarks/README.md");
+
+fn p2_row(readme: &str) -> Option<Vec<&str>> {
+    let mut table = readme
+        .lines()
+        .skip_while(|s| !s.starts_with('|'))
+        .take_while(|s| s.starts_with('|'));
+    if table.next()? != "| id | metric | definition | unit | status |"
+        || table.next()? != "| --- | --- | --- | --- | --- |"
+    {
+        return None;
+    }
+    let row = table.find(|line| line.starts_with("| P2 |"))?;
+    let cells: Vec<_> = row
+        .strip_prefix('|')?
+        .strip_suffix('|')?
+        .split('|')
+        .map(str::trim)
+        .collect();
+    (cells.len() == 5).then_some(cells)
+}
+
+#[test]
+fn p2_table_rejects_extra_columns() {
+    let text = README.replace("\r\n", "\n");
+    let header = text.lines().find(|s| s.starts_with('|')).unwrap();
+    let separator = text
+        .lines()
+        .skip_while(|s| !s.starts_with('|'))
+        .nth(1)
+        .unwrap();
+    let row = text.lines().find(|s| s.starts_with("| P2 |")).unwrap();
+    for newline in ["\n", "\r\n"] {
+        let doc = text.replace('\n', newline);
+        assert!(p2_row(&doc).is_some());
+        for line in [header, separator, row] {
+            assert!(
+                p2_row(&doc.replacen(line, &format!("{line}|"), 1)).is_none(),
+                "{line}"
+            );
+        }
+    }
+}
+
 #[test]
 fn p2_readme_row_points_here() {
-    let readme = include_str!("../../../benchmarks/README.md");
-    let row = readme
-        .lines()
-        .find(|line| line.starts_with("| P2 |"))
-        .unwrap();
-    let cells: Vec<_> = row.trim_matches('|').split('|').map(str::trim).collect();
+    let cells = p2_row(README).unwrap();
     assert!(cells[2].contains("This is not a measurement."));
     assert!(
         cells

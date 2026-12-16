@@ -124,26 +124,65 @@ fn evidence_doc_commands_name_real_targets() {
     }
 }
 
+fn evidence_rows(doc: &str) -> Option<Vec<[&str; 4]>> {
+    let rows = doc
+        .lines()
+        .map(str::trim)
+        .enumerate()
+        .filter(|(_, line)| line.starts_with('|'))
+        .collect::<Vec<_>>();
+    if rows.windows(2).any(|w| w[0].0 + 1 != w[1].0) {
+        return None;
+    }
+    let mut table = rows.into_iter().map(|(_, line)| line);
+    if table.next()? != "| Evidence | Status | Where | Reproduce |"
+        || table.next()? != "| --- | --- | --- | --- |"
+    {
+        return None;
+    }
+    table
+        .map(|line| {
+            line.strip_prefix('|')?
+                .strip_suffix('|')?
+                .split('|')
+                .map(str::trim)
+                .collect::<Vec<_>>()
+                .try_into()
+                .ok()
+        })
+        .collect()
+}
+
+#[test]
+fn evidence_table_rejects_extra_columns() {
+    let text = doc().replace("\r\n", "\n");
+    for newline in ["\n", "\r\n"] {
+        let doc = text.replace('\n', newline);
+        assert!(evidence_rows(&doc).is_some());
+        for line in text.lines().filter(|s| s.starts_with('|')).skip(1) {
+            for gap in ["", "plain prose"] {
+                let split = doc.replacen(line, &format!("{gap}{newline}{line}"), 1);
+                assert!(evidence_rows(&split).is_none(), "gap before {line}");
+            }
+        }
+        for line in text.lines().filter(|s| s.starts_with('|')).take(3) {
+            assert!(
+                evidence_rows(&doc.replacen(line, &format!("{line}|"), 1)).is_none(),
+                "{line}"
+            );
+        }
+    }
+}
+
 #[test]
 fn evidence_doc_rows_are_complete() {
     let doc = doc();
-    assert!(doc.starts_with("# Phase A evidence index\n"));
+    assert_eq!(doc.lines().next(), Some("# Phase A evidence index"));
     assert!(doc.contains("This page is an index, not a verdict. It says where each piece of evidence lives and how to reproduce it; read the source or run the command to judge it."));
-    let mut table = doc
-        .lines()
-        .map(str::trim)
-        .filter(|line| line.starts_with('|'));
-    assert_eq!(
-        table.next(),
-        Some("| Evidence | Status | Where | Reproduce |")
-    );
-    assert_eq!(table.next(), Some("| --- | --- | --- | --- |"));
     let mut names = Vec::new();
-    for line in table {
-        let cells: Vec<_> = line.trim_matches('|').split('|').map(str::trim).collect();
-        let [name, status, location, reproduce] = cells[..] else {
-            panic!("invalid row: {line}")
-        };
+    for cells @ [name, status, location, reproduce] in
+        evidence_rows(&doc).expect("four-column evidence table")
+    {
         names.push(name);
         match status {
             "in repository" => {
@@ -155,12 +194,12 @@ fn evidence_doc_rows_are_complete() {
             }
             "pending" => {
                 assert!(
-                    !location.is_empty() && !line.contains('`'),
+                    !location.is_empty() && cells.iter().all(|cell| !cell.contains('`')),
                     "invalid pending row: {name}"
                 );
                 assert_eq!(reproduce, "-", "{name}");
             }
-            _ => panic!("invalid status: {line}"),
+            _ => panic!("invalid status: {cells:?}"),
         }
     }
     assert_eq!(names, ROWS);

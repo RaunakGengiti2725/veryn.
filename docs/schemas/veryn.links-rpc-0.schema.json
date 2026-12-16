@@ -1,0 +1,429 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "rpc_server",
+    "rpc_client",
+    "producer",
+    "consumer",
+    "link",
+    "unmatched",
+    "coverage"
+  ],
+  "properties": {
+    "schema": {
+      "description": "This identifier names the document format and version.",
+      "const": "veryn.links-rpc/0"
+    },
+    "rpc_server": {
+      "description": "These records describe gRPC servers.",
+      "type": "array",
+      "items": {
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "service",
+              "method",
+              "at",
+              "status",
+              "cause"
+            ],
+            "properties": {
+              "service": {
+                "description": "The service name omits the proto package.",
+                "type": "string"
+              },
+              "method": {
+                "description": "Matching uses the PascalCase method name.",
+                "type": "string"
+              },
+              "at": {
+                "description": "The location gives the relative path, line and byte column, starting at one.",
+                "type": "string"
+              },
+              "status": {
+                "description": "Only static observations participate in matching.",
+                "enum": [
+                  "static"
+                ]
+              },
+              "cause": {
+                "description": "A static record has an empty cause.",
+                "enum": [
+                  ""
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "service",
+              "method",
+              "at",
+              "status",
+              "cause"
+            ],
+            "properties": {
+              "service": {
+                "description": "The service name omits the proto package.",
+                "type": "string"
+              },
+              "method": {
+                "description": "Matching uses the PascalCase method name.",
+                "type": "string"
+              },
+              "at": {
+                "description": "The location gives the relative path, line and byte column, starting at one.",
+                "type": "string"
+              },
+              "status": {
+                "description": "Only static observations participate in matching.",
+                "enum": [
+                  "unknown"
+                ]
+              },
+              "cause": {
+                "description": "A static record has an empty cause.",
+                "enum": [
+                  "UnresolvedRegistration"
+                ]
+              }
+            }
+          }
+        ]
+      }
+    },
+    "rpc_client": {
+      "description": "These records describe gRPC client calls.",
+      "type": "array",
+      "items": {
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "service",
+              "method",
+              "at",
+              "status",
+              "cause"
+            ],
+            "properties": {
+              "service": {
+                "description": "The service name omits the proto package.",
+                "type": "string"
+              },
+              "method": {
+                "description": "Matching uses the PascalCase method name.",
+                "type": "string"
+              },
+              "at": {
+                "description": "The location gives the relative path, line and byte column, starting at one.",
+                "type": "string"
+              },
+              "status": {
+                "description": "Only static observations participate in matching.",
+                "enum": [
+                  "static"
+                ]
+              },
+              "cause": {
+                "description": "A static record has an empty cause.",
+                "enum": [
+                  ""
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "service",
+              "method",
+              "at",
+              "status",
+              "cause"
+            ],
+            "properties": {
+              "service": {
+                "description": "The service name omits the proto package.",
+                "type": "string"
+              },
+              "method": {
+                "description": "Matching uses the PascalCase method name.",
+                "type": "string"
+              },
+              "at": {
+                "description": "The location gives the relative path, line and byte column, starting at one.",
+                "type": "string"
+              },
+              "status": {
+                "description": "Only static observations participate in matching.",
+                "enum": [
+                  "unknown"
+                ]
+              },
+              "cause": {
+                "description": "A static record has an empty cause.",
+                "enum": [
+                  "DynamicMethod"
+                ]
+              }
+            }
+          }
+        ]
+      }
+    },
+    "producer": {
+      "description": "These records describe Kafka producers.",
+      "type": "array",
+      "items": {
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "topic",
+              "at",
+              "status",
+              "cause"
+            ],
+            "properties": {
+              "topic": {
+                "description": "Topic names must match exactly, including case.",
+                "type": "string"
+              },
+              "at": {
+                "description": "The location gives the relative path, line and byte column, starting at one.",
+                "type": "string"
+              },
+              "status": {
+                "description": "Only static observations participate in matching.",
+                "enum": [
+                  "static"
+                ]
+              },
+              "cause": {
+                "description": "A static record has an empty cause.",
+                "enum": [
+                  ""
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "topic",
+              "at",
+              "status",
+              "cause"
+            ],
+            "properties": {
+              "topic": {
+                "description": "Topic names must match exactly, including case.",
+                "type": "string"
+              },
+              "at": {
+                "description": "The location gives the relative path, line and byte column, starting at one.",
+                "type": "string"
+              },
+              "status": {
+                "description": "Only static observations participate in matching.",
+                "enum": [
+                  "unknown"
+                ]
+              },
+              "cause": {
+                "description": "A static record has an empty cause.",
+                "enum": [
+                  "DynamicTopic"
+                ]
+              }
+            }
+          }
+        ]
+      }
+    },
+    "consumer": {
+      "description": "These records describe Kafka consumers.",
+      "type": "array",
+      "items": {
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "topic",
+              "at",
+              "status",
+              "cause"
+            ],
+            "properties": {
+              "topic": {
+                "description": "Topic names must match exactly, including case.",
+                "type": "string"
+              },
+              "at": {
+                "description": "The location gives the relative path, line and byte column, starting at one.",
+                "type": "string"
+              },
+              "status": {
+                "description": "Only static observations participate in matching.",
+                "enum": [
+                  "static"
+                ]
+              },
+              "cause": {
+                "description": "A static record has an empty cause.",
+                "enum": [
+                  ""
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "topic",
+              "at",
+              "status",
+              "cause"
+            ],
+            "properties": {
+              "topic": {
+                "description": "Topic names must match exactly, including case.",
+                "type": "string"
+              },
+              "at": {
+                "description": "The location gives the relative path, line and byte column, starting at one.",
+                "type": "string"
+              },
+              "status": {
+                "description": "Only static observations participate in matching.",
+                "enum": [
+                  "unknown"
+                ]
+              },
+              "cause": {
+                "description": "A static record has an empty cause.",
+                "enum": [
+                  "DynamicTopic",
+                  "PatternTopic"
+                ]
+              }
+            }
+          }
+        ]
+      }
+    },
+    "link": {
+      "description": "This array lists each matching candidate.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "kind",
+          "from",
+          "to",
+          "key",
+          "status"
+        ],
+        "properties": {
+          "kind": {
+            "description": "The kind distinguishes RPC calls from topic messages.",
+            "enum": [
+              "rpc",
+              "topic"
+            ]
+          },
+          "from": {
+            "description": "This location points to the call or producer.",
+            "type": "string"
+          },
+          "to": {
+            "description": "This location points to the server or consumer.",
+            "type": "string"
+          },
+          "key": {
+            "description": "The key is Service/Method or a topic name.",
+            "type": "string"
+          },
+          "status": {
+            "description": "Multiple matching servers are ambiguous, but topic messages can have multiple destinations.",
+            "enum": [
+              "linked",
+              "ambiguous"
+            ]
+          }
+        }
+      }
+    },
+    "unmatched": {
+      "description": "This array lists static calls or producers without a static match.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "kind",
+          "from"
+        ],
+        "properties": {
+          "kind": {
+            "description": "The kind distinguishes RPC calls from topic messages.",
+            "enum": [
+              "rpc",
+              "topic"
+            ]
+          },
+          "from": {
+            "description": "This location points to the call or producer.",
+            "type": "string"
+          }
+        }
+      }
+    },
+    "coverage": {
+      "description": "These counts group files by language.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "scanned",
+        "not_scanned"
+      ],
+      "properties": {
+        "scanned": {
+          "description": "These files were scanned, grouped by language.",
+          "type": "object",
+          "properties": {},
+          "required": [],
+          "additionalProperties": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "not_scanned": {
+          "description": "These files were not scanned, grouped by language.",
+          "type": "object",
+          "properties": {},
+          "required": [],
+          "additionalProperties": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      }
+    }
+  }
+}
