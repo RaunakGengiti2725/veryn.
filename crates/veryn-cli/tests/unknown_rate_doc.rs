@@ -23,20 +23,74 @@ fn doc() -> String {
     .unwrap()
 }
 
-fn section_table<'a>(text: &'a str, heading: &str) -> Vec<Vec<&'a str>> {
-    text.lines()
+const REPOS: &str = "## Results by repository";
+const CAUSES: &str = "## Unknown handler obligations by cause";
+
+fn section_table<'a>(text: &'a str, heading: &str) -> Option<Vec<Vec<&'a str>>> {
+    let width = match heading {
+        REPOS => 9,
+        CAUSES => 3,
+        _ => return None,
+    };
+    let rows = text
+        .lines()
         .skip_while(|line| *line != heading)
         .skip(1)
         .take_while(|line| !line.starts_with("## "))
         .map(str::trim)
-        .filter(|line| line.starts_with('|'))
-        .map(|line| {
-            line.trim_matches('|')
+        .enumerate()
+        .filter(|(_, line)| line.starts_with('|'))
+        .collect::<Vec<_>>();
+    if rows.windows(2).any(|w| w[0].0 + 1 != w[1].0) {
+        return None;
+    }
+    let rows = rows
+        .into_iter()
+        .map(|(_, line)| {
+            let cells = line
+                .strip_prefix('|')?
+                .strip_suffix('|')?
                 .split('|')
                 .map(str::trim)
-                .collect::<Vec<_>>()
+                .collect::<Vec<_>>();
+            (cells.len() == width).then_some(cells)
         })
-        .collect()
+        .collect::<Option<Vec<_>>>()?;
+    rows.get(1)?.iter().all(|s| *s == "---").then_some(rows)
+}
+
+#[test]
+fn rate_tables_reject_extra_columns() {
+    let text = doc().replace("\r\n", "\n");
+    for heading in [REPOS, CAUSES] {
+        // The three-column separator is also a prefix of the nine-column one.
+        let section = &text[text.find(heading).unwrap()..];
+        for newline in ["\n", "\r\n"] {
+            let doc = section.replace('\n', newline);
+            assert!(section_table(&doc, heading).is_some());
+            for line in section
+                .lines()
+                .skip(1)
+                .take_while(|s| !s.starts_with("## "))
+                .filter(|s| s.starts_with('|'))
+                .skip(1)
+            {
+                for gap in ["", "plain prose"] {
+                    let split = doc.replacen(line, &format!("{gap}{newline}{line}"), 1);
+                    assert!(
+                        section_table(&split, heading).is_none(),
+                        "gap before {line}"
+                    );
+                }
+            }
+            for line in section.lines().filter(|s| s.starts_with('|')).take(3) {
+                assert!(
+                    section_table(&doc.replacen(line, &format!("{line}|"), 1), heading).is_none(),
+                    "{line}"
+                );
+            }
+        }
+    }
 }
 
 fn repo_path_exists(span: &str) -> bool {
@@ -61,7 +115,7 @@ fn unknown_rate_doc_has_every_section() {
 fn unknown_rate_doc_arithmetic_is_consistent() {
     let doc = doc();
 
-    let repo_rows = section_table(&doc, "## Results by repository");
+    let repo_rows = section_table(&doc, REPOS).expect("nine-column repository table");
     assert!(repo_rows.len() >= 3, "expected repository table rows");
     assert_eq!(
         repo_rows[0],
@@ -106,7 +160,7 @@ fn unknown_rate_doc_arithmetic_is_consistent() {
     }
     let unknown_total = numbered_unknown.expect("at least one numbered repository row");
 
-    let cause_rows = section_table(&doc, "## Unknown handler obligations by cause");
+    let cause_rows = section_table(&doc, CAUSES).expect("three-column cause table");
     assert!(cause_rows.len() >= 3, "expected cause table rows");
     assert_eq!(
         cause_rows[0],

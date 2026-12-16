@@ -83,9 +83,14 @@ pub fn parse(dialect: Dialect, text: &str) -> Result<Parsed, Error> {
     } else {
         markers.and_then(|m| extract::equalities(statement, &table, alias, &joins, m))
     };
-    let (equalities, plain, opaque) = match checked {
-        Ok((pairs, plain, opaque)) => (Ok(pairs), plain, opaque),
-        Err(error) => (Err(error), false, false),
+    let (equalities, assigned, plain, opaque) = match checked {
+        Ok(checked) => (
+            Ok(checked.pairs),
+            checked.assigned,
+            checked.plain,
+            checked.opaque,
+        ),
+        Err(error) => (Err(error), Vec::new(), false, false),
     };
     Ok(Parsed {
         kind,
@@ -93,6 +98,7 @@ pub fn parse(dialect: Dialect, text: &str) -> Result<Parsed, Error> {
         joined: joins.into_iter().map(|j| j.table).collect(),
         slots,
         equalities,
+        assigned,
         plain,
         opaque,
     })

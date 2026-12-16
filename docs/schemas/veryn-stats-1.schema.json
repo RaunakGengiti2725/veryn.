@@ -1,0 +1,1400 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "schema": {
+      "description": "This identifies the statistics format and version.",
+      "const": "veryn-stats/1"
+    }
+  },
+  "oneOf": [
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "schema": {
+          "description": "This identifies the statistics format and version.",
+          "const": "veryn-stats/1"
+        },
+        "policy": {
+          "description": "This copies the policy status.",
+          "enum": [
+            "loaded",
+            "no policy",
+            null
+          ]
+        },
+        "enumeration_complete": {
+          "description": "This flag indicates whether enumeration was complete.",
+          "type": "boolean"
+        },
+        "lower_bound": {
+          "description": "When `lower_bound` is true, treat every count as a lower bound.",
+          "type": "boolean"
+        },
+        "discovery": {
+          "description": "Discovery describes the syntax inventory across all languages.",
+          "$ref": "#/$defs/Discovery"
+        },
+        "deep": {
+          "description": "This is null when the report has no deep analysis and otherwise contains only the deep analysis subtotal.",
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/Deep"
+            }
+          ]
+        },
+        "measurements": {
+          "description": "These measurements are separate from the report counts.",
+          "$ref": "#/$defs/Measurements"
+        }
+      },
+      "required": [
+        "schema",
+        "policy",
+        "enumeration_complete",
+        "lower_bound",
+        "discovery",
+        "deep",
+        "measurements"
+      ]
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "schema": {
+          "description": "This identifies the statistics format and version.",
+          "const": "veryn-stats/1"
+        },
+        "policy": {
+          "description": "This copies the policy status.",
+          "enum": [
+            "loaded",
+            "no policy",
+            null
+          ]
+        },
+        "enumeration_complete": {
+          "description": "This flag indicates whether enumeration was complete.",
+          "type": "boolean"
+        },
+        "lower_bound": {
+          "description": "When `lower_bound` is true, treat every count as a lower bound.",
+          "type": "boolean"
+        },
+        "discovery": {
+          "description": "Discovery describes the syntax inventory across all languages.",
+          "$ref": "#/$defs/Discovery"
+        },
+        "deep": {
+          "description": "This is null when the report has no deep analysis and otherwise contains only the deep analysis subtotal.",
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/Deep"
+            }
+          ]
+        },
+        "measurements": {
+          "description": "These measurements are separate from the report counts.",
+          "$ref": "#/$defs/Measurements"
+        },
+        "shared": {
+          "description": "Each path maps to a shared analysis result.",
+          "type": "object",
+          "properties": {},
+          "required": [],
+          "additionalProperties": {
+            "$ref": "#/$defs/SharedFile"
+          }
+        },
+        "obligations_by_state": {
+          "description": "This groups combined obligations by evidence class.",
+          "$ref": "#/$defs/States"
+        }
+      },
+      "required": [
+        "schema",
+        "policy",
+        "enumeration_complete",
+        "lower_bound",
+        "discovery",
+        "deep",
+        "measurements",
+        "shared",
+        "obligations_by_state"
+      ]
+    }
+  ],
+  "$defs": {
+    "Causes": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "BudgetExceeded": {
+          "description": "This counts entries classified as BudgetExceeded.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "ContextUnsupported": {
+          "description": "This counts entries classified as ContextUnsupported.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "DepthCap": {
+          "description": "This counts entries classified as DepthCap.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "DynamicCall": {
+          "description": "This counts entries classified as DynamicCall.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "FrontendPanic": {
+          "description": "This counts entries classified as FrontendPanic.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "GuardActionMismatch": {
+          "description": "This counts entries classified as GuardActionMismatch.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "InterproceduralNotSupported": {
+          "description": "This counts entries classified as InterproceduralNotSupported.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "JoinApproximation": {
+          "description": "This counts entries classified as JoinApproximation.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "MayMutation": {
+          "description": "This counts entries classified as MayMutation.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "OpaqueCall": {
+          "description": "This counts entries classified as OpaqueCall.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "ParseError": {
+          "description": "This counts entries classified as ParseError.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "PromiseChain": {
+          "description": "This counts entries classified as PromiseChain.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "SkippedFile": {
+          "description": "This counts entries classified as SkippedFile.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "Timeout": {
+          "description": "This counts entries classified as Timeout.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "UnboundResource": {
+          "description": "This counts entries classified as UnboundResource.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "UnmodeledDecorator": {
+          "description": "This counts entries classified as UnmodeledDecorator.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "UnresolvedSql": {
+          "description": "This counts entries classified as UnresolvedSql.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "UnsupportedConstruct": {
+          "description": "This counts entries classified as UnsupportedConstruct.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "UnsupportedResolution": {
+          "description": "This counts entries classified as UnsupportedResolution.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "UnsupportedSql": {
+          "description": "This counts entries classified as UnsupportedSql.",
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": []
+    },
+    "FileCauses": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "BudgetExceeded": {
+          "description": "This counts entries classified as BudgetExceeded.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "ContextUnsupported": {
+          "description": "This counts entries classified as ContextUnsupported.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "DepthCap": {
+          "description": "This counts entries classified as DepthCap.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "DynamicCall": {
+          "description": "This counts entries classified as DynamicCall.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "FrontendPanic": {
+          "description": "This counts entries classified as FrontendPanic.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "GuardActionMismatch": {
+          "description": "This counts entries classified as GuardActionMismatch.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "InterproceduralNotSupported": {
+          "description": "This counts entries classified as InterproceduralNotSupported.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "JoinApproximation": {
+          "description": "This counts entries classified as JoinApproximation.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "MayMutation": {
+          "description": "This counts entries classified as MayMutation.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "OpaqueCall": {
+          "description": "This counts entries classified as OpaqueCall.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "ParseError": {
+          "description": "This counts entries classified as ParseError.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "PromiseChain": {
+          "description": "This counts entries classified as PromiseChain.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "SkippedFile": {
+          "description": "This counts entries classified as SkippedFile.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "Timeout": {
+          "description": "This counts entries classified as Timeout.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "UnboundResource": {
+          "description": "This counts entries classified as UnboundResource.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "UnmodeledDecorator": {
+          "description": "This counts entries classified as UnmodeledDecorator.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "UnresolvedSql": {
+          "description": "This counts entries classified as UnresolvedSql.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "UnsupportedConstruct": {
+          "description": "This counts entries classified as UnsupportedConstruct.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "UnsupportedResolution": {
+          "description": "This counts entries classified as UnsupportedResolution.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "UnsupportedSql": {
+          "description": "This counts entries classified as UnsupportedSql.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "too_large": {
+          "description": "This counts entries classified as too_large.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "non_utf8_path": {
+          "description": "This counts entries classified as non_utf8_path.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "unportable_path": {
+          "description": "This counts entries classified as unportable_path.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "symlink": {
+          "description": "This counts entries classified as symlink.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "declaration_file": {
+          "description": "This counts entries classified as declaration_file.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "unsupported_language": {
+          "description": "This counts entries classified as unsupported_language.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "read_error:permission_denied": {
+          "description": "This counts entries classified as read_error:permission_denied.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "read_error:not_found": {
+          "description": "This counts entries classified as read_error:not_found.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "read_error:not_regular_file": {
+          "description": "This counts entries classified as read_error:not_regular_file.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "read_error:other": {
+          "description": "This counts entries classified as read_error:other.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "unknown_language": {
+          "description": "This counts entries classified as unknown_language.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "AmbiguousCallSpan": {
+          "description": "This counts entries classified as AmbiguousCallSpan.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "StrictSourceUnavailable": {
+          "description": "This counts entries classified as StrictSourceUnavailable.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "IncompleteIndex": {
+          "description": "This counts entries classified as IncompleteIndex.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "DefinitionSpanGap": {
+          "description": "This counts entries classified as DefinitionSpanGap.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "CalleeSpanGap": {
+          "description": "This counts entries classified as CalleeSpanGap.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "CallSpanGap": {
+          "description": "This counts entries classified as CallSpanGap.",
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": []
+    },
+    "SkipReasons": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "too_large": {
+          "description": "This counts entries classified as too_large.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "non_utf8": {
+          "description": "This counts entries classified as non_utf8.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "non_utf8_path": {
+          "description": "This counts entries classified as non_utf8_path.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "unportable_path": {
+          "description": "This counts entries classified as unportable_path.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "symlink": {
+          "description": "This counts entries classified as symlink.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "declaration_file": {
+          "description": "This counts entries classified as declaration_file.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "unsupported_language": {
+          "description": "This counts entries classified as unsupported_language.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "read_error:permission_denied": {
+          "description": "This counts entries classified as read_error:permission_denied.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "read_error:not_found": {
+          "description": "This counts entries classified as read_error:not_found.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "read_error:not_regular_file": {
+          "description": "This counts entries classified as read_error:not_regular_file.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "read_error:other": {
+          "description": "This counts entries classified as read_error:other.",
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": []
+    },
+    "States": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "ReproducedRegression": {
+          "description": "This counts entries classified as ReproducedRegression.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "ReproducedViolation": {
+          "description": "This counts entries classified as ReproducedViolation.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "EstablishedUnderModel": {
+          "description": "This counts entries classified as EstablishedUnderModel.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "BoundedCheckCompleted": {
+          "description": "This counts entries classified as BoundedCheckCompleted.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "StaticCandidate": {
+          "description": "This counts entries classified as StaticCandidate.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "ConventionDeviation": {
+          "description": "This counts entries classified as ConventionDeviation.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "Conflict": {
+          "description": "This counts entries classified as Conflict.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "Unknown": {
+          "description": "This counts entries classified as Unknown.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "Unresolved": {
+          "description": "This counts entries classified as Unresolved.",
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "ReproducedRegression",
+        "ReproducedViolation",
+        "EstablishedUnderModel",
+        "BoundedCheckCompleted",
+        "StaticCandidate",
+        "ConventionDeviation",
+        "Conflict",
+        "Unknown",
+        "Unresolved"
+      ]
+    },
+    "Coverage": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "Complete": {
+          "description": "This counts entries classified as Complete.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "Partial": {
+          "description": "This counts entries classified as Partial.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "Unknown": {
+          "description": "This counts entries classified as Unknown.",
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "Complete",
+        "Partial",
+        "Unknown"
+      ]
+    },
+    "Statuses": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "indexed": {
+          "description": "This counts entries classified as indexed.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "partial": {
+          "description": "This counts entries classified as partial.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "failed": {
+          "description": "This counts entries classified as failed.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "skipped": {
+          "description": "This counts entries classified as skipped.",
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "indexed",
+        "partial",
+        "failed",
+        "skipped"
+      ]
+    },
+    "SyntaxStates": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "Unknown(UnsupportedLanguage)": {
+          "description": "This counts entries classified as Unknown(UnsupportedLanguage).",
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": []
+    },
+    "DepthErrors": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "BudgetExceeded": {
+          "description": "This counts entries classified as BudgetExceeded.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "ContextUnsupported": {
+          "description": "This counts entries classified as ContextUnsupported.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "DepthCap": {
+          "description": "This counts entries classified as DepthCap.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "DynamicCall": {
+          "description": "This counts entries classified as DynamicCall.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "FrontendPanic": {
+          "description": "This counts entries classified as FrontendPanic.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "GuardActionMismatch": {
+          "description": "This counts entries classified as GuardActionMismatch.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "InterproceduralNotSupported": {
+          "description": "This counts entries classified as InterproceduralNotSupported.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "JoinApproximation": {
+          "description": "This counts entries classified as JoinApproximation.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "MayMutation": {
+          "description": "This counts entries classified as MayMutation.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "OpaqueCall": {
+          "description": "This counts entries classified as OpaqueCall.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "ParseError": {
+          "description": "This counts entries classified as ParseError.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "PromiseChain": {
+          "description": "This counts entries classified as PromiseChain.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "SkippedFile": {
+          "description": "This counts entries classified as SkippedFile.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "Timeout": {
+          "description": "This counts entries classified as Timeout.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "UnboundResource": {
+          "description": "This counts entries classified as UnboundResource.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "UnmodeledDecorator": {
+          "description": "This counts entries classified as UnmodeledDecorator.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "UnresolvedSql": {
+          "description": "This counts entries classified as UnresolvedSql.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "UnsupportedConstruct": {
+          "description": "This counts entries classified as UnsupportedConstruct.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "UnsupportedResolution": {
+          "description": "This counts entries classified as UnsupportedResolution.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "UnsupportedSql": {
+          "description": "This counts entries classified as UnsupportedSql.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "ReadError": {
+          "description": "This counts entries classified as ReadError.",
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": []
+    },
+    "ScanErrors": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "SkippedFile": {
+          "description": "This counts entries classified as SkippedFile.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "ReadError": {
+          "description": "This counts entries classified as ReadError.",
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": []
+    },
+    "Rejections": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "DepthCap": {
+          "description": "This counts entries classified as DepthCap.",
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": []
+    },
+    "ScanHistogram": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "0-15": {
+          "description": "This counts entries classified as 0-15.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "16-31": {
+          "description": "This counts entries classified as 16-31.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "32-63": {
+          "description": "This counts entries classified as 32-63.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "64-127": {
+          "description": "This counts entries classified as 64-127.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "128-255": {
+          "description": "This counts entries classified as 128-255.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "256-511": {
+          "description": "This counts entries classified as 256-511.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "512-1023": {
+          "description": "This counts entries classified as 512-1023.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "1024+": {
+          "description": "This counts entries classified as 1024+.",
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "0-15",
+        "16-31",
+        "32-63",
+        "64-127",
+        "128-255",
+        "256-511",
+        "512-1023",
+        "1024+"
+      ]
+    },
+    "DepthHistogram": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "0-7": {
+          "description": "This counts entries classified as 0-7.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "8-15": {
+          "description": "This counts entries classified as 8-15.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "16-23": {
+          "description": "This counts entries classified as 16-23.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "24-31": {
+          "description": "This counts entries classified as 24-31.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "32-39": {
+          "description": "This counts entries classified as 32-39.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "40-47": {
+          "description": "This counts entries classified as 40-47.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "48-55": {
+          "description": "This counts entries classified as 48-55.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "56-63": {
+          "description": "This counts entries classified as 56-63.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "64+": {
+          "description": "This counts entries classified as 64+.",
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "0-7",
+        "8-15",
+        "16-23",
+        "24-31",
+        "32-39",
+        "40-47",
+        "48-55",
+        "56-63",
+        "64+"
+      ]
+    },
+    "Language": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "files": {
+          "description": "This counts files.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "functions": {
+          "description": "This counts functions.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "sink_sites": {
+          "description": "This counts sink sites.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "unanalyzed_sink_sites": {
+          "description": "This counts unanalyzed sink sites.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "enumeration_complete": {
+          "description": "This flag indicates whether enumeration was complete.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "files",
+        "functions",
+        "sink_sites",
+        "unanalyzed_sink_sites",
+        "enumeration_complete"
+      ]
+    },
+    "Discovery": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "files": {
+          "description": "This counts file rows.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "files_by_status": {
+          "description": "This groups files by status, including zero counts.",
+          "$ref": "#/$defs/Statuses"
+        },
+        "file_causes": {
+          "description": "This counts each file once per distinct cause.",
+          "$ref": "#/$defs/FileCauses"
+        },
+        "diagnostics": {
+          "description": "This counts individual file diagnostics by cause.",
+          "$ref": "#/$defs/Causes"
+        },
+        "languages": {
+          "description": "Each language maps to its coverage totals.",
+          "type": "object",
+          "properties": {},
+          "required": [],
+          "additionalProperties": {
+            "$ref": "#/$defs/Language"
+          }
+        },
+        "functions": {
+          "description": "This counts functions.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "sink_sites": {
+          "description": "This counts sink sites.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "unanalyzed_sink_sites": {
+          "description": "This counts unanalyzed sink sites.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "unmatched_calls": {
+          "description": "This counts unmatched calls.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "dynamic_calls": {
+          "description": "This counts dynamic calls.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "excluded_dirs": {
+          "description": "This counts excluded dirs.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "non_source": {
+          "description": "This counts non source.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "syntax_sinks": {
+          "description": "This groups syntax sink observations by state.",
+          "$ref": "#/$defs/SyntaxStates"
+        },
+        "syntax_guards": {
+          "description": "This counts guard observations, which are hints and never evidence.",
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "files",
+        "files_by_status",
+        "file_causes",
+        "diagnostics",
+        "languages",
+        "functions",
+        "sink_sites",
+        "unanalyzed_sink_sites",
+        "unmatched_calls",
+        "dynamic_calls",
+        "excluded_dirs",
+        "non_source",
+        "syntax_sinks",
+        "syntax_guards"
+      ]
+    },
+    "Deep": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "obligations": {
+          "description": "This counts obligations.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "obligations_by_state": {
+          "description": "This groups obligations by evidence class, with Unresolved for tasks without a class.",
+          "$ref": "#/$defs/States"
+        },
+        "unknown_obligation_causes": {
+          "description": "This counts Unknown obligations once per listed cause.",
+          "$ref": "#/$defs/Causes"
+        },
+        "unknowns_by_cause": {
+          "description": "This groups entries in the unknowns collection by cause.",
+          "$ref": "#/$defs/Causes"
+        },
+        "functions": {
+          "description": "This counts deep function records.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "functions_by_coverage": {
+          "description": "This groups functions by coverage, including zero counts.",
+          "$ref": "#/$defs/Coverage"
+        },
+        "skipped_files_by_reason": {
+          "description": "This groups skipped files in the deep coverage inventory by reason.",
+          "$ref": "#/$defs/SkipReasons"
+        },
+        "unmodeled_sinks": {
+          "description": "This counts entries in the unmodeled sinks set.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "unknown_functions": {
+          "description": "This counts entries in the unknown functions set.",
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "obligations",
+        "obligations_by_state",
+        "unknown_obligation_causes",
+        "unknowns_by_cause",
+        "functions",
+        "functions_by_coverage",
+        "skipped_files_by_reason",
+        "unmodeled_sinks",
+        "unknown_functions"
+      ]
+    },
+    "HighWater": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "max": {
+          "description": "This is the largest measured value.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "histogram": {
+          "description": "These buckets include zero counts.",
+          "$ref": "#/$defs/ScanHistogram"
+        }
+      },
+      "required": [
+        "max",
+        "histogram"
+      ]
+    },
+    "Prescan": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "limits": {
+          "description": "These are the limits applied before parsing.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "max_bytes": {
+              "description": "This counts max bytes.",
+              "type": "integer",
+              "minimum": 0
+            },
+            "max_depth": {
+              "description": "This counts max depth.",
+              "type": "integer",
+              "minimum": 0
+            },
+            "max_tokens": {
+              "description": "This counts max tokens.",
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "max_bytes",
+            "max_depth",
+            "max_tokens"
+          ]
+        },
+        "files": {
+          "description": "This counts files.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "files_measured": {
+          "description": "This counts files measured.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "files_not_measured": {
+          "description": "This counts files not measured.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "not_measured": {
+          "description": "This groups unmeasured files by cause.",
+          "$ref": "#/$defs/ScanErrors"
+        },
+        "rejected": {
+          "description": "This groups rejected files by cause.",
+          "$ref": "#/$defs/Rejections"
+        },
+        "max_bracket_depth": {
+          "description": "This summarizes the maximum bracket depth per file.",
+          "$ref": "#/$defs/HighWater"
+        },
+        "max_chain": {
+          "description": "This summarizes the maximum chain per file.",
+          "$ref": "#/$defs/HighWater"
+        },
+        "max_tokens": {
+          "description": "This summarizes the maximum tokens per file.",
+          "$ref": "#/$defs/HighWater"
+        }
+      },
+      "required": [
+        "limits",
+        "files",
+        "files_measured",
+        "files_not_measured",
+        "not_measured",
+        "rejected",
+        "max_bracket_depth",
+        "max_chain",
+        "max_tokens"
+      ]
+    },
+    "Depth": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "cap": {
+          "description": "This is the function depth cap.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "files": {
+          "description": "This counts files.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "files_measured": {
+          "description": "This counts files measured.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "files_not_measured": {
+          "description": "This counts files not measured.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "files_not_on_route": {
+          "description": "This counts files not on route.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "not_measured": {
+          "description": "This groups unmeasured files by cause.",
+          "$ref": "#/$defs/DepthErrors"
+        },
+        "functions": {
+          "description": "This counts measured functions.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "over_cap": {
+          "description": "This counts functions above the cap.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "max": {
+          "description": "This is the maximum function depth.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "histogram": {
+          "description": "These depth buckets include zero counts.",
+          "$ref": "#/$defs/DepthHistogram"
+        }
+      },
+      "required": [
+        "cap",
+        "files",
+        "files_measured",
+        "files_not_measured",
+        "files_not_on_route",
+        "not_measured",
+        "functions",
+        "over_cap",
+        "max",
+        "histogram"
+      ]
+    },
+    "Measurements": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "source": {
+          "description": "Measurements come from a separate pass.",
+          "const": "separate_pass"
+        },
+        "prescan": {
+          "description": "This gives prescan measurements by language.",
+          "type": "object",
+          "properties": {},
+          "required": [],
+          "additionalProperties": {
+            "oneOf": [
+              {
+                "const": "unmeasured"
+              },
+              {
+                "$ref": "#/$defs/Prescan"
+              }
+            ]
+          }
+        },
+        "function_depth": {
+          "description": "This gives function depth measurements by language.",
+          "type": "object",
+          "properties": {},
+          "required": [],
+          "additionalProperties": {
+            "oneOf": [
+              {
+                "const": "unmeasured"
+              },
+              {
+                "$ref": "#/$defs/Depth"
+              }
+            ]
+          }
+        }
+      },
+      "required": [
+        "source",
+        "prescan",
+        "function_depth"
+      ]
+    },
+    "SharedFile": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "grammar": {
+              "description": "This identifies the file grammar.",
+              "enum": [
+                "bash",
+                "c",
+                "cpp",
+                "csharp",
+                "dart",
+                "elixir",
+                "go",
+                "java",
+                "javascript",
+                "kotlin",
+                "lua",
+                "php",
+                "python",
+                "ruby",
+                "rust",
+                "scala",
+                "swift",
+                "tsx",
+                "typescript"
+              ]
+            },
+            "failure": {
+              "description": "This identifies the failure or is null for a successful report.",
+              "type": "null"
+            },
+            "report": {
+              "description": "This holds the file subtotal or null after failure.",
+              "$ref": "#/$defs/Deep"
+            },
+            "unmatched": {
+              "description": "This counts unmatched syntax observations.",
+              "type": "integer",
+              "minimum": 0
+            },
+            "unmatched_by_cause": {
+              "description": "This groups unmatched observations by cause.",
+              "$ref": "#/$defs/Causes"
+            }
+          },
+          "required": [
+            "grammar",
+            "failure",
+            "report",
+            "unmatched",
+            "unmatched_by_cause"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "grammar": {
+              "description": "This identifies the file grammar.",
+              "enum": [
+                "bash",
+                "c",
+                "cpp",
+                "csharp",
+                "dart",
+                "elixir",
+                "go",
+                "java",
+                "javascript",
+                "kotlin",
+                "lua",
+                "php",
+                "python",
+                "ruby",
+                "rust",
+                "scala",
+                "swift",
+                "tsx",
+                "typescript"
+              ]
+            },
+            "failure": {
+              "description": "This identifies the failure or is null for a successful report.",
+              "enum": [
+                "Compile",
+                "Panic"
+              ]
+            },
+            "report": {
+              "description": "This holds the file subtotal or null after failure.",
+              "type": "null"
+            },
+            "unmatched": {
+              "description": "This counts unmatched syntax observations.",
+              "type": "integer",
+              "minimum": 0
+            },
+            "unmatched_by_cause": {
+              "description": "This groups unmatched observations by cause.",
+              "$ref": "#/$defs/Causes"
+            }
+          },
+          "required": [
+            "grammar",
+            "failure",
+            "report",
+            "unmatched",
+            "unmatched_by_cause"
+          ]
+        }
+      ]
+    }
+  }
+}

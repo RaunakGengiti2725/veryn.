@@ -82,8 +82,9 @@ pub struct Sink {
     pub principal: ParamRole,
     pub resource: Resource,
     /// The sink runs SQL that calls a function or casts to a type outside the
-    /// built-in lists. A guard on the key does not cover that code, so the
-    /// sink is never proven.
+    /// built-in lists, or an UPDATE that assigns a key column of its table. A
+    /// guard on the key covers neither that code nor the new key, so the sink
+    /// is never proven.
     pub opaque_sql: bool,
 }
 

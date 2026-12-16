@@ -80,17 +80,69 @@ fn report_doc_names_every_class_and_cause() {
     }
 }
 
+fn class_rows(doc: &str) -> Option<Vec<[&str; 3]>> {
+    let rows = doc
+        .lines()
+        .skip_while(|s| *s != "## Evidence classes")
+        .skip(1)
+        .take_while(|s| !s.starts_with("## "))
+        .enumerate()
+        .filter(|(_, s)| s.starts_with('|'))
+        .collect::<Vec<_>>();
+    if rows.windows(2).any(|w| w[0].0 + 1 != w[1].0) {
+        return None;
+    }
+    let mut table = rows.into_iter().map(|(_, line)| line);
+    if table.next()?
+        != "| Class and meaning | Counts as passing | What a reader must not conclude |"
+        || table.next()? != "| --- | --- | --- |"
+    {
+        return None;
+    }
+    table
+        .map(|line| {
+            line.strip_prefix('|')?
+                .strip_suffix('|')?
+                .split('|')
+                .map(str::trim)
+                .collect::<Vec<_>>()
+                .try_into()
+                .ok()
+        })
+        .collect()
+}
+
+#[test]
+fn class_table_rejects_extra_columns() {
+    let text = DOC.replace("\r\n", "\n");
+    let section = text.split_once("## Evidence classes\n").unwrap().1;
+    for newline in ["\n", "\r\n"] {
+        let doc = section.replace('\n', newline);
+        let read =
+            |body: &str| class_rows(&format!("## Evidence classes{newline}{body}")).is_some();
+        assert!(read(&doc));
+        for line in section
+            .lines()
+            .take_while(|s| !s.starts_with("## "))
+            .filter(|s| s.starts_with('|'))
+            .skip(1)
+        {
+            for gap in ["", "plain prose"] {
+                let split = doc.replacen(line, &format!("{gap}{newline}{line}"), 1);
+                assert!(!read(&split), "gap before {line}");
+            }
+        }
+        for line in section.lines().filter(|s| s.starts_with('|')).take(3) {
+            assert!(!read(&doc.replacen(line, &format!("{line}|"), 1)), "{line}");
+        }
+    }
+}
+
 #[test]
 fn report_doc_passing_column_is_exact() {
-    let table = DOC.split_once("## Evidence classes\n").unwrap().1;
     let mut passing = BTreeSet::new();
     let mut classes = BTreeSet::new();
-    for line in table.lines().take_while(|s| !s.starts_with("## ")) {
-        if !line.starts_with("| `") {
-            continue;
-        }
-        let cells: Vec<_> = line.trim_matches('|').split('|').map(str::trim).collect();
-        assert_eq!(cells.len(), 3, "{line}");
+    for cells in class_rows(DOC).expect("three-column evidence class table") {
         let class = cells[0].split('`').nth(1).unwrap();
         assert!(classes.insert(class), "duplicate class: {class}");
         match cells[1] {
@@ -98,7 +150,7 @@ fn report_doc_passing_column_is_exact() {
                 passing.insert(class);
             }
             "no" => {}
-            _ => panic!("invalid passing column: {line}"),
+            _ => panic!("invalid passing column: {cells:?}"),
         }
     }
     let evidence = include_str!("../../veryn-core/src/evidence.rs");

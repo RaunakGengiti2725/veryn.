@@ -22,19 +22,77 @@ fn rows(section: &str) -> impl Iterator<Item = Vec<&'static str>> {
         .split_once(section)
         .unwrap_or_else(|| panic!("missing section {section}"))
         .1;
+    let width = match section {
+        "## Schemas" => 4,
+        "## Analysis versions" => 3,
+        _ => panic!("unexpected table in {section}"),
+    };
+    let table = body
+        .lines()
+        .skip_while(|line| !line.starts_with('|'))
+        .take_while(|line| line.starts_with('|'))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(valid_table(&table, width), "{section}");
     table_rows(body)
+}
+
+fn cells(line: &str) -> Option<Vec<&str>> {
+    Some(
+        line.strip_prefix('|')?
+            .strip_suffix('|')?
+            .split('|')
+            .map(|s| s.trim().trim_matches('`'))
+            .collect(),
+    )
 }
 
 fn table_rows(body: &str) -> impl Iterator<Item = Vec<&str>> {
     body.lines()
         .take_while(|line| !line.starts_with("## "))
         .filter(|line| line.starts_with("| `"))
-        .map(|line| {
-            line.trim_matches('|')
-                .split('|')
-                .map(|s| s.trim().trim_matches('`'))
-                .collect()
-        })
+        .map(|line| cells(line).expect("table row with outer pipes"))
+}
+
+fn valid_table(body: &str, width: usize) -> bool {
+    let mut rows = body.lines().map(cells);
+    let Some(Some(header)) = rows.next() else {
+        return false;
+    };
+    let Some(Some(separator)) = rows.next() else {
+        return false;
+    };
+    header.len() == width
+        && separator == vec!["---"; width]
+        && rows.clone().next().is_some()
+        && rows.all(|row| row.is_some_and(|r| r.len() == width))
+}
+
+#[test]
+fn version_tables_reject_extra_columns() {
+    // The analysis inputs table in report-format is the other source for field().
+    let report = REPORT_FORMAT.split_once("## Analysis inputs").unwrap().1;
+    for (source, widths) in [(DOC, &[4, 2, 2, 2, 2, 3, 3][..]), (report, &[2, 2][..])] {
+        let text = source.replace("\r\n", "\n");
+        let tables = text
+            .split("\n\n")
+            .filter(|s| s.starts_with('|'))
+            .collect::<Vec<_>>();
+        assert_eq!(tables.len(), widths.len());
+        for (table, &width) in tables.into_iter().zip(widths) {
+            assert!(valid_table(table, width), "{table}");
+            for newline in ["\n", "\r\n"] {
+                let doc = table.replace('\n', newline);
+                assert!(valid_table(&doc, width));
+                for line in table.lines().take(3) {
+                    assert!(
+                        !valid_table(&doc.replacen(line, &format!("{line}|"), 1), width),
+                        "{line}"
+                    );
+                }
+            }
+        }
+    }
 }
 
 fn version(name: &str) -> Vec<&'static str> {
@@ -247,11 +305,26 @@ fn docs_versions_summary_version_documented() {
 const REPORT_FORMAT: &str = include_str!("../../../docs/report-format.md");
 
 fn field<'a>(doc: &'a str, section: &str, table: &str, name: &str) -> Option<&'a str> {
-    let section = doc.split_once(section)?.1.split("\n## ").next()?;
-    let table = section.split_once(table)?.1.split("\n\n").next()?;
-    let mut matches = table_rows(table).filter(|row| row[0] == name);
-    let row = matches.next()?;
-    (row.len() == 2 && matches.next().is_none()).then(|| row[1])
+    let mut lines = doc
+        .lines()
+        .skip_while(|line| *line != section.trim_end())
+        .skip(1)
+        .take_while(|line| !line.starts_with("## "));
+    lines.find(|line| *line == table)?;
+    if cells(lines.next()?)? != ["---", "---"] {
+        return None;
+    }
+    let mut result = None;
+    for line in lines.take_while(|line| !line.is_empty()) {
+        let row = cells(line)?;
+        if row.len() != 2 {
+            return None;
+        }
+        if line.starts_with("| `") && row[0] == name && result.replace(row[1]).is_some() {
+            return None;
+        }
+    }
+    result
 }
 
 fn describes_shared(doc: &str) -> bool {

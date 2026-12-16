@@ -1,0 +1,255 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "description": "Identifies the document format.",
+      "const": "veryn.shadow/0"
+    },
+    "overlap": {
+      "description": "Names the overlap criterion.",
+      "const": "file and line"
+    },
+    "bot": {
+      "description": "Names the selected bot.",
+      "type": "string"
+    },
+    "prs": {
+      "description": "Lists results by pull request.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/PullRequest"
+      }
+    },
+    "total": {
+      "description": "Combines counts across pull requests.",
+      "$ref": "#/$defs/Total"
+    }
+  },
+  "required": [
+    "schema",
+    "overlap",
+    "bot",
+    "prs",
+    "total"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "Class": {
+      "enum": [
+        "removed",
+        "added",
+        "lost",
+        "gained",
+        "new_unknown",
+        "changed",
+        "unchanged"
+      ]
+    },
+    "Finding": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "description": "Identifies the obligation.",
+          "type": "string"
+        },
+        "class": {
+          "description": "Classifies the change to this obligation.",
+          "$ref": "#/$defs/Class"
+        },
+        "at": {
+          "description": "Gives the source location as path, one-based line and one-based UTF-8 byte column.",
+          "type": "string"
+        },
+        "matched_comments": {
+          "description": "Counts bot comments on the same file and line.",
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "id",
+        "class",
+        "at",
+        "matched_comments"
+      ],
+      "additionalProperties": false
+    },
+    "PullRequest": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "description": "Names the pull request directory.",
+          "type": "string"
+        },
+        "diff": {
+          "description": "Summarizes the comparison status.",
+          "enum": [
+            "not_comparable",
+            "policy_changed",
+            "incomplete",
+            "complete"
+          ]
+        },
+        "findings": {
+          "description": "Counts attention findings with a candidate location.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "findings_both": {
+          "description": "Counts findings with matching bot comments.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "veryn_only": {
+          "description": "Counts findings without a matching bot comment.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "removed": {
+          "description": "Counts attention entries with no candidate side.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "bot_comments": {
+          "description": "Counts comments by the selected bot.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "comments_both": {
+          "description": "Counts bot comments matching a finding.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "bot_only": {
+          "description": "Counts placed bot comments without a match.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "bot_only_same_file": {
+          "description": "Counts unmatched bot comments in a file with a finding.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "unplaced": {
+          "description": "Counts bot comments without a usable location.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "other_comments": {
+          "description": "Counts comments from other authors.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "entries": {
+          "description": "Lists findings with their matching comment counts.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Finding"
+          }
+        }
+      },
+      "required": [
+        "name",
+        "diff",
+        "findings",
+        "findings_both",
+        "veryn_only",
+        "removed",
+        "bot_comments",
+        "comments_both",
+        "bot_only",
+        "bot_only_same_file",
+        "unplaced",
+        "other_comments",
+        "entries"
+      ],
+      "additionalProperties": false
+    },
+    "Total": {
+      "type": "object",
+      "properties": {
+        "prs": {
+          "description": "Counts pull requests.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "incomplete_diffs": {
+          "description": "Counts comparisons not marked complete.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "findings": {
+          "description": "Counts attention findings with a candidate location.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "findings_both": {
+          "description": "Counts findings with matching bot comments.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "veryn_only": {
+          "description": "Counts findings without a matching bot comment.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "removed": {
+          "description": "Counts attention entries with no candidate side.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "bot_comments": {
+          "description": "Counts comments by the selected bot.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "comments_both": {
+          "description": "Counts bot comments matching a finding.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "bot_only": {
+          "description": "Counts placed bot comments without a match.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "bot_only_same_file": {
+          "description": "Counts unmatched bot comments in a file with a finding.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "unplaced": {
+          "description": "Counts bot comments without a usable location.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "other_comments": {
+          "description": "Counts comments from other authors.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "paths_disjoint": {
+          "description": "Indicates whether both sources have entries but no reported path in common.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "prs",
+        "incomplete_diffs",
+        "findings",
+        "findings_both",
+        "veryn_only",
+        "removed",
+        "bot_comments",
+        "comments_both",
+        "bot_only",
+        "bot_only_same_file",
+        "unplaced",
+        "other_comments",
+        "paths_disjoint"
+      ],
+      "additionalProperties": false
+    }
+  }
+}
