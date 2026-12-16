@@ -416,6 +416,17 @@ pub fn outcome(result: Result<Report<'_>, String>) -> (u8, Result<String, String
     }
 }
 
+pub(super) fn scratch_path(nanos: u128) -> PathBuf {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
+    std::env::temp_dir().join(format!(
+        "veryn-p3-{}-{nanos}-{sequence}",
+        std::process::id()
+    ))
+}
+
 pub fn soak(args: &Args) -> Result<Report<'_>, String> {
     let start = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -429,11 +440,7 @@ pub fn soak(args: &Args) -> Result<Report<'_>, String> {
         load_average: load_average(),
     };
     let dirs = roots(args).map_err(|e| e.to_string())?;
-    let tmp = std::env::temp_dir().join(format!(
-        "veryn-p3-{}-{}",
-        std::process::id(),
-        start.as_nanos()
-    ));
+    let tmp = scratch_path(start.as_nanos());
     fs::create_dir(&tmp).map_err(|e| e.to_string())?;
     let scratch = Scratch(tmp);
     let mut raw = args
