@@ -103,10 +103,12 @@ alone does not mean clean: the clean condition is exit 0, which is the same as
 input digests (`project_digest`, `policy_digest`, `policy_version`,
 `snapshot`), whether it has a policy (`policy_present`) and a deep report
 (`deep_analysis`), whether it is `complete` and the reasons if not, its number
-of compared `obligations` and its sink counts. Entries are ordered
-by class in the table order, then by id. Each entry carries the id, class,
-callee hint, requirement (pred, principal, action and resource) and, per side,
-the state, Unknown causes, site, slice root and missing explanation. The slice
+of compared `obligations` and its sink counts (`sink_sites`, `syntax_sinks`
+and `unanalyzed_sink_sites`). Entries are ordered
+by class in the table order, then by id. Each entry carries `id`, `class`,
+`attention`, `callee_hint`, `requirement` (`pred`, `principal`, `action` and
+`resource`) and two sides (`base` and `head`), each with the state, Unknown
+causes, site, slice root and missing explanation. The slice
 root is the obligation's `slice_root` from the analysis report (`repo_path`,
 `qualified_symbol` and `disambiguator`); it says which function the obligation
 belongs to and is never used for matching. For a shared sink that the analysis

@@ -1,0 +1,918 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "description": "Identifies the document format.",
+      "const": "veryn.agent-brief/0"
+    },
+    "preamble": {
+      "description": "States the limits of the report and how to treat repository text.",
+      "type": "string"
+    },
+    "verdict": {
+      "description": "Summarizes the comparison for the reviewer.",
+      "enum": [
+        "policy changed: base and head were analyzed under different policies",
+        "The analyses are not comparable.",
+        "The comparison is incomplete.",
+        "The change needs attention.",
+        "no lost protections and no new unknowns between these two cold analyses"
+      ]
+    },
+    "comparable": {
+      "description": "Indicates whether both analyses can be compared.",
+      "type": "boolean"
+    },
+    "complete": {
+      "description": "Indicates whether both sides have complete coverage.",
+      "type": "boolean"
+    },
+    "policy_changed": {
+      "description": "Indicates whether the policies differ.",
+      "type": "boolean"
+    },
+    "policy_attention": {
+      "description": "Indicates whether a policy change needs attention.",
+      "type": "boolean"
+    },
+    "attention": {
+      "description": "Counts entries that need attention.",
+      "type": "integer",
+      "minimum": 0
+    },
+    "counts": {
+      "description": "Counts entries in each change class.",
+      "$ref": "#/$defs/Counts"
+    },
+    "data": {
+      "description": "Contains the grouped review details.",
+      "$ref": "#/$defs/Data"
+    }
+  },
+  "required": [
+    "schema",
+    "preamble",
+    "verdict",
+    "comparable",
+    "complete",
+    "policy_changed",
+    "policy_attention",
+    "attention",
+    "counts",
+    "data"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "Class": {
+      "enum": [
+        "removed",
+        "added",
+        "lost",
+        "gained",
+        "new_unknown",
+        "changed",
+        "unchanged"
+      ]
+    },
+    "FunctionKey": {
+      "type": "object",
+      "properties": {
+        "repo_path": {
+          "description": "Gives the repository-relative file path.",
+          "type": "string"
+        },
+        "qualified_symbol": {
+          "description": "Names the symbol in its enclosing context.",
+          "type": "string"
+        },
+        "disambiguator": {
+          "description": "Distinguishes symbols with the same name and path.",
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "repo_path",
+        "qualified_symbol",
+        "disambiguator"
+      ],
+      "additionalProperties": false
+    },
+    "UnknownCause": {
+      "enum": [
+        "BudgetExceeded",
+        "ContextUnsupported",
+        "DepthCap",
+        "DynamicCall",
+        "FrontendPanic",
+        "GuardActionMismatch",
+        "InterproceduralNotSupported",
+        "JoinApproximation",
+        "MayMutation",
+        "OpaqueCall",
+        "ParseError",
+        "PromiseChain",
+        "SkippedFile",
+        "Timeout",
+        "UnboundResource",
+        "UnmodeledDecorator",
+        "UnresolvedSql",
+        "UnsupportedConstruct",
+        "UnsupportedResolution",
+        "UnsupportedSql",
+        "UnsupportedLanguage"
+      ]
+    },
+    "Counts": {
+      "type": "object",
+      "properties": {
+        "removed": {
+          "description": "Counts entries classified as removed.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "added": {
+          "description": "Counts entries classified as added.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "lost": {
+          "description": "Counts entries classified as lost.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "gained": {
+          "description": "Counts entries classified as gained.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "new_unknown": {
+          "description": "Counts entries classified as new_unknown.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "changed": {
+          "description": "Counts entries classified as changed.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "unchanged": {
+          "description": "Counts entries classified as unchanged.",
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "removed",
+        "added",
+        "lost",
+        "gained",
+        "new_unknown",
+        "changed",
+        "unchanged"
+      ],
+      "additionalProperties": false
+    },
+    "Requirement": {
+      "type": "object",
+      "properties": {
+        "pred": {
+          "description": "Names the required predicate.",
+          "type": "string"
+        },
+        "principal": {
+          "description": "Displays the current principal value when available.",
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "action": {
+          "description": "Names the operation the requirement concerns.",
+          "type": "string"
+        },
+        "resource": {
+          "description": "Displays the current resource value when available.",
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "pred",
+        "principal",
+        "action",
+        "resource"
+      ],
+      "additionalProperties": false
+    },
+    "State": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "description": "Names the state on this side of the comparison.",
+              "enum": [
+                "Unknown"
+              ]
+            },
+            "causes": {
+              "description": "Lists the causes for an unknown state.",
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/UnknownCause"
+              }
+            },
+            "at": {
+              "description": "Gives the source location as path, one-based line and one-based UTF-8 byte column.",
+              "type": "string"
+            },
+            "missing": {
+              "description": "Lists the missing facts for a static candidate.",
+              "const": []
+            }
+          },
+          "required": [
+            "state",
+            "causes",
+            "at",
+            "missing"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "description": "Names the state on this side of the comparison.",
+              "enum": [
+                "StaticCandidate"
+              ]
+            },
+            "causes": {
+              "description": "Lists the causes for an unknown state.",
+              "const": []
+            },
+            "at": {
+              "description": "Gives the source location as path, one-based line and one-based UTF-8 byte column.",
+              "type": "string"
+            },
+            "missing": {
+              "description": "Lists the missing facts for a static candidate.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "required": [
+            "state",
+            "causes",
+            "at",
+            "missing"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "description": "Names the state on this side of the comparison.",
+              "enum": [
+                "ReproducedRegression",
+                "ReproducedViolation",
+                "EstablishedUnderModel",
+                "BoundedCheckCompleted",
+                "Unresolved",
+                "Conflict"
+              ]
+            },
+            "causes": {
+              "description": "Lists the causes for an unknown state.",
+              "const": []
+            },
+            "at": {
+              "description": "Gives the source location as path, one-based line and one-based UTF-8 byte column.",
+              "type": "string"
+            },
+            "missing": {
+              "description": "Lists the missing facts for a static candidate.",
+              "const": []
+            }
+          },
+          "required": [
+            "state",
+            "causes",
+            "at",
+            "missing"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "Entry": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "description": "Identifies the obligation.",
+              "type": "string"
+            },
+            "class": {
+              "description": "Classifies the change to this obligation.",
+              "$ref": "#/$defs/Class"
+            },
+            "requirement": {
+              "description": "This object records the requirement for a matched obligation.",
+              "$ref": "#/$defs/Requirement"
+            },
+            "base": {
+              "description": "Gives the baseline state or null for a new entry.",
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/State"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "head": {
+              "description": "Gives the candidate state or null for a removed entry.",
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/State"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "id",
+            "class",
+            "requirement",
+            "base",
+            "head"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "description": "Identifies the obligation.",
+              "type": "string"
+            },
+            "class": {
+              "description": "Classifies the change to this obligation.",
+              "$ref": "#/$defs/Class"
+            },
+            "requirement": {
+              "description": "Only an unmatched shared sink lacks a requirement; the document cannot establish whether the analysis matched the sink.",
+              "type": "null"
+            },
+            "base": {
+              "description": "The unmatched sink has an Unknown state on this side.",
+              "$ref": "#/$defs/UnmatchedState"
+            },
+            "head": {
+              "description": "The unmatched sink has an Unknown state on this side.",
+              "$ref": "#/$defs/UnmatchedState"
+            }
+          },
+          "required": [
+            "id",
+            "class",
+            "requirement",
+            "base",
+            "head"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "description": "Identifies the obligation.",
+              "type": "string"
+            },
+            "class": {
+              "description": "Classifies the change to this obligation.",
+              "$ref": "#/$defs/Class"
+            },
+            "requirement": {
+              "description": "Only an unmatched shared sink lacks a requirement; the document cannot establish whether the analysis matched the sink.",
+              "type": "null"
+            },
+            "base": {
+              "description": "The unmatched sink has an Unknown state on this side.",
+              "$ref": "#/$defs/UnmatchedState"
+            },
+            "head": {
+              "description": "The sink is absent on this side.",
+              "type": "null"
+            }
+          },
+          "required": [
+            "id",
+            "class",
+            "requirement",
+            "base",
+            "head"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "description": "Identifies the obligation.",
+              "type": "string"
+            },
+            "class": {
+              "description": "Classifies the change to this obligation.",
+              "$ref": "#/$defs/Class"
+            },
+            "requirement": {
+              "description": "Only an unmatched shared sink lacks a requirement; the document cannot establish whether the analysis matched the sink.",
+              "type": "null"
+            },
+            "base": {
+              "description": "The sink is absent on this side.",
+              "type": "null"
+            },
+            "head": {
+              "description": "The unmatched sink has an Unknown state on this side.",
+              "$ref": "#/$defs/UnmatchedState"
+            }
+          },
+          "required": [
+            "id",
+            "class",
+            "requirement",
+            "base",
+            "head"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "Behavior": {
+      "description": "All changed entries without a requirement form one group; this schema cannot check membership or ordering across lists.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "action": {
+              "description": "Names the operation the requirement concerns.",
+              "type": "string"
+            },
+            "resource": {
+              "description": "Displays the current resource value when available.",
+              "oneOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "attention": {
+              "description": "Counts entries that need attention.",
+              "type": "integer",
+              "minimum": 0
+            },
+            "total": {
+              "description": "Counts changed entries in this group.",
+              "type": "integer",
+              "minimum": 0
+            },
+            "counts": {
+              "description": "Counts entries in each change class.",
+              "$ref": "#/$defs/Counts"
+            }
+          },
+          "required": [
+            "action",
+            "resource",
+            "attention",
+            "total",
+            "counts"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "action": {
+              "description": "The (no requirement recorded) group has no action.",
+              "type": "null"
+            },
+            "resource": {
+              "description": "The (no requirement recorded) group has no resource.",
+              "type": "null"
+            },
+            "attention": {
+              "description": "Counts entries that need attention.",
+              "type": "integer",
+              "minimum": 0
+            },
+            "total": {
+              "description": "Counts changed entries in this group.",
+              "type": "integer",
+              "minimum": 0
+            },
+            "counts": {
+              "description": "Counts entries in each change class.",
+              "$ref": "#/$defs/Counts"
+            }
+          },
+          "required": [
+            "action",
+            "resource",
+            "attention",
+            "total",
+            "counts"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "Risk": {
+      "type": "object",
+      "properties": {
+        "slice": {
+          "description": "Identifies the slice root when available.",
+          "oneOf": [
+            {
+              "$ref": "#/$defs/FunctionKey"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "attention": {
+          "description": "Counts entries that need attention.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "counts": {
+          "description": "Counts entries in each change class.",
+          "$ref": "#/$defs/Counts"
+        }
+      },
+      "required": [
+        "slice",
+        "attention",
+        "counts"
+      ],
+      "additionalProperties": false
+    },
+    "File": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "description": "Names the file to inspect.",
+          "type": "string"
+        },
+        "count": {
+          "description": "Counts entries needing attention in the file.",
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "path",
+        "count"
+      ],
+      "additionalProperties": false
+    },
+    "Recipe": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "description": "Identifies the obligation.",
+          "type": "string"
+        },
+        "kind": {
+          "description": "Identifies the kind of advice.",
+          "enum": [
+            "add_check",
+            "none"
+          ]
+        },
+        "reason": {
+          "description": "Explains why no check is suggested.",
+          "oneOf": [
+            {
+              "enum": [
+                "head_absent",
+                "head_unknown",
+                "head_other"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "pred": {
+          "description": "Names the suggested predicate when available.",
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "principal": {
+          "description": "Names the suggested principal when available.",
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "action": {
+          "description": "Names the suggested operation when available.",
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "resource": {
+          "description": "Displays the current resource value when available.",
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "before": {
+          "description": "Gives the location before which to consider the check.",
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "reason",
+        "pred",
+        "principal",
+        "action",
+        "resource",
+        "before"
+      ],
+      "additionalProperties": false
+    },
+    "Data": {
+      "type": "object",
+      "properties": {
+        "comparison": {
+          "description": "Describes the comparison in the input document.",
+          "type": "string"
+        },
+        "behavior_delta": {
+          "description": "Groups changed entries by action and resource.",
+          "type": "object",
+          "properties": {
+            "entries": {
+              "description": "Lists the displayed entries.",
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Behavior"
+              }
+            },
+            "omitted": {
+              "description": "Counts entries omitted by the display limit.",
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "entries",
+            "omitted"
+          ],
+          "additionalProperties": false
+        },
+        "risky_slices": {
+          "description": "Groups entries needing attention by slice.",
+          "type": "object",
+          "properties": {
+            "entries": {
+              "description": "Lists the displayed entries.",
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Risk"
+              }
+            },
+            "omitted": {
+              "description": "Counts entries omitted by the display limit.",
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "entries",
+            "omitted"
+          ],
+          "additionalProperties": false
+        },
+        "needs_attention": {
+          "description": "Lists entries that need attention.",
+          "type": "object",
+          "properties": {
+            "entries": {
+              "description": "Lists the displayed entries.",
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Entry"
+              }
+            },
+            "omitted": {
+              "description": "Counts entries omitted by the display limit.",
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "entries",
+            "omitted"
+          ],
+          "additionalProperties": false
+        },
+        "fix_recipes": {
+          "description": "Lists advisory checks and reasons for their absence.",
+          "type": "object",
+          "properties": {
+            "entries": {
+              "description": "Lists the displayed entries.",
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Recipe"
+              }
+            },
+            "omitted": {
+              "description": "Counts entries omitted by the display limit.",
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "entries",
+            "omitted"
+          ],
+          "additionalProperties": false
+        },
+        "gained": {
+          "description": "Lists gained protections.",
+          "type": "object",
+          "properties": {
+            "entries": {
+              "description": "Lists the displayed entries.",
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Entry"
+              }
+            },
+            "omitted": {
+              "description": "Counts entries omitted by the display limit.",
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "entries",
+            "omitted"
+          ],
+          "additionalProperties": false
+        },
+        "open_unknowns": {
+          "description": "Lists unresolved unknown results on the candidate.",
+          "type": "object",
+          "properties": {
+            "entries": {
+              "description": "Lists the displayed entries.",
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Entry"
+              }
+            },
+            "omitted": {
+              "description": "Counts entries omitted by the display limit.",
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "entries",
+            "omitted"
+          ],
+          "additionalProperties": false
+        },
+        "reading_order": {
+          "description": "Orders files for review.",
+          "type": "object",
+          "properties": {
+            "entries": {
+              "description": "Lists the displayed entries.",
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/File"
+              }
+            },
+            "omitted": {
+              "description": "Counts entries omitted by the display limit.",
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "entries",
+            "omitted"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "comparison",
+        "behavior_delta",
+        "risky_slices",
+        "needs_attention",
+        "fix_recipes",
+        "gained",
+        "open_unknowns",
+        "reading_order"
+      ],
+      "additionalProperties": false
+    },
+    "UnmatchedState": {
+      "type": "object",
+      "properties": {
+        "state": {
+          "description": "Names the state on this side of the comparison.",
+          "enum": [
+            "Unknown"
+          ]
+        },
+        "causes": {
+          "description": "Lists the causes for an unknown state.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/UnknownCause"
+          }
+        },
+        "at": {
+          "description": "Gives the source location as path, one-based line and one-based UTF-8 byte column.",
+          "type": "string"
+        },
+        "missing": {
+          "description": "Lists the missing facts for a static candidate.",
+          "const": []
+        }
+      },
+      "required": [
+        "state",
+        "causes",
+        "at",
+        "missing"
+      ],
+      "additionalProperties": false
+    }
+  }
+}
