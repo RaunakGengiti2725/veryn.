@@ -1866,6 +1866,51 @@ fn completion_keeps_iterating_until_loop_carried_row_aliases_stabilize() {
     assert_eq!(vn.block(back).unwrap().entry[rows[6].index()], last);
 }
 
+/// `o[k] = f` has no result, so only the store itself can link `f` to `o`.
+#[test]
+fn an_unsupported_store_puts_a_closure_into_its_object() {
+    let given_to_a_trusted_call = |store: bool| {
+        let mut f = F::new("run");
+        let bb0 = f.b.entry();
+        let o = f.object(bb0, "o", false);
+        let (cb, r) = (f.b.local("cb"), f.b.local("r"));
+        let func = SemanticKey::new(RepoPath::new("src/t.ts").unwrap(), "run.cb", 0).unwrap();
+        f.b.push(
+            bb0,
+            Instr::Alloc {
+                dst: cb,
+                kind: AllocKind::Closure {
+                    func,
+                    captures: Vec::new(),
+                },
+            },
+        );
+        let stored = if store {
+            l(cb)
+        } else {
+            Operand::Const(ConstValue::Num("1".to_owned()))
+        };
+        f.b.push(
+            bb0,
+            Instr::Unsupported {
+                dst: None,
+                reason: UnsupportedReason::ComputedWrite,
+                operands: vec![l(o), stored],
+            },
+        );
+        f.import_call(bb0, r, "sink", vec![l(o)]);
+        f.b.terminate(bb0, Terminator::Return(None));
+        let function = f.b.finish().unwrap();
+        let call = InstrRef {
+            block: bb0,
+            index: 3,
+        };
+        vn(&function).instr(call).unwrap().opaque_call
+    };
+    assert!(given_to_a_trusted_call(true));
+    assert!(!given_to_a_trusted_call(false));
+}
+
 struct CompletionCalls;
 
 impl CallModel for CompletionCalls {
@@ -2410,6 +2455,9 @@ mod summary_effect {
             escapes: BTreeSet::new(),
             clobbers_escaped: false,
             fresh_result: true,
+            gives_closure: false,
+            result_kept: false,
+            keeps_closure: false,
             may_effects: MayEffectMask::default(),
             may_throw: false,
             awaits: false,

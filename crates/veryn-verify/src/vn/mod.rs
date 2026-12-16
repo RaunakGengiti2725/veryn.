@@ -65,12 +65,24 @@
 //!   elements, an object what is written into its fields, a closure its captures, a
 //!   projection what its base holds, a phi or awaited value what its inputs hold, and the result of
 //!   an unknown call or `Unsupported` construct what was given to it. An unknown call may
-//!   also store a closure it is given in any other input.
+//!   also store a closure it is given in any other input, and may return an input, so
+//!   what is put into its result later is found through its inputs too.
 //!   A caller object holds what is written into any other, since they may be the same
 //!   object. These relations ignore order and path. A call with an input that reaches a closure is
 //!   `Opaque` whatever the model says, unless [`CallModel::is_inert`] clears the closure.
-//!   One assumption remains: a declared sink has done its own write before it runs a
-//!   closure, so the write itself is decided in the state before the call.
+//!   A helper that allocates a closure ([`BehaviorSummary::gives_closure`]) may have put
+//!   it into its result and every argument that it may write to. Unlike the relations
+//!   above, this one follows the order of the calls: a call before the helper cannot see it.
+//!   A call that is given such a closure may also keep it, so every later call for which
+//!   [`CallModel::runs_kept`] holds clobbers like an `await` ([`InstrValues::runs_kept`]).
+//!   This includes a closure that is put later into an object that a call was given, or
+//!   into the result of an unknown call, which may still hold what it returned.
+//!   A helper reports both to its caller: [`BehaviorSummary::keeps_closure`] if a call in it
+//!   may have kept a closure, and [`BehaviorSummary::result_kept`] if one may have kept the
+//!   object that it returns. The caller then treats the result as given to a call.
+//!   Two assumptions remain. A declared sink has done its own write before it runs a
+//!   closure, so the write itself is decided in the state before the call. A guard runs a
+//!   closure that an earlier call kept before its own check, so the check counts.
 //!
 //! Iteration is round-robin in RPO ([`Cfg`]) and bounded by [`Limits::max_rounds`]. Hitting
 //! the bound returns [`VnError::BudgetExceeded`], never a partial result (I10). Display labels
@@ -178,6 +190,17 @@ pub trait CallModel {
     /// Whether running this closure can change nothing a caller can see. A trusted call
     /// that can reach any other closure is `Opaque`.
     fn is_inert(&self, _closure: &SemanticKey) -> bool {
+        false
+    }
+
+    /// Whether this call may run a closure that an earlier call was given and kept.
+    fn runs_kept(&self, _callee: &Callee) -> bool {
+        true
+    }
+
+    /// Whether a helper without a summary is known to allocate no closure that may change
+    /// something, see [`crate::interproc::Summaries::gives_no_closure`].
+    fn gives_no_closure(&self, _helper: &SemanticKey) -> bool {
         false
     }
 
@@ -296,6 +319,8 @@ pub struct InstrValues {
     pub suspends: bool,
     /// Whether the call was treated as opaque, also a trusted call that reaches a closure.
     pub opaque_call: bool,
+    /// Whether a call that is not opaque may run a closure that an earlier call kept.
+    pub runs_kept: bool,
 }
 
 /// The value numbering of one function.
@@ -317,6 +342,9 @@ pub struct ValueNumbering {
     normal_edges: BTreeMap<InstrRef, BlockId>,
     region_edges: BTreeMap<InstrRef, Option<BlockId>>,
     handler_inputs: BTreeMap<BlockId, Vec<ValueId>>,
+    result_kept: bool,
+    keeps_closure: bool,
+    returns_closure: bool,
     rounds: u32,
 }
 
@@ -423,6 +451,21 @@ impl ValueNumbering {
         self.reads.get(&(at, local)).copied()
     }
 
+    /// See [`BehaviorSummary::result_kept`].
+    pub(crate) fn result_kept(&self) -> bool {
+        self.result_kept
+    }
+
+    /// Whether a closure that may change something can be found through a returned value.
+    pub(crate) fn returns_closure(&self) -> bool {
+        self.returns_closure
+    }
+
+    /// See [`BehaviorSummary::keeps_closure`].
+    pub(crate) fn keeps_closure(&self) -> bool {
+        self.keeps_closure
+    }
+
     /// Whether a value is escaped at a block's exit, with escape closure applied.
     /// A completion result and its projections require a path from success
     /// to this exit, even if the local itself is no longer live.
@@ -513,6 +556,7 @@ pub(crate) fn number_with_projection(
         rows: Rows::default(),
         origins: Origins::default(),
         holds: BTreeMap::new(),
+        given_back: BTreeMap::new(),
         aliases_changed: false,
     };
     let entry_state = run.entry_state();
@@ -553,6 +597,7 @@ pub(crate) fn number_with_projection(
     };
     let mut handler_inputs = BTreeMap::new();
     let mut blocks: Vec<Option<BlockValues>> = vec![None; block_count];
+    let (mut result_kept, mut keeps_closure, mut returns_closure) = (false, false, false);
     for block in cfg.rpo() {
         let mut phis = Vec::new();
         let entry = run.join(*block, &entry_state, &exits, Some(&mut phis));
@@ -573,6 +618,13 @@ pub(crate) fn number_with_projection(
         }
         let entry_env = entry.env.clone();
         let exits = run.transfer(*block, entry, Some(&mut record));
+        // What a call kept stays kept, so the end of a block includes every failure in it.
+        keeps_closure = keeps_closure || run.closure_is_kept(&exits.normal);
+        if let Terminator::Return(Some(value)) = function.blocks()[block.index()].terminator() {
+            let returned = run.operand(&exits.normal, value);
+            result_kept = result_kept || run.may_be_kept(&exits.normal, returned);
+            returns_closure = returns_closure || run.reaches_closure(&exits.normal, &[returned]);
+        }
         // The terminator point precedes an edge-defined result. A failed
         // field write instead keeps the pre-write state on its unwind edge,
         // which is not the state at the terminator.
@@ -626,6 +678,9 @@ pub(crate) fn number_with_projection(
             phi_inputs,
             rows,
             origins,
+            result_kept,
+            keeps_closure,
+            returns_closure,
             rounds,
         },
         record.projection,
@@ -682,6 +737,15 @@ struct State {
     escaped: BTreeSet<ValueId>,
     /// Whether a possible caller object was given away, which escapes all of them.
     caller_given: bool,
+    /// Values that may hold a closure allocated in a helper that was called before.
+    given_closures: BTreeSet<ValueId>,
+    /// Results of helpers with a known summary that may hold such a closure.
+    made_closures: BTreeSet<ValueId>,
+    /// Values that an earlier call was given, or that an unknown call returned. The call
+    /// may have kept them.
+    given_away: BTreeSet<ValueId>,
+    /// Whether a call was given a closure that may change something. It may have kept it.
+    closure_kept: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -944,6 +1008,8 @@ struct Run<'a> {
     origins: Origins,
     /// Value -> every value that may have been put into it, across rounds.
     holds: BTreeMap<ValueId, BTreeSet<ValueId>>,
+    /// Result of an opaque call -> every input it had. It may be one of them.
+    given_back: BTreeMap<ValueId, BTreeSet<ValueId>>,
     // Loop-carried row provenance can grow after local ids stabilize.
     aliases_changed: bool,
 }
@@ -964,6 +1030,10 @@ impl Run<'_> {
             mem: BTreeMap::new(),
             escaped: BTreeSet::new(),
             caller_given: false,
+            given_closures: BTreeSet::new(),
+            made_closures: BTreeSet::new(),
+            given_away: BTreeSet::new(),
+            closure_kept: false,
         }
     }
 
@@ -1123,11 +1193,28 @@ impl Run<'_> {
             }
         }
         let caller_given = incoming.iter().any(|(_, _, state)| state.caller_given);
+        let given_closures = incoming
+            .iter()
+            .flat_map(|(_, _, state)| state.given_closures.iter().copied())
+            .collect();
+        let made_closures = incoming
+            .iter()
+            .flat_map(|(_, _, state)| state.made_closures.iter().copied())
+            .collect();
+        let given_away = incoming
+            .iter()
+            .flat_map(|(_, _, state)| state.given_away.iter().copied())
+            .collect();
+        let closure_kept = incoming.iter().any(|(_, _, state)| state.closure_kept);
         State {
             env,
             mem,
             escaped,
             caller_given,
+            given_closures,
+            made_closures,
+            given_away,
+            closure_kept,
         }
     }
 
@@ -1345,11 +1432,11 @@ impl Run<'_> {
 
     /// Unknown code can store a closure it is given in any other input, as `push` does.
     /// Only inputs that reach a closure spread, so a call without one costs nothing.
-    fn share_closures(&mut self, inputs: &[ValueId]) {
+    fn share_closures(&mut self, state: &State, inputs: &[ValueId]) {
         let closures: Vec<ValueId> = inputs
             .iter()
             .copied()
-            .filter(|&input| self.reaches_closure(&[input]))
+            .filter(|&input| self.reaches_closure(state, &[input]))
             .collect();
         for &holder in inputs {
             // A literal holds nothing, and equal literals are one value here.
@@ -1359,9 +1446,46 @@ impl Run<'_> {
         }
     }
 
+    /// A helper that allocates a closure may return it or store it in an argument. A
+    /// known summary that runs no unknown code lists the arguments it writes to.
+    fn give_closure(
+        &self,
+        state: &mut State,
+        result: ValueId,
+        inputs: &[ValueId],
+        summary: Option<&BehaviorSummary>,
+    ) {
+        let known = summary.filter(|s| !s.is_unknown() && !s.clobbers_escaped);
+        let written = |index: usize| {
+            known.is_none_or(|summary| {
+                summary
+                    .writes
+                    .iter()
+                    .any(|(root, _)| root.param().is_none_or(|at| at as usize == index))
+            })
+        };
+        let stored = inputs
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| written(*index))
+            .map(|(_, input)| input);
+        // A helper that may return an object it was given has no known summary. So a known
+        // one puts its closure into a new result or into an argument it writes to.
+        if known.is_some() {
+            state.made_closures.insert(result);
+        } else {
+            state.given_closures.insert(result);
+        }
+        for &holder in stored {
+            if !matches!(self.interner.values[holder.index()], ValueKey::Const(_)) {
+                state.given_closures.insert(holder);
+            }
+        }
+    }
+
     /// Whether code that gets one of `inputs` can run a closure that may change
     /// something. Follows what each value may be and may hold.
-    fn reaches_closure(&self, inputs: &[ValueId]) -> bool {
+    fn reaches_closure(&self, state: &State, inputs: &[ValueId]) -> bool {
         let values = &self.interner.values;
         let mut seen = BTreeSet::new();
         let mut pending = inputs.to_vec();
@@ -1369,39 +1493,139 @@ impl Run<'_> {
             if !seen.insert(next) {
                 continue;
             }
-            match &values[next.index()] {
-                ValueKey::Def(at) => {
-                    if let Instr::Alloc {
-                        kind: AllocKind::Closure { func, .. },
-                        ..
-                    } = &self.function.blocks()[at.block.index()].instrs()[at.index as usize]
-                        && !self.model.is_inert(func)
-                    {
-                        return true;
-                    }
-                    pending.extend(self.origins.awaited.get(&next).into_iter().flatten());
-                }
-                ValueKey::Proj { base, .. } => pending.push(*base),
-                ValueKey::Phi(..) => {
-                    pending.extend(self.phi_inputs.get(&next).into_iter().flatten());
-                }
-                _ => {}
+            if let ValueKey::Def(at) = &values[next.index()]
+                && let Instr::Alloc {
+                    kind: AllocKind::Closure { func, .. },
+                    ..
+                } = &self.function.blocks()[at.block.index()].instrs()[at.index as usize]
+                && !self.model.is_inert(func)
+            {
+                return true;
             }
-            for (&holder, held) in &self.holds {
-                if self.may_hold_for(holder, next) {
-                    pending.extend(held);
-                }
+            if state
+                .given_closures
+                .iter()
+                .any(|&holder| self.may_hold_for(holder, next))
+                || state
+                    .made_closures
+                    .iter()
+                    .any(|&holder| self.may_be_part_of(holder, next))
+            {
+                return true;
+            }
+            self.extend_reach(next, &mut pending);
+        }
+        false
+    }
+
+    /// Adds what `value` may be, and what may have been put into it.
+    fn extend_reach(&self, value: ValueId, pending: &mut Vec<ValueId>) {
+        match &self.interner.values[value.index()] {
+            ValueKey::Def(_) => {
+                pending.extend(self.origins.awaited.get(&value).into_iter().flatten());
+            }
+            ValueKey::Proj { base, .. } => pending.push(*base),
+            ValueKey::Phi(..) => {
+                pending.extend(self.phi_inputs.get(&value).into_iter().flatten());
+            }
+            _ => {}
+        }
+        for (&holder, held) in &self.holds {
+            if self.may_hold_for(holder, value) {
+                pending.extend(held);
+            }
+        }
+    }
+
+    /// Every value that can be found through `inputs`, including themselves.
+    fn reach(&self, inputs: impl IntoIterator<Item = ValueId>) -> BTreeSet<ValueId> {
+        let mut seen = BTreeSet::new();
+        let mut pending: Vec<ValueId> = inputs.into_iter().collect();
+        while let Some(next) = pending.pop() {
+            if seen.insert(next) {
+                self.extend_reach(next, &mut pending);
+            }
+        }
+        seen
+    }
+
+    /// Whether an object that an earlier call may have kept can be found through `value`.
+    /// A guard may return an object it was given, so a possible caller object counts once
+    /// anything was given away. So does the result of an unsupported construct.
+    fn may_be_kept(&self, state: &State, value: ValueId) -> bool {
+        let values = &self.interner.values;
+        let found = self.reach([value]);
+        if found.iter().any(|&part| self.is_unsupported_object(part)) {
+            return true;
+        }
+        if state.given_away.is_empty() {
+            return false;
+        }
+        let given = self.reach(state.given_away.iter().copied());
+        found.iter().any(|&part| {
+            self.may_be_caller_object(part)
+                || given
+                    .iter()
+                    .any(|&kept| may_alias(values, &self.phi_inputs, &self.rows, part, kept))
+        })
+    }
+
+    /// Whether a value is the result of an unsupported construct that may be an object.
+    fn is_unsupported_object(&self, value: ValueId) -> bool {
+        let ValueKey::Def(at) = &self.interner.values[value.index()] else {
+            return false;
+        };
+        matches!(
+            &self.function.blocks()[at.block.index()].instrs()[at.index as usize],
+            Instr::Unsupported { reason, .. } if *reason != UnsupportedReason::Operator
+        )
+    }
+
+    /// Records what a call was given. A literal holds nothing.
+    fn give_away(&self, state: &mut State, inputs: &[ValueId]) {
+        let values = &self.interner.values;
+        state.given_away.extend(
+            inputs
+                .iter()
+                .filter(|input| !matches!(values[input.index()], ValueKey::Const(_))),
+        );
+    }
+
+    /// Whether an earlier call may have kept a closure that may change something. It may
+    /// also have kept an object into which such a closure was put only afterwards.
+    fn closure_is_kept(&self, state: &State) -> bool {
+        let given: Vec<ValueId> = state.given_away.iter().copied().collect();
+        state.closure_kept || self.reaches_closure(state, &given)
+    }
+
+    /// Whether something put into `holder` can be found through `value`: `holder` may be
+    /// `value` or a part of it, or both may be objects of the caller. The result of an
+    /// opaque call may be any input of that call.
+    fn may_hold_for(&self, holder: ValueId, value: ValueId) -> bool {
+        let value_may_be_caller = self.may_be_caller_object(value);
+        let mut seen = BTreeSet::new();
+        let mut pending = vec![holder];
+        while let Some(next) = pending.pop() {
+            if !seen.insert(next) {
+                continue;
+            }
+            if value_may_be_caller && self.may_be_caller_object(next)
+                || self.may_be_part_of(next, value)
+            {
+                return true;
+            }
+            if let ValueKey::Proj { base, .. } = &self.interner.values[next.index()] {
+                pending.push(*base);
+            }
+            for sources in [&self.given_back, &self.phi_inputs, &self.origins.awaited] {
+                pending.extend(sources.get(&next).into_iter().flatten());
             }
         }
         false
     }
 
-    /// Whether something put into `holder` can be found through `value`: `holder` may be
-    /// `value` or a part of it, or both may be objects of the caller.
-    fn may_hold_for(&self, holder: ValueId, value: ValueId) -> bool {
-        if self.may_be_caller_object(holder) && self.may_be_caller_object(value) {
-            return true;
-        }
+    /// Whether `holder` may be `value` or a part of it.
+    fn may_be_part_of(&self, holder: ValueId, value: ValueId) -> bool {
         let mut part = holder;
         loop {
             if may_alias(
@@ -1594,7 +1818,44 @@ impl Run<'_> {
                     inputs.push(self.operand(state, arg));
                 }
                 let result = self.interner.intern(fresh);
-                let runs_closure = self.reaches_closure(&inputs);
+                let runs_closure = self.reaches_closure(state, &inputs);
+                // A helper of this file without a summary counts too, unless its body is
+                // known to allocate no such closure or the policy says what it does.
+                let (gives_closure, keeps_closure, result_kept) =
+                    match (callee, self.model.summary(callee)) {
+                        (Callee::Local(_) | Callee::Import { .. }, Some(summary)) => (
+                            summary.gives_closure,
+                            summary.keeps_closure,
+                            summary.result_kept,
+                        ),
+                        (Callee::Local(key), None) => {
+                            let unknown =
+                                effect == CallEffect::Opaque && !self.model.gives_no_closure(key);
+                            (unknown, unknown, unknown)
+                        }
+                        // Unknown code may still hold the object that it returns.
+                        _ => (false, false, effect == CallEffect::Opaque),
+                    };
+                let had_kept = self.closure_is_kept(state);
+                if !matches!(callee, Callee::Local(key) if self.model.is_inert(key)) {
+                    self.give_away(state, &inputs);
+                    // Counts from the next call on, like a closure that this one kept.
+                    if result_kept {
+                        self.give_away(state, &[result]);
+                    }
+                    state.closure_kept |= keeps_closure;
+                }
+                if gives_closure {
+                    self.give_closure(state, result, &inputs, self.model.summary(callee));
+                }
+                // A helper that gives its own closure to a call runs unknown code there, so
+                // its summary clobbers. One that only returns or stores it does not.
+                state.closure_kept |= runs_closure
+                    || gives_closure
+                        && self
+                            .model
+                            .summary(callee)
+                            .is_none_or(|summary| summary.is_unknown() || summary.clobbers_escaped);
                 if runs_closure {
                     effect = CallEffect::Opaque;
                 }
@@ -1619,10 +1880,21 @@ impl Run<'_> {
                     for &input in &inputs {
                         self.escape(state, input, &mut effects.escaped);
                     }
-                    self.share_closures(&inputs);
+                    self.share_closures(state, &inputs);
+                    for &input in &inputs {
+                        // A literal holds nothing, and equal literals are one value here.
+                        if !matches!(self.interner.values[input.index()], ValueKey::Const(_)) {
+                            let returned = self.given_back.entry(result).or_default();
+                            self.aliases_changed |= returned.insert(input);
+                        }
+                    }
                     self.hold(result, inputs);
                     effects.clobbered = self.clobber(state, at);
                     escape_result = true;
+                }
+                if had_kept && !effects.opaque_call && self.model.runs_kept(callee) {
+                    effects.runs_kept = true;
+                    effects.clobbered.append(&mut self.clobber(state, at));
                 }
                 Some(result)
             }
@@ -1705,6 +1977,11 @@ impl Run<'_> {
                     let caller_given = state.caller_given && !own_only;
                     effects.clobbered = self.clobber_given(state, at, caller_given);
                 }
+                // Such a construct may be a call, as `new` is.
+                if !own_only && *reason != UnsupportedReason::Operator {
+                    state.closure_kept |= self.reaches_closure(state, &inputs);
+                    self.give_away(state, &inputs);
+                }
                 // A computed write or a spread into an object puts the other operands
                 // into the first.
                 if let Some((&first, rest)) = inputs.split_first()
@@ -1724,6 +2001,15 @@ impl Run<'_> {
                             self.origins.not_caller.insert(result);
                         }
                         self.mark_escaped(state, result, &mut effects.escaped);
+                        // Like the result of an unknown call. A captured read runs no code.
+                        if !own_only
+                            && !matches!(
+                                reason,
+                                UnsupportedReason::Operator | UnsupportedReason::CapturedRead
+                            )
+                        {
+                            self.give_away(state, &[result]);
+                        }
                         Some(result)
                     }
                     None => None,
@@ -1808,6 +2094,10 @@ impl Run<'_> {
                 mem: state.mem.clone(),
                 escaped: state.escaped.clone(),
                 caller_given: state.caller_given,
+                given_closures: state.given_closures.clone(),
+                made_closures: state.made_closures.clone(),
+                given_away: state.given_away.clone(),
+                closure_kept: state.closure_kept,
             },
         }
     }

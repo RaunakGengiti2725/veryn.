@@ -1120,7 +1120,7 @@ impl Solver<'_> {
                     | CallClass::Sink(_)
                     | CallClass::Explicit(_)
                     | CallClass::NonGuard(_)
-                        if events.opaque_call =>
+                        if events.opaque_call || events.runs_kept =>
                     {
                         UnknownCause::OpaqueCall
                     }
