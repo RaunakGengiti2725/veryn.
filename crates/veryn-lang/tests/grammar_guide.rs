@@ -36,6 +36,12 @@ fn table(doc: &str) -> Result<Vec<(Grammar, String)>, String> {
     let lines: Vec<_> = doc.lines().collect();
     let piped = |line: &&str| line.contains('|');
     let start = lines.iter().position(piped).ok_or("no table")?;
+    visible(&lines, start)?;
+    // This guide separates tables with an ASCII blank line. Deliberately
+    // exclude some valid layouts rather than parse inline Markdown.
+    if start > 0 && !lines[start - 1].trim_matches([' ', '\t']).is_empty() {
+        return Err(format!("missing boundary at line {}", start + 1));
+    }
     let len = lines[start..].iter().take_while(|line| piped(line)).count();
     if lines[start + len..].iter().any(piped) {
         return Err("a table line is outside the table".into());
@@ -105,11 +111,11 @@ fn grammar_guide_examples_match_classify() {
             SourceKind::Unsupported(None) => format!("- `{name}`: unsupported, no suffix"),
         });
     }
-    let (_, examples) = DOC.split_once("\nExamples:\n\n").unwrap();
-    let listed: Vec<_> = examples
-        .lines()
-        .take_while(|line| !line.is_empty())
-        .collect();
+    examples_visible(DOC).unwrap();
+    let mut examples = DOC.lines();
+    assert!(examples.position(|line| line == "Examples:").unwrap() > 0);
+    assert_eq!(examples.next(), Some(""));
+    let listed: Vec<_> = examples.take_while(|line| !line.is_empty()).collect();
     assert_eq!(listed, lines);
 }
 
@@ -124,6 +130,8 @@ fn grammar_guide_case_links_exist() {
 #[test]
 fn grammar_guide_rejects_drift() {
     table(DOC).unwrap();
+    let doc = DOC.replace("\r\n", "\n");
+    let doc = doc.as_str();
     let lua = row(Grammar::Lua, "lua");
     let go = row(Grammar::Go, "go");
     let differs = |id: &str| format!("{id}: row differs from the registry");
@@ -189,10 +197,193 @@ fn grammar_guide_rejects_drift() {
             "a table line is outside the table".into(),
         ),
     ] {
-        assert_eq!(DOC.matches(old.as_str()).count(), 1, "{name}");
-        let changed = DOC.replace(old.as_str(), &new);
-        assert_ne!(changed, DOC, "{name}");
+        assert_eq!(doc.matches(old.as_str()).count(), 1, "{name}");
+        let changed = doc.replace(old.as_str(), &new);
+        assert_ne!(changed, doc, "{name}");
         let found = table(&changed).expect_err(name);
         assert!(found.starts_with(&error), "{name}: {found}");
     }
+}
+
+// Track only standalone fences and comments in the guide's top-level layout.
+fn visible(lines: &[&str], index: usize) -> Result<(), String> {
+    let mut comment = false;
+    let mut fence = None;
+    for &line in &lines[..index] {
+        if comment {
+            comment = !line.contains("-->");
+            continue;
+        }
+        let body = line.trim_start_matches(' ');
+        // Examples follows a dash list. A nonblank line outside its
+        // two-space content can end a nested fence, turning the apparent
+        // closer into a new opener. Check content as well as delimiters.
+        if lines[index] == "Examples:"
+            && matches!(fence, Some((_, _, 2..)))
+            && line.len() - body.len() < 2
+            && !body.trim_matches([' ', '\t']).is_empty()
+        {
+            return Err(format!("hidden at line {}", index + 1));
+        }
+        if line.len() - body.len() > 3 {
+            continue;
+        }
+        if fence.is_none() && body.starts_with("<!--") {
+            comment = !body.contains("-->");
+            continue;
+        }
+        let Some(ch @ ('`' | '~')) = body.chars().next() else {
+            continue;
+        };
+        let tail = body.trim_start_matches(ch);
+        let width = body.len() - tail.len();
+        if let Some((open, n, _)) = fence {
+            if ch == open && width >= n && tail.trim_matches([' ', '\t']).is_empty() {
+                fence = None;
+            }
+        } else if width >= 3 && (ch == '~' || !tail.contains('`')) {
+            fence = Some((ch, width, line.len() - body.len()));
+        }
+    }
+    if comment || fence.is_some() {
+        return Err(format!("hidden at line {}", index + 1));
+    }
+    Ok(())
+}
+
+fn examples_visible(doc: &str) -> Result<(), String> {
+    let lines: Vec<_> = doc.lines().collect();
+    let mut markers = lines
+        .iter()
+        .enumerate()
+        .filter(|(_, line)| **line == "Examples:");
+    let (index, _) = markers.next().ok_or("missing Examples marker")?;
+    if markers.next().is_some() || lines.get(index + 1) != Some(&"") {
+        return Err("duplicate marker or invalid separator".into());
+    }
+    visible(&lines, index)?;
+    Ok(())
+}
+
+const HIDDEN: [(&str, &str); 4] = [
+    ("<!--", "-->"),
+    ("```", "```"),
+    ("~~~", "~~~"),
+    ("````\n```", "````"),
+];
+
+#[test]
+fn grammar_guide_requires_visible_table() {
+    let doc = DOC.replace("\r\n", "\n");
+    let doc = doc.as_str();
+    let start = doc.find(HEADER[0]).unwrap();
+    let part = doc[start..].split_once("\n\n").unwrap().0;
+    let count = |doc: &str| assert_eq!(table(doc).unwrap().len(), REGISTRY.len());
+    count(part);
+    count(&doc.replace('\n', "\r\n"));
+    let rewrite =
+        |prefix: &str, suffix: &str| doc.replace(part, &format!("{prefix}\n{part}\n\n{suffix}"));
+    let reject = |doc: &str| {
+        let line = doc.lines().position(|l| l == HEADER[0]).unwrap() + 1;
+        assert!(table(doc).unwrap_err().ends_with(&format!("line {line}")));
+    };
+    for (open, close) in HIDDEN {
+        for indent in ["", " ", "  ", "   "] {
+            reject(&rewrite(&format!("{indent}{open}\n"), close));
+            count(&rewrite(&format!("{indent}{open}\n{close}\n"), ""));
+        }
+    }
+    for open in [
+        "~~~\n```",
+        "```\n~~~",
+        "```rust",
+        "~~~txt",
+        "```\n``` extra",
+        "<!--\n~~~",
+        "~~~\n<!--\n-->",
+    ] {
+        reject(&rewrite(&format!("{open}\n"), ""));
+    }
+    for closed in [
+        "~~~\n~~~",
+        "<!--\n-->",
+        "```\n<!--\n````",
+        "    ~~~",
+        "\t~~~",
+        "```a`b",
+    ] {
+        count(&rewrite(&format!("{closed}\n"), ""));
+    }
+    for text in ["prose", "with `code`", "text <!--"] {
+        for blank in ["", " ", "\t", " \t "] {
+            count(&rewrite(&format!("{text}\n{blank}"), "-->"));
+        }
+        reject(&rewrite(text, "-->"));
+        reject(&rewrite(&format!("{text}\n\u{a0}"), "-->"));
+    }
+    let mut lines: Vec<_> = part.lines().collect();
+    lines[2..].reverse();
+    count(&doc.replace(part, &lines.join("\n")));
+    let other = part.replace("Grammar ID", "Other ID");
+    assert!(table(&rewrite("<!--", &format!("-->\n\n{other}"))).is_err());
+}
+
+#[test]
+fn grammar_guide_requires_visible_examples() {
+    examples_visible(DOC).unwrap();
+    let doc = DOC.replace("\r\n", "\n");
+    let doc = doc.as_str();
+    let marker = "Examples:";
+    for (open, close) in [("~~~~", "~~~~"), ("````", "````"), ("~~~~~md", "~~~~~")] {
+        for left in 2..=3 {
+            for right in 2..=3 {
+                for (content, hidden) in [
+                    ("", false),
+                    (" \t", false),
+                    ("  text", false),
+                    ("    text", false),
+                    ("text", true),
+                    (" text", true),
+                    ("  first\nsecond", true),
+                ] {
+                    let prefix = format!("{:left$}{open}\n{content}\n{:right$}{close}\n\n", "", "");
+                    let changed = doc.replace(marker, &format!("{prefix}{marker}"));
+                    let found = examples_visible(&changed);
+                    if hidden {
+                        let line = changed.lines().position(|l| l == marker).unwrap() + 1;
+                        assert_eq!(found, Err(format!("hidden at line {line}")), "{prefix:?}");
+                    } else {
+                        found.unwrap();
+                    }
+                }
+            }
+        }
+        for left in 0..4 {
+            for right in 0..4 {
+                let prefix = format!("{:left$}{open}\n{:right$}{close}\n\n", "", "");
+                let changed = doc.replace(marker, &format!("{prefix}{marker}"));
+                let found = examples_visible(&changed);
+                if left >= 2 && right < 2 {
+                    let line = changed.lines().position(|l| l == marker).unwrap() + 1;
+                    assert_eq!(found, Err(format!("hidden at line {line}")), "{prefix:?}");
+                } else {
+                    found.unwrap();
+                }
+            }
+        }
+    }
+    let start = doc.find(marker).unwrap();
+    let part = doc[start..].split_once("\n\n## ").unwrap().0;
+    for (open, close) in HIDDEN {
+        let changed = doc.replace(part, &format!("{open}\n\n{part}\n\n{close}"));
+        let line = changed.lines().position(|l| l == marker).unwrap() + 1;
+        assert_eq!(
+            examples_visible(&changed),
+            Err(format!("hidden at line {line}"))
+        );
+        examples_visible(&doc.replace(part, &format!("{open}\n{close}\n\n{part}"))).unwrap();
+    }
+    assert!(examples_visible(&format!("{doc}\n{marker}\n\n")).is_err());
+    assert!(examples_visible(&doc.replace(marker, "")).is_err());
+    assert!(examples_visible(&doc.replace("Examples:\n\n", "Examples:\n")).is_err());
 }
