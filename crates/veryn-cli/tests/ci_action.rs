@@ -75,7 +75,7 @@ fn action_is_composite_with_pinned_inputs() {
         ("version", "required: true"),
         ("path", "default: ."),
         ("format", "default: gcc"),
-        ("repository", "default: RaunakGengiti2725/veryn"),
+        ("repository", "default: RaunakGengiti2725/veryn."),
     ] {
         let fields: Vec<_> = inputs
             .split_once(&format!("  {name}:\n"))
@@ -274,10 +274,10 @@ fn ci_doc_covers_codeowners_and_gaps() {
         .unwrap();
     assert!(doc.lines().any(|l| l == pin));
     for line in [
-        "/.veryn/ @your-team",
+        "/policy.toml @your-team",
         "/.claude/ @your-team",
         "contents: read",
-        "uses: RaunakGengiti2725/veryn/action@<commit-sha>",
+        "uses: RaunakGengiti2725/veryn./action@<commit-sha>",
         "full commit SHA",
     ] {
         assert!(doc.contains(line), "{line}");
@@ -303,4 +303,46 @@ fn ci_doc_covers_codeowners_and_gaps() {
     ] {
         assert!(gaps.contains(item), "{item}");
     }
+}
+
+#[test]
+fn owner_rules_cover_policy_workflows_and_every_hook_provider() {
+    let doc = read("docs/ci.md");
+    let rules = doc
+        .split_once("## Require owner review")
+        .unwrap()
+        .1
+        .split_once("```text\n")
+        .unwrap()
+        .1
+        .split_once("\n```")
+        .unwrap()
+        .0;
+    let config = read("crates/veryn-cli/src/hook/config.rs");
+    let folders: BTreeSet<_> = config
+        .lines()
+        .filter(|line| line.trim_start().starts_with("Provider::"))
+        .filter_map(|line| {
+            line.split_once("=> (\"")?
+                .1
+                .split_once('/')
+                .map(|pair| pair.0)
+        })
+        .collect();
+    assert_eq!(folders, BTreeSet::from([".claude", ".cursor", ".codex"]));
+    assert_eq!(
+        rules.lines().collect::<Vec<_>>(),
+        [
+            "/policy.toml @your-team",
+            "/.github/ @your-team",
+            "/.claude/ @your-team",
+            "/.cursor/ @your-team",
+            "/.codex/ @your-team",
+        ]
+    );
+    assert!(doc.contains("/services/api/policy.toml"));
+    assert!(
+        read("action/README.md")
+            .contains("uses: RaunakGengiti2725/veryn./action/comment@<commit-sha>")
+    );
 }

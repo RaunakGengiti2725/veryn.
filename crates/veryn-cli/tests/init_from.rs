@@ -390,7 +390,7 @@ fn init_from_malformed_fails_closed() {
         let stderr = String::from_utf8(out.stderr).unwrap();
         let trimmed = stderr.trim_end_matches('\n');
         assert!(
-            trimmed.starts_with("veryn: coderabbit config: "),
+            trimmed.starts_with(&format!("veryn: {}: coderabbit config: ", cfg.display())),
             "case {label} bad stderr prefix: {stderr:?}"
         );
         if let Some(line) = expected_line {
@@ -428,7 +428,7 @@ fn init_from_malformed_fails_closed() {
         assert!(out.stdout.is_empty(), "case {label} stdout must be empty");
         let stderr = String::from_utf8(out.stderr).unwrap();
         assert!(
-            stderr.starts_with("veryn: greptile config: "),
+            stderr.starts_with(&format!("veryn: {}: greptile config: ", cfg.display())),
             "case {label} bad stderr prefix: {stderr:?}"
         );
         assert_eq!(

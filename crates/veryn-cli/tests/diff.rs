@@ -907,13 +907,15 @@ fn diff_usage() {
         assert!(out.stdout.is_empty(), "{args:?}");
         assert!(out.stderr.starts_with(b"veryn: "), "{args:?}");
     }
-    // The analyze usage line is still first, then the diff line.
+    // A missing directory belongs to analyze, not diff.
     let out = veryn(&["analyze"]);
     assert_eq!(code(&out), 64);
     let usage = String::from_utf8(out.stderr).unwrap();
-    let mut lines = usage.lines();
-    assert!(lines.next().unwrap().starts_with("usage: veryn analyze "));
-    assert!(lines.next().unwrap().starts_with("usage: veryn diff "));
+    let help = veryn(&["analyze", "--help"]);
+    assert_eq!(code(&help), 0);
+    let synopsis = String::from_utf8(help.stdout).unwrap();
+    assert!(synopsis.starts_with("usage: veryn analyze "));
+    assert_eq!(usage, format!("{synopsis}veryn: missing <dir>\n"));
 }
 
 fn expected_slices(name: &str) -> BTreeMap<String, Value> {

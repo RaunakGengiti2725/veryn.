@@ -318,11 +318,11 @@ veryn reports one policy error at a time. Fix it and run `veryn analyze` again.
 For `schema_version = 1`, the command prints this line on standard error:
 
 ```text
-veryn: unsupported schema_version 1; this analyzer reads schema_version 0
+veryn: policy.toml: unsupported schema_version 1; this analyzer reads schema_version 0
 ```
 
 With version 0 and a `[[guard]]` containing only `kind = "throws"`, it prints:
 
 ```text
-veryn: guard[0]: missing key `callee`
+veryn: policy.toml: guard[0]: missing key `callee`
 ```

@@ -98,7 +98,7 @@ fn comment_action_is_composite_with_pinned_inputs() {
             "  head:",
             "    default: .",
             "  repository:",
-            "    default: RaunakGengiti2725/veryn",
+            "    default: RaunakGengiti2725/veryn.",
             "  author:",
             "    default: github-actions[bot]",
             "  map:",
@@ -295,9 +295,14 @@ exit 91
     }
 
     fn post(&self, rows: &str, method: &str, endpoint: &str) -> Output {
+        self.post_as(BOT, rows, method, endpoint)
+    }
+
+    fn post_as(&self, author: &str, rows: &str, method: &str, endpoint: &str) -> Output {
         let out = self
             .bash()
             .args(["-c", &script(&action(), "post")])
+            .env("AUTHOR", author)
             .env("ROWS", rows)
             .output()
             .unwrap();
@@ -342,8 +347,92 @@ fn sticky_updates_in_place() {
 }
 
 #[test]
+fn sticky_folds_only_the_login() {
+    let mixed = "GitHub-Actions[bot]";
+    let rows = format!("8\t{BOT}\t{MARKER}");
+    for author in [BOT, mixed] {
+        let out = Runner::new("login-case").post_as(author, &rows, "PATCH", "comments/8");
+        assert!(out.stderr.is_empty());
+    }
+    let ignored = format!(
+        "1\tgithub-actionsb\t{MARKER}\n2\tmallory\t{MARKER}\n3\t{BOT}\t{}",
+        MARKER.to_ascii_uppercase()
+    );
+    Runner::new("exact-marker").post(&ignored, "POST", "12/comments");
+    let duplicates = format!("12\t{BOT}\t{MARKER}\n8\t{mixed}\t{MARKER}");
+    let out = Runner::new("mixed-duplicates").post(&duplicates, "PATCH", "comments/8");
+    assert_eq!(
+        out.stderr,
+        b"veryn comment action: also found sticky comments 12, left unchanged\n"
+    );
+}
+
+#[test]
 fn sticky_ignores_foreign_marker() {
     Runner::new("foreign").post(&format!("3\tmallory\t{MARKER}"), "POST", "12/comments");
+}
+
+#[test]
+fn author_is_checked_before_download_and_again_before_listing() {
+    let text = action();
+    let validation = text
+        .split_once("    - name: pr\n")
+        .unwrap()
+        .1
+        .split_once("      run: |")
+        .unwrap()
+        .0;
+    assert!(validation.contains("AUTHOR: ${{ inputs.author }}"));
+    for (i, (author, valid)) in [
+        (BOT, true),
+        (&"a".repeat(39), true),
+        ("a", true),
+        ("", false),
+        (" ", false),
+        ("a\nb", false),
+        ("a\n", false),
+        ("$(...)", false),
+        ("[bot]", false),
+        (&"a".repeat(40), false),
+        ("-name", false),
+        ("user_name", true),
+        ("_name", false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let runner = Runner::new(&format!("author-{i}"));
+        for step in ["pr", "post"] {
+            let out = runner
+                .bash()
+                .args(["-c", &script(&text, step)])
+                .env("MAP", "true")
+                .env("AUTHOR", author)
+                .output()
+                .unwrap();
+            assert_eq!(
+                out.status.code(),
+                Some(if valid { 0 } else { 2 }),
+                "{step} {author:?}"
+            );
+            assert!(out.stdout.is_empty());
+            let diagnostic = if valid {
+                ""
+            } else {
+                "veryn comment action: expected a GitHub login with an optional [bot] suffix for author\n"
+            };
+            assert_eq!(out.stderr, diagnostic.as_bytes());
+            let expected = if valid && step == "post" {
+                format!(
+                    "{LIST}\napi\t-X\tPOST\trepos/team/project/issues/12/comments\t-F\tbody=@{}\n",
+                    runner.0.join("veryn/comment.md").display()
+                )
+            } else {
+                String::new()
+            };
+            assert_eq!(fs::read_to_string(runner.0.join("log")).unwrap(), expected);
+        }
+    }
 }
 
 #[test]

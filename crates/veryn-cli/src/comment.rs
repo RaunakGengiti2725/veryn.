@@ -269,14 +269,14 @@ pub fn main(args: &[OsString]) -> ExitCode {
     let bytes = match fs::read(options.input) {
         Ok(bytes) => bytes,
         Err(error) => {
-            eprintln!("veryn: {}: {error}", options.input.display());
+            crate::summary::print_path_error(options.input, error);
             return ExitCode::from(65);
         }
     };
     let doc = match parse_diff(&bytes) {
         Ok(doc) => doc,
         Err(error) => {
-            eprintln!("veryn: {}: {error}", options.input.display());
+            crate::summary::print_path_error(options.input, error);
             return ExitCode::from(65);
         }
     };
@@ -291,7 +291,10 @@ pub fn main(args: &[OsString]) -> ExitCode {
         }
     };
     if let Err(error) = write_result {
-        eprintln!("veryn: {error}");
+        match options.out {
+            Some(path) => crate::summary::print_path_error(path, error),
+            None => crate::summary::print_error(error),
+        }
         return ExitCode::FAILURE;
     }
     ExitCode::SUCCESS

@@ -194,7 +194,7 @@ fn refused(schema: &mut Schema, dir: &Path, doc: &Value, pointer: &str, expected
     let out = run(dir, doc);
     let error = String::from_utf8(out.stderr).unwrap();
     assert_eq!(out.status.code(), Some(1), "{pointer}: {doc}: {error}");
-    let message = error.trim().strip_prefix("veryn: ").unwrap();
+    let message = error.trim().strip_prefix("veryn: policy.toml: ").unwrap();
     if expected.ends_with(": expected ") {
         assert!(
             message.starts_with(expected),

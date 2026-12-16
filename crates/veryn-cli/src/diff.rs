@@ -6,6 +6,7 @@
 //! data never makes a change look fine: an absent obligation, an incomplete side,
 //! a changed policy or a side without deep analysis always needs attention.
 
+use crate::arguments;
 use std::{
     collections::{BTreeMap, BTreeSet},
     ffi::OsString,
@@ -51,47 +52,53 @@ struct Options<'a> {
     after_out: Option<&'a Path>,
 }
 
-fn directory(arg: &OsString) -> Option<&Path> {
-    (!arg.is_empty() && !arg.as_encoded_bytes().starts_with(b"-")).then(|| Path::new(arg))
-}
-
-fn parse(args: &[OsString]) -> Option<Options<'_>> {
-    let [base, head, flags @ ..] = args else {
-        return None;
-    };
-    let (base, head) = (directory(base)?, directory(head)?);
+fn parse(args: &[OsString]) -> Result<Options<'_>, String> {
+    let mut rest = args.iter();
+    let base = arguments::directory(rest.next(), "<base-dir>")?;
+    let head = arguments::directory(rest.next(), "<head-dir>")?;
     let (mut format, mut pretty, mut threads) = (None, false, None);
     let (mut before_out, mut after_out) = (None, None);
-    let mut rest = flags.iter();
-    while let Some(flag) = rest.next() {
-        match flag.to_str()? {
-            "--format" if format.is_none() => format = Some(rest.next()?.to_str()?),
-            "--format=summary" if format.is_none() => format = Some("summary"),
-            "--format=json" if format.is_none() => format = Some("json"),
-            "--pretty" if !pretty => pretty = true,
-            "--before-out" if before_out.is_none() => before_out = Some(directory(rest.next()?)?),
-            "--after-out" if after_out.is_none() => after_out = Some(directory(rest.next()?)?),
-            "--threads" if threads.is_none() => {
-                let n = super::decimal(rest.next()?)?;
-                if !cold::Driver::supports_threads(n) {
-                    return None;
+    while let Some(option) = rest.next() {
+        let flag = option
+            .to_str()
+            .ok_or_else(|| arguments::unexpected(option))?;
+        match flag {
+            _ if flag == "--format" || flag.starts_with("--format=") => {
+                if format.is_some() {
+                    return Err("--format is given twice".into());
                 }
-                threads = Some(n);
+                format = Some(arguments::format_name(
+                    option,
+                    &mut rest,
+                    &["summary", "json"],
+                )?);
             }
-            _ => return None,
+            "--pretty" if !pretty => pretty = true,
+            "--before-out" if before_out.is_none() => {
+                before_out = Some(arguments::filename(flag, rest.next())?)
+            }
+            "--after-out" if after_out.is_none() => {
+                after_out = Some(arguments::filename(flag, rest.next())?)
+            }
+            "--threads" if threads.is_none() => {
+                threads = Some(arguments::threads(rest.next())?);
+            }
+            "--pretty" | "--before-out" | "--after-out" | "--threads" => {
+                return Err(format!("{flag} is given twice"));
+            }
+            _ => return Err(arguments::unexpected(option)),
         }
     }
     if let (Some(before), Some(after)) = (before_out, after_out)
         && before.as_os_str() == after.as_os_str()
     {
-        return None;
+        return Err("--before-out and --after-out name the same file".into());
     }
-    let json = match format.unwrap_or("summary") {
-        "json" => true,
-        "summary" if !pretty => false,
-        _ => return None,
-    };
-    Some(Options {
+    let json = format == Some("json");
+    if pretty && !json {
+        return Err("--pretty needs --format json".into());
+    }
+    Ok(Options {
         base,
         head,
         json,
@@ -104,15 +111,19 @@ fn parse(args: &[OsString]) -> Option<Options<'_>> {
 
 /// Runs the subcommand. `args` excludes the leading `diff`.
 pub fn main(args: &[OsString]) -> ExitCode {
-    let Some(options) = parse(args) else {
-        eprintln!("{USAGE}");
-        return ExitCode::from(64);
+    let options = match parse(args) {
+        Ok(options) => options,
+        Err(reason) => {
+            eprintln!("{USAGE}");
+            crate::summary::print_error(reason);
+            return ExitCode::from(64);
+        }
     };
     // The whole document is built before anything reaches stdout.
     let (document, status) = match run(&options) {
         Ok(done) => done,
         Err(error) => {
-            eprintln!("veryn: {error}");
+            crate::summary::print_error(error);
             return ExitCode::FAILURE;
         }
     };
@@ -121,7 +132,7 @@ pub fn main(args: &[OsString]) -> ExitCode {
         .write_all(document.as_bytes())
         .and_then(|()| stdout.flush())
     {
-        eprintln!("veryn: {error}");
+        crate::summary::print_error(error);
         return ExitCode::FAILURE;
     }
     ExitCode::from(status)
@@ -138,8 +149,11 @@ fn run(options: &Options<'_>) -> Result<(String, u8), Box<dyn std::error::Error>
             root,
             &RepoPath::new("policy.toml")?,
             &ProjectOptions::new(Arc::new(cold::classify_project_path)),
-        )?;
-        Ok(driver.analyze_project(&snapshot, None)?)
+        )
+        .map_err(|e| crate::capture_error(e, root, &root.join("policy.toml")))?;
+        Ok(driver
+            .analyze_project(&snapshot, None)
+            .map_err(|e| crate::analysis_error(e, &root.join("policy.toml")))?)
     };
     let base = analyze(options.base)?;
     let head = analyze(options.head)?;
@@ -162,7 +176,7 @@ fn run(options: &Options<'_>) -> Result<(String, u8), Box<dyn std::error::Error>
     Ok((document, if diff.clean() { 0 } else { 3 }))
 }
 
-fn write_report(path: &Path, report: &ProjectReport) -> io::Result<()> {
+fn write_report(path: &Path, report: &ProjectReport) -> Result<(), String> {
     let document = if report.legacy_output_eligible()
         && let Some(inner) = report.analysis()
     {
@@ -170,7 +184,7 @@ fn write_report(path: &Path, report: &ProjectReport) -> io::Result<()> {
     } else {
         to_compact_document(report)
     };
-    std::fs::write(path, document)
+    std::fs::write(path, document).map_err(|e| format!("{}: {e}", crate::summary::error_path(path)))
 }
 
 /// Classes in precedence order; entries are ordered by class, then id.

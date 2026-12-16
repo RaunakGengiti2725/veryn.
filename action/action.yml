@@ -12,7 +12,7 @@ inputs:
     default: gcc
   repository:
     description: Repository that publishes the release archives.
-    default: RaunakGengiti2725/veryn
+    default: RaunakGengiti2725/veryn.
 runs:
   using: composite
   steps:

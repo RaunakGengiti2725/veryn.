@@ -117,7 +117,7 @@ pub fn main(args: &[OsString]) -> ExitCode {
     match run(&args) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("veryn: {error}");
+            crate::summary::print_error(error);
             ExitCode::FAILURE
         }
     }
@@ -286,7 +286,8 @@ impl Draft {
             root,
             &RepoPath::new("policy.toml")?,
             &ProjectOptions::new(Arc::new(cold::classify_project_path)),
-        )?;
+        )
+        .map_err(|e| crate::capture_error(e, root, Path::new("policy.toml")))?;
         let mut scanned = Vec::new();
         for (path, file) in snapshot.files() {
             if let Ok(repo) = RepoPath::new(path.as_str())
@@ -312,7 +313,9 @@ impl Draft {
         }
 
         let threads = thread::available_parallelism()?.get();
-        let report = cold::Driver::new(threads)?.analyze_project(&snapshot, None)?;
+        let report = cold::Driver::new(threads)?
+            .analyze_project(&snapshot, None)
+            .map_err(|e| crate::analysis_error(e, Path::new("policy.toml")))?;
         // A row whose route is unknown (an unrecognized suffix such as `.json`, or no
         // extension) has a placeholder label, not a language. Non-source files such as
         // Markdown never get a row.

@@ -411,8 +411,19 @@ fn entry(flags: &[&str], formats: &[&str]) -> (BTreeSet<String>, BTreeSet<String
 #[test]
 fn doc_flags_match_cli() {
     let parsed = cli(&banner());
+    // The banner lists subcommands, not standalone options. Register each
+    // option only after running it, with no additional flags or formats.
+    let mut documented = parsed.clone();
+    for option in ["--version", "--help"] {
+        let out = ProcessCommand::new(env!("CARGO_BIN_EXE_veryn"))
+            .arg(option)
+            .output()
+            .unwrap();
+        assert!(out.status.success() && out.stderr.is_empty() && !out.stdout.is_empty());
+        documented.entry(option.into()).or_default();
+    }
     let root = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."));
-    let (files, cmds, errors) = check(root, &parsed);
+    let (files, cmds, errors) = check(root, &documented);
     eprintln!(
         "doc_flags: files={files} commands={cmds} subcommands={}",
         parsed.len()
@@ -671,17 +682,19 @@ veryn analyze . --frobnicate
 veryn analyze . --format yaml
 veryn frob x
 veryn view r.json --max-groups 3 --out v.svg
+veryn --versoin
 ```
 ";
     fs::write(tmp.0.join("a.md"), doc).expect("write a.md");
     let (files, cmds, errors) = check(&tmp.0, &parsed);
     assert_eq!(files, 1);
-    assert_eq!(cmds, 5);
+    assert_eq!(cmds, 6);
     let expected_errors = vec![
         "a.md:3: veryn analyze: unknown flag --frobnicate".to_string(),
         "a.md:4: veryn analyze: unknown format yaml".to_string(),
         "a.md:5: veryn frob: unknown subcommand".to_string(),
         "a.md:6: veryn view: unknown flag --max-groups".to_string(),
+        "a.md:7: veryn --versoin: unknown subcommand".to_string(),
         "undocumented subcommand init".to_string(),
         "undocumented subcommand receipts".to_string(),
         "undocumented flag --max-groups".to_string(),
