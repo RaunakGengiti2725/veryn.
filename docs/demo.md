@@ -67,6 +67,11 @@ the enumeration incomplete and treats its counts as lower bounds. This does not
 change the finding below; it is reported so that a reader does not mistake the
 counts for a full inventory.
 
+`language="typescript" counted, not compared: ...` appears because veryn.
+could not finish enumerating TypeScript on either side. The file and sink
+counts for each side are lower bounds. The comparison does not use these
+counts, so they change neither the finding nor the exit status.
+
 `removed=0 added=0 lost=1 gained=0 new_unknown=0 changed=0 unchanged=0` counts
 the obligations in each class. There is one obligation: the requirement at the
 `db.query` call.
