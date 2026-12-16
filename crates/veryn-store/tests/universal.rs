@@ -952,3 +952,91 @@ fn strict_capture_still_ignores_unknown_entries() {
     assert_eq!(project.entries().len(), 2);
     assert_ne!(project.digest(), strict.digest());
 }
+
+#[test]
+fn project_mixed_read_batches() {
+    let root = fresh_dir("mixed-reads");
+    let languages = [("go", "go"), ("java", "java"), ("rb", "ruby")];
+    let mut expected = Vec::new();
+    for i in 0..=256 {
+        let (suffix, id) = languages[i % languages.len()];
+        let path = format!("{i:03}.{suffix}");
+        let mut bytes = format!("file-{i:03}").into_bytes();
+        match i {
+            0 => bytes.clear(),
+            127 | 255 => bytes.push(b'!'),
+            128 | 256 => bytes[0] = 0xff,
+            _ => {}
+        }
+        write(&root, &path, &bytes);
+        expected.push((path, id, bytes));
+    }
+    write(&root, "notes.weird", "unknown");
+    write(&root, "types.d.ts", "decl");
+    write(&root, "node_modules/child.go", "excluded");
+
+    let policy = default_policy();
+    let limited = ProjectOptions {
+        max_file_bytes: 8,
+        ..options()
+    };
+    let snapshot = capture::project(&root, &policy, &limited).unwrap();
+    let (sorted, opened) = traced(&root, &policy, &limited);
+    let mut reverse_opens = Vec::new();
+    let reversed = capture::project_traced(
+        &root,
+        &policy,
+        &limited,
+        &mut |names: &mut Vec<OsString>| {
+            names.sort();
+            names.reverse();
+        },
+        &mut |rel: &[u8]| reverse_opens.push(rel.to_vec()),
+    )
+    .unwrap();
+
+    let mut paths: Vec<_> = expected
+        .iter()
+        .map(|(path, _, _)| path.as_bytes())
+        .collect();
+    assert_eq!(opened, paths);
+    paths.reverse();
+    assert_eq!(reverse_opens, paths);
+    for other in [sorted.unwrap(), reversed] {
+        assert_eq!(other, snapshot);
+        assert_eq!(other.manifest(), snapshot.manifest());
+        assert_eq!(other.digest(), snapshot.digest());
+    }
+
+    assert_eq!(snapshot.policy(), None);
+    assert_eq!(snapshot.entries().len(), 259);
+    assert_eq!(snapshot.files().count(), 255);
+    for (i, (path, id, bytes)) in expected.iter().enumerate() {
+        if matches!(i, 127 | 255) {
+            assert_eq!(
+                entry(&snapshot, path),
+                &ProjectEntry::Unread {
+                    grammar: grammar(id),
+                    reason: UnreadReason::TooLarge,
+                },
+                "{path}"
+            );
+        } else {
+            assert_eq!(captured(&snapshot, path), (bytes.as_slice(), *id), "{path}");
+        }
+    }
+    assert_eq!(
+        entry(&snapshot, "notes.weird"),
+        &not_opened(unknown(Some("weird")))
+    );
+    assert_eq!(
+        entry(&snapshot, "types.d.ts"),
+        &not_opened(Route::Declaration)
+    );
+    assert!(snapshot.excluded_dirs().contains(&key(b"node_modules")));
+    assert!(
+        !snapshot
+            .entries()
+            .contains_key(&key(b"node_modules/child.go"))
+    );
+}
