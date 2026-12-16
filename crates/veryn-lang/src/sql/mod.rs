@@ -39,6 +39,8 @@ pub struct Parsed {
     // Keep *all* top-level column equalities, including those with a
     // non-marker counterpart. Policy supplies the key only after discovery.
     equalities: Result<Vec<(String, Option<usize>)>, Error>,
+    // The column of every SET assignment of a supported UPDATE, as written.
+    assigned: Vec<String>,
     // The statement is supported, takes no row lock, and calls or casts only
     // through the built-in lists.
     plain: bool,
@@ -74,6 +76,16 @@ impl Parsed {
     /// unsupported.
     pub fn plain_read(&self) -> bool {
         self.kind == Kind::Select && self.joined.is_empty() && self.plain
+    }
+
+    /// Whether a supported UPDATE assigns `column`, whatever the new value is.
+    /// ASCII case is ignored: SQLite ignores it and PostgreSQL folds unquoted
+    /// names. False for a statement key extraction rejects, which yields no
+    /// binding, and for every other statement kind.
+    pub fn assigns(&self, column: &str) -> bool {
+        self.assigned
+            .iter()
+            .any(|name| name.eq_ignore_ascii_case(column))
     }
 
     /// Whether a supported statement of any kind calls a function or casts to
