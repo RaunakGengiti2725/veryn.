@@ -86,6 +86,19 @@ The counts summarize the entries in the diff. Seven zeros tell you there
 are no entries to count. They do not establish that the reports agree.
 Read the full diff JSON to see why the comparison could not be made.
 
+## When a list is shortened
+
+`N more` counts rows omitted from that list alone. In **Reading order**,
+each row represents a file path. This note means two paths were omitted.
+
+```text
+… and 2 more (see the full veryn diff JSON)
+```
+
+Those two files could account for five attention items, three in one file
+and two in the other. The same items can appear in several lists. Use
+**Counts** and the full diff JSON instead of adding the notes together.
+
 ## Exit status
 
 | Code | Meaning |
