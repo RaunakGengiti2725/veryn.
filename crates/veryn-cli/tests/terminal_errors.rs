@@ -81,13 +81,33 @@ fn one_line(bytes: Vec<u8>, prefix: &str) {
     assert!(!line.contains(['\u{2028}', '\u{202e}']), "{text:?}");
 }
 
+// Analyze shares the library's root diagnostic. Links retains the name.
+fn missing_root(project: &Project, name: &std::ffi::OsStr, shown: &str) {
+    let root = veryn_store::capture::CaptureError::Root(std::io::ErrorKind::NotFound);
+    for (cmd, message) in [
+        ("analyze", root.to_string()),
+        ("links", format!("{shown}: no such directory")),
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_veryn"))
+            .current_dir(&project.0)
+            .arg(cmd)
+            .arg(name)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1));
+        assert!(out.stdout.is_empty());
+        assert_eq!(out.stderr, format!("veryn: {message}\n").as_bytes());
+        one_line(out.stderr, &message);
+    }
+}
+
 #[test]
 fn missing_paths_stay_on_one_line() {
     let p = Project::new();
     let prefix = format!("{SHOWN}: ");
+    missing_root(&p, NAME.as_ref(), SHOWN);
     for (args, code) in [
-        (&["analyze", NAME][..], 1),
-        (&["links", NAME], 1),
+        (&["links", NAME][..], 1),
         (&["init", NAME], 1),
         (&["init", "tree", "--from", "greptile", NAME], 1),
         (&["diff", NAME, "tree"], 1),
@@ -186,15 +206,7 @@ fn ordinary_and_already_escaped_names_are_unchanged() {
 fn non_utf8_names_are_lossy_and_safe() {
     use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
     let p = Project::new();
-    let out = Command::new(env!("CARGO_BIN_EXE_veryn"))
-        .current_dir(&p.0)
-        .arg("analyze")
-        .arg(OsStr::from_bytes(b"x\xff\n"))
-        .output()
-        .unwrap();
-    assert_eq!(out.status.code(), Some(1));
-    assert!(out.stdout.is_empty());
-    one_line(out.stderr, "x\u{fffd}\\n: ");
+    missing_root(&p, OsStr::from_bytes(b"x\xff\n"), "x\u{fffd}\\n");
 }
 
 #[cfg(unix)]
@@ -223,11 +235,7 @@ fn unreadable_subdirectory_stays_on_one_line() {
 #[test]
 fn path_whitespace_is_not_diagnostic_layout() {
     let p = Project::new();
-    p.error(
-        &["analyze", "a\tb\rc\r\nd"],
-        1,
-        r"a\tb\rc\r\nd: no such directory",
-    );
+    missing_root(&p, "a\tb\rc\r\nd".as_ref(), r"a\tb\rc\r\nd");
 }
 
 #[test]

@@ -200,11 +200,32 @@ fn failures() -> Vec<String> {
     ]
 }
 
+fn clean_report(obligations: Value) -> Value {
+    json!({
+        "obligations": obligations,
+        "coverage": {
+            "skipped_files": [],
+            "unmodeled_sinks": [],
+            "unknown_functions": [],
+        },
+        "unknowns": [],
+        "functions": [],
+    })
+}
+
 fn clean(p: &Project) -> Value {
     let mut v = p.generate(GENERATE);
-    v["analysis"] = json!({"obligations":[]});
-    v["coverage"] =
-        json!({"enumeration_complete":true,"lower_bound":false,"unanalyzed_sink_sites":0});
+    v["policy_status"] = json!("loaded");
+    v["analysis"] = clean_report(json!([]));
+    v["coverage"] = json!({
+        "enumeration_complete": true,
+        "lower_bound": false,
+        "unanalyzed_sink_sites": 0,
+        "dynamic_calls": 0,
+        "unmatched_calls": 0,
+        "files": [],
+    });
+    v["syntax_sinks"] = json!([]);
     v["shared"] = json!({});
     v
 }
@@ -358,7 +379,17 @@ fn saved_report_edits_keep_inputs_and_follow_the_format() {
         assert_eq!(&p.render(&mutated), stale, "input field {key}");
     }
 
+    // An older document whose obligations omit `id` is rejected as invalid.
+    let mut legacy_no_id = base.clone();
+    legacy_no_id["analysis"]["obligations"] =
+        json!([{"state": {"Resolved": "EstablishedUnderModel"}}]);
+    assert_eq!(
+        p.render(&legacy_no_id),
+        "veryn. \u{b7} UNRESOLVED (report invalid)"
+    );
+
     let mut items = Vec::new();
+    let mut next_id = 0usize;
     for (i, state) in [
         json!({"Resolved":"EstablishedUnderModel"}),
         json!({"Resolved":"StaticCandidate"}),
@@ -369,7 +400,10 @@ fn saved_report_edits_keep_inputs_and_follow_the_format() {
     .into_iter()
     .enumerate()
     {
-        items.extend(vec![json!({"state": state}); i + 1]);
+        for _ in 0..=i {
+            items.push(json!({"id": format!("ob-{next_id}"), "state": state}));
+            next_id += 1;
+        }
     }
     base["analysis"]["obligations"] = json!(items);
     assert_eq!(p.render(&base), counts(format[0], [15, 1, 2, 3, 4, 5]));
@@ -398,7 +432,7 @@ fn saved_report_edits_keep_inputs_and_follow_the_format() {
         single["analysis"]["obligations"]
             .as_array_mut()
             .unwrap()
-            .push(json!({"state":{"Resolved":class}}));
+            .push(json!({"id": format!("ob-single-{class}"), "state":{"Resolved":class}}));
         assert_eq!(
             p.render(&single),
             counts(format[0], [16, 1, 2, 3, 4, 5]) + &format[idx].replace(placeholder, "1"),
@@ -425,7 +459,7 @@ fn saved_report_edits_keep_inputs_and_follow_the_format() {
                         v["analysis"]["obligations"]
                             .as_array_mut()
                             .unwrap()
-                            .push(json!({"state":{"Resolved":class}}));
+                            .push(json!({"id": format!("ob-mask-{mask}-{class}"), "state":{"Resolved":class}}));
                         total += 1;
                     }
                 }
@@ -433,12 +467,21 @@ fn saved_report_edits_keep_inputs_and_follow_the_format() {
                 3 => v["coverage"]["lower_bound"] = json!(true),
                 _ => v["policy_status"] = json!("no policy"),
             }
-            suffix.push_str(
-                &format[i + 1]
-                    .replace("{B}", "1")
-                    .replace("{P}", "2")
-                    .replace("{N}", "7"),
-            );
+        }
+        if mask & 1 != 0 {
+            suffix.push_str(&format[1].replace("{B}", "1"));
+        }
+        if mask & 2 != 0 {
+            suffix.push_str(&format[2].replace("{P}", "2"));
+        }
+        if mask & 4 != 0 {
+            suffix.push_str(&format[3].replace("{N}", "7"));
+        }
+        if mask & (4 | 8 | 16) != 0 {
+            suffix.push_str(format[4]);
+        }
+        if mask & 16 != 0 {
+            suffix.push_str(format[5]);
         }
         assert_eq!(v["inputs"], base["inputs"]);
         assert_eq!(
@@ -456,9 +499,15 @@ fn null_analysis_and_shared_counts() {
     let mut v = clean(&p);
     v["analysis"] = Value::Null;
     assert!(doc.contains("the counts segment is `obligations unknown`"));
-    assert_eq!(p.render(&v), "veryn. \u{b7} obligations unknown");
+    assert_eq!(
+        p.render(&v),
+        format!("veryn. \u{b7} obligations unknown{}", format[4])
+    );
     v.as_object_mut().unwrap().remove("shared");
-    assert_eq!(p.render(&v), "veryn. \u{b7} obligations unknown");
+    assert_eq!(
+        p.render(&v),
+        format!("veryn. \u{b7} obligations unknown{}", format[4])
+    );
 
     // Trailing segments also appear after `obligations unknown`.
     let mut trailing = clean(&p);
@@ -467,8 +516,9 @@ fn null_analysis_and_shared_counts() {
     assert_eq!(
         p.render(&trailing),
         format!(
-            "veryn. \u{b7} obligations unknown{}",
-            format[3].replace("{N}", "3")
+            "veryn. \u{b7} obligations unknown{}{}",
+            format[3].replace("{N}", "3"),
+            format[4]
         )
     );
     trailing["coverage"]["enumeration_complete"] = json!(false);
@@ -484,8 +534,8 @@ fn null_analysis_and_shared_counts() {
     );
 
     // An unmatched entry with multiple causes still counts once toward unknown.
-    let unmatched = json!([{"causes":["UnsupportedLanguage", "DynamicCall"]}]);
-    v["shared"] = json!({"x.py":{"grammar":"python","report":{"obligations":[]},"failure":null,"unmatched":unmatched}});
+    let unmatched = json!([{"site": {}, "causes":["UnsupportedLanguage", "DynamicCall"]}]);
+    v["shared"] = json!({"x.py":{"grammar":"python","report":clean_report(json!([])),"failure":null,"unmatched":unmatched}});
     let unknown = counts(format[0], [1, 0, 0, 1, 0, 0]);
     assert_eq!(p.render(&v), unknown);
     for failure in ["Compile", "Panic"] {
@@ -499,7 +549,7 @@ fn null_analysis_and_shared_counts() {
     mixed["analysis"] = Value::Null;
     mixed["shared"] = json!({
         "failed.py": {"grammar":"python","report":null,"failure":"Compile","unmatched":[]},
-        "ok.py": {"grammar":"python","report":{"obligations":[{"state":{"Resolved":"EstablishedUnderModel"}}]},"failure":null,"unmatched":[]}
+        "ok.py": {"grammar":"python","report":clean_report(json!([{"id":"ok-1","state":{"Resolved":"EstablishedUnderModel"}}])),"failure":null,"unmatched":[]}
     });
     assert_eq!(
         p.render(&mixed),
@@ -522,7 +572,14 @@ fn agrees(doc: &str, observed: &[String], format: &[&str], expected_inputs: &[St
         && output.contains("available reports from other files are still counted.")
         && output.contains("(`BoundedCheckCompleted`)")
         && output.contains("(`ReproducedRegression` or `ReproducedViolation`)")
-        && output.contains("when `coverage.enumeration_complete` is `false`, `coverage.lower_bound` is `true`")
+        && output.contains("whenever `veryn diff` of the same directory with itself would report `complete=false`:")
+        && output.contains("- `policy_status` is not `\"loaded\"`, or no deep analysis ran")
+        && output.contains("- `coverage.enumeration_complete` is `false`, `coverage.lower_bound` is `true`, or `coverage.unanalyzed_sink_sites`, `coverage.dynamic_calls`, or `coverage.unmatched_calls` is nonzero")
+        && output.contains("- `syntax_sinks` is nonempty")
+        && output.contains("- any `coverage.files` entry is not `\"indexed\"`, has nonempty `causes`, or has `enumeration_complete: false`")
+        && output.contains("- any `shared` file has `failure` `\"Compile\"` or `\"Panic\"`")
+        && output.contains("- any deep report (`analysis` or `shared` file `report`) has nonempty `coverage.skipped_files`, `coverage.unmodeled_sinks`, `coverage.unknown_functions`, `unknowns`, or a function whose `coverage` is not `\"Complete\"`")
+        && output.contains("- duplicate obligation IDs appear")
         && output.contains("followed by any applicable trailing segments (`sinks unanalyzed`, `coverage incomplete`, `no policy`)")
         && section(&doc, "Report format requirement")
             .contains("requires a `veryn.analysis/1` project report")

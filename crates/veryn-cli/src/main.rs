@@ -176,7 +176,15 @@ fn analyze(
         &RepoPath::new("policy.toml")?,
         &ProjectOptions::new(Arc::new(cold::classify_project_path)),
     )
-    .map_err(|e| capture_error(e, options.root, Path::new("policy.toml")))?;
+    .map_err(|e| match e {
+        // Analyze and the daemon expose the same root error. Other commands
+        // retain their path-bearing diagnostics through capture_error.
+        capture::CaptureError::Root(_) | capture::CaptureError::RootNotDirectory => e.to_string(),
+        capture::CaptureError::Policy(capture::PolicyError::Symlink { .. }) => {
+            summary::escape(&e.to_string())
+        }
+        other => capture_error(other, options.root, Path::new("policy.toml")),
+    })?;
     let threads = match options.threads {
         Some(n) => n,
         None => thread::available_parallelism()?.get(),
@@ -184,7 +192,10 @@ fn analyze(
     let driver = cold::Driver::new(threads)?;
     let report = driver
         .analyze_project_observed(&snapshot, options.seed, observe)
-        .map_err(|e| analysis_error(e, Path::new("policy.toml")))?;
+        .map_err(|e| match e {
+            cold::Error::Policy(_) => e.to_string(),
+            other => summary::escape(&other.to_string()),
+        })?;
     let document = if !options.coverage
         && report.legacy_output_eligible()
         && let Some(inner) = report.analysis()

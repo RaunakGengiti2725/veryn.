@@ -60,9 +60,36 @@ impl Drop for Project {
 #[test]
 fn project_commands_name_the_bad_root() {
     let project = Project::new();
-    for cmd in ["analyze", "links", "init"] {
+    for cmd in ["links", "init"] {
         project.error(&[cmd, MISSING], 1, "missing tree: no such directory");
         project.error(&[cmd, FILE], 1, "bad file.json: not a directory");
+    }
+}
+
+#[test]
+fn analyze_root_matches_library_diagnostics() {
+    use veryn_store::capture::CaptureError;
+
+    let project = Project::new();
+    for (name, error) in [
+        (MISSING, CaptureError::Root(std::io::ErrorKind::NotFound)),
+        (FILE, CaptureError::RootNotDirectory),
+    ] {
+        for root in [PathBuf::from(name), project.0.join(name)] {
+            let out = Command::new(env!("CARGO_BIN_EXE_veryn"))
+                .current_dir(&project.0)
+                .arg("analyze")
+                .arg(&root)
+                .output()
+                .unwrap();
+            assert_eq!(out.status.code(), Some(1), "{root:?}");
+            assert!(out.stdout.is_empty(), "{root:?}");
+            assert_eq!(
+                out.stderr,
+                format!("veryn: {error}\n").as_bytes(),
+                "{root:?}"
+            );
+        }
     }
 }
 

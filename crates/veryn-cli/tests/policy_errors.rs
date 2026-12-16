@@ -397,8 +397,33 @@ fn policy_symlink_is_rejected_even_when_the_target_is_valid() {
     let project = Project::new();
     fs::write(project.0.join("real.toml"), VERSION).unwrap();
     std::os::unix::fs::symlink("real.toml", project.0.join("policy.toml")).unwrap();
-    let message = project.rejected("is a symlink", false);
-    check_location("Symlink", &message, "", "");
+    for (command, expected) in [
+        (
+            "analyze",
+            "veryn: policy file: 'policy.toml' is a symlink\n",
+        ),
+        ("init", "veryn: policy.toml: is a symlink\n"),
+        ("links", "veryn: policy.toml: is a symlink\n"),
+    ] {
+        let out = if command == "analyze" {
+            project.run()
+        } else {
+            Command::new(env!("CARGO_BIN_EXE_veryn"))
+                .current_dir(&project.0)
+                .args([command, "."])
+                .output()
+                .unwrap()
+        };
+        assert_eq!(out.status.code(), Some(1), "{command}: {out:?}");
+        assert!(out.stdout.is_empty(), "{command}: {out:?}");
+        assert_eq!(out.stderr, expected.as_bytes(), "{command}");
+        let message = std::str::from_utf8(&out.stderr).unwrap();
+        assert_eq!(message.lines().count(), 1);
+        for debug in ["Some(", "PolicyError", "panicked at", "stack backtrace"] {
+            assert!(!message.contains(debug), "{message}");
+        }
+        check_location("Symlink", message, "", "");
+    }
 }
 
 #[test]
@@ -442,6 +467,41 @@ fn capture_errors_name_the_policy_for_each_command() {
         assert_eq!(out.status.code(), Some(1), "{out:?}");
         assert!(out.stdout.is_empty());
         assert_eq!(out.stderr, b"veryn: policy.toml: not valid UTF-8\n");
+    }
+}
+
+#[test]
+fn policy_prefix_is_not_duplicated() {
+    let project = Project::new();
+    let malformed = "schema_version = ]\n";
+    let detail = "policy is not valid TOML: TOML parse error at line 1, column 18\n  |\n1 | schema_version = ]\n  |                  ^\nmissing array opening, expected `[`";
+    let err = veryn_verify::cold::Error::from(policy::parse(malformed).unwrap_err());
+    assert_eq!(err.to_string(), format!("policy.toml: {detail}"));
+    let good = "valid";
+    let bad = "broken";
+    for (side, text) in [(good, VERSION), (bad, malformed)] {
+        let dir = project.0.join(side);
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("policy.toml"), text).unwrap();
+    }
+    let path = PathBuf::from(bad).join("policy.toml");
+    for (args, name) in [
+        (&["analyze", bad][..], "policy.toml"),
+        (&["diff", bad, good], path.to_str().unwrap()),
+        (&["diff", good, bad], path.to_str().unwrap()),
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_veryn"))
+            .current_dir(&project.0)
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1), "{args:?}");
+        assert!(out.stdout.is_empty());
+        assert_eq!(
+            out.stderr,
+            format!("veryn: {name}: {detail}\n").as_bytes(),
+            "{args:?}"
+        );
     }
 }
 
