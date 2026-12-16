@@ -8,6 +8,9 @@ replacing `<commit-sha>` with the
 reviewed revision. Set `version` to a published release tag that has an
 archive for your runner. The tag below illustrates the syntax.
 
+Keep the final period in the repository name `veryn.` before `/action` or
+`/action/comment`.
+
 ```yaml
 name: Analyze checkout
 on: pull_request
