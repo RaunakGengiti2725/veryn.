@@ -194,10 +194,12 @@ document.addEventListener("DOMContentLoaded", () => {
   });
   canvas.addEventListener("lostpointercapture", () => { drag = null; });
   canvas.addEventListener("wheel", e => {
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
     e.preventDefault();
     magnify(Math.exp(-e.deltaY / 500));
   }, {passive: false});
   canvas.addEventListener("keydown", e => {
+    if (e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
     switch (e.key) {
       case "ArrowLeft": select(selected - 1); break;
       case "ArrowRight": select(selected + 1); break;
