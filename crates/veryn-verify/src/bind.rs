@@ -313,7 +313,7 @@ impl<'a> Scope<'a> {
                     },
                     opaque_sql: false,
                 };
-                return self.check(function, &sink, None);
+                return self.check(function, &sink, None, false);
             }
         }
         if causes.is_empty() {
@@ -327,11 +327,14 @@ impl<'a> Scope<'a> {
         )
     }
 
+    /// `joins_reference`: the statement also reads joined tables that the
+    /// policy declares `reference`, so a proof rests on that declaration too.
     fn check(
         &self,
         function: &FunctionIr,
         sink: &Sink,
         array: Option<InstrRef>,
+        joins_reference: bool,
     ) -> Result<Evaluation, compile::Error> {
         if let Some(capture) = &self.capture {
             *capture.borrow_mut() = Some((sink.clone(), array));
@@ -352,6 +355,7 @@ impl<'a> Scope<'a> {
             compile::IndexedCall {
                 loader_spreads: &self.loader_spreads,
                 array,
+                joins_reference,
             },
             self.summaries,
         )
@@ -660,6 +664,7 @@ impl Scope<'_> {
                 compile::IndexedCall {
                     loader_spreads: &self.loader_spreads,
                     array: None,
+                    joins_reference: false,
                 },
                 self.summaries,
             );
