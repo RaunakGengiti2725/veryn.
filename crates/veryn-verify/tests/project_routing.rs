@@ -171,16 +171,16 @@ fn empty_registry_changes_nothing() {
         ),
         (
             "ts/cp01_workspace_family",
-            "bd7b0bd18a138140fba5ce31b1c1ade990fd09ef831b421b06fe527b7fb8cf14",
+            "25324ddf005e48bc8c669a9d8d7b0905a1d204b3f3b4ca89b2306c26fe3fe485",
         ),
         (
             "ts/f03_alt_branch_join",
-            "ef711eadde4570d241e8d84b7a165744fce55b22bce04db2f4775db720bc85d5",
+            "ff107ce97974a3978b39c5a968254c2ad48591df714edfbff9519422cf8a3fc3",
         ),
     ] {
         let snap = snapshot(&Path::new(ROOT).join("fixtures").join(name));
-        // The empty registry is the pre-promotion route; the hashes are the
-        // ones production produced before any grammar was promoted.
+        // The empty registry is the pre-promotion route; the hashes pin its
+        // reviewed output.
         let base = to_pretty_document(
             &cold::analyze_project_promoted(&snap, &Promotion::explicit(&[])).unwrap(),
         );

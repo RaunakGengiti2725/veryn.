@@ -66,6 +66,8 @@ fn expected(name: &str, verified: &Output) -> Document {
                 "A2-property-reads-pure",
                 "A3-policy-complete-for-entry",
                 "A4-no-guard-monkeypatching",
+                "A7-given-functions-leave-checked-values",
+                "A8-entry-objects-not-shared",
             ]
             .map(String::from)
             .into()

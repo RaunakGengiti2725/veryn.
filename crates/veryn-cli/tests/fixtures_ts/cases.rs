@@ -351,6 +351,8 @@ pub fn expected(name: &str) -> Vec<Finding> {
             "A2-property-reads-pure",
             "A3-policy-complete-for-entry",
             "A4-no-guard-monkeypatching",
+            "A7-given-functions-leave-checked-values",
+            "A8-entry-objects-not-shared",
         ])
     } else {
         vec![]

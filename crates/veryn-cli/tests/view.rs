@@ -77,18 +77,18 @@ fn view_cp01_matches_pinned_digest() {
     view(&fixture(), &out, 0);
     let image = fs::read_to_string(out).unwrap();
     let description = "<desc>From left to right, the columns show entrypoints, guards or assumptions, and sinks. \
-                       This drawing shows 12 cards and 3 obligations.</desc>";
+                       This drawing shows 14 cards and 3 obligations.</desc>";
     let body = image.split_once('>').unwrap().1;
     assert!(body.starts_with(&format!("<title>WhyFlow</title>{description}")));
     assert_eq!(image.matches(description).count(), 1);
     let original = image.replacen(description, "", 1);
     assert_eq!(
         ContentDigest::of_bytes(original.as_bytes()).to_string(),
-        "b3:7b92ef490e56b35a508e8a9a72e734f7f20a393e13d24f9674effb9f04430c2c"
+        "b3:ef475fd3963bcb102c3d8cf5aba5335324a9721de451f3112806f51b3531a48d"
     );
     assert_eq!(
         ContentDigest::of_bytes(image.as_bytes()).to_string(),
-        "b3:2353fc933f78f9bc443623b9599bf1bab34987dc866e3d37bd568b1ff25abe60"
+        "b3:6d969ad0f2af54231b4a99789c0796aff1426817c3080958f61971e6ad74335b"
     );
 }
 
