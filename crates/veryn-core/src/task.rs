@@ -560,7 +560,7 @@ mod tests {
     }
 
     /// P of the genuine contradiction: `EstablishedUnderModel`, coverage `Complete`,
-    /// assumptions A1–A4, no bounds.
+    /// the guard-proof assumptions, no bounds.
     fn proof_eum() -> EvidenceBody {
         let mut b = body(C::EstablishedUnderModel);
         b.assumptions = all_assumptions();
@@ -568,7 +568,7 @@ mod tests {
     }
 
     /// R of the genuine contradiction: same obligation and inputs, coverage `Complete`,
-    /// all four assumptions `Held`, an extent recorded.
+    /// every guard-proof assumption `Held`, an extent recorded.
     fn replay(class: EvidenceClass) -> EvidenceBody {
         let mut b = body(class);
         b.assumption_checks = all_held();
@@ -1475,8 +1475,8 @@ mod tests {
         (
             0_usize..CLASSES.len(),
             0_u8..5,
-            0_u8..16,
-            proptest::array::uniform5(0_u8..4),
+            0_u8..128,
+            proptest::array::uniform7(0_u8..4),
             dims(),
             dims(),
             proptest::option::of(0_u8..8),

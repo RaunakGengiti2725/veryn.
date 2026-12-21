@@ -43,7 +43,7 @@ This is a second known wrong result on TypeScript: a helper of the same file thr
 
 On TypeScript, a write inside a helper of the same file is still reported as established when the row or principal that the caller passes carries a function that changes the row, or when an earlier call was given such a function, as in `row.f = () => { row.id = other; }` followed by `work(user, row)`, where `work` checks and then writes.
 
-veryn. assumes that an object passed to an entry point is not also reachable through a module variable that a called function changes. A call that is not given the row, such as `refresh()` between the check and the write, therefore does not count as a change of the row.
+veryn. assumes that an object passed to an entry point is not also reachable through a module variable that a called function changes. A call that is not given the row, such as `refresh()` between the check and the write, therefore does not count as a change of the row. Every guard proof lists this assumption as `A8-entry-objects-not-shared`, next to `A7-given-functions-leave-checked-values`: a function that reaches a modeled call and that veryn. did not see being created does not change the values a guard checked.
 
 ## What Unknown does not mean
 

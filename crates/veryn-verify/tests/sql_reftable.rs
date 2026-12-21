@@ -462,7 +462,7 @@ fn reftable_no_obligation_vanishes() {
 }
 
 #[test]
-fn guard_proof_eum_keeps_four_assumptions() {
+fn guard_proof_eum_keeps_the_guard_assumptions() {
     let body = r#"admin(u, id);
   await query("SELECT name FROM profiles WHERE user_id = $1", [id]);"#;
     for reference in [true, false] {

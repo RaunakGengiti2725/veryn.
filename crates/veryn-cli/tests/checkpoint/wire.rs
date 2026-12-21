@@ -2,11 +2,13 @@
 use serde::{Deserialize, de::IgnoredAny};
 
 const FILE: &str = "src/workspace.ts";
-const ASSUMPTIONS: [&str; 4] = [
+const ASSUMPTIONS: [&str; 6] = [
     "A1-guard-semantics-per-policy",
     "A2-property-reads-pure",
     "A3-policy-complete-for-entry",
     "A4-no-guard-monkeypatching",
+    "A7-given-functions-leave-checked-values",
+    "A8-entry-objects-not-shared",
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq)]

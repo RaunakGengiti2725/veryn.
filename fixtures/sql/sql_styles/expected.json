@@ -118,7 +118,7 @@
       },
       "evidence": [
         {
-          "id": "b3:6bdbaf7657a626007aae60c7b09e028e5213277061b198d92372bd8d6129cb7a",
+          "id": "b3:046018b975d707aa664b85bc0d623db6e015632e9525da0900e37a79bb7b97d4",
           "obligation": "b3:34b49ab8547396431e11006a7c4e8154a715c31e9bcf6299845639ef67d0c9e2",
           "class": "EstablishedUnderModel",
           "checker": "perm-dataflow/0",
@@ -127,7 +127,9 @@
             "A1-guard-semantics-per-policy",
             "A2-property-reads-pure",
             "A3-policy-complete-for-entry",
-            "A4-no-guard-monkeypatching"
+            "A4-no-guard-monkeypatching",
+            "A7-given-functions-leave-checked-values",
+            "A8-entry-objects-not-shared"
           ],
           "assumption_checks": {},
           "bounds": null,
@@ -319,7 +321,7 @@
       },
       "evidence": [
         {
-          "id": "b3:3dd097b949d80ac2abf61a29b81e22aef900a9cf62c65b83820793dc7376521d",
+          "id": "b3:df0883aa02579e0f08210118a07f51055b6a2347da3740498a94383982b9f140",
           "obligation": "b3:06e22535fc2c7ba36ec6a121984a99f031a92c1464dad1e6acfe91d41ed169b0",
           "class": "EstablishedUnderModel",
           "checker": "perm-dataflow/0",
@@ -328,7 +330,9 @@
             "A1-guard-semantics-per-policy",
             "A2-property-reads-pure",
             "A3-policy-complete-for-entry",
-            "A4-no-guard-monkeypatching"
+            "A4-no-guard-monkeypatching",
+            "A7-given-functions-leave-checked-values",
+            "A8-entry-objects-not-shared"
           ],
           "assumption_checks": {},
           "bounds": null,
@@ -574,7 +578,7 @@
       },
       "evidence": [
         {
-          "id": "b3:549239950c5cb53d8737b2eb2053925bbfd79132eaca87b4aaf5076df2faf4bf",
+          "id": "b3:0ddd1d6665fab991f1ebf3887aba30ddc3e41dc1bb26c8843bbd3dd009254bc2",
           "obligation": "b3:6c0257f629a110bd0fc55ca7de0602a541444bd0e022c34f9c47abfc8706f2fc",
           "class": "EstablishedUnderModel",
           "checker": "perm-dataflow/0",
@@ -583,7 +587,9 @@
             "A1-guard-semantics-per-policy",
             "A2-property-reads-pure",
             "A3-policy-complete-for-entry",
-            "A4-no-guard-monkeypatching"
+            "A4-no-guard-monkeypatching",
+            "A7-given-functions-leave-checked-values",
+            "A8-entry-objects-not-shared"
           ],
           "assumption_checks": {},
           "bounds": null,
