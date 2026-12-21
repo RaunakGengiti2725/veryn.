@@ -3,6 +3,7 @@
 mod extract;
 mod parse;
 pub mod pyformat;
+pub mod relations;
 
 pub use extract::{extract, extract_parent};
 pub use parse::parse;
