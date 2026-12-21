@@ -13,7 +13,10 @@ use veryn_core::ir::{
     Operand, Point, Terminator, UnsupportedReason,
 };
 
-use super::{BehaviorSummary, Coverage, FactTemplate, MayTemplate, OpaqueReach, Root, Summaries};
+use super::{
+    BehaviorSummary, Coverage, FactTemplate, MayTemplate, OpaqueReach, OwnWrites, Root, Summaries,
+    WrittenFields,
+};
 use super::{callgraph, scc};
 use crate::bind::input::BindingInput;
 use crate::budget::{Budget, DEFAULT_MAX_FINALLY_CONTEXTS};
@@ -187,8 +190,310 @@ pub(crate) fn inert_only(functions: &[&FunctionIr]) -> Summaries {
         keys(&|function| keeps_captures_in(function, true)),
     );
     summaries.set_inert(inert);
+    summaries.set_own_writes(own_writes(functions));
     summaries.set_closure_free(closure_free, passes_on);
     summaries
+}
+
+/// Only the own-writes table of [`inert_only`], for test harnesses that check one body
+/// at a time through [`crate::perm::compile::check_with_summaries`].
+#[doc(hidden)]
+pub fn own_writes_only(functions: &[&FunctionIr]) -> Summaries {
+    let mut summaries = Summaries::default();
+    summaries.set_own_writes(own_writes(functions));
+    summaries
+}
+
+/// See [`Summaries::own_writes`]. Starts with no write and adds what each body does until
+/// nothing changes, so a recursive function is covered too.
+fn own_writes(functions: &[&FunctionIr]) -> BTreeMap<SemanticKey, OwnWrites> {
+    let called: BTreeSet<&str> = functions
+        .iter()
+        .flat_map(|function| function.blocks())
+        .flat_map(|block| block.instrs())
+        .filter_map(|instr| match instr {
+            Instr::Call {
+                callee: Callee::Local(key),
+                ..
+            } => Some(key.qualified_symbol()),
+            _ => None,
+        })
+        .collect();
+    // A call cannot tell two functions of one name apart, so each stands for both.
+    // Closures without a name share one too, but no call names them.
+    let mut same: BTreeMap<&str, BTreeSet<&SemanticKey>> = BTreeMap::new();
+    for function in functions {
+        let name = function.key().qualified_symbol();
+        if called.contains(name) {
+            same.entry(name).or_default().insert(function.key());
+        }
+    }
+    let bodies: Vec<Defs> = functions
+        .iter()
+        .map(|function| Defs::new(function))
+        .collect();
+    let mut known: BTreeMap<SemanticKey, OwnWrites> = functions
+        .iter()
+        .map(|function| (function.key().clone(), OwnWrites::default()))
+        .collect();
+    loop {
+        let mut changed = false;
+        for (function, defs) in functions.iter().zip(&bodies) {
+            let found = body_writes(function, defs, &known);
+            let key = function.key();
+            let named = same.get(key.qualified_symbol()).into_iter().flatten();
+            for key in named.copied().chain([key]) {
+                changed |= known.entry(key.clone()).or_default().join(&found);
+            }
+        }
+        if !changed {
+            return known;
+        }
+    }
+}
+
+/// One step of [`own_writes`].
+fn body_writes(
+    function: &FunctionIr,
+    defs: &Defs,
+    known: &BTreeMap<SemanticKey, OwnWrites>,
+) -> OwnWrites {
+    // A constructor makes `this` itself.
+    let constructs =
+        function.key().qualified_symbol().rsplit("::").next() == Some(super::CONSTRUCTOR);
+    let instrs = || function.blocks().iter().flat_map(|block| block.instrs());
+    let awaits = instrs().any(|instr| matches!(instr, Instr::Await { .. }));
+    // Such a write may run a setter, and a closure of this body may be one.
+    let sets_fields = instrs().any(|instr| matches!(instr, Instr::FieldWrite { .. }));
+    let of = |key: &SemanticKey| known.get(key).cloned().unwrap_or_else(OwnWrites::unknown);
+    let mut found = OwnWrites::default();
+    for block in function.blocks() {
+        if matches!(block.terminator(), Terminator::Unknown(_)) {
+            return OwnWrites::unknown();
+        }
+        for (index, instr) in block.instrs().iter().enumerate() {
+            // Before the body waits, nobody can use the object that it makes. After that a
+            // caller may have it, if it was stored before.
+            let is_own = |operand: &Operand| {
+                constructs && defs.is_this(operand)
+                    || defs.own_literal(operand).is_some_and(|made| {
+                        !awaits || still_new(function, &block.instrs()[..index], made)
+                    })
+            };
+            let mut add = |object: &Operand, fields: &WrittenFields, values: &[Operand]| {
+                if defs.is_param(object) {
+                    found.given.join(fields);
+                } else if !is_own(object) {
+                    found.others.join(fields);
+                } else {
+                    return;
+                }
+                found.stores |= !values.iter().all(|value| defs.is_plain(value));
+            };
+            match instr {
+                Instr::FieldWrite { obj, field, val } => {
+                    let fields = WrittenFields::Named(BTreeSet::from([field.clone()]));
+                    add(obj, &fields, std::slice::from_ref(val));
+                }
+                Instr::Unsupported {
+                    reason, operands, ..
+                } => match (reason, operands.first()) {
+                    (UnsupportedReason::ComputedWrite, Some(object)) => {
+                        add(object, &WrittenFields::Any, &operands[1..]);
+                    }
+                    // A spread reads the last operand. With two, the first gets the copy.
+                    (UnsupportedReason::SpreadArgument, Some(object))
+                        if operands.len() == 1 || is_own(object) => {}
+                    // As an instruction this is a plain read: a global or imported name,
+                    // `this`, `in` or `instanceof`. What is not lowered ends the block.
+                    (
+                        UnsupportedReason::Expression
+                        | UnsupportedReason::CapturedRead
+                        | UnsupportedReason::Operator
+                        | UnsupportedReason::Iteration
+                        | UnsupportedReason::ComputedRead
+                        | UnsupportedReason::ComputedCallee,
+                        _,
+                    ) => {}
+                    _ => return OwnWrites::unknown(),
+                },
+                Instr::Alloc {
+                    dst,
+                    kind: AllocKind::Closure { func, .. },
+                } if !vn::is_only_called(function, *dst) => {
+                    let inner = of(func);
+                    found.later |= !inner.is_none();
+                    found.stores |= inner.stores;
+                    if sets_fields {
+                        found.others.join(&inner.all());
+                    } else {
+                        found.closures.join(&inner.all());
+                    }
+                }
+                Instr::Call { callee, args, .. } => {
+                    let inner = match callee {
+                        Callee::Local(key) => of(key),
+                        Callee::Opaque { name, .. } => match name.strip_prefix("new ") {
+                            Some(name) => super::constructor_writes(known, name),
+                            None => continue,
+                        },
+                        _ => continue,
+                    };
+                    found.later |= inner.later && !inner.is_none();
+                    found.stores |= inner.stores;
+                    found.others.join(&inner.others);
+                    if sets_fields {
+                        found.others.join(&inner.closures);
+                    } else {
+                        found.closures.join(&inner.closures);
+                    }
+                    // A late write may reach an object that is stored only after the call.
+                    let left_out = |arg: &Operand| {
+                        matches!(arg, Operand::Const(_)) || !inner.later && is_own(arg)
+                    };
+                    let mut args = args.iter().filter(|arg| !left_out(arg)).peekable();
+                    if args.peek().is_some() {
+                        if args.all(|arg| defs.is_param(arg)) {
+                            found.given.join(&inner.given);
+                        } else {
+                            found.others.join(&inner.given);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    found.later |= awaits && !found.is_none();
+    found
+}
+
+/// Where the locals of a body get their values.
+struct Defs<'a> {
+    /// The instruction that defines a local, or `None` if there is more than one.
+    by_local: BTreeMap<LocalId, Option<&'a Instr>>,
+    /// The parameters that nothing assigns.
+    params: BTreeSet<LocalId>,
+}
+
+impl<'a> Defs<'a> {
+    fn new(function: &'a FunctionIr) -> Self {
+        let mut by_local: BTreeMap<LocalId, Option<&Instr>> = BTreeMap::new();
+        // A closure may assign a name that it captures.
+        let mut captured = BTreeSet::new();
+        for instr in function.blocks().iter().flat_map(|block| block.instrs()) {
+            if let Some(dst) = instr.dst() {
+                by_local
+                    .entry(dst)
+                    .and_modify(|known| *known = None)
+                    .or_insert(Some(instr));
+            }
+            if let Instr::Alloc {
+                kind: AllocKind::Closure { captures, .. },
+                ..
+            } = instr
+            {
+                captured.extend(captures.iter().copied());
+            }
+        }
+        let mut params: BTreeSet<LocalId> = function.params().iter().copied().collect();
+        params.retain(|param| !by_local.contains_key(param) && !captured.contains(param));
+        by_local.retain(|local, _| !function.params().contains(local) && !captured.contains(local));
+        Self { by_local, params }
+    }
+
+    /// Whether an operand is a parameter that nothing assigns.
+    fn is_param(&self, operand: &Operand) -> bool {
+        matches!(operand, Operand::Local(local) if self.params.contains(local))
+    }
+
+    /// Whether an operand is a constant or the result of an operator, so never an object.
+    fn is_plain(&self, operand: &Operand) -> bool {
+        let mut seen = BTreeSet::new();
+        let mut operand = operand;
+        while let Operand::Local(local) = operand {
+            if !seen.insert(*local) {
+                return false;
+            }
+            match self.by_local.get(local).copied().flatten() {
+                Some(Instr::Assign { src, .. }) => operand = src,
+                Some(
+                    Instr::IsNullish { .. }
+                    | Instr::Unsupported {
+                        reason: UnsupportedReason::Operator,
+                        ..
+                    },
+                ) => return true,
+                _ => return false,
+            }
+        }
+        matches!(operand, Operand::Const(_))
+    }
+
+    /// Whether an operand is `this`. Reading it is an instruction of its own.
+    fn is_this(&self, operand: &Operand) -> bool {
+        let mut seen = BTreeSet::new();
+        let mut operand = operand;
+        while let Operand::Local(local) = operand {
+            if !seen.insert(*local) {
+                return false;
+            }
+            match self.by_local.get(local).copied().flatten() {
+                Some(Instr::Assign { src, .. }) => operand = src,
+                Some(Instr::Unsupported {
+                    reason: UnsupportedReason::Expression,
+                    operands,
+                    ..
+                }) => return matches!(operands[..], [Operand::This]),
+                _ => return false,
+            }
+        }
+        matches!(operand, Operand::This)
+    }
+
+    /// The local that gets the object or array which this operand is, if the body
+    /// allocates it.
+    fn own_literal(&self, operand: &Operand) -> Option<LocalId> {
+        let mut seen = BTreeSet::new();
+        let mut operand = operand;
+        while let Operand::Local(local) = operand {
+            if !seen.insert(*local) {
+                return None;
+            }
+            match self.by_local.get(local).copied().flatten()? {
+                Instr::Assign { src, .. } => operand = src,
+                Instr::Alloc {
+                    kind: AllocKind::Object | AllocKind::Array(_),
+                    ..
+                } => return Some(*local),
+                _ => return None,
+            }
+        }
+        None
+    }
+}
+
+/// Whether `before`, the part of a block in front of a write, makes the object and then uses
+/// it only to read and write its fields.
+fn still_new(function: &FunctionIr, before: &[Instr], made: LocalId) -> bool {
+    let Some(start) = before.iter().position(|instr| instr.dst() == Some(made)) else {
+        return false;
+    };
+    let names = vn::copies(function, made);
+    let is_it =
+        |operand: &Operand| matches!(operand, Operand::Local(local) if names.contains(local));
+    before[start + 1..].iter().all(|instr| match instr {
+        Instr::Assign { .. } | Instr::FieldRead { .. } => true,
+        Instr::FieldWrite { val, .. } => !is_it(val),
+        Instr::Unsupported {
+            reason: UnsupportedReason::ComputedWrite,
+            operands,
+            ..
+        } => !operands.iter().skip(1).any(is_it),
+        instr => !vn::instr_reads(instr)
+            .iter()
+            .any(|local| names.contains(local)),
+    })
 }
 
 /// The functions that give no closure away, see [`Summaries::gives_no_closure`], and those
