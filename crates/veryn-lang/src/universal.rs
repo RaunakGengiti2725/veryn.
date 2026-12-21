@@ -54,12 +54,39 @@ pub struct Location {
     /// One-based UTF-8 byte column.
     pub column: usize,
 }
+/// A definition observed in the source.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Definition {
     pub key: SemanticKey,
+    /// Start of the name token when available, otherwise the start of the definition node.
     pub location: Location,
+    /// Half-open byte range of the entire definition node in the original source.
     pub span: Range<usize>,
 }
+/// A call observed in the source.
+///
+/// In this Ruby call, the name starts at `paint`. Slicing from that position
+/// would omit the receiver and the dot. Use the span for the whole call.
+///
+/// ```
+/// use veryn_core::id::RepoPath;
+/// use veryn_lang::universal::{Grammar, index};
+///
+/// let path = RepoPath::new("palette.rb").unwrap();
+/// let source = "def draw\n  brush.paint(7)\nend\n";
+/// let syntax = index(Grammar::Ruby, &path, source.as_bytes()).unwrap();
+///
+/// let definition = &syntax.definitions[0];
+/// let name = definition.location.offset;
+/// assert_eq!(&source[definition.span.clone()], "def draw\n  brush.paint(7)\nend");
+/// assert_eq!(&source[name..name + "draw".len()], "draw");
+///
+/// let call = &syntax.calls[0];
+/// let target = call.location.offset;
+/// assert_eq!(&source[call.span.clone()], "brush.paint(7)");
+/// assert_eq!(&source[target..target + "paint".len()], "paint");
+/// assert_eq!(&source[target..call.span.end], "paint(7)");
+/// ```
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Call {
     pub key: SiteKey,
@@ -67,7 +94,9 @@ pub struct Call {
     pub name: Option<String>,
     /// Simple syntactic receiver, if available.
     pub qualifier: Option<String>,
+    /// Start of the name token when available, otherwise the start of the callee expression.
     pub location: Location,
+    /// Half-open byte range of the entire call node in the original source.
     pub span: Range<usize>,
 }
 #[derive(Clone, Debug, Eq, PartialEq)]

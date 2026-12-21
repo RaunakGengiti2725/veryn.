@@ -242,3 +242,92 @@ fn viewer_guide_reads_visible_text() {
     }
     assert!(wrong.is_empty(), "wrong result: {wrong:#?}");
 }
+
+const VIEWER: &str = include_str!("../src/view3d/viewer.js");
+
+fn describes_captions(guide: &str, viewer: &str) -> bool {
+    let section = paragraphs(guide, "3D view");
+    let mut captions = section.iter().filter(|p| p.contains("same caption"));
+    let Some(text) = captions.next() else {
+        return false;
+    };
+    if captions.next().is_some()
+        || !text.contains(
+            "same caption, select each one to see its full single-line label in the details panel",
+        )
+        || !text.contains("up to 25 Unicode scalar values in full")
+        || !text.contains("the first 22 followed by three ASCII periods (`...`)")
+        || !text.contains("This can split an emoji between its code points")
+    {
+        return false;
+    }
+
+    // Only inspect the two branches in the scalar loop of shortCaption.
+    let Some((_, body)) = viewer.split_once("function shortCaption(text) {") else {
+        return false;
+    };
+    let mut lines = body
+        .lines()
+        .take(10)
+        .map(str::trim)
+        .take_while(|line| *line != "}");
+    lines.any(|line| line == "for (const scalar of text) {")
+        && lines.next() == Some("count++;")
+        && lines.next() == Some(r#"if (count > 25) return text.slice(0, prefixEnd) + "...";"#)
+        && lines.next() == Some("if (count <= 22) prefixEnd += scalar.length;")
+}
+
+#[test]
+fn viewer_guide_caption_rule() {
+    assert!(describes_captions(GUIDE, VIEWER));
+    assert!(describes_captions(
+        &GUIDE.replace('\n', "\r\n"),
+        &VIEWER.replace('\n', "\r\n")
+    ));
+}
+
+#[test]
+fn viewer_guide_caption_drift() {
+    let guide = GUIDE.replace("\r\n", "\n");
+    let paragraph = guide
+        .split("\n\n")
+        .find(|p| p.contains("same caption"))
+        .unwrap();
+    let text = paragraph.lines().collect::<Vec<_>>().join(" ");
+    assert!(describes_captions(&guide.replace(paragraph, &text), VIEWER));
+    for (original, replacement) in [
+        ("25 Unicode", "26 Unicode"),
+        ("the first 22", "the first 23"),
+        ("three ASCII periods", "one ellipsis"),
+        ("`...`", "`…`"),
+        ("select each one", "hover over each one"),
+        ("full single-line label", "short caption"),
+        ("details panel", "canvas"),
+        ("can split an emoji", "preserves an emoji"),
+    ] {
+        let changed = guide.replace(paragraph, &text.replace(original, replacement));
+        assert!(!describes_captions(&changed, VIEWER), "{original}");
+    }
+    for replacement in [
+        format!("~~~text\n{paragraph}\n~~~"),
+        format!("<!--\n{paragraph}\n-->"),
+        format!("## Other\n\n{paragraph}"),
+        format!("{paragraph}\n\n{paragraph}"),
+        text.replace("The canvas", "\n\nThe canvas"),
+    ] {
+        let changed = guide.replace(paragraph, &replacement);
+        assert!(!describes_captions(&changed, VIEWER), "{replacement}");
+    }
+    for (original, replacement) in [
+        (
+            "function shortCaption(text) {",
+            "function shortCaption(text) {\n}\nfunction other(text) {",
+        ),
+        ("count > 25", "count >= 25"),
+        ("count <= 22", "count <= 23"),
+        (r#"+ "...";"#, r#"+ "…";"#),
+    ] {
+        let changed = VIEWER.replace(original, replacement);
+        assert!(!describes_captions(&guide, &changed), "{original}");
+    }
+}

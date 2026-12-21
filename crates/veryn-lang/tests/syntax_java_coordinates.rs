@@ -71,3 +71,59 @@ fn syntax_java_coordinates_batch() {
         files.reverse();
     }
 }
+
+#[test]
+fn syntax_java_coordinates_qualified_spans() {
+    fn location(source: &str, offset: usize) -> Location {
+        let before = &source[..offset];
+        Location {
+            offset,
+            line: before.bytes().filter(|&b| b == b'\n').count() + 1,
+            column: before.rsplit('\n').next().unwrap().len() + 1,
+        }
+    }
+
+    let path = RepoPath::new("Palette.java").unwrap();
+    let expression = "brush.paint(7)";
+    for nl in ["\n", "\r\n"] {
+        let prefix = format!("class Palette {{{nl}  // draw brush.paint(7){nl}  ");
+        for statements in [" brush.paint(7); brush.paint(7);", ""] {
+            let method = format!(
+                "void draw() {{{nl}    String s = \"é😀 brush.paint(7)\";{statements}{nl}  }}"
+            );
+            let source = format!("{prefix}{method}{nl}}}{nl}");
+            let syntax = index(Grammar::Java, &path, source.as_bytes()).unwrap();
+            let [draw] = syntax.definitions.as_slice() else {
+                panic!("expected one definition, got {:?}", syntax.definitions);
+            };
+            assert_eq!(draw.key.qualified_symbol(), "draw");
+            assert_eq!(draw.span, prefix.len()..prefix.len() + method.len());
+            assert_eq!(
+                draw.location,
+                location(&source, prefix.len() + "void ".len())
+            );
+
+            if statements.is_empty() {
+                assert!(syntax.calls.is_empty(), "{:?}", syntax.calls);
+                continue;
+            }
+
+            // The first two matches are in the comment and the string literal.
+            let starts: Vec<_> = source.match_indices(expression).map(|(i, _)| i).collect();
+            let [_, _, first, second] = starts[..] else {
+                panic!("expected four occurrences, got {starts:?}");
+            };
+            assert_eq!(syntax.calls.len(), 2);
+            assert_ne!(syntax.calls[0].key, syntax.calls[1].key);
+            for (ordinal, start) in [first, second].into_iter().enumerate() {
+                let call = &syntax.calls[ordinal];
+                assert_eq!(call.name.as_deref(), Some("paint"));
+                assert_eq!(call.qualifier.as_deref(), Some("brush"));
+                assert_eq!(call.key.ordinal(), ordinal as u32);
+                assert_eq!(&source[call.span.clone()], expression);
+                assert_eq!(call.span, start..start + expression.len());
+                assert_eq!(call.location, location(&source, start + "brush.".len()));
+            }
+        }
+    }
+}
