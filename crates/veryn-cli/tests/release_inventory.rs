@@ -1,9 +1,19 @@
 use std::collections::BTreeSet;
 
 const WORKFLOW: &str = include_str!("../../../.github/workflows/release.yml");
+const CI: &str = include_str!("../../../.github/workflows/ci.yml");
 const STAGE: &str = include_str!("../../../npm/stage.sh");
+const ARCHIVE: &str = concat!(
+    "          (cd package && COPYFILE_DISABLE=1 ",
+    r#"tar -czf "../dist/$archive" veryn LICENSE* docs/install.md)"#,
+);
 const LOOP: &str = "          for target in ";
-const NOTES: &str = "          cat > notes.md <<'EOF'";
+const NOTES: &str = include_str!("../../../docs/release-notes.md");
+const DOWNLOAD: &str = "## Download";
+const CREATE: &str = concat!(
+    r#"          gh release create "$GITHUB_REF_NAME" --verify-tag --prerelease "#,
+    r#"--title "$GITHUB_REF_NAME" --notes-file docs/release-notes.md "${files[@]}""#,
+);
 const LINUX: [&str; 2] = ["aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu"];
 const MAC: [&str; 2] = ["aarch64-apple-darwin", "x86_64-apple-darwin"];
 
@@ -59,8 +69,23 @@ fn compare(mut actual: Vec<&str>, mut expected: Vec<&str>, error: &'static str) 
 }
 
 fn check(workflow: &str, stage: &str) -> Check<()> {
+    check_with_notes(workflow, stage, NOTES)
+}
+
+fn check_with_notes(workflow: &str, stage: &str, text: &str) -> Check<()> {
     let jobs = block(&workflow.lines().collect::<Vec<_>>(), "jobs:")?;
     let build = block(&jobs, "  build:")?;
+    let package = block(&build, "      - name: Package binary and compute SHA-256")?;
+    if one(
+        package
+            .iter()
+            .copied()
+            .filter(|line| line.contains("tar -czf")),
+        "package archive",
+    )? != ARCHIVE
+    {
+        return Err("package archive");
+    }
     let strategy = block(&build, "    strategy:")?;
     let matrix = block(&strategy, "      matrix:")?;
     let include = block(&matrix, "        include:")?;
@@ -75,6 +100,22 @@ fn check(workflow: &str, stage: &str) -> Check<()> {
     compare(targets.clone(), [LINUX, MAC].concat(), "matrix targets")?;
 
     let publish = block(&jobs, "  publish:")?;
+    // The notes live in the tagged tree. Check out that tree before downloading artifacts.
+    let steps = block(&publish, "    steps:")?;
+    let checkout = CI
+        .lines()
+        .find(|line| line.contains("actions/checkout@"))
+        .unwrap();
+    if steps.first() != Some(&checkout)
+        || block(&steps, checkout)? != ["        with:", "          persist-credentials: false"]
+        || steps
+            .iter()
+            .filter(|line| line.contains("actions/checkout@"))
+            .count()
+            != 1
+    {
+        return Err("publish checkout");
+    }
     let members = one(
         publish.iter().filter_map(|line| line.strip_prefix(LOOP)),
         "publish loop",
@@ -87,19 +128,28 @@ fn check(workflow: &str, stage: &str) -> Check<()> {
         "publish targets",
     )?;
 
-    let start = one(
+    let command = one(
         publish
             .iter()
+            .copied()
+            .filter(|line| line.trim_start().starts_with("gh release create ")),
+        "publish command",
+    )?;
+    if command != CREATE {
+        return Err("publish command");
+    }
+
+    let start = one(
+        text.lines()
             .enumerate()
-            .filter_map(|(i, line)| (*line == NOTES).then_some(i)),
+            .filter_map(|(i, line)| (line == DOWNLOAD).then_some(i)),
         "notes block",
     )?;
-    let rest = &publish[start + 1..];
-    let end = rest
-        .iter()
-        .position(|line| *line == "          EOF")
-        .ok_or("notes terminator")?;
-    let notes = &rest[..end];
+    let notes: Vec<_> = text
+        .lines()
+        .skip(start + 1)
+        .take_while(|line| !line.starts_with("## "))
+        .collect();
     if notes
         .iter()
         .filter(|line| line.trim_start().starts_with("- "))
@@ -109,15 +159,11 @@ fn check(workflow: &str, stage: &str) -> Check<()> {
         return Err("notes platforms");
     }
     compare(
-        choices(notes, "          - Linux: ")?,
+        choices(&notes, "- Linux: ")?,
         LINUX.to_vec(),
         "Linux choices",
     )?;
-    compare(
-        choices(notes, "          - macOS: ")?,
-        MAC.to_vec(),
-        "macOS choices",
-    )?;
+    compare(choices(&notes, "- macOS: ")?, MAC.to_vec(), "macOS choices")?;
 
     let staged = stage
         .lines()
@@ -151,16 +197,16 @@ fn with_loop(members: &[&str]) -> String {
 }
 
 fn with_choices(linux: [&str; 2], mac: [&str; 2]) -> String {
-    let mut workflow = WORKFLOW.to_owned();
+    let mut notes = NOTES.to_owned();
     for (label, [a, b]) in [("Linux", linux), ("macOS", mac)] {
-        let prefix = format!("          - {label}: ");
-        let line = WORKFLOW
+        let prefix = format!("- {label}: ");
+        let line = NOTES
             .lines()
             .find(|line| line.starts_with(&prefix))
             .unwrap();
-        workflow = workflow.replace(line, &format!("{prefix}`{a}` or `{b}`"));
+        notes = notes.replace(line, &format!("{prefix}`{a}` or `{b}`"));
     }
-    workflow
+    notes
 }
 
 #[test]
@@ -183,7 +229,7 @@ fn release_lists_allow_permutations() {
     check(WORKFLOW, &STAGE.replace(&entries.join("\n"), &reversed)).unwrap();
     for linux in [LINUX, [LINUX[1], LINUX[0]]] {
         for mac in [MAC, [MAC[1], MAC[0]]] {
-            check(&with_choices(linux, mac), STAGE).unwrap();
+            check_with_notes(WORKFLOW, STAGE, &with_choices(linux, mac)).unwrap();
         }
     }
     let unrelated =
@@ -234,7 +280,7 @@ fn release_lists_reject_drift() {
     let mac = [LINUX[0], MAC[1]];
     compare([linux, mac].concat(), targets, "global union").unwrap();
     assert_eq!(
-        check(&with_choices(linux, mac), STAGE),
+        check_with_notes(WORKFLOW, STAGE, &with_choices(linux, mac)),
         Err("Linux choices")
     );
     let commented = STAGE.replacen("\nstage ", "\n# stage ", 1);
@@ -247,7 +293,10 @@ fn release_lists_reject_drift() {
         check(&WORKFLOW.replace(line, &format!("{line}\n{line}")), STAGE),
         Err("publish loop")
     );
-    for (marker, error) in [("      matrix:", "      matrix:"), (NOTES, "notes block")] {
+    for (marker, error) in [
+        ("      matrix:", "      matrix:"),
+        (CREATE, "publish command"),
+    ] {
         let doubled = WORKFLOW.replace(marker, &format!("{marker}\n{marker}"));
         assert_eq!(check(&doubled, STAGE), Err(error));
     }
@@ -259,9 +308,60 @@ fn release_lists_reject_drift() {
         check(WORKFLOW, &format!("{STAGE}\n{entry}")),
         Err("stage targets")
     );
-    let extra_os = WORKFLOW.replace(
-        NOTES,
-        &format!("{NOTES}\n          - Other: `other-target`"),
+    let extra_os = NOTES.replace(DOWNLOAD, &format!("{DOWNLOAD}\n- Other: `other-target`"));
+    assert_eq!(
+        check_with_notes(WORKFLOW, STAGE, &extra_os),
+        Err("notes platforms")
     );
-    assert_eq!(check(&extra_os, STAGE), Err("notes platforms"));
+}
+
+#[test]
+fn preview_requires_one_download_section_and_the_checked_notes_file() {
+    for heading in [
+        "",
+        "### Download",
+        "## Downloads",
+        "## Download\n## Download",
+    ] {
+        let changed = NOTES.replace(DOWNLOAD, heading);
+        assert_eq!(
+            check_with_notes(WORKFLOW, STAGE, &changed),
+            Err("notes block")
+        );
+    }
+    for (from, to) in [
+        ("--prerelease", ""),
+        ("--verify-tag", ""),
+        ("docs/release-notes.md", "other.md"),
+        (CREATE, ""),
+    ] {
+        let changed = WORKFLOW.replace(from, to);
+        assert_eq!(check(&changed, STAGE), Err("publish command"));
+    }
+}
+
+#[test]
+fn notes_must_come_from_the_publish_checkout() {
+    let (before, publish) = WORKFLOW.split_once("\n  publish:\n").unwrap();
+    for (from, to) in [
+        ("actions/checkout@", "actions/other@"),
+        ("persist-credentials: false", "persist-credentials: true"),
+        (
+            "persist-credentials: false",
+            "persist-credentials: false\n          ref: main",
+        ),
+    ] {
+        let changed = format!("{before}\n  publish:\n{}", publish.replace(from, to));
+        assert_eq!(check(&changed, STAGE), Err("publish checkout"));
+    }
+}
+
+#[test]
+fn packaging_disables_appledouble_metadata() {
+    for replacement in ["", "COPYFILE_DISABLE=0 ", "COPY_FILE_DISABLE=1 "] {
+        let changed = WORKFLOW.replace("COPYFILE_DISABLE=1 ", replacement);
+        assert_eq!(check(&changed, STAGE), Err("package archive"));
+    }
+    let duplicate = WORKFLOW.replace(ARCHIVE, &format!("{ARCHIVE}\n{ARCHIVE}"));
+    assert_eq!(check(&duplicate, STAGE), Err("package archive"));
 }
