@@ -124,3 +124,58 @@ fn syntax_ruby_coordinates_qualified_spans() {
         }
     }
 }
+
+#[test]
+fn syntax_ruby_coordinates_revisions() {
+    use veryn_lang::universal::Location;
+
+    const METHOD: &str = "def draw\n  label = <<TEXT\nordinary text\nTEXT\n  paint(7)\nend\n";
+    let path = RepoPath::new("palette.rb").unwrap();
+    let truncated = METHOD.split_once(" text").unwrap().0;
+    let crlf = METHOD.replace('\n', "\r\n");
+    let revisions = [
+        METHOD.as_bytes(),
+        truncated.as_bytes(),
+        crlf.as_bytes(),
+        &[0xff],
+        UTF8.as_bytes(),
+        METHOD.as_bytes(),
+    ];
+    let mut files = revisions.map(|bytes| (Grammar::Ruby, &path, bytes));
+    let expected = files.map(|(grammar, path, bytes)| index(grammar, path, bytes));
+
+    for (slot, offset) in [(0, 47), (2, 51), (5, 47)] {
+        let syntax = expected[slot].as_ref().unwrap();
+        assert!(syntax.complete);
+        let [call] = syntax.calls.as_slice() else {
+            panic!("expected one call at revision {slot}");
+        };
+        assert_eq!(call.name.as_deref(), Some("paint"));
+        assert_eq!(&revisions[slot][call.span.clone()], b"paint(7)");
+        assert_eq!(call.span, offset..offset + b"paint(7)".len());
+        assert_eq!(
+            call.location,
+            Location {
+                offset,
+                line: 5,
+                column: 3,
+            }
+        );
+    }
+    assert!(!expected[1].as_ref().unwrap().complete);
+    assert_eq!(expected[3], Err(UnknownCause::SkippedFile));
+    let utf8 = expected[4].as_ref().unwrap();
+    assert!(utf8.complete);
+    check_call(UTF8, utf8);
+    assert_eq!(expected[5], expected[0]);
+
+    let forward = index_batch(&files);
+    assert_eq!(forward.len(), files.len());
+    assert_eq!(forward, expected);
+
+    files.reverse();
+    let expected = files.map(|(grammar, path, bytes)| index(grammar, path, bytes));
+    let reverse = index_batch(&files);
+    assert_eq!(reverse.len(), files.len());
+    assert_eq!(reverse, expected);
+}

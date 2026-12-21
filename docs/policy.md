@@ -274,7 +274,10 @@ context = []
 
 A SQL sink identifies the statement and its parameters, then maps statement
 kinds to actions for each table. Choose exactly one parameter form.
-Replace `T` with a nonempty table name.
+Replace `T` with a nonempty table name. Write it as your statements write it,
+with the same letter case and the same schema: another spelling of the name is
+reported as `UnsupportedSql`. If one table has exactly the name in the statement,
+only that table counts, even when it has no action for that kind of statement.
 
 | Key | Presence | Value |
 | --- | --- | --- |

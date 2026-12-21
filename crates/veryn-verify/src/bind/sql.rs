@@ -86,15 +86,43 @@ fn moves_row(parsed: &sql::Parsed, target: &SinkTable, dialect: Dialect) -> bool
         || dialect == Dialect::Sqlite && row_id.iter().any(|name| parsed.assigns(name))
 }
 
+/// Whether two table names can mean the same table: their parts are equal from
+/// the right as far as both have parts, ignoring ASCII case. Without a schema
+/// veryn cannot tell whether they do mean the same one.
+fn may_be_same(a: &str, b: &str) -> bool {
+    a.rsplit('.')
+        .zip(b.rsplit('.'))
+        .all(|(a, b)| a.eq_ignore_ascii_case(b))
+}
+
+/// The action of the first policy table, in name order, that `table` may mean
+/// under another spelling and that has an action for `kind`.
+fn respelled_action<'r>(rule: &'r SqlSink, table: &str, kind: StatementKind) -> Option<&'r String> {
+    rule.tables
+        .iter()
+        .filter(|(name, _)| may_be_same(name, table))
+        .find_map(|(_, target)| target.action_for.get(&kind))
+}
+
+/// Whether a joined table may be the policy table `name`: the last parts are
+/// equal, ignoring ASCII case. Wider than [`may_be_same`], so that a join under
+/// another schema fails closed too.
+fn joins(name: &str, joined: &[String]) -> bool {
+    let written = joined.join(".");
+    name.rsplit('.')
+        .next()
+        .zip(written.rsplit('.').next())
+        .is_some_and(|(policy, last)| policy.eq_ignore_ascii_case(last))
+}
+
 /// The SELECT action of the first joined table that is a policy table. A
-/// joined name matches a policy table exactly or by its last component, so a
-/// schema-qualified join of a policy table fails closed.
+/// joined name matches a policy table by its last component, ignoring ASCII
+/// case, so a join of a policy table under another spelling fails closed.
 fn joined_policy_action<'r>(parsed: &sql::Parsed, rule: &'r SqlSink) -> Option<&'r String> {
     parsed.joined().iter().find_map(|joined| {
         rule.tables.iter().find_map(|(name, table)| {
-            let same = *name == joined.join(".")
-                || name.rsplit('.').next() == joined.last().map(String::as_str);
-            same.then(|| table.action_for.get(&StatementKind::Select))
+            joins(name, joined)
+                .then(|| table.action_for.get(&StatementKind::Select))
                 .flatten()
         })
     })
@@ -106,15 +134,7 @@ fn joined_policy_action<'r>(parsed: &sql::Parsed, rule: &'r SqlSink) -> Option<&
 /// ambiguous, so it does not count.
 fn joins_only_references(parsed: &sql::Parsed, rule: &SqlSink) -> bool {
     parsed.joined().iter().all(|joined| {
-        let written = joined.join(".");
-        let mut named = rule.tables.iter().filter(|(name, _)| {
-            **name == written
-                || name
-                    .rsplit('.')
-                    .next()
-                    .zip(joined.last())
-                    .is_some_and(|(policy, last)| policy.eq_ignore_ascii_case(last))
-        });
+        let mut named = rule.tables.iter().filter(|(name, _)| joins(name, joined));
         match (named.next(), named.next()) {
             (None, _) => true,
             (Some((name, table)), None) => {
@@ -266,7 +286,15 @@ impl Scope<'_> {
             }
         }
         let Some(target) = rule.tables.get(&table) else {
-            return Ok(None);
+            // Another spelling of a policy table's name may mean that table,
+            // so the call keeps an obligation and is never judged.
+            let Some(action) = respelled_action(rule, &table, kind(&parsed)) else {
+                return Ok(None);
+            };
+            causes.insert(Cause::UnsupportedSql);
+            return self
+                .unknown(site, action.clone(), "sql-unbound".into(), causes)
+                .map(Some);
         };
         let Some(action) = target.action_for.get(&kind(&parsed)) else {
             return Ok(None);
