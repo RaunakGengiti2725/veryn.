@@ -9,7 +9,12 @@ if ! [[ "$PR" =~ ^[1-9][0-9]{0,9}$ && "${GITHUB_REPOSITORY:-}" =~ ^[A-Za-z0-9_.-
   echo "veryn comment action: expected a pull request number and owner/repository" >&2
   exit 2
 fi
-if [[ -z "${AUTHOR:-}" || ! -f "$BODY" || "$(head -n 1 < "$BODY")" != "$marker" ]]; then
+login='^[A-Za-z0-9][A-Za-z0-9_-]{0,38}(\[bot\])?$'
+if ! [[ "${AUTHOR:-}" =~ $login ]]; then
+  echo "veryn comment action: expected a GitHub login with an optional [bot] suffix for author" >&2
+  exit 2
+fi
+if [[ ! -f "$BODY" || "$(head -n 1 < "$BODY")" != "$marker" ]]; then
   echo "veryn comment action: expected an author and a marked comment file" >&2
   exit 2
 fi
@@ -18,9 +23,12 @@ fi
 rows=$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$PR/comments" --jq '.[] | [.id, .user.login, (.body | split("\n") | .[0])] | @tsv')
 ids=$(
   while IFS=$'\t' read -r id login first; do
-    if [[ "$id" =~ ^[1-9][0-9]*$ && "$login" == "$AUTHOR" && "$first" == "$marker" ]]; then
+    [[ "$id" =~ ^[1-9][0-9]*$ && "$first" == "$marker" ]] || continue
+    shopt -s nocasematch
+    if [[ "$login" == "$AUTHOR" ]]; then
       printf '%s\n' "$id"
     fi
+    shopt -u nocasematch
   done <<< "$rows" | sort -nu
 )
 if [[ -z "$ids" ]]; then

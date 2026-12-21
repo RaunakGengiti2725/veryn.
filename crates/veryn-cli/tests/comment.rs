@@ -199,6 +199,72 @@ fn section_slice<'a>(doc: &'a str, heading: &str) -> &'a str {
     }
 }
 
+const COMMENT_GUIDE: &str = include_str!("../../../docs/comment.md");
+
+fn zero_counts_example(guide: &str) -> Option<Vec<&str>> {
+    let mut lines = guide.lines();
+    lines.find(|line| *line == "## When all seven counts are zero")?;
+    let mut section = lines.take_while(|line| !line.starts_with("## "));
+    if section.by_ref().find(|line| line.starts_with("```"))? != "```text" {
+        return None;
+    }
+    let mut example = Vec::new();
+    while let Some(line) = section.next() {
+        if line.starts_with("```") {
+            return (line == "```" && !section.any(|s| s.starts_with("```"))).then_some(example);
+        }
+        example.push(line);
+    }
+    None
+}
+
+#[test]
+fn comment_zero_counts_example_matches_rendered_text() {
+    let out = run_comment_json("zero-counts", &diff_doc(false, true, false, vec![]));
+    assert_eq!(out.matches(MARKER).count(), 1);
+    assert!(!out.contains(CLEAN_SENTENCE));
+    let mut lines = out.lines();
+    assert_eq!(lines.next(), Some(MARKER));
+    let mut visible: Vec<_> = lines.take(7).collect();
+    assert_eq!(visible[0], "## veryn. diff: not comparable");
+    assert_eq!([visible[1], visible[3], visible[5]], ["", "", ""]);
+    assert_eq!(visible[4], "### Counts");
+    assert_eq!(
+        visible[6],
+        "removed=0, added=0, lost=0, gained=0, new_unknown=0, changed=0, unchanged=0"
+    );
+    visible[0] = visible[0].strip_prefix("## ").unwrap();
+    visible[4] = visible[4].strip_prefix("### ").unwrap();
+
+    let example = zero_counts_example(COMMENT_GUIDE).unwrap();
+    assert_eq!(example.len(), 7);
+    assert!(example.iter().all(|line| !line.contains(MARKER)));
+    assert_eq!(example, visible);
+
+    let clean = run_comment_json("zero-clean", &diff_doc(true, true, false, vec![]));
+    assert_eq!(clean.lines().nth(1), Some("## veryn. diff: clean"));
+    assert_eq!(clean.lines().nth(7), Some(example[6]));
+}
+
+#[test]
+fn comment_zero_counts_example_rejects_drift() {
+    let guide = COMMENT_GUIDE.replace("\r\n", "\n");
+    let example = zero_counts_example(&guide).unwrap();
+    for (original, replacement) in [
+        (
+            "Comparison is not comparable; review the full diff JSON.\n",
+            "",
+        ),
+        ("removed=0, added=0", "added=0, removed=0"),
+        ("lost=0", "lost=1"),
+    ] {
+        let edited = guide.replace(original, replacement);
+        assert_ne!(zero_counts_example(&edited).unwrap(), example, "{original}");
+    }
+    let unclosed = guide.replace("unchanged=0\n```", "unchanged=0");
+    assert_eq!(zero_counts_example(&unclosed), None);
+}
+
 #[test]
 fn comment_clean_document_says_clean() {
     let doc = diff_doc(
@@ -657,6 +723,130 @@ fn parse_cut_count(section: &str) -> Option<usize> {
             .parse::<usize>()
             .ok()
     })
+}
+
+fn reading_order_note(guide: &str) -> Option<&str> {
+    let heading = "## When a list is shortened";
+    if guide.lines().filter(|line| *line == heading).count() != 1 {
+        return None;
+    }
+    let mut lines = guide.lines();
+    lines.find(|line| *line == heading)?;
+    let mut section = lines.take_while(|line| !line.starts_with("## "));
+    let mut note = None;
+    // Accept only the guide's single plain fence, without interpreting nested Markdown.
+    while let Some(line) = section.next() {
+        if line == "```text" && note.is_none() {
+            let text = section.next()?;
+            if text.is_empty() || section.next()? != "```" {
+                return None;
+            }
+            note = Some(text);
+        } else if line.contains("```")
+            || line.contains("~~~")
+            || line.contains("<!--")
+            || line.contains("-->")
+        {
+            return None;
+        }
+    }
+    note
+}
+
+fn reading_order_rows(group: &str, letters: usize) -> String {
+    // These labels exist only in the saved JSON. Each entry has a different site.
+    let mut entries = Vec::new();
+    for (i, label) in group.chars().enumerate() {
+        let row = i + 1;
+        let site = format!("{}:{row}:1", label.to_string().repeat(letters));
+        let mut entry = entry_json(
+            "lost",
+            &format!("b3:row-{row}"),
+            "readRecord",
+            state_json("EstablishedUnderModel", &[], &site, &[]),
+            state_json("StaticCandidate", &[], &site, &[]),
+        );
+        entry["requirement"]["principal"] = json!("user");
+        entry["requirement"]["resource"] = json!("item");
+        entries.push(entry);
+    }
+    let count = entries.len();
+    let mut doc = diff_doc(true, true, false, entries);
+    doc["counts"]["lost"] = json!(count);
+    for side in ["base", "head"] {
+        doc[side]["obligations"] = json!(count);
+    }
+
+    let out = run_comment_json("reading-order", &doc);
+    assert!(out.len() <= MAX_BYTES);
+    assert_eq!(
+        section_slice(&out, "### Counts").trim_matches('\n'),
+        format!(
+            "removed=0, added=0, lost={count}, gained=0, new_unknown=0, changed=0, unchanged=0"
+        )
+    );
+    assert!(section_slice(&out, "### Limits").contains(COMPARISON));
+    section_slice(&out, "### Reading order")
+        .trim_matches('\n')
+        .to_owned()
+}
+
+#[test]
+fn comment_reading_order_omitted_paths() {
+    assert_eq!(reading_order_rows("", 0), "None.");
+    let short = reading_order_rows("aaabb", 4);
+    assert_eq!(parse_cut_count(&short), None);
+    assert_eq!(
+        short,
+        "- `aaaa` (3 attention items)\n- `bbbb` (2 attention items)"
+    );
+
+    let note = reading_order_note(COMMENT_GUIDE).expect("one fenced Reading order note");
+    for (group, paths) in [("aaaaa", 1), ("aaabb", 2), ("abcde", 5)] {
+        let reading = reading_order_rows(group, 7_000);
+        assert_eq!(reading.lines().count(), 1);
+        assert_eq!(parse_cut_count(&reading), Some(paths));
+        if paths == 2 {
+            assert_eq!(reading, note);
+        }
+    }
+}
+
+#[test]
+fn comment_reading_order_note_drift() {
+    let reading = reading_order_rows("aaabb", 7_000);
+    let guide = COMMENT_GUIDE.replace("\r\n", "\n");
+    let note = reading_order_note(&guide).unwrap();
+    assert_eq!(note, reading);
+    let five = guide.replace(note, &note.replace("2 more", "5 more"));
+    assert_ne!(reading_order_note(&five).unwrap(), reading);
+    let missing = guide.replace(note, "");
+    assert_eq!(reading_order_note(&missing), None);
+    let unclosed = guide.replace(&format!("{note}\n```"), note);
+    assert_eq!(reading_order_note(&unclosed), None);
+
+    let block = format!("```text\n{note}\n```");
+    let conflict = block.replace("2 more", "5 more");
+    let tilde = conflict.replace("```", "~~~");
+    let indented = conflict.replace('\n', "\n  ");
+    let quoted = conflict.replace('\n', "\n> ");
+    let unrelated = guide.replace("## Exit status", &format!("## Exit status\n\n{conflict}"));
+    for ending in ["\n", "\r\n"] {
+        for valid in [&guide, &unrelated] {
+            assert_eq!(reading_order_note(&valid.replace('\n', ending)), Some(note));
+        }
+        for layout in [
+            format!("{block}\n\n{conflict}"),
+            format!("{block}\n\n  {indented}"),
+            format!("{block}\n\n> {quoted}"),
+            format!("{block}\n\n{tilde}"),
+            format!("{tilde}\n\n{block}"),
+            format!("<!--\n{block}\n-->"),
+        ] {
+            let edited = guide.replace(&block, &layout).replace('\n', ending);
+            assert_eq!(reading_order_note(&edited), None, "{layout:?} {ending:?}");
+        }
+    }
 }
 
 #[test]
@@ -2519,4 +2709,20 @@ fn comment_behavior_delta_groups_unmatched_sinks() {
         ]
     );
     assert!(groups(vec![unmatched_json("unchanged", "b3:1")]).is_empty());
+}
+
+#[test]
+fn comment_reading_order_partial_rows() {
+    for (group, first, attention, omitted) in [
+        ("aabbb", "b", "3 attention items", 1),
+        ("babab", "b", "3 attention items", 1),
+        ("edcba", "a", "1 attention item", 4),
+        ("ddcca", "c", "2 attention items", 2),
+    ] {
+        let path = first.repeat(32_000);
+        let expected = format!(
+            "- `{path}` ({attention})\n… and {omitted} more (see the full veryn diff JSON)"
+        );
+        assert_eq!(reading_order_rows(group, 32_000), expected, "{group}");
+    }
 }

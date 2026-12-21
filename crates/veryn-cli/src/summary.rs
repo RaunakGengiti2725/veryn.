@@ -1,5 +1,6 @@
 //! The human-readable view of the same ordered findings as the JSON report.
 
+use std::{fmt::Display, path::Path};
 use veryn_core::{
     evidence::{EvidenceClass, Location, PathWitness},
     fact::PredicateKind,
@@ -66,9 +67,31 @@ pub(crate) fn is_hidden(ch: char) -> bool {
 }
 
 pub(crate) fn escape(text: &str) -> String {
+    escaped(text, false)
+}
+
+pub(crate) fn error_path(path: &Path) -> String {
+    escape(&path.to_string_lossy())
+}
+
+pub(crate) fn print_path_error(path: &Path, error: impl Display) {
+    print_error(format_args!("{}: {error}", error_path(path)));
+}
+
+// Paths are escaped before interpolation. Keep the diagnostic's own line
+// breaks, including the TOML parser's excerpt and caret.
+pub(crate) fn print_error(error: impl Display) {
+    // The TOML parser counts a tab as one column when positioning its caret.
+    let text = error.to_string().replace("\r\n", "\n").replace('\t', " ");
+    eprintln!("veryn: {}", escaped(&text, true));
+}
+
+fn escaped(text: &str, keep_lines: bool) -> String {
     let mut out = String::with_capacity(text.len());
     for ch in text.chars() {
-        if ch.is_control() {
+        if keep_lines && ch == '\n' {
+            out.push(ch);
+        } else if ch.is_control() {
             out.extend(ch.escape_default());
         } else if is_hidden(ch) {
             out.extend(ch.escape_unicode());
@@ -220,6 +243,15 @@ fn witness(out: &mut String, path: &PathWitness, sink: &Location, missing: &mut 
 mod tests {
     use super::*;
     use veryn_core::{evidence::WitnessStep, id::RepoPath};
+
+    #[test]
+    fn escaping_a_path_twice_keeps_the_same_text() {
+        let path = Path::new("a\x1b\n\r\t\u{2028}\u{202e}\\\"'");
+        let once = error_path(path);
+        assert_eq!(once, r#"a\u{1b}\n\r\t\u{2028}\u{202e}\"'"#);
+        assert_eq!(escape(&once), once);
+        assert_eq!(escaped(&once, true), once);
+    }
 
     fn render_path(notes: &[(u32, &str)]) -> String {
         let at = |row: u32| {

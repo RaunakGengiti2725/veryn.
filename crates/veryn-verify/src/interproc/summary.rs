@@ -9,8 +9,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use veryn_core::evidence::UnknownCause;
 use veryn_core::id::SemanticKey;
 use veryn_core::ir::{
-    AllocKind, Callee, FunctionCoverage, FunctionIr, Instr, InstrRef, Operand, Point, Terminator,
-    UnsupportedReason,
+    AllocKind, Callee, FunctionCoverage, FunctionIr, Instr, InstrRef, OpaqueReason, Operand, Point,
+    Terminator, UnsupportedReason,
 };
 
 use super::{BehaviorSummary, Coverage, FactTemplate, MayTemplate, OpaqueReach, Root, Summaries};
@@ -137,9 +137,121 @@ pub(crate) fn inert_only(functions: &[&FunctionIr]) -> Summaries {
             inert.remove(function.key());
         }
     }
+    let (closure_free, passes_on) = closure_free(functions, &inert);
     let mut summaries = Summaries::default();
     summaries.set_inert(inert);
+    summaries.set_closure_free(closure_free, passes_on);
     summaries
+}
+
+/// The functions that give no closure away, see [`Summaries::gives_no_closure`], and those
+/// that only pass a call on, see [`Summaries::only_passes_on`]. A function joins only after
+/// every function of the file that it calls, so a recursive one never does. A name declared
+/// twice has no single body and is left out.
+fn closure_free(
+    functions: &[&FunctionIr],
+    inert: &BTreeSet<SemanticKey>,
+) -> (BTreeSet<SemanticKey>, BTreeSet<SemanticKey>) {
+    let mut declared: BTreeMap<&str, usize> = BTreeMap::new();
+    for function in functions {
+        *declared
+            .entry(function.key().qualified_symbol())
+            .or_default() += 1;
+    }
+    let (passing, mut waiting): (Vec<_>, Vec<_>) = functions
+        .iter()
+        .filter(|function| declared[function.key().qualified_symbol()] == 1)
+        .filter_map(|function| Some((function.key(), local_callees(function, inert)?)))
+        .partition(|(_, callees)| callees.outside);
+    let mut free = BTreeSet::new();
+    loop {
+        let before = waiting.len();
+        waiting.retain(|(key, callees)| {
+            let ready = callees.local.iter().all(|callee| free.contains(*callee));
+            if ready {
+                free.insert((*key).clone());
+            }
+            !ready
+        });
+        if waiting.len() == before {
+            break;
+        }
+    }
+    // What such a function passes on is known only where it is called itself, so one that
+    // calls another of them does not count.
+    let passes_on = passing
+        .into_iter()
+        .filter(|(_, callees)| callees.local.iter().all(|callee| free.contains(*callee)))
+        .map(|(key, _)| key.clone())
+        .collect();
+    (free, passes_on)
+}
+
+/// What a body calls that allocates no closure which may change something.
+struct Callees<'a> {
+    /// The functions of the file.
+    local: Vec<&'a SemanticKey>,
+    /// Whether it also calls a method of a value, or reads a captured name.
+    outside: bool,
+}
+
+/// The functions of the file that a body calls, or `None` if the body allocates a closure
+/// that is not inert, calls anything else, or is not fully known. This is a list of what is
+/// allowed, like [`is_inert`]. A captured name may hold a closure, and so may the receiver of
+/// a method, so both are reported as [`Callees::outside`].
+fn local_callees<'a>(
+    function: &'a FunctionIr,
+    inert: &BTreeSet<SemanticKey>,
+) -> Option<Callees<'a>> {
+    let mut callees = Callees {
+        local: Vec::new(),
+        outside: false,
+    };
+    for block in function.blocks() {
+        if matches!(block.terminator(), Terminator::Unknown(_)) {
+            return None;
+        }
+        for instr in block.instrs() {
+            match instr {
+                Instr::Call {
+                    callee: Callee::Local(key),
+                    ..
+                } => callees.local.push(key),
+                Instr::Call {
+                    callee:
+                        Callee::Opaque {
+                            reason: OpaqueReason::MethodOnValue,
+                            receiver: Some(_),
+                            ..
+                        },
+                    ..
+                }
+                | Instr::Unsupported {
+                    reason: UnsupportedReason::CapturedRead,
+                    ..
+                } => callees.outside = true,
+                Instr::Alloc {
+                    kind: AllocKind::Closure { func, .. },
+                    ..
+                } if !inert.contains(func) => return None,
+                Instr::Assign { .. }
+                | Instr::Await { .. }
+                | Instr::IsNullish { .. }
+                | Instr::FieldRead { .. }
+                | Instr::FieldWrite { .. }
+                | Instr::Alloc { .. } => {}
+                // The result is a primitive value. A conversion that it runs belongs to an
+                // object that the caller passed, and the caller checks those for closures.
+                Instr::Unsupported {
+                    reason: UnsupportedReason::Operator,
+                    ..
+                } => {}
+                // Any other callee may return a closure that was never allocated in this file.
+                Instr::Call { .. } | Instr::Unsupported { .. } => return None,
+            }
+        }
+    }
+    Some(callees)
 }
 
 /// Whether a body only reads and allocates. This is a list of what is allowed, so a
@@ -222,6 +334,26 @@ fn fresh_alloc(function: &FunctionIr, vn: &ValueNumbering, value: ValueId) -> bo
         vn.value_key(value),
         Some(ValueKey::Def(at)) if matches!(instr_at(function, *at), Some(Instr::Alloc { .. }))
     )
+}
+
+/// Whether a value is the result of a local helper that returns a fresh object. A call
+/// to which the summary was not applied is opaque, and its result escaped.
+fn fresh_call(
+    function: &FunctionIr,
+    vn: &ValueNumbering,
+    nested: &Summaries,
+    value: ValueId,
+) -> bool {
+    let Some(ValueKey::Def(at)) = vn.value_key(value) else {
+        return false;
+    };
+    let Some(Instr::Call { callee, .. }) = instr_at(function, *at) else {
+        return false;
+    };
+    matches!(callee, Callee::Local(_))
+        && nested
+            .get(callee)
+            .is_some_and(|summary| !summary.is_unknown() && summary.fresh_result)
 }
 
 /// Whether a value is a fresh result: an allocation or a call result. A
@@ -335,6 +467,9 @@ fn describe(function: &FunctionIr, analysis: &Analysis, nested: &Summaries) -> B
     let mut escape_all_params = false;
     let mut clobbers_escaped = false;
     let mut fresh_result = true;
+    let mut gives_closure = false;
+    // A closure made here, and whether anything in the body may store or throw one.
+    let (mut makes_closure, mut may_store) = (false, false);
     // The caller's value numbering cannot tie a returned alias to the
     // argument it aliases, so a write through it would miss the facts on
     // that argument.
@@ -363,6 +498,11 @@ fn describe(function: &FunctionIr, analysis: &Analysis, nested: &Summaries) -> B
                 continue;
             };
             awaits |= events.suspends;
+            if events.runs_kept {
+                clobbers_escaped = true;
+                reach.heap = true;
+                reach.causes.insert(UnknownCause::OpaqueCall);
+            }
             for (value, field) in &events.field_writes {
                 if let Some(root) = root_of(vn, *value) {
                     if root.param().is_some() {
@@ -396,6 +536,12 @@ fn describe(function: &FunctionIr, analysis: &Analysis, nested: &Summaries) -> B
                     let summary = match callee {
                         Callee::Local(_) => nested.get(callee),
                         _ => None,
+                    };
+                    gives_closure |= match summary {
+                        Some(inner) => inner.gives_closure,
+                        None => {
+                            matches!(callee, Callee::Local(key) if !nested.gives_no_closure(key))
+                        }
                     };
                     match summary {
                         Some(inner) if !inner.is_unknown() && !events.opaque_call => {
@@ -470,9 +616,10 @@ fn describe(function: &FunctionIr, analysis: &Analysis, nested: &Summaries) -> B
                     reach_all_params = true;
                 }
                 Instr::Alloc {
-                    kind: AllocKind::Closure { .. },
+                    kind: AllocKind::Closure { func, .. },
                     ..
-                } => {}
+                } => makes_closure |= !nested.is_inert(func),
+                Instr::FieldWrite { .. } => may_store = true,
                 _ => {}
             }
         }
@@ -519,7 +666,8 @@ fn describe(function: &FunctionIr, analysis: &Analysis, nested: &Summaries) -> B
                             if root.param().is_some() {
                                 escapes.insert(root);
                             }
-                        } else if !(fresh_alloc(function, vn, id)
+                        } else if !((fresh_alloc(function, vn, id)
+                            || fresh_call(function, vn, nested, id))
                             && !vn.is_escaped_at_exit(block, id))
                         {
                             fresh_result = false;
@@ -536,21 +684,32 @@ fn describe(function: &FunctionIr, analysis: &Analysis, nested: &Summaries) -> B
                     }
                 }
             }
-            Terminator::Throw(_) | Terminator::Unknown(_) => may_throw = true,
+            Terminator::Throw(_) | Terminator::Unknown(_) => {
+                may_throw = true;
+                may_store = true;
+            }
             _ => {}
         }
     }
 
+    // A call that is given a closure is opaque, so it clobbers.
+    gives_closure |= makes_closure && (may_store || clobbers_escaped || vn.returns_closure());
     if escape_all_params {
         escapes.extend(all_params(function));
     }
     // Every escaped parameter is reachable from the escaped heap.
     reach.params.extend(escapes.iter().filter_map(Root::param));
     if aliasing_result {
-        return BehaviorSummary::unknown(
-            function.key().clone(),
-            BTreeSet::from([UnknownCause::InterproceduralNotSupported]),
-        );
+        // The whole body was read, so whether it allocates a closure, and whether a call
+        // may have kept one, is known.
+        return BehaviorSummary {
+            gives_closure,
+            keeps_closure: vn.keeps_closure(),
+            ..BehaviorSummary::unknown(
+                function.key().clone(),
+                BTreeSet::from([UnknownCause::InterproceduralNotSupported]),
+            )
+        };
     }
     if reach_all_params {
         reach
@@ -585,6 +744,9 @@ fn describe(function: &FunctionIr, analysis: &Analysis, nested: &Summaries) -> B
         escapes,
         clobbers_escaped,
         fresh_result,
+        gives_closure,
+        result_kept: vn.result_kept(),
+        keeps_closure: vn.keeps_closure(),
         may_effects: Default::default(),
         may_throw,
         awaits,
@@ -696,6 +858,37 @@ mod tests {
             let function = helper(step, term.clone());
             let summary = summarize_one(&function, &policy, &none);
             assert_eq!(summary.may_throw, expected, "{step} {term:?}");
+        }
+    }
+
+    /// Recursion alone gives no closure, but a component that does not settle within the
+    /// limit is unknown and then counts as giving one.
+    #[test]
+    fn recursion_that_does_not_settle_gives_a_closure() {
+        let policy = policy();
+        let function = {
+            let k = key("again");
+            let mut b = FunctionBuilder::new(k.clone());
+            let (t, bb) = (b.temp(), b.entry());
+            b.push(
+                bb,
+                Instr::Call {
+                    dst: t,
+                    callee: Callee::Local(k.clone()),
+                    args: Vec::new(),
+                    site: SiteKey::new(k, SiteKind::Call, "again", 0),
+                },
+            );
+            b.terminate(bb, Terminator::Return(None));
+            b.finish().unwrap()
+        };
+        let callee = Callee::Local(function.key().clone());
+        let none = super::DeclaredAsync::new();
+        for (limit, settles) in [(1, false), (super::super::DEFAULT_MAX_SCC_ITERS, true)] {
+            let summaries = summarize(&[&function], &none, &policy, limit);
+            let summary = summaries.get(&callee).unwrap();
+            assert_eq!(summary.is_unknown(), !settles, "{limit}");
+            assert_eq!(summary.gives_closure, !settles, "{limit}");
         }
     }
 

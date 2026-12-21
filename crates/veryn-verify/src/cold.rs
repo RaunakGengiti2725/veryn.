@@ -30,7 +30,7 @@ pub enum Error {
     InvalidThreads(usize),
     #[error("could not start analysis workers: {0}")]
     Pool(#[from] rayon::ThreadPoolBuildError),
-    #[error(transparent)]
+    #[error("policy.toml: {0}")]
     Policy(#[from] policy::PolicyError),
     #[error(transparent)]
     Compile(#[from] compile::Error),

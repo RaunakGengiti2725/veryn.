@@ -33,7 +33,7 @@ use veryn_core::ir::{Callee, ConstValue, Field};
 use crate::perm::Triggers;
 
 /// Bumped whenever the meaning of a summary changes.
-pub const SUMMARY_VERSION: u32 = 2;
+pub const SUMMARY_VERSION: u32 = 3;
 
 /// The default bound on full fixpoint iterations per recursive component.
 pub const DEFAULT_MAX_SCC_ITERS: u32 = 64;
@@ -121,6 +121,20 @@ pub struct BehaviorSummary {
     pub clobbers_escaped: bool,
     /// Every reachable return is a literal or a fresh, unescaped allocation.
     pub fresh_result: bool,
+    /// The helper, or a helper it calls, allocates a closure that is not inert, and may
+    /// return it, throw it or store it. Not set if the closure is only created and dropped.
+    /// Also set when the body is not known. The caller looks for the closure in the result
+    /// and in the arguments the helper may have stored it in. The value that a handler
+    /// catches is not connected to the helper, so a thrown closure is not found there.
+    pub gives_closure: bool,
+    /// The result, or an object that can be found through it, may be one that a call in
+    /// the helper was given, or that an unknown call returned, and that call may have kept
+    /// it. A closure that the caller puts into the result later can then run during any
+    /// later call.
+    pub result_kept: bool,
+    /// On some way out of the helper, also by a throw, a call may have kept a closure that
+    /// is not inert, or an object into which such a closure was put.
+    pub keeps_closure: bool,
     pub may_effects: MayEffectMask,
     /// Some reachable step can complete abnormally.
     pub may_throw: bool,
@@ -150,6 +164,9 @@ impl BehaviorSummary {
             escapes: BTreeSet::new(),
             clobbers_escaped: true,
             fresh_result: false,
+            gives_closure: true,
+            result_kept: true,
+            keeps_closure: true,
             may_effects: MayEffectMask::OPAQUE_CALL,
             may_throw: true,
             awaits: false,
@@ -180,12 +197,18 @@ pub struct Summaries {
     /// The functions of the file whose bodies only read and allocate; see
     /// [`Summaries::is_inert`].
     inert: BTreeSet<SemanticKey>,
+    /// See [`Summaries::gives_no_closure`].
+    closure_free: BTreeSet<SemanticKey>,
+    /// See [`Summaries::only_passes_on`].
+    passes_on: BTreeSet<SemanticKey>,
 }
 
 /// The map used where no helper is ever summarized.
 pub static NO_SUMMARIES: Summaries = Summaries {
     by_callee: BTreeMap::new(),
     inert: BTreeSet::new(),
+    closure_free: BTreeSet::new(),
+    passes_on: BTreeSet::new(),
 };
 
 impl Summaries {
@@ -199,6 +222,29 @@ impl Summaries {
 
     pub(crate) fn set_inert(&mut self, inert: BTreeSet<SemanticKey>) {
         self.inert = inert;
+    }
+
+    /// Whether the body of the function is known and neither it nor a function of the file
+    /// that it calls allocates a closure that is not inert or calls code outside the file.
+    /// This also covers a helper without a summary. A recursive function is never listed.
+    pub fn gives_no_closure(&self, key: &SemanticKey) -> bool {
+        self.closure_free.contains(key)
+    }
+
+    /// Like [`Summaries::gives_no_closure`], but the function also calls methods of values
+    /// or reads captured names. It adds no closure of its own, so what such a call may keep
+    /// or return comes from the arguments and from the captured values.
+    pub fn only_passes_on(&self, key: &SemanticKey) -> bool {
+        self.passes_on.contains(key)
+    }
+
+    pub(crate) fn set_closure_free(
+        &mut self,
+        closure_free: BTreeSet<SemanticKey>,
+        passes_on: BTreeSet<SemanticKey>,
+    ) {
+        self.closure_free = closure_free;
+        self.passes_on = passes_on;
     }
 
     pub fn insert(&mut self, callee: Callee, summary: BehaviorSummary) {

@@ -77,7 +77,7 @@ pub(super) fn init(provider: Provider, mut args: &[OsString]) -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(reason) => {
-            eprintln!("veryn: {reason}");
+            crate::summary::print_error(reason);
             ExitCode::FAILURE
         }
     }
@@ -93,19 +93,28 @@ fn snippet(settings: &str) -> Result<(), &'static str> {
 fn install(project: &Path, path: &str, settings: &str) -> Result<(), String> {
     const INVALID: &str = "choose a project directory, not a home directory or symbolic link";
     const FAILED: &str = "could not create project settings";
-    if project
-        .symlink_metadata()
-        .map_err(|_| INVALID)?
-        .is_symlink()
-    {
+    let metadata = project.symlink_metadata().map_err(|e| {
+        if e.kind() == io::ErrorKind::NotFound {
+            format!("{}: no such directory", crate::summary::error_path(project))
+        } else {
+            INVALID.to_owned()
+        }
+    })?;
+    if metadata.is_symlink() {
         return Err(INVALID.into());
     }
     let root = project.canonicalize().map_err(|_| INVALID)?;
     let home = env::home_dir()
         .and_then(|p| p.canonicalize().ok())
         .ok_or(INVALID)?;
-    if root == home || root.parent().is_none() || !root.is_dir() {
+    if root == home || root.parent().is_none() {
         return Err(INVALID.into());
+    }
+    if !root.is_dir() {
+        return Err(format!(
+            "{}: not a directory",
+            crate::summary::error_path(project)
+        ));
     }
     let target = root.join(path);
     let dir = target.parent().ok_or(INVALID)?;

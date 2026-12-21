@@ -390,6 +390,12 @@ fn diff_gained() {
         summary.starts_with(TITLE) && summary.ends_with(CLEAN),
         "{summary}"
     );
+    assert_eq!(
+        summary,
+        format!(
+            "{TITLE}comparable=true complete=true policy_changed=false\nremoved=0 added=0 lost=0 gained=1 new_unknown=0 changed=0 unchanged=0\n{CLEAN}"
+        )
+    );
 }
 
 #[test]
@@ -647,6 +653,94 @@ fn diff_removed_and_incomplete() {
     assert_eq!(entries[1]["class"], "added");
     assert_eq!(entries[1]["id"], ID);
     assert!(entries[0]["id"].as_str().unwrap() > ID);
+}
+
+fn language_project(file: &str) -> PathBuf {
+    let dir = temp_dir("languages");
+    for name in ["policy.toml", "workflow.ts", file] {
+        fs::copy(Path::new(MIXED).join(name), dir.join(name)).unwrap();
+    }
+    dir
+}
+
+#[test]
+fn diff_language_equal_totals_keep_both_names_and_json_bytes() {
+    let go = language_project("workflow.go");
+    let java = language_project("Workflow.java");
+    let (go, java) = (go.to_str().unwrap(), java.to_str().unwrap());
+    let out = veryn(&["diff", go, java, "--format", "json"]);
+    assert_eq!(code(&out), 3);
+    let mut raw = String::from_utf8(out.stdout).unwrap();
+    let doc: Value = serde_json::from_str(&raw).unwrap();
+    for side in ["base", "head"] {
+        for key in ["project_digest", "policy_digest", "policy_version"] {
+            let digest = doc[side][key].as_str().unwrap();
+            digest.parse::<veryn_core::id::ContentDigest>().unwrap();
+            raw = raw.replacen(
+                &format!("\"{key}\":\"{digest}\""),
+                &format!("\"{key}\":\"digest\""),
+                1,
+            );
+        }
+    }
+    let side = concat!(
+        r#"{"project_digest":"digest","policy_present":true,"policy_digest":"digest","policy_version":"digest","#,
+        r#""snapshot":null,"deep_analysis":false,"complete":false,"incomplete":["no_deep_analysis","syntax_sinks","unanalyzed_sink_sites"],"#,
+        r#""obligations":0,"syntax_sinks":2,"sink_sites":2,"unanalyzed_sink_sites":2}"#
+    );
+    assert_eq!(
+        raw,
+        format!(
+            r#"{{"schema":"veryn.diff/0","comparison":"two cold analyses; not a relational proof","comparable":false,"complete":false,"policy_changed":false,"policy_attention":false,"attention":0,"base":{side},"head":{side},"counts":{{"added":0,"changed":0,"gained":0,"lost":0,"new_unknown":0,"removed":0,"unchanged":0}},"entries":[]}}
+"#
+        )
+    );
+    let counts = "files=1 unanalyzed_sink_sites=1 syntax_sinks=1 enumeration_complete=true";
+    for (a, b, left, right) in [(go, java, counts, "missing"), (java, go, "missing", counts)] {
+        let (summary, exit) = text(a, b);
+        assert_eq!(exit, 3);
+        assert_eq!(
+            summary
+                .lines()
+                .filter(|s| s.starts_with("language="))
+                .collect::<Vec<_>>(),
+            [
+                format!("language=\"go\" counted, not compared: base: {left}; head: {right}"),
+                format!("language=\"java\" counted, not compared: base: {right}; head: {left}"),
+                format!(
+                    "language=\"typescript\" counted, not compared: base: {counts}; head: {counts}"
+                ),
+            ]
+        );
+    }
+}
+
+#[test]
+fn diff_language_mixed_deep_and_partial() {
+    let dir = copy_fixture("label_exit", true);
+    let policy = dir.join("policy.toml");
+    let mut rules = fs::read_to_string(&policy).unwrap();
+    rules.push_str("\n[[sink]]\ncallee = { lang = \"go\", name = \"publishDraft\" }\naction = \"publish\"\nresource = \"arg:0\"\n");
+    fs::write(policy, rules).unwrap();
+    let go = dir.join("workflow.go");
+    fs::copy(Path::new(MIXED).join("workflow.go"), &go).unwrap();
+    let path = dir.to_str().unwrap();
+    for counts in [
+        "files=1 unanalyzed_sink_sites=1 syntax_sinks=1 enumeration_complete=true",
+        "files=1 unanalyzed_sink_sites=0 syntax_sinks=0 enumeration_complete=false",
+    ] {
+        let (summary, exit) = text(path, path);
+        assert_eq!(exit, 3);
+        assert!(summary.contains("comparable=true complete=false"));
+        assert!(
+            summary.contains(&format!(
+                "\nlanguage=\"go\" counted, not compared: base: {counts}; head: {counts}\n"
+            )),
+            "{summary}"
+        );
+        assert!(!summary.contains("language=\"typescript\""));
+        fs::write(&go, "package workflow\nfunc broken(\n").unwrap();
+    }
 }
 
 fn mixed_copy(python_only: bool) -> PathBuf {
@@ -907,13 +1001,15 @@ fn diff_usage() {
         assert!(out.stdout.is_empty(), "{args:?}");
         assert!(out.stderr.starts_with(b"veryn: "), "{args:?}");
     }
-    // The analyze usage line is still first, then the diff line.
+    // A missing directory belongs to analyze, not diff.
     let out = veryn(&["analyze"]);
     assert_eq!(code(&out), 64);
     let usage = String::from_utf8(out.stderr).unwrap();
-    let mut lines = usage.lines();
-    assert!(lines.next().unwrap().starts_with("usage: veryn analyze "));
-    assert!(lines.next().unwrap().starts_with("usage: veryn diff "));
+    let help = veryn(&["analyze", "--help"]);
+    assert_eq!(code(&help), 0);
+    let synopsis = String::from_utf8(help.stdout).unwrap();
+    assert!(synopsis.starts_with("usage: veryn analyze "));
+    assert_eq!(usage, format!("{synopsis}veryn: missing <dir>\n"));
 }
 
 fn expected_slices(name: &str) -> BTreeMap<String, Value> {

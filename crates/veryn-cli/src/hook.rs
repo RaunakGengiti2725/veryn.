@@ -32,10 +32,10 @@ enum Provider {
     Codex,
 }
 
+pub const USAGE: &str = "usage: veryn hook <claude|cursor|codex>\n       veryn hooks init <claude|cursor|codex> [--dir <project>] [--print]";
+
 fn usage() -> ExitCode {
-    eprintln!(
-        "usage: veryn hook <claude|cursor|codex>\n       veryn hooks init <claude|cursor|codex> [--dir <project>] [--print]"
-    );
+    eprintln!("{USAGE}");
     ExitCode::from(64)
 }
 

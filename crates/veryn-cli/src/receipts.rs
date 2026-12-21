@@ -85,7 +85,8 @@ pub fn main(args: &[OsString]) -> ExitCode {
     let result = fs::read(path)
         .map_err(|e| format!("cannot read {}: {e}", path.display()))
         .and_then(|bytes| {
-            serde_json::from_slice(&bytes).map_err(|e| format!("invalid report: {e}"))
+            serde_json::from_slice(&bytes)
+                .map_err(|e| format!("{}: invalid report: {e}", path.display()))
         })
         .and_then(|doc| render(&doc, path, view))
         .and_then(|text| {
@@ -97,7 +98,7 @@ pub fn main(args: &[OsString]) -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("veryn: {}", escape(&error));
+            crate::summary::print_error(escape(&error));
             ExitCode::from(2)
         }
     }
@@ -276,7 +277,10 @@ fn render(doc: &Value, path: &Path, view: View<'_>) -> Result<String, String> {
         let name = schema
             .as_str()
             .map_or_else(|| schema.to_string(), str::to_owned);
-        return Err(format!("unsupported report schema {name}"));
+        return Err(format!(
+            "{}: unsupported report schema {name}",
+            path.display()
+        ));
     }
     let rows = array(&doc["obligations"], "obligations")?;
     let coverage = doc["coverage"]

@@ -56,12 +56,23 @@ A side is incomplete when any of these hold. JSON lists the reasons under
   `functions_not_complete`
 - `duplicate_obligation_id`
 
+Excluded directories (`.git`, `node_modules`, `.venv`, `venv`, `__pycache__`, `target`) alone do not make a comparison incomplete; `veryn analyze --coverage` (summary, GCC, JSON, SARIF) and `veryn analyze --stats-out <path>` list them.
+
 The two sides are `comparable` only when each has at least one deep report
 from the TypeScript analysis or the shared route (JavaScript, TSX, Python).
 A shared file that failed analysis contributes no report. Another file can
 still make that side comparable, but `shared_route_failure` keeps it incomplete.
 If either side has no deep report, the summary prints each side's syntax sink
 count labeled `Unknown(UnsupportedLanguage)` and no class counts.
+
+The direct text summary also lists languages with unanalyzed sink sites,
+syntax sinks or incomplete enumeration on either side, in language order.
+The summary labels these sites **counted, not compared**. They do not
+classify changes to protections. Each side shows files, unanalyzed sink sites, syntax sinks
+and whether enumeration finished. `missing` means that side has no row for
+the language. Syntax sinks are matched to files by exact path. If a path
+has no file row, the summary reports it separately without guessing a
+language. Saved comparisons contain only the aggregate counts.
 
 ## Exit status
 

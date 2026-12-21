@@ -273,9 +273,13 @@ fn receipts_rejects_bad_input() {
         &["--format", "json"],
         0,
     );
+    let path = save(&project);
     assert_eq!(
-        run("receipts", &save(&project), &[], 2),
-        "veryn: unsupported report schema veryn.analysis/1\n"
+        run("receipts", &path, &[], 2),
+        format!(
+            "veryn: {}: unsupported report schema veryn.analysis/1\n",
+            path.display()
+        )
     );
     let bad = save("{");
     run("receipts", &bad, &[], 2);

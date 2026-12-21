@@ -25,6 +25,9 @@ and returns the child's exit code. If the binary is missing or cannot start,
 the launcher names the package and exits with status 1. If a signal stops
 the child, the launcher prints the signal name and exits with status 1.
 
+With the launcher and its platform package installed from the private tarballs,
+run `veryn --version` to check the binary's version and `veryn --help` to list its commands.
+
 ## Verify the manifests and launcher
 
 From the repository root, with Node on `PATH` and the Rust dependencies cached,

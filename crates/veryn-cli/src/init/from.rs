@@ -120,14 +120,14 @@ impl Migration {
 }
 
 pub fn load(bot: Bot, path: &Path) -> Result<Migration, String> {
-    let prefix = format!("{} config", bot.cli_name());
-    let meta =
-        fs::metadata(path).map_err(|e| format!("{prefix}: cannot read {}: {e}", path.display()))?;
+    let prefix = format!(
+        "{}: {} config",
+        crate::summary::error_path(path),
+        bot.cli_name()
+    );
+    let meta = fs::metadata(path).map_err(|e| format!("{prefix}: cannot read: {e}"))?;
     if !meta.is_file() {
-        return Err(format!(
-            "{prefix}: {} is not a regular file",
-            path.display()
-        ));
+        return Err(format!("{prefix}: not a regular file"));
     }
     if meta.len() > MAX_CONFIG_BYTES {
         return Err(format!(
@@ -135,8 +135,7 @@ pub fn load(bot: Bot, path: &Path) -> Result<Migration, String> {
             meta.len()
         ));
     }
-    let bytes =
-        fs::read(path).map_err(|e| format!("{prefix}: cannot read {}: {e}", path.display()))?;
+    let bytes = fs::read(path).map_err(|e| format!("{prefix}: cannot read: {e}"))?;
     if bytes.len() as u64 > MAX_CONFIG_BYTES {
         return Err(format!(
             "{prefix}: file size {} exceeds limit of {MAX_CONFIG_BYTES} bytes",

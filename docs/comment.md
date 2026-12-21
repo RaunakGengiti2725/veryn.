@@ -67,6 +67,38 @@ not run analysis, does not run `veryn diff`, and makes no network requests.
   `… and N more (see the full veryn diff JSON)`. The headline, counts, first
   section header, and limits line are never cut.
 
+## When all seven counts are zero
+
+This illustrative excerpt shows part of a comment for two reports that
+cannot be compared.
+
+```text
+veryn. diff: not comparable
+
+Comparison is not comparable; review the full diff JSON.
+
+Counts
+
+removed=0, added=0, lost=0, gained=0, new_unknown=0, changed=0, unchanged=0
+```
+
+The counts summarize the entries in the diff. Seven zeros tell you there
+are no entries to count. They do not establish that the reports agree.
+Read the full diff JSON to see why the comparison could not be made.
+
+## When a list is shortened
+
+`N more` counts rows omitted from that list alone. In **Reading order**,
+each row represents a file path. This note means two paths were omitted.
+
+```text
+… and 2 more (see the full veryn diff JSON)
+```
+
+Those two files could account for five attention items, three in one file
+and two in the other. The same items can appear in several lists. Use
+**Counts** and the full diff JSON instead of adding the notes together.
+
 ## Exit status
 
 | Code | Meaning |

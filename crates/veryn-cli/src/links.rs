@@ -34,7 +34,7 @@ pub fn main(args: &[OsString]) -> ExitCode {
     match write_report(Path::new(path), rpc) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
-            eprintln!("veryn: {err}");
+            crate::summary::print_error(err);
             ExitCode::FAILURE
         }
     }
@@ -46,7 +46,8 @@ fn write_report(root: &Path, rpc: bool) -> Result<(), Box<dyn std::error::Error>
         SourceKind::Declaration => Some(SourceRoute::Declaration),
         SourceKind::Unsupported(_) => None,
     }));
-    let snapshot = capture::project(root, &RepoPath::new("policy.toml")?, &options)?;
+    let snapshot = capture::project(root, &RepoPath::new("policy.toml")?, &options)
+        .map_err(|e| crate::capture_error(e, root, Path::new("policy.toml")))?;
     let mut files = Vec::new();
     let mut skipped = Vec::new();
     for (name, entry) in snapshot.entries() {

@@ -15,6 +15,18 @@ document.addEventListener("DOMContentLoaded", () => {
   let filter = "";
   let rootFilter = "";
   const oneLine = value => String(value ?? "").replace(/[\p{Cc}\u2028\u2029\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/gu, " ");
+  // Count Unicode scalars, but keep the slice boundary in UTF-16 code units.
+  function shortCaption(text) {
+    let count = 0;
+    let prefixEnd = 0;
+    for (const scalar of text) {
+      count++;
+      if (count > 25) return text.slice(0, prefixEnd) + "...";
+      if (count <= 22) prefixEnd += scalar.length;
+    }
+    return text;
+  }
+  const captions = nodes.map((_, i) => shortCaption(oneLine(nodes[i].label[0])));
   const detail = edge => (before || edge.beforeOnly ? detailsBefore : details)?.[edge.id];
   const inReport = edge => before ? edge.beforeOnly || edge.previousClass != null : !edge.beforeOnly;
   const visible = edge => inReport(edge) && (filter === "" || detail(edge)?.check === filter)
@@ -121,8 +133,7 @@ document.addEventListener("DOMContentLoaded", () => {
       pen.strokeStyle = "#fff";
       pen.lineWidth = 3;
       pen.stroke();
-      const text = oneLine(nodes[i].label[0]);
-      const caption = text.length > 25 ? text.slice(0, 22) + "..." : text;
+      const caption = captions[i];
       pen.fillStyle = "#183249";
       pen.strokeText(caption, x, y - 18);
       pen.fillText(caption, x, y - 18);
@@ -183,10 +194,12 @@ document.addEventListener("DOMContentLoaded", () => {
   });
   canvas.addEventListener("lostpointercapture", () => { drag = null; });
   canvas.addEventListener("wheel", e => {
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
     e.preventDefault();
     magnify(Math.exp(-e.deltaY / 500));
   }, {passive: false});
   canvas.addEventListener("keydown", e => {
+    if (e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
     switch (e.key) {
       case "ArrowLeft": select(selected - 1); break;
       case "ArrowRight": select(selected + 1); break;

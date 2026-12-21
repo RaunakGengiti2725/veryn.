@@ -64,8 +64,10 @@ pub const DEFAULT_EXCLUDED_DIR_NAMES: [&str; 6] = [
     "target",
 ];
 
-/// Source-code extensions that are listed even with no registered frontend
-/// (IMPLEMENTATION_PLAN.md §7.1). Analyzed extensions take precedence.
+/// Fixed whitelist of source-code extensions for the strict [`from_dir`] capture.
+/// Analyzed extensions take precedence. This list is not a complete language
+/// inventory; use [`project`] with an injected classifier for complete project
+/// coverage.
 pub const RECOGNIZED_CODE_EXTENSIONS: [&str; 20] = [
     "ts", "mts", "cts", "tsx", "js", "jsx", "mjs", "cjs", "py", "sql", "vue", "svelte", "astro",
     "rb", "go", "java", "kt", "php", "cs", "rs",

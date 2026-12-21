@@ -163,7 +163,10 @@ impl<'a> CallModel<'a> {
                 };
                 let mask = mask | self.classify(callee).mask();
                 // A trusted call that can run a closure runs unknown code.
-                if vn.instr(at).is_some_and(|events| events.opaque_call) {
+                if vn
+                    .instr(at)
+                    .is_some_and(|events| events.opaque_call || events.runs_kept)
+                {
                     mask | MayEffectMask::OPAQUE_CALL
                 } else {
                     mask
@@ -180,6 +183,25 @@ impl vn::CallModel for CallModel<'_> {
     fn is_inert(&self, closure: &SemanticKey) -> bool {
         self.summaries
             .is_some_and(|summaries| summaries.is_inert(closure))
+    }
+
+    /// A pure rule runs only what it is given, and an inert helper runs nothing.
+    fn runs_kept(&self, callee: &Callee) -> bool {
+        match (callee, self.classify(callee)) {
+            (_, CallClass::NonGuard(rule)) => !rule.pure,
+            (Callee::Local(key), CallClass::Summary(_)) => !vn::CallModel::is_inert(self, key),
+            _ => true,
+        }
+    }
+
+    fn gives_no_closure(&self, helper: &SemanticKey) -> bool {
+        self.summaries
+            .is_some_and(|summaries| summaries.gives_no_closure(helper))
+    }
+
+    fn only_passes_on(&self, helper: &SemanticKey) -> bool {
+        self.summaries
+            .is_some_and(|summaries| summaries.only_passes_on(helper))
     }
 
     fn returns_row(&self, callee: &Callee) -> bool {
@@ -723,7 +745,7 @@ impl Transfer<'_> {
                         .append(&mut generated.unsupported);
                 }
                 let mut generated = generated.facts;
-                self.run_callbacks(&mut generated, at);
+                self.run_callbacks(&mut generated, at, false);
                 let Some(when) = When::for_guard(guard.kind) else {
                     return flow.establish(generated);
                 };
@@ -795,7 +817,7 @@ impl Transfer<'_> {
                 BTreeMap::from([(super::OriginKey::Guard(site.clone()), triggers.clone())]),
             );
         }
-        self.run_callbacks(&mut generated, at);
+        self.run_callbacks(&mut generated, at, true);
         if generated.is_empty() {
             return;
         }
@@ -808,9 +830,15 @@ impl Transfer<'_> {
 
     /// A trusted call that was given a closure may run it after its own check. The
     /// call's facts are therefore established first, and then its own events apply
-    /// to them, also to facts that only a later await delivers.
-    fn run_callbacks(&self, generated: &mut Facts, at: InstrRef) {
-        let Some(events) = self.vn.instr(at).filter(|events| events.opaque_call) else {
+    /// to them, also to facts that only a later await delivers. A closure that an earlier
+    /// call kept is assumed to run before a guard checks, but a helper may call something
+    /// else after its check.
+    fn run_callbacks(&self, generated: &mut Facts, at: InstrRef, helper: bool) {
+        let Some(events) = self
+            .vn
+            .instr(at)
+            .filter(|events| events.opaque_call || helper && events.runs_kept)
+        else {
             return;
         };
         generated.retain(|fact, origins| {

@@ -88,13 +88,13 @@ pub fn main(args: &[OsString]) -> ExitCode {
     match result {
         Ok(text) => {
             if let Err(e) = io::stdout().lock().write_all(text.as_bytes()) {
-                eprintln!("veryn: {e}");
+                crate::summary::print_error(e);
                 return ExitCode::from(2);
             }
             ExitCode::SUCCESS
         }
         Err(e) => {
-            eprintln!("veryn: {}: {e}", options.path.display());
+            crate::summary::print_path_error(options.path, e);
             ExitCode::from(65)
         }
     }

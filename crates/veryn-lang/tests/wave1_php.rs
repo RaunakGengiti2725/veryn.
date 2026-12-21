@@ -522,3 +522,128 @@ fn php_negated_condition() {
         );
     }
 }
+
+#[test]
+fn wave1_php_direct_call_order() {
+    for (src, values) in [
+        ("<?php f(1, 2);", ["1", "2"]),
+        ("<?php f(2, 1);", ["2", "1"]),
+    ] {
+        let m = mapped(src);
+        assert!(m.unsupported.is_empty());
+        assert_eq!(m.index.calls.len(), 1);
+        assert_eq!(m.index.calls[0].name.as_deref(), Some("f"));
+        let call = &m.operations[3];
+        assert_eq!(
+            (call.kind, call.call, call.span.clone()),
+            (Kind::Call, Some(0), 6..13)
+        );
+        let arguments: Vec<_> = m
+            .operand_order
+            .iter()
+            .copied()
+            .filter(|&i| m.operations[i].role == Role::Argument)
+            .collect();
+        assert_eq!(arguments, [7, 10]);
+        for ((i, span), value) in arguments.into_iter().zip([8..9, 11..12]).zip(values) {
+            let arg = &m.operations[i];
+            assert_eq!(arg.span, span);
+            let literal = &m.operations[i + 1];
+            assert_eq!((literal.kind, literal.parent), (Kind::Literal, Some(i)));
+            assert_eq!(literal.span, span);
+            assert_eq!(&src[span], value);
+        }
+        let l = lowered(src);
+        assert_eq!(gap_pins(&l), [(None, 7, "argument")]);
+        assert_eq!(l.gaps[0].location.offset, 8);
+        no_calls_lowered(src);
+    }
+}
+
+#[test]
+fn wave1_php_variable_boundary() {
+    for original in guards(false) {
+        for src in [original.replace("$user,$ws", "$ws,$user"), original] {
+            let l = lowered(&src);
+            assert_eq!(gap_pins(&l), [(Some(0), 20, "$")]);
+            assert_eq!(l.gaps[0].location.offset, src.find('$').unwrap());
+            assert_eq!(l.sites, [None, None]);
+            no_calls_lowered(&src);
+        }
+    }
+}
+
+#[test]
+fn wave1_php_receiver_boundary() {
+    let direct = "<?php f();";
+    let m = mapped(direct);
+    assert!(m.unsupported.is_empty());
+    assert_eq!(m.index.calls.len(), 1);
+    assert_eq!(m.index.calls[0].name.as_deref(), Some("f"));
+    let call = &m.operations[3];
+    assert_eq!(
+        (call.kind, call.call, call.span.clone()),
+        (Kind::Call, Some(0), 6..9)
+    );
+    let l = lowered(direct);
+    assert_eq!(gap_pins(&l), [(None, 3, "function_call_expression")]);
+    assert_eq!(l.gaps[0].location.offset, 6);
+    no_calls_lowered(direct);
+
+    for (src, syntax, kind, id, span, dollar) in [
+        (
+            "<?php $x->f();",
+            "member_call_expression",
+            Kind::Call,
+            Some(0),
+            6..13,
+            6,
+        ),
+        (
+            "<?php $x?->f();",
+            "nullsafe_member_call_expression",
+            Kind::Unsupported,
+            None,
+            6..14,
+            5,
+        ),
+    ] {
+        let m = mapped(src);
+        assert_eq!(m.index.calls.len(), 1);
+        assert_eq!(m.index.calls[0].name.as_deref(), Some("f"));
+        let op = &m.operations[3];
+        assert_eq!(
+            (op.syntax.as_str(), op.kind, op.call, op.span.clone()),
+            (syntax, kind, id, span)
+        );
+        assert!(
+            !m.operations
+                .iter()
+                .any(|o| o.syntax == "function_call_expression")
+        );
+        let l = lowered(src);
+        assert_eq!(gap_pins(&l), [(None, dollar, "$")]);
+        assert_eq!(l.gaps[0].location.offset, 6);
+        no_calls_lowered(src);
+    }
+}
+
+#[test]
+fn wave1_php_recovery_boundary() {
+    let intact = mapped("<?php f(1, 2);");
+    assert!(intact.unsupported.is_empty());
+    assert_eq!(intact.index.calls.len(), 1);
+    let src = "<?php f(1, 2;";
+    let m = mapped(src);
+    assert!(m.index.calls.is_empty());
+    assert!(!m.operations.iter().any(|o| o.kind == Kind::Call));
+    assert!(
+        m.unsupported
+            .iter()
+            .any(|d| d.cause == UnknownCause::ParseError && d.syntax == ")" && d.span == (12..12))
+    );
+    let l = lowered(src);
+    assert_eq!(gap_pins(&l), [(None, 12, ")")]);
+    assert_eq!(l.gaps[0].location.offset, 12);
+    no_calls_lowered(src);
+}
