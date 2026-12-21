@@ -226,8 +226,6 @@ fn sql_direct_loader_partner_and_wrong_row_witnesses() {
 fn sql_target_and_statement_mapping_precede_params_or_extraction() {
     for statement in [
         "UPDATE other SET x=1 WHERE id=? OR y=2",
-        "UPDATE public.workspaces SET x=1 WHERE id=?",
-        "UPDATE Workspaces SET x=1 WHERE id=?",
         "DELETE FROM workspaces WHERE id=?",
     ] {
         let r = analyze(
@@ -240,6 +238,20 @@ fn sql_target_and_statement_mapping_precede_params_or_extraction() {
         assert_eq!(site.at.to_string(), "app.ts:3:1");
         assert_eq!(site.site.callee_hint(), "query");
     }
+    // Another spelling of a policy table's name may mean that table.
+    // These calls also have no parameter argument.
+    for statement in [
+        "UPDATE public.workspaces SET x=1 WHERE id=?",
+        "UPDATE Workspaces SET x=1 WHERE id=?",
+    ] {
+        unbound(
+            RULES,
+            &format!("query(\"{statement}\")"),
+            &[Cause::UnboundResource, Cause::UnsupportedSql],
+            "update",
+            "sql-unbound",
+        );
+    }
     let policy = RULES.replace("tables.workspaces", "tables.\"public.workspaces\"");
     let qualified = UPDATE.replace("workspaces", "public.workspaces");
     let f = one(
@@ -251,12 +263,13 @@ fn sql_target_and_statement_mapping_precede_params_or_extraction() {
         f.task.obligation.stable_requirement.resource_binding,
         "sql-key:public.workspaces.id<-$1"
     );
-    let r = analyze(&policy, &format!("query(\"{UPDATE}\",[id])"));
-    assert!(r.obligations.is_empty());
-    assert_eq!(r.coverage.unmodeled_sinks.len(), 1);
-    let site = r.coverage.unmodeled_sinks.first().unwrap();
-    assert_eq!(site.at.to_string(), "app.ts:3:1");
-    assert_eq!(site.site.callee_hint(), "query");
+    unbound(
+        &policy,
+        &format!("query(\"{UPDATE}\",[id])"),
+        &[Cause::UnsupportedSql],
+        "update",
+        "sql-unbound",
+    );
     for (stmt, action) in [
         ("SELECT name FROM workspaces WHERE id=?", "read"),
         ("DELETE FROM workspaces WHERE id=?", "delete"),
