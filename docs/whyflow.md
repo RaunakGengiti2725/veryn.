@@ -89,6 +89,10 @@ to rotate, scroll to zoom, and select a node to read its full label and
 the recorded states of its paths. With the map in focus, use Left and
 Right to select nodes, Up and Down to rotate, and `+` and `-` to zoom.
 
+These keys and scrolling work on their own, and you can use Shift to
+type `+`. If you hold Ctrl, Command or Alt while pressing any of these
+keys or scrolling, the map leaves the input to the browser.
+
 If two nodes have the same caption, select each one to see its full
 single-line label in the details panel. The canvas shows labels of up to
 25 Unicode scalar values in full. For longer labels, it shows the first
