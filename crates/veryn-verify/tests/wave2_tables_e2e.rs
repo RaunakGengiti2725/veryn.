@@ -12,6 +12,10 @@ use veryn_core::{
 use veryn_lang::universal::Grammar::{self, *};
 use veryn_verify::cold::{self, Promotion};
 
+#[path = "support/fixed_version.rs"]
+mod fixed_version;
+use fixed_version::fixed_version;
+
 const LANGS: [Grammar; 5] = [Scala, C, Cpp, Lua, Dart];
 
 fn file(g: Grammar) -> String {
@@ -91,6 +95,7 @@ resource = "arg:0"
 #[test]
 fn wave2_unpromoted_project_unchanged() {
     let base = to_pretty_document(&cold::analyze_project(&project(&LANGS)).unwrap());
+    let base = fixed_version(&base, 1);
     assert!(!base.contains("\"shared\""));
     assert_eq!(
         blake3::hash(base.as_bytes()).to_hex().as_str(),

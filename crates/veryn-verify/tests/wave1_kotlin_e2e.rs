@@ -22,6 +22,10 @@ use veryn_verify::{
     policy,
 };
 
+#[path = "support/fixed_version.rs"]
+mod fixed_version;
+use fixed_version::fixed_version;
+
 const FILE: &str = "src/demo.kt";
 
 const RULES: &str = r#"schema_version = 0
@@ -187,7 +191,9 @@ fn kotlin_shared_reports_never_prove() {
     assert!(!base.contains("\"shared\""));
     assert!(!base.contains("EstablishedUnderModel"));
     assert_eq!(
-        blake3::hash(base.as_bytes()).to_hex().as_str(),
+        blake3::hash(fixed_version(&base, 1).as_bytes())
+            .to_hex()
+            .as_str(),
         "f2a870f30e4434c7aaa79ab60a10039c538f68ceebc78b57356ffb083abb21e7"
     );
 }

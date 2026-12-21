@@ -4,7 +4,7 @@
 
 use std::{collections::BTreeSet, fs, path::Path, sync::Arc};
 use veryn_core::{
-    canon::to_pretty_document,
+    canon::{to_compact_string, to_pretty_document},
     evidence::UnknownCause,
     id::RepoPath,
     report::{
@@ -21,6 +21,10 @@ use veryn_verify::{
     cold::{self, Driver, PROMOTED, Promotion},
     policy::{self, ProjectPolicy},
 };
+
+#[path = "support/fixed_version.rs"]
+mod fixed_version;
+use fixed_version::{PINNED, fixed_version, replace_version};
 
 const ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
 const HERE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/project_routing");
@@ -164,17 +168,21 @@ fn typescript_cannot_be_promoted() {
 
 #[test]
 fn empty_registry_changes_nothing() {
-    for (name, expected) in [
+    for (name, places, expected) in [
+        // Its policy has only syntax rules, so the report has no analysis and no version.
         (
             "universal/mixed",
+            0,
             "beda231707d876c6c2532f749f637507f62ee5c7e8cf3a821377511ac9f708a7",
         ),
         (
             "ts/cp01_workspace_family",
+            1,
             "25324ddf005e48bc8c669a9d8d7b0905a1d204b3f3b4ca89b2306c26fe3fe485",
         ),
         (
             "ts/f03_alt_branch_join",
+            1,
             "ff107ce97974a3978b39c5a968254c2ad48591df714edfbff9519422cf8a3fc3",
         ),
     ] {
@@ -185,7 +193,9 @@ fn empty_registry_changes_nothing() {
             &cold::analyze_project_promoted(&snap, &Promotion::explicit(&[])).unwrap(),
         );
         assert_eq!(
-            blake3::hash(base.as_bytes()).to_hex().as_str(),
+            blake3::hash(fixed_version(&base, places).as_bytes())
+                .to_hex()
+                .as_str(),
             expected,
             "{name}"
         );
@@ -204,6 +214,75 @@ fn empty_registry_changes_nothing() {
             assert!(production.contains("\"shared\""), "{name}");
         }
     }
+}
+
+#[test]
+fn fixed_version_hides_only_the_analyzer_version() {
+    let running = env!("CARGO_PKG_VERSION");
+    let next = "9.9.9";
+    let hash = |text: &str| blake3::hash(text.as_bytes());
+    let snap = snapshot(&Path::new(ROOT).join("fixtures/ts/f03_alt_branch_join"));
+    let project = cold::analyze_project_promoted(&snap, &Promotion::explicit(&[])).unwrap();
+    for text in [to_pretty_document(&project), to_compact_string(&project)] {
+        let pinned = fixed_version(&text, 1);
+        // A report of another release gives the same text.
+        let released = replace_version(&text, running, next, 1);
+        assert_ne!(hash(&released), hash(&text));
+        assert_eq!(replace_version(&released, next, PINNED, 1), pinned);
+        // Any other change still moves the hash, also in the same object.
+        for (from, to) in [
+            ("\"ir_version\"", "\"ir_revision\""),
+            ("EstablishedUnderModel", "StaticCandidate"),
+        ] {
+            let changed = released.replacen(from, to, 1);
+            assert_ne!(changed, released, "{from}");
+            assert_ne!(
+                hash(&replace_version(&changed, next, PINNED, 1)),
+                hash(&pinned),
+                "{from}"
+            );
+        }
+    }
+}
+
+#[test]
+fn fixed_version_leaves_other_versions() {
+    let object = |version: &str| {
+        format!(
+            r#""analyzer":{{"name":"veryn-cold","version":"{version}","deps":{{"a":"9.9.9"}}}}"#
+        )
+    };
+    let text = |version: &str| {
+        format!(
+            r#"{{"version":"9.9.9","text":"\"analyzer\":9.9.9",{},"part":{{{}}}}}"#,
+            object(version),
+            object(version)
+        )
+    };
+    assert_eq!(
+        replace_version(&text("9.9.9"), "9.9.9", PINNED, 2),
+        text(PINNED)
+    );
+}
+
+#[test]
+#[should_panic(expected = "analyzer objects in the report")]
+fn fixed_version_counts_a_missing_object() {
+    replace_version("{}", "9.9.9", PINNED, 1);
+}
+
+#[test]
+#[should_panic(expected = "analyzer objects in the report")]
+fn fixed_version_counts_an_extra_object() {
+    let one = r#""analyzer":{"name":"veryn-cold","version":"9.9.9"}"#;
+    replace_version(&format!("{{{one},\"part\":{{{one}}}}}"), "9.9.9", PINNED, 1);
+}
+
+#[test]
+#[should_panic(expected = "analyzer version is not")]
+fn fixed_version_refuses_another_version() {
+    let text = r#"{"analyzer":{"name":"veryn-cold","version":"9.9.8"}}"#;
+    replace_version(text, "9.9.9", PINNED, 1);
 }
 
 #[test]
