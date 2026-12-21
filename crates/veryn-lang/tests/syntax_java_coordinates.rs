@@ -127,3 +127,49 @@ fn syntax_java_coordinates_qualified_spans() {
         }
     }
 }
+
+#[test]
+fn syntax_java_coordinates_revisions() {
+    let path = RepoPath::new("Palette.java").unwrap();
+    let crlf = JAVA.replace('\n', "\r\n");
+    let mut files = [
+        (Grammar::Java, &path, JAVA.as_bytes()),
+        (Grammar::Java, &path, b"broken(".as_slice()),
+        (Grammar::Java, &path, b"\xff".as_slice()),
+        (Grammar::Java, &path, crlf.as_bytes()),
+        (Grammar::Java, &path, JAVA.as_bytes()),
+    ];
+    for reversed in [false, true] {
+        if reversed {
+            files.reverse();
+        }
+        let expected: Vec<_> = files
+            .iter()
+            .map(|&(grammar, path, bytes)| index(grammar, path, bytes))
+            .collect();
+        let mut results = index_batch(&files);
+        assert_eq!(results.len(), files.len());
+        assert_eq!(results, expected, "reversed={reversed}");
+
+        // Check the same revisions by their original slot in both orders.
+        if reversed {
+            results.reverse();
+        }
+        let fragment = results[1].as_ref().unwrap();
+        assert!(!fragment.complete);
+        assert_eq!(fragment.diagnostics[0].cause, UnknownCause::ParseError);
+        assert!(fragment.calls.is_empty());
+        assert_eq!(results[2], Err(UnknownCause::SkippedFile));
+        for (slot, source) in [(0, JAVA), (3, crlf.as_str()), (4, JAVA)] {
+            let syntax = results[slot].as_ref().unwrap();
+            assert!(syntax.complete);
+            check_paint(source, syntax);
+        }
+        assert_eq!(results[0], results[4]);
+        let lf_call = &results[0].as_ref().unwrap().calls[0].location;
+        let crlf_call = &results[3].as_ref().unwrap().calls[0].location;
+        assert_eq!(crlf_call.offset, lf_call.offset + 2);
+        assert_eq!(crlf_call.line, lf_call.line);
+        assert_eq!(crlf_call.column, lf_call.column);
+    }
+}
