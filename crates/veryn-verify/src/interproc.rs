@@ -201,6 +201,14 @@ pub struct Summaries {
     closure_free: BTreeSet<SemanticKey>,
     /// See [`Summaries::only_passes_on`].
     passes_on: BTreeSet<SemanticKey>,
+    /// See [`Summaries::allocates_no_closure`].
+    no_own_closure: BTreeSet<SemanticKey>,
+    /// See [`Summaries::keeps_captures_in`].
+    keeps_captures_in: BTreeSet<SemanticKey>,
+    /// See [`Summaries::links_captures_only`].
+    links_captures_only: BTreeSet<SemanticKey>,
+    /// See [`Summaries::gives_extra`].
+    gives_extra: BTreeSet<SemanticKey>,
 }
 
 /// The map used where no helper is ever summarized.
@@ -209,6 +217,10 @@ pub static NO_SUMMARIES: Summaries = Summaries {
     inert: BTreeSet::new(),
     closure_free: BTreeSet::new(),
     passes_on: BTreeSet::new(),
+    no_own_closure: BTreeSet::new(),
+    keeps_captures_in: BTreeSet::new(),
+    links_captures_only: BTreeSet::new(),
+    gives_extra: BTreeSet::new(),
 };
 
 impl Summaries {
@@ -236,6 +248,45 @@ impl Summaries {
     /// or return comes from the arguments and from the captured values.
     pub fn only_passes_on(&self, key: &SemanticKey) -> bool {
         self.passes_on.contains(key)
+    }
+
+    /// Like [`Summaries::only_passes_on`], but the function may also call imported code. A
+    /// closure that such code creates is not followed anywhere.
+    pub fn allocates_no_closure(&self, key: &SemanticKey) -> bool {
+        self.no_own_closure.contains(key)
+    }
+
+    /// Whether whoever runs the function gets none of the objects that it captured: its body
+    /// is known, returns, throws and passes on nothing, and writes only primitive values.
+    pub fn keeps_captures_in(&self, key: &SemanticKey) -> bool {
+        self.keeps_captures_in.contains(key)
+    }
+
+    /// Like [`Summaries::keeps_captures_in`], but the body may also put a value that it read
+    /// from a name outside into another such value. Whoever can reach that object gets it.
+    pub fn links_captures_only(&self, key: &SemanticKey) -> bool {
+        self.links_captures_only.contains(key)
+    }
+
+    /// Whether the function, or a function of the file that it calls, gives a sink or a loader
+    /// an argument that the policy gives no meaning. The callee may keep it.
+    pub fn gives_extra(&self, key: &SemanticKey) -> bool {
+        self.gives_extra.contains(key)
+    }
+
+    pub(crate) fn set_gives_extra(&mut self, gives_extra: BTreeSet<SemanticKey>) {
+        self.gives_extra = gives_extra;
+    }
+
+    pub(crate) fn set_body_facts(
+        &mut self,
+        no_own_closure: BTreeSet<SemanticKey>,
+        keeps_captures_in: BTreeSet<SemanticKey>,
+        links_captures_only: BTreeSet<SemanticKey>,
+    ) {
+        self.no_own_closure = no_own_closure;
+        self.keeps_captures_in = keeps_captures_in;
+        self.links_captures_only = links_captures_only;
     }
 
     pub(crate) fn set_closure_free(
