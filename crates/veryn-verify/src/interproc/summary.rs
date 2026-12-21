@@ -9,8 +9,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use veryn_core::evidence::UnknownCause;
 use veryn_core::id::SemanticKey;
 use veryn_core::ir::{
-    AllocKind, Callee, FunctionCoverage, FunctionIr, Instr, InstrRef, OpaqueReason, Operand, Point,
-    Terminator, UnsupportedReason,
+    AllocKind, Callee, FunctionCoverage, FunctionIr, Instr, InstrRef, LocalId, OpaqueReason,
+    Operand, Point, Terminator, UnsupportedReason,
 };
 
 use super::{BehaviorSummary, Coverage, FactTemplate, MayTemplate, OpaqueReach, Root, Summaries};
@@ -21,7 +21,7 @@ use crate::perm::must::{self, Analysis};
 use crate::perm::transfer::{CallModel, value_at};
 use crate::perm::{Argument, FactKey, Triggers, Unsupported};
 use crate::policy::Policy;
-use crate::vn::{ValueId, ValueKey, ValueNumbering};
+use crate::vn::{self, ValueId, ValueKey, ValueNumbering};
 
 /// The key lowering gives a module body.
 const MODULE_SYMBOL: &str = "<module>";
@@ -98,6 +98,7 @@ pub(crate) fn summarize(
     // Before any summary, so that a helper that gives a closure away is
     // summarized with the same answer its callers get.
     let mut summaries = inert_only(functions);
+    summaries.set_gives_extra(gives_extra(functions, policy));
     for component in callgraph::components(&nodes, &edges) {
         if callgraph::is_recursive(&component, &edges) {
             let members: Vec<&FunctionIr> = component.iter().map(|key| by_key[key]).collect();
@@ -120,6 +121,38 @@ pub(crate) fn summarize(
     summaries
 }
 
+/// See [`Summaries::gives_extra`]. If two functions share a key, one is enough.
+fn gives_extra(functions: &[&FunctionIr], policy: &Policy) -> BTreeSet<SemanticKey> {
+    let model = CallModel::new(policy);
+    let mut found: BTreeSet<SemanticKey> = BTreeSet::new();
+    loop {
+        let known = found.len();
+        for function in functions {
+            let gives = |instr: &Instr| {
+                let Instr::Call { callee, args, .. } = instr else {
+                    return false;
+                };
+                matches!(callee, Callee::Local(key) if found.contains(key))
+                    || args.iter().enumerate().any(|(index, arg)| {
+                        !matches!(arg, Operand::Const(_))
+                            && vn::CallModel::keeps_argument(&model, callee, index)
+                    })
+            };
+            if !found.contains(function.key())
+                && function
+                    .blocks()
+                    .iter()
+                    .any(|b| b.instrs().iter().any(gives))
+            {
+                found.insert(function.key().clone());
+            }
+        }
+        if found.len() == known {
+            return found;
+        }
+    }
+}
+
 /// A helper is a candidate only when it has complete IR and is not a
 /// module body. Language-level barriers (generators, decorated or rebound
 /// names, classes) keep such callees from ever being `Callee::Local` or
@@ -139,6 +172,20 @@ pub(crate) fn inert_only(functions: &[&FunctionIr]) -> Summaries {
     }
     let (closure_free, passes_on) = closure_free(functions, &inert);
     let mut summaries = Summaries::default();
+    // If two functions share a key, neither body is the known one.
+    let once = |key: &SemanticKey| functions.iter().filter(|f| f.key() == key).count() == 1;
+    let keys = |holds: &dyn Fn(&FunctionIr) -> bool| -> BTreeSet<SemanticKey> {
+        functions
+            .iter()
+            .filter(|function| once(function.key()) && holds(function))
+            .map(|function| function.key().clone())
+            .collect()
+    };
+    summaries.set_body_facts(
+        keys(&|function| allocates_no_closure(function, &inert, &closure_free)),
+        keys(&|function| keeps_captures_in(function, false)),
+        keys(&|function| keeps_captures_in(function, true)),
+    );
     summaries.set_inert(inert);
     summaries.set_closure_free(closure_free, passes_on);
     summaries
@@ -185,6 +232,99 @@ fn closure_free(
         .map(|(key, _)| key.clone())
         .collect();
     (free, passes_on)
+}
+
+/// See [`Summaries::allocates_no_closure`]. A list of what is allowed.
+fn allocates_no_closure(
+    function: &FunctionIr,
+    inert: &BTreeSet<SemanticKey>,
+    closure_free: &BTreeSet<SemanticKey>,
+) -> bool {
+    function.blocks().iter().all(|block| {
+        !matches!(block.terminator(), Terminator::Unknown(_))
+            && block.instrs().iter().all(|instr| match instr {
+                Instr::Assign { .. }
+                | Instr::Await { .. }
+                | Instr::IsNullish { .. }
+                | Instr::FieldRead { .. }
+                | Instr::FieldWrite { .. }
+                | Instr::Alloc {
+                    kind: AllocKind::Object | AllocKind::Array(_),
+                    ..
+                }
+                | Instr::Call {
+                    callee:
+                        Callee::Import { .. }
+                        | Callee::Opaque {
+                            reason: OpaqueReason::MethodOnValue,
+                            receiver: Some(_),
+                            ..
+                        },
+                    ..
+                }
+                | Instr::Unsupported {
+                    reason: UnsupportedReason::CapturedRead | UnsupportedReason::Operator,
+                    ..
+                } => true,
+                Instr::Alloc {
+                    kind: AllocKind::Closure { func, .. },
+                    ..
+                } => inert.contains(func),
+                Instr::Call {
+                    callee: Callee::Local(key),
+                    ..
+                } => closure_free.contains(key),
+                Instr::Call { .. } | Instr::Unsupported { .. } => false,
+            })
+    })
+}
+
+/// See [`Summaries::keeps_captures_in`], and [`Summaries::links_captures_only`] if `links`.
+/// A list of what is allowed.
+fn keeps_captures_in(function: &FunctionIr, links: bool) -> bool {
+    let instrs = || function.blocks().iter().flat_map(|block| block.instrs());
+    // The one instruction that defines a local which is no parameter.
+    let made_by = |local: LocalId| {
+        let mut made = instrs().filter(|instr| instr.dst() == Some(local));
+        let first = made.next().filter(|_| !function.params().contains(&local));
+        first.filter(|_| made.next().is_none())
+    };
+    let is_captured = |operand: &Operand| {
+        matches!(operand, Operand::Local(local) if matches!(made_by(*local),
+            Some(Instr::Unsupported { reason: UnsupportedReason::CapturedRead, .. })))
+    };
+    let is_primitive = |operand: &Operand| match operand {
+        Operand::Const(_) => true,
+        Operand::This => false,
+        Operand::Local(local) => matches!(
+            made_by(*local),
+            Some(
+                Instr::IsNullish { .. }
+                    | Instr::Unsupported {
+                        reason: UnsupportedReason::Operator,
+                        ..
+                    }
+            )
+        ),
+    };
+    function.blocks().iter().all(|block| {
+        (match block.terminator() {
+            Terminator::Return(None) | Terminator::Goto(_) | Terminator::Branch { .. } => true,
+            Terminator::Return(Some(value)) => is_primitive(value),
+            _ => false,
+        }) && block.instrs().iter().all(|instr| match instr {
+            Instr::Assign { .. } | Instr::IsNullish { .. } | Instr::FieldRead { .. } => true,
+            Instr::FieldWrite { obj, val, .. } => {
+                is_primitive(val) || links && is_captured(obj) && is_captured(val)
+            }
+            Instr::Unsupported {
+                reason: UnsupportedReason::CapturedRead,
+                operands,
+                ..
+            } => operands.is_empty(),
+            _ => false,
+        })
+    })
 }
 
 /// What a body calls that allocates no closure which may change something.

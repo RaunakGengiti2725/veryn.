@@ -67,6 +67,10 @@
 //!   an unknown call or `Unsupported` construct what was given to it. An unknown call may
 //!   also store a closure it is given in any other input, and may return an input, so
 //!   what is put into its result later is found through its inputs too.
+//!   What is put into an object that was read from a field is found through everything
+//!   that the field may hold. A field write names its field, any other store may be under
+//!   every field. If the object cannot be named, because a helper built it, a getter
+//!   returned it or a prototype was set, what is put into it counts as given to a call.
 //!   A caller object holds what is written into any other, since they may be the same
 //!   object. These relations ignore order and path. A call with an input that reaches a closure is
 //!   `Opaque` whatever the model says, unless [`CallModel::is_inert`] clears the closure.
@@ -96,10 +100,15 @@
 
 mod cfg;
 mod render;
+mod set;
 #[cfg(test)]
 mod tests;
 
+use std::cell::{RefCell, RefMut};
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
+
+use set::{Values, Walk};
 
 use veryn_core::id::{SemanticKey, SiteKey};
 
@@ -210,8 +219,34 @@ pub trait CallModel {
         false
     }
 
+    /// See [`crate::interproc::Summaries::allocates_no_closure`].
+    fn allocates_no_closure(&self, _helper: &SemanticKey) -> bool {
+        false
+    }
+
+    /// See [`crate::interproc::Summaries::keeps_captures_in`].
+    fn keeps_captures_in(&self, _closure: &SemanticKey) -> bool {
+        false
+    }
+
+    /// See [`crate::interproc::Summaries::links_captures_only`].
+    fn links_captures_only(&self, _closure: &SemanticKey) -> bool {
+        false
+    }
+
     /// Repeated awaits of this call may expose the same object.
     fn returns_row(&self, _callee: &Callee) -> bool {
+        false
+    }
+
+    /// Whether the policy names the callee but gives this argument no meaning, so the
+    /// callee may keep it.
+    fn keeps_argument(&self, _callee: &Callee, _index: usize) -> bool {
+        false
+    }
+
+    /// See [`crate::interproc::Summaries::gives_extra`].
+    fn gives_extra(&self, _helper: &SemanticKey) -> bool {
         false
     }
 
@@ -562,8 +597,29 @@ pub(crate) fn number_with_projection(
         rows: Rows::default(),
         origins: Origins::default(),
         holds: BTreeMap::new(),
+        unnamed: BTreeMap::new(),
+        named: BTreeMap::new(),
+        kept_names: RefCell::default(),
+        kept_walks: RefCell::default(),
+        facts: 0,
+        has_closure: function
+            .blocks()
+            .iter()
+            .flat_map(|block| block.instrs())
+            .any(|instr| {
+                matches!(
+                    instr,
+                    Instr::Alloc {
+                        kind: AllocKind::Closure { func, .. },
+                        ..
+                    } if !model.is_inert(func)
+                )
+            }),
         given_back: BTreeMap::new(),
+        made_of: BTreeMap::new(),
+        foreign: BTreeSet::new(),
         captured: BTreeMap::new(),
+        captured_locals: captured_locals(function),
         aliases_changed: false,
     };
     let entry_state = run.entry_state();
@@ -626,7 +682,8 @@ pub(crate) fn number_with_projection(
         let entry_env = entry.env.clone();
         let exits = run.transfer(*block, entry, Some(&mut record));
         // What a call kept stays kept, so the end of a block includes every failure in it.
-        keeps_closure = keeps_closure || run.closure_is_kept(&exits.normal);
+        keeps_closure =
+            keeps_closure || exits.normal.closure_lost || run.closure_is_kept(&exits.normal);
         if let Terminator::Return(Some(value)) = function.blocks()[block.index()].terminator() {
             let returned = run.operand(&exits.normal, value);
             result_kept = result_kept || run.may_be_kept(&exits.normal, returned);
@@ -753,6 +810,17 @@ struct State {
     given_away: BTreeSet<ValueId>,
     /// Whether a call was given a closure that may change something. It may have kept it.
     closure_kept: bool,
+    /// Every object that a call was given, that a closure captured, or that was put into an
+    /// object which is not private. Other code may know a name for it.
+    shared: BTreeSet<ValueId>,
+    /// Whether a closure that may change something is in an object that has no name here.
+    closure_lost: bool,
+    /// Every object that unknown code can find through what it was given. Once it also has
+    /// such a closure, in whatever order it got them, it may have put it into any of them.
+    open: BTreeSet<ValueId>,
+    /// What unknown code was given by calls that reached no such closure. What it can find
+    /// through these values matters only if it gets one, so they are not followed before.
+    open_inputs: BTreeSet<ValueId>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -784,19 +852,32 @@ fn may_alias(
     values: &[ValueKey],
     inputs: &BTreeMap<ValueId, BTreeSet<ValueId>>,
     rows: &Rows,
-    left: ValueId,
-    right: ValueId,
+    mut left: ValueId,
+    mut right: ValueId,
 ) -> bool {
-    if left == right {
-        return true;
-    }
-    if !matches!(
-        values[left.index()],
-        ValueKey::Phi(..) | ValueKey::Proj { .. }
-    ) && !matches!(values[right.index()], ValueKey::Phi(..))
-        && !rows.contains_key(&left)
-    {
-        return false;
+    // Without a phi there is one way down, so most pairs are decided without a search.
+    loop {
+        if left == right {
+            return true;
+        }
+        match (&values[left.index()], &values[right.index()]) {
+            (ValueKey::Phi(..), _) | (_, ValueKey::Phi(..)) => break,
+            (
+                ValueKey::Proj {
+                    base: x, field: f, ..
+                },
+                ValueKey::Proj {
+                    base: y, field: g, ..
+                },
+            ) if f == g => (left, right) = (*x, *y),
+            (ValueKey::Proj { .. }, _) | (_, ValueKey::Proj { .. }) => return false,
+            _ => {
+                return matches!(
+                    (rows.get(&left), rows.get(&right)),
+                    (Some(x), Some(y)) if !x.is_disjoint(y)
+                );
+            }
+        }
     }
     let mut pending = vec![(left, right)];
     let mut seen = BTreeSet::new();
@@ -833,6 +914,52 @@ fn may_alias(
 /// Fresh await result -> possible source promises. These are aliases for
 /// writes and escape only. Never use the alternatives to prove equality.
 type Rows = BTreeMap<ValueId, BTreeSet<ValueId>>;
+
+/// Value -> every value it may be, itself included.
+type Names = BTreeMap<ValueId, Rc<Values>>;
+
+/// The last result of [`Run::names`] without extra holders.
+#[derive(Default)]
+struct KeptNames {
+    /// [`Run::alias_facts`] when `names` was made.
+    facts: usize,
+    /// How many values were known not to be objects of the caller when `names` was made.
+    not_caller: usize,
+    /// Whether a holder was read from a field. `names` is empty until then.
+    needed: bool,
+    names: Rc<Names>,
+    /// `names` with every extra holder that was asked for since. An extra holder never
+    /// changes what another value may be, so one map serves all of them.
+    extended: Rc<Names>,
+}
+
+/// Values that are compared with others as one group. [`may_alias`] can only be true for
+/// two different values if one of them is a phi, or both are reads, or both are rows.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Group {
+    values: Values,
+    phis: Vec<ValueId>,
+    reads: Vec<ValueId>,
+    rows: Vec<ValueId>,
+    /// Whether one of them may be an object of the caller.
+    caller: bool,
+}
+
+/// Results of walks over the alias tables. They are dropped when a table grows.
+#[derive(Default)]
+struct KeptWalks {
+    /// [`Run::facts`] when the first of these results was made.
+    facts: usize,
+    caller: BTreeMap<ValueId, bool>,
+    /// Holder -> the values through which something put into it can be found.
+    parts: BTreeMap<ValueId, Rc<Group>>,
+    /// Value -> what [`Run::extend_reach`] adds for it.
+    next: BTreeMap<ValueId, Rc<Values>>,
+    /// The last set of shared objects, and everything that can be found through it.
+    shared: Option<(BTreeSet<ValueId>, Rc<Group>)>,
+    /// The last set of objects that may hold an unknown closure, and all their parts.
+    holders: Option<(BTreeSet<ValueId>, Rc<Group>)>,
+}
 
 /// What is known about where fresh values come from.
 #[derive(Clone, Debug, Default)]
@@ -1015,10 +1142,29 @@ struct Run<'a> {
     origins: Origins,
     /// Value -> every value that may have been put into it, across rounds.
     holds: BTreeMap<ValueId, BTreeSet<ValueId>>,
+    /// The part of `holds` that may be under any field.
+    unnamed: BTreeMap<ValueId, BTreeSet<ValueId>>,
+    /// The part of `holds` that a field write put under this field.
+    named: BTreeMap<(ValueId, Field), BTreeSet<ValueId>>,
+    kept_names: RefCell<KeptNames>,
+    kept_walks: RefCell<KeptWalks>,
+    /// The number of entries in all tables that say what a value may be or hold. The
+    /// tables only grow, so an equal number means that nothing changed.
+    facts: usize,
+    /// Whether this function allocates a closure that may change something.
+    has_closure: bool,
     /// Result of an opaque call -> every input it had. It may be one of them.
     given_back: BTreeMap<ValueId, BTreeSet<ValueId>>,
+    /// Result of a helper with a known summary, or an object that it writes to -> what the
+    /// helper could put into it. Only the search from [`State::open_inputs`] follows it.
+    made_of: BTreeMap<ValueId, BTreeSet<ValueId>>,
+    /// Results that unknown code made or was given by the call itself. What the call was
+    /// given is followed by [`Run::handed_on`], so such a result is no other object of here.
+    foreign: BTreeSet<ValueId>,
     /// The captured values of every closure that this function allocates.
     captured: BTreeMap<SemanticKey, BTreeSet<ValueId>>,
+    /// The locals that some closure of this function captures.
+    captured_locals: BTreeSet<LocalId>,
     // Loop-carried row provenance can grow after local ids stabilize.
     aliases_changed: bool,
 }
@@ -1043,6 +1189,10 @@ impl Run<'_> {
             made_closures: BTreeSet::new(),
             given_away: BTreeSet::new(),
             closure_kept: false,
+            shared: BTreeSet::new(),
+            closure_lost: false,
+            open: BTreeSet::new(),
+            open_inputs: BTreeSet::new(),
         }
     }
 
@@ -1143,7 +1293,9 @@ impl Run<'_> {
             let phi = self.interner.intern(phi_key);
             let inputs = self.phi_inputs.entry(phi).or_default();
             for (_, failure, state) in incoming {
-                self.aliases_changed |= inputs.insert(value(*failure, state));
+                let new = inputs.insert(value(*failure, state));
+                self.facts += usize::from(new);
+                self.aliases_changed |= new;
             }
             if let Some(phis) = phis.as_deref_mut() {
                 phis.push(Phi {
@@ -1215,6 +1367,19 @@ impl Run<'_> {
             .flat_map(|(_, _, state)| state.given_away.iter().copied())
             .collect();
         let closure_kept = incoming.iter().any(|(_, _, state)| state.closure_kept);
+        let shared = incoming
+            .iter()
+            .flat_map(|(_, _, state)| state.shared.iter().copied())
+            .collect();
+        let closure_lost = incoming.iter().any(|(_, _, state)| state.closure_lost);
+        let open = incoming
+            .iter()
+            .flat_map(|(_, _, state)| state.open.iter().copied())
+            .collect();
+        let open_inputs = incoming
+            .iter()
+            .flat_map(|(_, _, state)| state.open_inputs.iter().copied())
+            .collect();
         State {
             env,
             mem,
@@ -1224,6 +1389,10 @@ impl Run<'_> {
             made_closures,
             given_away,
             closure_kept,
+            shared,
+            closure_lost,
+            open,
+            open_inputs,
         }
     }
 
@@ -1238,8 +1407,67 @@ impl Run<'_> {
     }
 
     fn may_be_caller_object(&self, value: ValueId) -> bool {
-        self.origins
-            .may_be_caller_object(&self.interner.values, &self.phi_inputs, value)
+        let fresh = || {
+            self.origins
+                .may_be_caller_object(&self.interner.values, &self.phi_inputs, value)
+        };
+        let result = *self.walks().caller.entry(value).or_insert_with(fresh);
+        #[cfg(test)]
+        assert_eq!(result, fresh(), "a kept caller object is out of date");
+        result
+    }
+
+    /// The kept results, emptied if a table grew since they were made.
+    fn walks(&self) -> RefMut<'_, KeptWalks> {
+        #[cfg(test)]
+        assert_eq!(self.facts, self.alias_facts(), "a table grew unnoticed");
+        let mut walks = self.kept_walks.borrow_mut();
+        if walks.facts != self.facts {
+            *walks = KeptWalks {
+                facts: self.facts,
+                ..KeptWalks::default()
+            };
+        }
+        walks
+    }
+
+    fn group(&self, values: Values) -> Group {
+        let mut group = Group::default();
+        for value in values.iter() {
+            match &self.interner.values[value.index()] {
+                ValueKey::Phi(..) => group.phis.push(value),
+                ValueKey::Proj { .. } => group.reads.push(value),
+                _ if self.rows.contains_key(&value) => group.rows.push(value),
+                _ => {}
+            }
+            group.caller = group.caller || self.may_be_caller_object(value);
+        }
+        group.values = values;
+        group
+    }
+
+    /// Whether `value` and one of `group` may be the same object by [`may_alias`].
+    fn may_be_in(&self, value: ValueId, group: &Group) -> bool {
+        if group.values.contains(value) {
+            return true;
+        }
+        let alias = |other: ValueId| {
+            may_alias(
+                &self.interner.values,
+                &self.phi_inputs,
+                &self.rows,
+                value,
+                other,
+            )
+        };
+        match &self.interner.values[value.index()] {
+            ValueKey::Phi(..) => group.values.iter().any(alias),
+            ValueKey::Proj { .. } => group.phis.iter().chain(&group.reads).copied().any(alias),
+            _ if self.rows.contains_key(&value) => {
+                group.phis.iter().chain(&group.rows).copied().any(alias)
+            }
+            _ => group.phis.iter().copied().any(alias),
+        }
     }
 
     /// Escapes a value that is given away. Escaping a phi escapes every input, even
@@ -1433,25 +1661,178 @@ impl Run<'_> {
 
     fn hold(&mut self, holder: ValueId, values: impl IntoIterator<Item = ValueId>) {
         for value in values {
-            if value != holder {
-                self.aliases_changed |= self.holds.entry(holder).or_default().insert(value);
-            }
+            let held = self.holds.entry(holder).or_default().insert(value);
+            let new = self.unnamed.entry(holder).or_default().insert(value);
+            self.facts += usize::from(held) + usize::from(new);
+            self.aliases_changed |= new;
         }
     }
 
-    /// Unknown code can store a closure it is given in any other input, as `push` does.
-    /// Only inputs that reach a closure spread, so a call without one costs nothing.
-    fn share_closures(&mut self, state: &State, inputs: &[ValueId]) {
+    /// A write puts `value` under one field of `holder`, which may be `value` itself.
+    fn hold_field(&mut self, holder: ValueId, field: &Field, value: ValueId) {
+        let held = self.holds.entry(holder).or_default().insert(value);
+        let named = self.named.entry((holder, field.clone())).or_default();
+        let new = named.insert(value);
+        self.facts += usize::from(held) + usize::from(new);
+        self.aliases_changed |= new;
+    }
+
+    /// Unknown code can store a closure it is given in any other input, as `push` does, and
+    /// in every object that it finds through one. Only inputs that reach a closure spread,
+    /// so a call without one costs nothing. `found` is what [`Run::handed_out`] lists.
+    fn share_closures(&mut self, state: &mut State, inputs: &[ValueId], found: &BTreeSet<ValueId>) {
         let closures: Vec<ValueId> = inputs
             .iter()
             .copied()
             .filter(|&input| self.reaches_closure(state, &[input]))
             .collect();
-        for &holder in inputs {
-            // A literal holds nothing, and equal literals are one value here.
-            if !matches!(self.interner.values[holder.index()], ValueKey::Const(_)) {
-                self.hold(holder, closures.iter().copied());
+        if closures.is_empty() {
+            return;
+        }
+        // A literal holds nothing, and equal literals are one value here.
+        let is_const = |of: ValueId| matches!(self.interner.values[of.index()], ValueKey::Const(_));
+        let parts: Vec<ValueId> = found
+            .iter()
+            .copied()
+            .filter(|&part| !is_const(part) && !inputs.contains(&part))
+            .collect();
+        let holders: Vec<ValueId> = inputs.iter().copied().filter(|&of| !is_const(of)).collect();
+        // Only from this call on, unlike what an input holds.
+        state.given_closures.extend(parts);
+        for holder in holders {
+            self.hold(holder, closures.iter().copied());
+        }
+    }
+
+    /// Records what unknown code was given by a call that reached no such closure.
+    fn hand_on(&self, state: &mut State, inputs: &[ValueId]) {
+        let values = &self.interner.values;
+        state.open_inputs.extend(
+            inputs
+                .iter()
+                .filter(|input| !matches!(values[input.index()], ValueKey::Const(_))),
+        );
+    }
+
+    fn open(&self, state: &mut State, found: BTreeSet<ValueId>) {
+        // A literal holds nothing, and equal literals are one value here.
+        state.open.extend(
+            found
+                .into_iter()
+                .filter(|of| !matches!(self.interner.values[of.index()], ValueKey::Const(_))),
+        );
+    }
+
+    /// Every object that code can find through `inputs`. Running a closure is the only way
+    /// to what it captured, so a body that is known to hand out nothing ends the search.
+    /// `private` are the objects that nobody else knew. Without it, `inputs` are all that
+    /// unknown code was given, with what helpers put there, so a literal hides nothing.
+    fn handed_out(
+        &self,
+        inputs: &[ValueId],
+        private: Option<&BTreeSet<ValueId>>,
+    ) -> BTreeSet<ValueId> {
+        let mut found = BTreeSet::new();
+        let mut links = BTreeSet::new();
+        let mut pending: Vec<ValueId> = inputs.to_vec();
+        while let Some(next) = pending.pop() {
+            if found.contains(&next) || links.contains(&next) {
+                continue;
             }
+            if self.all_closures(next, |func| self.model.keeps_captures_in(func)) {
+                continue;
+            }
+            if self.all_closures(next, |func| {
+                self.model.keeps_captures_in(func) || self.model.links_captures_only(func)
+            }) {
+                links.insert(next);
+                continue;
+            }
+            found.insert(next);
+            pending.extend(self.next(next).iter());
+        }
+        // Such a body puts one captured object into another, which counts if the code can
+        // find the second. It cannot if it only knows objects that were private until now.
+        let is_new = |&of: &ValueId| {
+            private.is_some_and(|private| private.contains(&of))
+                || private.is_none() && (self.is_foreign(of) || self.is_literal(of))
+                || matches!(self.interner.values[of.index()], ValueKey::Const(_))
+        };
+        // What the code may store on the function object itself is not what it captured.
+        let captured = self.reach(
+            links
+                .iter()
+                .filter_map(|&link| self.captured.get(self.closure_body(link)?))
+                .flatten()
+                .copied(),
+        );
+        let known: BTreeSet<ValueId> = found
+            .iter()
+            .copied()
+            .filter(|of| !self.is_closure(*of))
+            .collect();
+        if !links.is_empty() && !(known.iter().all(is_new) && !self.may_be_same(&known, &captured))
+        {
+            found.extend(captured);
+        }
+        found
+    }
+
+    /// Whether `value` is such a result, or was awaited from nothing else.
+    fn is_foreign(&self, value: ValueId) -> bool {
+        self.foreign.contains(&value)
+            || self.origins.awaited.get(&value).is_some_and(|sources| {
+                !sources.is_empty() && sources.iter().all(|of| self.foreign.contains(of))
+            })
+    }
+
+    /// Whether `value` is an object or an array that this function allocates.
+    fn is_literal(&self, value: ValueId) -> bool {
+        matches!(
+            self.defined_by(value),
+            Some(Instr::Alloc {
+                kind: AllocKind::Object | AllocKind::Array(_),
+                ..
+            })
+        )
+    }
+
+    /// Like [`Run::handed_out`], and goes on from what a known helper returned or wrote to.
+    fn handed_on(&self, mut inputs: Vec<ValueId>) -> BTreeSet<ValueId> {
+        let mut left: BTreeMap<_, _> = self.made_of.iter().collect();
+        loop {
+            let found = self.handed_out(&inputs, None);
+            let known = inputs.len();
+            left.retain(|&&made, of| {
+                let hit = found.iter().any(|&next| self.may_hold_for(made, next));
+                if hit {
+                    inputs.extend(of.iter());
+                }
+                !hit
+            });
+            if inputs.len() == known {
+                return found;
+            }
+        }
+    }
+
+    /// Whether `value` is a closure, and `holds` is true for it and for every other closure
+    /// that can be found through it. A read or a write in its body may run any of them.
+    fn all_closures(&self, value: ValueId, holds: impl Fn(&SemanticKey) -> bool) -> bool {
+        self.closure_body(value).is_some_and(&holds)
+            && self.reach([value]).iter().all(|&found| {
+                !self.is_closure(found) || self.closure_body(found).is_some_and(&holds)
+            })
+    }
+
+    /// The function of a closure that this function allocates.
+    fn closure_body(&self, value: ValueId) -> Option<&SemanticKey> {
+        match self.defined_by(value) {
+            Some(Instr::Alloc {
+                kind: AllocKind::Closure { func, .. },
+                ..
+            }) => Some(func),
+            _ => None,
         }
     }
 
@@ -1495,13 +1876,21 @@ impl Run<'_> {
     /// Whether code that gets one of `inputs` can run a closure that may change
     /// something. Follows what each value may be and may hold.
     fn reaches_closure(&self, state: &State, inputs: &[ValueId]) -> bool {
-        let values = &self.interner.values;
-        let mut seen = BTreeSet::new();
-        let mut pending = inputs.to_vec();
-        while let Some(next) = pending.pop() {
-            if !seen.insert(next) {
-                continue;
+        let mut holders = state.given_closures.clone();
+        if state.closure_kept {
+            holders.extend(&state.open);
+            if !state.open_inputs.is_empty() {
+                let inputs: Vec<ValueId> = state.open_inputs.iter().copied().collect();
+                holders.extend(self.handed_on(inputs));
             }
+        }
+        if !self.has_closure && state.made_closures.is_empty() && holders.is_empty() {
+            return false;
+        }
+        let holders = self.all_parts(holders);
+        let values = &self.interner.values;
+        let mut walk = Walk::new(inputs.iter().copied());
+        while let Some(next) = walk.pop() {
             if let ValueKey::Def(at) = &values[next.index()]
                 && let Instr::Alloc {
                     kind: AllocKind::Closure { func, .. },
@@ -1511,10 +1900,7 @@ impl Run<'_> {
             {
                 return true;
             }
-            if state
-                .given_closures
-                .iter()
-                .any(|&holder| self.may_hold_for(holder, next))
+            if self.may_be_part(next, &holders)
                 || state
                     .made_closures
                     .iter()
@@ -1522,40 +1908,57 @@ impl Run<'_> {
             {
                 return true;
             }
-            self.extend_reach(next, &mut pending);
+            walk.push_all(&self.next(next));
         }
         false
     }
 
-    /// Adds what `value` may be, and what may have been put into it.
-    fn extend_reach(&self, value: ValueId, pending: &mut Vec<ValueId>) {
+    /// What `value` may be, and what may have been put into it.
+    fn next(&self, value: ValueId) -> Rc<Values> {
+        let kept = self.walks().next.get(&value).cloned();
+        if let Some(next) = kept {
+            #[cfg(test)]
+            assert_eq!(*next, self.next_values(value), "a kept walk is out of date");
+            return next;
+        }
+        let next = Rc::new(self.next_values(value));
+        self.walks().next.insert(value, Rc::clone(&next));
+        next
+    }
+
+    fn next_values(&self, value: ValueId) -> Values {
+        let mut next = BTreeSet::new();
         match &self.interner.values[value.index()] {
             ValueKey::Def(_) => {
-                pending.extend(self.origins.awaited.get(&value).into_iter().flatten());
+                next.extend(self.origins.awaited.get(&value).into_iter().flatten());
             }
-            ValueKey::Proj { base, .. } => pending.push(*base),
+            ValueKey::Proj { base, .. } => {
+                next.insert(*base);
+            }
             ValueKey::Phi(..) => {
-                pending.extend(self.phi_inputs.get(&value).into_iter().flatten());
+                next.extend(self.phi_inputs.get(&value).into_iter().flatten());
             }
             _ => {}
         }
         for (&holder, held) in &self.holds {
             if self.may_hold_for(holder, value) {
-                pending.extend(held);
+                next.extend(held);
             }
         }
+        next.into_iter().collect()
     }
 
     /// Every value that can be found through `inputs`, including themselves.
     fn reach(&self, inputs: impl IntoIterator<Item = ValueId>) -> BTreeSet<ValueId> {
-        let mut seen = BTreeSet::new();
-        let mut pending: Vec<ValueId> = inputs.into_iter().collect();
-        while let Some(next) = pending.pop() {
-            if seen.insert(next) {
-                self.extend_reach(next, &mut pending);
-            }
+        self.reach_values(inputs).iter().collect()
+    }
+
+    fn reach_values(&self, inputs: impl IntoIterator<Item = ValueId>) -> Values {
+        let mut walk = Walk::new(inputs);
+        while let Some(next) = walk.pop() {
+            walk.push_all(&self.next(next));
         }
-        seen
+        walk.seen
     }
 
     /// Whether an object that an earlier call may have kept can be found through `value`.
@@ -1600,6 +2003,203 @@ impl Run<'_> {
         );
     }
 
+    /// Records objects for which other code may know a name from now on.
+    fn share(&self, state: &mut State, inputs: &[ValueId]) {
+        let values = &self.interner.values;
+        state.shared.extend(
+            inputs
+                .iter()
+                .filter(|input| !matches!(values[input.index()], ValueKey::Const(_))),
+        );
+    }
+
+    /// The objects that can be found through `inputs`, are allocated here and that no other
+    /// code knows.
+    fn new_objects(&self, state: &State, inputs: &[ValueId]) -> BTreeSet<ValueId> {
+        let mut found = self.reach(inputs.iter().copied());
+        found.retain(|&of| {
+            matches!(
+                self.defined_by(of),
+                Some(Instr::Alloc {
+                    kind: AllocKind::Object | AllocKind::Array(_),
+                    ..
+                })
+            ) && self.is_private(state, of)
+        });
+        found
+    }
+
+    /// Whether every name of `holder` is known here: it is an object that this function
+    /// allocates, or a parameter, and nothing that other code knows leads to it. A read, the
+    /// result of a call and an awaited value are never private.
+    fn is_private(&self, state: &State, holder: ValueId) -> bool {
+        let mut seen = BTreeSet::new();
+        let mut pending = vec![holder];
+        while let Some(next) = pending.pop() {
+            if !seen.insert(next) {
+                continue;
+            }
+            match &self.interner.values[next.index()] {
+                ValueKey::Param(_) | ValueKey::Const(_) => {}
+                ValueKey::Phi(..) => {
+                    pending.extend(self.phi_inputs.get(&next).into_iter().flatten());
+                }
+                ValueKey::Def(_)
+                    if matches!(
+                        self.defined_by(next),
+                        Some(Instr::Alloc {
+                            kind: AllocKind::Object | AllocKind::Array(_),
+                            ..
+                        })
+                    ) => {}
+                _ => return false,
+            }
+        }
+        let shared = self.shared_objects(state);
+        let caller = || seen.iter().any(|&value| self.may_be_caller_object(value));
+        !(seen.iter().any(|&value| self.may_be_in(value, &shared)) || shared.caller && caller())
+    }
+
+    /// Everything that can be found through the shared objects.
+    fn shared_objects(&self, state: &State) -> Rc<Group> {
+        let fresh = || self.group(self.reach_values(state.shared.iter().copied()));
+        let kept = match &self.walks().shared {
+            Some((of, group)) if *of == state.shared => Some(Rc::clone(group)),
+            _ => None,
+        };
+        if let Some(group) = kept {
+            #[cfg(test)]
+            assert_eq!(*group, fresh(), "the kept shared objects are out of date");
+            return group;
+        }
+        let group = Rc::new(fresh());
+        self.walks().shared = Some((state.shared.clone(), Rc::clone(&group)));
+        group
+    }
+
+    /// Whether a write of `field`, or of any field, may run a function that `holder` got
+    /// earlier. An accessor of a literal is stored like a function under its name.
+    fn may_have_setter(&self, holder: ValueId, field: Option<&Field>, values: &[ValueId]) -> bool {
+        let objects = self.names([holder]);
+        let objects = objects.get(&holder).cloned().unwrap_or_default();
+        let objects: BTreeSet<ValueId> = objects.iter().chain([holder]).collect();
+        self.named.iter().any(|((of, name), held)| {
+            field.is_none_or(|field| field == name)
+                && held.iter().any(|value| {
+                    !values.contains(value)
+                        && matches!(
+                            self.defined_by(*value),
+                            Some(Instr::Alloc {
+                                kind: AllocKind::Closure { func, .. },
+                                ..
+                            }) if !self.model.is_inert(func)
+                        )
+                })
+                && self.may_be_same(&objects, &BTreeSet::from([*of]))
+        })
+    }
+
+    /// Follows a store of `values` into `holder`. A closure is only followed exactly while
+    /// every object that it can be found through is private.
+    fn follow_store(
+        &self,
+        state: &mut State,
+        holder: ValueId,
+        field: Option<&Field>,
+        values: &[ValueId],
+    ) {
+        if state.closure_lost
+            || self.is_private(state, holder) && !self.may_have_setter(holder, field, values)
+        {
+            return;
+        }
+        state.closure_lost = self.reaches_closure(state, values);
+        self.share(state, values);
+    }
+
+    /// Whether the body of a function of this file is known to store nothing. What it throws
+    /// is not in its result, so a body that may throw does not count.
+    fn stores_nothing(&self, func: &SemanticKey) -> bool {
+        self.model
+            .summary(&Callee::Local(func.clone()))
+            .is_some_and(|summary| {
+                !summary.is_unknown()
+                    && !summary.clobbers_escaped
+                    && !summary.may_throw
+                    && summary.writes.is_empty()
+                    && summary.escapes.is_empty()
+                    && !summary.gives_closure
+            })
+    }
+
+    /// What a function of this file captured, if this function allocates it.
+    fn captured_by(&self, callee: &Callee) -> Option<&BTreeSet<ValueId>> {
+        match callee {
+            Callee::Local(key) => self.captured.get(key),
+            _ => None,
+        }
+    }
+
+    /// Whether the function is known to allocate no closure that may change something. What
+    /// it stores or returns then comes from its arguments and from what it captured.
+    fn has_no_own_closure(&self, func: &SemanticKey) -> bool {
+        self.model.gives_no_closure(func) || self.model.only_passes_on(func)
+    }
+
+    /// Whether the call may run a function of this file that puts a closure into an object
+    /// other than its own new result.
+    fn loses_closure(
+        &self,
+        callee: &Callee,
+        inputs: &[ValueId],
+        gives_closure: bool,
+        runs_closure: bool,
+    ) -> bool {
+        let summary = self.model.summary(callee);
+        let only_in_result = summary.is_some_and(|summary| {
+            !summary.is_unknown()
+                && !summary.clobbers_escaped
+                && !summary.keeps_closure
+                && summary.writes.is_empty()
+        });
+        let own = !matches!(callee, Callee::Local(key) if self.has_no_own_closure(key));
+        if gives_closure && own && !only_in_result {
+            return true;
+        }
+        if !runs_closure {
+            return false;
+        }
+        // A helper that is given a closure can store it in whatever else it can reach.
+        let holder = |&input: &ValueId| {
+            !matches!(self.interner.values[input.index()], ValueKey::Const(_))
+                && !self.is_closure(input)
+        };
+        let stores = match callee {
+            Callee::Local(key) => {
+                !self.stores_nothing(key)
+                    && (inputs.iter().any(holder)
+                        || self
+                            .captured_by(callee)
+                            .is_some_and(|captured| captured.iter().any(holder)))
+            }
+            Callee::Import { .. } => summary.is_some() && inputs.iter().any(holder),
+            _ => false,
+        };
+        // A callback may itself put a closure somewhere.
+        stores
+            || self.reach(inputs.iter().copied()).iter().any(|&value| {
+                matches!(
+                    self.defined_by(value),
+                    Some(Instr::Alloc {
+                        kind: AllocKind::Closure { func, .. },
+                        ..
+                    }) if !self.model.is_inert(func)
+                        && !self.has_no_own_closure(func)
+                        && !self.model.allocates_no_closure(func)
+                )
+            })
+    }
+
     /// Whether an earlier call may have kept a closure that may change something. It may
     /// also have kept an object into which such a closure was put only afterwards.
     fn closure_is_kept(&self, state: &State) -> bool {
@@ -1607,30 +2207,351 @@ impl Run<'_> {
         state.closure_kept || self.reaches_closure(state, &given)
     }
 
-    /// Whether something put into `holder` can be found through `value`: `holder` may be
-    /// `value` or a part of it, or both may be objects of the caller. The result of an
-    /// opaque call may be any input of that call.
-    fn may_hold_for(&self, holder: ValueId, value: ValueId) -> bool {
-        let value_may_be_caller = self.may_be_caller_object(value);
+    /// What each read on the way to a holder may return: anything that was put into an
+    /// object its base may be. `extra` are holders that are not in `holds`. Empty when no
+    /// holder is such a read.
+    fn names(&self, extra: impl IntoIterator<Item = ValueId>) -> Rc<Names> {
+        let mut kept = self.kept_names.borrow_mut();
+        let facts = self.facts;
+        let extra: Vec<ValueId> = extra.into_iter().collect();
+        let grown = kept.facts != facts;
+        kept.facts = facts;
+        let needed = kept.needed
+            || self.has_read(&self.on_the_way(&kept.names, extra.iter().copied()))
+            || grown && self.has_read(&self.on_the_way(&Names::new(), self.holds.keys().copied()));
+        if !needed {
+            return Rc::default();
+        }
+        if grown || !kept.needed {
+            // The tables only grow, so what was found before still holds. Only a value that
+            // is now known not to be an object of the caller can turn a yes into a no.
+            let not_caller = self.origins.not_caller.len();
+            let mut names = if kept.not_caller == not_caller {
+                Names::clone(&kept.names)
+            } else {
+                Names::new()
+            };
+            kept.not_caller = not_caller;
+            let held = self
+                .holds
+                .iter()
+                .flat_map(|(&of, held)| held.iter().copied().chain([of]));
+            let values = self.on_the_way(&Names::new(), held);
+            self.settle(&mut names, &values);
+            kept.names = Rc::new(names);
+            kept.extended = Rc::clone(&kept.names);
+            kept.needed = true;
+        }
+        #[cfg(test)]
+        {
+            let held = self
+                .holds
+                .iter()
+                .flat_map(|(&of, held)| held.iter().copied().chain([of]));
+            let mut fresh = Names::new();
+            self.settle(&mut fresh, &self.on_the_way(&Names::new(), held));
+            assert_eq!(*kept.names, fresh, "kept names are out of date");
+        }
+        // Nothing in `holds` is reached through an extra holder, so only these are new.
+        let new = self.on_the_way(&kept.extended, extra.iter().copied());
+        if !new.is_empty() {
+            self.settle(Rc::make_mut(&mut kept.extended), &new);
+        }
+        #[cfg(test)]
+        {
+            let new = self.on_the_way(&kept.names, extra);
+            let mut fresh = Names::clone(&kept.names);
+            self.settle(&mut fresh, &new);
+            for value in &new {
+                assert_eq!(
+                    kept.extended[value], fresh[value],
+                    "an extra holder differs"
+                );
+            }
+        }
+        Rc::clone(&kept.extended)
+    }
+
+    /// [`Run::facts`], counted again.
+    #[cfg(test)]
+    fn alias_facts(&self) -> usize {
+        let size = |sets: &BTreeMap<ValueId, BTreeSet<ValueId>>| -> usize {
+            sets.values().map(BTreeSet::len).sum()
+        };
+        [
+            &self.holds,
+            &self.unnamed,
+            &self.given_back,
+            &self.phi_inputs,
+            &self.rows,
+            &self.origins.awaited,
+        ]
+        .map(size)
+        .iter()
+        .sum::<usize>()
+            + self.named.values().map(BTreeSet::len).sum::<usize>()
+            + self.origins.not_caller.len()
+    }
+
+    /// Adds `values` to `names` and follows what each of them may be until nothing is new.
+    /// Every other value that is met has to be in `names` already.
+    fn settle(&self, names: &mut Names, values: &BTreeSet<ValueId>) {
+        for &value in values {
+            Rc::make_mut(names.entry(value).or_default()).insert(value);
+        }
+        let mut by_field: BTreeMap<&Field, Vec<(ValueId, &BTreeSet<ValueId>)>> = BTreeMap::new();
+        for ((holder, field), held) in &self.named {
+            by_field.entry(field).or_default().push((*holder, held));
+        }
+        let unnamed: Vec<_> = self.unnamed.iter().map(|(&of, held)| (of, held)).collect();
+        // Base and holder -> whether they may be the same object, and how much was known
+        // of both when that was found. What is known only grows, so a yes stays.
+        let mut same: BTreeMap<(ValueId, ValueId), (usize, usize, bool)> = BTreeMap::new();
+        let mut groups: BTreeMap<ValueId, Group> = BTreeMap::new();
+        // Base and field, or no field for what may be under any -> what a read of it may
+        // return, and the pass that found it. A pass may use what an earlier value of the
+        // same pass changed only partly, because the last pass has to change nothing.
+        let mut read: BTreeMap<(ValueId, Option<&Field>), (usize, Values)> = BTreeMap::new();
+        for pass in 0.. {
+            let mut changed = false;
+            for &value in values {
+                let mut more = Values::clone(&names[&value]);
+                let known = more.len();
+                for sources in self.sources(value) {
+                    sources.iter().for_each(|source| more.join(&names[source]));
+                }
+                if let ValueKey::Proj { base, field, .. } = &self.interner.values[value.index()] {
+                    let named = by_field.get(field).map(|held| (Some(field), held));
+                    for (field, holders) in [(None, &unnamed)].into_iter().chain(named) {
+                        let (at, found) = read
+                            .entry((*base, field))
+                            .or_insert((usize::MAX, Values::default()));
+                        if *at != pass {
+                            *at = pass;
+                            for &(holder, held) in holders {
+                                if self.may_name(names, *base, holder, &mut same, &mut groups) {
+                                    held.iter().for_each(|held| found.join(&names[held]));
+                                }
+                            }
+                        }
+                        more.join(found);
+                    }
+                }
+                if more.len() > known {
+                    changed = true;
+                    names.insert(value, Rc::new(more));
+                }
+            }
+            if !changed {
+                return;
+            }
+        }
+    }
+
+    /// Whether `base` and `holder` may be the same object by what `names` lists so far.
+    fn may_name(
+        &self,
+        names: &Names,
+        base: ValueId,
+        holder: ValueId,
+        same: &mut BTreeMap<(ValueId, ValueId), (usize, usize, bool)>,
+        groups: &mut BTreeMap<ValueId, Group>,
+    ) -> bool {
+        let (left, right) = (&names[&base], &names[&holder]);
+        if let Some(&(l, r, hit)) = same.get(&(base, holder))
+            && (hit || (l, r) == (left.len(), right.len()))
+        {
+            return hit;
+        }
+        let group = groups.entry(holder).or_default();
+        if group.values.len() != right.len() {
+            *group = self.group(Values::clone(right));
+        }
+        let hit = left.iter().any(|value| {
+            self.may_be_in(value, group) || group.caller && self.may_be_caller_object(value)
+        });
+        same.insert((base, holder), (left.len(), right.len(), hit));
+        hit
+    }
+
+    fn has_read(&self, values: &BTreeSet<ValueId>) -> bool {
+        values
+            .iter()
+            .any(|value| matches!(self.interner.values[value.index()], ValueKey::Proj { .. }))
+    }
+
+    /// Whether `value` may be an object that [`Run::names`] does not list, because it was
+    /// read from the result of a helper with a known summary, by a getter, or from an
+    /// object whose prototype was set. The result of an unknown call is listed.
+    fn may_be_unnamed(&self, value: ValueId) -> bool {
+        if !self.has_read(&self.on_the_way(&Names::new(), [value])) {
+            return false;
+        }
+        let names = self.names([value]);
         let mut seen = BTreeSet::new();
-        let mut pending = vec![holder];
+        let mut pending = vec![value];
         while let Some(next) = pending.pop() {
             if !seen.insert(next) {
                 continue;
             }
-            if value_may_be_caller && self.may_be_caller_object(next)
-                || self.may_be_part_of(next, value)
-            {
+            pending.extend(self.sources(next).flatten());
+            let ValueKey::Proj { base, field, .. } = &self.interner.values[next.index()] else {
+                continue;
+            };
+            pending.push(*base);
+            if names[base].iter().any(|of| self.is_helper_result(of)) {
                 return true;
+            }
+            for ((holder, name), held) in &self.named {
+                let hides = name.as_str() == "__proto__"
+                    || name == field && held.iter().any(|&value| self.is_closure(value));
+                if hides
+                    && self.may_be_same(
+                        &names[base].iter().collect(),
+                        &names[holder].iter().collect(),
+                    )
+                {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// Whether `value` is the result of a call that is neither unknown nor a loader.
+    fn is_helper_result(&self, value: ValueId) -> bool {
+        matches!(self.defined_by(value), Some(Instr::Call { callee, .. })
+            if !self.given_back.contains_key(&value) && !self.model.returns_row(callee))
+    }
+
+    fn is_closure(&self, value: ValueId) -> bool {
+        matches!(
+            self.defined_by(value),
+            Some(Instr::Alloc {
+                kind: AllocKind::Closure { .. },
+                ..
+            })
+        )
+    }
+
+    fn defined_by(&self, value: ValueId) -> Option<&Instr> {
+        let ValueKey::Def(at) = &self.interner.values[value.index()] else {
+            return None;
+        };
+        Some(&self.function.blocks()[at.block.index()].instrs()[at.index as usize])
+    }
+
+    /// `values` with everything they are read from or may be, up to what `known` lists.
+    fn on_the_way(
+        &self,
+        known: &Names,
+        values: impl IntoIterator<Item = ValueId>,
+    ) -> BTreeSet<ValueId> {
+        let mut found = BTreeSet::new();
+        let mut pending: Vec<ValueId> = values.into_iter().collect();
+        while let Some(next) = pending.pop() {
+            if known.contains_key(&next) || !found.insert(next) {
+                continue;
             }
             if let ValueKey::Proj { base, .. } = &self.interner.values[next.index()] {
                 pending.push(*base);
             }
-            for sources in [&self.given_back, &self.phi_inputs, &self.origins.awaited] {
-                pending.extend(sources.get(&next).into_iter().flatten());
-            }
+            pending.extend(self.sources(next).flatten());
         }
-        false
+        found
+    }
+
+    /// The other values that `value` may be without a read.
+    fn sources(&self, value: ValueId) -> impl Iterator<Item = &BTreeSet<ValueId>> {
+        [&self.given_back, &self.phi_inputs, &self.origins.awaited]
+            .into_iter()
+            .filter_map(move |sources| sources.get(&value))
+    }
+
+    /// Whether one of `left` and one of `right` may be the same object.
+    fn may_be_same(&self, left: &BTreeSet<ValueId>, right: &BTreeSet<ValueId>) -> bool {
+        let values = &self.interner.values;
+        let caller = |of: &BTreeSet<ValueId>| of.iter().any(|&v| self.may_be_caller_object(v));
+        left.iter().any(|&a| {
+            right
+                .iter()
+                .any(|&b| may_alias(values, &self.phi_inputs, &self.rows, a, b))
+        }) || caller(left) && caller(right)
+    }
+
+    /// Whether something put into `holder` can be found through `value`: `holder` may be
+    /// `value` or a part of it, or both may be objects of the caller. The result of an
+    /// opaque call may be any input of that call.
+    fn may_hold_for(&self, holder: ValueId, value: ValueId) -> bool {
+        self.may_be_part(value, &self.parts(holder))
+    }
+
+    fn may_be_part(&self, value: ValueId, parts: &Group) -> bool {
+        self.may_be_in(value, parts) || parts.caller && self.may_be_caller_object(value)
+    }
+
+    /// [`Run::parts`] of all `holders` together.
+    fn all_parts(&self, holders: BTreeSet<ValueId>) -> Rc<Group> {
+        let fresh = || {
+            let mut all = Values::default();
+            for &holder in &holders {
+                all.join(&self.parts(holder).values);
+            }
+            self.group(all)
+        };
+        let kept = match &self.walks().holders {
+            Some((of, group)) if *of == holders => Some(Rc::clone(group)),
+            _ => None,
+        };
+        if let Some(group) = kept {
+            #[cfg(test)]
+            assert_eq!(*group, fresh(), "the kept holders are out of date");
+            return group;
+        }
+        let group = Rc::new(fresh());
+        self.walks().holders = Some((holders, Rc::clone(&group)));
+        group
+    }
+
+    /// Everything that `holder` may be or be a part of. It does not depend on the value
+    /// that is looked for, so it is kept for each holder.
+    fn parts(&self, holder: ValueId) -> Rc<Group> {
+        let fresh = || {
+            let names = self.names([holder]);
+            let mut seen = Values::default();
+            let mut pending = vec![holder];
+            while let Some(next) = pending.pop() {
+                if !seen.insert(next) {
+                    continue;
+                }
+                if let ValueKey::Proj { base, .. } = &self.interner.values[next.index()] {
+                    pending.push(*base);
+                }
+                let Some(names) = names.get(&next) else {
+                    pending.extend(self.sources(next).flatten());
+                    continue;
+                };
+                // What is listed includes what each of these values may be, so only the
+                // objects that they are read from can be new.
+                for name in names.iter() {
+                    if seen.insert(name)
+                        && let ValueKey::Proj { base, .. } = &self.interner.values[name.index()]
+                    {
+                        pending.push(*base);
+                    }
+                }
+            }
+            self.group(seen)
+        };
+        let kept = self.walks().parts.get(&holder).cloned();
+        if let Some(parts) = kept {
+            #[cfg(test)]
+            assert_eq!(*parts, fresh(), "the kept parts are out of date");
+            return parts;
+        }
+        let parts = Rc::new(fresh());
+        self.walks().parts.insert(holder, Rc::clone(&parts));
+        parts
     }
 
     /// Whether `holder` may be `value` or a part of it.
@@ -1779,7 +2700,9 @@ impl Run<'_> {
                     &self.function.blocks()[at.block.index()].instrs()[at.index as usize]
                 && self.model.returns_row(callee)
             {
-                self.aliases_changed |= self.rows.entry(result).or_default().insert(id);
+                let new = self.rows.entry(result).or_default().insert(id);
+                self.facts += usize::from(new);
+                self.aliases_changed |= new;
             }
         }
     }
@@ -1826,6 +2749,13 @@ impl Run<'_> {
                 for arg in args {
                     inputs.push(self.operand(state, arg));
                 }
+                // A sink or a loader may keep an argument that the policy gives no meaning.
+                let extra: Vec<ValueId> = inputs[inputs.len() - args.len()..]
+                    .iter()
+                    .enumerate()
+                    .filter(|&(index, _)| self.model.keeps_argument(callee, index))
+                    .map(|(_, &input)| input)
+                    .collect();
                 let result = self.interner.intern(fresh);
                 // A helper that only passes a call on is judged like that call. The call
                 // is also given what the helper captured, so these values are inputs too.
@@ -1842,7 +2772,15 @@ impl Run<'_> {
                 };
                 let passes_on = passed_on.is_some();
                 inputs.extend(passed_on.into_iter().flatten());
-                let runs_closure = self.reaches_closure(state, &inputs);
+                let reached = self.reaches_closure(state, &inputs);
+                // A closure in an object without a name may be in any object that is given.
+                let gives_object = inputs
+                    .iter()
+                    .chain(self.captured_by(callee).into_iter().flatten())
+                    .any(|input| {
+                        !matches!(self.interner.values[input.index()], ValueKey::Const(_))
+                    });
+                let runs_closure = reached || state.closure_lost && gives_object;
                 // A helper of this file without a summary counts too, unless its body is
                 // known to allocate no such closure or the policy says what it does.
                 let (gives_closure, keeps_closure, result_kept) =
@@ -1860,12 +2798,41 @@ impl Run<'_> {
                         // Unknown code may still hold the object that it returns.
                         _ => (false, false, effect == CallEffect::Opaque),
                     };
+                let private = if reached {
+                    self.new_objects(state, &inputs)
+                } else {
+                    BTreeSet::new()
+                };
+                self.share(state, &inputs);
+                state.closure_lost |= self.loses_closure(callee, &inputs, gives_closure, reached);
+                // A helper that runs unknown code may give it whatever the helper can reach.
+                let hands_on = match (callee, self.model.summary(callee)) {
+                    (Callee::Local(_) | Callee::Import { .. }, Some(summary)) => {
+                        summary.is_unknown() || summary.clobbers_escaped
+                    }
+                    (Callee::Local(_), None) => effect == CallEffect::Opaque,
+                    _ => false,
+                } || matches!(callee, Callee::Local(key) if self.model.gives_extra(key));
+                if hands_on && !matches!(callee, Callee::Local(key) if self.model.is_inert(key)) {
+                    self.hand_on(state, &inputs);
+                    if let Some(captured) = self.captured_by(callee) {
+                        let captured: Vec<ValueId> = captured.iter().copied().collect();
+                        self.hand_on(state, &captured);
+                    }
+                }
+                self.hand_on(state, &extra);
                 let had_kept = self.closure_is_kept(state);
                 if !matches!(callee, Callee::Local(key) if self.model.is_inert(key)) {
                     self.give_away(state, &inputs);
                     // Counts from the next call on, like a closure that this one kept.
                     if result_kept {
+                        self.hand_on(state, &[result]);
                         self.give_away(state, &[result]);
+                        // What a local helper captured is not in the inputs, so its result
+                        // may be such an object.
+                        if self.captured_by(callee).is_none_or(BTreeSet::is_empty) {
+                            self.aliases_changed |= self.foreign.insert(result);
+                        }
                     }
                     state.closure_kept |= keeps_closure;
                 }
@@ -1889,13 +2856,38 @@ impl Run<'_> {
                     }
                     _ => None,
                 };
+                if applied.is_some()
+                    && let Some(summary) = self.model.summary(callee)
+                {
+                    let made = summary
+                        .writes
+                        .iter()
+                        .filter_map(|(root, _)| inputs.get(root.param()? as usize).copied())
+                        .chain([result]);
+                    let made: BTreeSet<ValueId> = made.collect();
+                    let captured = self.captured_by(callee).into_iter().flatten();
+                    let of: BTreeSet<ValueId> = inputs
+                        .iter()
+                        .chain(captured)
+                        .copied()
+                        .filter(|of| {
+                            !matches!(self.interner.values[of.index()], ValueKey::Const(_))
+                        })
+                        .collect();
+                    for made in made {
+                        let known = self.made_of.entry(made).or_default();
+                        for &of in &of {
+                            self.aliases_changed |= known.insert(of);
+                        }
+                    }
+                }
                 // A guard may return an object it was given. A loader returns a
                 // row, and an opaque result is escaped already.
                 if applied == Some(false)
                     || applied.is_none()
                         && (effect == CallEffect::Opaque || self.model.returns_row(callee))
                 {
-                    self.origins.not_caller.insert(result);
+                    self.facts += usize::from(self.origins.not_caller.insert(result));
                 }
                 if let Some(result_escapes) = applied {
                     escape_result = result_escapes;
@@ -1904,12 +2896,24 @@ impl Run<'_> {
                     for &input in &inputs {
                         self.escape(state, input, &mut effects.escaped);
                     }
-                    self.share_closures(state, &inputs);
+                    let found = if reached {
+                        self.handed_out(&inputs, Some(&private))
+                    } else {
+                        BTreeSet::new()
+                    };
+                    self.share_closures(state, &inputs, &found);
+                    if reached {
+                        self.open(state, found);
+                    } else {
+                        self.hand_on(state, &inputs);
+                    }
                     for &input in &inputs {
                         // A literal holds nothing, and equal literals are one value here.
                         if !matches!(self.interner.values[input.index()], ValueKey::Const(_)) {
                             let returned = self.given_back.entry(result).or_default();
-                            self.aliases_changed |= returned.insert(input);
+                            let new = returned.insert(input);
+                            self.facts += usize::from(new);
+                            self.aliases_changed |= new;
                         }
                     }
                     self.hold(result, inputs);
@@ -1924,7 +2928,7 @@ impl Run<'_> {
             }
             Instr::IsNullish { .. } => {
                 let result = self.interner.intern(fresh);
-                self.origins.not_caller.insert(result);
+                self.facts += usize::from(self.origins.not_caller.insert(result));
                 Some(result)
             }
             Instr::Await { src, .. } => {
@@ -1934,7 +2938,9 @@ impl Run<'_> {
                 let result = self.interner.intern(fresh);
                 self.record_row(result, source);
                 let sources = self.origins.awaited.entry(result).or_default();
-                self.aliases_changed |= sources.insert(source);
+                let new = sources.insert(source);
+                self.facts += usize::from(new);
+                self.aliases_changed |= new;
                 // A result that may be a caller object follows its source by itself.
                 escape_result = self.is_held(state, source);
                 Some(result)
@@ -1944,7 +2950,16 @@ impl Run<'_> {
                 let base = self.operand(state, obj);
                 let stored = self.operand(state, val);
                 self.heap_write(state, base, field, at, &mut effects);
-                self.hold(base, [stored]);
+                self.follow_store(state, base, Some(field), &[stored]);
+                self.hold_field(base, field, stored);
+                if state.open.iter().any(|&of| self.may_hold_for(of, base)) {
+                    let open = self.handed_out(&[stored], Some(&BTreeSet::new()));
+                    self.open(state, open);
+                }
+                // Whatever is put into an unknown object may be found by any later call.
+                if self.may_be_unnamed(base) {
+                    self.give_away(state, &[stored]);
+                }
                 self.escape(state, stored, &mut effects.escaped);
                 None
             }
@@ -1968,10 +2983,13 @@ impl Run<'_> {
                     for &input in &inputs {
                         self.aliases_changed |= captured.insert(input);
                     }
+                    // The body may return what it captured, or put it into any other object.
+                    state.closure_lost |= self.reaches_closure(state, &inputs);
+                    self.share(state, &inputs);
                 }
                 let result = self.interner.intern(fresh);
                 self.hold(result, inputs);
-                self.origins.not_caller.insert(result);
+                self.facts += usize::from(self.origins.not_caller.insert(result));
                 Some(result)
             }
             Instr::Unsupported {
@@ -2009,8 +3027,19 @@ impl Run<'_> {
                 }
                 // Such a construct may be a call, as `new` is.
                 if !own_only && *reason != UnsupportedReason::Operator {
+                    if let Some((&first, rest)) = inputs.split_first() {
+                        self.follow_store(state, first, None, rest);
+                    }
                     state.closure_kept |= self.reaches_closure(state, &inputs);
+                    self.hand_on(state, &inputs);
                     self.give_away(state, &inputs);
+                    self.share(state, &inputs);
+                }
+                // An element that is taken out may be the same object again for unknown code.
+                if own_only && let (Some(_), Some(&first)) = (dst, inputs.first()) {
+                    let element = self.interner.intern(fresh.clone());
+                    let known = self.made_of.entry(first).or_default();
+                    self.aliases_changed |= known.insert(element);
                 }
                 // A computed write or a spread into an object puts the other operands
                 // into the first.
@@ -2028,9 +3057,12 @@ impl Run<'_> {
                         // The operands keep the full rule, but a primitive
                         // result is no object, so not one of the caller's.
                         if *reason == UnsupportedReason::Operator {
-                            self.origins.not_caller.insert(result);
+                            self.facts += usize::from(self.origins.not_caller.insert(result));
                         }
                         self.mark_escaped(state, result, &mut effects.escaped);
+                        if !own_only && *reason != UnsupportedReason::Operator {
+                            self.hand_on(state, &[result]);
+                        }
                         // Like the result of an unknown call. A captured read runs no code.
                         if !own_only
                             && !matches!(
@@ -2057,6 +3089,10 @@ impl Run<'_> {
                 self.mark_escaped(state, value, &mut effects.escaped);
             }
             state.env[dst.index()] = value;
+            // A closure that exists already may read what the name gets only now.
+            if self.captured_locals.contains(&dst) {
+                self.share(state, &[value]);
+            }
             effects.def = Some(value);
         } else if split && unwind.is_none() {
             // A result-less unsupported construct fails after its input
@@ -2128,6 +3164,10 @@ impl Run<'_> {
                 made_closures: state.made_closures.clone(),
                 given_away: state.given_away.clone(),
                 closure_kept: state.closure_kept,
+                shared: state.shared.clone(),
+                closure_lost: state.closure_lost,
+                open: state.open.clone(),
+                open_inputs: state.open_inputs.clone(),
             },
         }
     }
@@ -2142,6 +3182,21 @@ fn agree(epochs: impl Iterator<Item = Epoch>, joined: Epoch) -> Epoch {
         (0, _) => Epoch::Entry,
         _ => joined,
     }
+}
+
+/// The locals that some closure of `function` captures.
+fn captured_locals(function: &FunctionIr) -> BTreeSet<LocalId> {
+    let instrs = function.blocks().iter().flat_map(|block| block.instrs());
+    instrs
+        .filter_map(|instr| match instr {
+            Instr::Alloc {
+                kind: AllocKind::Closure { captures, .. },
+                ..
+            } => Some(captures.iter().copied()),
+            _ => None,
+        })
+        .flatten()
+        .collect()
 }
 
 /// `name#k` / `%t#k` labels for every reachable definition: `k` counts definitions of the

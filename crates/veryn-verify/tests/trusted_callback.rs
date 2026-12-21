@@ -58,12 +58,20 @@ function pass(cb) { query("INSERT INTO log(x) VALUES ($1)", [1], cb); }
 function build(ws, other) { query("INSERT INTO log(x) VALUES ($1)", [1], () => { ws.id = other; }); }
 function make(ws, other) { return () => { ws.id = other; }; }
 function makeRead(ws) { return () => ws.id; }
+function hand(r) { mystery(r); }
+function put(o, r) { o.r = r; }
+function passAgain(x) { pass(x); }
+function passDeep(x, n) { if (n) { passDeep(x, 0); } else { query("INSERT INTO log(x) VALUES ($1)", [1], x); } }
+function passBox(x) { query("INSERT INTO log(x) VALUES ($1)", [1], { r: x }); }
+function load(x) { return fetch("k", x); }
 function box(row) { return { row: row }; }
 function boxNested(row) { return box(row); }
 function makeNested(ws, other) { return make(ws, other); }
 function makeAgain(ws, other, n) { if (n) { return makeAgain(ws, other, 0); } return () => { ws.id = other; }; }
 function stash(o, ws, other) { o.f = () => { ws.id = other; }; }
 function stashRead(o, ws) { o.f = () => ws.id; }
+function arm(o) { o.f = () => { o.id = 1; }; }
+function armRead(o) { o.f = () => o.id; }
 function same(x) { return x; }
 function stashAgain(o, ws, n) { if (n) { stashAgain(o, ws, 0); } o.f = () => { ws.id = 1; }; }
 function again(o, ws, n) { if (n) { again(o, ws, 0); } }
@@ -359,7 +367,9 @@ def run(u, id, ws, other, v):
     assert_eq!(run(&["f = own()", GUARD, &log("f"), WRITE]), PROOF);
 }
 
-/// On TSX and Python too, a call may keep a closure and any later call may run it.
+/// On TSX and Python too, a call may keep a closure and any later call may run it. Known loss:
+/// this closure hands the row to unknown code, which may put a changing function into it, so
+/// a later check alone does not count either.
 #[test]
 fn closure_that_an_earlier_call_kept_on_tsx_and_python() {
     let opaque = TaskState::Unknown(vec![UnknownCause::OpaqueCall]);
@@ -370,9 +380,10 @@ fn closure_that_an_earlier_call_kept_on_tsx_and_python() {
         "mystery(() => mystery(ws));".to_owned(),
     ] {
         assert_eq!(tsx(&[&keep, GUARD, &later, WRITE]), opaque);
-        assert_eq!(tsx(&[&keep, GUARD, WRITE]), PROOF);
-        assert_eq!(tsx(&[&keep, GUARD, &later, GUARD, WRITE]), PROOF);
+        assert_eq!(tsx(&[&keep, GUARD, WRITE]), opaque);
+        assert_eq!(tsx(&[&keep, GUARD, &later, GUARD, WRITE]), opaque);
     }
+    assert_eq!(tsx(&[&log("x => x.name"), GUARD, WRITE]), PROOF);
     assert_eq!(tsx(&[&log("x => x.name"), GUARD, &later, WRITE]), PROOF);
 
     const PY_GUARD: &str = "admin(u, ws)";
@@ -380,9 +391,13 @@ fn closure_that_an_earlier_call_kept_on_tsx_and_python() {
     let log = |extra: &str| format!(r#"query("INSERT INTO log(x) VALUES ($1)", [1], {extra})"#);
     let (keep, later) = (log("lambda: v(ws)"), log("1"));
     assert_eq!(python(&[&keep, PY_GUARD, &later, PY_WRITE]), opaque);
-    assert_eq!(python(&[&keep, PY_GUARD, PY_WRITE]), PROOF);
+    assert_eq!(python(&[&keep, PY_GUARD, PY_WRITE]), opaque);
     assert_eq!(
         python(&[&keep, PY_GUARD, &later, PY_GUARD, PY_WRITE]),
+        opaque
+    );
+    assert_eq!(
+        python(&[&log("lambda x: x.name"), PY_GUARD, PY_WRITE]),
         PROOF
     );
     assert_eq!(
@@ -483,6 +498,296 @@ fn closure_written_into_a_part_of_the_object() {
         opaque(&[&store(CHANGE), GUARD, &log("o"), WRITE]);
         proves(&[&store("() => ws.id"), GUARD, &log("o"), WRITE]);
     }
+}
+
+/// Runs a handler that makes an object with `make` and then stores a closure with `store`,
+/// where `F` stands for the closure. The store must be found before and after the check,
+/// also by a call that is not given the row if an earlier call kept it. A closure that
+/// only reads leaves the proof, so the shape itself does not hide the answer.
+#[track_caller]
+fn store_is_found(make: &str, store: &str) {
+    let sink = log("ws");
+    let change = store.replace('F', CHANGE);
+    opaque(&[make, &change, GUARD, &sink, WRITE]);
+    opaque(&[make, GUARD, &change, &sink, WRITE]);
+    opaque(&[&sink, make, &change, GUARD, &log("1"), WRITE]);
+    proves(&[
+        make,
+        &store.replace('F', "() => ws.id"),
+        GUARD,
+        &sink,
+        WRITE,
+    ]);
+}
+
+/// The closure is written into the row through another object that holds the row.
+#[test]
+fn closure_written_into_the_row_through_another_object() {
+    let child = "const o = { child: ws };";
+    for (make, store) in [
+        (child, "o.child.f = F;"),
+        (child, "const c = o.child; c.f = F;"),
+        (child, "let c; c = o.child; c.f = F;"),
+        (child, "const { child } = o; child.f = F;"),
+        (child, "const { child: c } = o; c.f = F;"),
+        (child, r#"o["child"].f = F;"#),
+        (child, "const c = await o.child; c.f = F;"),
+        (child, "while (flag) { o.child.f = F; }"),
+        ("const o = { a: { b: ws } };", "o.a.b.f = F;"),
+        ("const o = { child: null }; o.child = ws;", "o.child.f = F;"),
+        ("const o = { a: ws }; o.b = ws;", "o.b.f = F;"),
+        ("const a = [ws];", "a[0].f = F;"),
+        ("const o = { list: [ws] };", "o.list[0].f = F;"),
+        (
+            "let p = { next: ws }; while (flag) { p = p.next; }",
+            "p.f = F;",
+        ),
+        (
+            "const o = { child: ws }; const spare = { k: 1 };",
+            "const c = flag ? o.child : spare; c.f = F;",
+        ),
+        ("const o = {}; mystery(o, ws);", "o.child.f = F;"),
+        ("const o = mystery(ws);", "o.child.f = F;"),
+    ] {
+        store_is_found(make, store);
+    }
+    // `Object` is a global that is not modeled, which adds a cause once the row was kept.
+    let assign =
+        format!("const o = {{}}; Object.assign(o, {{ child: ws }}); o.child.f = {CHANGE};");
+    opaque(&[&assign, GUARD, &log("ws"), WRITE]);
+    unknown(
+        &[&log("ws"), &assign, GUARD, &log("1"), WRITE],
+        &[UnknownCause::OpaqueCall, UnknownCause::UnsupportedConstruct],
+    );
+    // The check is given the row and may run the closure itself. An unknown call may return
+    // the object that it was given.
+    for (make, part) in [
+        (child, "o.child"),
+        ("const o = { child: ws }; const m = mystery(o);", "m.child"),
+    ] {
+        let store = format!("{make} {part}.f = {CHANGE};");
+        opaque(&[&store, GUARD, WRITE]);
+    }
+}
+
+/// A helper of the file writes the closure into the part that it is given, and the part is
+/// the row. Nothing else mentions that part.
+#[test]
+fn closure_written_by_a_helper_into_a_part_that_is_the_row() {
+    for (make, part) in [
+        ("const o = { child: X };", "o.child"),
+        ("const o = { child: X }; const c = o.child;", "c"),
+        ("const a = [X];", "a[0]"),
+        ("const o = { child: X }; o.self = o;", "o.self.child"),
+        ("const o = { child: null }; o.child = X;", "o.child"),
+    ] {
+        let row = make.replace('X', "ws");
+        opaque(&[&row, &format!("arm({part});"), GUARD, WRITE]);
+        proves(&[&row, &format!("armRead({part});"), GUARD, WRITE]);
+        let other = make.replace('X', "{ id: 1 }");
+        // Known loss: the part is another object, but it is only known through a read.
+        opaque(&[&other, &format!("arm({part});"), GUARD, WRITE]);
+        proves(&[&other, &format!("armRead({part});"), GUARD, WRITE]);
+    }
+}
+
+/// The part is the row only after a later statement of the loop.
+#[test]
+fn closure_written_into_a_part_that_a_loop_replaces_with_the_row() {
+    let o = "const o = { child: { k: 1 } };";
+    for (make, steps) in [
+        (o, "o.child.f = F; o.child = ws;"),
+        (
+            "const o = { child: { k: 1 } }; const p = { o };",
+            "p.o.child.f = F; o.child = ws;",
+        ),
+        (
+            "const o = { child: { k: 1 } }; const q = o;",
+            "o.child.f = F; q.child = ws;",
+        ),
+        (
+            "let o = { child: { k: 1 } }; const n = { child: ws };",
+            "o.child.f = F; o = n;",
+        ),
+    ] {
+        let run = |closure: &str| format!("while (flag) {{ {} }}", steps.replace('F', closure));
+        opaque(&[make, &run(CHANGE), GUARD, &log("ws"), WRITE]);
+        proves(&[make, &run("() => ws.id"), GUARD, &log("ws"), WRITE]);
+    }
+}
+
+/// The object behind the name comes through a chain of loop variables, one more per pass, so
+/// what a name may be grows after it was used. Known loss: the object that receives the closure
+/// is only known through a read, so it does not matter which object the sink is given.
+#[test]
+fn closure_written_through_a_chain_of_loop_variables() {
+    let own = "const n = { k: 1 }; const m = { k: 1 }; const last = { child: n };";
+    for (make, step) in [
+        ("let a = { child: {} };", "a = last;"),
+        (
+            "let a = { child: {} }; let b = { child: {} };",
+            "a = b; b = last;",
+        ),
+        (
+            "let a = { child: {} }; let b = { child: {} }; let c = { child: {} };",
+            "a = b; b = c; c = last;",
+        ),
+    ] {
+        let store = |closure: &str| format!("while (flag) {{ a.child.f = {closure}; {step} }}");
+        for given in ["n", "m"] {
+            opaque(&[own, make, &store(CHANGE), GUARD, &log(given), WRITE]);
+            proves(&[own, make, &store("() => ws.id"), GUARD, &log(given), WRITE]);
+        }
+    }
+}
+
+/// An object that holds itself is found under its own field.
+#[test]
+fn closure_written_into_the_row_through_an_object_that_holds_itself() {
+    let itself = "const o = { child: ws }; o.self = o;";
+    for (make, store) in [
+        (itself, "o.self.child.f = F;"),
+        (itself, "const s = o.self; s.child.f = F;"),
+        (itself, "const c = o.self.child; c.f = F;"),
+        (itself, "o.self.self.child.f = F;"),
+        (
+            "const o = { child: ws }; if (flag) { o.self = o; }",
+            "o.self.child.f = F;",
+        ),
+        (
+            "let o = { child: ws }; while (flag) { o.self = o; }",
+            "o.self.child.f = F;",
+        ),
+        ("const a = [ws]; a[1] = a;", "a[1][0].f = F;"),
+        (
+            "const o = { child: ws, m: {} }; o.m.up = o;",
+            "o.m.up.child.f = F;",
+        ),
+    ] {
+        store_is_found(make, store);
+    }
+    // A write to a computed field is not modeled, which adds a cause.
+    let computed = format!("const o = {{ child: ws }}; o[id] = o; o.self.child.f = {CHANGE};");
+    unknown(
+        &[&computed, GUARD, &log("ws"), WRITE],
+        &[UnknownCause::OpaqueCall, UnknownCause::UnsupportedConstruct],
+    );
+}
+
+/// The object that is written to cannot be named: a helper put it into its result, a
+/// getter returned it, or it was found through a prototype. The closure counts as kept.
+#[test]
+fn closure_written_into_an_object_that_cannot_be_named() {
+    let child = "const o = { child: ws };";
+    for (make, store) in [
+        ("const o = box(ws);", "o.row.f = F;"),
+        (
+            "const o = { get child() { return ws; } };",
+            "o.child.f = F;",
+        ),
+        (
+            &*format!("{child} const p = {{ get x() {{ return o.child; }} }};"),
+            "p.x.f = F;",
+        ),
+        (
+            &*format!("{child} const p = {{}}; p.__proto__ = o;"),
+            "p.child.f = F;",
+        ),
+        (
+            &*format!("{child} const p = {{ __proto__: o }};"),
+            "p.child.f = F;",
+        ),
+    ] {
+        store_is_found(make, store);
+    }
+    // The object with the getter is itself reached through another name.
+    store_is_found(
+        "const o = { get child() { return ws; } }; const q = flag ? o : { k: 1 };",
+        "q.child.f = F;",
+    );
+    // The object gets its closure only after it was put there.
+    let late =
+        format!("const mid = {{ k: 1 }}; const o = box(ws); o.row.m = mid; mid.f = {CHANGE};");
+    opaque(&[&late, GUARD, &log("ws"), WRITE]);
+    // A helper of the file writes the closure into such an object.
+    let helper = "const o = { get child() { return ws; } }; stash(o.child, ws, other);";
+    opaque(&[helper, GUARD, &log("ws"), WRITE]);
+    // Known loss: the result itself is a new object, which the row does not lead to, but the
+    // result of a call may be any object.
+    let own = |closure: &str| format!("const o = box(ws); o.f = {closure};");
+    opaque(&[&own(CHANGE), GUARD, &log("ws"), WRITE]);
+    proves(&[&own("() => ws.id"), GUARD, &log("ws"), WRITE]);
+}
+
+/// The object that is written to is itself only known through another name.
+#[test]
+fn closure_written_through_a_part_of_the_row() {
+    let row = "const row = { k: 1 };";
+    let outer = format!("const o = {{ child: ws }}; {row} o.child.sub = row; ws.sub.f = {CHANGE};");
+    opaque(&[&outer, GUARD, &log("row"), WRITE]);
+    let inner = format!("const o = {{ child: ws }}; {row} ws.sub = row; o.child.sub.f = {CHANGE};");
+    opaque(&[&inner, GUARD, &log("row"), WRITE]);
+    // `u` and `ws` both come from the caller and may be the same object.
+    let caller = format!("{row} u.child = row; ws.child.f = {CHANGE};");
+    opaque(&[&caller, GUARD, &log("row"), WRITE]);
+}
+
+/// Known loss: only the field that holds the row leads to it, but an object that is known
+/// through a read may be any object.
+#[test]
+fn closure_written_into_another_part_is_not_told_apart() {
+    let unrelated = |closure: &str| {
+        format!(
+            "const o = {{ child: ws }}; const q = {{ child: {{ k: 1 }} }}; q.child.f = {closure};"
+        )
+    };
+    opaque(&[&unrelated(CHANGE), GUARD, &log("ws"), WRITE]);
+    proves(&[&unrelated("() => ws.id"), GUARD, &log("ws"), WRITE]);
+    let sibling =
+        |closure: &str| format!("const o = {{ child: ws, log: {{ k: 1 }} }}; o.log.f = {closure};");
+    for extra in ["ws", "1"] {
+        opaque(&[&sibling(CHANGE), GUARD, &log(extra), WRITE]);
+        proves(&[&sibling("() => ws.id"), GUARD, &log(extra), WRITE]);
+    }
+}
+
+/// A field write in the handler is not followed there. The same handler without it proves.
+#[test]
+fn closure_written_into_the_row_through_another_object_in_other_languages() {
+    let make = "const o = { child: ws };";
+    let sink = log("ws");
+    let unsupported = TaskState::Unknown(vec![UnknownCause::UnsupportedConstruct]);
+    for file in ["src/a.tsx", "src/a.js"] {
+        let run = |steps: &[&str]| state(file, &steps.join("\n"));
+        assert_eq!(run(&[GUARD, &sink, WRITE]), PROOF, "{file}");
+        for store in [
+            "o.child.f = F;",
+            "const c = o.child; c.f = F;",
+            "const { child } = o; child.f = F;",
+        ] {
+            let store = store.replace('F', CHANGE);
+            for steps in [
+                [make, &store, GUARD, &sink, WRITE],
+                [make, GUARD, &store, &sink, WRITE],
+            ] {
+                assert_eq!(run(&steps), unsupported, "{file} {steps:?}");
+            }
+        }
+    }
+    let check = [
+        "admin(u, ws)",
+        r#"query("UPDATE t SET x = $1 WHERE id = $2", [v, ws.id])"#,
+    ];
+    assert_eq!(python(&check), PROOF);
+    let changed = [
+        "def f():",
+        "    ws.id = other",
+        r#"o = {"child": ws}"#,
+        r#"o["child"].f = f"#,
+        check[0],
+        check[1],
+    ];
+    assert_eq!(python(&changed), unsupported);
 }
 
 #[test]
@@ -631,10 +936,14 @@ fn closure_that_a_helper_returns() {
         opaque(&[&made, GUARD, &log("{ done: [f] }"), WRITE]);
         // The closure is there, but no call after the check can reach it.
         proves(&[&made, GUARD, WRITE]);
-        // A check after the callback counts.
-        proves(&[&made, &log("f"), GUARD, WRITE]);
+        // Known loss: a check after the callback counts only for a function that is given
+        // directly. The sink may have kept this one.
+        opaque(&[&made, &log("f"), GUARD, WRITE]);
     }
-    proves(&["const f = makeRead(ws);", GUARD, &log("f"), WRITE]);
+    proves(&[&log(CHANGE), GUARD, WRITE]);
+    let read = "const f = makeRead(ws);";
+    proves(&[read, GUARD, &log("f"), WRITE]);
+    proves(&[read, &log("f"), GUARD, WRITE]);
     // The helper stores it in its second argument, or runs unknown code with the first.
     let o = "const o = {};";
     opaque(&[o, "second(make(ws, other), o);", GUARD, &log("o"), WRITE]);
@@ -684,9 +993,17 @@ fn closure_put_into_a_result_that_may_be_the_row() {
         proves(&[&b, "b.done = () => ws.id;", GUARD, &log("ws"), WRITE]);
         proves(&[&b, GUARD, WRITE]);
     }
-    // The call was given a literal only, so its result is not the row.
+    // Known loss: the call was given a literal only, so its result is not the row, but the
+    // result of a call may be any object.
     let b = "const b = same(1);";
-    proves(&[b, &format!("b.done = {CHANGE};"), GUARD, &log("v"), WRITE]);
+    unknown(
+        &[b, &format!("b.done = {CHANGE};"), GUARD, &log("v"), WRITE],
+        &[
+            UnknownCause::InterproceduralNotSupported,
+            UnknownCause::OpaqueCall,
+        ],
+    );
+    proves(&[b, "b.done = () => ws.id;", GUARD, &log("v"), WRITE]);
     // TSX supports no field write, so this way of storing the closure cannot be used there.
     let steps = [
         "const b = mystery(ws);",
@@ -852,8 +1169,6 @@ fn closure_that_an_earlier_call_kept() {
         log(CHANGE),
         format!("mystery({CHANGE});"),
         format!("calc({CHANGE});"),
-        format!("const o = {{ f: {CHANGE} }}; {}", log("o")),
-        format!("const o = {{}}; {} o.f = {CHANGE};", log("o")),
         format!("if (flag) {{ {} }}", log(CHANGE)),
         format!("try {{ {} }} catch (e) {{}}", log(CHANGE)),
         format!("same({CHANGE});"),
@@ -867,6 +1182,30 @@ fn closure_that_an_earlier_call_kept() {
         // These run nothing that they were not given.
         proves(&[&keep, GUARD, "calc(1);", WRITE]);
         proves(&[&keep, GUARD, "one();", WRITE]);
+    }
+    // The same through an object. Known loss: a pure call counts as one that may run the
+    // closure, and when the object was given away before it got the closure, the check does
+    // not count at all.
+    let given = |closure: &str| format!("const o = {{ f: {closure} }}; {}", log("o"));
+    let stored = |closure: &str| format!("const o = {{}}; {} o.f = {closure};", log("o"));
+    let (after, read) = (["calc(1);", "one();"], "() => ws.id");
+    for keep in [given(CHANGE), stored(CHANGE)] {
+        opaque(&[&keep, GUARD, &later, WRITE]);
+        opaque(&[&keep, GUARD, "note();", WRITE]);
+        opaque(&[&keep, GUARD, "calc(1);", WRITE]);
+    }
+    proves(&[&given(CHANGE), GUARD, WRITE]);
+    proves(&[&given(CHANGE), GUARD, &later, GUARD, WRITE]);
+    proves(&[&given(CHANGE), GUARD, "one();", WRITE]);
+    opaque(&[&stored(CHANGE), GUARD, WRITE]);
+    opaque(&[&stored(CHANGE), GUARD, &later, GUARD, WRITE]);
+    opaque(&[&stored(CHANGE), GUARD, "one();", WRITE]);
+    for keep in [given(read), stored(read)] {
+        proves(&[&keep, GUARD, WRITE]);
+        proves(&[&keep, GUARD, &later, WRITE]);
+        for call in after {
+            proves(&[&keep, GUARD, call, WRITE]);
+        }
     }
     // A helper that gives its own closure to a call. Known loss: it may also have put the
     // closure into the row, so the guard alone does not count.
@@ -1169,8 +1508,9 @@ fn closure_put_into_an_object_that_an_earlier_call_was_given() {
     ] {
         order_opaque(&[bag, &kept, GUARD, store, &next, WRITE]);
         order_opaque(&[bag, &kept, store, GUARD, &next, WRITE]);
-        // No call runs between the check and the write, or the check is already over.
-        order_proves(&[bag, &kept, store, GUARD, WRITE]);
+        // Known loss: no call runs between the check and the write.
+        order_opaque(&[bag, &kept, store, GUARD, WRITE]);
+        // The write is already over.
         order_proves(&[bag, &kept, GUARD, WRITE, store, &next]);
     }
     order_opaque(&[
@@ -1195,6 +1535,7 @@ fn closure_put_into_an_object_that_an_earlier_call_was_given() {
         WRITE,
     ]);
     order_proves(&[bag, &kept, "fillRead(bag);", GUARD, &next, WRITE]);
+    order_proves(&[bag, &kept, "fillRead(bag);", GUARD, WRITE]);
 }
 
 /// What a branch, a round of a loop or a call that threw did before still counts where
@@ -1226,7 +1567,9 @@ fn helper_closure_and_given_object_where_paths_meet() {
     // A constructor may keep what it is given too.
     let held = "const z = new Map([[1, bag]]);";
     order_opaque(&[&start[..], &[held], &end].concat());
-    order_proves(&[&start[..], &[held, store, GUARD, WRITE]].concat());
+    // Known loss: no call runs between the check and the write.
+    order_opaque(&[&start[..], &[held, store, GUARD, WRITE]].concat());
+    order_proves(&[&start[..], &[held, GUARD, WRITE]].concat());
 }
 
 /// The closure is made only after the bag was given away, so nothing but the record of
@@ -1272,7 +1615,9 @@ fn object_given_away_before_the_closure_exists() {
         &[],
     ]));
     order_opaque(&join([&[bag], &[held], &end, &[]]));
-    order_proves(&[bag, held, late[0], late[1], GUARD, WRITE]);
+    // Known loss: no call runs between the check and the write.
+    order_opaque(&[bag, held, late[0], late[1], GUARD, WRITE]);
+    order_proves(&[bag, held, late[0], GUARD, WRITE]);
 }
 
 /// A guard may return the row it was given, also through helpers. A closure that such a
@@ -1302,7 +1647,8 @@ fn closure_stored_by_a_helper_without_a_full_summary() {
     for store in ["odd(bag);", "callOdd(bag);"] {
         order_opaque(&[bag, store, GUARD, &log("bag"), WRITE]);
         order_opaque(&[bag, store, GUARD, &log("1"), WRITE]);
-        order_proves(&[bag, store, GUARD, WRITE]);
+        // Known loss: the helper stores the closure in an object that is not its own.
+        order_opaque(&[bag, store, GUARD, WRITE]);
     }
     for put in ["putSame(ws, other)", "putSameNested(ws, other)"] {
         // The helper returns its argument, which is a second cause.
@@ -1427,14 +1773,11 @@ fn closure_put_into_a_result_that_a_call_in_the_helper_kept() {
                 assert_opaque_among(keep_state(&steps), &format!("{steps:?}"));
             }
         }
-        // Nothing runs between the check and the write. Known loss: the result of two
-        // helpers is not known to be an object of the helper, so it may be the row.
+        // Known loss: nothing runs between the check and the write, but the result of a call
+        // may be any object, also the row. Some of the helpers have no summary, which is a
+        // second cause.
         let stored = [&b, &puts[0], GUARD, WRITE];
-        if ["heldIn()", "heldAnswer()"].contains(&result) {
-            assert_opaque_among(keep_state(&stored), result);
-        } else {
-            keep_proves(&stored);
-        }
+        assert_opaque_among(keep_state(&stored), result);
         // The closure only reads. Known loss: `heldFinally` has no summary.
         let read = [&b, "b.f = () => ws.id;", GUARD, &next, WRITE];
         if result == "heldFinally()" {
@@ -1442,8 +1785,15 @@ fn closure_put_into_a_result_that_a_call_in_the_helper_kept() {
         } else {
             keep_proves(&read);
         }
-        keep_proves(&[&b, GUARD, &next, WRITE]);
+        // Known loss: a helper with `finally` may have stored a closure of its own.
+        let unused = [&b, GUARD, &next, WRITE];
+        if result == "heldFinally()" {
+            keep_opaque(&unused);
+        } else {
+            keep_proves(&unused);
+        }
     }
+    // Known loss: no call has seen the object, but the result of a call may be any object.
     for result in [
         "notHeld()",
         "notHeldNested()",
@@ -1452,8 +1802,11 @@ fn closure_put_into_a_result_that_a_call_in_the_helper_kept() {
         "box(v)",
     ] {
         let b = format!("const b = {result};");
-        keep_proves(&[&b, &puts[0], GUARD, &next, WRITE]);
-        keep_proves(&[GUARD, &b, &puts[0], &next, WRITE]);
+        keep_opaque(&[&b, &puts[0], GUARD, &next, WRITE]);
+        keep_opaque(&[GUARD, &b, &puts[0], &next, WRITE]);
+        let read = "b.f = () => ws.id;";
+        keep_proves(&[&b, read, GUARD, &next, WRITE]);
+        keep_proves(&[GUARD, &b, read, &next, WRITE]);
     }
     // Known loss: a helper with an operator has no summary.
     let sum = "const b = notHeldSum(v);";
@@ -1473,15 +1826,29 @@ fn closure_that_a_call_in_the_helper_kept() {
         "quietMade();",
         "quietIf(v);",
         "await quietLater();",
-        "quietSame(1);",
         "try { quietThrow(v); } catch (e) { }",
         "try { quietThrowAll(); } catch (e) { }",
     ] {
         keep_opaque(&[given, quiet, GUARD, &next, WRITE]);
         keep_opaque(&[quiet, given, GUARD, &next, WRITE]);
         assert_opaque_among(keep_state(&[given, GUARD, quiet, &next, WRITE]), quiet);
-        keep_proves(&[given, quiet, GUARD, WRITE]);
+        // Known loss: no call runs between the check and the write.
+        keep_opaque(&[given, quiet, GUARD, WRITE]);
     }
+    // This helper returns its argument, so it has no summary, which is a second cause.
+    let quiet = "quietSame(1);";
+    for steps in [
+        &[given, quiet, GUARD, &next, WRITE][..],
+        &[quiet, given, GUARD, &next, WRITE],
+        &[given, quiet, GUARD, WRITE],
+    ] {
+        let causes = vec![
+            UnknownCause::InterproceduralNotSupported,
+            UnknownCause::OpaqueCall,
+        ];
+        assert_eq!(keep_state(steps), TaskState::Unknown(causes), "{steps:?}");
+    }
+    assert_opaque_among(keep_state(&[given, GUARD, quiet, &next, WRITE]), quiet);
     // Known loss: `query` in the outer round may run the closure that the inner round kept,
     // so the helper runs unknown code and may have put a closure into its argument.
     for rest in [&[GUARD, &next, WRITE][..], &[GUARD, WRITE]] {
@@ -1492,6 +1859,7 @@ fn closure_that_a_call_in_the_helper_kept() {
     keep_opaque(&[given, "notQuietOther();", GUARD, &next, WRITE]);
     keep_proves(&[given, "notQuietSame(1);", GUARD, &next, WRITE]);
     keep_proves(&["notQuietSame(1);", given, GUARD, &next, WRITE]);
+    keep_proves(&[given, "notQuietSame(1);", GUARD, WRITE]);
     // Known loss: an object given to a helper that stores a closure counts as kept, because
     // it may be the row under another name.
     keep_opaque(&[given, "notQuiet();", GUARD, &next, WRITE]);
@@ -1579,10 +1947,12 @@ fn closure_put_into_the_result_of_an_unknown_call() {
         ] {
             keep_opaque(&[&b, &put, GUARD, &next, WRITE]);
         }
-        keep_proves(&[&b, &format!("b.f = {CHANGE};"), GUARD, WRITE]);
-        // Known loss: `b` may be the row, so the helper may have written to the row.
+        // Known loss: `b` may be the row, so the closure may be in the row, also when a
+        // helper puts it there.
+        keep_opaque(&[&b, &format!("b.f = {CHANGE};"), GUARD, WRITE]);
         keep_opaque(&[&b, "stash(b, ws, other);", GUARD, WRITE]);
         keep_proves(&[&b, "b.f = () => ws.id;", GUARD, &next, WRITE]);
+        keep_proves(&[&b, "b.f = () => ws.id;", GUARD, WRITE]);
         keep_proves(&[&b, GUARD, &next, WRITE]);
         // The closure is in another object, which no call has seen.
         let own = ["const o = {};", "o.f = () => { ws.id = other; };"];
@@ -1659,8 +2029,11 @@ fn helper_with_an_operator() {
     for (helper, own) in [("sum(n, 1);", "n + 1;"), ("twice(n);", "n * 2;")] {
         assert_eq!(state(&[n, own, GUARD, &next, WRITE]), PROOF, "{own}");
         assert_eq!(state(&[n, helper, GUARD, &next, WRITE]), opaque, "{helper}");
+        assert_eq!(state(&[n, own, GUARD, WRITE]), PROOF, "{own}");
+        assert_eq!(state(&[n, helper, GUARD, WRITE]), opaque, "{helper}");
+        let inert = "const n = { valueOf: () => 1 };";
         for call in [own, helper] {
-            assert_eq!(state(&[n, call, GUARD, WRITE]), PROOF, "{call}");
+            assert_eq!(state(&[inert, call, GUARD, WRITE]), PROOF, "{call}");
         }
         // After the check the conversion changes the row.
         assert_eq!(state(&[n, GUARD, own, WRITE]), unsupported, "{own}");
@@ -1929,4 +2302,196 @@ def run(u, id, ws, other, v):
         let expected = !unsupported.iter().any(|part| helper.contains(part));
         assert_eq!(control == PROOF, expected, "{helper} {control:?}");
     }
+}
+
+/// Unknown code is given the row by `row` and a closure that changes the row by another call,
+/// in both orders. It can then run the closure in any later call. With a closure that
+/// changes nothing the same handler is a proof.
+#[track_caller]
+fn two_calls(row: &str) {
+    for (closure, harmful) in [(CHANGE, true), ("() => 1", false)] {
+        let make = format!("const c = {closure};");
+        let judge: fn(&[&str]) = if harmful { opaque } else { proves };
+        judge(&[&make, row, "mystery(c);", GUARD, "calc(ws);", WRITE]);
+        judge(&[
+            &make,
+            "mystery(c);",
+            row,
+            "mystery(1);",
+            GUARD,
+            "calc(ws);",
+            WRITE,
+        ]);
+    }
+}
+
+#[test]
+fn row_and_closure_given_to_unknown_code_by_two_calls() {
+    for row in [
+        "hand(ws);",
+        "const o = {}; mystery(o); o.r = ws;",
+        "const o = {}; mystery(o); put(o, ws);",
+        "const q = mystery(); q.r = ws;",
+        "const q = await mystery(); q.r = ws;",
+    ] {
+        two_calls(row);
+    }
+}
+
+/// A sink or a loader may keep an argument to which the policy gives no meaning.
+#[test]
+fn row_given_to_a_sink_or_loader_at_a_place_without_a_meaning() {
+    for extra in ["ws", "{ r: ws }", "ws.m"] {
+        two_calls(&log(extra));
+        two_calls(&format!("await fetch(id, {extra});"));
+    }
+    two_calls("fetch(id, ws);");
+    two_calls(&format!("const o = {{}}; {} o.r = ws;", log("o")));
+    two_calls(&format!("const o = {{ r: ws }}; {}", log("o.r")));
+}
+
+/// The places that the policy names are parameters and a key, which are not kept.
+#[test]
+fn places_that_the_policy_names_are_not_kept() {
+    let make = format!("const c = {CHANGE};");
+    for row in [
+        r#"query("INSERT INTO log(x) VALUES ($1)", [ws.id]);"#,
+        "await fetch(id);",
+    ] {
+        proves(&[&make, row, "mystery(c);", GUARD, "calc(ws);", WRITE]);
+    }
+}
+
+/// A price in precision: a plain key at a place without a meaning counts as a part of the row.
+#[test]
+fn key_of_the_row_at_a_place_without_a_meaning_is_unknown() {
+    let make = format!("const c = {CHANGE};");
+    for row in [log("ws.id"), "await fetch(id, ws.id);".to_owned()] {
+        opaque(&[&make, &row, "mystery(c);", GUARD, "calc(ws);", WRITE]);
+    }
+}
+
+/// The same when a helper of the file gives the row to the sink or the loader.
+#[test]
+fn row_given_to_a_sink_or_loader_by_a_helper() {
+    for row in [
+        "pass(ws);",
+        "passAgain(ws);",
+        "passDeep(ws, 1);",
+        "passBox(ws);",
+        "await load(ws);",
+    ] {
+        two_calls(row);
+    }
+}
+
+/// Each row is Unknown when `CLOSURE` changes the row and a proof when it does not.
+#[track_caller]
+fn only_the_change_counts(steps: &[&str]) {
+    let with = |closure: &str| -> Vec<String> {
+        steps
+            .iter()
+            .map(|s| s.replace("CLOSURE", closure))
+            .collect()
+    };
+    let (change, inert) = (with(CHANGE), with("() => 1"));
+    opaque(&change.iter().map(String::as_str).collect::<Vec<_>>());
+    proves(&inert.iter().map(String::as_str).collect::<Vec<_>>());
+}
+
+/// An accessor of the handler puts the closure into an object when it runs.
+#[test]
+fn closure_that_an_accessor_stores() {
+    let (own, made) = ("const p = {};", "const c = CLOSURE;");
+    let run = log("p");
+    for steps in [
+        &[
+            own,
+            "const o = { set f(x) { p.f = x; } };",
+            "o.f = CLOSURE;",
+            GUARD,
+            &run,
+        ][..],
+        &[
+            "const o = { set f(x) { ws.f = x; } };",
+            "o.f = CLOSURE;",
+            GUARD,
+            "calc(ws);",
+        ],
+        &[
+            made,
+            own,
+            "const o = { get x() { p.f = c; return 1; } };",
+            "const y = o.x;",
+            GUARD,
+            &run,
+        ],
+        &[
+            made,
+            "const o = { get x() { ws.f = c; return 1; } };",
+            "const y = o.x;",
+            GUARD,
+            "calc(ws);",
+        ],
+    ] {
+        only_the_change_counts(&[steps, &[WRITE]].concat());
+    }
+}
+
+/// Unknown code that has the closure may put it into every object that it can find, also
+/// into one that it got on one path only, and into one that is put into its objects later.
+#[test]
+fn row_and_closure_reach_unknown_code_on_different_paths() {
+    let boxed = format!("if (flag) {{ {} }}", log("{ r: ws }"));
+    let own = "const o = {};";
+    for before in [
+        &["if (flag) { hand(ws); }"][..],
+        &[&boxed],
+        &[own, "mystery(o);", "if (flag) { put(o, ws); }"],
+        &[
+            "const q = mystery();",
+            "q.r = ws;",
+            "if (flag) { calc(1); }",
+        ],
+        &[own, "if (flag) { mystery(o); }", "o.r = ws;"],
+        &[own, "mystery(o);", "o.r = ws;", "if (flag) { calc(1); }"],
+        &[own, "mystery(o);", "o.r = ws;"],
+    ] {
+        let end = ["mystery(c);", GUARD, "calc(ws);", WRITE];
+        only_the_change_counts(&[&["const c = CLOSURE;"], before, &end].concat());
+    }
+}
+
+/// Unknown code gets the closure and an object in one call, and the row is put into that
+/// object only after it.
+#[test]
+fn row_put_into_an_object_that_unknown_code_got_with_the_closure() {
+    let own = "const o = {};";
+    for before in [
+        &["mystery(o, c);", "o.r = ws;"][..],
+        &["mystery({ o, c });", "o.r = ws;"],
+        &["mystery(o, c);", "put(o, ws);"],
+        &["if (flag) { mystery(o, c); }", "o.r = ws;"],
+        &["mystery(o, c);", "o.r = ws;", "if (flag) { calc(1); }"],
+        &["mystery(o, c);", "if (flag) { calc(1); }", "o.r = ws;"],
+    ] {
+        let end = ["mystery(1);", GUARD, "calc(ws);", WRITE];
+        only_the_change_counts(&[&["const c = CLOSURE;", own], before, &end].concat());
+    }
+}
+
+/// The closure itself puts the row into an object that unknown code has.
+#[test]
+fn closure_that_links_the_row_into_a_known_object() {
+    let run = |closure: &str| {
+        [
+            "const q = mystery();".to_owned(),
+            format!("const c = {closure};"),
+        ]
+    };
+    let end = ["mystery(c);", "mystery(1);", GUARD, "calc(ws);", WRITE];
+    let [q, change] = run("() => { q.r = ws; ws.id = other; }");
+    opaque(&[&[&*q, &*change], &end[..]].concat());
+    let [q, inert] = run("() => { const k = q.r; return 1; }");
+    proves(&[&[&*q, &*inert], &end[..]].concat());
 }

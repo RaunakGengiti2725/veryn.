@@ -204,8 +204,43 @@ impl vn::CallModel for CallModel<'_> {
             .is_some_and(|summaries| summaries.only_passes_on(helper))
     }
 
+    fn allocates_no_closure(&self, helper: &SemanticKey) -> bool {
+        self.summaries
+            .is_some_and(|summaries| summaries.allocates_no_closure(helper))
+    }
+
+    fn keeps_captures_in(&self, closure: &SemanticKey) -> bool {
+        self.summaries
+            .is_some_and(|summaries| summaries.keeps_captures_in(closure))
+    }
+
+    fn links_captures_only(&self, closure: &SemanticKey) -> bool {
+        self.summaries
+            .is_some_and(|summaries| summaries.links_captures_only(closure))
+    }
+
     fn returns_row(&self, callee: &Callee) -> bool {
         matches!(self.classify(callee), CallClass::Loader(_))
+    }
+
+    fn keeps_argument(&self, callee: &Callee, index: usize) -> bool {
+        let is = |known: u32| usize::try_from(known) == Ok(index);
+        match self.classify(callee) {
+            CallClass::Sink(sink) => {
+                !is(sink.sql_arg)
+                    && !sink.params_arg.is_some_and(is)
+                    && !sink
+                        .params_from_arg
+                        .is_some_and(|from| usize::try_from(from).is_ok_and(|from| index >= from))
+            }
+            CallClass::Loader(loader) => !is(loader.returns_row.key_arg),
+            _ => false,
+        }
+    }
+
+    fn gives_extra(&self, helper: &SemanticKey) -> bool {
+        self.summaries
+            .is_some_and(|summaries| summaries.gives_extra(helper))
     }
 
     fn summary(&self, callee: &Callee) -> Option<&BehaviorSummary> {

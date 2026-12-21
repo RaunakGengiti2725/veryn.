@@ -2483,6 +2483,182 @@ mod summary_effect {
         );
     }
 
+    /// Imports are trusted, and the local helper makes the closure that it returns.
+    struct MakesClosure(BehaviorSummary);
+
+    impl CallModel for MakesClosure {
+        fn effect(&self, callee: &Callee, site: &SiteKey) -> CallEffect {
+            imports_transparent(callee, site)
+        }
+
+        fn summary(&self, callee: &Callee) -> Option<&BehaviorSummary> {
+            matches!(callee, Callee::Local(_)).then_some(&self.0)
+        }
+    }
+
+    /// `u.child = row; ws.child.f = h(); sink(row)`, where `row` is made here. `u` and `ws`
+    /// may be the same object only if both come from the caller.
+    #[test]
+    fn a_closure_is_found_through_a_part_of_another_caller_object() {
+        let sink_runs_it = |caller: bool, closure: bool| {
+            let mut f = F::new("run");
+            let bb0 = f.b.entry();
+            let u = f.object(bb0, "u", true);
+            let ws = f.object(bb0, "ws", caller);
+            let row = f.object(bb0, "row", false);
+            let (made, r) = (f.b.local("made"), f.b.local("r"));
+            f.write(bb0, u, "child", l(row));
+            local_call(&mut f, bb0, made, vec![]);
+            let part = f.b.local("part");
+            f.read(bb0, part, ws, "child");
+            f.write(bb0, part, "f", l(made));
+            f.import_call(bb0, r, "sink", vec![l(row)]);
+            f.b.terminate(bb0, Terminator::Return(None));
+            let function = f.finish();
+            let model = MakesClosure(BehaviorSummary {
+                gives_closure: closure,
+                ..pure()
+            });
+            let vn = number(&function, &model, Limits::default()).unwrap();
+            let last = function.blocks()[bb0.index()].instrs().len() - 1;
+            let call = InstrRef {
+                block: bb0,
+                index: u32::try_from(last).unwrap(),
+            };
+            vn.instr(call).unwrap().opaque_call
+        };
+        assert!(sink_runs_it(true, true));
+        // Known loss: an object that is only known through a read may be any object.
+        assert!(sink_runs_it(false, true));
+        // A result without a closure costs nothing.
+        assert!(!sink_runs_it(true, false));
+        assert!(!sink_runs_it(false, false));
+    }
+
+    /// `o.child = row; <loop step over o and x>; o.me.child.f = h(); sink(row)`. The step may
+    /// put `x` into `o`, so `o.me` may be `o` only if `x` is `o`.
+    #[test]
+    fn a_closure_is_found_through_an_object_that_a_construct_put_into_itself() {
+        let sink_runs_it = |itself: bool, closure: bool| {
+            let mut f = F::new("run");
+            let bb0 = f.b.entry();
+            let o = f.object(bb0, "o", false);
+            let row = f.object(bb0, "row", false);
+            let (made, r) = (f.b.local("made"), f.b.local("r"));
+            f.write(bb0, o, "child", l(row));
+            let one = Operand::Const(ConstValue::Num("1".to_owned()));
+            f.b.push(
+                bb0,
+                Instr::Unsupported {
+                    dst: None,
+                    reason: UnsupportedReason::Iteration,
+                    operands: vec![l(o), if itself { l(o) } else { one }],
+                },
+            );
+            local_call(&mut f, bb0, made, vec![]);
+            let (me, part) = (f.b.local("me"), f.b.local("part"));
+            f.read(bb0, me, o, "me");
+            f.read(bb0, part, me, "child");
+            f.write(bb0, part, "f", l(made));
+            f.import_call(bb0, r, "sink", vec![l(row)]);
+            f.b.terminate(bb0, Terminator::Return(None));
+            let function = f.finish();
+            let model = MakesClosure(BehaviorSummary {
+                gives_closure: closure,
+                ..pure()
+            });
+            let vn = number(&function, &model, Limits::default()).unwrap();
+            let last = function.blocks()[bb0.index()].instrs().len() - 1;
+            let call = InstrRef {
+                block: bb0,
+                index: u32::try_from(last).unwrap(),
+            };
+            vn.instr(call).unwrap().opaque_call
+        };
+        assert!(sink_runs_it(true, true));
+        // Known loss: an object that is only known through a read may be any object.
+        assert!(sink_runs_it(false, true));
+        // A result without a closure costs nothing.
+        assert!(!sink_runs_it(true, false));
+        assert!(!sink_runs_it(false, false));
+    }
+
+    /// `o.child = x; h(o.child); sink(row)`, where `h` writes a closure that it makes into its
+    /// argument. The row holds that closure only if `x` is the row.
+    #[test]
+    fn a_closure_that_a_helper_writes_into_a_part_is_found_through_what_the_part_is() {
+        let sink_runs_it = |is_row: bool, closure: bool| {
+            let mut f = F::new("run");
+            let bb0 = f.b.entry();
+            let o = f.object(bb0, "o", false);
+            let row = f.object(bb0, "row", false);
+            let spare = f.object(bb0, "spare", false);
+            let (part, done, r) = (f.b.local("part"), f.b.local("done"), f.b.local("r"));
+            f.write(bb0, o, "child", l(if is_row { row } else { spare }));
+            f.read(bb0, part, o, "child");
+            local_call(&mut f, bb0, done, vec![l(part)]);
+            f.import_call(bb0, r, "sink", vec![l(row)]);
+            f.b.terminate(bb0, Terminator::Return(None));
+            let function = f.finish();
+            let model = MakesClosure(BehaviorSummary {
+                gives_closure: closure,
+                writes: BTreeSet::from([(Root::Param(0), field("f"))]),
+                ..pure()
+            });
+            let vn = number(&function, &model, Limits::default()).unwrap();
+            let last = function.blocks()[bb0.index()].instrs().len() - 1;
+            let call = InstrRef {
+                block: bb0,
+                index: u32::try_from(last).unwrap(),
+            };
+            vn.instr(call).unwrap().opaque_call
+        };
+        assert!(sink_runs_it(true, true));
+        // Known loss: an object that is only known through a read may be any object.
+        assert!(sink_runs_it(false, true));
+        // A result without a closure costs nothing.
+        assert!(!sink_runs_it(true, false));
+        assert!(!sink_runs_it(false, false));
+    }
+
+    /// `<construct over o, without a result>; o.f = h(); sink(1)`. The construct may keep
+    /// `o`, so the later trusted call may run the closure that is put into it afterwards.
+    #[test]
+    fn a_construct_without_a_result_keeps_its_operand_for_a_later_closure() {
+        let later_call_runs_it = |given: bool| {
+            let mut f = F::new("run");
+            let bb0 = f.b.entry();
+            let o = f.object(bb0, "o", false);
+            let (made, r) = (f.b.local("made"), f.b.local("r"));
+            let one = Operand::Const(ConstValue::Num("1".to_owned()));
+            f.b.push(
+                bb0,
+                Instr::Unsupported {
+                    dst: None,
+                    reason: UnsupportedReason::Expression,
+                    operands: vec![if given { l(o) } else { one.clone() }],
+                },
+            );
+            local_call(&mut f, bb0, made, vec![]);
+            f.write(bb0, o, "f", l(made));
+            f.import_call(bb0, r, "sink", vec![one]);
+            f.b.terminate(bb0, Terminator::Return(None));
+            let function = f.finish();
+            let model = MakesClosure(BehaviorSummary {
+                gives_closure: true,
+                ..pure()
+            });
+            let vn = number(&function, &model, Limits::default()).unwrap();
+            let call = InstrRef {
+                block: bb0,
+                index: 4,
+            };
+            vn.instr(call).unwrap().runs_kept
+        };
+        assert!(later_call_runs_it(true));
+        assert!(!later_call_runs_it(false));
+    }
+
     /// `if c { x = ws } else { x = other }; before = ws.f; <step x>; after = ws.f`,
     /// where the step is the call `h(x)` or the write `x.f = 1`.
     fn diamond_step(call: bool) -> (FunctionIr, BlockId, InstrRef) {
