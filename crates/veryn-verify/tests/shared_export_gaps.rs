@@ -370,11 +370,11 @@ fn export_gap_beside_valid_role_keeps_its_verdict() {
             [
                 (
                     "b3:0a39d5e309b9ad7d2ff502dada29da865a699f8bc6792a3ea2aa1f4c342c9adc",
-                    "2f82a184960e854ebd850657af7103d02b6706e1547f1d8fc815955ac426c0f7",
+                    "51ec3843d00f29d438160eaa1d41e29f83c5aea9df7a158ebed6bd7454101c4c",
                 ),
                 (
                     "b3:93e2765dfa4910bfaa13a15eaad46c5bd534fcb204d0f5b0b3af04e9a9595c88",
-                    "e5141b5b39ce2e514e7195543d6444fca440c707fe0c5b6f334e12a054580039",
+                    "0061c3cc2c2545e2d5b9a07fa971fda23b17d8437f8b0b007b7edbe7cdbfc371",
                 ),
             ],
         ),
@@ -386,11 +386,11 @@ fn export_gap_beside_valid_role_keeps_its_verdict() {
             [
                 (
                     "b3:afe1cf78a006b686e0175788fa0c017bb3ad8b211fe55caefd155e8170b7d2b3",
-                    "ccf77dfcab442d47cbae30387c33771a0baceb9548d1e4560618379289e466b7",
+                    "cac2864387d2bb726edf8c21b2e8a7b09c7502d7dda73d0af0fe0db63d4a2674",
                 ),
                 (
                     "b3:766e2cecf0ac41d64537c0be387f0e70936224a457227e178ad3f65f11d180da",
-                    "5341067c122dae4c60a3e1248190472008fe4542ecf19f9413f356b1204c406b",
+                    "9575812486b19849996c7e3c5f649ecd8de06e840c782ddcf8ac7b73d937d404",
                 ),
             ],
         ),

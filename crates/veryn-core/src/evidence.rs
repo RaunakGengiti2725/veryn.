@@ -154,17 +154,25 @@ named_label! {
         /// of it is proven only under this stated assumption, as every model proof holds
         /// only under its stated assumptions (§6.2).
         DeclaredReferenceTable => "A5-declared-reference-table",
+        /// A function that reaches a modeled call and that veryn. did not see being created
+        /// does not change the values a guard checked.
+        GivenFunctionsLeaveCheckedValues => "A7-given-functions-leave-checked-values",
+        /// An object passed to an entry point is not also reachable through a module
+        /// variable that a called function changes.
+        EntryObjectsNotShared => "A8-entry-objects-not-shared",
     }
 }
 
 impl AssumptionId {
-    /// The assumptions every guard proof relies on, in catalogue order. A guard proof never
-    /// relies on a declared reference table.
-    pub const GUARD_PROOF: [AssumptionId; 4] = [
+    /// The assumptions every guard proof relies on, in catalogue order. A guard proof of a
+    /// read that joins declared reference tables relies on `DeclaredReferenceTable` too.
+    pub const GUARD_PROOF: [AssumptionId; 6] = [
         AssumptionId::GuardSemanticsPerPolicy,
         AssumptionId::PropertyReadsPure,
         AssumptionId::PolicyCompleteForEntry,
         AssumptionId::NoGuardMonkeypatching,
+        AssumptionId::GivenFunctionsLeaveCheckedValues,
+        AssumptionId::EntryObjectsNotShared,
     ];
 }
 
@@ -660,12 +668,30 @@ mod tests {
                 "A3-policy-complete-for-entry",
                 "A4-no-guard-monkeypatching",
                 "A5-declared-reference-table",
+                "A7-given-functions-leave-checked-values",
+                "A8-entry-objects-not-shared",
             ]
         );
         for a in AssumptionId::ALL {
             assert_eq!(to_compact_string(a), quoted(a.as_str()));
             assert_eq!(a.to_string(), a.as_str());
         }
+    }
+
+    /// Written out, so that an assumption left out of the set fails here.
+    #[test]
+    fn guard_proofs_rely_on_six_assumptions() {
+        assert_eq!(
+            AssumptionId::GUARD_PROOF.map(|a| a.as_str()),
+            [
+                "A1-guard-semantics-per-policy",
+                "A2-property-reads-pure",
+                "A3-policy-complete-for-entry",
+                "A4-no-guard-monkeypatching",
+                "A7-given-functions-leave-checked-values",
+                "A8-entry-objects-not-shared",
+            ]
+        );
     }
 
     #[test]

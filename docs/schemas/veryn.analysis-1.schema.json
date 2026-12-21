@@ -118,7 +118,9 @@
         "A2-property-reads-pure",
         "A3-policy-complete-for-entry",
         "A4-no-guard-monkeypatching",
-        "A5-declared-reference-table"
+        "A5-declared-reference-table",
+        "A7-given-functions-leave-checked-values",
+        "A8-entry-objects-not-shared"
       ]
     },
     "AssumptionCheck": {
@@ -576,6 +578,14 @@
         },
         "A5-declared-reference-table": {
           "description": "Records the replay outcome for A5-declared-reference-table.",
+          "$ref": "#/$defs/AssumptionCheck"
+        },
+        "A7-given-functions-leave-checked-values": {
+          "description": "Records the replay outcome for A7-given-functions-leave-checked-values.",
+          "$ref": "#/$defs/AssumptionCheck"
+        },
+        "A8-entry-objects-not-shared": {
+          "description": "Records the replay outcome for A8-entry-objects-not-shared.",
           "$ref": "#/$defs/AssumptionCheck"
         }
       },

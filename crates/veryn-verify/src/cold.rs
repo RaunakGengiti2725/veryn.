@@ -335,7 +335,7 @@ mod tests {
         );
         let item = join.task.ledger.evidence_log().next().unwrap().body();
         assert_eq!(item.fact_origins.len(), 2);
-        assert_eq!(item.assumptions.len(), 4);
+        assert_eq!(item.assumptions.len(), 6);
         assert_eq!(
             wrong.task.state,
             TaskState::Resolved(ResolvedClass::StaticCandidate)

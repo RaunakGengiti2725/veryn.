@@ -65,7 +65,7 @@
       },
       "evidence": [
         {
-          "id": "b3:f3c4723b0553a4b87720677021f61a56be330a9edd3d27587a2635698582bdc2",
+          "id": "b3:f6837eba916cb3f8f5b36a78f0112f5daf04754ea77eb4a8e024fabaa9b7e1cf",
           "obligation": "b3:272884bc6eb0701f2f730078e8b73c8b6639506ff3d8b86285a64e67cbfa6a0f",
           "class": "EstablishedUnderModel",
           "checker": "perm-dataflow/0",
@@ -74,7 +74,9 @@
             "A1-guard-semantics-per-policy",
             "A2-property-reads-pure",
             "A3-policy-complete-for-entry",
-            "A4-no-guard-monkeypatching"
+            "A4-no-guard-monkeypatching",
+            "A7-given-functions-leave-checked-values",
+            "A8-entry-objects-not-shared"
           ],
           "assumption_checks": {},
           "bounds": null,

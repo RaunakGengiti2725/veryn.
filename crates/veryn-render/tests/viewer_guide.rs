@@ -331,3 +331,62 @@ fn viewer_guide_caption_drift() {
         assert!(!describes_captions(&guide, &changed), "{original}");
     }
 }
+
+fn describes_shortcuts(guide: &str) -> bool {
+    let section = paragraphs(guide, "3D view");
+    let mentions = section
+        .iter()
+        .flat_map(|p| p.matches("Ctrl, Command or Alt"));
+    mentions.count() == 1
+        && section.windows(3).any(|group| {
+            let advice = &group[1];
+            group[0].contains("Left and Right to select nodes")
+                && group[2].contains("same caption")
+                && advice.contains("keys and scrolling work on their own")
+                && advice.contains("can use Shift to type `+`")
+                && advice.contains("If you hold Ctrl, Command or Alt while pressing")
+                && advice.contains("keys or scrolling, the map leaves the input to the browser.")
+        })
+}
+
+#[test]
+fn viewer_guide_shortcut_advice() {
+    let guide = GUIDE.replace("\r\n", "\n");
+    assert!(describes_shortcuts(&guide));
+    assert!(describes_shortcuts(&format!("{guide}\nUnrelated text.\n")));
+    assert!(describes_shortcuts(&guide.replace('\n', "\r\n")));
+}
+
+#[test]
+fn viewer_guide_shortcut_drift() {
+    let guide = GUIDE.replace("\r\n", "\n");
+    let paragraph = guide
+        .split("\n\n")
+        .find(|p| p.contains("Ctrl, Command or Alt"))
+        .unwrap();
+    let text = paragraph.lines().collect::<Vec<_>>().join(" ");
+    assert!(describes_shortcuts(&guide.replace(paragraph, &text)));
+    for changed in [
+        text.replace("Ctrl, ", ""),
+        text.replace(", Command", ""),
+        text.replace(" or Alt", ""),
+        text.replace("Shift", "Ctrl"),
+        text.replace("browser", "map"),
+        text.replace(" and scrolling", ""),
+        text.replace(" or scrolling", ""),
+        format!("{paragraph}\n\n{paragraph}"),
+        format!("~~~text\n{paragraph}\n~~~"),
+        text.replace("type `+`", "type `-`"),
+    ]
+    .map(|replacement| {
+        assert_ne!(replacement, text);
+        guide.replace(paragraph, &replacement)
+    })
+    .into_iter()
+    .chain([format!("{}\n\n{paragraph}", guide.replace(paragraph, ""))])
+    {
+        assert_ne!(changed, guide);
+        assert!(!describes_shortcuts(&changed));
+        assert!(!describes_shortcuts(&changed.replace('\n', "\r\n")));
+    }
+}

@@ -47,7 +47,7 @@ const FIXTURES: [&str; 22] = [
 /// statement kinds, styles and policy keys must not move any of them.
 // The 34 fixtures/ts SQL outputs at the merged base 6d8a66b.
 const EXISTING_SQL_OUTPUTS: &str =
-    "b3:0b5457d8930690879949c2302aadce1765e511b9340f5706cae0f3bf90d9575d";
+    "b3:79bcbef5cdbf35ca412fb25fb0c608b5297b7291df154915bf5e4bcbc5762747";
 
 const PROOF: &str = "EstablishedUnderModel";
 const CANDIDATE: &str = "StaticCandidate";
@@ -172,6 +172,8 @@ fn sql_select_reference_table() {
         "A2-property-reads-pure",
         "A3-policy-complete-for-entry",
         "A4-no-guard-monkeypatching",
+        "A7-given-functions-leave-checked-values",
+        "A8-entry-objects-not-shared",
     ] {
         assert!(!text.contains(guard_assumption), "{text}");
     }

@@ -36,6 +36,9 @@ pub(crate) type LoaderSpreads<'a> = BTreeMap<SiteKey, (&'a Loader, bool)>;
 pub(crate) struct IndexedCall<'a> {
     pub loader_spreads: &'a LoaderSpreads<'a>,
     pub array: Option<InstrRef>,
+    /// The statement joins tables the policy declares `reference`. A proof
+    /// then also carries the declared-reference assumption.
+    pub joins_reference: bool,
 }
 
 /// In the synthetic SQL case the caller supplies the already selected
@@ -1143,6 +1146,7 @@ impl Context<'_> {
         lift: Option<&LiftedCall<'_>>,
     ) -> Result<Evaluation, Error> {
         let resolved_entry = indexed.is_some();
+        let joins_reference = indexed.as_ref().is_some_and(|call| call.joins_reference);
         let sink = self.sink;
         let instr = self
             .function
@@ -1265,14 +1269,30 @@ impl Context<'_> {
             goal.candidates.remove(&base);
             unsure.remove(&base);
         }
-        let result = verdict::decide(self, &analysis, state, &goal, limits, force)?;
+        let result = verdict::decide(
+            self,
+            &analysis,
+            state,
+            &goal,
+            limits,
+            force,
+            joins_reference,
+        )?;
         if !unsure.is_empty()
             && result.task.state == TaskState::Resolved(ResolvedClass::StaticCandidate)
         {
             // A check of such an object may be a correct one. Any other missing
             // guard stays a finding.
             goal.candidates.extend(unsure.keys().copied());
-            let accepted = verdict::decide(self, &analysis, state, &goal, limits, force)?;
+            let accepted = verdict::decide(
+                self,
+                &analysis,
+                state,
+                &goal,
+                limits,
+                force,
+                joins_reference,
+            )?;
             if accepted.task.state == TaskState::Resolved(ResolvedClass::EstablishedUnderModel) {
                 return verdict::unknown(self, unsure.into_values().flatten());
             }
@@ -1839,6 +1859,7 @@ mod finally_placeholder_tests {
                     IndexedCall {
                         loader_spreads: &BTreeMap::new(),
                         array: None,
+                        joins_reference: false,
                     },
                     &NO_SUMMARIES,
                 )
