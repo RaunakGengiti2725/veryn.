@@ -20,8 +20,11 @@ const USAGE: &str =
 const HEADER: &str = "\
 # veryn. starter policy draft. Every proposal below is UNCONFIRMED.
 #
-# veryn init wrote this file from call names alone. It is not proof, and
-# veryn analyze never reads it: analyze reads only policy.toml.
+# veryn init chose these entries from call names. It never chooses the kind of a
+# guard: a guard keeps kind = \"EDIT\", and analyze refuses a policy.toml in which an
+# uncommented guard still says kind = \"EDIT\".
+# This is not proof, and veryn analyze never reads this file: analyze reads only
+# policy.toml.
 # To use a proposal, check it against your code, uncomment it, replace every
 # EDIT value, and save the result as policy.toml.
 
@@ -675,4 +678,350 @@ fn init_escapes_hidden_characters_in_names() {
     );
     let decoded: String = serde_json::from_str(expected_escaped).unwrap();
     assert_eq!(decoded, rel);
+}
+
+/// The proposed `kind` of the guard `name` from `specifier`, and the comments below it.
+fn kind_of(draft: &str, specifier: &str, name: &str) -> (String, String) {
+    let callee = format!("# callee = {{ import = \"{specifier}\", name = \"{name}\"");
+    let block = draft
+        .split("\n\n")
+        .find(|block| block.contains(&callee))
+        .unwrap_or_else(|| panic!("no block for {name} in\n{draft}"));
+    let kind = block.split_once("# kind = \"").expect("kind").1;
+    let (kind, rest) = kind.split_once('"').expect("closing quote");
+    let rest = rest.split_once('\n').expect("end of the kind line").1;
+    let note = rest.split_once("# establishes").expect("establishes").0;
+    (kind.to_owned(), note.to_owned())
+}
+
+const KIND: &str = "EDIT";
+
+/// The proposal for a guard that `src/auth.ts` defines, called with and without `await`.
+fn defined(name: &str, definition: &str) -> (String, String) {
+    let [plain, awaited] = ["", "await "].map(|prefix| {
+        let body = format!(
+            "import {{ {name} }} from \"./auth\";\nexport async function f(u, id) {{ {prefix}{name}(u, id); }}\n"
+        );
+        let dir = project("defined", &[("src/auth.ts", definition), ("src/a.ts", &body)]);
+        kind_of(&printed(&dir), "./auth", name)
+    });
+    assert_eq!(plain, awaited, "the call decides about {definition}");
+    plain
+}
+
+/// The fact line written only when every call has a definition and each one is async.
+const ASYNC_ONLY: &str =
+    "# Its definition is async, so only async_throws or async_returns_bool can fit.\n";
+
+/// The comment line of the facts in the definitions found.
+fn seen(facts: &str) -> String {
+    format!("# Seen in the definitions found: {facts}.\n")
+}
+
+/// init never chooses a kind, whatever the definition shows. The comment only lists what
+/// init saw.
+#[test]
+fn init_guard_kind_is_always_edit() {
+    for (name, definition, facts) in [
+        (
+            "requireAdmin",
+            "export async function requireAdmin(u) {}",
+            "async, no throw in its own body, returns no value",
+        ),
+        (
+            "requireAdmin",
+            "export function requireAdmin(u) { if (!u.admin) { throw 1; } }",
+            "not async, a throw in its own body, returns no value",
+        ),
+        (
+            "requireUser",
+            "export async function requireUser(u) { if (!u) { throw 1; } return u; }",
+            "async, a throw in its own body, returns another value, or init cannot read all of it",
+        ),
+        (
+            "canEdit",
+            "export function canEdit(u, i) { return u.id === i; }",
+            "not async, no throw in its own body, returns only primitive values, such as a comparison, arithmetic, typeof or undefined",
+        ),
+        (
+            "checkAccess",
+            "export function checkAccess(u, i) { if (u.admin) { return true; } }",
+            "not async, no throw in its own body, returns only primitive values, such as a comparison, arithmetic, typeof or undefined",
+        ),
+        (
+            "requireAdmin",
+            "export function requireAdmin(u, res) { if (!u.admin) { res.status(403).end(); return false; } return true; }",
+            "not async, no throw in its own body, returns only primitive values, such as a comparison, arithmetic, typeof or undefined",
+        ),
+        // Arithmetic, typeof, a unary minus and void are primitive but not a boolean: the
+        // fact says primitive, never boolean.
+        (
+            "checkQuota",
+            "export function checkQuota(u) { return u.limit - u.used; }",
+            "not async, no throw in its own body, returns only primitive values, such as a comparison, arithmetic, typeof or undefined",
+        ),
+        (
+            "checkQuota",
+            "export function checkQuota(u) { return typeof u.role; }",
+            "not async, no throw in its own body, returns only primitive values, such as a comparison, arithmetic, typeof or undefined",
+        ),
+        (
+            "checkQuota",
+            "export function checkQuota(u) { return -u.level; }",
+            "not async, no throw in its own body, returns only primitive values, such as a comparison, arithmetic, typeof or undefined",
+        ),
+        (
+            "checkQuota",
+            "export function checkQuota(u) { return void u; }",
+            "not async, no throw in its own body, returns only primitive values, such as a comparison, arithmetic, typeof or undefined",
+        ),
+        // Another constant is another value.
+        (
+            "checkQuota",
+            "export function checkQuota(u) { return 1; }",
+            "not async, no throw in its own body, returns another value, or init cannot read all of it",
+        ),
+        // A throw in an inner function or one that a catch takes is not its own.
+        (
+            "requireAdmin",
+            "export function requireAdmin(u) { setTimeout(() => { throw 1; }, 0); }",
+            "not async, no throw in its own body, returns no value",
+        ),
+        (
+            "requireAdmin",
+            "export function requireAdmin(u) { try { if (!u.admin) { throw 1; } } catch (e) { u.seen = e; } }",
+            "not async, no throw in its own body, returns another value, or init cannot read all of it",
+        ),
+        (
+            "requireAdmin",
+            "async function check(u, i) {}\nexport function requireAdmin(u, i) { return check(u, i); }",
+            "not async, no throw in its own body, returns another value, or init cannot read all of it",
+        ),
+        (
+            "checkAccess",
+            "export async function checkAccess(u, i) { return { allowed: u.admin }; }",
+            "async, no throw in its own body, returns another value, or init cannot read all of it",
+        ),
+    ] {
+        // Every row has one definition, found, so an async one also gets the async line.
+        let mut note = seen(facts);
+        if facts.starts_with("async,") {
+            note.push_str(ASYNC_ONLY);
+        }
+        assert_eq!(
+            defined(name, definition),
+            (KIND.to_owned(), note),
+            "{definition}"
+        );
+    }
+    // No definition: a generator, a reassigned binding, code init cannot lower.
+    for (name, definition) in [
+        (
+            "requireAdmin",
+            "export function* requireAdmin(u) { if (!u.admin) { throw 1; } }",
+        ),
+        (
+            "requireAdmin",
+            "async function other(u) {}\nexport let requireAdmin = (u) => {};\nrequireAdmin = other;",
+        ),
+        (
+            "requireAdmin",
+            "export function requireAdmin(u) { with (u) { } }",
+        ),
+    ] {
+        let none = "# Seen: no definition found for 1 of 1 call, for example a package, a method or code init cannot read.\n";
+        assert_eq!(
+            defined(name, definition),
+            (KIND.to_owned(), none.to_owned()),
+            "{definition}"
+        );
+    }
+}
+
+#[test]
+fn init_guard_facts_without_a_definition() {
+    for name in ["requireAdmin", "checkAdmin", "canEdit", "hasAccess"] {
+        for (calls, n) in [("await G(u); G(v);", 2), ("G(u);", 1)] {
+            let calls = calls.replace('G', name);
+            let body = format!(
+                "import {{ {name} }} from \"authlib\";\nexport async function f(u, v) {{ {calls} }}\n"
+            );
+            let dir = project("package", &[("src/a.ts", &body)]);
+            let draft = printed(&dir);
+            let call = if n == 1 { "call" } else { "calls" };
+            let note = format!(
+                "# Seen: no definition found for {n} of {n} {call}, for example a package, a method or code init cannot read.\n"
+            );
+            assert_eq!(
+                kind_of(&draft, "authlib", name),
+                (KIND.to_owned(), note),
+                "{calls}"
+            );
+            assert_eq!(printed(&dir), draft, "{calls}: a second run differs");
+        }
+    }
+}
+
+#[test]
+fn init_guard_facts_follow_a_re_export_but_not_a_method() {
+    let dir = project(
+        "re-export",
+        &[
+            (
+                "src/auth.ts",
+                "export async function admin(u) { if (!u.admin) { throw 1; } }\nexport function requireUser(u) {}\nexport function guard(u) {}\n",
+            ),
+            (
+                "src/index.ts",
+                "export { admin as requireAdmin, requireUser, guard } from \"./auth\";\n",
+            ),
+            (
+                "src/a.ts",
+                "import { requireAdmin, guard } from \"./index\";\nimport * as all from \"./index\";\nexport async function f(u) { requireAdmin(u); await all.requireUser(u); guard.requireOwner(u); }\n",
+            ),
+        ],
+    );
+    let draft = printed(&dir);
+    for (name, note) in [
+        (
+            "requireAdmin",
+            format!(
+                "{}{ASYNC_ONLY}",
+                seen("async, a throw in its own body, returns no value")
+            ),
+        ),
+        (
+            "requireUser",
+            seen("not async, no throw in its own body, returns no value"),
+        ),
+        // `guard` has a definition, its method has none.
+        (
+            "guard",
+            "# Seen: no definition found for 1 of 1 call, for example a package, a method or code init cannot read.\n".to_owned(),
+        ),
+    ] {
+        assert_eq!(
+            kind_of(&draft, "./index", name),
+            (KIND.to_owned(), note),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn init_guard_facts_of_every_definition() {
+    // `./auth` is another file for each caller, and one of three has none.
+    let sync = "export function requireAdmin(u) { if (!u.admin) { throw 1; } }\n";
+    let async_bool = "export async function requireAdmin(u) { return u.admin === true; }\n";
+    let call = "import { requireAdmin } from \"./auth\";\nexport async function f(u) { await requireAdmin(u); }\n";
+    for (tag, second, note) in [
+        (
+            "both-sync",
+            Some(sync),
+            seen("not async, a throw in its own body, returns no value"),
+        ),
+        (
+            "one-async",
+            Some("export async function requireAdmin(u) { return u.admin === true; }\n"),
+            seen(
+                "async, not async, a throw in its own body, no throw in its own body, returns no value, returns only primitive values, such as a comparison, arithmetic, typeof or undefined",
+            ),
+        ),
+        (
+            "both-async",
+            Some(async_bool),
+            format!(
+                "{}{ASYNC_ONLY}",
+                seen(
+                    "async, no throw in its own body, returns only primitive values, such as a comparison, arithmetic, typeof or undefined"
+                )
+            ),
+        ),
+        (
+            "async-one-missing",
+            None,
+            format!(
+                "# Seen: no definition found for 1 of 2 calls, for example a package, a method or code init cannot read.\n{}",
+                seen(
+                    "async, no throw in its own body, returns only primitive values, such as a comparison, arithmetic, typeof or undefined"
+                )
+            ),
+        ),
+        (
+            "one-missing",
+            None,
+            format!(
+                "# Seen: no definition found for 1 of 2 calls, for example a package, a method or code init cannot read.\n{}",
+                seen("not async, a throw in its own body, returns no value")
+            ),
+        ),
+    ] {
+        let first = if ["both-async", "async-one-missing"].contains(&tag) {
+            async_bool
+        } else {
+            sync
+        };
+        let mut files = vec![("a/auth.ts", first), ("a/f.ts", call), ("b/f.ts", call)];
+        files.extend(second.map(|text| ("b/auth.ts", text)));
+        let got = kind_of(&printed(&project(tag, &files)), "./auth", "requireAdmin");
+        assert_eq!(got, (KIND.to_owned(), note), "{tag}");
+    }
+}
+
+/// The draft as init writes it, every line uncommented and nothing else changed, is no
+/// policy: analyze refuses it and prints no verdict until a person picks every kind.
+#[test]
+fn init_draft_unchanged_is_refused_by_analyze() {
+    let dir = f03_copy("refused");
+    let draft = printed(&dir);
+    let uncommented: String = draft
+        .lines()
+        .map(|line| {
+            let rest = line.strip_prefix("# ").unwrap_or(line);
+            let keep = ["[", "callee", "kind", "establishes", "match", "principal"]
+                .iter()
+                .any(|start| rest.starts_with(start));
+            format!("{}\n", if keep { rest } else { line })
+        })
+        .collect();
+    assert_eq!(uncommented.matches("\nkind = \"EDIT\"").count(), 2);
+    fs::write(dir.join("policy.toml"), &uncommented).unwrap();
+    let out = veryn(None, &["analyze", dir.to_str().unwrap()]);
+    assert_ne!(out.status.code(), Some(0), "{out:?}");
+    assert_eq!(
+        stderr(&out),
+        "veryn: policy.toml: guard[0].kind: unknown value `EDIT`\n"
+    );
+    assert!(out.stdout.is_empty(), "{out:?}");
+
+    // Every other EDIT value filled in, only the kinds left: still refused.
+    let filled = uncommented.replace(
+        "callee = { import = \"./db\", name = \"db\", method = \"query\" }\n",
+        "callee = { import = \"./db\", name = \"db\", method = \"query\" }\naction = \"update\"\nresource = \"arg:0\"\n",
+    );
+    fs::write(dir.join("policy.toml"), &filled).unwrap();
+    let out = veryn(None, &["analyze", dir.to_str().unwrap()]);
+    assert_ne!(out.status.code(), Some(0), "{out:?}");
+    assert_eq!(
+        stderr(&out),
+        "veryn: policy.toml: guard[0].kind: unknown value `EDIT`\n"
+    );
+    assert!(out.stdout.is_empty(), "{out:?}");
+}
+
+#[test]
+fn init_summary_counts_one_proposal() {
+    let dir = project(
+        "one",
+        &[(
+            "src/a.ts",
+            "import { requireAdmin } from \"authlib\";\nexport async function f(u) { await requireAdmin(u); }\n",
+        )],
+    );
+    let out = init(&dir, &[]);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert_eq!(
+        stdout(&out),
+        "veryn init: 1 proposal, all UNCONFIRMED. They come from call names, not analysis.\nguard authlib requireAdmin (1 site)\nWrote policy.draft.toml. veryn analyze reads only policy.toml.\n"
+    );
 }
