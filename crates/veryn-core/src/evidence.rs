@@ -158,8 +158,8 @@ named_label! {
 }
 
 impl AssumptionId {
-    /// The assumptions every guard proof relies on, in catalogue order. A guard proof never
-    /// relies on a declared reference table.
+    /// The assumptions every guard proof relies on, in catalogue order. A guard proof of a
+    /// read that joins declared reference tables relies on `DeclaredReferenceTable` too.
     pub const GUARD_PROOF: [AssumptionId; 4] = [
         AssumptionId::GuardSemanticsPerPolicy,
         AssumptionId::PropertyReadsPure,

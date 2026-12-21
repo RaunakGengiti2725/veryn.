@@ -69,3 +69,58 @@ fn syntax_ruby_coordinates_batch() {
         assert_eq!(index_batch(&files), expected);
     }
 }
+
+#[test]
+fn syntax_ruby_coordinates_qualified_spans() {
+    use veryn_lang::universal::Location;
+
+    let path = RepoPath::new("palette.rb").unwrap();
+    let call_text = "brush.paint(7)";
+    for newline in ["\n", "\r\n"] {
+        let comment = format!("# draw {call_text}{newline}");
+        let label = format!("  s = \"é😀 {call_text}\"");
+        for tail in ["; brush.paint(7); brush.paint(7)", ""] {
+            let method = format!("def draw{newline}{label}{tail}{newline}end");
+            let source = format!("{comment}{method}{newline}");
+            let syntax = index(Grammar::Ruby, &path, source.as_bytes()).unwrap();
+            let location = |offset: usize| {
+                let prefix = &source[..offset];
+                Location {
+                    offset,
+                    line: prefix.matches('\n').count() + 1,
+                    column: prefix.rsplit_once('\n').unwrap().1.len() + 1,
+                }
+            };
+
+            let [draw] = syntax.definitions.as_slice() else {
+                panic!("expected one draw definition");
+            };
+            assert_eq!(draw.key.qualified_symbol(), "draw");
+            assert_eq!(draw.span, comment.len()..comment.len() + method.len());
+            assert_eq!(draw.location, location(comment.len() + "def ".len()));
+
+            if tail.is_empty() {
+                assert!(syntax.calls.is_empty());
+                continue;
+            }
+            let [first, second] = syntax.calls.as_slice() else {
+                panic!("expected two qualified calls");
+            };
+            assert_ne!(first.key, second.key);
+            assert_eq!([first.key.ordinal(), second.key.ordinal()], [0, 1]);
+
+            // The comment and the label contain the same text as the two calls.
+            let starts: Vec<_> = source.match_indices(call_text).map(|(i, _)| i).collect();
+            let [_, _, left, right] = starts[..] else {
+                panic!("expected four occurrences");
+            };
+            for (call, start) in [(first, left), (second, right)] {
+                assert_eq!(call.qualifier.as_deref(), Some("brush"));
+                assert_eq!(call.name.as_deref(), Some("paint"));
+                assert_eq!(&source[call.span.clone()], call_text);
+                assert_eq!(call.span, start..start + call_text.len());
+                assert_eq!(call.location, location(start + "brush.".len()));
+            }
+        }
+    }
+}
