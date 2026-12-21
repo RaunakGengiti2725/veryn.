@@ -534,6 +534,7 @@ pub(super) fn decide(
     goal: &Goal<'_>,
     limits: Limits,
     force: bool,
+    joins_reference: bool,
 ) -> Result<Evaluation, Error> {
     let calls = Calls::new(cx)?;
     let proved = state.facts.keys().any(|fact| goal.matches(fact));
@@ -567,7 +568,12 @@ pub(super) fn decide(
         item.unknown_causes.extend(&outcome.loader_causes);
         item
     } else if proved {
-        body(cx, EvidenceClass::EstablishedUnderModel)?
+        let mut item = body(cx, EvidenceClass::EstablishedUnderModel)?;
+        if joins_reference {
+            item.assumptions
+                .insert(AssumptionId::DeclaredReferenceTable);
+        }
+        item
     } else {
         body(cx, EvidenceClass::Unknown)?
     };
