@@ -113,7 +113,9 @@ The end of the draft may list:
    `reference = { kinds = ["SELECT"], reason = "..." }` after review: its SELECTs
    then resolve under assumption A5 without a key or guard. Writes stay keyed.
    This applies only to a SELECT that reads just that table, with no join, no row lock,
-   and no SQL function or type cast outside a short list of built-ins.
+   and no SQL function or type cast outside a short list of built-ins. A SELECT that
+   reads `FROM` another policy table and joins the reference table is checked by the key
+   and guard of the `FROM` table, and a proof of it then also rests on A5.
    For an entrypoint, set the parameter that holds the acting user.
 4. Add the predicates, loaders and implications your project needs. init never proposes
    them.

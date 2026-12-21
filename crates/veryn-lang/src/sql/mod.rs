@@ -79,6 +79,13 @@ impl Parsed {
         self.kind == Kind::Select && self.joined.is_empty() && self.plain
     }
 
+    /// Whether the statement is supported, takes no row lock, and calls or casts
+    /// only through the built-in lists. Unlike [`Self::plain_read`] it says
+    /// nothing about the kind or the joins.
+    pub fn plain(&self) -> bool {
+        self.plain
+    }
+
     /// Whether a supported UPDATE assigns `column`, whatever the new value is.
     /// ASCII case is ignored: SQLite ignores it and PostgreSQL folds unquoted
     /// names. False for a statement key extraction rejects, which yields no
