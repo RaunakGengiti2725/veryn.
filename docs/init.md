@@ -23,16 +23,18 @@ what your code might mean, not a result of analysis, and never proof of anything
 
 - It never creates, reads, edits or replaces `policy.toml`.
 - `veryn analyze` never reads `policy.draft.toml`. A draft cannot change any result
-  until a person turns it into `policy.toml`. The draft is listed as non-source
-  metadata, so the default `veryn analyze` document stays the same after `init`.
+  until a person turns it into `policy.toml`. Reports of the whole project, for example
+  without a `policy.toml` or with `--coverage`, list the draft as non-source metadata and
+  count it there.
 - It never replaces an existing `policy.draft.toml` unless you pass `--force`, and even
   then it only replaces a regular file. It refuses a symbolic link or a directory.
 - It proposes nothing for other languages in this version. Files in other languages are
   counted at the end of the draft under "Not scanned".
 - It never proposes loaders, implications, predicates or non-guards. Those always come
   from a person.
-- It does not guess how a guard behaves. Every proposed guard says `kind = "throws"`
-  and must be checked.
+- It never chooses the `kind` of a guard. Every guard says `kind = "EDIT"` with the facts
+  init saw, see [The kind of a guard](#the-kind-of-a-guard), and analyze refuses a
+  `policy.toml` in which an uncommented guard still says `kind = "EDIT"`.
 
 ## How a proposal is chosen
 
@@ -85,11 +87,43 @@ sink. An exported function that only calls guards is not proposed. A default exp
 skipped and counted at the end of the draft, because default-export entrypoints have no
 agreed name yet.
 
+### The kind of a guard
+
+init never chooses the `kind` of a guard. Every guard proposal says `kind = "EDIT"`, and
+`veryn analyze` refuses a `policy.toml` with that value
+(``guard[0].kind: unknown value `EDIT` ``) and prints no verdict until a person picks `throws`, `async_throws`,
+`returns_bool`, `async_returns_bool` or `returns_checked`. A wrong kind can make a call
+count as a check although the guard has not refused yet, or has refused in a way the
+handler ignores, so only a person who knows how the guard refuses can choose it.
+
+Below the `kind`, a comment lists the facts init saw, with no recommendation:
+
+- `no definition found for N of M calls`: a guard from a package, a method such as
+  `guard.check()`, a generator, a reassigned binding, or code init cannot read.
+- For the definitions it found, in a TypeScript file of the project, also through a
+  re-export: `async` or `not async`; `a throw in its own body` or
+  `no throw in its own body`; `returns no value`,
+  `returns only primitive values, such as a comparison, arithmetic, typeof or undefined`,
+  or `returns another value, or init cannot read all of it`. Where the definitions differ, every fact that holds for one of
+  them is listed.
+- `its definition is async, so only async_throws or async_returns_bool can fit`: written
+  only when init found a definition for every call and each one is async. It narrows the
+  choice to two kinds and does not pick one.
+
+A throw in its own body is a `throw` that leaves the function. One that a `catch` of the
+same function takes does not count, nor one in an inner function such as a timer or a
+`then` callback. Primitive values here are `true`, `false`, `undefined` and the results of a comparison, a
+negation, arithmetic, `typeof` or `void`, also through a local variable. A field such as
+`user.admin`, the result of a call, a parameter and any other constant, such as `1` or
+`null`, count as another value. For an async function, the facts describe the values its
+body returns, not the promise.
+
 ## Reading the draft
 
 The only active line in the draft is `schema_version = 0`. Every proposal is commented
-out, and each one says why it was proposed, how many call sites it has and where the
-first one is. Values marked `EDIT` are placeholders. Control characters, U+2028, U+2029
+out, and each one says why it was proposed. A guard and a sink also say how many call
+sites they have and where the first one is. A guard also lists the facts init saw in
+its definition. Values marked `EDIT` are placeholders. Control characters, U+2028, U+2029
 and bidirectional formatting characters in names and paths are written as escapes.
 
 The end of the draft may list:
@@ -121,7 +155,8 @@ The end of the draft may list:
    them.
 5. Save the result as `policy.toml` and run `veryn analyze <dir>`.
 
-Until step 5, nothing in the draft affects any result.
+Until step 5, nothing in the draft affects any verdict. A report of the whole project only
+lists `policy.draft.toml` as non-source metadata and counts it.
 
 ## Migrating from CodeRabbit or Greptile (`--from`)
 
