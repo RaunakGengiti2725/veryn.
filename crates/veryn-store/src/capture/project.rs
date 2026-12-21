@@ -52,6 +52,8 @@ use super::{
 
 pub use veryn_core::snapshot::project::Classifier;
 
+mod ordered;
+
 /// What [`project`] reads and lists.
 #[derive(Clone)]
 pub struct ProjectOptions {
@@ -94,14 +96,14 @@ pub fn project(
     policy: &RepoPath,
     options: &ProjectOptions,
 ) -> Result<ProjectSnapshot, CaptureError> {
-    project_traced(
+    walk(
         root,
         policy,
         options,
         &mut |names: &mut Vec<OsString>| {
             names.sort_by(|a, b| a.as_encoded_bytes().cmp(b.as_encoded_bytes()));
         },
-        &mut |_: &[u8]| {},
+        Reads::Ordered,
     )
 }
 
@@ -116,6 +118,21 @@ pub fn project_traced(
     options: &ProjectOptions,
     order: &mut dyn FnMut(&mut Vec<OsString>),
     opened: &mut dyn FnMut(&[u8]),
+) -> Result<ProjectSnapshot, CaptureError> {
+    walk(root, policy, options, order, Reads::Traced(opened))
+}
+
+enum Reads<'a> {
+    Ordered,
+    Traced(&'a mut dyn FnMut(&[u8])),
+}
+
+fn walk(
+    root: &Path,
+    policy: &RepoPath,
+    options: &ProjectOptions,
+    order: &mut dyn FnMut(&mut Vec<OsString>),
+    mut reads: Reads<'_>,
 ) -> Result<ProjectSnapshot, CaptureError> {
     let root = fs::canonicalize(root).map_err(|e| CaptureError::Root(e.kind()))?;
     let root_meta = fs::metadata(&root).map_err(|e| CaptureError::Root(e.kind()))?;
@@ -133,13 +150,16 @@ pub fn project_traced(
     };
     let policy_identity = match &policy_source {
         Some(source) => {
-            opened(source.path().as_str().as_bytes());
+            if let Reads::Traced(opened) = &mut reads {
+                opened(source.path().as_str().as_bytes());
+            }
             Some(PolicyIdentity::of(&root, source)?)
         }
         None => None,
     };
 
     let mut entries = BTreeMap::new();
+    let mut window = Vec::new();
     let mut excluded_dirs = BTreeSet::new();
     // Depth-first with an explicit stack, so deep trees cannot overflow the call stack.
     let mut pending: Vec<(PathBuf, Vec<u8>)> = vec![(root.clone(), Vec::new())];
@@ -195,16 +215,61 @@ pub fn project_traced(
             }
             let entry = match decide(&rel, kind, options) {
                 Decision::Listed(entry) => entry,
-                Decision::Read(grammar) => {
-                    read_source(&root, &path, &rel, grammar, options.max_file_bytes, opened)?
-                }
+                Decision::Read(grammar) => match &mut reads {
+                    Reads::Traced(opened) => {
+                        read_source(&root, &path, &rel, grammar, options.max_file_bytes, *opened)?
+                    }
+                    Reads::Ordered => {
+                        window.push(Request { path, rel, grammar });
+                        if window.len() == ordered::WINDOW {
+                            flush(&root, options.max_file_bytes, &mut window, &mut entries)?;
+                        }
+                        continue;
+                    }
+                },
             };
             entries.insert(CapturedPath::from_bytes(&rel), entry);
         }
+        // Finish this directory before any fallible traversal of the next one.
+        flush(&root, options.max_file_bytes, &mut window, &mut entries)?;
         // Reversed, so the next pop takes this directory's first subdirectory.
         pending.extend(subdirs.into_iter().rev());
     }
     Ok(ProjectSnapshot::new(policy_source, entries, excluded_dirs)?)
+}
+
+struct Request {
+    path: PathBuf,
+    rel: Vec<u8>,
+    grammar: GrammarId,
+}
+
+fn flush(
+    root: &Path,
+    max: u64,
+    window: &mut Vec<Request>,
+    entries: &mut BTreeMap<CapturedPath, ProjectEntry>,
+) -> Result<(), CaptureError> {
+    if window.is_empty() {
+        return Ok(());
+    }
+    let results = ordered::run_window(window.len(), &|i| {
+        let request = &window[i];
+        read_source(
+            root,
+            &request.path,
+            &request.rel,
+            request.grammar.clone(),
+            max,
+            &mut |_| {},
+        )
+    });
+    // Match each outcome to its original path and surface the earliest error.
+    assert_eq!(results.len(), window.len());
+    for (request, result) in window.drain(..).zip(results) {
+        entries.insert(CapturedPath::from_bytes(&request.rel), result?);
+    }
+    Ok(())
 }
 
 /// Identifies the captured policy file during the walk, so it is not listed again.

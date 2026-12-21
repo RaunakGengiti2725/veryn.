@@ -845,6 +845,37 @@ fn view3d_caption_uses_sanitized_label() {
 }
 
 #[test]
+fn view3d_keyboard_keeps_browser_shortcuts() {
+    let script = include_str!("../src/view3d/viewer.js");
+    // The guard must run before selection, rotation, zoom or cancellation.
+    let listener = r#"canvas.addEventListener("keydown", e => {
+    if (e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
+    switch (e.key) {
+      case "ArrowLeft": select(selected - 1); break;
+      case "ArrowRight": select(selected + 1); break;
+      case "ArrowUp": yaw += 0.2; draw(); break;
+      case "ArrowDown": yaw -= 0.2; draw(); break;
+      case "+": magnify(1.2); break;
+      case "-": magnify(1 / 1.2); break;
+      default: return;
+    }
+    e.preventDefault();
+  });"#;
+    assert_eq!(script.matches(listener).count(), 1);
+}
+
+#[test]
+fn view3d_wheel_keeps_modified_scroll() {
+    let script = include_str!("../src/view3d/viewer.js");
+    let listener = r#"canvas.addEventListener("wheel", e => {
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    e.preventDefault();
+    magnify(Math.exp(-e.deltaY / 500));
+  }, {passive: false});"#;
+    assert_eq!(script.matches(listener).count(), 1);
+}
+
+#[test]
 fn view3d_pane_strings_use_one_line() {
     let script = include_str!("../src/view3d/viewer.js");
     for raw in [
