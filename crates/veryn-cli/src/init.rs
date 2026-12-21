@@ -16,13 +16,21 @@ use std::{
     thread,
 };
 use veryn_core::{
-    id::{RepoPath, SemanticKey},
-    ir::Callee,
+    id::{RepoPath, SemanticKey, SiteKind},
+    ir::{
+        AllocKind, Callee, ConstValue, FunctionIr, Instr, LocalId, Operand, Terminator,
+        UnsupportedReason,
+    },
+    snapshot::{FileEntry, Language, PolicySource, Snapshot},
 };
 use veryn_lang::{
     frontend::UastFrontend,
+    resolve::graph::ExportGraph,
     symbols::{Call, ImportEligibility, Symbols},
-    ts::TypeScript,
+    ts::{
+        TypeScript,
+        lower::{self, Lowered},
+    },
 };
 use veryn_store::capture::{self, ProjectOptions};
 use veryn_verify::cold;
@@ -33,6 +41,9 @@ pub const USAGE: &str =
     "usage: veryn init <dir> [--print] [--force] [--from <coderabbit|greptile> <config>]";
 
 const DRAFT: &str = "policy.draft.toml";
+
+/// How many named re-exports are followed from a call to a definition.
+const EXPORT_HOPS: usize = 8;
 
 /// Checked first: a name that matches a guard word is never a sink.
 const GUARD_WORDS: [&str; 13] = [
@@ -59,8 +70,11 @@ const SINK_WORDS: [&str; 14] = [
 const HEADER: &str = "\
 # veryn. starter policy draft. Every proposal below is UNCONFIRMED.
 #
-# veryn init wrote this file from call names alone. It is not proof, and
-# veryn analyze never reads it: analyze reads only policy.toml.
+# veryn init chose these entries from call names. It never chooses the kind of a
+# guard: a guard keeps kind = \"EDIT\", and analyze refuses a policy.toml in which an
+# uncommented guard still says kind = \"EDIT\".
+# This is not proof, and veryn analyze never reads this file: analyze reads only
+# policy.toml.
 # To use a proposal, check it against your code, uncomment it, replace every
 # EDIT value, and save the result as policy.toml.
 
@@ -201,12 +215,191 @@ enum Role {
 /// `(specifier, imported_name, method)`; `None` sorts before any method.
 type CalleeId = (String, String, Option<String>);
 
+/// What a function gives back. A later variant says less about it.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Answer {
+    /// No path returns a value.
+    Nothing,
+    /// Every returned value is a primitive, never an object.
+    Boolean,
+    /// Anything else, also a body that is not completely understood.
+    Other,
+}
+
+/// What init sees in the definition of a called guard. It only feeds the comment of the
+/// proposal: init never chooses a `kind`.
+#[derive(Clone, Copy)]
+struct Definition {
+    is_async: bool,
+    answer: Answer,
+    /// A `throw` that leaves the function. One that a `catch` of the same function takes
+    /// is a jump, and one in an inner function, such as a timer or a `then` callback, is in
+    /// another function.
+    throws: bool,
+}
+
+/// The functions of one file. Methods and generators are left out.
+fn definitions(file: &Lowered) -> impl Iterator<Item = (SemanticKey, Definition)> + '_ {
+    file.module.functions().iter().filter_map(|function| {
+        let is_async = *file.declared_async.get(function.key())?;
+        let definition = Definition {
+            is_async,
+            answer: answer(function),
+            throws: function
+                .blocks()
+                .iter()
+                .any(|block| matches!(block.terminator(), Terminator::Throw(_))),
+        };
+        Some((function.key().clone(), definition))
+    })
+}
+
+fn answer(function: &FunctionIr) -> Answer {
+    let ends = function.blocks().iter().map(|block| block.terminator());
+    ends.map(|end| match end {
+        Terminator::Return(Some(value)) if is_boolean(function, value) => Answer::Boolean,
+        Terminator::Return(Some(_)) | Terminator::Unknown(_) => Answer::Other,
+        _ => Answer::Nothing,
+    })
+    .max()
+    .unwrap_or(Answer::Other)
+}
+
+/// Whether `value` is a primitive, never an object, on every path: a boolean constant, a
+/// negation, or the result of an operator, which may also be arithmetic, `typeof` or `void`. A parameter, a call, a field and a local that a
+/// closure can change are not.
+fn is_boolean(function: &FunctionIr, value: &Operand) -> bool {
+    let instrs = || function.blocks().iter().flat_map(|block| block.instrs());
+    let captured = |local: &LocalId| {
+        instrs().any(|instr| {
+            matches!(instr, Instr::Alloc { kind: AllocKind::Closure { captures, .. }, .. }
+                if captures.contains(local))
+        })
+    };
+    let mut open = vec![value];
+    let mut seen = BTreeSet::new();
+    while let Some(value) = open.pop() {
+        let local = match value {
+            // An unset variable is undefined. It is false in a condition, never a promise.
+            Operand::Const(ConstValue::Bool(_) | ConstValue::Undefined) => continue,
+            Operand::Local(local) => local,
+            _ => return false,
+        };
+        if !seen.insert(*local) {
+            continue;
+        }
+        let mut sources = instrs().filter(|i| i.dst() == Some(*local)).peekable();
+        if sources.peek().is_none() || function.params().contains(local) || captured(local) {
+            return false;
+        }
+        for source in sources {
+            match source {
+                Instr::Assign { src, .. } => open.push(src),
+                Instr::IsNullish { .. } => {}
+                // `+` and templates have operands here, and they can give text.
+                Instr::Unsupported {
+                    reason: UnsupportedReason::Operator,
+                    operands,
+                    ..
+                } if operands.is_empty() => {}
+                _ => return false,
+            }
+        }
+    }
+    true
+}
+
+/// The definition behind each call of one file, in the order of `symbols.calls`.
+fn called_definitions(
+    path: &RepoPath,
+    symbols: &Symbols,
+    graph: &ExportGraph<'_>,
+    known: &BTreeMap<SemanticKey, Definition>,
+) -> Vec<Option<Definition>> {
+    let found = graph.resolve_calls(path, EXPORT_HOPS).unwrap_or_default();
+    let one = |(i, call): (usize, &Call)| {
+        let found = found.get(i).filter(|found| found.call == *call)?;
+        // The lookup is for the import. A method of it is another function.
+        let Some(Callee::Import { member_path, .. }) = &call.resolved else {
+            return None;
+        };
+        if !member_path.is_empty() {
+            return None;
+        }
+        known
+            .get(found.lookup.as_ref()?.target.as_ref().ok()?)
+            .copied()
+    };
+    symbols.calls.iter().enumerate().map(one).collect()
+}
+
 struct Proposal {
     word: &'static str,
     matched: String,
     sites: u64,
     /// Smallest `(path, line, column)`, one-based.
     first: (String, u64, u64),
+    /// Calls without a known definition.
+    missing: u64,
+    /// At least one definition is async.
+    is_async: bool,
+    /// At least one definition is not async.
+    is_sync: bool,
+    /// At least one definition throws in its own body.
+    throws: bool,
+    /// At least one definition has no throw in its own body.
+    unthrown: bool,
+    /// What the definitions give back.
+    answers: BTreeSet<Answer>,
+}
+
+impl Proposal {
+    /// The facts init saw about the definitions of a guard, as comment lines. They are not
+    /// a recommendation: a person chooses the `kind`.
+    fn facts(&self) -> String {
+        let found = self.sites - self.missing;
+        let mut seen = Vec::new();
+        for (holds, fact) in [
+            (self.is_async, "async"),
+            (self.is_sync, "not async"),
+            (self.throws, "a throw in its own body"),
+            (self.unthrown, "no throw in its own body"),
+            (self.answers.contains(&Answer::Nothing), "returns no value"),
+            (
+                self.answers.contains(&Answer::Boolean),
+                "returns only primitive values, such as a comparison, arithmetic, typeof or undefined",
+            ),
+            (
+                self.answers.contains(&Answer::Other),
+                "returns another value, or init cannot read all of it",
+            ),
+        ] {
+            if holds {
+                seen.push(fact);
+            }
+        }
+        let mut out = String::new();
+        if self.missing > 0 {
+            let _ = writeln!(
+                out,
+                "# Seen: no definition found for {} of {} {}, for example a package, a method or code init cannot read.",
+                self.missing,
+                self.sites,
+                plural(self.sites, "call")
+            );
+        }
+        if found > 0 {
+            let _ = writeln!(out, "# Seen in the definitions found: {}.", seen.join(", "));
+        }
+        // Only when init found the definition of every call and each one is async: a call
+        // without a definition may reach a function that is not async.
+        if found > 0 && self.missing == 0 && self.is_async && !self.is_sync {
+            out.push_str(
+                "# Its definition is async, so only async_throws or async_returns_bool can fit.\n",
+            );
+        }
+        out
+    }
 }
 
 #[derive(Default)]
@@ -299,11 +492,31 @@ impl Draft {
         let inputs: Vec<(&RepoPath, &[u8])> =
             scanned.iter().map(|(p, b)| (p, b.as_ref())).collect();
         let outcomes = TypeScript.analyze(&inputs);
-
+        // Only the facts of a guard use these. A file that cannot be lowered, or
+        // a definition that is not found, leaves the proposals themselves as they are.
+        let lowered = lower::batch(&inputs, |_| SiteKind::Call);
+        let known: BTreeMap<SemanticKey, Definition> =
+            lowered.iter().flatten().flat_map(definitions).collect();
+        let sources = Snapshot::new(
+            scanned
+                .iter()
+                .filter_map(|(path, bytes)| {
+                    let text = std::str::from_utf8(bytes).ok()?;
+                    Some((path.clone(), FileEntry::new(text, Language::TypeScript)))
+                })
+                .collect(),
+            BTreeMap::new(),
+            BTreeSet::new(),
+            PolicySource::new(RepoPath::new("policy.toml")?, ""),
+        );
+        let graph = ExportGraph::new(&sources);
         let mut draft = Draft::default();
         for ((path, bytes), outcome) in scanned.iter().zip(outcomes) {
             match outcome {
-                Ok(symbols) => draft.add_file(path.as_str(), bytes, &symbols),
+                Ok(symbols) => {
+                    let called = called_definitions(path, &symbols, &graph, &known);
+                    draft.add_file(path.as_str(), bytes, &symbols, &called);
+                }
                 Err(cause) => {
                     draft
                         .could_not_scan
@@ -328,9 +541,15 @@ impl Draft {
         Ok(draft)
     }
 
-    fn add_file(&mut self, path: &str, source: &[u8], symbols: &Symbols) {
+    fn add_file(
+        &mut self,
+        path: &str,
+        source: &[u8],
+        symbols: &Symbols,
+        called: &[Option<Definition>],
+    ) {
         let mut sink_functions: BTreeSet<&SemanticKey> = BTreeSet::new();
-        for call in &symbols.calls {
+        for (call, definition) in symbols.calls.iter().zip(called) {
             let Some((id, matched)) = candidate(call) else {
                 continue;
             };
@@ -351,8 +570,24 @@ impl Draft {
                 matched,
                 sites: 0,
                 first: site.clone(),
+                missing: 0,
+                is_async: false,
+                is_sync: false,
+                throws: false,
+                unthrown: false,
+                answers: BTreeSet::new(),
             });
             entry.sites += 1;
+            match definition {
+                Some(found) => {
+                    entry.is_async |= found.is_async;
+                    entry.is_sync |= !found.is_async;
+                    entry.throws |= found.throws;
+                    entry.unthrown |= !found.throws;
+                    entry.answers.insert(found.answer);
+                }
+                None => entry.missing += 1,
+            }
             if site < entry.first {
                 entry.first = site;
             }
@@ -392,11 +627,13 @@ impl Draft {
                 Some(b) if b.is_ascii_digit() => upper_first(&p.matched),
                 Some(_) => upper_first(rest),
             };
+            let facts = p.facts();
             blocks.push(format!(
                 "# Proposed guard (UNCONFIRMED): {}\n\
                  # [[guard]]\n\
                  # callee = {}\n\
-                 # kind = \"throws\"  # EDIT: throws, async_throws, returns_bool, async_returns_bool or returns_checked\n\
+                 # kind = \"EDIT\"  # EDIT: throws, async_throws, returns_bool, async_returns_bool or returns_checked. init does not choose it.\n\
+                 {facts}\
                  # establishes = {{ pred = {}, args = [\"arg:0\"] }}  # EDIT: predicate and argument roles\n",
                 reason(p),
                 callee(id),
@@ -450,8 +687,9 @@ impl Draft {
 
     fn summary(&self) -> String {
         let mut out = format!(
-            "veryn init: {} proposals, all UNCONFIRMED. They come from call names, not analysis.\n",
-            self.count()
+            "veryn init: {} {}, all UNCONFIRMED. They come from call names, not analysis.\n",
+            self.count(),
+            plural(self.count() as u64, "proposal")
         );
         for (file, export) in &self.entrypoints {
             let _ = writeln!(out, "entrypoint {} {}", clean(file), clean(export));

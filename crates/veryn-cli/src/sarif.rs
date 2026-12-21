@@ -1148,4 +1148,35 @@ mod tests {
             .collect();
         assert_eq!(keys, vec!["codeFlows", "relatedLocations"]);
     }
+
+    #[test]
+    fn sarif_uri_distinguishes_literal_percent() {
+        const UNRESERVED: &str =
+            "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~";
+        const HEX: &[u8; 16] = b"0123456789ABCDEF";
+
+        assert_eq!(uri("x/a b"), "x/a%20b");
+        assert_eq!(uri("x/a%20b"), "x/a%2520b");
+        assert_eq!(uri("x/%2F/y"), "x/%252F/y");
+        assert_eq!(uri("x/?#"), "x/%3F%23");
+        assert_eq!(uri("é/🚀"), "%C3%A9/%F0%9F%9A%80");
+        assert_eq!(uri(UNRESERVED), UNRESERVED);
+        assert_eq!(uri(""), "");
+
+        let mut outputs = std::collections::BTreeSet::new();
+        for byte in 0u8..=127 {
+            let ch = char::from(byte);
+            let expected = if UNRESERVED.contains(ch) || ch == '/' {
+                ch.to_string()
+            } else {
+                let hi = char::from(HEX[usize::from(byte >> 4)]);
+                let lo = char::from(HEX[usize::from(byte & 15)]);
+                String::from_iter(['%', hi, lo])
+            };
+            let actual = uri(&ch.to_string());
+            assert_eq!(actual, expected, "ASCII byte {byte}");
+            assert!(outputs.insert(actual), "duplicate output at byte {byte}");
+        }
+        assert_eq!(outputs.len(), 128);
+    }
 }

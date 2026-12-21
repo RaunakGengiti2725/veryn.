@@ -1,0 +1,789 @@
+//! A handler can hold an object of its caller under a second name, for example through
+//! the result of an unknown function. A change that the analyzed file makes through that
+//! name counts as a change of the caller's object, also when a helper, a later step or a
+//! callback makes it. All sources are inert synthetic text analyzed in memory.
+
+use veryn_core::{
+    evidence::UnknownCause,
+    id::RepoPath,
+    snapshot::{
+        CapturedPath, PolicySource, ProjectEntry, ProjectSnapshot, SourceFile, project::route_for,
+    },
+    task::{ResolvedClass, TaskState},
+};
+use veryn_verify::cold::{self, classify_project_path};
+
+const FILE: &str = "src/a.ts";
+const PROOF: TaskState = TaskState::Resolved(ResolvedClass::EstablishedUnderModel);
+const POLICY: &str = r#"schema_version = 0
+[[entrypoint]]
+match = { file = "src/a.ts", export = "run" }
+principal = "param:0.user"
+[[guard]]
+callee = { import = "authlib", name = "admin" }
+kind = "throws"
+establishes = { pred = "Admin", args = ["arg:0", "arg:1"] }
+[[guard]]
+callee = { import = "authlib", name = "adminLater" }
+kind = "async_throws"
+establishes = { pred = "Admin", args = ["arg:0", "arg:1"] }
+[[loader]]
+callee = { import = "dblib", name = "loadRow" }
+arity = 1
+returns_row = { table = "t", key_arg = 0 }
+[[implies]]
+from = "Admin(p,r)"
+to = "Allowed(p,'update',r)"
+[[sink]]
+callee = { import = "dblib", name = "query" }
+sql_arg = 0
+params_arg = 1
+dialect = "postgres"
+[sink.tables.t]
+key = "id"
+action_for = { UPDATE = "update" }
+"#;
+const IMPORTS: &str = r#"import { admin, adminLater } from "authlib";
+import { query, loadRow } from "dblib";
+import { mystery, get, current, nth, find, keep, keepLate, changeKept, touch, fails } from "helpers";
+"#;
+
+const CHECK: &str = "admin(request.user, request.owner.id);";
+const CHECK_LATER: &str = "await adminLater(request.user, request.owner.id);";
+const WRITE: &str = r#"await query("UPDATE t SET x = $1 WHERE id = $2", [1, request.owner.id]);"#;
+const ME: &str = "const me = current();";
+const KEY: &str = "const k = get(2);";
+const OUT: &str = "const out = { id: 1 }; request.owner = out;";
+const FIX: &str = "async function fix(r) { r.id = 2; }\n";
+/// The write comes after the call has returned.
+const FIX_LATE: &str = "async function fix(r) { await 0; r.id = 2; }\n";
+const START: &str = "function start(r) { fix(r); }\n";
+
+fn state(helpers: &str, steps: &[&str]) -> TaskState {
+    let body = steps.join("\n");
+    let source =
+        format!("{IMPORTS}{helpers}export async function run(request, reply) {{\n{body}\n}}\n");
+    let path = RepoPath::new(FILE).unwrap();
+    let route = route_for(&path, classify_project_path(&path));
+    let snapshot = ProjectSnapshot::new(
+        Some(PolicySource::new(
+            RepoPath::new("veryn.policy.toml").unwrap(),
+            POLICY.to_owned(),
+        )),
+        [(
+            CapturedPath::from_bytes(FILE.as_bytes()),
+            ProjectEntry::Captured(SourceFile::new(
+                route.grammar().unwrap().clone(),
+                source.as_bytes(),
+            )),
+        )]
+        .into(),
+        Default::default(),
+    )
+    .unwrap();
+    let report = cold::analyze_project(&snapshot).unwrap();
+    report
+        .analysis()
+        .into_iter()
+        .flat_map(|report| &report.obligations)
+        .last()
+        .unwrap_or_else(|| panic!("no obligation: {source}"))
+        .task
+        .state
+        .clone()
+}
+
+#[track_caller]
+fn proves(helpers: &str, steps: &[&str]) {
+    assert_eq!(state(helpers, steps), PROOF, "{helpers}{steps:#?}");
+}
+
+/// Unknown or a finding, both are right for a change after the check.
+#[track_caller]
+fn not_proved(helpers: &str, steps: &[&str]) {
+    assert_ne!(state(helpers, steps), PROOF, "{helpers}{steps:#?}");
+}
+
+/// The change after the check is no proof, the same change before the check is one.
+#[track_caller]
+fn before_is_the_twin(helpers: &str, first: &[&str], change: &str) {
+    not_proved(helpers, &[first, &[CHECK, change, WRITE]].concat());
+    proves(helpers, &[first, &[change, CHECK, WRITE]].concat());
+}
+
+/// The change after the check is no proof, the same change after the write is one.
+#[track_caller]
+fn after_is_the_twin(helpers: &str, first: &[&str], change: &str) {
+    not_proved(helpers, &[first, &[CHECK, change, WRITE]].concat());
+    proves(helpers, &[first, &[CHECK, WRITE, change]].concat());
+}
+
+/// [`after_is_the_twin`] for a check and a write of `id` instead of `request.owner.id`.
+#[track_caller]
+fn after_is_the_twin_for(id: &str, helpers: &str, first: &[&str], change: &str) {
+    let check = CHECK.replace("request.owner.id", id);
+    let write = WRITE.replace("request.owner.id", id);
+    not_proved(helpers, &[first, &[&check, change, &write]].concat());
+    proves(helpers, &[first, &[&check, &write, change]].concat());
+}
+
+#[test]
+fn plain_change_through_another_name() {
+    before_is_the_twin("", &[ME], "me.id = 2;");
+}
+
+#[test]
+fn computed_change_through_another_name() {
+    // The change may be to any field of any object, so a check after it shows nothing.
+    after_is_the_twin("", &[ME, KEY], "me[k] = 2;");
+}
+
+#[test]
+fn async_helper_changes_its_argument() {
+    before_is_the_twin(FIX, &[ME], "await fix(me);");
+    let nested = [FIX, "async function outer(r) { await fix(r); }\n"].concat();
+    before_is_the_twin(&nested, &[ME], "await outer(me);");
+}
+
+#[test]
+fn helper_changes_an_object_it_got_itself() {
+    let named = "function own() { const r = current(); r.id = 2; }\n";
+    before_is_the_twin(named, &[], "own();");
+    // The change before the check is Unknown for another reason, so the twin is after.
+    let computed = "function own() { const r = current(); const k = get(2); r[k] = 2; }\n";
+    after_is_the_twin(computed, &[], "own();");
+}
+
+#[test]
+fn helper_changes_a_nested_field() {
+    let deep = "function setDeep(r) { r.owner.id = 2; }\n";
+    before_is_the_twin(deep, &[ME], "setDeep(me);");
+}
+
+#[test]
+fn helper_makes_a_computed_change() {
+    let put = "function put(r, k) { r[k] = 2; }\n";
+    after_is_the_twin(put, &[ME, KEY], "put(me, k);");
+}
+
+#[test]
+fn helper_starts_a_change_and_does_not_wait() {
+    before_is_the_twin(&[FIX, START].concat(), &[ME], "start(me);");
+    // Without the step in between, the arguments of the write are read before the change.
+    before_is_the_twin(&[FIX_LATE, START].concat(), &[ME], "start(me); await 0;");
+}
+
+/// The change lands while the check is awaited, after its arguments were read. One
+/// clobber at the call of `start` does not cover it.
+#[test]
+fn late_change_falls_into_an_awaited_check() {
+    let late = [FIX_LATE, START].concat();
+    not_proved(&late, &[ME, "start(me);", CHECK_LATER, WRITE]);
+    proves(&late, &[ME, CHECK_LATER, WRITE, "start(me);"]);
+    let reads =
+        "async function look(r) { await 0; return r.id; }\nfunction start(r) { look(r); }\n";
+    proves(reads, &[ME, "start(me);", CHECK_LATER, WRITE]);
+    // The mark of one path has to survive the join with the other.
+    let one_path = "if (reply) { start(me); }";
+    not_proved(&late, &[ME, one_path, CHECK_LATER, WRITE]);
+    let other_path = "if (reply) { } else { start(me); }";
+    not_proved(&late, &[ME, other_path, CHECK_LATER, WRITE]);
+}
+
+#[test]
+fn late_change_without_a_helper_in_between() {
+    let started = "const p = fix(me);";
+    not_proved(FIX_LATE, &[ME, started, CHECK, "await p;", WRITE]);
+    proves(FIX_LATE, &[ME, started, "await p;", CHECK, WRITE]);
+    not_proved(FIX_LATE, &[ME, "fix(me);", CHECK_LATER, WRITE]);
+    proves(FIX_LATE, &[ME, CHECK_LATER, WRITE, "fix(me);"]);
+}
+
+/// A closure that is only called directly still passes on what its own calls start.
+#[test]
+fn called_closure_starts_a_late_change() {
+    let go = "const go = () => { fix(me); };";
+    not_proved(FIX_LATE, &[ME, go, "go();", CHECK_LATER, WRITE]);
+    proves(FIX_LATE, &[ME, go, CHECK_LATER, WRITE, "go();"]);
+}
+
+/// A closure of the handler makes the writes of its body when it runs, also when the call
+/// names it by a copy, and whichever of two closures the copy is.
+#[test]
+fn closure_called_by_another_name_changes_its_argument() {
+    let f = "const f = (r) => { r.id = 2; };";
+    after_is_the_twin("", &[ME, f], "f(me);");
+    let g = "const g = (r) => { r.id = 2; }; const h = g;";
+    after_is_the_twin("", &[ME, g], "h(me);");
+    let g = "const g = () => { me.id = 2; }; const h = g;";
+    after_is_the_twin("", &[ME, g], "h();");
+    after_is_the_twin("", &[ME, g, "const h2 = h;"], "h2();");
+    let g = "const g = () => { current().id = 2; }; const h = g;";
+    after_is_the_twin("", &[ME, g], "h();");
+    let g = "const g = (r) => { r.id = 2; }; const k = (r) => { r.note = 2; }; const h = request.flag ? k : g;";
+    after_is_the_twin("", &[ME, g], "h(me);");
+}
+
+/// A copy of a closure that writes nothing keeps the proof, also as one of two closures.
+#[test]
+fn closure_called_by_another_name_writes_nothing() {
+    let g = "const g = (r) => { return 1; }; const h = g;";
+    proves("", &[ME, g, CHECK, "h(me);", WRITE]);
+    let g = "const g = (r) => { return 1; }; const k = (r) => { return 2; }; const h = request.flag ? k : g;";
+    proves("", &[ME, g, CHECK, "h(me);", WRITE]);
+}
+
+/// In a loop, a closure given to unknown code may run at that call in every round, so its
+/// change of the checked object reaches the write of the same round.
+#[test]
+fn closure_given_away_in_a_loop() {
+    let body = |f: &str| {
+        format!(
+            "{f} let i = 0; while (i < 2) {{ const o = request.owner.id; {CHECK} mystery(f); {WRITE} i = i + 1; }}"
+        )
+    };
+    // Correct code in such a loop is no proof either, so this row has no proving twin.
+    not_proved("", &[&body("const f = () => { request.owner.id = 2; };")]);
+}
+
+/// A copy of the closure that leaves the function in any way may run later, so the call
+/// of other code between the check and the write may make the change.
+#[test]
+fn copy_of_a_closure_given_away() {
+    let g = "const g = () => { me.id = 2; }; const h = g;";
+    for away in [
+        "mystery(h);",
+        "const o = { h }; mystery(o);",
+        "request.cb = h; mystery();",
+        "[h].forEach((x) => x());",
+        "setTimeout(h);",
+        "const h2 = h; mystery(h2);",
+        "const k = () => h(); mystery(k);",
+    ] {
+        not_proved("", &[ME, g, CHECK, away, WRITE]);
+    }
+    // The twins: the same copy of a closure that writes nothing keeps the proof.
+    let g = "const g = () => { }; const h = g;";
+    for away in [
+        "mystery(h);",
+        "const o = { h }; mystery(o);",
+        "[h].forEach((x) => x());",
+        "setTimeout(h);",
+        "const h2 = h; mystery(h2);",
+    ] {
+        proves("", &[ME, g, CHECK, away, WRITE]);
+    }
+}
+
+/// An alternative that is not a closure of the handler keeps the handling of unknown code.
+#[test]
+fn copy_of_a_closure_or_unknown_code() {
+    let g = "const g = (r) => { r.id = 2; }; const h = request.flag ? g : request.cb;";
+    not_proved("", &[ME, g, CHECK, "h(me);", WRITE]);
+}
+
+/// Such a closure still passes on a change that its own call starts.
+#[test]
+fn closure_run_only_here_starts_a_late_change() {
+    let f = "const f = (r) => { fix(r); };";
+    not_proved(FIX_LATE, &[ME, f, "f(me);", CHECK_LATER, WRITE]);
+    proves(FIX_LATE, &[ME, f, CHECK_LATER, WRITE, "f(me);"]);
+}
+
+/// The change was started in a block that then failed.
+#[test]
+fn late_change_survives_a_caught_failure() {
+    let late = [FIX_LATE, START].concat();
+    let caught = "try { start(me); mystery(1); } catch (e) { }";
+    not_proved(&late, &[ME, caught, CHECK_LATER, WRITE]);
+    proves(&late, &[ME, CHECK_LATER, WRITE, caught]);
+}
+
+#[test]
+fn closure_that_is_only_called() {
+    let change = "const change = () => { me.id = 2; };";
+    before_is_the_twin("", &[ME, change], "change();");
+    after_is_the_twin("", &[ME, change], "change();");
+}
+
+#[test]
+fn closure_given_to_unknown_code() {
+    after_is_the_twin("", &[ME], "mystery(() => { me.id = 2; });");
+    after_is_the_twin("", &[ME], "await mystery(async () => { me.id = 2; });");
+    // A second name for the closure is a use that is not a direct call.
+    let copied = "const change = () => { me.id = 2; }; const again = change;";
+    not_proved("", &[ME, copied, CHECK, "mystery(again);", WRITE]);
+}
+
+/// The closure writes its own parameter, which no call in the file passes to it.
+#[test]
+fn closure_that_changes_its_parameter() {
+    after_is_the_twin("", &[ME], "[me].forEach((r) => { r.id = 2; });");
+}
+
+#[test]
+fn returned_closure_changes_what_it_captured() {
+    let later = "function later(r) { return () => { r.id = 2; }; }\n";
+    after_is_the_twin(later, &[ME], "later(me)();");
+}
+
+/// An object made here is an object of the caller once it was stored there.
+#[test]
+fn own_object_that_was_stored_in_the_caller() {
+    before_is_the_twin("", &[KEY, OUT], "out[k] = 2;");
+}
+
+/// Unknown code changes an object that the handler stored in the request.
+#[test]
+fn stored_object_that_is_given_away() {
+    let row = "const row = await find(1); request.owner = row;";
+    after_is_the_twin("", &[row], "mystery(row);");
+    after_is_the_twin("", &[row], "row.change(2);");
+    after_is_the_twin("", &[OUT], "mystery(out);");
+    after_is_the_twin("", &[OUT], "mystery({ x: out });");
+    let pass = "function pass(o) { mystery(o); }\n";
+    after_is_the_twin(pass, &[OUT], "pass(out);");
+    let one_path = "const out = { id: 1 }; if (reply) { request.owner = out; }";
+    after_is_the_twin("", &[one_path], "mystery(out);");
+}
+
+/// Unknown code kept the object and changes it in a later call that is given nothing.
+#[test]
+fn stored_object_that_was_given_away_before_the_check() {
+    let given_first = "const out = { id: 1 }; keep(out); request.owner = out;";
+    after_is_the_twin("", &[given_first], "changeKept();");
+    after_is_the_twin("", &[OUT, "keep(out);"], "changeKept();");
+    not_proved("", &[OUT, "keepLate(out);", CHECK_LATER, WRITE]);
+    proves("", &[OUT, CHECK_LATER, WRITE, "keepLate(out);"]);
+}
+
+/// Storing an object also stores what it holds.
+#[test]
+fn stored_object_holds_the_one_that_is_given_away() {
+    let check = "admin(request.user, request.box.inner.id);";
+    let write = WRITE.replace("request.owner.id", "request.box.inner.id");
+    let stored = "const out = { id: 1 }; const box = { inner: out }; request.box = box;";
+    not_proved("", &[stored, check, "mystery(out);", &write]);
+    proves("", &[stored, check, &write, "mystery(out);"]);
+    let given_first =
+        "const out = { id: 1 }; keep(out); const box = { inner: out }; request.box = box;";
+    not_proved("", &[given_first, check, "changeKept();", &write]);
+    proves("", &[given_first, check, &write, "changeKept();"]);
+}
+
+#[test]
+fn given_object_that_was_never_stored_costs_nothing() {
+    let kept = "const out = { id: 1 };";
+    proves("", &[kept, CHECK, "mystery(out);", WRITE]);
+}
+
+#[test]
+fn own_object_that_was_kept_costs_nothing() {
+    let kept = "const out = { id: 1 };";
+    proves("", &[KEY, kept, CHECK, "out[k] = 2;", WRITE]);
+}
+
+#[test]
+fn closure_that_only_reads_costs_nothing() {
+    proves(
+        "",
+        &[ME, "const read = () => me.id;", CHECK, "read();", WRITE],
+    );
+}
+
+#[test]
+fn unsupported_change_stays_unknown() {
+    let change = "Object.assign(me, { id: 2 });";
+    let opaque = TaskState::Unknown(vec![UnknownCause::OpaqueCall]);
+    assert_eq!(state("", &[ME, CHECK, change, WRITE]), opaque);
+    assert_eq!(state("", &[ME, change, CHECK, WRITE]), opaque);
+}
+
+#[test]
+fn object_stored_in_another_place_of_the_caller() {
+    let find = "const row = await find(1);";
+    let give = "mystery(row);";
+    after_is_the_twin_for("reply.owner.id", "", &[find, "reply.owner = row;"], give);
+    let part = "request.locals.owner = row;";
+    after_is_the_twin_for("request.locals.owner.id", "", &[find, part], give);
+    let list = "request.owners = [row];";
+    after_is_the_twin_for("request.owners[0].id", "", &[find, list], give);
+    let loaded = "const row = await loadRow(1); request.owner = row;";
+    after_is_the_twin("", &[loaded], give);
+    after_is_the_twin("", &[OUT], "mystery(() => { out.id = 2; });");
+}
+
+/// What is put into a stored object is stored too, in whatever order.
+#[test]
+fn object_stored_in_a_stored_object() {
+    let id = "request.box.inner.id";
+    let made = "const out = { id: 1 }; const box = { inner: 0 };";
+    let stored = "request.box = box; box.inner = out;";
+    after_is_the_twin_for(id, "", &[made, stored], "mystery(out);");
+    after_is_the_twin_for(id, "", &[KEY, made, stored], "out[k] = 2;");
+    let given = "keep(box); box.inner = out; request.box = box;";
+    after_is_the_twin_for(id, "", &[made, given], "changeKept();");
+    let part = "const out = { id: 1 }; const locals = request.locals; locals.owner = out;";
+    after_is_the_twin_for("request.locals.owner.id", "", &[part], "mystery(out);");
+}
+
+#[test]
+fn object_stored_or_given_on_one_path() {
+    let made = "const out = { id: 1 };";
+    let given = "if (reply) { keep(out); }";
+    after_is_the_twin("", &[made, given, "request.owner = out;"], "changeKept();");
+    let two = "let out = { id: 5 }; if (reply) { out = { id: 1 }; } request.owner = out;";
+    after_is_the_twin("", &[two], "mystery(out);");
+    let names = "const a = { id: 1 }; const b = reply ? a : { id: 3 }; request.owner = a;";
+    after_is_the_twin("", &[names], "mystery(b);");
+}
+
+#[test]
+fn object_stored_or_given_in_a_failed_block() {
+    let made = "const out = { id: 1 };";
+    let stored = "try { request.owner = out; fails(); } catch (e) { }";
+    after_is_the_twin("", &[made, stored], "mystery(out);");
+    after_is_the_twin("", &[KEY, made, stored], "out[k] = 2;");
+    let given = "try { keep(out); fails(); } catch (e) { }";
+    after_is_the_twin("", &[made, given, "request.owner = out;"], "changeKept();");
+    let handler = "try { fails(); } catch (e) { request.owner = out; }";
+    after_is_the_twin("", &[made, handler], "mystery(out);");
+}
+
+/// Code that gets an object also gets what is read out of it.
+#[test]
+fn part_is_stored_and_the_whole_is_given() {
+    let row = "const row = await find(1);";
+    let part = "request.owner = row.owner;";
+    after_is_the_twin("", &[row, part], "touch(row);");
+    after_is_the_twin("", &[row, "keep(row);", part], "changeKept();");
+    let own = "const row = { owner: { id: 1 } };";
+    after_is_the_twin("", &[own, part], "touch(row);");
+}
+
+/// Two fields of a row can be one object, and a part can lead back to the row.
+#[test]
+fn whole_is_stored_and_a_part_is_given() {
+    let stored = "const row = await find(1); request.owner = row;";
+    after_is_the_twin("", &[stored], "mystery(row.team);");
+    after_is_the_twin_for("request.owner.team.id", "", &[stored], "mystery(row.lead);");
+}
+
+#[test]
+fn helper_returns_the_object_it_was_given() {
+    let same = "function same(o) { return o; }\n";
+    let made = "const out = { id: 1 };";
+    after_is_the_twin(same, &[made, "request.owner = same(out);"], "mystery(out);");
+    after_is_the_twin(same, &[OUT], "mystery(same(out));");
+}
+
+#[test]
+fn helper_stores_one_argument_in_another() {
+    let put = "function put(r, o) { r.owner = o; }\n";
+    let made = "const out = { id: 1 };";
+    after_is_the_twin(put, &[made, "put(request, out);"], "mystery(out);");
+}
+
+#[test]
+fn constructor_changes_its_argument() {
+    let class = "class Repo { constructor(r) { r.id = 2; } }\n";
+    after_is_the_twin(class, &[ME], "new Repo(me);");
+    let derived = [class, "class Sub extends Repo { }\n"].concat();
+    after_is_the_twin(&derived, &[ME], "new Sub(me);");
+    let function = "function Repo(r) { r.id = 2; }\n";
+    after_is_the_twin(function, &[ME], "new Repo(me);");
+}
+
+/// `this` is the new object, so a constructor that only fills it changes nothing else.
+#[test]
+fn constructor_that_only_fills_its_object_costs_nothing() {
+    let class = "class Repo { constructor(r) { this.id = r; } }\n";
+    proves(class, &[ME, CHECK, "new Repo(me);", WRITE]);
+    proves("", &[ME, CHECK, "new Map();", WRITE]);
+}
+
+/// Unknown code still has the object that it returned, and finds what is put into it.
+#[test]
+fn object_stored_in_the_result_of_an_unknown_call() {
+    let made = "const out = { id: 1 };";
+    let id = "request.owner.inner.id";
+    after_is_the_twin_for(id, "", &[made, ME, "me.inner = out;"], "mystery(out);");
+    after_is_the_twin("", &[OUT, ME, "me.inner = out;"], "changeKept();");
+}
+
+/// A helper starts a late change of an object that is stored only after the call.
+#[test]
+fn late_change_of_an_object_that_is_stored_afterwards() {
+    let made = "const out = { id: 1 };";
+    let stored = "request.owner = out;";
+    not_proved(FIX_LATE, &[made, "fix(out);", stored, CHECK_LATER, WRITE]);
+    proves(FIX_LATE, &[made, stored, CHECK_LATER, WRITE, "fix(out);"]);
+}
+
+#[test]
+fn another_object_given_away_costs_nothing() {
+    let stored = "const row = await find(1); request.owner = row; const o = { id: 5 };";
+    proves("", &[stored, CHECK, "mystery(o);", WRITE]);
+    proves(
+        "",
+        &[KEY, OUT, "const o = { id: 5 };", CHECK, "o[k] = 2;", WRITE],
+    );
+}
+
+/// To fill in a loaded row is ordinary code. The row is the only object that gets the value.
+#[test]
+fn value_stored_only_in_a_loaded_row_costs_nothing() {
+    let row = "const row = await find(1);";
+    for fill in [
+        "row.name = get(2);",
+        "row.tags = { a: 1 };",
+        "const tags = { a: 1 }; row.meta.tags = tags;",
+    ] {
+        proves("", &[row, fill, CHECK, "mystery(1);", WRITE]);
+        proves("", &[row, fill, CHECK, "mystery(row);", WRITE]);
+    }
+}
+
+/// The object that got the row and the row are connected, because the row was loaded with a
+/// key of that object. The row is still given to other code, not the object that got it.
+#[test]
+fn row_loaded_with_a_key_of_the_object_that_got_it() {
+    let id = "request.owner.account.id";
+    let stored = "me.account = row;";
+    for load in [
+        "const row = await find(me.id);",
+        "const row = await find(me);",
+        "const row = await find(1);",
+    ] {
+        after_is_the_twin_for(id, "", &[ME, load, stored], "mystery(row);");
+        after_is_the_twin_for(id, "", &[ME, load, "keep(row);", stored], "changeKept();");
+    }
+    let load = "const row = await find(me.id); const other = await find(2);";
+    after_is_the_twin_for(id, "", &[ME, load, stored], "mystery(reply ? me : row);");
+    let check = CHECK.replace("request.owner.id", id);
+    let write = WRITE.replace("request.owner.id", id);
+    proves("", &[ME, load, stored, &check, "mystery(other);", &write]);
+}
+
+/// A part of the object that got the value may be the value, and a value that is one of two
+/// objects may be the one that was stored.
+#[test]
+fn only_the_whole_holder_is_no_gift() {
+    let id = "request.owner.inner.id";
+    let first = ["const out = { id: 1 };", ME, "me.inner = out;"];
+    for change in [
+        "mystery(me.inner);",
+        "mystery(reply ? out : me);",
+        "mystery([me, out]);",
+    ] {
+        after_is_the_twin_for(id, "", &first, change);
+    }
+    // Nothing was ever stored under this field.
+    let check = CHECK.replace("request.owner.id", id);
+    let write = WRITE.replace("request.owner.id", id);
+    proves(
+        "",
+        &[&first[..], &[&check, "mystery(me.name);", &write]].concat(),
+    );
+    let back = [&first[..], &["out.parent = me;"]].concat();
+    after_is_the_twin_for(id, "", &back, "mystery(out);");
+}
+
+#[test]
+fn helper_or_closure_calls_a_constructor() {
+    let class = "class Repo { constructor(r) { r.id = 2; } }\n";
+    let build = [class, "function build(r) { new Repo(r); }\n"].concat();
+    after_is_the_twin(&build, &[ME], "build(me);");
+    let own = [class, "function build() { new Repo(current()); }\n"].concat();
+    after_is_the_twin(&own, &[], "build();");
+    let outer = [class, "class Outer { constructor(r) { new Repo(r); } }\n"].concat();
+    after_is_the_twin(&outer, &[ME], "new Outer(me);");
+}
+
+/// The file declares a class with the name of one of the language.
+#[test]
+fn own_class_with_a_built_in_name_counts() {
+    let class = "class Date { constructor(r) { r.id = 2; } }\n";
+    after_is_the_twin(class, &[ME], "new Date(me);");
+}
+
+/// The object was stored before the wait, so it is no longer new when the helper gets it.
+#[test]
+fn helper_changes_a_stored_object_after_a_wait() {
+    let id = "request.owner.inner.id";
+    let check = CHECK_LATER.replace("request.owner.id", id);
+    let write = WRITE.replace("request.owner.id", id);
+    let late = "async function late(me) { const o = { id: 1 }; me.inner = o; await 0; fix(o); }\n";
+    let helpers = ["function fix(r) { r.id = 2; }\n", late].concat();
+    not_proved(&helpers, &[ME, "late(me);", &check, &write]);
+    proves(&helpers, &[ME, &check, &write, "late(me);"]);
+}
+
+#[test]
+fn helper_stores_the_object_that_it_returns() {
+    let make = "function make(q) { const a = { id: 1 }; q.owner = a; return { inner: a }; }\n";
+    after_is_the_twin(make, &["const m = make(request);"], "mystery(m.inner);");
+}
+
+/// Reading a global name, `this` or the class of an object writes nothing.
+#[test]
+fn harmless_bodies_cost_nothing() {
+    for (helpers, step) in [
+        ("function audit(x) { console.log(x); }\n", "audit('x');"),
+        (
+            "function text(x) { return JSON.stringify(x); }\n",
+            "text(5);",
+        ),
+        (
+            "function kind(x) { return x instanceof Error; }\n",
+            "kind(5);",
+        ),
+        (
+            "function copy(x) { return { ...x, b: 1 }; }\n",
+            "copy({ a: 1 });",
+        ),
+        (
+            "class Job { constructor(n) { console.log(n); } }\n",
+            "new Date();",
+        ),
+    ] {
+        proves(helpers, &[CHECK, step, WRITE]);
+    }
+}
+
+/// In a loop one name of the holder can become a name of the value that it got.
+#[test]
+fn holder_changes_its_name_in_a_loop() {
+    let id = "request.owner.inner.id";
+    let first = [
+        "const out = { id: 1 };",
+        ME,
+        "let h = me; let i = 0;",
+        "while (i < 2) { h.inner = out; h = out; i = i + 1; }",
+    ];
+    after_is_the_twin_for(id, "", &first, "mystery(h);");
+}
+
+/// One call in a loop returns two objects. Both hold the value, and one is given away.
+#[test]
+fn loop_makes_two_holders() {
+    let id = "request.owner.inner.id";
+    let first = [
+        "const out = { id: 1 }; let m = null; let i = 1;",
+        "do { m = nth(i); m.inner = out; i = i + 1; } while (i < 3);",
+    ];
+    after_is_the_twin_for(id, "", &first, "mystery(m);");
+    // Two names for a part of a row, but each pass has its own row, or its own part.
+    let id = "request.owner.box.id";
+    for (made, again, part) in [
+        ("", "const m = await loadRow(i);", "m.box"),
+        (ME, "touch(me);", "me.box"),
+    ] {
+        let start = "const out = { id: 1 }; let g = null; let i = 1;";
+        let pass = format!(
+            "do {{ {again} const a = {part}; const h = await a; g = await a; h.box = out; i = i + 1; }} while (i < 3);"
+        );
+        after_is_the_twin_for(id, "", &[start, made, &pass], "mystery(g);");
+    }
+}
+
+/// The helper gives the stored value a second field, which the handler never writes.
+#[test]
+fn helper_copies_the_value_to_another_field() {
+    let id = "request.owner.inner.id";
+    let copy = "function copy(r) { r.other = r.inner; }\n";
+    let first = ["const out = { id: 1 };", ME, "me.inner = out; copy(me);"];
+    after_is_the_twin_for(id, copy, &first, "mystery(me.other);");
+}
+
+/// A constructor, an async helper, a closure and a helper that finds the holder itself store
+/// an object, and the handler then gives it away under its own name.
+#[test]
+fn own_code_stores_an_object_that_is_given_away() {
+    let id = "request.owner.inner.id";
+    let made = "const out = { id: 1 };";
+    let child = "class Child { constructor(p) { this.id = 1; p.inner = this; } }\n";
+    let first = [ME, "const c = new Child(me);"];
+    after_is_the_twin_for(id, child, &first, "mystery(c);");
+    let find = "function link(a) { current().inner = a; }\n";
+    after_is_the_twin_for(id, find, &[made, "link(out);"], "mystery(out);");
+    let wait = "async function link(q, a) { q.inner = a; }\n";
+    after_is_the_twin_for(
+        id,
+        wait,
+        &[made, ME, "await link(me, out);"],
+        "mystery(out);",
+    );
+    let closure = "const link = (a) => { me.inner = a; }; link(out);";
+    after_is_the_twin_for(id, "", &[made, ME, closure], "mystery(out);");
+}
+
+/// The helper puts the object into one of the handler, which is stored afterwards.
+#[test]
+fn own_code_stores_an_object_in_one_that_is_stored_later() {
+    let wait = "async function link(q, a) { q.inner = a; }\n";
+    let first = [
+        "const out = { id: 1 }; const box = { id: 5 };",
+        "await link(box, out); request.box = box;",
+    ];
+    after_is_the_twin_for("request.box.inner.id", wait, &first, "mystery(out);");
+}
+
+/// A helper that sets a constant stores no object.
+#[test]
+fn own_code_that_stores_a_constant_costs_nothing() {
+    let row = "const row = await find(1);";
+    let stamp = "async function stamp(r) { r.seen = 2; }\n";
+    let first = [row, "await stamp(row);", CHECK, "mystery(row);", WRITE];
+    proves(stamp, &first);
+}
+
+/// A constant is not another object that could be the one that was stored.
+#[test]
+fn part_or_constant_is_no_gift() {
+    let row = "const row = await find(1); row.label = get(2);";
+    for given in [
+        "mystery(row.name ?? \"x\");",
+        "mystery(reply ? row : null);",
+    ] {
+        proves("", &[row, CHECK, given, WRITE]);
+    }
+}
+
+/// A helper runs the closure that it makes if it calls it, runs unknown code, or writes a
+/// field, because the closure may be a setter.
+#[test]
+fn closure_that_a_helper_makes_and_runs() {
+    let make = "function make(r) { return () => { r.id = 2; }; }\n";
+    for body in [
+        "const r = current(); [1].forEach(() => { r.id = 2; });",
+        "const f = make(current()); [1].forEach(f);",
+        "const r = current(); const f = () => { r.id = 2; }; f(); return f;",
+        "const f = () => { current().id = 2; }; f(); return f;",
+        "const q = { set x(v) { current().id = 2; } }; q.x = 1;",
+    ] {
+        let helpers = format!("{make}function h() {{ {body} }}\n");
+        after_is_the_twin(&helpers, &[], "h();");
+    }
+    let setter = "function h(r) { const q = { set x(v) { r.id = 2; } }; q.x = 1; }\n";
+    after_is_the_twin(setter, &[], "h(request.owner);");
+}
+
+/// A closure that a helper only makes has changed nothing yet, however deep it is made.
+#[test]
+fn closure_that_a_helper_only_makes() {
+    let make = "function make(r) { return () => { r.id = 2; }; }\n";
+    let nested = format!("{make}function h(r) {{ return make(r); }}\n");
+    for (helpers, made) in [
+        (make, "const f = make(request.owner);"),
+        (nested.as_str(), "const f = h(request.owner);"),
+    ] {
+        proves(helpers, &[made, CHECK, WRITE]);
+        proves(helpers, &[CHECK, made, WRITE]);
+        not_proved(helpers, &[made, CHECK, "mystery(f);", WRITE]);
+        not_proved(helpers, &[CHECK, made, "mystery(f);", WRITE]);
+    }
+    let own =
+        "function m() { return () => { current().id = 2; }; }\nfunction h() { return m(); }\n";
+    after_is_the_twin(own, &["const f = h();"], "mystery(f);");
+}

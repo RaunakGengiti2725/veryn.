@@ -2433,6 +2433,11 @@ mod summary_effect {
     struct WithSummary(BehaviorSummary);
 
     impl CallModel for WithSummary {
+        /// The summary describes the whole helper, so its body writes nothing else.
+        fn own_writes(&self, _: &SemanticKey) -> crate::interproc::OwnWrites {
+            crate::interproc::OwnWrites::default()
+        }
+
         fn summary(&self, callee: &Callee) -> Option<&BehaviorSummary> {
             matches!(callee, Callee::Local(_)).then_some(&self.0)
         }
@@ -2487,6 +2492,11 @@ mod summary_effect {
     struct MakesClosure(BehaviorSummary);
 
     impl CallModel for MakesClosure {
+        /// The summary describes the whole helper, so its body writes nothing else.
+        fn own_writes(&self, _: &SemanticKey) -> crate::interproc::OwnWrites {
+            crate::interproc::OwnWrites::default()
+        }
+
         fn effect(&self, callee: &Callee, site: &SiteKey) -> CallEffect {
             imports_transparent(callee, site)
         }

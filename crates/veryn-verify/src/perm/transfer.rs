@@ -14,7 +14,7 @@ use veryn_core::ir::{
 use super::closure::Closure;
 use super::loader::Loaders;
 use super::{Argument, FactKey, Facts, State, Triggers, Unsupported};
-use crate::interproc::{BehaviorSummary, Summaries};
+use crate::interproc::{BehaviorSummary, OwnWrites, Summaries};
 use crate::policy::{
     ArgRole, CalleePattern, ExplicitSink, Guard, GuardKind, Loader, NonGuard, Policy, PolicyRule,
     SqlSink, StatementKind,
@@ -236,6 +236,18 @@ impl vn::CallModel for CallModel<'_> {
             CallClass::Loader(loader) => !is(loader.returns_row.key_arg),
             _ => false,
         }
+    }
+
+    fn own_writes(&self, function: &SemanticKey) -> OwnWrites {
+        self.summaries.map_or_else(OwnWrites::unknown, |summaries| {
+            summaries.own_writes(function)
+        })
+    }
+
+    fn constructor_writes(&self, name: &str) -> OwnWrites {
+        self.summaries.map_or_else(OwnWrites::unknown, |summaries| {
+            summaries.constructor_writes(name)
+        })
     }
 
     fn gives_extra(&self, helper: &SemanticKey) -> bool {

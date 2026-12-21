@@ -2000,6 +2000,31 @@ pub fn check_with_dm(
     .run(limits, true, None, None)
 }
 
+/// [`check`] (or [`check_with_dm`] if `dm`) with the facts of `summaries`, as a
+/// checker with a whole file has them. For test harnesses only.
+#[doc(hidden)]
+#[allow(clippy::too_many_arguments)]
+pub fn check_with_summaries(
+    function: &FunctionIr,
+    policy: &Policy,
+    sink: &Sink,
+    locations: &Locations,
+    inputs: ContentDigest,
+    limits: Limits,
+    summaries: &Summaries,
+    dm: bool,
+) -> Result<Evaluation, Error> {
+    Context {
+        function,
+        policy,
+        sink,
+        locations,
+        inputs,
+        summaries,
+    }
+    .run(limits, dm, None, None)
+}
+
 /// Checks that sinks reached before a finalizer is entered get identical
 /// verdicts and witnesses whether or not the function has shared cleanup.
 #[cfg(test)]
