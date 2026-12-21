@@ -3,6 +3,7 @@
 mod extract;
 mod parse;
 pub mod pyformat;
+pub mod relations;
 
 pub use extract::{extract, extract_parent};
 pub use parse::parse;
@@ -76,6 +77,13 @@ impl Parsed {
     /// unsupported.
     pub fn plain_read(&self) -> bool {
         self.kind == Kind::Select && self.joined.is_empty() && self.plain
+    }
+
+    /// Whether the statement is supported, takes no row lock, and calls or casts
+    /// only through the built-in lists. Unlike [`Self::plain_read`] it says
+    /// nothing about the kind or the joins.
+    pub fn plain(&self) -> bool {
+        self.plain
     }
 
     /// Whether a supported UPDATE assigns `column`, whatever the new value is.

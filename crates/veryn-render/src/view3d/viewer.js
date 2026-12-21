@@ -195,6 +195,7 @@ document.addEventListener("DOMContentLoaded", () => {
   canvas.addEventListener("lostpointercapture", () => { drag = null; });
   canvas.addEventListener("wheel", e => {
     if (e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.deltaY === 0) return;
     e.preventDefault();
     magnify(Math.exp(-e.deltaY / 500));
   }, {passive: false});
