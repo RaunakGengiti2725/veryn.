@@ -76,7 +76,7 @@ pub fn parse(dialect: Dialect, text: &str) -> Result<Parsed, Error> {
         _ => return Err(UnsupportedSql),
     };
     let table = components(name)?;
-    distinct_names(&table, alias, &joins)?;
+    distinct_names(dialect, &table, alias, &joins)?;
     let slots = markers.as_ref().map_or(0, |m| m.slots);
     let checked = if double_eq || limit_all {
         Err(UnsupportedSql)
@@ -157,17 +157,40 @@ fn names(table: &[String], alias: Option<&str>) -> Vec<Vec<String>> {
     }
 }
 
+/// Whether two visible names are the same name. Only unquoted names get here:
+/// PostgreSQL folds them and SQLite ignores their case, so `i` and `I` are one.
+fn same_name(a: &[String], b: &[String]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.eq_ignore_ascii_case(b))
+}
+
+/// Whether PostgreSQL surely keeps an unquoted name as written, apart from
+/// ASCII letter case. It cuts a name after 63 bytes, and how it folds other
+/// letters depends on the database.
+fn bounded(name: &str) -> bool {
+    name.is_ascii() && name.len() <= 63
+}
+
 /// Every relation of a join must be reachable by its own names only, so a
-/// qualifier can never be attributed to the wrong side.
+/// qualifier can never be attributed to the wrong side. In PostgreSQL a name
+/// outside the bound could be another one, even a table's behind an alias.
 fn distinct_names(
+    dialect: Dialect,
     table: &[String],
     alias: Option<&str>,
     joins: &[extract::Joined<'_>],
 ) -> Result<(), Error> {
+    if matches!(dialect, Dialect::Postgres) && !joins.is_empty() {
+        let joined = joins.iter().map(|join| (join.table.as_slice(), join.alias));
+        for (table, alias) in std::iter::once((table, alias)).chain(joined) {
+            if !table.iter().map(String::as_str).chain(alias).all(bounded) {
+                return Err(UnsupportedSql);
+            }
+        }
+    }
     let mut seen = names(table, alias);
     for join in joins {
         for name in names(&join.table, join.alias) {
-            if seen.contains(&name) {
+            if seen.iter().any(|other| same_name(other, &name)) {
                 return Err(UnsupportedSql);
             }
             seen.push(name);

@@ -100,6 +100,40 @@ fn joined_policy_action<'r>(parsed: &sql::Parsed, rule: &'r SqlSink) -> Option<&
     })
 }
 
+/// Whether the policy declares every joined policy table `reference` for
+/// SELECT, under exactly the name the statement writes. A joined name whose
+/// last component also names another policy table, in any ASCII case, is
+/// ambiguous, so it does not count.
+fn joins_only_references(parsed: &sql::Parsed, rule: &SqlSink) -> bool {
+    parsed.joined().iter().all(|joined| {
+        let written = joined.join(".");
+        let mut named = rule.tables.iter().filter(|(name, _)| {
+            **name == written
+                || name
+                    .rsplit('.')
+                    .next()
+                    .zip(joined.last())
+                    .is_some_and(|(policy, last)| policy.eq_ignore_ascii_case(last))
+        });
+        match (named.next(), named.next()) {
+            (None, _) => true,
+            (Some((name, table)), None) => {
+                name.split('.').eq(joined.iter().map(String::as_str))
+                    && table.action_for.contains_key(&StatementKind::Select)
+                    && declares_select(table)
+            }
+            (Some(_), Some(_)) => false,
+        }
+    })
+}
+
+fn declares_select(table: &SinkTable) -> bool {
+    table
+        .reference
+        .as_ref()
+        .is_some_and(|reference| reference.kinds.contains(&StatementKind::Select))
+}
+
 fn placeholder(slot: usize) -> Result<u32, Cause> {
     u32::try_from(slot)
         .ok()
@@ -204,17 +238,32 @@ impl Scope<'_> {
         let table = parsed.table().join(".");
         // A joined policy table's rows are read without a bound key, so the
         // site stays Unknown, even when the primary table is not a policy
-        // table (the obligation must not vanish).
+        // table (the obligation must not vanish). Only joined tables that are
+        // all declared `reference` leave the primary table's own rule to
+        // decide, and a proof then also rests on that declaration.
+        let mut joins_reference = false;
         if let Some(joined) = joined_policy_action(&parsed, rule) {
-            let action = rule
+            let primary = rule
                 .tables
                 .get(&table)
-                .and_then(|target| target.action_for.get(&kind(&parsed)))
-                .unwrap_or(joined);
-            causes.insert(Cause::UnsupportedSql);
-            return self
-                .unknown(site, action.clone(), "sql-unbound".into(), causes)
-                .map(Some);
+                .and_then(|target| target.action_for.get(&kind(&parsed)));
+            joins_reference = primary.is_some()
+                && parsed.kind() == sql::Kind::Select
+                && self.capture.is_none()
+                && causes.is_empty()
+                && parsed.plain()
+                && joins_only_references(&parsed, rule);
+            if !joins_reference {
+                causes.insert(Cause::UnsupportedSql);
+                return self
+                    .unknown(
+                        site,
+                        primary.unwrap_or(joined).clone(),
+                        "sql-unbound".into(),
+                        causes,
+                    )
+                    .map(Some);
+            }
         }
         let Some(target) = rule.tables.get(&table) else {
             return Ok(None);
@@ -295,7 +344,7 @@ impl Scope<'_> {
                     resource,
                     opaque_sql: parsed.opaque_call() || moves_row(&parsed, target, rule.dialect),
                 };
-                return self.check(f, &sink, None).map(Some);
+                return self.check(f, &sink, None, joins_reference).map(Some);
             }
             return self
                 .unknown(site, action.clone(), resource.binding(), causes)
@@ -324,7 +373,7 @@ impl Scope<'_> {
                     resource,
                     opaque_sql: parsed.opaque_call() || moves_row(&parsed, target, rule.dialect),
                 };
-                return self.check(f, &sink, Some(array)).map(Some);
+                return self.check(f, &sink, Some(array), joins_reference).map(Some);
             }
             Ok(array) => causes.extend(resource.diagnose_array(f, self.policy, at, array).err()),
             Err(error) => {

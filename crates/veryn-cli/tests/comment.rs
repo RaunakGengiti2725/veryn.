@@ -2710,3 +2710,19 @@ fn comment_behavior_delta_groups_unmatched_sinks() {
     );
     assert!(groups(vec![unmatched_json("unchanged", "b3:1")]).is_empty());
 }
+
+#[test]
+fn comment_reading_order_partial_rows() {
+    for (group, first, attention, omitted) in [
+        ("aabbb", "b", "3 attention items", 1),
+        ("babab", "b", "3 attention items", 1),
+        ("edcba", "a", "1 attention item", 4),
+        ("ddcca", "c", "2 attention items", 2),
+    ] {
+        let path = first.repeat(32_000);
+        let expected = format!(
+            "- `{path}` ({attention})\n… and {omitted} more (see the full veryn diff JSON)"
+        );
+        assert_eq!(reading_order_rows(group, 32_000), expected, "{group}");
+    }
+}

@@ -869,10 +869,24 @@ fn view3d_wheel_keeps_modified_scroll() {
     let script = include_str!("../src/view3d/viewer.js");
     let listener = r#"canvas.addEventListener("wheel", e => {
     if (e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.deltaY === 0) return;
     e.preventDefault();
     magnify(Math.exp(-e.deltaY / 500));
   }, {passive: false});"#;
     assert_eq!(script.matches(listener).count(), 1);
+}
+
+#[test]
+fn view3d_wheel_leaves_horizontal_scroll_alone() {
+    // Both viewer forms must return before cancelling the event or changing zoom.
+    let start = r#"canvas.addEventListener("wheel", e => {
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.deltaY === 0) return;
+    e.preventDefault();"#;
+    for report in [parsed(&sample()), project_report(&project_document())] {
+        let page = html(&report, None);
+        assert_eq!(page.matches(start).count(), 1);
+    }
 }
 
 #[test]
