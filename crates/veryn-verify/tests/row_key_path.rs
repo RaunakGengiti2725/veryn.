@@ -306,12 +306,45 @@ fn row_of_an_undeclared_load_is_proven() {
         "wrong(v); const r=xs.row;",
         "const f=(i)=>fetch(i); const r=await f(id);",
         "const f=(i)=>fetch(i); wrong(v); const r=await f(id);",
-        "const g=(i)=>wrong(i); const f=(i)=>g(i); const r=await f(id);",
-        "const g=async(i)=>{return await fetch(i);}; const f=async(i)=>{return await g(i);}; const r=await f(id);",
+        "const f=(i)=>wrong(i); const r=await f(id);",
+        "const f=async(i)=>{return await fetch(i);}; const r=await f(id);",
+        "const g=(i)=>i; const f=(i)=>g(i); const r=await f(id);",
+        "const g=(i)=>wrong(i); const f=(i)=>wrong(i); const r=await wrong(id);",
     ] {
         rows.push(r_checked(load, "", ""));
     }
     expect(true, rows);
+}
+
+/// A lost proof, not a finding: these handlers are correct. A function that captures
+/// another function which calls other code may return it or store it in any object, so from
+/// its creation on a call that is given an object may run it. This also holds if it is never
+/// called, as in the last row. The rows of the test above have the same loads with one
+/// function, with two that do not use each other, or with an inner one that calls nothing.
+#[test]
+fn row_loaded_beside_a_function_that_captures_another_is_unknown() {
+    use UnknownCause::{InterproceduralNotSupported, OpaqueCall};
+    for (load, causes) in [
+        (
+            "const g=(i)=>wrong(i); const f=(i)=>g(i); const r=await f(id);",
+            vec![OpaqueCall],
+        ),
+        (
+            "const g=async(i)=>{return await fetch(i);}; const f=async(i)=>{return await g(i);}; const r=await f(id);",
+            vec![InterproceduralNotSupported, OpaqueCall],
+        ),
+        (
+            "const g=(i)=>wrong(i); const f=(i)=>g(i); const r=await wrong(id);",
+            vec![OpaqueCall],
+        ),
+    ] {
+        let body = r_checked(load, "", "");
+        assert_eq!(
+            analyze(RULES, &body).task.state,
+            TaskState::Unknown(causes),
+            "{body}"
+        );
+    }
 }
 
 #[test]
