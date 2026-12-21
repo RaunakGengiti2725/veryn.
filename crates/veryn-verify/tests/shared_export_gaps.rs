@@ -13,6 +13,10 @@ use veryn_core::{
 use veryn_lang::universal::Grammar::{self, Python, Tsx, Typescript};
 use veryn_verify::{bind::shared, cold, policy};
 
+#[path = "support/fixed_version.rs"]
+mod fixed_version;
+use fixed_version::fixed_version;
+
 const TS: &str = "import { requirePublisher } from \"./auth\";\nimport { publish } from \"./store\";\nexport function straight(user,doc){\n  requirePublisher(user,doc);\n  publish(doc);\n}\n";
 const PY: &str = "from docflow.auth import require_publisher\nfrom docflow.store import publish\ndef straight(user, doc):\n    require_publisher(user, doc)\n    publish(doc)\n";
 const MODULE: &str = "<module>";
@@ -426,7 +430,7 @@ fn export_gap_beside_valid_role_keeps_its_verdict() {
         for (report, (version, digest)) in [&symbol, &mixed].into_iter().zip(pins) {
             assert_eq!(report.inputs.policy_version.to_string(), version);
             assert_eq!(
-                blake3::hash(to_compact_string(report).as_bytes()).to_string(),
+                blake3::hash(fixed_version(&to_compact_string(report), 1).as_bytes()).to_string(),
                 digest
             );
         }
