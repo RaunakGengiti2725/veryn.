@@ -39,6 +39,10 @@ pub(crate) struct IndexedCall<'a> {
     /// The statement joins tables the policy declares `reference`. A proof
     /// then also carries the declared-reference assumption.
     pub joins_reference: bool,
+    /// The entry's `principal_id`, only if the statement returns nothing but rows of a
+    /// table with a declared owner, limited by its owner column to the bound value. Whether
+    /// that value is the id is decided here.
+    pub owner: Option<&'a ParamRole>,
 }
 
 /// In the synthetic SQL case the caller supplies the already selected
@@ -322,14 +326,7 @@ fn bind<'a>(
 ) -> Option<(Goal<'a>, Unsure)> {
     let sink = cx.sink;
     let vn = &analysis.values;
-    let principal = match &sink.principal.field {
-        None => vn.param(sink.principal.index)?,
-        Some(field) => vn.lookup(&ValueKey::Proj {
-            base: vn.param(sink.principal.index)?,
-            field: Field::new(field),
-            epoch: crate::vn::Epoch::Entry,
-        })?,
-    };
+    let principal = vn.entry_path(&sink.principal)?;
     let (value, at, local) = sink
         .resource
         .select(cx.function, calls, vn, sink.at, array)?;
@@ -1147,6 +1144,7 @@ impl Context<'_> {
     ) -> Result<Evaluation, Error> {
         let resolved_entry = indexed.is_some();
         let joins_reference = indexed.as_ref().is_some_and(|call| call.joins_reference);
+        let owner = indexed.as_ref().and_then(|call| call.owner);
         let sink = self.sink;
         let instr = self
             .function
@@ -1223,6 +1221,7 @@ impl Context<'_> {
             limits.transfers,
             limits.max_finally_contexts,
             Some(&sink.principal),
+            owner.map(std::slice::from_ref).unwrap_or_default(),
             projection,
             Some(&sink.resource),
             indexed.as_ref().map(|call| call.loader_spreads),
@@ -1248,6 +1247,7 @@ impl Context<'_> {
                 limits,
                 force,
                 joins_reference,
+                owner,
             );
         };
         let lifted = match lifted_state(&analysis, self.function, &calls, sink.at, lift.lifted) {
@@ -1264,6 +1264,8 @@ impl Context<'_> {
                 limits,
                 force,
                 joins_reference,
+                // The rows of a helper's read are not known to be the caller's own.
+                None,
             )
         };
         let result = decide(&lifted.state)?;
@@ -1281,7 +1283,8 @@ impl Context<'_> {
         Ok(result)
     }
 
-    /// Decides the sink on the facts in `state`.
+    /// Decides the sink on the facts in `state`. `owner` is [`IndexedCall::owner`], and only
+    /// a sink of the entry itself has one.
     #[allow(clippy::too_many_arguments)]
     fn decide(
         &self,
@@ -1293,6 +1296,7 @@ impl Context<'_> {
         limits: Limits,
         force: bool,
         joins_reference: bool,
+        owner: Option<&ParamRole>,
     ) -> Result<Evaluation, Error> {
         let sink = self.sink;
         let Some((mut goal, mut unsure)) = bind(self, calls, analysis, state, array) else {
@@ -1308,7 +1312,8 @@ impl Context<'_> {
             goal.candidates.remove(&base);
             unsure.remove(&base);
         }
-        let result = verdict::decide(self, analysis, state, &goal, limits, force, joins_reference)?;
+        let mut result =
+            verdict::decide(self, analysis, state, &goal, limits, force, joins_reference)?;
         if !unsure.is_empty()
             && result.task.state == TaskState::Resolved(ResolvedClass::StaticCandidate)
         {
@@ -1333,6 +1338,20 @@ impl Context<'_> {
                 UnknownCause::InterproceduralNotSupported
             };
             return verdict::unknown(self, [cause]);
+        }
+        // A read limited to the caller's own rows needs no guard. Only a missing guard is
+        // answered here, so an Unknown stays Unknown, also one from the retry above. A
+        // StaticCandidate says only that ONE path without an unknown call misses the guard.
+        // Other paths may hold such calls. What covers every path is the comparison: value
+        // numbers join over all paths, so an id that any path may have changed has another
+        // number. For the same reason only the resource itself counts, never a candidate.
+        if let Some(path) = owner
+            && lift.is_none()
+            && result.task.state == TaskState::Resolved(ResolvedClass::StaticCandidate)
+            && analysis.values.entry_path(path) == Some(goal.resource)
+        {
+            goal.candidates = BTreeSet::from([goal.resource]);
+            result = verdict::owned_rows(self, analysis, &goal)?;
         }
         if self.sink.opaque_sql
             && result.task.state == TaskState::Resolved(ResolvedClass::EstablishedUnderModel)
@@ -1651,6 +1670,7 @@ pub(crate) fn helper_analysis(
         limits.transfers,
         limits.max_finally_contexts,
         None,
+        &[],
         projection,
         resource,
         None,
@@ -2075,7 +2095,7 @@ mod finally_placeholder_tests {
                     at,
                     principal: ParamRole {
                         index: 0,
-                        field: None,
+                        fields: Vec::new(),
                     },
                     action: "test".into(),
                     resource: Resource::Argument {
@@ -2111,6 +2131,7 @@ mod finally_placeholder_tests {
                         loader_spreads: &BTreeMap::new(),
                         array: None,
                         joins_reference: false,
+                        owner: None,
                     },
                     &NO_SUMMARIES,
                 )

@@ -154,6 +154,28 @@ fn declares_select(table: &SinkTable) -> bool {
         .is_some_and(|reference| reference.kinds.contains(&StatementKind::Select))
 }
 
+/// Whether the statement returns nothing but rows of `target` whose declared owner column
+/// equals the bound parameter, and the owner may do `action` on them. Each condition
+/// closes a hole of its own: an UPDATE or DELETE, a row lock or an unknown function, and a
+/// second table can bind the owner column too. The joins are asked for themselves and not
+/// through [`joined_policy_action`], which finds no table without a SELECT action.
+fn reads_owned_rows(
+    parsed: &sql::Parsed,
+    target: &SinkTable,
+    action: &str,
+    column: &str,
+    alternate: bool,
+) -> bool {
+    parsed.kind() == sql::Kind::Select
+        && parsed.plain()
+        && parsed.joined().is_empty()
+        && !alternate
+        && target
+            .owner
+            .as_ref()
+            .is_some_and(|owner| owner.column == column && owner.actions.contains(action))
+}
+
 fn placeholder(slot: usize) -> Result<u32, Cause> {
     u32::try_from(slot)
         .ok()
@@ -339,6 +361,14 @@ impl Scope<'_> {
                     .map(Some);
             }
         };
+        // The object a declared loader returns may be one that the caller supplied, the
+        // principal included, and a write to it is not followed to the caller's name for
+        // it. So no policy with a loader gets an owner proof.
+        let owner = self.entry.principal_id.as_ref().filter(|_| {
+            self.capture.is_none()
+                && self.policy.loaders().is_empty()
+                && reads_owned_rows(&parsed, target, action, &column, alternate)
+        });
         if let Some(from) = rule.params_from_arg {
             // Varargs: marker `$k` is argument `from + k - 1`, and the call
             // passes exactly one argument per parameter slot.
@@ -372,7 +402,7 @@ impl Scope<'_> {
                     resource,
                     opaque_sql: parsed.opaque_call() || moves_row(&parsed, target, rule.dialect),
                 };
-                return self.check(f, &sink, None, joins_reference).map(Some);
+                return self.check(f, &sink, None, joins_reference, owner).map(Some);
             }
             return self
                 .unknown(site, action.clone(), resource.binding(), causes)
@@ -401,7 +431,9 @@ impl Scope<'_> {
                     resource,
                     opaque_sql: parsed.opaque_call() || moves_row(&parsed, target, rule.dialect),
                 };
-                return self.check(f, &sink, Some(array), joins_reference).map(Some);
+                return self
+                    .check(f, &sink, Some(array), joins_reference, owner)
+                    .map(Some);
             }
             Ok(array) => causes.extend(resource.diagnose_array(f, self.policy, at, array).err()),
             Err(error) => {

@@ -155,6 +155,18 @@ pub(crate) fn declared_reference(
     })
 }
 
+/// A read limited to rows whose declared owner is the caller. No guard is involved, so
+/// the item is built anew, without fact origins, path witness or near misses.
+pub(super) fn owned_rows(
+    cx: &Context<'_>,
+    analysis: &must::Analysis,
+    goal: &Goal<'_>,
+) -> Result<Evaluation, Error> {
+    let mut item = body(cx, EvidenceClass::EstablishedUnderModel)?;
+    item.assumptions = BTreeSet::from(AssumptionId::OWNER_PROOF);
+    finish(cx, Some((analysis, goal)), item, false, None)
+}
+
 pub(super) fn unknown(
     cx: &Context<'_>,
     causes: impl IntoIterator<Item = UnknownCause>,

@@ -311,7 +311,7 @@ fn run(policy: &Policy, p: Program, change: Change) -> Evaluation {
         action: "update".into(),
         principal: ParamRole {
             index: 0,
-            field: None,
+            fields: Vec::new(),
         },
         resource: Resource::Argument {
             index: 0,

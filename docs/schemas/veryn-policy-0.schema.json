@@ -127,6 +127,10 @@
           "description": "Use param:N or param:N.field to identify the principal.",
           "type": "string"
         },
+        "principal_id": {
+          "description": "This path starts with the principal and holds its id, as in param:0.user.id. It has one to four fields.",
+          "type": "string"
+        },
         "context": {
           "description": "These distinct, nonempty context labels apply to this rule.",
           "type": "array",
@@ -480,6 +484,27 @@
         }
       }
     },
+    "Owner": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "column",
+        "actions"
+      ],
+      "properties": {
+        "column": {
+          "description": "This repeats the key column of the table.",
+          "type": "string"
+        },
+        "actions": {
+          "description": "Only the action of SELECT can be listed.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
     "Table": {
       "type": "object",
       "additionalProperties": false,
@@ -510,6 +535,10 @@
         "reference": {
           "description": "This declares reference reads for a table with a SELECT action.",
           "$ref": "#/$defs/Reference"
+        },
+        "owner": {
+          "description": "This declares that a row belongs to the principal whose id the key column holds. It excludes reference.",
+          "$ref": "#/$defs/Owner"
         }
       }
     },

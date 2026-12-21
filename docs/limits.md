@@ -105,6 +105,8 @@ veryn. does not know the schema of the database. A statement that reaches a poli
 
 veryn. does not see a check that a framework runs before the handler, for example one that is given as a route option. A read or a write in that handler can therefore be reported as a StaticCandidate, although the framework already refuses every request that fails the check. A guard call in the handler itself is seen if the policy names it and it is given the row. A check that is given no row, such as one for administrators, cannot allow a read or a write in a policy yet, wherever it stands.
 
+A proof of a read of the caller's own rows rests on two declarations of the policy, `principal_id` and `owner`, and lists them as `A9-declared-row-owner`. veryn. does not check that the path holds the id of the authenticated caller, that the id is a text or number, or that the column names the owner of the row. If one of them is wrong, the proof is wrong.
+
 ## What Unknown does not mean
 
 - It does not mean that the property fails.

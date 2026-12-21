@@ -256,6 +256,13 @@ fn every_policy_error_has_a_cli_case() {
         "entrypoint[0].principal: malformed role `x`"
     );
     case!(
+        PrincipalIdOutsidePrincipal,
+        format!("{entry}match.export='f'\nprincipal='param:0.user'\nprincipal_id='param:0.id'"),
+        "entrypoint[0]",
+        ".principal_id",
+        "entrypoint[0].principal_id: `param:0.id` must start with the principal `param:0.user`"
+    );
+    case!(
         MalformedAtom,
         format!("{VERSION}[[implies]]\nfrom='x'"),
         "implies[0]",

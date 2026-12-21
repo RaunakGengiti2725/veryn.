@@ -76,6 +76,7 @@ fn coord(path: &RepoPath, at: Coord) -> Result<Location, compile::Error> {
 #[derive(Default)]
 struct Entry {
     principal: Option<ParamRole>,
+    principal_id: Option<ParamRole>,
     causes: BTreeSet<UnknownCause>,
 }
 
@@ -108,7 +109,7 @@ fn entry(policy: &Policy, input: &BindingInput<'_>, key: &SemanticKey) -> Entry 
             },
             _ => continue,
         }
-        roles.insert(&rule.principal);
+        roles.insert((&rule.principal, rule.principal_id.as_ref()));
         result.causes.extend(rule.unsupported_cause());
     }
     if roles.is_empty()
@@ -122,8 +123,9 @@ fn entry(policy: &Policy, input: &BindingInput<'_>, key: &SemanticKey) -> Entry 
             .insert(UnknownCause::InterproceduralNotSupported);
     } else if roles.len() > 1 {
         result.causes.insert(UnknownCause::UnsupportedResolution);
-    } else {
-        result.principal = roles.pop_first().cloned();
+    } else if let Some((principal, principal_id)) = roles.pop_first() {
+        result.principal = Some(principal.clone());
+        result.principal_id = principal_id.cloned();
     }
     result
 }
@@ -313,7 +315,7 @@ impl<'a> Scope<'a> {
                     },
                     opaque_sql: false,
                 };
-                return self.check(function, &sink, None, false);
+                return self.check(function, &sink, None, false, None);
             }
         }
         if causes.is_empty() {
@@ -329,12 +331,14 @@ impl<'a> Scope<'a> {
 
     /// `joins_reference`: the statement also reads joined tables that the
     /// policy declares `reference`, so a proof rests on that declaration too.
+    /// `owner`: see [`compile::IndexedCall::owner`].
     fn check(
         &self,
         function: &FunctionIr,
         sink: &Sink,
         array: Option<InstrRef>,
         joins_reference: bool,
+        owner: Option<&ParamRole>,
     ) -> Result<Evaluation, compile::Error> {
         if let Some(capture) = &self.capture {
             *capture.borrow_mut() = Some((sink.clone(), array));
@@ -356,6 +360,7 @@ impl<'a> Scope<'a> {
                 loader_spreads: &self.loader_spreads,
                 array,
                 joins_reference,
+                owner,
             },
             self.summaries,
         )
@@ -520,8 +525,9 @@ fn collect_input<'a>(
             descriptor.entry = Entry {
                 principal: Some(ParamRole {
                     index: 0,
-                    field: None,
+                    fields: Vec::new(),
                 }),
+                principal_id: None,
                 causes: BTreeSet::new(),
             };
             descriptor.capture = Some(RefCell::new(None));
@@ -665,6 +671,7 @@ impl Scope<'_> {
                     loader_spreads: &self.loader_spreads,
                     array: None,
                     joins_reference: false,
+                    owner: None,
                 },
                 self.summaries,
             );
