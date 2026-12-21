@@ -1098,8 +1098,7 @@ fn helper_that_only_passes_a_call_on() {
     for before in [&[load, &given][..], &[&direct]] {
         opaque(&[before, &[GUARD, &later, GUARD, WRITE]].concat());
     }
-    // A captured store. Only the first result is checked: the second check is still wrongly
-    // proven here, because such a helper does more than pass a call on.
+    // A captured store. `captured_store_before_a_second_check` has the form with two checks.
     opaque(&["const bag = {};", put, &given, GUARD, &later, WRITE]);
     // Nothing that may change the row reaches it.
     for before in [
@@ -1122,6 +1121,32 @@ fn helper_that_only_passes_a_call_on() {
     opaque(&[load, GUARD, &given, WRITE]);
     opaque(&[&bag, take, GUARD, "await load(id);", WRITE]);
     opaque(&[&f, hand, GUARD, "await load(id);", WRITE]);
+}
+
+/// The helper puts its argument into an object that the outside call is given. That call may put
+/// it into the row, and then the second check may run it.
+#[test]
+fn captured_store_before_a_second_check() {
+    let later = log("1");
+    let put =
+        "const bag = {}; const load = async (q) => { bag.f = q; return await other.find(bag); };";
+    let change = format!("await load({CHANGE});");
+    for next in [&later, &log("ws")] {
+        opaque(&[put, &change, GUARD, next, GUARD, WRITE]);
+    }
+    // Known loss: such a helper is not known to keep nothing, whatever it is given.
+    opaque(&[put, "await load(() => ws.id);", GUARD, &later, GUARD, WRITE]);
+    opaque(&[put, "await load(1);", GUARD, &later, GUARD, WRITE]);
+    // The same steps are a proof if the helper only passes on a closure that reads.
+    let load = "const load = async (q) => { return await other.find(q); };";
+    proves(&[
+        load,
+        "await load(() => ws.id);",
+        GUARD,
+        &later,
+        GUARD,
+        WRITE,
+    ]);
 }
 
 /// On TSX and Python a captured name is not known to be one, so such a helper still counts

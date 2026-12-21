@@ -1237,31 +1237,70 @@ impl Context<'_> {
         // A lifted sink is decided by the same code as a local sink, on the
         // caller's facts at the call after the helper's kills, plus the
         // facts the helper establishes before its sink.
-        let substituted;
-        let state = match lift {
-            None => state,
-            Some(lift) => {
-                match lifted_state(&analysis, self.function, &calls, sink.at, lift.lifted) {
-                    Ok(lifted) => {
-                        substituted = lifted;
-                        &substituted
-                    }
-                    Err(cause) => return verdict::unknown(self, [cause]),
-                }
-            }
+        let array = indexed.and_then(|call| call.array);
+        let Some(lift) = lift else {
+            return self.decide(
+                &calls,
+                &analysis,
+                state,
+                array,
+                None,
+                limits,
+                force,
+                joins_reference,
+            );
         };
-        let Some((mut goal, mut unsure)) = bind(
-            self,
-            &calls,
-            &analysis,
-            state,
-            indexed.and_then(|call| call.array),
-        ) else {
+        let lifted = match lifted_state(&analysis, self.function, &calls, sink.at, lift.lifted) {
+            Ok(lifted) => lifted,
+            Err(cause) => return verdict::unknown(self, [cause]),
+        };
+        let decide = |state: &State| {
+            self.decide(
+                &calls,
+                &analysis,
+                state,
+                array,
+                Some(lift),
+                limits,
+                force,
+                joins_reference,
+            )
+        };
+        let result = decide(&lifted.state)?;
+        // A closure of the caller only takes a proof away. It is never a reason for a
+        // finding, and it leaves every other answer as it is.
+        if result.task.state == TaskState::Resolved(ResolvedClass::EstablishedUnderModel)
+            && let Some(reduced) = &lifted.reduced
+        {
+            let reduced = decide(reduced)?;
+            if reduced.task.state != result.task.state {
+                return verdict::unknown(self, [UnknownCause::OpaqueCall]);
+            }
+            return Ok(reduced);
+        }
+        Ok(result)
+    }
+
+    /// Decides the sink on the facts in `state`.
+    #[allow(clippy::too_many_arguments)]
+    fn decide(
+        &self,
+        calls: &CallModel<'_>,
+        analysis: &must::Analysis,
+        state: &State,
+        array: Option<InstrRef>,
+        lift: Option<&LiftedCall<'_>>,
+        limits: Limits,
+        force: bool,
+        joins_reference: bool,
+    ) -> Result<Evaluation, Error> {
+        let sink = self.sink;
+        let Some((mut goal, mut unsure)) = bind(self, calls, analysis, state, array) else {
             return verdict::unknown(self, [UnknownCause::UnboundResource]);
         };
         if let Some(lift) = lift
             && !lift.lifted.base_candidate
-            && let Some(base) = call_arg(self.function, &analysis, sink.at, lift.lifted.index)
+            && let Some(base) = call_arg(self.function, analysis, sink.at, lift.lifted.index)
             && base != goal.resource
         {
             // The helper's sink read the field itself, so a fact on the
@@ -1269,41 +1308,31 @@ impl Context<'_> {
             goal.candidates.remove(&base);
             unsure.remove(&base);
         }
-        let result = verdict::decide(
-            self,
-            &analysis,
-            state,
-            &goal,
-            limits,
-            force,
-            joins_reference,
-        )?;
+        let result = verdict::decide(self, analysis, state, &goal, limits, force, joins_reference)?;
         if !unsure.is_empty()
             && result.task.state == TaskState::Resolved(ResolvedClass::StaticCandidate)
         {
             // A check of such an object may be a correct one. Any other missing
             // guard stays a finding.
             goal.candidates.extend(unsure.keys().copied());
-            let accepted = verdict::decide(
-                self,
-                &analysis,
-                state,
-                &goal,
-                limits,
-                force,
-                joins_reference,
-            )?;
+            let accepted =
+                verdict::decide(self, analysis, state, &goal, limits, force, joins_reference)?;
             if accepted.task.state == TaskState::Resolved(ResolvedClass::EstablishedUnderModel) {
                 return verdict::unknown(self, unsure.into_values().flatten());
             }
         }
         if let Some(lift) = lift
-            && lift.lifted.may_inside
+            && (lift.lifted.may_inside || lift.lifted.closure_lost)
             && result.task.state == TaskState::Resolved(ResolvedClass::StaticCandidate)
         {
             // The caller's missing path ends at the call. The helper may
             // still establish the requirement before its sink.
-            return verdict::unknown(self, [UnknownCause::InterproceduralNotSupported]);
+            let cause = if lift.lifted.closure_lost {
+                UnknownCause::OpaqueCall
+            } else {
+                UnknownCause::InterproceduralNotSupported
+            };
+            return verdict::unknown(self, [cause]);
         }
         if self.sink.opaque_sql
             && result.task.state == TaskState::Resolved(ResolvedClass::EstablishedUnderModel)
@@ -1349,12 +1378,26 @@ pub(crate) struct Lifted {
     /// Whether a fact on the parameter itself covers a field resource.
     pub base_candidate: bool,
     /// Facts that hold at the sink on every path from the function's entry.
-    pub inside: Vec<(FactTemplate, Triggers)>,
+    pub inside: Vec<InsideFact>,
     /// Whether anything before the sink may establish a fact, so that a
     /// caller path missing the requirement is not a witness.
     pub may_inside: bool,
     /// Whether some path from the function's entry to the sink suspends.
     pub awaits_before: bool,
+    /// Whether something before the sink may run a closure that was kept before the call.
+    pub runs_kept_before: bool,
+    /// Whether a fact was dropped on the way because such a closure may have run.
+    pub closure_lost: bool,
+}
+
+/// A fact that a helper establishes before its sink.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct InsideFact {
+    pub template: FactTemplate,
+    pub triggers: Triggers,
+    /// Whether a closure that was kept before the helper's call may run after the fact was
+    /// established and before the sink. Also true if that order is not known.
+    pub outlived: bool,
 }
 
 /// A lifted sink checked at one call in an entry.
@@ -1471,15 +1514,114 @@ fn may_establish_before(function: &FunctionIr, state: &State, at: InstrRef) -> b
     })
 }
 
-fn templates(vn: &ValueNumbering, state: &State) -> Vec<(FactTemplate, Triggers)> {
-    state
-        .facts
-        .iter()
-        .filter_map(|(fact, origins)| {
-            let triggers = origins.values().flatten().cloned().collect();
-            Some((template(vn, fact)?, triggers))
-        })
-        .collect()
+/// Whether `instr` may run a closure that was kept before the function was called. The
+/// analysis of a helper alone does not know that its caller made one, so this is recorded
+/// and decided at the call.
+fn may_run_kept(calls: &CallModel<'_>, vn: &ValueNumbering, at: InstrRef, instr: &Instr) -> bool {
+    match instr {
+        Instr::Call { callee, .. } => {
+            crate::vn::CallModel::runs_kept(calls, callee)
+                || vn.instr(at).is_none_or(|events| events.opaque_call)
+        }
+        Instr::Await { .. } | Instr::Unsupported { .. } => true,
+        _ => vn.instr(at).is_some_and(|events| events.suspends),
+    }
+}
+
+/// The blocks from whose end a path can lead to one of `blocks`.
+fn leading_to(
+    vn: &ValueNumbering,
+    blocks: impl IntoIterator<Item = veryn_core::ir::BlockId>,
+) -> BTreeSet<veryn_core::ir::BlockId> {
+    let mut leading = BTreeSet::new();
+    let mut work: Vec<_> = blocks
+        .into_iter()
+        .flat_map(|block| vn.cfg().preds(block))
+        .copied()
+        .collect();
+    while let Some(block) = work.pop() {
+        if leading.insert(block) {
+            work.extend_from_slice(vn.cfg().preds(block));
+        }
+    }
+    leading
+}
+
+/// Where a closure that was kept before the function was called may run on the way to one
+/// point. A loop counts every instruction that some round may run before that point.
+/// Computed once for each point, since a function may hold many facts there.
+struct KeptBefore<'a> {
+    /// The last instruction of each block that may run one.
+    last: BTreeMap<veryn_core::ir::BlockId, u32>,
+    /// The blocks from whose end a path can lead to such an instruction.
+    leading: BTreeSet<veryn_core::ir::BlockId>,
+    /// Where each call site stands, and whether the call may run one after its own check.
+    places: BTreeMap<&'a SiteKey, Vec<(InstrRef, bool)>>,
+}
+
+impl<'a> KeptBefore<'a> {
+    fn new(
+        function: &'a FunctionIr,
+        calls: &CallModel<'_>,
+        vn: &ValueNumbering,
+        to: InstrRef,
+    ) -> Self {
+        let ahead = leading_to(vn, [to.block]);
+        let mut last = BTreeMap::new();
+        let mut places: BTreeMap<_, Vec<_>> = BTreeMap::new();
+        for &block in vn.cfg().rpo() {
+            let instrs = function.block(block).map_or(&[][..], |b| b.instrs());
+            for (index, instr) in (0u32..).zip(instrs) {
+                if !ahead.contains(&block) && (block != to.block || index >= to.index) {
+                    break;
+                }
+                let at = InstrRef { block, index };
+                let runs = may_run_kept(calls, vn, at, instr);
+                if runs {
+                    last.insert(block, index);
+                }
+                if let Instr::Call { site, callee, .. } = instr {
+                    // A guard runs a kept closure before its own check, but a helper may
+                    // call something else after it.
+                    let helper = matches!(calls.classify(callee), CallClass::Summary(_));
+                    places.entry(site).or_default().push((at, helper && runs));
+                }
+            }
+        }
+        let leading = leading_to(vn, last.keys().copied());
+        Self {
+            last,
+            leading,
+            places,
+        }
+    }
+
+    /// Whether a kept closure may run before the point at all.
+    fn any(&self) -> bool {
+        !self.last.is_empty()
+    }
+
+    /// Whether one may run after a fact with these origins was established. Every origin
+    /// counts, because a join needs all of them. An origin that is not a call before the
+    /// point has an unknown place.
+    fn outlives(&self, origins: &super::Derivations) -> bool {
+        let after = |site: &SiteKey| {
+            self.places.get(site).is_none_or(|places| {
+                places.iter().any(|&(at, own)| {
+                    own || self.leading.contains(&at.block)
+                        || self
+                            .last
+                            .get(&at.block)
+                            .is_some_and(|&last| last > at.index)
+                })
+            })
+        };
+        self.any()
+            && origins.keys().any(|origin| match origin {
+                OriginKey::Guard(site) | OriginKey::Loader(site) => after(site),
+                OriginKey::Join(all) => all.is_empty() || all.iter().any(after),
+            })
+    }
 }
 
 /// A parameter or one field of it, as `(index, field)`.
@@ -1588,13 +1730,26 @@ pub(crate) fn describe_sink(
         param_field(root_of(vn, resource)).ok_or(UnknownCause::InterproceduralNotSupported)?;
     let base_candidate =
         field.is_some() && base.is_some_and(|base| root_of(vn, base) == Some(Root::Param(index)));
+    let kept_before = KeptBefore::new(function, &calls, vn, sink.at);
     Ok(Lifted {
         index,
         field,
         base_candidate,
-        inside: templates(vn, state),
+        inside: state
+            .facts
+            .iter()
+            .filter_map(|(fact, origins)| {
+                Some(InsideFact {
+                    template: template(vn, fact)?,
+                    triggers: origins.values().flatten().cloned().collect(),
+                    outlived: kept_before.outlives(origins),
+                })
+            })
+            .collect(),
         may_inside: may_establish_before(function, state, sink.at),
         awaits_before: suspends_before(function, vn, sink.at),
+        runs_kept_before: kept_before.any(),
+        closure_lost: false,
     })
 }
 
@@ -1609,7 +1764,13 @@ pub(crate) fn compose(
     summaries: &Summaries,
 ) -> Result<Lifted, UnknownCause> {
     let calls = CallModel::with_summaries(policy, summaries);
-    let state = lifted_state(analysis, function, &calls, at, inner)?;
+    let lifted = lifted_state(analysis, function, &calls, at, inner)?;
+    let closure_lost = inner.closure_lost
+        || lifted
+            .reduced
+            .as_ref()
+            .is_some_and(|reduced| reduced.facts != lifted.state.facts);
+    let state = lifted.reduced.unwrap_or(lifted.state);
     let vn = &analysis.values;
     let arg = call_arg(function, analysis, at, inner.index)
         .ok_or(UnknownCause::InterproceduralNotSupported)?;
@@ -1618,14 +1779,42 @@ pub(crate) fn compose(
         (Some((index, Some(field))), None) => (index, Some(field), false),
         _ => return Err(UnknownCause::InterproceduralNotSupported),
     };
+    let kept_before = KeptBefore::new(function, &calls, vn, at);
     Ok(Lifted {
         index,
         field,
         base_candidate,
-        inside: templates(vn, &state),
+        inside: state
+            .facts
+            .iter()
+            .filter_map(|(fact, origins)| {
+                // The callee holds the fact at its sink on every path, or this function
+                // established it before the call and the callee may run something.
+                let outlived = !lifted.safe_inside.contains(fact)
+                    && (inner.runs_kept_before || kept_before.outlives(origins));
+                Some(InsideFact {
+                    template: template(vn, fact)?,
+                    triggers: origins.values().flatten().cloned().collect(),
+                    outlived,
+                })
+            })
+            .collect(),
         may_inside: inner.may_inside || may_establish_before(function, &state, at),
         awaits_before: inner.awaits_before || suspends_before(function, vn, at),
+        runs_kept_before: inner.runs_kept_before || kept_before.any(),
+        closure_lost,
     })
+}
+
+/// What [`lifted_state`] knows at a lifted sink.
+struct LiftedState {
+    /// The facts if no closure of the caller changes anything.
+    state: State,
+    /// The facts that are left if a closure of the caller may run in the helper. `None` if
+    /// there is no such closure at the call.
+    reduced: Option<State>,
+    /// Facts of the helper that a closure kept before the call cannot outlive.
+    safe_inside: BTreeSet<FactKey>,
 }
 
 /// The facts at a lifted sink reached through the call at `at`: the
@@ -1640,7 +1829,7 @@ fn lifted_state(
     calls: &CallModel<'_>,
     at: InstrRef,
     lifted: &Lifted,
-) -> Result<State, UnknownCause> {
+) -> Result<LiftedState, UnknownCause> {
     let vn = &analysis.values;
     let state = analysis
         .before(Point::Instr(at))
@@ -1670,6 +1859,8 @@ fn lifted_state(
         events.clobbered.extend(after.clobbered.iter().copied());
         events.suspends = true;
     }
+    let (given, kept) = (events.given_closure, events.after_kept);
+    let all_events = events.clone();
     // Value numbering treats an asynchronous helper that lets an argument
     // escape as opaque, since its effects may land after the call returns.
     // Before its sink the helper mutates nothing when its summary has no
@@ -1684,18 +1875,34 @@ fn lifted_state(
         events.field_writes.clear();
         events.suspends = false;
     }
-    let mut out = state.clone();
-    out.facts.retain(|fact, origins| {
-        origins.retain(|_, triggers| !killed(vn, &events, fact, triggers));
-        !origins.is_empty()
-    });
+    let left = |events: &crate::vn::InstrValues| {
+        let mut out = state.clone();
+        out.facts.retain(|fact, origins| {
+            origins.retain(|_, triggers| !killed(vn, events, fact, triggers));
+            !origins.is_empty()
+        });
+        out
+    };
+    let mut out = left(&events);
+    // The helper was analyzed alone. It does not know that its caller made a closure, so
+    // what that closure can change is taken away here, with the effects that value
+    // numbering gave the call. One among the inputs always counts as run.
+    let runs_closure = given || kept && lifted.runs_kept_before;
+    let mut reduced =
+        (given || kept).then(|| left(if runs_closure { &all_events } else { &events }));
+    let mut safe_inside = BTreeSet::new();
     // Fact origins name the call; only a summarized helper call can be one.
     if !matches!(calls.classify(callee), CallClass::Summary(_)) {
-        return Ok(out);
+        return Ok(LiftedState {
+            state: out,
+            reduced,
+            safe_inside,
+        });
     }
     let known = analysis.projections.get(&at);
-    for (template, triggers) in &lifted.inside {
-        let bound = template
+    for fact in &lifted.inside {
+        let bound = fact
+            .template
             .args
             .iter()
             .map(|root| instantiate(vn, known, at, args, root))
@@ -1703,15 +1910,34 @@ fn lifted_state(
         let Some(bound) = bound else {
             continue;
         };
-        out.facts
-            .entry(FactKey {
-                predicate: template.predicate.clone(),
-                args: bound,
-            })
-            .or_default()
-            .insert(OriginKey::Guard(site.clone()), triggers.clone());
+        let key = FactKey {
+            predicate: fact.template.predicate.clone(),
+            args: bound,
+        };
+        let credit = |state: &mut State| {
+            state
+                .facts
+                .entry(key.clone())
+                .or_default()
+                .insert(OriginKey::Guard(site.clone()), fact.triggers.clone());
+        };
+        // The check that established the fact may itself run a closure it was given.
+        if let Some(reduced) = &mut reduced
+            && !given
+            && !(kept && fact.outlived)
+        {
+            credit(reduced);
+        }
+        if !given && !fact.outlived {
+            safe_inside.insert(key.clone());
+        }
+        credit(&mut out);
     }
-    Ok(out)
+    Ok(LiftedState {
+        state: out,
+        reduced,
+        safe_inside,
+    })
 }
 
 fn instantiate(
