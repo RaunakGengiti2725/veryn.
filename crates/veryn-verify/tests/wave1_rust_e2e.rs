@@ -24,6 +24,10 @@ use veryn_verify::{
     policy,
 };
 
+#[path = "support/fixed_version.rs"]
+mod fixed_version;
+use fixed_version::fixed_version;
+
 const FILE: &str = "src/demo.rs";
 
 /// The policy guard is named `check`; the sink is `db::sink`.
@@ -220,7 +224,9 @@ fn rust_shared_reports_never_prove() {
     assert!(!base.contains("\"shared\""));
     assert!(!base.contains("EstablishedUnderModel"));
     assert_eq!(
-        blake3::hash(base.as_bytes()).to_hex().as_str(),
+        blake3::hash(fixed_version(&base, 1).as_bytes())
+            .to_hex()
+            .as_str(),
         "aaee161c57e5734d0832c2b7e91662f41955089f9f139f371a0f5b67603c16e9"
     );
 }
@@ -315,7 +321,7 @@ fn rust_cold_route_unchanged() {
     assert!(report.analysis().unwrap().coverage.files.is_empty());
     assert!(legacy.coverage.files.is_empty());
     let digests = [to_pretty_document(&legacy), to_pretty_document(&report)]
-        .map(|text| ContentDigest::of_bytes(text.as_bytes()).to_string());
+        .map(|text| ContentDigest::of_bytes(fixed_version(&text, 1).as_bytes()).to_string());
     assert_eq!(
         digests,
         [

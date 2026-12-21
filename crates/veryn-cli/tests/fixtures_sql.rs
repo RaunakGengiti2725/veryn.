@@ -14,6 +14,10 @@ use std::{
 };
 use veryn_core::id::ContentDigest;
 
+#[path = "../../veryn-verify/tests/support/fixed_version.rs"]
+mod fixed_version;
+use fixed_version::fixed_version;
+
 const ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures");
 
 /// Every fixture directory under `fixtures/sql/`, in sorted order.
@@ -419,7 +423,7 @@ fn sql_existing_outputs_unchanged() {
     for name in &names {
         bytes.extend_from_slice(name.as_bytes());
         bytes.push(0);
-        bytes.extend_from_slice(analyze(&ts.join(name)).as_bytes());
+        bytes.extend_from_slice(fixed_version(&analyze(&ts.join(name)), 1).as_bytes());
         bytes.push(0);
     }
     assert_eq!(

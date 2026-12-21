@@ -362,6 +362,10 @@ pub struct InstrValues {
     pub opaque_call: bool,
     /// Whether a call that is not opaque may run a closure that an earlier call kept.
     pub runs_kept: bool,
+    /// Whether an input of the call reaches a closure that may change something.
+    pub given_closure: bool,
+    /// Whether an earlier call may have kept such a closure.
+    pub after_kept: bool,
 }
 
 /// The value numbering of one function.
@@ -2781,6 +2785,7 @@ impl Run<'_> {
                         !matches!(self.interner.values[input.index()], ValueKey::Const(_))
                     });
                 let runs_closure = reached || state.closure_lost && gives_object;
+                effects.given_closure = runs_closure;
                 // A helper of this file without a summary counts too, unless its body is
                 // known to allocate no such closure or the policy says what it does.
                 let (gives_closure, keeps_closure, result_kept) =
@@ -2822,6 +2827,7 @@ impl Run<'_> {
                 }
                 self.hand_on(state, &extra);
                 let had_kept = self.closure_is_kept(state);
+                effects.after_kept = had_kept;
                 if !matches!(callee, Callee::Local(key) if self.model.is_inert(key)) {
                     self.give_away(state, &inputs);
                     // Counts from the next call on, like a closure that this one kept.
