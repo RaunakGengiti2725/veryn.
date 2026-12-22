@@ -210,7 +210,7 @@ fn comparisons() -> &'static [Comparison; 3] {
     static RUNS: OnceLock<[Comparison; 3]> = OnceLock::new();
     RUNS.get_or_init(|| {
         let (clean, candidate, unknown, incomplete) = (
-            "loop_guard",
+            "label_exit",
             "f06_rebind_cold_v2",
             "u_dynamic_call",
             "f03_alt_branch_join",
@@ -460,7 +460,7 @@ fn ordering(guide: &str, text: &str) -> Result<(), String> {
     let classes = class_table(guide)?;
     static ORDERED: OnceLock<Value> = OnceLock::new();
     let doc = ORDERED.get_or_init(|| {
-        let names = ["loop_guard", "cp01_workspace_family"];
+        let names = ["label_exit", "cp01_workspace_family"];
         let out = Fixtures::new(&names).run(&[names[0], names[1], "--format", "json"]);
         serde_json::from_slice(&out.stdout).unwrap()
     });

@@ -108,7 +108,7 @@ const TS_IMPORTS: &str = r#"import { admin, adminLater } from "authlib";
 import { fetch, query, calc } from "dblib";
 import { mystery } from "helpers";
 "#;
-const PY_IMPORTS: &str = "from authlib import admin, adminLater\nfrom dblib import query, calc\nfrom helpers import mystery\n";
+const PY_IMPORTS: &str = "from authlib import admin, adminLater\nfrom dblib import query, calc, fetch\nfrom helpers import mystery\n";
 
 const GUARD: &str = "admin(u, ws)";
 const LATER: &str = "await adminLater(u, ws)";
@@ -140,7 +140,44 @@ fn state(file: &str, helpers: &str, steps: &[&str]) -> TaskState {
     states.remove(0)
 }
 
-/// The program that throws the row is no proof, and its twin with a harmless value is one.
+fn unknown(cause: UnknownCause) -> TaskState {
+    TaskState::Unknown(vec![cause])
+}
+
+/// The same steps in the order that keeps a proof: the handler loads the row itself, checks it
+/// with the last check of `steps` and writes. Everything else comes after the write. On Python a
+/// loaded row has no proof after an awaited check, so there the check and the write take the key.
+#[track_caller]
+fn write_first(file: &str, helpers: &str, steps: &[&str]) -> TaskState {
+    let load = if file.ends_with(".py") {
+        "row = await fetch(id)"
+    } else {
+        "const row = await fetch(id)"
+    };
+    let is_check = |step: &&&str| [GUARD, LATER].contains(*step);
+    let check = steps.iter().rfind(is_check).unwrap();
+    let rest = steps
+        .iter()
+        .filter(|step| ![GUARD, LATER, WRITE].contains(*step));
+    if file.ends_with(".py") && *check == LATER {
+        let write = WRITE.replace("ws.id", "id");
+        let mut all = vec!["await adminLater(u, id)", &write];
+        all.extend(rest);
+        return state(file, helpers, &all);
+    }
+    let ordered: Vec<String> = [check, &WRITE]
+        .into_iter()
+        .chain(rest)
+        .map(|step| step.replace("ws", "row"))
+        .collect();
+    let mut all = vec![load];
+    all.extend(ordered.iter().map(String::as_str));
+    state(file, helpers, &all)
+}
+
+/// Between the check and the write stands a step that may change the row. The write is Unknown,
+/// whatever the helper throws, and for a harmless value the cause is exactly that step. With the
+/// write directly after the check both programs are a proof.
 #[track_caller]
 fn pair(file: &str, helpers: &str, steps: &[&str]) {
     let harmless = if file.ends_with(".py") {
@@ -149,7 +186,13 @@ fn pair(file: &str, helpers: &str, steps: &[&str]) {
         "1"
     };
     let twin = state(file, &helpers.replace("THROWN", harmless), steps);
-    assert_eq!(twin, PROOF, "twin of {file}: {helpers}\n{steps:?}");
+    let cause = unknown(UnknownCause::MayMutation);
+    assert_eq!(twin, cause, "twin of {file}: {helpers}\n{steps:?}");
+    for thrown in [harmless, "a"] {
+        let helpers = helpers.replace("THROWN", thrown);
+        let first = write_first(file, &helpers, steps);
+        assert_eq!(first, PROOF, "write first, {file}: {helpers}\n{steps:?}");
+    }
     let row = state(file, &helpers.replace("THROWN", "a"), steps);
     assert!(
         matches!(row, TaskState::Unknown(_)),
@@ -167,21 +210,26 @@ fn never(file: &str, helpers: &str, steps: &[&str]) {
 }
 
 /// The promise is given away before the check, so other code may have changed the row that the
-/// check is about. That is Unknown whatever the helper throws. The harmless helper is a proof
-/// again if the promise is given away after the write.
+/// check is about. That is Unknown whatever the helper throws. If the promise is given away after
+/// the write, the row of the caller has no proof either, for the cause in `after` (TypeScript and
+/// Python). A row that the handler loaded has one.
 #[track_caller]
-fn given_before(steps: &[&str]) {
+fn given_before(steps: &[&str], after: [UnknownCause; 2]) {
     assert_eq!(steps[0], GIVE);
-    let context = TaskState::Unknown(vec![UnknownCause::ContextUnsupported]);
     let later = [&steps[1..], &steps[..1]].concat();
-    for (file, helper, harmless) in [
-        ("src/a.ts", HELPER[0], "1"),
-        ("src/a.py", HELPER[1], "ValueError(\"no\")"),
+    let [ts, py] = after;
+    for (file, helper, harmless, after) in [
+        ("src/a.ts", HELPER[0], "1", ts),
+        ("src/a.py", HELPER[1], "ValueError(\"no\")", py),
     ] {
         never(file, &helper.replace("THROWN", "a"), steps);
         let helper = helper.replace("THROWN", harmless);
-        assert_eq!(state(file, &helper, steps), context, "{file}: {steps:?}");
-        assert_eq!(state(file, &helper, &later), PROOF, "{file}: {later:?}");
+        let changed = unknown(UnknownCause::MayMutation);
+        assert_eq!(state(file, &helper, steps), changed, "{file}: {steps:?}");
+        let after = unknown(after);
+        assert_eq!(state(file, &helper, &later), after, "{file}: {later:?}");
+        let first = write_first(file, &helper, steps);
+        assert_eq!(first, PROOF, "write first, {file}: {steps:?}");
     }
 }
 
@@ -196,13 +244,19 @@ fn pairs(helpers: [&str; 2], steps: &[&str]) {
 #[test]
 fn promise_given_away_before_or_after_the_check() {
     pairs(HELPER, &[GUARD, GIVE, PAUSE, WRITE]);
-    given_before(&[GIVE, GUARD, PAUSE, WRITE]);
+    given_before(
+        &[GIVE, GUARD, PAUSE, WRITE],
+        [UnknownCause::MayMutation, UnknownCause::MayMutation],
+    );
 }
 
 /// The awaited check pauses the handler itself.
 #[test]
 fn promise_given_away_and_an_awaited_check() {
-    given_before(&[GIVE, LATER, WRITE]);
+    given_before(
+        &[GIVE, LATER, WRITE],
+        [UnknownCause::MayMutation, UnknownCause::MayMutation],
+    );
     pairs(HELPER, &[GUARD, GIVE, LATER, WRITE]);
 }
 
@@ -283,18 +337,12 @@ fn new_python_error_raised_while_the_row_is_handled() {
     );
 }
 
-/// OPEN, a known wrong result that docs/limits.md names: the new error keeps the row in
-/// `__cause__`, but the lowering drops the cause of a `raise`. The row can change before the
-/// write, so the right answer is Unknown. The assertion only records the answer of today. The
-/// repair of the lowering has to turn it into a `pair` with the twin `raise ValueError("no")`.
+/// The new error keeps the row in `__cause__`. The lowering drops the cause of a `raise`, but the
+/// call that is given the promise stands between the check and the write, so there is no proof.
 #[test]
-fn open_wrong_result_row_as_the_cause_of_a_new_python_error() {
-    let helper = HELPER[1].replace("THROWN", "ValueError(\"no\") from a");
-    assert_eq!(
-        state("src/a.py", &helper, &[GUARD, GIVE, PAUSE, WRITE]),
-        PROOF,
-        "the cause is followed now: make this row a pair and remove its sentence from docs/limits.md"
-    );
+fn row_as_the_cause_of_a_new_python_error() {
+    let helper = HELPER[1].replace("THROWN", "ValueError(\"no\") from THROWN");
+    pair("src/a.py", &helper, &[GUARD, GIVE, PAUSE, WRITE]);
 }
 
 /// In TypeScript an await of a value that is no promise gives the value back. A guard may
@@ -363,24 +411,28 @@ fn synchronous_thrower_two_helpers_deep() {
     );
 }
 
-/// The handler loaded the row itself.
+/// The handler loaded the row itself. The write first is a proof in every [`pair`].
 #[test]
 fn loaded_row_thrown() {
-    pair(
-        "src/a.ts",
-        HELPER[0],
-        &[
-            "const row = await fetch(id)",
-            "admin(u, row)",
-            "mystery(view(row))",
-            PAUSE,
-            r#"query("UPDATE t SET x = $1 WHERE id = $2", [v, row.id])"#,
-        ],
-    );
+    let write = r#"query("UPDATE t SET x = $1 WHERE id = $2", [v, row.id])"#;
+    let steps = [
+        "const row = await fetch(id)",
+        "admin(u, row)",
+        "mystery(view(row))",
+        PAUSE,
+        write,
+    ];
+    let changed = unknown(UnknownCause::MayMutation);
+    let harmless = HELPER[0].replace("THROWN", "1");
+    assert_eq!(state("src/a.ts", &harmless, &steps), changed);
+    never("src/a.ts", &HELPER[0].replace("THROWN", "a"), &steps);
+    let first = [steps[0], steps[1], write, steps[2], PAUSE];
+    assert_eq!(state("src/a.ts", &harmless, &first), PROOF);
 }
 
-/// The loaded row is stored in an object of the caller, and the helper gets it from there. The
-/// twin gives the promise away after the write and checks the row by its own name.
+/// The loaded row is stored in an object of the caller, and the helper gets it from there. After
+/// that it counts like a row of the caller, also by its own name. The twin stores it after the
+/// write.
 #[test]
 fn stored_row_thrown_through_the_object_that_holds_it() {
     let helper = HELPER[0].replace("THROWN", "a");
@@ -390,18 +442,22 @@ fn stored_row_thrown_through_the_object_that_holds_it() {
     let write = r#"query("UPDATE t SET x = $1 WHERE id = $2", [v, ws.account.id])"#;
     never("src/a.ts", &helper, &[load, guard, give, PAUSE, write]);
     never("src/a.ts", &helper, &[load, give, guard, PAUSE, write]);
-    // A loaded row that is read back from the object of the caller has no proof, see
-    // docs/limits.md. By its own name it has one.
-    let context = TaskState::Unknown(vec![UnknownCause::ContextUnsupported]);
-    for read_back in [
-        &[load, guard, PAUSE, write, give][..],
-        &[load, guard, write, give],
+    for (read_back, cause) in [
+        (
+            &[load, guard, PAUSE, write, give][..],
+            UnknownCause::MayMutation,
+        ),
+        (&[load, guard, write, give], UnknownCause::UnboundResource),
     ] {
-        assert_eq!(state("src/a.ts", &helper, read_back), context);
+        assert_eq!(state("src/a.ts", &helper, read_back), unknown(cause));
     }
     let write = r#"query("UPDATE t SET x = $1 WHERE id = $2", [v, row.id])"#;
     let by_name = [load, "admin(u, row)", write, give];
-    assert_eq!(state("src/a.ts", &helper, &by_name), PROOF);
+    let unbound = unknown(UnknownCause::UnboundResource);
+    assert_eq!(state("src/a.ts", &helper, &by_name), unbound);
+    let (load, store) = load.split_once(";\n").unwrap();
+    let stored_last = [load, "admin(u, row)", write, store, give];
+    assert_eq!(state("src/a.ts", &helper, &stored_last), PROOF);
 }
 
 #[test]
@@ -518,29 +574,44 @@ fn promise_through_a_captured_variable() {
     }
 }
 
-/// The row is thrown here too, but nobody can change it between the check and the write.
+/// The row is thrown here too, but nobody changes it between the check and the write. The row of
+/// the caller has no proof all the same. A row that the handler loaded has one, if the write
+/// stands directly after the check.
 #[test]
 fn proofs_that_have_to_stay() {
-    for (file, helper) in ["src/a.ts", "src/a.py"].into_iter().zip(HELPER) {
+    use UnknownCause::{MayMutation, UnboundResource};
+    for (file, helper, paused) in [
+        ("src/a.ts", HELPER[0], UnboundResource),
+        ("src/a.py", HELPER[1], MayMutation),
+    ] {
         let helper = helper.replace("THROWN", "a");
-        for steps in [
+        for (steps, cause) in [
             // Nobody else gets the promise.
-            &[GUARD, "view(ws)", WRITE][..],
-            &[GUARD, "view(ws)", PAUSE, WRITE],
+            (&[GUARD, "view(ws)", WRITE][..], MayMutation),
+            (&[GUARD, "view(ws)", PAUSE, WRITE], MayMutation),
             // It is given away after the write.
-            &[GUARD, WRITE, GIVE],
-            &[PAUSE, GUARD, WRITE, GIVE],
+            (&[GUARD, WRITE, GIVE], UnboundResource),
+            (&[PAUSE, GUARD, WRITE, GIVE], paused),
         ] {
-            assert_eq!(state(file, &helper, steps), PROOF, "{file}: {steps:?}");
+            let found = state(file, &helper, steps);
+            assert_eq!(found, unknown(cause), "{file}: {steps:?}");
+            let first = write_first(file, &helper, steps);
+            assert_eq!(first, PROOF, "write first, {file}: {steps:?}");
         }
     }
     // Before the check it counts, also if the check stands after the last pause.
-    given_before(&[GIVE, GUARD, WRITE]);
-    given_before(&[GIVE, PAUSE, GUARD, WRITE]);
+    given_before(
+        &[GIVE, GUARD, WRITE],
+        [UnknownCause::UnboundResource, UnknownCause::UnboundResource],
+    );
+    given_before(
+        &[GIVE, PAUSE, GUARD, WRITE],
+        [UnknownCause::UnboundResource, UnknownCause::MayMutation],
+    );
 }
 
 /// The exception of a synchronous helper goes to the handler, which ends there. Its result
-/// carries nothing.
+/// carries nothing, but the calls stand between the check and the write.
 #[test]
 fn result_of_a_synchronous_thrower_carries_nothing() {
     for (file, helper) in [
@@ -553,22 +624,24 @@ fn result_of_a_synchronous_thrower_carries_nothing() {
             "def view(a):\n    if a.x:\n        raise a\n    return 1",
         ),
     ] {
-        assert_eq!(
-            state(file, helper, &[GUARD, GIVE, PAUSE, WRITE]),
-            PROOF,
-            "{file}"
-        );
+        let steps = [GUARD, GIVE, PAUSE, WRITE];
+        let changed = unknown(UnknownCause::MayMutation);
+        assert_eq!(state(file, helper, &steps), changed, "{file}");
+        assert_eq!(write_first(file, helper, &steps), PROOF, "{file}");
     }
 }
 
 /// TSX and JavaScript have no proof after a call of such a helper today, not even when it
-/// throws a constant, so these rows only keep it that way. The program whose check stands
-/// last shows that the policy applies.
+/// throws a constant, so these rows only keep it that way. The program that loads the row and
+/// writes first shows that the policy applies.
 #[test]
 fn tsx_and_javascript_never_prove_it() {
     for file in ["src/a.tsx", "src/a.js"] {
         let helper = HELPER[0].replace("THROWN", "a");
-        assert_eq!(state(file, &helper, &[GUARD, WRITE, GIVE]), PROOF, "{file}");
+        let last = [GUARD, WRITE, GIVE];
+        let unbound = unknown(UnknownCause::UnboundResource);
+        assert_eq!(state(file, &helper, &last), unbound, "{file}");
+        assert_eq!(write_first(file, &helper, &last), PROOF, "{file}");
         for steps in [
             &[GUARD, GIVE, PAUSE, WRITE][..],
             &[GIVE, GUARD, PAUSE, WRITE],
@@ -590,13 +663,15 @@ fn tsx_and_javascript_never_prove_it() {
 }
 
 /// A spread argument: the call is opaque and gives the row away. Any spread costs the proof,
-/// also that of a constant. The control is the same call without a spread.
+/// also that of a constant. The control is the same call without a spread, with the write first.
 #[test]
 fn row_given_by_a_spread() {
     let helper = HELPER[0].replace("THROWN", "a");
     let steps = |give: &'static str| [GUARD, give, PAUSE, WRITE];
     never("src/a.ts", &helper, &steps("mystery(view(...[ws]))"));
     never("src/a.ts", &helper, &steps("mystery(view(...[1]))"));
-    let control = state("src/a.ts", &helper, &steps("mystery(view(1))"));
-    assert_eq!(control, PROOF);
+    let control = steps("mystery(view(1))");
+    let changed = unknown(UnknownCause::MayMutation);
+    assert_eq!(state("src/a.ts", &helper, &control), changed);
+    assert_eq!(write_first("src/a.ts", &helper, &control), PROOF);
 }

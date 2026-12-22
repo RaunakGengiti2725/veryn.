@@ -29,6 +29,11 @@ fn case(grammar: Grammar, case: &Case) -> Run {
     )
 }
 
+/// The case with `doc` as a loaded row.
+fn case_loaded(grammar: Grammar, case: &Case) -> Run {
+    source(grammar, &loaded(grammar, case.source(grammar)))
+}
+
 fn source(grammar: Grammar, text: &str) -> Run {
     run(grammar, path(grammar), text, &policy(grammar))
 }
@@ -127,23 +132,27 @@ fn never_proves(r: &Run) {
 #[test]
 fn straight_proof() {
     for g in ALL {
-        let r = case(g, &STRAIGHT);
+        let r = case_loaded(g, &STRAIGHT);
         proves(&r, guard_name(g));
+        // The same program with an object of the caller.
+        unknown(&case(g, &STRAIGHT), Cause::UnboundResource);
     }
 }
 
 #[test]
 fn straight_alias() {
     for g in ALL {
-        let r = case(g, &ALIAS);
+        let r = case_loaded(g, &ALIAS);
         proves(&r, guard_name(g));
+        // The same program with an object of the caller.
+        unknown(&case(g, &ALIAS), Cause::UnboundResource);
     }
 }
 
 #[test]
 fn straight_imported() {
     for g in ALL {
-        let r = case(g, &IMPORTED_CHECK);
+        let r = case_loaded(g, &IMPORTED_CHECK);
         let alias = if g == Python {
             "ensure_publisher"
         } else {
@@ -235,7 +244,7 @@ fn straight_rebound() {
     }
     // A checker reached through a module alias proves; the same checker
     // overwritten before the call never does.
-    let control = source(Python, MODULE_ALIAS);
+    let control = source(Python, &loaded(Python, MODULE_ALIAS));
     proves(&control, "require_publisher");
     let r = source(Python, MODULE_ALIAS_OVERWRITTEN);
     never_proves(&r);
@@ -363,12 +372,13 @@ fn straight_evidence() {
         } else {
             ("  publish(doc);\n", "  publish(doc);\n  publish(doc);\n")
         };
-        let repeated = source(g, &STRAIGHT.source(g).replace(call, twice));
+        let repeated = source(g, &loaded(g, &STRAIGHT.source(g).replace(call, twice)));
         let checked = verdict(&repeated);
         assert_eq!(checked.len(), 2);
         assert_ne!(checked[0].0, checked[1].0);
         assert_eq!(checked[0].1, PROOF);
-        assert_eq!(checked[1].1, PROOF);
+        // The first publish is a call between the check and the second one.
+        assert_eq!(checked[1].1, TaskState::Unknown(vec![Cause::MayMutation]));
     }
 }
 
@@ -390,20 +400,17 @@ fn oxc(text: &str) -> veryn_core::report::Report {
 /// SiteKey comparison is reported, never asserted unequal.
 #[test]
 fn straight_oxc() {
-    for c in CASES {
-        let shared = case(Typescript, c);
-        let report = oxc(c.ts);
-        assert_eq!(
-            report.obligations.len(),
-            shared.outcomes.len(),
-            "{}",
-            c.name
-        );
+    let given = CASES.map(|c| (c.name, c.ts.to_owned()));
+    let rows = [&STRAIGHT, &ALIAS, &IMPORTED_CHECK].map(|c| (c.name, loaded(Typescript, c.ts)));
+    for (name, text) in given.into_iter().chain(rows) {
+        let shared = source(Typescript, &text);
+        let report = oxc(&text);
+        assert_eq!(report.obligations.len(), shared.outcomes.len(), "{}", name);
         let checked = shared.checked();
         assert_eq!(checked.len(), 1);
         let (key, _, task) = checked[0];
         let finding = &report.obligations[0];
-        assert_eq!(finding.task.state, task.state, "{}", c.name);
+        assert_eq!(finding.task.state, task.state, "{}", name);
         assert_eq!(
             finding.task.obligation.stable_requirement,
             task.obligation.stable_requirement
@@ -415,27 +422,32 @@ fn straight_oxc() {
                 .map(|o| (o.at.clone(), o.fact.clone()))
                 .collect()
         };
-        assert_eq!(origins(&finding.task), origins(task), "{}", c.name);
+        // The shared route names a loaded row by its load, the Oxc route by its variable.
+        let (found, oxc) = (origins(task), origins(&finding.task));
+        assert!(oxc.iter().all(|(_, fact)| !fact.contains('%')), "{name}");
+        let by_load = |(at, fact): (_, String)| (at, fact.replace("doc#0", "%t#1"));
+        let expected: Vec<_> = oxc.into_iter().map(by_load).collect();
+        assert_eq!(found, expected, "{name}");
         // The sink location: the Oxc finding's location, and the last step of
         // the shared witness when there is one. The Oxc witness for a rebound
         // resource ends at the reassignment instead, so whole witnesses are
         // compared only for presence.
         let sink = shared.call_location(only(&shared, sink_name()));
-        assert_eq!(finding.at, sink, "{}", c.name);
+        assert_eq!(finding.at, sink, "{}", name);
         let witness = |t: &VerificationTask| evidence(t).path_witness.clone();
         assert_eq!(
             witness(&finding.task).is_some(),
             witness(task).is_some(),
             "{}",
-            c.name
+            name
         );
         if let Some(w) = witness(task) {
-            assert_eq!(w.steps.last().unwrap().at, sink, "{}", c.name);
+            assert_eq!(w.steps.last().unwrap().at, sink, "{}", name);
         }
         let oxc_key = &finding.task.obligation.site;
-        assert_eq!(oxc_key.function(), key.function(), "{}", c.name);
-        assert_eq!(oxc_key.callee_hint(), key.callee_hint(), "{}", c.name);
-        assert_eq!(oxc_key.ordinal(), key.ordinal(), "{}", c.name);
+        assert_eq!(oxc_key.function(), key.function(), "{}", name);
+        assert_eq!(oxc_key.callee_hint(), key.callee_hint(), "{}", name);
+        assert_eq!(oxc_key.ordinal(), key.ordinal(), "{}", name);
         if oxc_key == key {
             assert_eq!(finding.task.obligation, task.obligation);
         }

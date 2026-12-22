@@ -42,6 +42,9 @@ action_for = { UPDATE="update" }
 
 const PROOF: TaskState = TaskState::Resolved(ResolvedClass::EstablishedUnderModel);
 const MISS: TaskState = TaskState::Resolved(ResolvedClass::StaticCandidate);
+/// A write that keeps its proof by the key of a loaded row. A whole object or a value without
+/// a table, as in `save(a.id)`, does not say which row the check of `id` was about.
+const UPDATE: &str = "query('UPDATE t SET x = ? WHERE id = ?',[v,a.id])";
 
 fn source(module: &str, body: &str) -> String {
     format!(
@@ -92,6 +95,14 @@ fn check_in(module: &str, body: &str, state: TaskState) {
 
 fn check(body: &str, state: TaskState) {
     check_in("", body, state);
+}
+
+/// A field write between the check and the write takes the proof away under every policy, and
+/// the same field write at the end does not.
+fn only_between_counts(head: &str, write: &str) {
+    let lost = TaskState::Unknown(vec![Cause::MayMutation]);
+    check(&format!("{head} admin(u,id); {write}; {UPDATE}"), lost);
+    check(&format!("{head} admin(u,id); {UPDATE}; {write}"), PROOF);
 }
 
 /// Checks one expected verdict per policy, in `policies()` order.
@@ -157,36 +168,47 @@ fn heap_alias_opaque_result_write_kills() {
 }
 
 #[test]
-fn heap_alias_fresh_local_write_keeps_proof() {
-    // A fresh object that never escaped cannot be the loaded row.
+fn heap_alias_fresh_local_write_counts_only_between() {
+    // A fresh object that never escaped cannot be the loaded row, but no field write may stand
+    // between the check and the write.
+    only_between_counts("const a=await fetch(id); const n={k:1};", "n.id=other");
+    // The value of `save` names no table, so there the proof is lost in every order.
     check(
-        "const a=await fetch(id); const n={k:1}; admin(u,id); n.id=other; save(a.id)",
+        "const a=await fetch(id); const n={k:1}; admin(u,id); save(a.id); n.id=other",
+        TaskState::Unknown(vec![Cause::UnboundResource]),
+    );
+}
+
+#[test]
+fn heap_alias_other_field_write_counts_only_between() {
+    // Only the written field is bumped, so the key projection stays current. Under the default
+    // and the `field_write:name` triggers the Equal fact dies: the input `id` is escaped
+    // through the loader call, so a write through the heap may reach `id.name`, and the
+    // field-write trigger on a fact argument fires on that heap-alias write (D719). Without
+    // triggers the fact stays, but the write between the load and the use of the key is not
+    // allowed either. This is a precision cost, never a false proof.
+    let lost = TaskState::Unknown(vec![Cause::MayMutation]);
+    let head = "const a=await fetch(id); const o={r:a};";
+    for sink in ["save(a.id)", UPDATE] {
+        check_each(
+            &format!("{head} o.r.name=other; admin(u,id); {sink}"),
+            [MISS, lost.clone(), MISS],
+        );
+    }
+    check(
+        &format!("{head} admin(u,id); {UPDATE}; o.r.name=other"),
         PROOF,
     );
 }
 
 #[test]
-fn heap_alias_other_field_keeps_proof() {
-    // Only the written field is bumped, so the key projection stays current
-    // and the proof holds when Equal has no triggers. Under the default and
-    // the `field_write:name` triggers the Equal fact dies: the input `id` is
-    // escaped through the loader call, so a write through the heap may reach
-    // `id.name`, and the field-write trigger on a fact argument fires on that
-    // heap-alias write (D719). This is a precision cost, never a false proof.
-    check_each(
-        "const a=await fetch(id); const o={r:a}; o.r.name=other; admin(u,id); save(a.id)",
-        [MISS, PROOF, MISS],
-    );
-}
-
-#[test]
-fn heap_alias_direct_other_field_keeps_proof() {
-    // The paired bound: with no stored reference, a write to another field
-    // keeps the proof under every policy.
-    check(
-        "const a=await fetch(id); a.name=other; admin(u,id); save(a.id)",
-        PROOF,
-    );
+fn heap_alias_direct_other_field_write_counts_only_between() {
+    // The paired bound: with no stored reference, a write to another field between the load
+    // and the use of the key gives the same answer under every policy.
+    let lost = TaskState::Unknown(vec![Cause::MayMutation]);
+    let head = "const a=await fetch(id);";
+    check(&format!("{head} a.name=other; admin(u,id); {UPDATE}"), lost);
+    only_between_counts(head, "a.name=other");
 }
 
 #[test]
@@ -221,13 +243,18 @@ fn heap_alias_array_element_write_kills() {
 #[test]
 fn heap_alias_shared_lanes_never_prove() {
     // The shared tree-sitter route does not model these writes yet, so it
-    // reports them as unsupported; the controls still prove.
+    // reports them as unsupported. The controls prove, but only if the write names the table.
     let unsupported = TaskState::Unknown(vec![Cause::UnsupportedConstruct]);
     for rules in policies() {
         let ts = "const a=await fetch(id); const o={r:a}; o.r.id=other; admin(u,id); save(a.id)";
         assert_eq!(shared_state(Grammar::Typescript, &rules, ts), unsupported);
-        let ts_ctl = "const a=await fetch(id); admin(u,id); save(a.id)";
-        assert_eq!(shared_state(Grammar::Typescript, &rules, ts_ctl), PROOF);
+        let unbound = TaskState::Unknown(vec![Cause::UnboundResource]);
+        for (sink, state) in [("save(a.id)", &unbound), (UPDATE, &PROOF)] {
+            let ts = format!("const a=await fetch(id); admin(u,id); {sink}");
+            assert_eq!(&shared_state(Grammar::Typescript, &rules, &ts), state);
+            let py = format!("a = await fetch(id)\nadmin(u, id)\n{sink}");
+            assert_eq!(&shared_state(Grammar::Python, &rules, &py), state);
+        }
         for py in [
             "a = await fetch(id)\no = {'r': a}\no['r'].id = other\nadmin(u, id)\nsave(a.id)",
             "a = await fetch(id)\no = Box(a)\no.r.id = other\nadmin(u, id)\nsave(a.id)",
@@ -239,8 +266,6 @@ fn heap_alias_shared_lanes_never_prove() {
                 "{py}"
             );
         }
-        let py_ctl = "a = await fetch(id)\nadmin(u, id)\nsave(a.id)";
-        assert_eq!(shared_state(Grammar::Python, &rules, py_ctl), PROOF);
     }
 }
 

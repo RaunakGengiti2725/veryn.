@@ -13,6 +13,10 @@ establishes = { pred = "WorkspaceAdmin", args = ["arg:0", "arg:1"] }
 from = "WorkspaceAdmin(p, r)"
 to = "Allowed(p, 'update', r)"
 
+[[loader]]
+callee = { import = "./db", name = "loadWorkspace" }
+returns_row = { table = "workspaces", key_arg = 0 }
+
 [[sink]]
 callee = { import = "./db", name = "saveWorkspace" }
 action = "update"

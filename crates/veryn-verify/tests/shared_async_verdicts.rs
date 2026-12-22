@@ -24,6 +24,10 @@ use veryn_verify::cold;
 // DynamicCall and OpaqueCall = Unknown with exactly that cause.
 // DynamicAndOpaque = Unknown with exactly both: a parameter was called with a closure,
 // so a later trusted call that gets a parameter may run that closure.
+// MayMutation = Unknown with exactly that cause: the program is right, but something
+// that can run other code stands between the check and the sink, see docs/limits.md.
+// ActionMismatch = Unknown with exactly GuardActionMismatch: the guard is given the whole
+// object, and the policy binds a field of it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum V {
     E,
@@ -32,6 +36,22 @@ enum V {
     DynamicCall,
     OpaqueCall,
     DynamicAndOpaque,
+    MayMutation,
+    ActionMismatch,
+}
+
+impl V {
+    /// The causes of an Unknown verdict.
+    fn causes(self) -> Option<Vec<UnknownCause>> {
+        Some(match self {
+            V::E | V::S | V::G => return None,
+            V::DynamicCall => vec![UnknownCause::DynamicCall],
+            V::OpaqueCall => vec![UnknownCause::OpaqueCall],
+            V::DynamicAndOpaque => vec![UnknownCause::DynamicCall, UnknownCause::OpaqueCall],
+            V::MayMutation => vec![UnknownCause::MayMutation],
+            V::ActionMismatch => vec![UnknownCause::GuardActionMismatch],
+        })
+    }
 }
 
 // The guard kind the policy declares for requirePublisher.
@@ -71,7 +91,8 @@ type Row = (
 );
 
 const ROWS: &[Row] = &[
-    // Controls that must prove. Without them the never-prove rows are vacuous.
+    // Controls. Without the ones that prove, the never-prove rows are vacuous. The ones in
+    // `LOST` are right programs that no longer prove, and `NEAR` holds a form of each that does.
     (
         "C1 await_guard",
         K::AsyncThrows,
@@ -131,8 +152,8 @@ const ROWS: &[Row] = &[
         K::AsyncThrows,
         Some("await requirePublisher(user, doc); await k(); publish(doc);"),
         Some("await require_publisher(user, doc)\nawait k()\npublish(doc)"),
-        &[V::E],
-        &[V::E],
+        &[V::MayMutation],
+        &[V::MayMutation],
         Ox::Same,
     ),
     (
@@ -142,8 +163,8 @@ const ROWS: &[Row] = &[
         Some(
             "await require_publisher(user, doc)\ntry:\n    doc = await k()\nexcept:\n    publish(doc)",
         ),
-        &[V::E],
-        &[V::E],
+        &[V::MayMutation],
+        &[V::MayMutation],
         Ox::Same,
     ),
     (
@@ -160,8 +181,8 @@ const ROWS: &[Row] = &[
         K::AsyncThrows,
         Some("const p = requirePublisher(user, doc); await k(); await p; publish(doc);"),
         Some("p = require_publisher(user, doc)\nawait k()\nawait p\npublish(doc)"),
-        &[V::E],
-        &[V::E],
+        &[V::MayMutation],
+        &[V::MayMutation],
         Ox::Same,
     ),
     (
@@ -173,8 +194,8 @@ const ROWS: &[Row] = &[
         Some(
             "try:\n    p = require_publisher(user, doc)\nexcept:\n    return\ntry:\n    await p\nexcept:\n    pass\npublish(doc)",
         ),
-        &[V::E],
-        &[V::E],
+        &[V::MayMutation],
+        &[V::MayMutation],
         Ox::Same,
     ),
     (
@@ -204,8 +225,8 @@ const ROWS: &[Row] = &[
         Some(
             "await require_publisher(user, doc)\npublish(doc)\ntry:\n    await k()\nexcept:\n    pass\npublish(doc)",
         ),
-        &[V::E, V::E],
-        &[V::E, V::E],
+        &[V::E, V::MayMutation],
+        &[V::E, V::MayMutation],
         Ox::Same,
     ),
     (
@@ -654,8 +675,8 @@ const ROWS: &[Row] = &[
         K::AsyncThrows,
         Some("try { await requirePublisher(user, doc); } finally { k(); }\n  publish(doc);"),
         Some("try:\n    await require_publisher(user, doc)\nfinally:\n    k()\npublish(doc)"),
-        &[V::E],
-        &[V::E],
+        &[V::MayMutation],
+        &[V::MayMutation],
         Ox::Unknown,
     ),
     (
@@ -663,8 +684,8 @@ const ROWS: &[Row] = &[
         K::AsyncThrows,
         Some("try { k(); } finally { await requirePublisher(user, doc); }\n  publish(doc);"),
         Some("try:\n    k()\nfinally:\n    await require_publisher(user, doc)\npublish(doc)"),
-        &[V::E],
-        &[V::E],
+        &[V::MayMutation],
+        &[V::MayMutation],
         Ox::Unknown,
     ),
     (
@@ -711,8 +732,8 @@ const ROWS: &[Row] = &[
         Some(
             "p = require_publisher(user, doc)\ntry:\n    await p\nfinally:\n    k()\npublish(doc)",
         ),
-        &[V::E],
-        &[V::E],
+        &[V::MayMutation],
+        &[V::MayMutation],
         Ox::Unknown,
     ),
     // Deferred constructs stay located gaps in the owner.
@@ -767,7 +788,7 @@ const TRIGGER_ROWS: &[TriggerRow] = &[
         K::AsyncThrows,
         "await requirePublisher(user, doc); await k(); publish(doc);",
         "await require_publisher(user, doc)\nawait k()\npublish(doc)",
-        &[V::E],
+        &[V::MayMutation],
         &[V::S],
         Ox::Same,
     ),
@@ -776,7 +797,7 @@ const TRIGGER_ROWS: &[TriggerRow] = &[
         K::Throws,
         "requirePublisher(user, doc); await k(); publish(doc);",
         "require_publisher(user, doc)\nawait k()\npublish(doc)",
-        &[V::E],
+        &[V::MayMutation],
         &[V::S],
         Ox::Same,
     ),
@@ -785,8 +806,8 @@ const TRIGGER_ROWS: &[TriggerRow] = &[
         K::AsyncThrows,
         "const p = requirePublisher(user, doc); await k(); await p; publish(doc);",
         "p = require_publisher(user, doc)\nawait k()\nawait p\npublish(doc)",
-        &[V::E],
-        &[V::E],
+        &[V::MayMutation],
+        &[V::MayMutation],
         Ox::Same,
     ),
     (
@@ -794,7 +815,7 @@ const TRIGGER_ROWS: &[TriggerRow] = &[
         K::AsyncThrows,
         "await requirePublisher(user, doc); if (x) { await k(); }\n  publish(doc);",
         "await require_publisher(user, doc)\nif x:\n    await k()\npublish(doc)",
-        &[V::E],
+        &[V::MayMutation],
         &[V::S],
         Ox::Same,
     ),
@@ -803,7 +824,7 @@ const TRIGGER_ROWS: &[TriggerRow] = &[
         K::AsyncThrows,
         "const p = requirePublisher(user, doc); await p; await k(); await p; publish(doc);",
         "p = require_publisher(user, doc)\nawait p\nawait k()\nawait p\npublish(doc)",
-        &[V::E],
+        &[V::MayMutation],
         &[V::S],
         Ox::Same,
     ),
@@ -821,7 +842,7 @@ const TRIGGER_ROWS: &[TriggerRow] = &[
         K::AsyncThrows,
         "await requirePublisher(user, doc); try { await k(); } catch {}\n  publish(doc);",
         "await require_publisher(user, doc)\ntry:\n    await k()\nexcept:\n    pass\npublish(doc)",
-        &[V::E],
+        &[V::MayMutation],
         &[V::S],
         Ox::Same,
     ),
@@ -830,15 +851,80 @@ const TRIGGER_ROWS: &[TriggerRow] = &[
         K::AsyncThrows,
         "try { await requirePublisher(user, doc); } finally { await k(); }\n  publish(doc);",
         "try:\n    await require_publisher(user, doc)\nfinally:\n    await k()\npublish(doc)",
-        &[V::E],
+        &[V::MayMutation],
         &[V::S],
         Ox::Unknown,
     ),
 ];
 
-// Accepted divergence: the Oxc route stops at any finalizer, so a try/finally
-// with an awaited guard is Unknown there and proves on the shared route.
-const DIVERGENCE: [&str; 4] = ["F1", "F2", "F6", "W9"];
+// Controls that are right and have no proof: a call or an await of a value that is not the
+// guard's stands between the check and the sink.
+const LOST: [&str; 4] = ["C7", "C8", "C10", "C11"];
+
+// The nearest forms that prove, under both policies and in all three grammars: the other call
+// stands before the load or after the sink, and a finalizer comes after check and sink. The
+// twin of each row checks `x` and not the row, and is a candidate. Row fields: label, guard
+// kind, TS and TSX body, Python body, whether the Oxc route proves it too. That route stops at
+// any finalizer.
+type NearRow = (&'static str, K, &'static str, &'static str, bool);
+const NEAR: &[NearRow] = &[
+    (
+        "C7 W2 W5 W6 await_after_sink",
+        K::AsyncThrows,
+        "await requirePublisher(user, doc); publish(doc); await k();",
+        "await require_publisher(user, doc)\npublish(doc)\nawait k()",
+        true,
+    ),
+    (
+        "C8 C14 W8 await_in_try_after_sink",
+        K::AsyncThrows,
+        "await requirePublisher(user, doc); publish(doc); try { doc = await k(); } catch {}",
+        "await require_publisher(user, doc)\npublish(doc)\ntry:\n    doc = await k()\nexcept:\n    pass",
+        true,
+    ),
+    (
+        "C10 W4 promise_without_other_await",
+        K::AsyncThrows,
+        "const p = requirePublisher(user, doc); const q = x; await p; publish(doc); await k();",
+        "p = require_publisher(user, doc)\nq = x\nawait p\npublish(doc)\nawait k()",
+        true,
+    ),
+    (
+        "W3 await_before_sync_guard",
+        K::Throws,
+        "await k(); requirePublisher(user, doc); publish(doc);",
+        "await k()\nrequire_publisher(user, doc)\npublish(doc)",
+        true,
+    ),
+    (
+        "C11 result_awaited_after_sink",
+        K::Throws,
+        "let p; try { p = requirePublisher(user, doc); } catch { return; }\n  publish(doc); try { await p; } catch {}",
+        "try:\n    p = require_publisher(user, doc)\nexcept:\n    return\npublish(doc)\ntry:\n    await p\nexcept:\n    pass",
+        true,
+    ),
+    (
+        "F1 F2 guard_and_sink_in_try",
+        K::AsyncThrows,
+        "try { await requirePublisher(user, doc); publish(doc); } finally { k(); }",
+        "try:\n    await require_publisher(user, doc)\n    publish(doc)\nfinally:\n    k()",
+        false,
+    ),
+    (
+        "F6 promise_and_sink_in_try",
+        K::AsyncThrows,
+        "const p = requirePublisher(user, doc); try { await p; publish(doc); } finally { k(); }",
+        "p = require_publisher(user, doc)\ntry:\n    await p\n    publish(doc)\nfinally:\n    k()",
+        false,
+    ),
+    (
+        "W9 await_in_finally_after_sink",
+        K::AsyncThrows,
+        "try { await requirePublisher(user, doc); publish(doc); } finally { await k(); }",
+        "try:\n    await require_publisher(user, doc)\n    publish(doc)\nfinally:\n    await k()",
+        false,
+    ),
+];
 
 const EUM: TaskState = TaskState::Resolved(ResolvedClass::EstablishedUnderModel);
 const CANDIDATE: TaskState = TaskState::Resolved(ResolvedClass::StaticCandidate);
@@ -902,21 +988,32 @@ fn is_given(label: &str) -> bool {
 fn with_imported_k(source: &str) -> String {
     let mut text = source.to_owned();
     for (from, to) in [
-        ("doc, x, k)", "doc, x)"),
+        (", x, k)", ", x)"),
         (
-            "import { publish } from \"./store\";",
-            "import { publish } from \"./store\"; import { k } from \"./helpers\";",
+            "from \"./store\";",
+            "from \"./store\"; import { k } from \"./helpers\";",
         ),
         (
-            "from docflow.store import publish\n",
-            "from docflow.store import publish; from docflow.helpers import k\n",
+            "from docflow.store import",
+            "from docflow.helpers import k; from docflow.store import",
         ),
     ] {
         text = text.replace(from, to);
     }
     assert!(!text.contains("x, k)"));
-    assert!(text.contains("import { k } from") || text.contains("helpers import k\n"));
+    assert!(text.contains("import { k } from") || text.contains("helpers import k; "));
     text
+}
+
+/// The source of a right program loads its row. The object of the caller would be a reason of
+/// its own for Unknown. A wrong program keeps its parameter and its witness.
+fn with_row(g: Grammar, source: String, want: &[V]) -> String {
+    let right = [V::E, V::MayMutation, V::ActionMismatch];
+    if want.iter().any(|v| right.contains(v)) {
+        fixtures::loaded(g, &source)
+    } else {
+        source
+    }
 }
 
 /// The label of a row: the first word of its name.
@@ -996,6 +1093,7 @@ fn row_cell(row: &Row, g: Grammar) -> Cell {
     } else {
         (ts_source(ts.expect("every row has a TS body")), want_ts)
     };
+    let source = with_row(g, source, want);
     let source = if is_given(label(name)) {
         with_imported_k(&source)
     } else {
@@ -1013,11 +1111,13 @@ fn row_cell(row: &Row, g: Grammar) -> Cell {
 
 fn trigger_cell(row: &TriggerRow, g: Grammar, trigger: bool) -> Cell {
     let (name, kind, ts, py, plain, with, _) = *row;
+    let want = if trigger { with } else { plain };
     let source = if g == Python {
         py_source(py)
     } else {
         ts_source(ts)
     };
+    let source = with_row(g, source, want);
     let source = if is_given(label(name)) {
         with_imported_k(&source)
     } else {
@@ -1029,7 +1129,7 @@ fn trigger_cell(row: &TriggerRow, g: Grammar, trigger: bool) -> Cell {
         trigger,
         source,
         policy: config(g, kind, trigger),
-        want: if trigger { with } else { plain },
+        want,
     }
 }
 
@@ -1138,12 +1238,12 @@ fn check(cell: &Cell, r: &Run) {
                     assert!(body.fact_origins.is_empty(), "{at}: fact origins");
                 }
             }
-            V::DynamicCall | V::OpaqueCall | V::DynamicAndOpaque => {
-                let causes = match v {
-                    V::DynamicCall => vec![UnknownCause::DynamicCall],
-                    V::OpaqueCall => vec![UnknownCause::OpaqueCall],
-                    _ => vec![UnknownCause::DynamicCall, UnknownCause::OpaqueCall],
-                };
+            V::DynamicCall
+            | V::OpaqueCall
+            | V::DynamicAndOpaque
+            | V::MayMutation
+            | V::ActionMismatch => {
+                let causes = v.causes().expect("an Unknown verdict");
                 let Outcome::Checked { task, .. } = o else {
                     panic!("{at}: expected Checked, got {o:?}");
                 };
@@ -1201,14 +1301,75 @@ fn async_controls() {
             assert_eq!(cell.want, &[price]);
             continue;
         }
-        assert!(
-            !cell.want.is_empty() && cell.want.iter().all(|v| *v == V::E),
-            "{}: a control proves every sink",
-            cell.label
-        );
+        let want: &[V] = match cell.label {
+            "C14" => &[V::E, V::MayMutation],
+            lost if LOST.contains(&lost) => &[V::MayMutation],
+            _ => &[V::E],
+        };
+        assert_eq!(cell.want, want, "{}: a control", cell.label);
     }
     assert!(cells.iter().any(|c| c.label == "C14" && c.want.len() == 2));
     verdicts("async_controls", &cells);
+}
+
+/// Every lost control has a near form that proves, and the same form with a check of another
+/// object is a candidate. Without this the pins of the lost controls would hold for an engine
+/// that proves nothing.
+#[test]
+fn async_near_forms_prove() {
+    let covered = NEAR
+        .iter()
+        .flat_map(|row| row.0.split(' '))
+        .collect::<BTreeSet<_>>();
+    let lost = ROWS
+        .iter()
+        .map(|row| (row.0, row.4))
+        .chain(TRIGGER_ROWS.iter().map(|row| (row.0, row.4)))
+        .filter(|row| row.1.contains(&V::MayMutation));
+    for (name, _) in lost {
+        assert!(covered.contains(label(name)), "{name}: no near form");
+    }
+    let mut cells = Vec::new();
+    for (name, kind, ts, py, oxc_proves) in NEAR {
+        for g in fixtures::ALL {
+            for trigger in [false, true] {
+                let source = fixtures::loaded(
+                    g,
+                    &if g == Python {
+                        py_source(py)
+                    } else {
+                        ts_source(ts)
+                    },
+                );
+                let source = with_imported_k(&source);
+                let guard = format!("{}(user, ", fixtures::guard_name(g));
+                assert_eq!(source.matches(&guard).count(), 1, "{name}");
+                let wrong = source.replace(&format!("{guard}doc)"), &format!("{guard}x)"));
+                assert_ne!(source, wrong, "{name}");
+                for (source, want) in [(source, &[V::E]), (wrong, &[V::S])] {
+                    let policy = config(g, *kind, trigger);
+                    if g == Typescript {
+                        let states = oxc_source(&source, policy.clone());
+                        let rel = if *oxc_proves { Ox::Same } else { Ox::Unknown };
+                        assert!(
+                            ox_holds(rel, want, &states),
+                            "{name} {want:?} Oxc {states:?}"
+                        );
+                    }
+                    cells.push(Cell {
+                        label: label(name),
+                        g,
+                        trigger,
+                        source,
+                        policy,
+                        want,
+                    });
+                }
+            }
+        }
+    }
+    assert_eq!(cells.len(), NEAR.len() * 3 * 2 * 2);
+    verdicts("async_near_forms_prove", &cells);
 }
 
 #[test]
@@ -1392,10 +1553,6 @@ fn async_failure_sites() {
     assert_eq!(checked, 15, "witness cells checked");
 }
 
-fn oxc(body: &str, kind: K, trigger: bool) -> Vec<TaskState> {
-    oxc_source(&ts_source(body), config(Typescript, kind, trigger))
-}
-
 fn oxc_source(text: &str, policy: String) -> Vec<TaskState> {
     let snapshot = Snapshot::new(
         [(
@@ -1423,15 +1580,8 @@ fn ox_holds(rel: Ox, ts: &[V], ox: &[TaskState]) -> bool {
                 && ts.iter().zip(ox).all(|(v, s)| match v {
                     V::E => *s == EUM,
                     V::S => *s == CANDIDATE,
-                    V::DynamicCall => *s == TaskState::Unknown(vec![UnknownCause::DynamicCall]),
-                    V::OpaqueCall => *s == TaskState::Unknown(vec![UnknownCause::OpaqueCall]),
-                    V::DynamicAndOpaque => {
-                        *s == TaskState::Unknown(vec![
-                            UnknownCause::DynamicCall,
-                            UnknownCause::OpaqueCall,
-                        ])
-                    }
                     V::G => false,
+                    _ => v.causes().is_some_and(|c| *s == TaskState::Unknown(c)),
                 })
         }
         Ox::Candidate => !ox.is_empty() && ox.iter().all(|s| *s == CANDIDATE),
@@ -1440,17 +1590,9 @@ fn ox_holds(rel: Ox, ts: &[V], ox: &[TaskState]) -> bool {
     }
 }
 
-// One Oxc run: label, policy name, TS body, guard kind, trigger policy, TS
+// One Oxc run: label, policy name, the source and policy of the TypeScript cell, TS
 // expected slice, Oxc relation.
-type OxRun = (
-    &'static str,
-    &'static str,
-    &'static str,
-    K,
-    bool,
-    &'static [V],
-    Ox,
-);
+type OxRun = (&'static str, &'static str, Cell, &'static [V], Ox);
 
 /// The rows of `GIVEN` with `k` passed by the caller, on both routes.
 #[test]
@@ -1475,6 +1617,14 @@ fn async_parameter_call_gives_caller_objects_away() {
             } else {
                 (ts_source(ts), *want_ts)
             };
+            let source = with_row(g, source, want);
+            if g == Typescript {
+                let states = oxc_source(&source, config(g, kind, *trigger));
+                assert!(
+                    ox_holds(rel, want_ts, &states),
+                    "{name} {trigger}: Oxc relation {rel:?} fails for {states:?}"
+                );
+            }
             cells.push(Cell {
                 label: name,
                 g,
@@ -1484,11 +1634,6 @@ fn async_parameter_call_gives_caller_objects_away() {
                 want,
             });
         }
-        let states = oxc(ts, kind, *trigger);
-        assert!(
-            ox_holds(rel, want_ts, &states),
-            "{name} {trigger}: Oxc relation {rel:?} fails for {states:?}"
-        );
     }
     assert_eq!(cells.len(), GIVEN.len() * 3);
     verdicts("async_parameter_call_gives_caller_objects_away", &cells);
@@ -1499,37 +1644,31 @@ fn async_oxc_differential() {
     suspension_oxc(&suspension_cells());
     let mut runs: Vec<OxRun> = Vec::new();
     for row in ROWS {
-        let body = row.2.expect("every row has a TS body");
-        runs.push((label(row.0), "default", body, row.1, false, row.4, row.6));
+        let cell = row_cell(row, Typescript);
+        runs.push((label(row.0), "default", cell, row.4, row.6));
     }
     for row in TRIGGER_ROWS {
-        runs.push((label(row.0), "default", row.2, row.1, false, row.4, row.6));
-        runs.push((label(row.0), "trigger", row.2, row.1, true, row.5, row.6));
+        for (policy, trigger, want) in [("default", false, row.4), ("trigger", true, row.5)] {
+            let cell = trigger_cell(row, Typescript, trigger);
+            runs.push((label(row.0), policy, cell, want, row.6));
+        }
     }
     assert_eq!(runs.len(), 66 + 18);
     let states = runs
         .iter()
-        .map(|run| {
-            let source = ts_source(run.2);
-            let source = if is_given(run.0) {
-                with_imported_k(&source)
-            } else {
-                source
-            };
-            oxc_source(&source, config(Typescript, run.3, run.4))
-        })
+        .map(|run| oxc_source(&run.2.source, run.2.policy.clone()))
         .collect::<Vec<_>>();
     for (run, ox) in runs.iter().zip(&states) {
         writeln!(std::io::stdout().lock(), "oxc {} {} {ox:?}", run.0, run.1).unwrap();
     }
     // An Oxc proof of a shape that must not prove is out of scope here, but
     // it is never acceptable: report it before any plain mismatch.
-    for ((name, policy, _, _, _, ts, _), ox) in runs.iter().zip(&states) {
+    for ((name, policy, _, ts, _), ox) in runs.iter().zip(&states) {
         if name.starts_with('N') || ts.contains(&V::S) {
             assert!(!ox.contains(&EUM), "OXC FALSE PROOF {name} {policy}");
         }
     }
-    for ((name, policy, _, _, _, ts, rel), ox) in runs.iter().zip(&states) {
+    for ((name, policy, _, ts, rel), ox) in runs.iter().zip(&states) {
         assert!(
             ox_holds(*rel, ts, ox),
             "{name} {policy}: Oxc relation {rel:?} fails for {ox:?}"
@@ -1538,22 +1677,13 @@ fn async_oxc_differential() {
             assert_eq!(*ox, [TaskState::Unknown(vec![UnknownCause::OpaqueCall])]);
         }
     }
-    for ((name, policy, _, _, _, ts, _), ox) in runs.iter().zip(&states) {
+    for ((name, policy, _, ts, _), ox) in runs.iter().zip(&states) {
         for (i, v) in ts.iter().enumerate() {
             if *v == V::E && ox.get(i) != Some(&EUM) {
-                assert!(
-                    DIVERGENCE.contains(name),
-                    "UNLISTED DIVERGENCE {name} {i} ({policy})"
-                );
+                panic!("UNLISTED DIVERGENCE {name} {i} ({policy})");
             }
         }
     }
-    let diverging = runs
-        .iter()
-        .filter(|run| run.5.contains(&V::E) && run.6 == Ox::Unknown)
-        .map(|run| run.0)
-        .collect::<BTreeSet<_>>();
-    assert_eq!(diverging, BTreeSet::from(DIVERGENCE));
 }
 
 /// The labels `prefix` followed by `first` through `last`.
@@ -1591,17 +1721,16 @@ fn async_table_integrity() {
         assert!(row.3.is_some(), "{}: Python body", row.0);
     }
 
-    // (c) Controls prove; never-prove, limitation and gap rows do not.
+    // (c) Controls prove or are listed as lost; never-prove, limitation and gap rows do not.
     for row in ROWS {
         let name = label(row.0);
         for (side, price) in [(row.4, V::DynamicCall), (row.5, V::DynamicAndOpaque)] {
             if name == "C13" {
                 assert_eq!(side, &[price]);
-            } else if name.starts_with('C') {
-                assert!(
-                    !side.is_empty() && side.iter().all(|v| *v == V::E),
-                    "{name}: control"
-                );
+            } else if LOST.contains(&name) {
+                assert_eq!(side, &[V::MayMutation], "{name}: lost control");
+            } else if name.starts_with('C') && name != "C14" {
+                assert_eq!(side, &[V::E], "{name}: control");
             }
             if name.starts_with(['N', 'L', 'G']) {
                 assert!(!side.contains(&V::E), "{name}: expects a proof");
@@ -1660,7 +1789,8 @@ fn async_table_integrity() {
         .collect::<Vec<_>>();
     assert_eq!(multi, ["C14"], "rows with several sinks");
     let c14 = ROWS.iter().find(|row| label(row.0) == "C14").unwrap();
-    assert_eq!((c14.4, c14.5), (&[V::E, V::E][..], &[V::E, V::E][..]));
+    let once = &[V::E, V::MayMutation][..];
+    assert_eq!((c14.4, c14.5), (once, once));
 
     // (f) The Oxc relations.
     let with_ox = |rel: Ox| {
@@ -1779,7 +1909,7 @@ fn suspension_cells() -> Vec<Cell> {
             "A1",
             Model::Owner,
             "doc.owner; await requirePublisher(user, doc); publish(doc.owner);",
-            &[V::E][..],
+            &[V::ActionMismatch][..],
         ),
         (
             "A3",
@@ -1815,7 +1945,7 @@ fn suspension_cells() -> Vec<Cell> {
             "C7",
             Model::Owner,
             "doc.owner; await requirePublisher(user, doc); await k; publish(doc.owner);",
-            &[V::E][..],
+            &[V::ActionMismatch][..],
         ),
         (
             "C8",
@@ -1827,7 +1957,7 @@ fn suspension_cells() -> Vec<Cell> {
             "M1",
             Model::Alias,
             "await requirePublisher(user, doc); await k; publish(doc);",
-            &[V::E][..],
+            &[V::MayMutation][..],
         ),
         (
             "M2",
@@ -1857,7 +1987,7 @@ fn suspension_cells() -> Vec<Cell> {
             "M7",
             Model::Time,
             "const p = requirePublisher(user, doc); await k; await p; publish(doc);",
-            &[V::E][..],
+            &[V::MayMutation][..],
         ),
         (
             "M8",
@@ -1869,13 +1999,31 @@ fn suspension_cells() -> Vec<Cell> {
             "M6",
             Model::Alias,
             "const p = requirePublisher(user, doc); await k; await p; publish(doc);",
+            &[V::MayMutation][..],
+        ),
+        (
+            "M9",
+            Model::Alias,
+            "await requirePublisher(user, doc); publish(doc); await k;",
+            &[V::E][..],
+        ),
+        (
+            "M10",
+            Model::Time,
+            "const p = requirePublisher(user, doc); await p; publish(doc); await k;",
+            &[V::E][..],
+        ),
+        (
+            "PM9",
+            Model::Alias,
+            "p = require_publisher(user, doc)\nawait p\npublish(doc)\nawait k",
             &[V::E][..],
         ),
         (
             "PA1",
             Model::Owner,
             "doc.owner\nawait require_publisher(user, doc)\npublish(doc.owner)",
-            &[V::E][..],
+            &[V::ActionMismatch][..],
         ),
         (
             "PA3b",
@@ -1893,7 +2041,7 @@ fn suspension_cells() -> Vec<Cell> {
             "PC7",
             Model::Owner,
             "doc.owner\nawait require_publisher(user, doc)\nawait k\npublish(doc.owner)",
-            &[V::E][..],
+            &[V::ActionMismatch][..],
         ),
         (
             "PM2",
@@ -1917,7 +2065,7 @@ fn suspension_cells() -> Vec<Cell> {
             "PM6",
             Model::Alias,
             "p = require_publisher(user, doc)\nawait k\nawait p\npublish(doc)",
-            &[V::E][..],
+            &[V::MayMutation][..],
         ),
     ] {
         let grammars = if label.starts_with('P') {
@@ -1931,6 +2079,7 @@ fn suspension_cells() -> Vec<Cell> {
             } else {
                 ts_source(body).replace("doc, x, k)", "doc, x, k, other)")
             };
+            let source = with_row(g, source, want);
             let mut policy = config(g, K::AsyncThrows, false);
             let triggers = match model {
                 Model::Default => None,
@@ -1956,6 +2105,6 @@ fn suspension_cells() -> Vec<Cell> {
             });
         }
     }
-    assert_eq!(cells.len(), 40);
+    assert_eq!(cells.len(), 45);
     cells
 }

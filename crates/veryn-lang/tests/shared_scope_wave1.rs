@@ -139,7 +139,10 @@ fn wave1_registry_stays_inactive() {
             // tokens, 3 await expressions) on their lines only. With every
             // number masked, the lexical inventory, exports and export
             // diagnostics are identical to before (was (1006, 92, 46, 0)).
-            assert_eq!(counts, (1014, 92, 46, 0));
+            // Sixteen more functions are async and load their rows, nineteen loads: one
+            // declaration, one call and 17 operations each, and the 16 `async` tokens
+            // (was (1014, 92, 46, 0)).
+            assert_eq!(counts, (1353, 111, 65, 0));
         } else {
             // Receiver calls now include a member operation. Pin all remaining
             // diagnostics, including unsupported Ruby blocks, in source order.
@@ -270,33 +273,36 @@ format!("go()\n{}","x".repeat(262143)),
     // With every number masked, the inventories and export diagnostics of
     // all three case files are identical to before; `unit` and `diag` are
     // unchanged.
+    // Sixteen more functions of each case file load their rows (JavaScript above counts what
+    // that adds), so `cases` and `case_diag` moved again: 4132a673, ebb74ee0, 59b28d67,
+    // cbe6a296, 73e8aa2a, 380e6a7d (old prefixes). `unit` and `diag` are unchanged.
     for (g, inputs, bytes, unit, cases, diag, case_diag) in [
         (
             Typescript,
             &ts,
             cases!("typescript/cases.ts"),
             "064133b0e29520b60e7c6402e7ff25cc55fe2811114a20fb77fc63ce526cfd6a",
-            "cbe6a29625e7bde4988941aa44996f77268f6eb54c32fb4b7c6e0fe77b3fe075",
+            "efac1013bbe7e95060360e740ea127eddd754f957b5c137d43c426b54df4c1d0",
             "d06481e26f0a031919eed4c4daeb2d16eb5d2e71ba8449dce79b1aca64699a09",
-            "4132a67319c5e5e04ee383be80aeac3c9b017a770e825dceeaad17efd892d6f3",
+            "83d3183572d8b48173a2ae28d5a7a1dec3e88d3714b1e0e9fa531c9dddc727a6",
         ),
         (
             Tsx,
             &ts,
             cases!("tsx/cases.tsx"),
             "d616aa93c145e494a5717629a9cc3e8f7d166cb13c4403659c76c41c4f07d094",
-            "73e8aa2ab88fae2cb64323fcf7db64902056961c44f10898439bff9d70035800",
+            "e8a1a708ed2b84c210cbe0a6a4c053a91f03a3d74937002b7ccffacd0cac63f0",
             "8e6df725594b87b1dbed9ef1a0aaafdf8c0d7edc015a81114cb453cba993ad90",
-            "ebb74ee0f65a3abeefe187d372ba6326f19ad765421e666c84b858547db955ef",
+            "386543af6fd7c40f93137466883904a514e13791442a49171e743a26767ac0a8",
         ),
         (
             Python,
             &py,
             cases!("python/cases.py"),
             "de5968bdc7be43675bf1a8cbd04b7d1d95a8a785d6785147df423e19ba5fbe0d",
-            "380e6a7d51f0f1f864f5fab9ed4289f8cb18aa37cad4e7f3aa4659e59cc2f943",
+            "3fc685a0f29a28bc5b64eb3d4b02364084eb10991c74e9b2cdd912724405f623",
             "2595543be6c87116d781e94f05c0c114dc1a4847ccd409980c8fbcbae95cd4de",
-            "59b28d67102092d8a78a6a38fb40c0c9f2ec0ac312a937a0da3226b3ebf4dc5c",
+            "101b795f93bc17906922cd6450a3ca5fa9516f99b5b95f0a94032c2d97c5068a",
         ),
     ] {
         let mut log = String::new();

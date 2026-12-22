@@ -139,9 +139,9 @@ tree-sitter/go	stable_loop	Failed	verdict Unknown, expected EstablishedUnderMode
 tree-sitter/go	straight	Failed	verdict Unknown, expected EstablishedUnderModel
 tree-sitter/go	wrong_principal	Failed	verdict Unknown, expected StaticCandidate
 tree-sitter/go	wrong_resource	Failed	verdict Unknown, expected StaticCandidate
-tree-sitter/java	alias	Passed	proof at the bound checker
-tree-sitter/java	both_arms	Passed	proof at the bound checker
-tree-sitter/java	distinct_join	Passed	exact causes
+tree-sitter/java	alias	Failed	verdict Unknown, expected EstablishedUnderModel
+tree-sitter/java	both_arms	Failed	verdict Unknown, expected EstablishedUnderModel
+tree-sitter/java	distinct_join	Failed	paired controls not passed: both_arms
 tree-sitter/java	dynamic_call	Failed	causes ["UnsupportedConstruct"]
 tree-sitter/java	failure_exits	Failed	verdict Unknown, expected EstablishedUnderModel
 tree-sitter/java	failure_swallowed	Failed	verdict Unknown, expected StaticCandidate
@@ -149,16 +149,16 @@ tree-sitter/java	imported_check	Failed	verdict Unknown, expected EstablishedUnde
 tree-sitter/java	loader_equal	Failed	verdict Unknown, expected EstablishedUnderModel
 tree-sitter/java	loader_other	Failed	verdict Unknown, expected StaticCandidate
 tree-sitter/java	loop_rebound	Failed	paired controls not passed: stable_loop
-tree-sitter/java	one_arm	Passed	definite missing-step witness
-tree-sitter/java	rebound	Passed	definite missing-step witness
+tree-sitter/java	one_arm	Failed	paired controls not passed: both_arms
+tree-sitter/java	rebound	Failed	paired controls not passed: alias
 tree-sitter/java	shadowed_check	Failed	causes ["UnsupportedConstruct"]
 tree-sitter/java	sql_key	Failed	verdict Unknown, expected EstablishedUnderModel
 tree-sitter/java	sql_nonliteral	Failed	causes ["UnsupportedConstruct"]
 tree-sitter/java	sql_wrong_key	Failed	verdict Unknown, expected StaticCandidate
 tree-sitter/java	stable_loop	Failed	verdict Unknown, expected EstablishedUnderModel
-tree-sitter/java	straight	Passed	proof at the bound checker
-tree-sitter/java	wrong_principal	Passed	definite missing-step witness
-tree-sitter/java	wrong_resource	Passed	definite missing-step witness
+tree-sitter/java	straight	Failed	verdict Unknown, expected EstablishedUnderModel
+tree-sitter/java	wrong_principal	Failed	paired controls not passed: straight
+tree-sitter/java	wrong_resource	Failed	paired controls not passed: straight
 tree-sitter/javascript	alias	Passed	proof at the bound checker
 tree-sitter/javascript	both_arms	Passed	proof at the bound checker
 tree-sitter/javascript	distinct_join	Passed	exact causes
@@ -168,14 +168,14 @@ tree-sitter/javascript	failure_swallowed	Passed	definite missing-step witness
 tree-sitter/javascript	imported_check	Passed	proof at the bound checker
 tree-sitter/javascript	loader_equal	Passed	proof at the bound checker
 tree-sitter/javascript	loader_other	Passed	definite missing-step witness
-tree-sitter/javascript	loop_rebound	Passed	exact causes
+tree-sitter/javascript	loop_rebound	Failed	paired controls not passed: stable_loop
 tree-sitter/javascript	one_arm	Passed	definite missing-step witness
 tree-sitter/javascript	rebound	Passed	definite missing-step witness
 tree-sitter/javascript	shadowed_check	Passed	exact causes
 tree-sitter/javascript	sql_key	Passed	proof at the bound checker
 tree-sitter/javascript	sql_nonliteral	Passed	exact causes
 tree-sitter/javascript	sql_wrong_key	Passed	definite missing-step witness
-tree-sitter/javascript	stable_loop	Passed	proof at the bound checker
+tree-sitter/javascript	stable_loop	Failed	verdict Unknown, expected EstablishedUnderModel
 tree-sitter/javascript	straight	Passed	proof at the bound checker
 tree-sitter/javascript	wrong_principal	Passed	definite missing-step witness
 tree-sitter/javascript	wrong_resource	Passed	definite missing-step witness
@@ -248,14 +248,14 @@ tree-sitter/python	failure_swallowed	Passed	definite missing-step witness
 tree-sitter/python	imported_check	Passed	proof at the bound checker
 tree-sitter/python	loader_equal	Passed	proof at the bound checker
 tree-sitter/python	loader_other	Passed	definite missing-step witness
-tree-sitter/python	loop_rebound	Passed	exact causes
+tree-sitter/python	loop_rebound	Failed	paired controls not passed: stable_loop
 tree-sitter/python	one_arm	Passed	definite missing-step witness
 tree-sitter/python	rebound	Passed	definite missing-step witness
 tree-sitter/python	shadowed_check	Passed	exact causes
 tree-sitter/python	sql_key	Passed	proof at the bound checker
 tree-sitter/python	sql_nonliteral	Passed	exact causes
 tree-sitter/python	sql_wrong_key	Passed	definite missing-step witness
-tree-sitter/python	stable_loop	Passed	proof at the bound checker
+tree-sitter/python	stable_loop	Failed	verdict Unknown, expected EstablishedUnderModel
 tree-sitter/python	straight	Passed	proof at the bound checker
 tree-sitter/python	wrong_principal	Passed	definite missing-step witness
 tree-sitter/python	wrong_resource	Passed	definite missing-step witness
@@ -348,14 +348,14 @@ tree-sitter/tsx	failure_swallowed	Passed	definite missing-step witness
 tree-sitter/tsx	imported_check	Passed	proof at the bound checker
 tree-sitter/tsx	loader_equal	Passed	proof at the bound checker
 tree-sitter/tsx	loader_other	Passed	definite missing-step witness
-tree-sitter/tsx	loop_rebound	Passed	exact causes
+tree-sitter/tsx	loop_rebound	Failed	paired controls not passed: stable_loop
 tree-sitter/tsx	one_arm	Passed	definite missing-step witness
 tree-sitter/tsx	rebound	Passed	definite missing-step witness
 tree-sitter/tsx	shadowed_check	Passed	exact causes
 tree-sitter/tsx	sql_key	Passed	proof at the bound checker
 tree-sitter/tsx	sql_nonliteral	Passed	exact causes
 tree-sitter/tsx	sql_wrong_key	Passed	definite missing-step witness
-tree-sitter/tsx	stable_loop	Passed	proof at the bound checker
+tree-sitter/tsx	stable_loop	Failed	verdict Unknown, expected EstablishedUnderModel
 tree-sitter/tsx	straight	Passed	proof at the bound checker
 tree-sitter/tsx	wrong_principal	Passed	definite missing-step witness
 tree-sitter/tsx	wrong_resource	Passed	definite missing-step witness
@@ -368,14 +368,14 @@ tree-sitter/typescript	failure_swallowed	Passed	definite missing-step witness
 tree-sitter/typescript	imported_check	Passed	proof at the bound checker
 tree-sitter/typescript	loader_equal	Passed	proof at the bound checker
 tree-sitter/typescript	loader_other	Passed	definite missing-step witness
-tree-sitter/typescript	loop_rebound	Passed	exact causes
+tree-sitter/typescript	loop_rebound	Failed	paired controls not passed: stable_loop
 tree-sitter/typescript	one_arm	Passed	definite missing-step witness
 tree-sitter/typescript	rebound	Passed	definite missing-step witness
 tree-sitter/typescript	shadowed_check	Passed	exact causes
 tree-sitter/typescript	sql_key	Passed	proof at the bound checker
 tree-sitter/typescript	sql_nonliteral	Passed	exact causes
 tree-sitter/typescript	sql_wrong_key	Passed	definite missing-step witness
-tree-sitter/typescript	stable_loop	Passed	proof at the bound checker
+tree-sitter/typescript	stable_loop	Failed	verdict Unknown, expected EstablishedUnderModel
 tree-sitter/typescript	straight	Passed	proof at the bound checker
 tree-sitter/typescript	wrong_principal	Passed	definite missing-step witness
 tree-sitter/typescript	wrong_resource	Passed	definite missing-step witness
@@ -388,14 +388,14 @@ oxc/typescript	failure_swallowed	Passed	definite missing-step witness
 oxc/typescript	imported_check	Passed	proof at the bound checker
 oxc/typescript	loader_equal	Passed	proof at the bound checker
 oxc/typescript	loader_other	Passed	definite missing-step witness
-oxc/typescript	loop_rebound	Passed	exact causes
+oxc/typescript	loop_rebound	Failed	paired controls not passed: stable_loop
 oxc/typescript	one_arm	Passed	definite missing-step witness
 oxc/typescript	rebound	Passed	definite missing-step witness
 oxc/typescript	shadowed_check	Passed	exact causes
 oxc/typescript	sql_key	Passed	proof at the bound checker
 oxc/typescript	sql_nonliteral	Passed	exact causes
 oxc/typescript	sql_wrong_key	Passed	definite missing-step witness
-oxc/typescript	stable_loop	Passed	proof at the bound checker
+oxc/typescript	stable_loop	Failed	verdict Unknown, expected EstablishedUnderModel
 oxc/typescript	straight	Passed	proof at the bound checker
 oxc/typescript	wrong_principal	Passed	definite missing-step witness
 oxc/typescript	wrong_resource	Passed	definite missing-step witness
@@ -406,17 +406,17 @@ lane tree-sitter/csharp: Passed=0 Failed=20 Unsupported=0 NotRun=0
 lane tree-sitter/dart: Passed=0 Failed=20 Unsupported=0 NotRun=0
 lane tree-sitter/elixir: Passed=0 Failed=0 Unsupported=0 NotRun=20
 lane tree-sitter/go: Passed=0 Failed=20 Unsupported=0 NotRun=0
-lane tree-sitter/java: Passed=8 Failed=12 Unsupported=0 NotRun=0
-lane tree-sitter/javascript: Passed=20 Failed=0 Unsupported=0 NotRun=0
+lane tree-sitter/java: Passed=0 Failed=20 Unsupported=0 NotRun=0
+lane tree-sitter/javascript: Passed=18 Failed=2 Unsupported=0 NotRun=0
 lane tree-sitter/kotlin: Passed=0 Failed=20 Unsupported=0 NotRun=0
 lane tree-sitter/lua: Passed=0 Failed=20 Unsupported=0 NotRun=0
 lane tree-sitter/php: Passed=0 Failed=20 Unsupported=0 NotRun=0
-lane tree-sitter/python: Passed=20 Failed=0 Unsupported=0 NotRun=0
+lane tree-sitter/python: Passed=18 Failed=2 Unsupported=0 NotRun=0
 lane tree-sitter/ruby: Passed=0 Failed=18 Unsupported=2 NotRun=0
 lane tree-sitter/rust: Passed=0 Failed=20 Unsupported=0 NotRun=0
 lane tree-sitter/scala: Passed=0 Failed=20 Unsupported=0 NotRun=0
 lane tree-sitter/swift: Passed=0 Failed=0 Unsupported=0 NotRun=20
-lane tree-sitter/tsx: Passed=20 Failed=0 Unsupported=0 NotRun=0
-lane tree-sitter/typescript: Passed=20 Failed=0 Unsupported=0 NotRun=0
-lane oxc/typescript: Passed=20 Failed=0 Unsupported=0 NotRun=0
-total 400: Passed=108 Failed=230 Unsupported=2 NotRun=60
+lane tree-sitter/tsx: Passed=18 Failed=2 Unsupported=0 NotRun=0
+lane tree-sitter/typescript: Passed=18 Failed=2 Unsupported=0 NotRun=0
+lane oxc/typescript: Passed=18 Failed=2 Unsupported=0 NotRun=0
+total 400: Passed=90 Failed=248 Unsupported=2 NotRun=60

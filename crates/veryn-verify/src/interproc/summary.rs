@@ -20,6 +20,7 @@ use super::{
 use super::{callgraph, scc};
 use crate::bind::input::BindingInput;
 use crate::budget::{Budget, DEFAULT_MAX_FINALLY_CONTEXTS};
+use crate::perm::compile::{gives_own_load, loaded_tables};
 use crate::perm::must::{self, Analysis};
 use crate::perm::transfer::{CallModel, value_at};
 use crate::perm::{Argument, FactKey, Triggers, Unsupported};
@@ -115,6 +116,7 @@ pub(crate) fn summarize(
     // Before any summary, so that a helper that gives a closure away is
     // summarized with the same answer its callers get.
     let mut summaries = inert_only(functions);
+    set_load_facts(&mut summaries, functions, policy);
     summaries.set_gives_extra(gives_extra(functions, policy));
     summaries.set_raises_nothing(raises_nothing(&nodes, &by_key));
     let quiet = shrink(&nodes, |key, found| {
@@ -171,7 +173,15 @@ fn summarize_components(
             continue;
         }
         for key in component {
-            let mut summary = summarize_one(by_key[key], policy, summaries);
+            let (mut summary, values) = summarize_with_values(by_key[key], policy, summaries);
+            // Also for an Unknown summary: a helper that returns an awaited row has one,
+            // because a caller cannot name the object. This walk reads the body itself.
+            // Both sets need the record: a proof has to hold with each of them.
+            if let Some(tables) =
+                values.and_then(|vn| returns_load(by_key[key], policy, summaries, &vn))
+            {
+                summaries.add_returns_load(key.clone(), tables);
+            }
             // Set before any caller is summarized, so callers compose with it.
             // Only eligible helpers reach this point; the flag never makes a
             // callee eligible, and an Unknown summary keeps no flag.
@@ -1282,6 +1292,16 @@ pub(super) fn summarize_one(
     policy: &Policy,
     nested: &Summaries,
 ) -> BehaviorSummary {
+    summarize_with_values(function, policy, nested).0
+}
+
+/// The summary, and the value numbering that it rests on unless a budget was exceeded.
+/// Numbering is the most expensive step for a large function, so it is made only once.
+fn summarize_with_values(
+    function: &FunctionIr,
+    policy: &Policy,
+    nested: &Summaries,
+) -> (BehaviorSummary, Option<ValueNumbering>) {
     let key = function.key().clone();
     let analysis = match must::with_principal(
         function,
@@ -1296,7 +1316,10 @@ pub(super) fn summarize_one(
         nested,
     ) {
         Ok(analysis) => analysis,
-        Err(cause) => return BehaviorSummary::unknown(key, BTreeSet::from([cause])),
+        Err(cause) => {
+            let unknown = BehaviorSummary::unknown(key, BTreeSet::from([cause]));
+            return (unknown, None);
+        }
     };
     // A rule that needs context the helper cannot supply leaves the
     // helper's facts undecided.
@@ -1323,12 +1346,143 @@ pub(super) fn summarize_one(
         }
     }
     if !context.is_empty() {
-        return BehaviorSummary::unknown(key, context);
+        let unknown = BehaviorSummary::unknown(key, context);
+        return (unknown, Some(analysis.values));
     }
     let calls = CallModel::with_summaries(policy, nested);
     let mut summary = describe(function, &analysis, nested);
     summary.may_effects = calls.effects(function, &analysis.values);
-    summary
+    (summary, Some(analysis.values))
+}
+
+/// Adds every function that runs one of `found`, or one that is not known. `runs` has an
+/// entry for each known function.
+fn add_callers<'a>(
+    found: &mut BTreeSet<&'a SemanticKey>,
+    runs: &BTreeMap<&'a SemanticKey, BTreeSet<&'a SemanticKey>>,
+) {
+    loop {
+        let before = found.len();
+        for (key, targets) in runs {
+            if targets
+                .iter()
+                .any(|target| found.contains(target) || !runs.contains_key(target))
+            {
+                found.insert(*key);
+            }
+        }
+        if found.len() == before {
+            return;
+        }
+    }
+}
+
+/// Fills [`Summaries::loads`] and [`Summaries::gives_load`]. Needs no summary, so the
+/// languages without helper summaries have these facts too.
+pub(crate) fn set_load_facts(
+    summaries: &mut Summaries,
+    functions: &[&FunctionIr],
+    policy: &Policy,
+) {
+    // A key or a name that is declared twice has no body that a call can be bound to.
+    let mut names: BTreeMap<&str, usize> = BTreeMap::new();
+    for function in functions {
+        *names.entry(function.key().qualified_symbol()).or_default() += 1;
+    }
+    let bodies: BTreeMap<&SemanticKey, &FunctionIr> = functions
+        .iter()
+        .filter(|function| names[function.key().qualified_symbol()] == 1)
+        .map(|function| (function.key(), *function))
+        .collect();
+    let mut runs: BTreeMap<&SemanticKey, BTreeSet<&SemanticKey>> = BTreeMap::new();
+    let mut loads = BTreeSet::new();
+    let model = CallModel::with_summaries(policy, summaries);
+    for (&key, function) in &bodies {
+        let targets = runs.entry(key).or_default();
+        for instr in function.blocks().iter().flat_map(|block| block.instrs()) {
+            match instr {
+                Instr::Call { callee, .. } => {
+                    if model.is_load(policy, callee) {
+                        loads.insert(key);
+                    }
+                    if let Callee::Local(target) = callee {
+                        targets.insert(target);
+                    }
+                }
+                Instr::Alloc {
+                    kind: AllocKind::Closure { func, .. },
+                    ..
+                } => {
+                    targets.insert(func);
+                }
+                _ => {}
+            }
+        }
+    }
+    add_callers(&mut loads, &runs);
+    let known = |gives: &BTreeSet<&SemanticKey>| -> BTreeMap<SemanticKey, (bool, bool)> {
+        let fact = |key: &&SemanticKey| (loads.contains(*key), gives.contains(*key));
+        bodies
+            .keys()
+            .map(|key| ((*key).clone(), fact(key)))
+            .collect()
+    };
+    let first = known(&BTreeSet::new());
+    let recursive = |start: &SemanticKey| {
+        let mut seen = BTreeSet::new();
+        let mut pending: Vec<_> = runs[start].iter().copied().collect();
+        while let Some(key) = pending.pop() {
+            if seen.insert(key) {
+                pending.extend(runs.get(key).into_iter().flatten().copied());
+            }
+        }
+        seen.contains(start)
+    };
+    summaries.set_load_facts(first);
+    let calls = CallModel::with_summaries(policy, summaries);
+    let mut gives: BTreeSet<&SemanticKey> = loads
+        .iter()
+        .copied()
+        .filter(|key| {
+            recursive(key)
+                || vn::number(bodies[key], &calls, vn::Limits::default())
+                    .map_or(true, |vn| gives_own_load(bodies[key], policy, &vn, &calls))
+        })
+        .collect();
+    add_callers(&mut gives, &runs);
+    let facts = known(&gives);
+    summaries.set_load_facts(facts);
+}
+
+/// See [`Summaries::returns_load`]. `vn` was made with `nested`.
+fn returns_load(
+    function: &FunctionIr,
+    policy: &Policy,
+    nested: &Summaries,
+    vn: &ValueNumbering,
+) -> Option<BTreeSet<String>> {
+    // What it returns can only be a loaded row if something in it loads.
+    if !nested.loads(function.key()) {
+        return None;
+    }
+    let calls = CallModel::with_summaries(policy, nested);
+    let mut tables = BTreeSet::new();
+    for &block in vn.cfg().rpo() {
+        let value = match function.block(block)?.terminator() {
+            Terminator::Return(value) => value,
+            // What such an exit returns is not known.
+            Terminator::Unknown(_) => return None,
+            _ => continue,
+        };
+        match value {
+            None | Some(Operand::Const(_)) => {}
+            Some(value) => {
+                let returned = value_at(vn, Point::Terminator(block), value)?;
+                tables.extend(loaded_tables(function, policy, vn, &calls, returned)?);
+            }
+        }
+    }
+    (!tables.is_empty()).then_some(tables)
 }
 
 fn describe(function: &FunctionIr, analysis: &Analysis, nested: &Summaries) -> BehaviorSummary {

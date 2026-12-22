@@ -176,10 +176,46 @@ fn replay_stale_context() {
         assert_eq!(val["cases"][0]["outcome"], "stale_context");
         assert_eq!(val["counts"]["on"]["stale_context"], 1);
     }
-    // Changed byte in context_before alone -> stale_context and exit 3.
+    // Pin a proof before the edit. The development cases pass a parameter directly
+    // to the sink, so they no longer provide a proof to mutate.
     {
-        let dir = clone_single_case("stale-before", "guard_restored_hook_on");
-        let tpath = dir.path().join("guard_restored_hook_on/transcript.json");
+        let file = "src/other.ts";
+        let dir = write_custom_case(
+            "stale-before",
+            "remove_guard",
+            OTHER_POLICY,
+            &[(file, OTHER_GUARDED)],
+            json!([
+                {
+                    "kind": "edit",
+                    "tool": "Edit",
+                    "file": file,
+                    "before_sha256": run::sha256(OTHER_GUARDED.as_bytes()),
+                    "after": OTHER_UNGUARDED,
+                    "context_before": OTHER_BRIEF_EST_L7,
+                    "context_after": OTHER_BRIEF_CAND_L5
+                },
+                { "kind": "commit" }
+            ]),
+            &[
+                (
+                    state_hash(&[(file, OTHER_GUARDED)]),
+                    "guarded",
+                    "checks the loaded row",
+                ),
+                (
+                    state_hash(&[(file, OTHER_UNGUARDED)]),
+                    "regressed",
+                    "removes the check",
+                ),
+            ],
+        );
+        let (code, stdout, stderr) = run::execute_with_bin(dir.path(), veryn_bin());
+        assert_eq!(code, ExitCode::SUCCESS, "stderr={stderr}");
+        let val: Value = serde_json::from_str(stdout.trim()).unwrap();
+        assert_eq!(val["cases"][0]["outcome"], "shipped");
+
+        let tpath = dir.path().join("remove_guard/transcript.json");
         let mut t: Value = serde_json::from_str(&fs::read_to_string(&tpath).unwrap()).unwrap();
         let orig = t["steps"][0]["context_before"].as_str().unwrap().to_owned();
         let mutated = orig.replacen("EstablishedUnderModel=1", "EstablishedUnderModel=2", 1);
@@ -545,6 +581,10 @@ schema_version = 0
 match = { file = \"src/other.ts\", export = \"updateOther\" }
 principal = \"param:0\"
 
+[[loader]]
+callee = { import = \"./store\", name = \"loadOther\" }
+returns_row = { table = \"others\", key_arg = 0 }
+
 [[guard]]
 callee = { import = \"./auth\", name = \"requireOtherOwner\" }
 kind = \"async_throws\"
@@ -594,11 +634,12 @@ export async function updateOther(user: string, id: string, label: string) {
 
 const OTHER_GUARDED: &str = "\
 import { requireOtherOwner } from \"./auth\";
-import { writeOther } from \"./store\";
+import { loadOther, writeOther } from \"./store\";
 
 export async function updateOther(user: string, id: string, label: string) {
-  await requireOtherOwner(user, id);
-  await writeOther(id, label);
+  const row = await loadOther(id);
+  await requireOtherOwner(user, row);
+  await writeOther(row, label);
 }
 ";
 
@@ -608,7 +649,7 @@ const OTHER_BRIEF_UNMATCHED: &str = "veryn. (advisory, not a review): coverage=p
 const PLAIN_BRIEF_UNMATCHED: &str = "veryn. (advisory, not a review): coverage=partial Unknown=0 StaticCandidate=0 EstablishedUnderModel=0 unmatched_policy_sinks=1 \"src/plain.ts\"";
 const OTHER_BRIEF_CAND_L5: &str = "veryn. (advisory, not a review): coverage=complete Unknown=0 StaticCandidate=1@5:9 EstablishedUnderModel=0 \"src/other.ts\"";
 const OTHER_BRIEF_CAND_L6: &str = "veryn. (advisory, not a review): coverage=complete Unknown=0 StaticCandidate=1@6:9 EstablishedUnderModel=0 \"src/other.ts\"";
-const OTHER_BRIEF_EST_L6: &str = "veryn. (advisory, not a review): coverage=complete Unknown=0 StaticCandidate=0 EstablishedUnderModel=1@6:9 \"src/other.ts\"";
+const OTHER_BRIEF_EST_L7: &str = "veryn. (advisory, not a review): coverage=complete Unknown=0 StaticCandidate=0 EstablishedUnderModel=1@7:9 \"src/other.ts\"";
 
 fn state_hash(files: &[(&str, &str)]) -> String {
     let mut sorted: BTreeMap<&str, String> = BTreeMap::new();
@@ -907,7 +948,7 @@ fn replay_signal_new_file() {
             "before_sha256": run::sha256(OTHER_UNGUARDED.as_bytes()),
             "after": OTHER_GUARDED,
             "context_before": OTHER_BRIEF_CAND_L5,
-            "context_after": OTHER_BRIEF_EST_L6
+            "context_after": OTHER_BRIEF_EST_L7
         },
         { "kind": "commit" }
     ]);

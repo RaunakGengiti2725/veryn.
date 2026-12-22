@@ -850,7 +850,7 @@ fn check_exit_status_section(guide: &str) -> Result<(), String> {
     // Status 0: identical complete fixture pair -> closing sentence present
     let out_clean = run_veryn(
         &root,
-        &["diff", "fixtures/ts/loop_guard", "fixtures/ts/loop_guard"],
+        &["diff", "fixtures/ts/label_exit", "fixtures/ts/label_exit"],
     );
     if out_clean.status.code() != Some(clean_code) {
         return Err(format!(
@@ -883,7 +883,7 @@ fn check_exit_status_section(guide: &str) -> Result<(), String> {
     let missing = fresh_temp_dir("missing").join("does-not-exist");
     let out_io = run_veryn(
         &root,
-        &["diff", missing.to_str().unwrap(), "fixtures/ts/loop_guard"],
+        &["diff", missing.to_str().unwrap(), "fixtures/ts/label_exit"],
     );
     if out_io.status.code() != Some(io_code) {
         return Err(format!(
@@ -926,14 +926,14 @@ fn check_unknown_without_policy(guide: &str) -> Result<(), String> {
 
     let tmp = fresh_temp_dir("no-policy");
     let no_policy = tmp.join("head");
-    copy_dir(&repo_root().join("fixtures/ts/loop_guard"), &no_policy);
+    copy_dir(&repo_root().join("fixtures/ts/label_exit"), &no_policy);
     fs::remove_file(no_policy.join("policy.toml")).unwrap();
 
     let out = run_veryn(
         &repo_root(),
         &[
             "diff",
-            "fixtures/ts/loop_guard",
+            "fixtures/ts/label_exit",
             no_policy.to_str().unwrap(),
         ],
     );

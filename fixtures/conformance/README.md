@@ -242,6 +242,39 @@ These notes record where the languages differ in how they spell the same event.
   binds no runtime value. The TSX source adds one inert JSX view declaration
   after the cases. It is not a case and makes no calls.
 
+## Command line
+
+The matrix measures the shared analysis in the test harness, with a test policy.
+`veryn analyze` can answer Unknown for the same file. For TSX, JavaScript and
+Python it needs guards and sinks that name `lang` and `module`; without them the
+report has a shared route failure for the file. The table has every scenario
+whose answer differs from `scenarios.toml` with such a policy. A test runs the
+real program over all cases and compares.
+
+All cases of these four languages load the row that they check, except
+`stable_loop` and `loop_rebound`, which take it from the caller.
+
+<!-- veryn:command-line:begin -->
+| Scenario | typescript | tsx | javascript | python |
+| --- | --- | --- | --- | --- |
+| `dynamic_call` | as expected | `Unknown(DynamicCall,OpaqueCall)` | `Unknown(DynamicCall,OpaqueCall)` | `Unknown(DynamicCall,OpaqueCall)` |
+| `failure_exits` | as expected | as expected | as expected | `Unknown(ContextUnsupported)` |
+| `failure_swallowed` | as expected | `Unknown(OpaqueCall)` | `Unknown(OpaqueCall)` | `Unknown(OpaqueCall,UnsupportedConstruct)` |
+| `loader_equal` | as expected | `Unknown(OpaqueCall)` | `Unknown(OpaqueCall)` | `Unknown(OpaqueCall)` |
+| `loader_other` | as expected | `Unknown(OpaqueCall)` | `Unknown(OpaqueCall)` | `Unknown(OpaqueCall)` |
+| `one_arm` | as expected | `Unknown(OpaqueCall)` | `Unknown(OpaqueCall)` | `Unknown(OpaqueCall)` |
+| `rebound` | as expected | `Unknown(OpaqueCall)` | `Unknown(OpaqueCall)` | `Unknown(OpaqueCall)` |
+| `sql_wrong_key` | as expected | `Unknown(OpaqueCall)` | `Unknown(OpaqueCall)` | `Unknown(OpaqueCall)` |
+| `stable_loop` | `Unknown(MayMutation)` | `Unknown(MayMutation)` | `Unknown(MayMutation)` | `Unknown(MayMutation)` |
+| `wrong_principal` | as expected | `Unknown(OpaqueCall)` | `Unknown(OpaqueCall)` | `Unknown(OpaqueCall)` |
+| `wrong_resource` | as expected | `Unknown(OpaqueCall)` | `Unknown(OpaqueCall)` | `Unknown(OpaqueCall)` |
+<!-- veryn:command-line:end -->
+
+No wrong example is established. In TSX, JavaScript and Python, seven wrong
+examples are Unknown on the command line and a finding in the harness, so
+`veryn analyze` does not report them as a mistake there. The awaited load before
+the check is the unknown call. For Java, the command line checks no permission.
+
 ## Harness
 
 `crates/veryn-verify/tests/conformance.rs` reads this directory into memory and

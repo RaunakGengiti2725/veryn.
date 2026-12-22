@@ -90,7 +90,7 @@ fn guarded(key: &str) -> String {
 fn loader_row_guard_covers_key_argument() {
     for (load, rules) in [
         ("await fetch(id)", RULES.to_owned()),
-        ("await get(id,other,flag,xs)", RULES.to_owned()),
+        ("await get(id,1,2,3)", RULES.to_owned()),
         (
             "await db.fetch(id)",
             RULES.replace("name=\"fetch\"", "name=\"db\",method=\"fetch\""),
@@ -102,6 +102,14 @@ fn loader_row_guard_covers_key_argument() {
         assert!(candidates.contains("id#0"), "{body}: {candidates:?}");
         assert!(candidates.contains("a#0"), "{body}: {candidates:?}");
     }
+    // The loader is also given objects of the caller, one of which may come back as the row.
+    let given = "await get(id,other,flag,xs)";
+    let unbound = TaskState::Unknown(vec![Cause::UnboundResource]);
+    check(
+        RULES,
+        &format!("const a={given}; admin(u,a); {}", sql("id")),
+        unbound,
+    );
     // Rebinding the variable after the guard changes neither the guarded row
     // nor its key, and a second load by the same key is the same row key.
     for body in [
@@ -256,6 +264,24 @@ fn loader_row_currency_is_trigger_independent() {
     }
 }
 
+/// `xs` is the row with the key `id`, so the guard on `xs` covers the write. The proof needs both
+/// calls, and the later one stands between the earlier one and the write, in either order. So it
+/// is Unknown for that reason, and no form of such a proof is left. A guard on the key itself
+/// needs only the last call.
+#[track_caller]
+fn partner_is_lost(rules: &str) {
+    let q = sql("id");
+    let late = TaskState::Unknown(vec![Cause::MayMutation]);
+    for body in [
+        format!("equal(xs.id,id); admin(u,xs); {q}"),
+        format!("admin(u,xs); equal(xs.id,id); {q}"),
+        format!("const a=await fetch(other); equal(a.id,id); admin(u,a); {q}"),
+    ] {
+        check(rules, &body, late.clone());
+    }
+    check(rules, &format!("equal(xs.id,id); admin(u,id); {q}"), PROOF);
+}
+
 #[test]
 fn loader_row_guard_equal_partner() {
     let rules = format!(
@@ -267,7 +293,7 @@ establishes = {{ pred="Equal", args=["arg:0","arg:1"] }}
 "#
     );
     let q = sql("id");
-    check(&rules, &format!("equal(xs.id,id); admin(u,xs); {q}"), PROOF);
+    partner_is_lost(&rules);
     let no_kill = format!("{rules}[[predicate]]\nname=\"Equal\"\ninvalidated_by=[]\n");
     let f = analyze(
         &no_kill,
@@ -294,8 +320,8 @@ establishes = {{ pred="Equal", args=["arg:0","arg:1"] }}
         &format!("equal(xs.name,id); admin(u,xs); {q}"),
         MISS,
     );
-    // The same shape on the key column proves (the control).
-    check(&rules, &format!("equal(xs.id,id); admin(u,xs); {q}"), PROOF);
+    // The same shape on the key column is no miss (the control).
+    partner_is_lost(&rules);
 }
 
 /// The entry-epoch requirement on a partner projection, kept meaningful

@@ -590,8 +590,8 @@ fn matrix_all_lanes() {
     assert_eq!(
         counts(&rows),
         BTreeMap::from([
-            (State::Passed, 108),
-            (State::Failed, 230),
+            (State::Passed, 90),
+            (State::Failed, 248),
             (State::Unsupported, 2),
             (State::NotRun, 60)
         ]),
@@ -848,7 +848,11 @@ const OXC_MEASURED: [(&str, State, &str); 20] = [
         State::Passed,
         "definite missing-step witness",
     ),
-    ("loop_rebound", State::Passed, "exact causes"),
+    (
+        "loop_rebound",
+        State::Failed,
+        "paired controls not passed: stable_loop",
+    ),
     ("one_arm", State::Passed, "definite missing-step witness"),
     ("rebound", State::Passed, "definite missing-step witness"),
     ("shadowed_check", State::Passed, "exact causes"),
@@ -859,7 +863,11 @@ const OXC_MEASURED: [(&str, State, &str); 20] = [
         State::Passed,
         "definite missing-step witness",
     ),
-    ("stable_loop", State::Passed, "proof at the bound checker"),
+    (
+        "stable_loop",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
     ("straight", State::Passed, "proof at the bound checker"),
     (
         "wrong_principal",
@@ -917,8 +925,9 @@ fn oxc_lane_never_proves_a_non_proof_case() {
         }
     }
     // Control: the check is not vacuous; the route does prove the proof cases
-    // it can model.
-    assert_eq!(proofs, 8);
+    // it can model. `stable_loop` is not one of them: the row was given to the sink in the
+    // round before.
+    assert_eq!(proofs, 7);
 }
 
 /// The checked-in result matrix (`fixtures/conformance/matrix.tsv`).
@@ -1436,14 +1445,14 @@ const POSITIVE_ORIGINS: [OriginRow; 152] = [
     ("java", "imported_check", (54, 9), (54, 9)),
     ("java", "sql_key", (59, 9), (59, 9)),
     ("java", "loader_equal", (65, 9), (65, 9)),
-    ("javascript", "straight", (7, 3), (7, 3)),
-    ("javascript", "both_arms", (13, 5), (15, 5)),
-    ("javascript", "alias", (22, 3), (22, 3)),
-    ("javascript", "stable_loop", (27, 3), (27, 3)),
-    ("javascript", "failure_exits", (35, 5), (35, 5)),
-    ("javascript", "imported_check", (43, 3), (43, 3)),
-    ("javascript", "sql_key", (48, 3), (48, 3)),
-    ("javascript", "loader_equal", (54, 3), (54, 3)),
+    ("javascript", "straight", (8, 3), (8, 3)),
+    ("javascript", "both_arms", (15, 5), (17, 5)),
+    ("javascript", "alias", (25, 3), (25, 3)),
+    ("javascript", "stable_loop", (30, 3), (30, 3)),
+    ("javascript", "failure_exits", (39, 5), (39, 5)),
+    ("javascript", "imported_check", (48, 3), (48, 3)),
+    ("javascript", "sql_key", (54, 3), (54, 3)),
+    ("javascript", "loader_equal", (60, 3), (60, 3)),
     ("kotlin", "straight", (15, 5), (15, 5)),
     ("kotlin", "both_arms", (21, 9), (23, 9)),
     ("kotlin", "alias", (30, 5), (30, 5)),
@@ -1468,14 +1477,14 @@ const POSITIVE_ORIGINS: [OriginRow; 152] = [
     ("php", "imported_check", (59, 5), (59, 5)),
     ("php", "sql_key", (65, 5), (65, 5)),
     ("php", "loader_equal", (72, 5), (72, 5)),
-    ("python", "straight", (9, 5), (9, 5)),
-    ("python", "both_arms", (15, 9), (17, 9)),
-    ("python", "alias", (23, 5), (23, 5)),
-    ("python", "stable_loop", (28, 5), (28, 5)),
-    ("python", "failure_exits", (35, 9), (35, 9)),
-    ("python", "imported_check", (42, 5), (42, 5)),
-    ("python", "sql_key", (47, 5), (47, 5)),
-    ("python", "loader_equal", (53, 5), (53, 5)),
+    ("python", "straight", (10, 5), (10, 5)),
+    ("python", "both_arms", (17, 9), (19, 9)),
+    ("python", "alias", (26, 5), (26, 5)),
+    ("python", "stable_loop", (31, 5), (31, 5)),
+    ("python", "failure_exits", (39, 9), (39, 9)),
+    ("python", "imported_check", (47, 5), (47, 5)),
+    ("python", "sql_key", (53, 5), (53, 5)),
+    ("python", "loader_equal", (59, 5), (59, 5)),
     ("ruby", "straight", (13, 7), (13, 7)),
     ("ruby", "both_arms", (19, 9), (21, 9)),
     ("ruby", "alias", (28, 7), (28, 7)),
@@ -1508,22 +1517,22 @@ const POSITIVE_ORIGINS: [OriginRow; 152] = [
     ("swift", "imported_check", (42, 9), (42, 9)),
     ("swift", "sql_key", (47, 9), (47, 9)),
     ("swift", "loader_equal", (53, 9), (53, 9)),
-    ("tsx", "straight", (10, 3), (10, 3)),
-    ("tsx", "both_arms", (16, 5), (18, 5)),
-    ("tsx", "alias", (25, 3), (25, 3)),
-    ("tsx", "stable_loop", (30, 3), (30, 3)),
-    ("tsx", "failure_exits", (38, 5), (38, 5)),
-    ("tsx", "imported_check", (46, 3), (46, 3)),
-    ("tsx", "sql_key", (51, 3), (51, 3)),
-    ("tsx", "loader_equal", (57, 3), (57, 3)),
-    ("typescript", "straight", (10, 3), (10, 3)),
-    ("typescript", "both_arms", (16, 5), (18, 5)),
-    ("typescript", "alias", (25, 3), (25, 3)),
-    ("typescript", "stable_loop", (30, 3), (30, 3)),
-    ("typescript", "failure_exits", (38, 5), (38, 5)),
-    ("typescript", "imported_check", (46, 3), (46, 3)),
-    ("typescript", "sql_key", (51, 3), (51, 3)),
-    ("typescript", "loader_equal", (57, 3), (57, 3)),
+    ("tsx", "straight", (11, 3), (11, 3)),
+    ("tsx", "both_arms", (18, 5), (20, 5)),
+    ("tsx", "alias", (28, 3), (28, 3)),
+    ("tsx", "stable_loop", (33, 3), (33, 3)),
+    ("tsx", "failure_exits", (42, 5), (42, 5)),
+    ("tsx", "imported_check", (51, 3), (51, 3)),
+    ("tsx", "sql_key", (57, 3), (57, 3)),
+    ("tsx", "loader_equal", (63, 3), (63, 3)),
+    ("typescript", "straight", (11, 3), (11, 3)),
+    ("typescript", "both_arms", (18, 5), (20, 5)),
+    ("typescript", "alias", (28, 3), (28, 3)),
+    ("typescript", "stable_loop", (33, 3), (33, 3)),
+    ("typescript", "failure_exits", (42, 5), (42, 5)),
+    ("typescript", "imported_check", (51, 3), (51, 3)),
+    ("typescript", "sql_key", (57, 3), (57, 3)),
+    ("typescript", "loader_equal", (63, 3), (63, 3)),
 ];
 
 /// Every bound lane, including the Oxc lane over the TypeScript bindings.
@@ -1691,10 +1700,10 @@ fn origin_sites() {
     );
     let (_, bound2) = check(&after).expect("after-sink call is valid data");
     let s2 = case(&bound2, "typescript", "straight");
-    assert_eq!(s2.guard_sites, vec![(10, 3)], "after-sink call excluded");
+    assert_eq!(s2.guard_sites, vec![(11, 3)], "after-sink call excluded");
     let mut obs = synthetic(&catalog, &bound2, &[TS]);
     if let Some(o) = &mut report_mut(&mut obs, TS, "straight").origin {
-        (o.line, o.column) = (11, 17);
+        (o.line, o.column) = (12, 17);
     }
     assert_eq!(
         state_of(&catalog, &bound2, &obs, TS, "straight"),
@@ -1996,7 +2005,7 @@ fn wrap_inert(text: &str, column: usize, open: &str, close: &str) -> Option<Stri
 #[test]
 fn inert_same_columns() {
     // The independent review's sixteen substitutes, byte for byte: the
-    // TypeScript and TSX `straight` checker (line 10) or terminal (line 11)
+    // TypeScript and TSX `straight` checker (line 11) or terminal (line 12)
     // moved into a line comment, block comment, string or template.
     let (corpus, catalog, _) = corpus_ok();
     let mut rejected = Vec::new();
@@ -2004,7 +2013,7 @@ fn inert_same_columns() {
         ("typescript", "typescript/cases.ts"),
         ("tsx", "tsx/cases.tsx"),
     ] {
-        for (n, token) in [(10, "requirePublisher(user, doc);"), (11, "publish(doc);")] {
+        for (n, token) in [(11, "requirePublisher(user, doc);"), (12, "publish(doc);")] {
             assert_eq!(line_of(&corpus, file, n), format!("  {token}"));
             for (name, left, right) in [
                 ("line", "//", ""),
@@ -2036,10 +2045,10 @@ fn inert_same_columns() {
                         panic!("{grammar} {n} {name} accepted as data, straight {state:?}");
                     }
                 };
-                let want = if n == 10 {
+                let want = if n == 11 {
                     "case straight: no call of guard_call \"requirePublisher\""
                 } else {
-                    "case straight: terminal 11:3 is not in a reviewed code line form"
+                    "case straight: terminal 12:3 is not in a reviewed code line form"
                 };
                 assert!(err.contains(want), "{grammar} {n} {name}: {err}");
                 rejected.push(format!("{grammar} {n}:3 {name}: {err}"));
@@ -2419,8 +2428,8 @@ const MULTILINE: [(&str, &str, &str, &str, &str, &str); 42] = [
     (
         "ts def block",
         "typescript/cases.ts",
-        "straight(user: User, doc: Document): void {\n",
-        "straight(user: User, doc: Document): void { /*\n",
+        "straight(user: User, docId: string): Promise<void> {\n",
+        "straight(user: User, docId: string): Promise<void> { /*\n",
         "  publish(doc);\n}\n",
         "  publish(doc);\n} */\n",
     ),
@@ -2429,30 +2438,30 @@ const MULTILINE: [(&str, &str, &str, &str, &str, &str); 42] = [
         "typescript/cases.ts",
         "  requirePublisher(user, doc);\n  publish(doc);\n}\n",
         "  requirePublisher(user, doc); /*\n  publish(doc);\n}\n",
-        "export function bothArms",
-        "*/ export function bothArms",
+        "export async function bothArms",
+        "*/ export async function bothArms",
     ),
     (
         "ts terminal tail block",
         "typescript/cases.ts",
-        "  publish(doc);\n}\n\nexport function bothArms",
-        "  publish(doc); /*\n}\n\nexport function bothArms",
-        "export function alias(",
-        "*/ export function alias(",
+        "  publish(doc);\n}\n\nexport async function bothArms",
+        "  publish(doc); /*\n}\n\nexport async function bothArms",
+        "export async function alias(",
+        "*/ export async function alias(",
     ),
     (
         "ts def template",
         "typescript/cases.ts",
-        "straight(user: User, doc: Document): void {\n",
-        "straight(user: User, doc: Document): void { const t = `\n",
+        "straight(user: User, docId: string): Promise<void> {\n",
+        "straight(user: User, docId: string): Promise<void> { const t = `\n",
         "  publish(doc);\n}\n",
         "  publish(doc);\n`; }\n",
     ),
     (
         "tsx def jsx",
         "tsx/cases.tsx",
-        "straight(user: User, doc: Document): void {\n",
-        "straight(user: User, doc: Document): void { const v = <div>\n",
+        "straight(user: User, docId: string): Promise<void> {\n",
+        "straight(user: User, docId: string): Promise<void> { const v = <div>\n",
         "  publish(doc);\n}\n",
         "  publish(doc);\n</div>; }\n",
     ),
@@ -2467,8 +2476,8 @@ const MULTILINE: [(&str, &str, &str, &str, &str, &str); 42] = [
     (
         "js def block",
         "javascript/cases.js",
-        "export function straight(user, doc) {\n",
-        "export function straight(user, doc) { /*\n",
+        "export async function straight(user, docId) {\n",
+        "export async function straight(user, docId) { /*\n",
         "  publish(doc);\n}\n",
         "  publish(doc);\n*/ }\n",
     ),
@@ -2547,8 +2556,8 @@ const MULTILINE: [(&str, &str, &str, &str, &str, &str); 42] = [
     (
         "python def triple",
         "python/cases.py",
-        "def straight(user, doc):\n",
-        "def straight(user, doc): \"\"\"\n",
+        "def straight(user, doc_id):\n",
+        "def straight(user, doc_id): \"\"\"\n",
         "    publish(doc)\n\n",
         "    publish(doc)\n\"\"\"\n",
     ),
@@ -2807,43 +2816,43 @@ const STRUCTURE: [(&str, &str, usize, &str); 18] = [
         "ts def closes into interface",
         "typescript/cases.ts",
         9,
-        "export function straight(user: User, doc: Document): void {} interface Straight {",
+        "export async function straight(user: User, docId: string): Promise<void> {} interface Straight {",
     ),
     (
         "ts guard tail opens interface",
         "typescript/cases.ts",
-        10,
+        11,
         "  requirePublisher(user, doc); } interface I {",
     ),
     (
         "ts guard tail overload",
         "typescript/cases.ts",
-        10,
+        11,
         "  requirePublisher(user, doc); function",
     ),
     (
         "tsx def closes into interface",
         "tsx/cases.tsx",
         9,
-        "export function straight(user: User, doc: Document): void {} interface Straight {",
+        "export async function straight(user: User, docId: string): Promise<void> {} interface Straight {",
     ),
     (
         "tsx guard tail opens interface",
         "tsx/cases.tsx",
-        10,
+        11,
         "  requirePublisher(user, doc); } interface I {",
     ),
     (
         "tsx guard tail overload",
         "tsx/cases.tsx",
-        10,
+        11,
         "  requirePublisher(user, doc); function",
     ),
     (
         "js def closes into class",
         "javascript/cases.js",
         6,
-        "export function straight(user, doc) {} class Straight {",
+        "export async function straight(user, docId) {} class Straight {",
     ),
     (
         "java def closes into interface",
@@ -2896,7 +2905,7 @@ const STRUCTURE: [(&str, &str, usize, &str); 18] = [
     (
         "ts terminal reindented",
         "typescript/cases.ts",
-        11,
+        12,
         "\t publish(doc);",
     ),
 ];
@@ -2907,7 +2916,16 @@ fn inert_structure() {
     let mut rejected = Vec::new();
     for (name, path, n, new) in STRUCTURE {
         let mut test = corpus.clone();
-        assert_ne!(line_of(&corpus, path, n), new, "{name} changes its line");
+        let old = line_of(&corpus, path, n);
+        assert_ne!(old, new, "{name} changes its line");
+        let call = |line: &str| {
+            let word = |c: char| c.is_alphanumeric() || c == '_';
+            line.split_once('(')
+                .map(|(head, _)| head.rsplit(|c| !word(c)).next().unwrap().to_owned())
+        };
+        if let Some(call) = call(&old) {
+            assert!(new.contains(&call), "{name}: line {n} is {old:?}");
+        }
         set_line(&mut test, path, n, new);
         let count = |c: &Corpus| c[path].iter().filter(|&&b| b == b'\n').count();
         assert_eq!(
@@ -2996,15 +3014,15 @@ fn inert_line_terminators() {
                 (
                     "straight",
                     [
-                        (10, format!("  requirePublisher(user, doc); // a{sep}/*")),
-                        (11, "  publish(doc); // */".to_owned()),
+                        (11, format!("  requirePublisher(user, doc); // a{sep}/*")),
+                        (12, "  publish(doc); // */".to_owned()),
                     ],
                 ),
                 (
                     "both_arms",
                     [
-                        (16, format!("    requirePublisher(user, doc); // a{sep}/*")),
-                        (18, "    requirePublisher(user, doc); // */".to_owned()),
+                        (18, format!("    requirePublisher(user, doc); // a{sep}/*")),
+                        (20, "    requirePublisher(user, doc); // */".to_owned()),
                     ],
                 ),
             ] {
@@ -3446,8 +3464,8 @@ const SHARED_MEASURED: [(&str, &str, State, &str); 60] = [
     (
         "tree-sitter/python",
         "loop_rebound",
-        State::Passed,
-        "exact causes",
+        State::Failed,
+        "paired controls not passed: stable_loop",
     ),
     (
         "tree-sitter/python",
@@ -3488,8 +3506,8 @@ const SHARED_MEASURED: [(&str, &str, State, &str); 60] = [
     (
         "tree-sitter/python",
         "stable_loop",
-        State::Passed,
-        "proof at the bound checker",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
     ),
     (
         "tree-sitter/python",
@@ -3566,8 +3584,8 @@ const SHARED_MEASURED: [(&str, &str, State, &str); 60] = [
     (
         "tree-sitter/tsx",
         "loop_rebound",
-        State::Passed,
-        "exact causes",
+        State::Failed,
+        "paired controls not passed: stable_loop",
     ),
     (
         "tree-sitter/tsx",
@@ -3608,8 +3626,8 @@ const SHARED_MEASURED: [(&str, &str, State, &str); 60] = [
     (
         "tree-sitter/tsx",
         "stable_loop",
-        State::Passed,
-        "proof at the bound checker",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
     ),
     (
         "tree-sitter/tsx",
@@ -3686,8 +3704,8 @@ const SHARED_MEASURED: [(&str, &str, State, &str); 60] = [
     (
         "tree-sitter/typescript",
         "loop_rebound",
-        State::Passed,
-        "exact causes",
+        State::Failed,
+        "paired controls not passed: stable_loop",
     ),
     (
         "tree-sitter/typescript",
@@ -3728,8 +3746,8 @@ const SHARED_MEASURED: [(&str, &str, State, &str); 60] = [
     (
         "tree-sitter/typescript",
         "stable_loop",
-        State::Passed,
-        "proof at the bound checker",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
     ),
     (
         "tree-sitter/typescript",
@@ -3813,15 +3831,15 @@ fn shared_lanes_never_prove_a_non_proof_case() {
     let sh = shared_observations(&corpus, &catalog, &bound);
     // Every row but the two Ruby block rows (`WAVE1_MEASURED`) is a route
     // report, so the check below is not vacuous. The TypeScript, TSX,
-    // JavaScript and Python lanes each prove the same 8 EstablishedUnderModel
+    // JavaScript and Python lanes each prove the same 7 EstablishedUnderModel
     // scenarios: alias, both_arms, failure_exits, imported_check,
-    // loader_equal, sql_key, stable_loop and straight (TSX since SH-TAINT B,
+    // loader_equal, sql_key and straight. In stable_loop the sink already had
+    // the row in the round before, so it is Unknown (TSX since SH-TAINT B,
     // Python `failure_exits` since typed except handlers lower, JavaScript
     // `loader_equal` since the JavaScript lane admits `await`). The Java lane
-    // proves alias, both_arms and straight since WAVE1-S binds its single
-    // static imports. Every other scenario is asserted not to be proved
-    // inside the helper.
-    assert_eq!(assert_never_prove(&catalog, &sh), (318, 35));
+    // proves none: its cases take the row from the caller, so it is not bound.
+    // Every other scenario is asserted not to be proved inside the helper.
+    assert_eq!(assert_never_prove(&catalog, &sh), (318, 28));
 }
 
 #[test]
@@ -4169,8 +4187,8 @@ const TWIN_MEASURED: [(&str, &str, State, &str); 60] = [
     (
         "tree-sitter/python",
         "loop_rebound",
-        State::Passed,
-        "exact causes",
+        State::Failed,
+        "paired controls not passed: stable_loop",
     ),
     (
         "tree-sitter/python",
@@ -4211,8 +4229,8 @@ const TWIN_MEASURED: [(&str, &str, State, &str); 60] = [
     (
         "tree-sitter/python",
         "stable_loop",
-        State::Passed,
-        "proof at the bound checker",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
     ),
     (
         "tree-sitter/python",
@@ -4289,8 +4307,8 @@ const TWIN_MEASURED: [(&str, &str, State, &str); 60] = [
     (
         "tree-sitter/tsx",
         "loop_rebound",
-        State::Passed,
-        "exact causes",
+        State::Failed,
+        "paired controls not passed: stable_loop",
     ),
     (
         "tree-sitter/tsx",
@@ -4331,8 +4349,8 @@ const TWIN_MEASURED: [(&str, &str, State, &str); 60] = [
     (
         "tree-sitter/tsx",
         "stable_loop",
-        State::Passed,
-        "proof at the bound checker",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
     ),
     (
         "tree-sitter/tsx",
@@ -4409,8 +4427,8 @@ const TWIN_MEASURED: [(&str, &str, State, &str); 60] = [
     (
         "tree-sitter/typescript",
         "loop_rebound",
-        State::Passed,
-        "exact causes",
+        State::Failed,
+        "paired controls not passed: stable_loop",
     ),
     (
         "tree-sitter/typescript",
@@ -4451,8 +4469,8 @@ const TWIN_MEASURED: [(&str, &str, State, &str); 60] = [
     (
         "tree-sitter/typescript",
         "stable_loop",
-        State::Passed,
-        "proof at the bound checker",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
     ),
     (
         "tree-sitter/typescript",
@@ -4479,7 +4497,9 @@ const TWIN_MEASURED: [(&str, &str, State, &str); 60] = [
 /// awaited loader_equal case adds one proof in each of the javascript,
 /// python, tsx and typescript lanes (was 27). The Java lane adds its three
 /// static-import proofs, which the twin edits leave alone (WAVE1-S, was 31).
-const TWIN_PROOFS: usize = 34;
+/// `stable_loop` proves in none of the four lanes, and the Java lane, whose
+/// cases take the row from the caller, proves none (was 34).
+const TWIN_PROOFS: usize = 27;
 
 #[test]
 fn shared_lanes_twin_rows() {
@@ -5080,20 +5100,20 @@ const WAVE1_MEASURED: [(&str, &str, State, &str); 120] = [
     (
         "tree-sitter/java",
         "alias",
-        State::Passed,
-        "proof at the bound checker",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
     ),
     (
         "tree-sitter/java",
         "both_arms",
-        State::Passed,
-        "proof at the bound checker",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
     ),
     (
         "tree-sitter/java",
         "distinct_join",
-        State::Passed,
-        "exact causes",
+        State::Failed,
+        "paired controls not passed: both_arms",
     ),
     (
         "tree-sitter/java",
@@ -5140,14 +5160,14 @@ const WAVE1_MEASURED: [(&str, &str, State, &str); 120] = [
     (
         "tree-sitter/java",
         "one_arm",
-        State::Passed,
-        "definite missing-step witness",
+        State::Failed,
+        "paired controls not passed: both_arms",
     ),
     (
         "tree-sitter/java",
         "rebound",
-        State::Passed,
-        "definite missing-step witness",
+        State::Failed,
+        "paired controls not passed: alias",
     ),
     (
         "tree-sitter/java",
@@ -5182,20 +5202,20 @@ const WAVE1_MEASURED: [(&str, &str, State, &str); 120] = [
     (
         "tree-sitter/java",
         "straight",
-        State::Passed,
-        "proof at the bound checker",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
     ),
     (
         "tree-sitter/java",
         "wrong_principal",
-        State::Passed,
-        "definite missing-step witness",
+        State::Failed,
+        "paired controls not passed: straight",
     ),
     (
         "tree-sitter/java",
         "wrong_resource",
-        State::Passed,
-        "definite missing-step witness",
+        State::Failed,
+        "paired controls not passed: straight",
     ),
     (
         "tree-sitter/javascript",
@@ -5254,8 +5274,8 @@ const WAVE1_MEASURED: [(&str, &str, State, &str); 120] = [
     (
         "tree-sitter/javascript",
         "loop_rebound",
-        State::Passed,
-        "exact causes",
+        State::Failed,
+        "paired controls not passed: stable_loop",
     ),
     (
         "tree-sitter/javascript",
@@ -5296,8 +5316,8 @@ const WAVE1_MEASURED: [(&str, &str, State, &str); 120] = [
     (
         "tree-sitter/javascript",
         "stable_loop",
-        State::Passed,
-        "proof at the bound checker",
+        State::Failed,
+        "verdict Unknown, expected EstablishedUnderModel",
     ),
     (
         "tree-sitter/javascript",
@@ -5735,13 +5755,6 @@ const WAVE1_DISAGREEMENTS: [(&str, &str, &str, &str, &str); 92] = [
     ),
     (
         "tree-sitter/csharp",
-        "loop_rebound",
-        "Failed, Unknown",
-        "Passed, Unknown",
-        "shared_reports_never_prove_below_a_non_proof_entry tree-sitter/csharp loop_rebound: the csharp lane reports Unknown on this scenario and never proves; the TypeScript lane reports its measured state since subscript callees and shadowing function locals no longer degrade its whole file, so the difference is coverage, not a proof",
-    ),
-    (
-        "tree-sitter/csharp",
         "one_arm",
         "Failed, Unknown",
         "Passed, StaticCandidate",
@@ -5781,13 +5794,6 @@ const WAVE1_DISAGREEMENTS: [(&str, &str, &str, &str, &str); 92] = [
         "Failed, Unknown",
         "Passed, StaticCandidate",
         "shared_reports_never_prove_below_a_non_proof_entry tree-sitter/csharp sql_wrong_key: the csharp lane reports Unknown on this scenario and never proves; the TypeScript lane reports its measured state since subscript callees and shadowing function locals no longer degrade its whole file, so the difference is coverage, not a proof",
-    ),
-    (
-        "tree-sitter/csharp",
-        "stable_loop",
-        "Failed, Unknown",
-        "Passed, EstablishedUnderModel",
-        "shared_reports_never_prove_below_a_non_proof_entry tree-sitter/csharp stable_loop: the csharp lane reports Unknown on this scenario and never proves; the TypeScript lane reports its measured state since subscript callees and shadowing function locals no longer degrade its whole file, so the difference is coverage, not a proof",
     ),
     (
         "tree-sitter/csharp",
@@ -5875,13 +5881,6 @@ const WAVE1_DISAGREEMENTS: [(&str, &str, &str, &str, &str); 92] = [
     ),
     (
         "tree-sitter/go",
-        "loop_rebound",
-        "Failed, Unknown",
-        "Passed, Unknown",
-        "shared_reports_never_prove_below_a_non_proof_entry tree-sitter/go loop_rebound: the go lane reports Unknown on this scenario and never proves; the TypeScript lane reports its measured state since subscript callees and shadowing function locals no longer degrade its whole file, so the difference is coverage, not a proof",
-    ),
-    (
-        "tree-sitter/go",
         "one_arm",
         "Failed, Unknown",
         "Passed, StaticCandidate",
@@ -5924,13 +5923,6 @@ const WAVE1_DISAGREEMENTS: [(&str, &str, &str, &str, &str); 92] = [
     ),
     (
         "tree-sitter/go",
-        "stable_loop",
-        "Failed, Unknown",
-        "Passed, EstablishedUnderModel",
-        "shared_reports_never_prove_below_a_non_proof_entry tree-sitter/go stable_loop: the go lane reports Unknown on this scenario and never proves; the TypeScript lane reports its measured state since subscript callees and shadowing function locals no longer degrade its whole file, so the difference is coverage, not a proof",
-    ),
-    (
-        "tree-sitter/go",
         "straight",
         "Failed, Unknown",
         "Passed, EstablishedUnderModel",
@@ -5949,6 +5941,27 @@ const WAVE1_DISAGREEMENTS: [(&str, &str, &str, &str, &str); 92] = [
         "Failed, Unknown",
         "Passed, StaticCandidate",
         "shared_reports_never_prove_below_a_non_proof_entry tree-sitter/go wrong_resource: the go lane reports Unknown on this scenario and never proves; the TypeScript lane reports its measured state since subscript callees and shadowing function locals no longer degrade its whole file, so the difference is coverage, not a proof",
+    ),
+    (
+        "tree-sitter/java",
+        "alias",
+        "Failed, Unknown",
+        "Passed, EstablishedUnderModel",
+        "shared_reports_never_prove_below_a_non_proof_entry tree-sitter/java alias: the java case takes its row from the caller, so the lane reports Unknown and never proves; the TypeScript case loads its row and proves, so the difference is coverage, not a proof",
+    ),
+    (
+        "tree-sitter/java",
+        "both_arms",
+        "Failed, Unknown",
+        "Passed, EstablishedUnderModel",
+        "shared_reports_never_prove_below_a_non_proof_entry tree-sitter/java both_arms: the java case takes its row from the caller, so the lane reports Unknown and never proves; the TypeScript case loads its row and proves, so the difference is coverage, not a proof",
+    ),
+    (
+        "tree-sitter/java",
+        "distinct_join",
+        "Failed, Unknown",
+        "Passed, Unknown",
+        "shared_reports_never_prove_below_a_non_proof_entry tree-sitter/java distinct_join: the java lane reports the expected Unknown; the row fails only because its paired proof case, whose row comes from the caller, is Unknown, so the difference is coverage, not a proof",
     ),
     (
         "tree-sitter/java",
@@ -5994,10 +6007,17 @@ const WAVE1_DISAGREEMENTS: [(&str, &str, &str, &str, &str); 92] = [
     ),
     (
         "tree-sitter/java",
-        "loop_rebound",
-        "Failed, Unknown",
-        "Passed, Unknown",
-        "shared_reports_never_prove_below_a_non_proof_entry tree-sitter/java loop_rebound: the java lane reports Unknown on this scenario and never proves; the TypeScript lane reports its measured state since subscript callees and shadowing function locals no longer degrade its whole file, so the difference is coverage, not a proof",
+        "one_arm",
+        "Failed, StaticCandidate",
+        "Passed, StaticCandidate",
+        "shared_reports_never_prove_below_a_non_proof_entry tree-sitter/java one_arm: the java lane still reports the missing step; the row fails only because its paired proof case, whose row comes from the caller, is Unknown, so the difference is coverage, not a proof",
+    ),
+    (
+        "tree-sitter/java",
+        "rebound",
+        "Failed, StaticCandidate",
+        "Passed, StaticCandidate",
+        "shared_reports_never_prove_below_a_non_proof_entry tree-sitter/java rebound: the java lane still reports the missing step; the row fails only because its paired proof case, whose row comes from the caller, is Unknown, so the difference is coverage, not a proof",
     ),
     (
         "tree-sitter/java",
@@ -6029,10 +6049,24 @@ const WAVE1_DISAGREEMENTS: [(&str, &str, &str, &str, &str); 92] = [
     ),
     (
         "tree-sitter/java",
-        "stable_loop",
+        "straight",
         "Failed, Unknown",
         "Passed, EstablishedUnderModel",
-        "shared_reports_never_prove_below_a_non_proof_entry tree-sitter/java stable_loop: the java lane reports Unknown on this scenario and never proves; the TypeScript lane reports its measured state since subscript callees and shadowing function locals no longer degrade its whole file, so the difference is coverage, not a proof",
+        "shared_reports_never_prove_below_a_non_proof_entry tree-sitter/java straight: the java case takes its row from the caller, so the lane reports Unknown and never proves; the TypeScript case loads its row and proves, so the difference is coverage, not a proof",
+    ),
+    (
+        "tree-sitter/java",
+        "wrong_principal",
+        "Failed, StaticCandidate",
+        "Passed, StaticCandidate",
+        "shared_reports_never_prove_below_a_non_proof_entry tree-sitter/java wrong_principal: the java lane still reports the missing step; the row fails only because its paired proof case, whose row comes from the caller, is Unknown, so the difference is coverage, not a proof",
+    ),
+    (
+        "tree-sitter/java",
+        "wrong_resource",
+        "Failed, StaticCandidate",
+        "Passed, StaticCandidate",
+        "shared_reports_never_prove_below_a_non_proof_entry tree-sitter/java wrong_resource: the java lane still reports the missing step; the row fails only because its paired proof case, whose row comes from the caller, is Unknown, so the difference is coverage, not a proof",
     ),
     (
         "tree-sitter/php",
@@ -6099,13 +6133,6 @@ const WAVE1_DISAGREEMENTS: [(&str, &str, &str, &str, &str); 92] = [
     ),
     (
         "tree-sitter/php",
-        "loop_rebound",
-        "Failed, Unknown",
-        "Passed, Unknown",
-        "shared_reports_never_prove_below_a_non_proof_entry tree-sitter/php loop_rebound: the php lane reports Unknown on this scenario and never proves; the TypeScript lane reports its measured state since subscript callees and shadowing function locals no longer degrade its whole file, so the difference is coverage, not a proof",
-    ),
-    (
-        "tree-sitter/php",
         "one_arm",
         "Failed, Unknown",
         "Passed, StaticCandidate",
@@ -6145,13 +6172,6 @@ const WAVE1_DISAGREEMENTS: [(&str, &str, &str, &str, &str); 92] = [
         "Failed, Unknown",
         "Passed, StaticCandidate",
         "shared_reports_never_prove_below_a_non_proof_entry tree-sitter/php sql_wrong_key: the php lane reports Unknown on this scenario and never proves; the TypeScript lane reports its measured state since subscript callees and shadowing function locals no longer degrade its whole file, so the difference is coverage, not a proof",
-    ),
-    (
-        "tree-sitter/php",
-        "stable_loop",
-        "Failed, Unknown",
-        "Passed, EstablishedUnderModel",
-        "shared_reports_never_prove_below_a_non_proof_entry tree-sitter/php stable_loop: the php lane reports Unknown on this scenario and never proves; the TypeScript lane reports its measured state since subscript callees and shadowing function locals no longer degrade its whole file, so the difference is coverage, not a proof",
     ),
     (
         "tree-sitter/php",
@@ -6241,7 +6261,7 @@ const WAVE1_DISAGREEMENTS: [(&str, &str, &str, &str, &str); 92] = [
         "tree-sitter/ruby",
         "loop_rebound",
         "Unsupported, Unsupported",
-        "Passed, Unknown",
+        "Failed, Unknown",
         "shared_reports_never_prove_below_a_non_proof_entry tree-sitter/ruby loop_rebound: the route owns the sink obligation by the block loop_rebound::<anon>, an honest Unknown, and the entry owns none; the Ruby lane never proves, the difference is block attribution",
     ),
     (
@@ -6290,7 +6310,7 @@ const WAVE1_DISAGREEMENTS: [(&str, &str, &str, &str, &str); 92] = [
         "tree-sitter/ruby",
         "stable_loop",
         "Unsupported, Unsupported",
-        "Passed, EstablishedUnderModel",
+        "Failed, Unknown",
         "shared_reports_never_prove_below_a_non_proof_entry tree-sitter/ruby stable_loop: the route owns the sink obligation by the block stable_loop::<anon>, an honest Unknown, and the entry owns none; the Ruby lane never proves, the difference is block attribution",
     ),
     (

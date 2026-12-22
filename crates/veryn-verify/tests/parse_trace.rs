@@ -23,6 +23,9 @@ establishes = { pred = "CanPublish", args = ["arg:0","arg:1"] }
 [[implies]]
 from = "CanPublish(p,r)"
 to = "Allowed(p,'publish',r)"
+[[loader]]
+callee = { import = "docflow.store", name = "load" }
+returns_row = { table = "docs", key_arg = 0 }
 [[sink]]
 callee = { import = "docflow.store", name = "sink" }
 action = "publish"
@@ -109,7 +112,7 @@ fn go_generic_call_sink_not_silent() {
 
 #[test]
 fn suppressed_sink_never_proves_with_guard() {
-    let head = "from docflow.auth import check\nfrom docflow.store import sink\n\ndef run(user, doc):\n    check(user, doc)\n    ";
+    let head = "from docflow.auth import check\nfrom docflow.store import sink, load\n\ndef run(user, key):\n    doc = load(key)\n    check(user, doc)\n    ";
     let control = run(Python, &format!("{head}sink(doc)\n"));
     assert_eq!(control.obligations.len(), 1);
     assert_eq!(

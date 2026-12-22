@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use veryn_core::{
     evidence::{
         AssumptionId, EvidenceBody,
-        UnknownCause::{UnboundResource, UnsupportedSql},
+        UnknownCause::{MayMutation, UnboundResource, UnsupportedSql},
     },
     id::RepoPath,
     snapshot::{FileEntry, Language, PolicySource, Snapshot},
@@ -20,6 +20,12 @@ use veryn_verify::{bind::shared, cold, policy};
 
 const PROOF: TaskState = TaskState::Resolved(EstablishedUnderModel);
 const CANDIDATE: TaskState = TaskState::Resolved(StaticCandidate);
+
+/// The answer for a right statement that a helper of the file runs. Only a check and a
+/// statement that both stand in the handler leave a proof.
+fn in_helper() -> TaskState {
+    TaskState::Unknown(vec![MayMutation])
+}
 
 fn refused() -> TaskState {
     TaskState::Unknown(vec![UnsupportedSql])
@@ -365,10 +371,14 @@ fn undeclared_second_table_is_never_proven() {
                         .map(|task| task.state)
                         .collect()
                 };
-                assert!(states(&["id"], KEYED).contains(&PROOF), "{form:?}");
+                let keyed = states(&["id"], KEYED);
+                assert!(keyed.contains(&in_helper()), "{form:?}: {keyed:?}");
                 let joined = states(&["id"], &text);
                 assert!(joined.contains(&refused()), "{form:?}: {text}");
                 assert!(!joined.contains(&PROOF), "{form:?}: {text}");
+                assert!(!joined.contains(&in_helper()), "{form:?}: {text}");
+                let direct = one(form, Catalogues, &["id"], KEYED, "id").state;
+                assert_eq!(direct, PROOF, "{form:?}");
                 assert_eq!(states(&[], &text), states(&[], KEYED), "{form:?}: {text}");
             }
         }
@@ -562,7 +572,10 @@ fn ref_join_limits() {
                 .map(|task| task.state)
                 .collect()
         };
-        assert!(states(Catalogues, KEYED).contains(&PROOF), "{form:?}");
+        let keyed = states(Catalogues, KEYED);
+        assert!(keyed.contains(&in_helper()), "{form:?}: {keyed:?}");
+        let direct = one(form, Catalogues, &["id"], KEYED, "id").state;
+        assert_eq!(direct, PROOF, "{form:?}");
         let joined = states(Catalogues, JOIN);
         assert!(!joined.is_empty() && !joined.contains(&PROOF), "{form:?}");
         assert_eq!(joined, states(Nothing, JOIN), "{form:?}");

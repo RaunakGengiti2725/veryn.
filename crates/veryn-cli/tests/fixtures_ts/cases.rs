@@ -25,11 +25,12 @@ fn outcome(name: &str) -> (&'static str, &'static str) {
     match name {
         "f01_login_vs_admin" | "fwr_wrong_row" => (MISS, "6:9"),
         "f02_reassign_invalidates" | "fwr_via_loader" => (MISS, "8:9"),
-        "f02_variant_non_guard" | "f06_rebind_cold_v2" => (MISS, "5:9"),
+        "f02_variant_non_guard" => (MISS, "5:9"),
+        "f06_rebind_cold_v2" => (MISS, "6:9"),
         "f03_alt_branch_join" => (PROOF, "9:9"),
         "f03_alt_branch_join_edit" => (PROOF, "10:9"),
         "f03_twin" => (MISS, "9:9"),
-        "f06_rebind_cold_v1" => (PROOF, "5:9"),
+        "f06_rebind_cold_v1" => (PROOF, "6:9"),
         "f02_variant_loader_receives_principal"
         | "u_loader_receives_principal"
         | "u_opaque_call" => ("OpaqueCall", "5:9"),
@@ -210,7 +211,9 @@ fn requirements(name: &str) -> (Stable, Need) {
         ),
         "u_opaque_call" => ("ws#0.id@b0.1", strings(&["ws#0", "ws#0.id@b0.1"])),
         "u_dynamic_call" => ("ws#0.id@b0.2", strings(&["ws#0", "ws#0.id@b0.2"])),
-        n if n.starts_with("f03_") => (WS, strings(&["ws#0", WS, "wsId#0"])),
+        n if n.starts_with("f03_") || n.starts_with("f06_") => {
+            (WS, strings(&["ws#0", WS, "wsId#0"]))
+        }
         n if n.starts_with('f') || n == "u_loader_receives_principal" => {
             (WS, strings(&["ws#0", WS]))
         }
@@ -268,7 +271,7 @@ fn origins(name: &str, root: &Key) -> Vec<Origin> {
                 guard(b, "requireWorkspaceAdmin", "WorkspaceAdmin"),
             ]
         }
-        "f06_rebind_cold_v1" => vec![guard("4:9", "check", "WorkspaceAdmin")],
+        "f06_rebind_cold_v1" => vec![guard("5:9", "check", "WorkspaceAdmin")],
         _ => vec![],
     }
 }

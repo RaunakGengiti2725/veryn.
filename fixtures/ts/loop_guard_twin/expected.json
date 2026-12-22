@@ -9,12 +9,12 @@
     }
   },
   "inputs": {
-    "snapshot": "b3:a52241a8833f2a7543348ccb2e077ed6e9dd3350b4153fe6601e7e9ebe36a491",
+    "snapshot": "b3:88008dcc992822d7841992d4696477340dc3bae0c835edfc464836c00d9d9894",
     "parser_ir_version": 2,
     "resolver_config_hash": "none",
     "package_resolution_hash": "none",
     "framework_pack_versions": [],
-    "policy_version": "b3:19672b79fcd5722410040f250169358ee4ef91890ca0579879f7276969886f8b",
+    "policy_version": "b3:ec772fb5ff1d51ffd28291438270de8f8313846beb0202cc99611bb0bf6a5ec5",
     "rule_versions": [
       "perm-dataflow/0"
     ],
@@ -56,18 +56,18 @@
         "kind": "sink",
         "callee_hint": "saveWorkspace",
         "ordinal": 0,
-        "at": "src/workspace.ts:8:11"
+        "at": "src/workspace.ts:10:11"
       },
       "state": {
         "Resolved": "StaticCandidate"
       },
       "evidence": [
         {
-          "id": "b3:885bb0ae1ad92ca16b09f3b7d53f6bde6c01f07f057b62bd8b9778bb95a70fa7",
+          "id": "b3:75543ce5c36021cb852e1b47e59d03dc94de93744235eee7443c4f6b5ed02211",
           "obligation": "b3:b33ebcd5cbf679dbf540f716dc9dfa7015213712bd2a9921bb2f231d652ef4cd",
           "class": "StaticCandidate",
           "checker": "perm-dataflow/0",
-          "inputs_digest": "b3:981bd62ddd0b1e38c988cee52882e14bce5303c0f425993596e12e9f5fd5da07",
+          "inputs_digest": "b3:05c1fcce72ed61e1ae672cb7fba21ddf2e93f234b817e668f2a5f787a008d2d6",
           "assumptions": [],
           "assumption_checks": {},
           "bounds": null,
@@ -78,18 +78,18 @@
           "path_witness": {
             "steps": [
               {
-                "at": "src/workspace.ts:6:10",
+                "at": "src/workspace.ts:8:10",
                 "note": "branch true"
               },
               {
-                "at": "src/workspace.ts:8:11",
+                "at": "src/workspace.ts:10:11",
                 "note": "no derivation for other#0"
               }
             ]
           },
           "near_misses": [
             {
-              "at": "src/workspace.ts:5:9",
+              "at": "src/workspace.ts:7:9",
               "guard": {
                 "function": {
                   "repo_path": "src/workspace.ts",
@@ -114,6 +114,14 @@
       "key": {
         "repo_path": "src/auth.ts",
         "qualified_symbol": "requireWorkspaceAdmin",
+        "disambiguator": 0
+      },
+      "coverage": "Complete"
+    },
+    {
+      "key": {
+        "repo_path": "src/db.ts",
+        "qualified_symbol": "loadWorkspace",
         "disambiguator": 0
       },
       "coverage": "Complete"

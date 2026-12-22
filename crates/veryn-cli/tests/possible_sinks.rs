@@ -795,6 +795,9 @@ to = "Allowed(p,'edit',r)"
 callee = { import = "store", name = "save" }
 action = "edit"
 resource = "arg:0"
+[[loader]]
+callee = { import = "store", name = "find" }
+returns_row = { table = "items", key_arg = 0 }
 "#,
     );
     let no_guards = imported.clone();
@@ -810,7 +813,8 @@ resource = "arg:0"
         ));
     }
     let open = "import { may } from \"acl\";\nimport { save } from \"store\";\nexport async function pay(user, row) {\n  await save(row);\n}\n";
-    let checked = open.replace("  await", "  may(user, row);\n  await");
+    // The control loads its row, because a row from the caller gives no proof.
+    let checked = "import { may } from \"acl\";\nimport { find, save } from \"store\";\nexport async function pay(user, id) {\n  const row = await find(id);\n  may(user, row);\n  await save(row);\n}\n";
     let python = "from acl import may\nfrom store import save\nasync def pay(user, row):\n    await save(row)\n";
     for (policy, open_files, listed) in [
         (&imported, true, true),
@@ -819,7 +823,7 @@ resource = "arg:0"
     ] {
         let root = project(&[
             ("policy.toml", policy),
-            ("src/a.ts", &checked),
+            ("src/a.ts", checked),
             ("src/b.js", open),
             ("src/c.py", python),
             ("src/d.tsx", open),

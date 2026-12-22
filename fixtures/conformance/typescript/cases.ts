@@ -6,12 +6,14 @@ import { db, publish } from "./store";
 
 type Check = (user: User, doc: Document) => void;
 
-export function straight(user: User, doc: Document): void {
+export async function straight(user: User, docId: string): Promise<void> {
+  const doc: Document = await db.loadDocument(docId);
   requirePublisher(user, doc);
   publish(doc);
 }
 
-export function bothArms(user: User, doc: Document, urgent: boolean): void {
+export async function bothArms(user: User, docId: string, urgent: boolean): Promise<void> {
+  const doc: Document = await db.loadDocument(docId);
   if (urgent) {
     requirePublisher(user, doc);
   } else {
@@ -20,7 +22,8 @@ export function bothArms(user: User, doc: Document, urgent: boolean): void {
   publish(doc);
 }
 
-export function alias(user: User, doc: Document): void {
+export async function alias(user: User, docId: string): Promise<void> {
+  const doc: Document = await db.loadDocument(docId);
   const target: Document = doc;
   requirePublisher(user, doc);
   publish(target);
@@ -33,7 +36,8 @@ export function stableLoop(user: User, doc: Document, channels: readonly string[
   }
 }
 
-export function failureExits(user: User, doc: Document): void {
+export async function failureExits(user: User, docId: string): Promise<void> {
+  const doc: Document = await db.loadDocument(docId);
   try {
     requirePublisher(user, doc);
   } catch {
@@ -42,12 +46,14 @@ export function failureExits(user: User, doc: Document): void {
   publish(doc);
 }
 
-export function importedCheck(user: User, doc: Document): void {
+export async function importedCheck(user: User, docId: string): Promise<void> {
+  const doc: Document = await db.loadDocument(docId);
   ensurePublisher(user, doc);
   publish(doc);
 }
 
-export function sqlKey(user: User, doc: Document, status: string): void {
+export async function sqlKey(user: User, docId: string, status: string): Promise<void> {
+  const doc: Document = await db.loadDocument(docId);
   requirePublisher(user, doc);
   db.execute("UPDATE documents SET status = $1 WHERE id = $2", [status, doc.id]);
 }
@@ -58,24 +64,30 @@ export async function loaderEqual(user: User, docId: string, status: string): Pr
   db.execute("UPDATE documents SET status = $1 WHERE id = $2", [status, docId]);
 }
 
-export function wrongResource(user: User, doc: Document, draft: Document): void {
+export async function wrongResource(user: User, docId: string, draftId: string): Promise<void> {
+  const draft: Document = await db.loadDocument(draftId);
+  const doc: Document = await db.loadDocument(docId);
   requirePublisher(user, draft);
   publish(doc);
 }
 
-export function wrongPrincipal(user: User, doc: Document, reviewer: User): void {
+export async function wrongPrincipal(user: User, docId: string, reviewer: User): Promise<void> {
+  const doc: Document = await db.loadDocument(docId);
   requirePublisher(reviewer, doc);
   publish(doc);
 }
 
-export function oneArm(user: User, doc: Document, urgent: boolean): void {
+export async function oneArm(user: User, docId: string, urgent: boolean): Promise<void> {
+  const doc: Document = await db.loadDocument(docId);
   if (urgent) {
     requirePublisher(user, doc);
   }
   publish(doc);
 }
 
-export function rebound(user: User, doc: Document, draft: Document): void {
+export async function rebound(user: User, docId: string, draftId: string): Promise<void> {
+  const draft: Document = await db.loadDocument(draftId);
+  let doc: Document = await db.loadDocument(docId);
   requirePublisher(user, doc);
   doc = draft;
   publish(doc);
@@ -89,7 +101,8 @@ export function loopRebound(user: User, doc: Document, queue: readonly Document[
   }
 }
 
-export function failureSwallowed(user: User, doc: Document): void {
+export async function failureSwallowed(user: User, docId: string): Promise<void> {
+  const doc: Document = await db.loadDocument(docId);
   try {
     requirePublisher(user, doc);
   } catch {
@@ -98,7 +111,8 @@ export function failureSwallowed(user: User, doc: Document): void {
   publish(doc);
 }
 
-export function sqlWrongKey(user: User, doc: Document, status: string, targetId: string): void {
+export async function sqlWrongKey(user: User, docId: string, status: string, targetId: string): Promise<void> {
+  const doc: Document = await db.loadDocument(docId);
   requirePublisher(user, doc);
   db.execute("UPDATE documents SET status = $1 WHERE id = $2", [status, targetId]);
 }
@@ -110,18 +124,22 @@ export async function loaderOther(user: User, docId: string, otherId: string, st
   db.execute("UPDATE documents SET status = $1 WHERE id = $2", [status, other.id]);
 }
 
-export function dynamicCall(user: User, doc: Document, checks: Record<string, Check>, kind: string): void {
+export async function dynamicCall(user: User, docId: string, checks: Record<string, Check>, kind: string): Promise<void> {
+  const doc: Document = await db.loadDocument(docId);
   checks[kind](user, doc);
   publish(doc);
 }
 
-export function shadowedCheck(user: User, doc: Document, hooks: Hooks): void {
+export async function shadowedCheck(user: User, docId: string, hooks: Hooks): Promise<void> {
+  const doc: Document = await db.loadDocument(docId);
   const requirePublisher: Check = hooks.lookup("publisher");
   requirePublisher(user, doc);
   publish(doc);
 }
 
-export function distinctJoin(user: User, doc: Document, draft: Document, useDraft: boolean): void {
+export async function distinctJoin(user: User, docId: string, draftId: string, useDraft: boolean): Promise<void> {
+  const draft: Document = await db.loadDocument(draftId);
+  const doc: Document = await db.loadDocument(docId);
   let target: Document;
   if (useDraft) {
     requirePublisher(user, draft);
@@ -133,7 +151,8 @@ export function distinctJoin(user: User, doc: Document, draft: Document, useDraf
   publish(target);
 }
 
-export function sqlNonliteral(user: User, doc: Document, status: string, statement: string): void {
+export async function sqlNonliteral(user: User, docId: string, status: string, statement: string): Promise<void> {
+  const doc: Document = await db.loadDocument(docId);
   requirePublisher(user, doc);
   db.execute(statement, [status, doc.id]);
 }

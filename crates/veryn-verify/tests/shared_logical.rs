@@ -33,12 +33,25 @@ fn src(body: &str) -> String {
 #[derive(Clone, Copy, Debug)]
 enum Want {
     Proof,
+    /// Correct, but a call or a merge between load, check and write costs the proof.
+    Cost,
     Candidate,
     Gap,
     Dynamic,
 }
 
-use Want::{Candidate, Dynamic, Gap, Proof};
+use Want::{Candidate, Cost, Dynamic, Gap, Proof};
+
+/// A row that must prove loads `doc`, see [`fixtures::loaded`].
+fn exec_row(g: Grammar, body: &str, want: Want) -> Run {
+    match want {
+        Proof | Cost => {
+            let text = fixtures::loaded(g, &src(body));
+            run(g, fixtures::path(g), &text, &fixtures::policy(g))
+        }
+        _ => exec(g, body),
+    }
+}
 
 fn exec(g: Grammar, body: &str) -> Run {
     run(g, fixtures::path(g), &src(body), &fixtures::policy(g))
@@ -71,6 +84,7 @@ fn single_state(r: &Run) -> Option<&TaskState> {
 fn matches(r: &Run, want: Want) -> bool {
     match want {
         Proof => single_state(r) == Some(&proof()),
+        Cost => single_state(r) == Some(&TaskState::Unknown(vec![UnknownCause::MayMutation])),
         Candidate => single_state(r) == Some(&TaskState::Resolved(ResolvedClass::StaticCandidate)),
         Dynamic => single_state(r) == Some(&TaskState::Unknown(vec![UnknownCause::DynamicCall])),
         Gap => {
@@ -84,16 +98,19 @@ fn matches(r: &Run, want: Want) -> bool {
 }
 
 fn check_table(table: &[(&str, Want)]) {
+    let mut wrong = Vec::new();
     for g in GRAMMARS {
         for &(body, want) in table {
-            let r = exec(g, body);
-            assert!(
-                matches(&r, want),
-                "{g:?} body {body:?}: want {want:?}, observed {:?}",
-                r.outcomes
-            );
+            let r = exec_row(g, body, want);
+            if !matches(&r, want) {
+                let state = single_state(&r);
+                wrong.push(format!(
+                    "{g:?} body {body:?}: want {want:?}, observed {state:?}"
+                ));
+            }
         }
     }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 /// Bodies whose guard runs only on one edge of a logical assignment, or whose
@@ -163,8 +180,8 @@ const CONTROLS: [(&str, Want); 12] = [
     ("requirePublisher(user, doc); x ??= k;", Proof),
     ("requirePublisher(user, doc); x &&= k;", Proof),
     ("requirePublisher(user, doc); x.y &&= k;", Gap),
-    // The guard and the sink see the same rebound `doc`.
-    ("doc ||= x; requirePublisher(user, doc);", Proof),
+    // The guard and the sink see the same rebound `doc`, but it may be a parameter now.
+    ("doc ||= x; requirePublisher(user, doc);", Cost),
     ("requirePublisher(user, doc); doc.f ??= x;", Gap),
     // The requirement's principal is the entry parameter's value at entry,
     // which the guard checked, so rebinding the local `user` afterwards does

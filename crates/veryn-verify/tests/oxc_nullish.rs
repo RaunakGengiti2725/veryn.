@@ -239,16 +239,31 @@ fn pure_operators_keep_precision() {
     let control = case(GUARDED);
     assert_eq!(control.state, EUM, "{}", control.src);
     for line in PURE {
-        for body in [
-            format!(
-                "const docId = req.params.id; {line} await requireOwner(user, docId); await one(pool, SQL, [docId]);"
+        // Between the check and the statement an operator costs the result: it may run a
+        // method of its operand, such as `valueOf`. Before the check and after the statement
+        // it costs nothing.
+        for (body, state) in [
+            (
+                format!(
+                    "const docId = req.params.id; {line} await requireOwner(user, docId); await one(pool, SQL, [docId]);"
+                ),
+                control.state.clone(),
             ),
-            format!(
-                "const docId = req.params.id; await requireOwner(user, docId); {line} await one(pool, SQL, [docId]);"
+            (
+                format!(
+                    "const docId = req.params.id; await requireOwner(user, docId); {line} await one(pool, SQL, [docId]);"
+                ),
+                unknown(&[UnknownCause::MayMutation]),
+            ),
+            (
+                format!(
+                    "const docId = req.params.id; await requireOwner(user, docId); await one(pool, SQL, [docId]); {line}"
+                ),
+                control.state.clone(),
             ),
         ] {
             let c = case(&body);
-            assert_eq!(c.state, control.state, "{}", c.src);
+            assert_eq!(c.state, state, "{}", c.src);
             // The operator leaves only located records inside its own line.
             let (row, start) = position(&c.src, line);
             let end = start + line.len() as u32;

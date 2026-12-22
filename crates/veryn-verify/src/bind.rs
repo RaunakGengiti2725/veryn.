@@ -3,7 +3,7 @@
 
 pub(crate) mod input;
 pub mod shared;
-mod sql;
+pub(crate) mod sql;
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -675,6 +675,7 @@ impl Scope<'_> {
                     call_site: &row.call_site,
                     lifted,
                     strict: &row.strict,
+                    whole: matches!(helper.resource, Resource::Argument { field: None, .. }),
                 },
                 &self.points,
                 self.inputs,

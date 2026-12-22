@@ -39,6 +39,94 @@ pub struct Row {
     pub causes: BTreeSet<String>,
 }
 
+impl Row {
+    /// The analysis finished a proof and one of its last rules took it away.
+    /// Those rules look at a finished proof only and leave exactly one cause:
+    /// `MayMutation` if the row may have changed through a call that the
+    /// handler made (a call of a helper of the same file counts, even of an
+    /// empty one), or `UnboundResource` if the row is an object of unknown
+    /// origin that goes whole to the sink. Either cause alone therefore says
+    /// that every fact of the proof was there.
+    pub fn stopped(&self) -> bool {
+        self.class == Class::Unknown
+            && self.causes.len() == 1
+            && (self.causes.contains("MayMutation") || self.causes.contains("UnboundResource"))
+    }
+}
+
+/// Wrong code: no proof, and also no proof that only the last rules stopped.
+/// Without the second half a false fact would stay hidden behind them.
+#[track_caller]
+pub fn assert_refused(row: &Row) {
+    assert_ne!(row.class, Class::Established, "{row:?}");
+    assert!(!row.stopped(), "a false fact completes a proof: {row:?}");
+}
+
+/// Correct code whose proof only the last rules stop, with this exact cause.
+#[track_caller]
+pub fn assert_stopped(row: &Row, cause: &str) {
+    assert!(
+        row.stopped() && row.causes.contains(cause),
+        "{cause}: {row:?}"
+    );
+}
+
+/// The fixture with a row of known origin: `run` gets an id in place of its
+/// second parameter and loads the row under the old name with a declared
+/// loader. In this form the hand-inlined code still proves.
+pub fn loaded(fixture: &Fixture) -> Fixture {
+    let [(file, text)] = fixture.files else {
+        panic!("one file")
+    };
+    let python = file.ends_with(".py");
+    let head = if python { "def run(" } else { "function run(" };
+    let start = text.find(head).expect("run");
+    let open = start + head.len();
+    let close = open + text[open..].find(')').unwrap();
+    let mut params: Vec<&str> = text[open..close].split(", ").collect();
+    let row = std::mem::replace(&mut params[1], "id");
+    let params = params.join(", ");
+    let (before, after) = (&text[..open], &text[close..]);
+    let (module, text) = if python {
+        let body = after.strip_prefix("):\n").expect("body");
+        let text = format!(
+            "from docflow.store import loadDoc\n{before}{params}):\n    {row} = loadDoc(id)\n{body}"
+        );
+        ("docflow.store", text)
+    } else {
+        let body = after.strip_prefix(") {").expect("body");
+        let wait = if text[..start].ends_with("async ") {
+            "await "
+        } else {
+            ""
+        };
+        let text = format!(
+            "import {{loadDoc}} from './store';\n{before}{params}) {{ const {row} = {wait}loadDoc(id);{body}"
+        );
+        ("./store", text)
+    };
+    let policy = format!(
+        "{}[[loader]]\ncallee = {{ import = \"{module}\", name = \"loadDoc\" }}\nreturns_row = {{ table = \"docs\", key_arg = 0 }}\n",
+        fixture.policy
+    );
+    Fixture {
+        policy: Box::leak(policy.into_boxed_str()),
+        files: Box::leak(Box::new([(*file, &*Box::leak(text.into_boxed_str()))])),
+    }
+}
+
+/// With a loaded row the inlined code proves. The helper completes the same
+/// proof, and only its call stops it.
+#[track_caller]
+pub fn assert_loaded_twin(summary: &Fixture, inlined: &Fixture) {
+    let twin = one(&loaded(inlined));
+    assert_eq!(twin.class, Class::Established, "loaded twin {twin:?}");
+    let rows = cold(&loaded(summary));
+    let mut run = rows.iter().filter(|r| r.entry == "run");
+    assert_stopped(run.next().expect("row of run"), "MayMutation");
+    assert_eq!(run.next(), None, "one row of run");
+}
+
 /// The allowed summary-versus-inlined disagreements. Each one is a
 /// sound-direction precision gap: the summary side is never more certain.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,7 +141,7 @@ pub enum Gap {
     UnknownSummaryAddsOpaqueCall,
     /// G5-e (Q1 hedge): a synchronous helper never delivers its facts, so
     /// the summary is Unknown(InterproceduralNotSupported) while the twin is
-    /// EstablishedUnderModel.
+    /// a proof that only the last rules stop ([`Row::stopped`]).
     SyncHelperNotDelivered,
     /// C9: the helper is not summarized (its IR is partial or missing), so
     /// the call stays an opaque call exactly as before summaries.
@@ -69,7 +157,8 @@ pub enum Gap {
     DeclinedSummary,
     /// G5-b: the helper returns the guard promise (or a boolean) and the
     /// caller awaits it; summaries do not model establishment through a
-    /// returned value, so the summary is not EUM while the twin is EUM.
+    /// returned value, so the summary is refused while the twin is
+    /// a proof that only the last rules stop.
     ReturnedValueEstablishment,
 }
 
@@ -203,7 +292,9 @@ pub fn one(fixture: &Fixture) -> Row {
 }
 
 /// Summary and hand-inlined twin agree on (entry, sink, class, causes), or
-/// differ only by `allowed`.
+/// differ only by `allowed`. A proof that the last rules stop counts as the
+/// same answer under either of their causes: the call of the helper gives
+/// `MayMutation` where the inlined twin may have `UnboundResource`.
 pub fn assert_twin(summary: &Fixture, inlined: &Fixture, allowed: Gap) {
     let s = cold(summary);
     let i = cold(inlined);
@@ -215,10 +306,11 @@ pub fn assert_twin(summary: &Fixture, inlined: &Fixture, allowed: Gap) {
     for (a, b) in s.iter().zip(&i) {
         assert_eq!((&a.entry, &a.sink), (&b.entry, &b.sink), "keys");
         let ok = match allowed {
-            Gap::None => a == b,
+            Gap::None => a == b || (a.stopped() && b.stopped()),
             Gap::DeclinedSummary => {
                 a == b
                     || (a.class == Class::Unknown
+                        && !b.stopped()
                         && matches!(b.class, Class::StaticCandidate | Class::Unknown)
                         && a.causes
                             .symmetric_difference(&b.causes)
@@ -227,6 +319,7 @@ pub fn assert_twin(summary: &Fixture, inlined: &Fixture, allowed: Gap) {
             Gap::PartialEstablishment => {
                 a == b
                     || (a.class == Class::Unknown
+                        && !b.stopped()
                         && matches!(b.class, Class::StaticCandidate | Class::Unknown)
                         && a.causes
                             .symmetric_difference(&b.causes)
@@ -235,20 +328,22 @@ pub fn assert_twin(summary: &Fixture, inlined: &Fixture, allowed: Gap) {
             Gap::SyncHelperNotDelivered => {
                 a == b
                     || (a.class == Class::Unknown
-                        && b.class == Class::Established
+                        && b.stopped()
                         && a.causes.iter().all(|c| c == "InterproceduralNotSupported"))
             }
             Gap::ReturnedValueEstablishment => {
-                a.class != Class::Established && b.class == Class::Established
+                a.class != Class::Established && !a.stopped() && b.stopped()
             }
             Gap::IneligibleHelperOpaque => {
                 a.class == Class::Unknown
                     && b.class != Class::Established
+                    && !b.stopped()
                     && a.causes.iter().all(|c| c == "OpaqueCall")
             }
             Gap::UnknownSummaryAddsOpaqueCall => {
                 a.class == Class::Unknown
                     && b.class == Class::Unknown
+                    && !b.stopped()
                     && a.causes.is_superset(&b.causes)
                     && a.causes
                         .difference(&b.causes)

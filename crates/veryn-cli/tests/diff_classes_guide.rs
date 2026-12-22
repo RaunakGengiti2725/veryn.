@@ -74,7 +74,7 @@ struct Reports {
 fn reports() -> &'static Reports {
     static RUNS: OnceLock<Reports> = OnceLock::new();
     RUNS.get_or_init(|| {
-        let (base, twin, clean) = ("f03_alt_branch_join", "f03_twin", "loop_guard");
+        let (base, twin, clean) = ("f03_alt_branch_join", "f03_twin", "label_exit");
         let (other, candidate, unknown) = (
             "u_unresolved_sql_template",
             "f06_rebind_cold_v2",

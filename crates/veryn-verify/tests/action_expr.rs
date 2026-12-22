@@ -1,12 +1,11 @@
 //! A guard call whose action, at an argument its policy entry does not bind,
-//! is written as an expression rather than a plain literal. A top-level
-//! string-constant property of an object literal there is a carried action
-//! like a direct literal. For a guard that binds a resource, a
+//! is written as an expression rather than a plain literal. For a guard that binds a resource, a
 //! concatenation, a template with substitutions or any other unmodeled
 //! expression there withholds the permission for every action, even when
 //! its text would name the needed action: the analysis cannot read the text
 //! (the lowering keeps no operator and drops template text). A plain
-//! variable and a nested object stay unchecked (documented gaps).
+//! variable and any object literal withhold it as well, because only a string
+//! constant that stands at the argument itself names an action.
 use veryn_core::{
     evidence::UnknownCause::{GuardActionMismatch, UnsupportedConstruct},
     id::RepoPath,
@@ -48,6 +47,10 @@ resource = "arg:0"
 callee = { import = "./models", name = "update" }
 action = "update"
 resource = "arg:0"
+
+[[loader]]
+callee = { import = "./models", name = "loadDoc" }
+returns_row = { table = "docs", key_arg = 0 }
 "#;
 
 /// A principal-only guard beside the resource guard.
@@ -76,7 +79,7 @@ fn findings_with(policy: &str, route: Route, module: &str, body: &str) -> Vec<Fi
         Route::Py => (
             "a.py",
             format!(
-                "from policies import authorize\nfrom models import share, update\n{module}def run(user, doc, flag):\n    {}\n",
+                "from policies import authorize\nfrom models import share, update, loadDoc\n{module}async def run(user, doc, flag):\n    {}\n",
                 body.replace('\n', "\n    ")
             ),
             policy
@@ -89,7 +92,7 @@ fn findings_with(policy: &str, route: Route, module: &str, body: &str) -> Vec<Fi
         Route::Js => (
             "a.js",
             format!(
-                "import {{ authorize }} from \"policies\";\nimport {{ share, update }} from \"models\";\n{module}export async function run(user, doc, flag) {{\n  {}\n}}\n",
+                "import {{ authorize }} from \"policies\";\nimport {{ share, update, loadDoc }} from \"models\";\n{module}export async function run(user, doc, flag) {{\n  {}\n}}\n",
                 body.replace('\n', "\n  ")
             ),
             policy
@@ -102,7 +105,7 @@ fn findings_with(policy: &str, route: Route, module: &str, body: &str) -> Vec<Fi
         Route::Ts => (
             "a.ts",
             format!(
-                "import {{ authorize }} from \"./policies\";\nimport {{ share, update }} from \"./models\";\n{module}export async function run(user, doc, flag) {{\n  {}\n}}\n",
+                "import {{ authorize }} from \"./policies\";\nimport {{ share, update, loadDoc }} from \"./models\";\n{module}export async function run(user, doc, flag) {{\n  {}\n}}\n",
                 body.replace('\n', "\n  ")
             ),
             policy.to_owned(),
@@ -174,7 +177,7 @@ fn at(location: &str) -> Vec<String> {
     vec![format!("GuardActionMismatch@{location}")]
 }
 
-/// `body` with `requireRole(user, <arg>)` before a matching resource guard.
+/// `requireRole(user, <arg>)` before a matching resource guard of a loaded row.
 fn role_case(arg: &str) -> (TaskState, Vec<String>) {
     let policy = format!("{POLICY}{ROLE_GUARD}");
     let module = "import { requireRole } from \"./policies\";\n";
@@ -183,7 +186,9 @@ fn role_case(arg: &str) -> (TaskState, Vec<String>) {
     } else {
         format!("requireRole(user, {arg});")
     };
-    let body = format!("{call}\nauthorize(user, \"share\", doc);\nshare(doc);");
+    let body = format!(
+        "const row = await loadDoc(flag);\n{call}\nauthorize(user, \"share\", row);\nshare(row);"
+    );
     single_with(&policy, Route::Ts, module, &body)
 }
 
@@ -242,9 +247,11 @@ fn action_expr_object_undeclared_action_is_unknown() {
 }
 
 #[test]
-fn action_expr_object_match_unchanged() {
+fn action_expr_object_match_is_unknown() {
+    // Another property may decide what the guard checks, so an object names
+    // no action, even when one of its texts is the right one.
     let body = "authorize(user, { action: \"share\" }, doc);\nshare(doc);";
-    assert_eq!(single(Route::Ts, body), (PROOF, vec![]));
+    assert_eq!(single(Route::Ts, body), (mismatch(), at("a.ts:4:3")));
 }
 
 #[test]
@@ -254,16 +261,15 @@ fn action_expr_object_concat_mismatch_is_unknown() {
 }
 
 #[test]
-fn action_expr_object_nested_not_checked() {
-    // Documented gap: only top-level properties are read, so the nested
-    // "update" is not a carried action.
+fn action_expr_object_nested_is_unknown() {
+    // The nested "update" is not read, but the object names no action.
     let body = "authorize(user, { opts: { action: \"update\" } }, doc);\nshare(doc);";
-    assert_eq!(single(Route::Ts, body), (PROOF, vec![]));
+    assert_eq!(single(Route::Ts, body), (mismatch(), at("a.ts:4:3")));
 }
 
 #[test]
 fn action_expr_object_non_action_unchanged() {
-    assert_eq!(role_case("{ mode: \"strict\" }"), role_case(""));
+    assert_eq!(role_case("{ mode: \"strict\" }"), (PROOF, vec![]));
 }
 
 #[test]
@@ -280,9 +286,9 @@ fn action_expr_object_branch_write_is_unknown() {
             "{init}"
         );
     }
-    // Without the branch write the share-only object proves.
+    // Without the branch write the object names no action either.
     let body = "let o = { action: \"share\" };\nauthorize(user, o, doc);\nshare(doc);";
-    assert_eq!(single(Route::Ts, body), (PROOF, vec![]));
+    assert_eq!(single(Route::Ts, body), (mismatch(), at("a.ts:5:3")));
 }
 
 /// The shared lowering refuses the function before the action check runs, so
@@ -295,7 +301,7 @@ fn refused() -> (TaskState, Vec<String>) {
 fn action_expr_concat_mismatch_is_unknown_js() {
     // The plain matching literal proves, so the guard binds on this route and
     // the concatenation alone causes the Unknown, whatever its text.
-    let plain = "authorize(user, \"share\", doc);\nshare(doc);";
+    let plain = "const row = await loadDoc(flag);\nauthorize(user, \"share\", row);\nshare(row);";
     assert_eq!(single(Route::Js, plain), (PROOF, vec![]));
     for action in ["\"up\" + \"date\"", "\"sh\" + \"are\""] {
         let body = format!("authorize(user, {action}, doc);\nshare(doc);");
@@ -313,7 +319,7 @@ fn action_expr_object_mismatch_is_unknown_js() {
 
 #[test]
 fn action_expr_concat_mismatch_py() {
-    let plain = "authorize(user, \"share\", doc)\nshare(doc)";
+    let plain = "row = await loadDoc(flag)\nauthorize(user, \"share\", row)\nshare(row)";
     assert_eq!(single(Route::Py, plain), (PROOF, vec![]));
     let body = "authorize(user, \"up\" + \"date\", doc)\nshare(doc)";
     assert_eq!(single(Route::Py, body), refused());

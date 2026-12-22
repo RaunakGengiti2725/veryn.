@@ -11,6 +11,10 @@
     deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
 )]
 
+/// The version of the safety rules behind a proof. It was set together with the rules that
+/// closed the known wrong proofs of the preview. Change it when these rules change.
+pub const SAFETY_RULES: &str = "preview-1";
+
 pub mod bind;
 pub mod budget;
 pub mod cold;

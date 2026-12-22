@@ -365,7 +365,7 @@ fn diff_lost_protection() {
     let (doc, exit) = json(&fixture("label_exit"), &fixture("label_exit_twin"));
     assert_eq!((exit, &doc["complete"]), (3, &Value::Bool(true)), "{doc:#}");
     check_oracle(&doc, "label_exit", "label_exit_twin");
-    assert_eq!(only(&doc, "lost")["head"]["at"], "src/workspace.ts:11:9");
+    assert_eq!(only(&doc, "lost")["head"]["at"], "src/workspace.ts:12:9");
 }
 
 #[test]
@@ -505,7 +505,7 @@ fn diff_policy_changed() {
     assert_eq!(gained.len(), 1, "{summary}");
     assert_eq!(
         gained[0],
-        "gained src/workspace.ts:12:9 saveWorkspace StaticCandidate -> EstablishedUnderModel"
+        "gained src/workspace.ts:13:9 saveWorkspace StaticCandidate -> EstablishedUnderModel"
     );
     assert!(
         summary
@@ -557,7 +557,7 @@ fn diff_rebind() {
     check_oracle(&doc, "f06_rebind_cold_v1", "f06_rebind_cold_v2");
     let entry = only(&doc, "lost");
     assert_eq!(entry["id"], ID);
-    assert_eq!(entry["head"]["at"], "src/workspace.ts:5:9");
+    assert_eq!(entry["head"]["at"], "src/workspace.ts:6:9");
     assert_eq!(entry["head"]["state"], "StaticCandidate");
     assert_eq!(exit, 3);
 }
@@ -577,7 +577,7 @@ fn diff_new_unknown() {
         doc["base"]["policy_version"]
             .as_str()
             .unwrap()
-            .starts_with("b3:7f81d2c6")
+            .starts_with("b3:f172474a")
     );
     assert!(
         doc["head"]["policy_version"]
@@ -818,29 +818,73 @@ fn diff_shared_only_project_is_comparable() {
     }
 }
 
+/// The handler gets the row from its caller and writes by the id of that row.
+fn take_row_from_caller(path: &Path) {
+    let mut code = fs::read_to_string(path).unwrap();
+    for (from, to, n) in [
+        ("(user, id", "(user, ws", 3),
+        ("name, id]", "name, ws.id]", 1),
+    ] {
+        assert_eq!(code.matches(from).count(), n, "{from}");
+        code = code.replace(from, to);
+    }
+    fs::write(path, code).unwrap();
+}
+
+/// A proof is lost when the check goes. A write by a row from the caller is Unknown with
+/// the check already, so it is only changed, but it must be named all the same.
 #[test]
 fn diff_shared_only_lost_guard_needs_attention() {
+    let js = "await requireWorkspaceAdmin(user, id);";
     for (name, file, guard, replacement) in [
         (
             "join_py",
             "workspace.py",
-            "await require_workspace_admin(user, ws)",
+            "await require_workspace_admin(user, id)",
             "pass",
         ),
-        (
-            "join_js",
-            "workspace.js",
-            "await requireWorkspaceAdmin(user, ws);",
-            "",
-        ),
+        ("join_js", "workspace.js", js, ""),
+        ("join_ts", "workspace.ts", js, ""),
+        ("join_tsx", "workspace.tsx", js, ""),
     ] {
-        let base = promoted_copy(name);
-        let head = promoted_copy(name);
-        replace_once(&head.join("src").join(file), guard, replacement);
-        let (doc, exit) = json(base.to_str().unwrap(), head.to_str().unwrap());
-        assert_eq!(exit, 3, "{name}");
-        assert_eq!(doc["attention"], 1, "{name}");
-        assert_eq!(only(&doc, "lost")["attention"], true, "{name}");
+        for (class, from) in [
+            ("lost", "EstablishedUnderModel"),
+            ("changed", "Unknown(MayMutation)"),
+        ] {
+            let base = promoted_copy(name);
+            let head = promoted_copy(name);
+            let mut guard = guard.to_owned();
+            if class == "changed" {
+                for side in [&base, &head] {
+                    take_row_from_caller(&side.join("src").join(file));
+                }
+                guard = guard.replace("id)", "ws)");
+            }
+            replace_once(&head.join("src").join(file), &guard, replacement);
+            let (base, head) = (base.to_str().unwrap(), head.to_str().unwrap());
+            let (doc, exit) = json(base, head);
+            assert_eq!(exit, 3, "{name} {class}");
+            assert_eq!(doc["attention"], 1, "{name} {class}");
+            let entry = only(&doc, class);
+            assert_eq!(entry["attention"], true, "{name} {class}");
+            assert_eq!(entry["head"]["state"], "StaticCandidate", "{name} {class}");
+            let at = entry["head"]["at"].as_str().unwrap();
+            let id = entry["id"].as_str().unwrap();
+            let (summary, exit) = text(base, head);
+            assert_eq!(exit, 3, "{name} {class}");
+            let line = format!("{class} {at} query {from} -> StaticCandidate missing: ");
+            assert!(summary.contains(&line), "{name}\n{summary}");
+            let dir = temp_dir("lost-guard");
+            let (comment, brief) = saved_reviews(dir.join("diff.json").to_str().unwrap(), &doc);
+            let needs = attention_section(&comment);
+            assert!(needs.contains(at) && needs.contains(id), "{name}\n{needs}");
+            let listed = brief["data"]["needs_attention"]["entries"]
+                .as_array()
+                .unwrap();
+            assert_eq!(listed.len(), 1, "{name} {class}");
+            assert_eq!(listed[0]["id"], id, "{name} {class}");
+            assert_eq!(listed[0]["class"], class, "{name}");
+        }
     }
 }
 
@@ -933,9 +977,9 @@ fn diff_same_dir() {
     assert_f03_family_incomplete(&doc);
     assert_eq!(exit, 3);
 
-    let dir = fixture("loop_guard");
+    let dir = fixture("label_exit");
     let (doc, exit) = json(&dir, &dir);
-    check_oracle(&doc, "loop_guard", "loop_guard");
+    check_oracle(&doc, "label_exit", "label_exit");
     only(&doc, "unchanged");
     assert_eq!((exit, &doc["complete"]), (0, &Value::Bool(true)));
     let (summary, exit) = text(&dir, &dir);
@@ -948,12 +992,23 @@ fn diff_same_dir() {
     let classes = check_oracle(&doc, "cp01_workspace_family", "cp01_workspace_family");
     assert_eq!(classes.len(), 3);
     assert_eq!(doc["counts"]["unchanged"], 3);
-    // Its dynamic call and unmatched calls each make the side incomplete.
+    // Its dynamic call makes the side incomplete. The policy names its loader,
+    // so no call is left without a rule.
     let reasons = incomplete(&doc, "base");
-    for reason in ["dynamic_calls", "unmatched_calls"] {
-        assert!(reasons.contains(&reason.to_owned()), "{reasons:?}");
-    }
+    assert!(reasons.contains(&"dynamic_calls".to_owned()), "{reasons:?}");
+    assert!(
+        !reasons.contains(&"unmatched_calls".to_owned()),
+        "{reasons:?}"
+    );
     assert_eq!(doc["complete"], false);
+
+    // A call without a rule makes the side incomplete on its own.
+    let dir = fixture("f02_variant_non_guard");
+    let (doc, exit) = json(&dir, &dir);
+    check_oracle(&doc, "f02_variant_non_guard", "f02_variant_non_guard");
+    only(&doc, "unchanged");
+    assert_eq!(incomplete(&doc, "base"), ["unmatched_calls"]);
+    assert_eq!((exit, &doc["complete"]), (3, &Value::Bool(false)));
 }
 
 #[test]

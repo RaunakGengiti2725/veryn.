@@ -36,9 +36,11 @@ const SLOT: &str = "sql-key:workspaces.id<-$1";
 const PROOF: TaskState = TaskState::Resolved(ResolvedClass::EstablishedUnderModel);
 const MISS: TaskState = TaskState::Resolved(ResolvedClass::StaticCandidate);
 
+/// `ws` is a row of the declared loader, because an object of the caller proves nothing. The
+/// load stands on line 2, so a body starts on line 3.
 fn analyze(policy: &str, body: &str) -> Report {
     let source = format!(
-        "import {{admin}} from './auth'; import {{query,fetch,get,query as send}} from './db'; import {{query as wrong}} from './other';\nexport async function run(u,ws,id,body,otherId,name,flag,xs) {{\n{body}\n}}"
+        "import {{admin}} from './auth'; import {{query,fetch,get,query as send}} from './db'; import {{query as wrong}} from './other';\nexport async function run(u,wsId,id,body,otherId,name,flag,xs) {{ const ws=await fetch(wsId);\n{body}\n}}"
     );
     let snapshot = Snapshot::new(
         [(
@@ -132,7 +134,7 @@ fn sql_dialects_select_key_by_slot_preserving_stable_identity_and_origin() {
         assert_eq!(task.requirement.resource.as_deref(), Some("ws#0.id@0"));
         assert_eq!(
             task.requirement.candidates,
-            ["ws#0".into(), "ws#0.id@0".into()].into()
+            ["ws#0".into(), "ws#0.id@0".into(), "wsId#0".into()].into()
         );
         assert_eq!(f.at.to_string(), "app.ts:4:9");
         assert_eq!(task.obligation.site.callee_hint(), "query");
@@ -167,7 +169,7 @@ fn sql_direct_loader_partner_and_wrong_row_witnesses() {
             one(
                 &policy,
                 &format!(
-                    "const row=await fetch(id); const other=await fetch(otherId);\n{guard}\nquery(\"{sql}\",[{key}])"
+                    "const other=await fetch(otherId); const row=await fetch(id);\n{guard}\nquery(\"{sql}\",[{key}])"
                 ),
                 state,
             )
@@ -187,6 +189,14 @@ fn sql_direct_loader_partner_and_wrong_row_witnesses() {
         assert_eq!(
             reverse.task.requirement.candidates,
             ["id#0".into(), "row#0".into(), "row#0.id@0".into()].into()
+        );
+        // The price: another load between the load and the check costs the proof.
+        one(
+            &policy,
+            &format!(
+                "const row=await fetch(id); const other=await fetch(otherId);\nadmin(u,id);\nquery(\"{sql}\",[row.id])"
+            ),
+            TaskState::Unknown(vec![Cause::MayMutation]),
         );
         for (key, label, candidates) in [
             (
@@ -345,10 +355,12 @@ fn sql_statement_counts_all_markers_and_repeated_postgres_slots() {
 
 #[test]
 fn sql_numeric_fields_on_calls_and_parameters_use_normalized_names() {
-    let check = |base: &str, field: &str, numeric: bool| {
-        let body =
-            format!("const k={base}[{field}];admin(u,k);const copy=k;query(\"{UPDATE}\",[copy])");
-        if base == "get()" && numeric {
+    let check = |base: &str, field: &str| {
+        let body = format!(
+            "const row=await fetch(id);const k={base}[{field}];admin(u,k);const copy=k;query(\"{UPDATE}\",[copy])"
+        );
+        // The answer of an unknown call has no known field, and a loaded row has its key only.
+        if base == "get()" || (base == "row" && field != "'id'") {
             unbound(RULES, &body, &[Cause::UnboundResource], "update", SLOT);
         } else {
             let f = one(RULES, &body, PROOF);
@@ -362,7 +374,7 @@ fn sql_numeric_fields_on_calls_and_parameters_use_normalized_names() {
             );
         }
     };
-    for base in ["get()", "xs"] {
+    for base in ["get()", "xs", "row"] {
         for key in [
             "0",
             "'0'",
@@ -377,7 +389,7 @@ fn sql_numeric_fields_on_calls_and_parameters_use_normalized_names() {
             "'Infinity'",
             "5e-324",
         ] {
-            check(base, key, true);
+            check(base, key);
         }
         for name in [
             "id",
@@ -390,7 +402,7 @@ fn sql_numeric_fields_on_calls_and_parameters_use_normalized_names() {
             "-Infinity",
             "1e21",
         ] {
-            check(base, &format!("'{name}'"), false);
+            check(base, &format!("'{name}'"));
         }
     }
 }
@@ -433,11 +445,25 @@ fn sql_computed_keys_retain_independent_entry_and_context_causes() {
         }
     }
     for expr in ["xs[id]", "get()[0]"] {
-        one(
-            RULES,
-            &format!("admin(u,ws);query('UPDATE workspaces SET v=? WHERE id=?',[{expr},ws.id])"),
-            PROOF,
-        );
+        let sql = "UPDATE workspaces SET v=? WHERE id=?";
+        // The price: reading a computed key and an unknown call run code between the check and
+        // the statement. Before the check they cost nothing.
+        for (body, state) in [
+            (
+                format!("admin(u,ws);query('{sql}',[{expr},ws.id])"),
+                TaskState::Unknown(vec![Cause::MayMutation]),
+            ),
+            (
+                format!("const v={expr};admin(u,ws);query('{sql}',[v,ws.id])"),
+                PROOF,
+            ),
+            (
+                format!("const v={expr};admin(u,id);query('{sql}',[v,ws.id])"),
+                MISS,
+            ),
+        ] {
+            one(RULES, &body, state);
+        }
     }
 }
 
@@ -452,18 +478,26 @@ fn sql_modeled_return_and_opaque_principal_helper_are_distinct() {
     let checked = format!(
         "{RULES}\n[[guard]]\ncallee={{import=\"./db\",name=\"get\"}}\nkind=\"returns_checked\"\nestablishes={{pred=\"Admin\",args=[\"arg:0\",\"ret\"]}}"
     );
+    // The price: veryn. does not know that the value such a guard returns is a stored row.
     for source in [&body, &body.replace("row.id", "row")] {
-        let f = one(&checked, source, PROOF);
-        assert_eq!(
-            evidence(&f)
-                .fact_origins
-                .first()
-                .unwrap()
-                .site
-                .callee_hint(),
-            "get"
+        one(
+            &checked,
+            source,
+            TaskState::Unknown(vec![Cause::GuardActionMismatch]),
         );
+        let awaited = source.replace("get(u,id)", "await get(u,id)");
+        one(&checked, &awaited, MISS);
     }
+    // The way out: load the row and check it with a guard that throws.
+    let thrown = format!("const row=await fetch(id);admin(u,row);query(\"{UPDATE}\",[row.id])");
+    let f = one(&checked, &thrown, PROOF);
+    let origin = evidence(&f).fact_origins.first().unwrap();
+    assert_eq!(origin.site.callee_hint(), "admin");
+    one(
+        &checked,
+        &thrown.replace("admin(u,row)", "admin(u,ws)"),
+        MISS,
+    );
 }
 
 #[test]
@@ -688,21 +722,27 @@ fn sql_nested_calls_and_decoy_arrays_keep_their_own_allocation() {
     let r = analyze(RULES, &body);
     assert_eq!(r.obligations.len(), 3);
     assert!(r.coverage.unmodeled_sinks.is_empty());
-    for (i, f) in r.obligations.iter().enumerate() {
+    // The price: the inner statements run between the check and the outer one.
+    for (i, (state, resource)) in [
+        (TaskState::Unknown(vec![Cause::MayMutation]), None),
+        (MISS, Some("otherId#0")),
+        (PROOF, Some("id#0")),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let f = &r.obligations[i];
         assert_eq!(f.task.obligation.site.ordinal() as usize, i);
         assert_eq!(f.at.to_string(), format!("app.ts:{}:1", 4 + i));
-        assert_eq!(f.task.state, if i == 1 { MISS } else { PROOF });
-        assert_eq!(
-            f.task.requirement.resource.as_deref(),
-            Some(if i == 1 { "otherId#0" } else { "id#0" })
-        );
+        assert_eq!(f.task.state, state);
+        assert_eq!(f.task.requirement.resource.as_deref(), resource);
     }
 }
 
 #[test]
 fn sql_base_and_loader_partners_must_still_be_live_at_the_sink() {
     // A write of another field leaves the key, but the check is then about a changed row.
-    let changed = TaskState::Unknown(vec![Cause::ContextUnsupported]);
+    let changed = TaskState::Unknown(vec![Cause::MayMutation]);
     let f = one(
         RULES,
         &format!("const saved=ws.id;ws.name=name;admin(u,ws);query(\"{UPDATE}\",[saved])"),

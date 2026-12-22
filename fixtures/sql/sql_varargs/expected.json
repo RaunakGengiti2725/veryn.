@@ -152,7 +152,6 @@
         "action": "update",
         "resource": "ws#0.id@0",
         "candidates": [
-          "ws#0",
           "ws#0.id@0"
         ]
       },

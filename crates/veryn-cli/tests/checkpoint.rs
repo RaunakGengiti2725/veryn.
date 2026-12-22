@@ -524,8 +524,8 @@ fn protected_call_and_rejection_have_distinct_unwind_locations() {
             let handler = if exits { " return; " } else { "" };
             let root = project(&format!(
                 "import {{ requireWorkspaceAdmin }} from './auth';\n\
-                 import {{ saveWorkspace }} from './db';\n\
-                 export async function renameJoin(user,ws) {{\n  {prefix}try {{ {operation}; }} catch {{{handler}}}\n  saveWorkspace(ws);\n}}\n"
+                 import {{ loadWorkspace, saveWorkspace }} from './db';\n\
+                 export async function renameJoin(user,wsId) {{ const ws = await loadWorkspace(wsId);\n  {prefix}try {{ {operation}; }} catch {{{handler}}}\n  saveWorkspace(ws);\n}}\n"
             ));
             let json = run(&root, "json", false);
             assert_eq!(compact(&run(&root, "json", true)), json);
@@ -577,8 +577,8 @@ fn protected_catch_var_cannot_exchange_facts_with_undefined() {
         for overwrite in ["", " = undefined"] {
             let root = project(&format!(
                 "import {{ requireWorkspaceAdmin }} from './auth';\n\
-                 import {{ saveWorkspace }} from './db';\n\
-                 export async function renameJoin(user,ws) {{\n  try {{ await requireWorkspaceAdmin(user,ws); }} catch (e) {{\n    var e{overwrite};\n    await requireWorkspaceAdmin(user,{guard});\n    saveWorkspace({sink});\n  }}\n}}\n"
+                 import {{ loadWorkspace, saveWorkspace }} from './db';\n\
+                 export async function renameJoin(user,wsId) {{ const ws = await loadWorkspace(wsId);\n  try {{ await requireWorkspaceAdmin(user,ws); }} catch (e) {{\n    var e{overwrite};\n    await requireWorkspaceAdmin(user,{guard});\n    saveWorkspace({sink});\n  }}\n}}\n"
             ));
             let json = run(&root, "json", false);
             assert_eq!(compact(&run(&root, "json", true)), json);
@@ -596,12 +596,14 @@ fn protected_catch_var_cannot_exchange_facts_with_undefined() {
                 assert!(summary.contains(&format!("StaticCandidate src/workspace.ts::renameJoin sink=saveWorkspace#0 at=src/workspace.ts:7:5 need=Allowed(user#0,update,{need})")));
                 assert!(summary.contains("established=0 static_candidate=1 unknown=0"));
             } else {
+                // Both sides are `undefined` here. An awaited check in the handler of
+                // a check that failed gives no proof any more.
                 assert!(
-                    json.contains(r#""state":{"Resolved":"EstablishedUnderModel"}"#),
+                    json.contains(r#""state":{"Unknown":["MayMutation"]}"#),
                     "{json}"
                 );
-                assert!(json.contains(r#""fact_origins":[{"at":"src/workspace.ts:6:11","#));
-                assert!(summary.contains("via: requireWorkspaceAdmin#1 at=src/workspace.ts:6:11"));
+                assert!(json.contains(r#""fact_origins":[],"path_witness":null"#));
+                assert!(!summary.contains("  via: "));
             }
         }
     }

@@ -22,6 +22,10 @@ callee = { import = "./login", name = "check" }
 kind = "async_throws"
 establishes = { pred = "Authenticated", args = ["arg:0"] }
 
+[[loader]]
+callee = { import = "./db", name = "db", method = "loadWorkspace" }
+returns_row = { table = "workspaces", key_arg = 0 }
+
 [[sink]]
 callee = { import = "./db", name = "db", method = "query" }
 sql_arg = 0

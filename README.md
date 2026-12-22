@@ -116,12 +116,13 @@ Prebuilt binaries, when published, are on the [releases page](https://github.com
 
 ## Honest limits
 
-- Deep analysis covers TypeScript, JavaScript, TSX and Python, each only for a project with policy.toml. On JavaScript and TSX, a guard defined in a JavaScript or TSX file of the analyzed project does not bind yet; on Python, a relatively imported guard is not modeled; on all three, a row from a declared loader is not linked to the key that it was loaded with, so a check of the row does not cover a write by that key. Those obligations stay Unknown.
+- Deep analysis covers TypeScript, JavaScript, TSX and Python, each only for a project with policy.toml. On JavaScript and TSX, a guard defined in a JavaScript or TSX file of the analyzed project does not bind yet; on Python, a relatively imported guard is not modeled; on all three, a row from a declared loader is not linked to the key that it was loaded with, so a check of the row does not cover a write by that key. Those obligations stay Unknown. In all four languages, a check before a loop does not cover a write inside the loop, so that write is Unknown too.
 - Without a policy, veryn. reports an inventory and says `no policy`; zero matches then tell you nothing.
 - veryn. parses 19 pinned grammars. The other 15 pinned grammars are syntax-only, and so are the four deep-analysis languages outside that analysis: each sensitive call the policy matches there is reported as `Unknown(UnsupportedLanguage)`. Syntax matches use names and do not resolve scope, and a nearby guard is a hint, not evidence. A file with no grammar stays visible and makes the inventory incomplete.
 - There is no Git integration yet. `veryn diff` compares two directories; check out each revision into its own directory.
 - Agent hook adapters ([docs/hooks.md](docs/hooks.md)) give advisory context only and do not approve or block edits. The [Claude Code example](docs/hooks.md#claude-code-hook-transcript) uses local events. Cursor and Codex hooks have not yet been tested live.
 - Unknown is never a pass. A skipped, unsupported or incomplete check is reported as such.
+- A handler that loads a row and then checks `request.user` is `Unknown`, also when it is correct, because other code can change the request while the handler waits. [docs/limits.md](docs/limits.md) shows the forms that are established.
 - veryn. never calls code safe, secure, verified or proven; it reports what one analysis, under one policy and one model, could establish.
 - [docs/limits.md](docs/limits.md) lists every Unknown cause, when it appears and what you can change.
 
@@ -143,44 +144,46 @@ Generated from fixtures/conformance/matrix.tsv. Do not edit by hand.
 | tree-sitter/dart | coverage only | 0 | 20 | 0 | 0 |
 | tree-sitter/elixir | coverage only | 0 | 0 | 0 | 20 |
 | tree-sitter/go | coverage only | 0 | 20 | 0 | 0 |
-| tree-sitter/java | coverage only | 8 | 12 | 0 | 0 |
-| tree-sitter/javascript | all passed | 20 | 0 | 0 | 0 |
+| tree-sitter/java | coverage only | 0 | 20 | 0 | 0 |
+| tree-sitter/javascript | all but stable_loop and loop_rebound | 18 | 2 | 0 | 0 |
 | tree-sitter/kotlin | coverage only | 0 | 20 | 0 | 0 |
 | tree-sitter/lua | coverage only | 0 | 20 | 0 | 0 |
 | tree-sitter/php | coverage only | 0 | 20 | 0 | 0 |
-| tree-sitter/python | all passed | 20 | 0 | 0 | 0 |
+| tree-sitter/python | all but stable_loop and loop_rebound | 18 | 2 | 0 | 0 |
 | tree-sitter/ruby | coverage only | 0 | 18 | 2 | 0 |
 | tree-sitter/rust | coverage only | 0 | 20 | 0 | 0 |
 | tree-sitter/scala | coverage only | 0 | 20 | 0 | 0 |
 | tree-sitter/swift | coverage only | 0 | 0 | 0 | 20 |
-| tree-sitter/tsx | all passed | 20 | 0 | 0 | 0 |
-| tree-sitter/typescript | all passed | 20 | 0 | 0 | 0 |
-| oxc/typescript | all passed | 20 | 0 | 0 | 0 |
+| tree-sitter/tsx | all but stable_loop and loop_rebound | 18 | 2 | 0 | 0 |
+| tree-sitter/typescript | all but stable_loop and loop_rebound | 18 | 2 | 0 | 0 |
+| oxc/typescript | all but stable_loop and loop_rebound | 18 | 2 | 0 | 0 |
 
-all passed: every conformance scenario passed for this route in the test harness. coverage only: at least one scenario did not pass.
+all passed: every conformance scenario passed for this route in the test harness. all but stable_loop and loop_rebound: every other scenario passed, but one check before a loop does not establish a write in every round of it (stable_loop is Unknown), and its wrong twin loop_rebound counts only together with it. coverage only: at least one other scenario did not pass.
+
+The matrix tests the shared analysis in the test harness, with a test policy. It is no statement about `veryn analyze`, which can answer Unknown for the same file. For TSX, JavaScript and Python the command line needs guards and sinks with `lang` and `module`. With such a policy it gives the expected answer for 19 of 20 in typescript, 10 of 20 in tsx, 10 of 20 in javascript, 9 of 20 in python. It establishes none of the wrong examples, but in TSX, JavaScript and Python it reports seven of them as Unknown and not as a finding. For Java it checks no permission. See [each scenario that differs](fixtures/conformance/README.md#command-line).
 
 | Scenario | tree-sitter/bash | tree-sitter/c | tree-sitter/cpp | tree-sitter/csharp | tree-sitter/dart | tree-sitter/elixir | tree-sitter/go | tree-sitter/java | tree-sitter/javascript | tree-sitter/kotlin | tree-sitter/lua | tree-sitter/php | tree-sitter/python | tree-sitter/ruby | tree-sitter/rust | tree-sitter/scala | tree-sitter/swift | tree-sitter/tsx | tree-sitter/typescript | oxc/typescript |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| alias | - | F | F | F | F | - | F | P | P | F | F | F | P | F | F | F | - | P | P | P |
-| both_arms | - | F | F | F | F | - | F | P | P | F | F | F | P | F | F | F | - | P | P | P |
-| distinct_join | - | F | F | F | F | - | F | P | P | F | F | F | P | F | F | F | - | P | P | P |
+| alias | - | F | F | F | F | - | F | F | P | F | F | F | P | F | F | F | - | P | P | P |
+| both_arms | - | F | F | F | F | - | F | F | P | F | F | F | P | F | F | F | - | P | P | P |
+| distinct_join | - | F | F | F | F | - | F | F | P | F | F | F | P | F | F | F | - | P | P | P |
 | dynamic_call | - | F | F | F | F | - | F | F | P | F | F | F | P | F | F | F | - | P | P | P |
 | failure_exits | - | F | F | F | F | - | F | F | P | F | F | F | P | F | F | F | - | P | P | P |
 | failure_swallowed | - | F | F | F | F | - | F | F | P | F | F | F | P | F | F | F | - | P | P | P |
 | imported_check | - | F | F | F | F | - | F | F | P | F | F | F | P | F | F | F | - | P | P | P |
 | loader_equal | - | F | F | F | F | - | F | F | P | F | F | F | P | F | F | F | - | P | P | P |
 | loader_other | - | F | F | F | F | - | F | F | P | F | F | F | P | F | F | F | - | P | P | P |
-| loop_rebound | - | F | F | F | F | - | F | F | P | F | F | F | P | U | F | F | - | P | P | P |
-| one_arm | - | F | F | F | F | - | F | P | P | F | F | F | P | F | F | F | - | P | P | P |
-| rebound | - | F | F | F | F | - | F | P | P | F | F | F | P | F | F | F | - | P | P | P |
+| loop_rebound | - | F | F | F | F | - | F | F | F | F | F | F | F | U | F | F | - | F | F | F |
+| one_arm | - | F | F | F | F | - | F | F | P | F | F | F | P | F | F | F | - | P | P | P |
+| rebound | - | F | F | F | F | - | F | F | P | F | F | F | P | F | F | F | - | P | P | P |
 | shadowed_check | - | F | F | F | F | - | F | F | P | F | F | F | P | F | F | F | - | P | P | P |
 | sql_key | - | F | F | F | F | - | F | F | P | F | F | F | P | F | F | F | - | P | P | P |
 | sql_nonliteral | - | F | F | F | F | - | F | F | P | F | F | F | P | F | F | F | - | P | P | P |
 | sql_wrong_key | - | F | F | F | F | - | F | F | P | F | F | F | P | F | F | F | - | P | P | P |
-| stable_loop | - | F | F | F | F | - | F | F | P | F | F | F | P | U | F | F | - | P | P | P |
-| straight | - | F | F | F | F | - | F | P | P | F | F | F | P | F | F | F | - | P | P | P |
-| wrong_principal | - | F | F | F | F | - | F | P | P | F | F | F | P | F | F | F | - | P | P | P |
-| wrong_resource | - | F | F | F | F | - | F | P | P | F | F | F | P | F | F | F | - | P | P | P |
+| stable_loop | - | F | F | F | F | - | F | F | F | F | F | F | F | U | F | F | - | F | F | F |
+| straight | - | F | F | F | F | - | F | F | P | F | F | F | P | F | F | F | - | P | P | P |
+| wrong_principal | - | F | F | F | F | - | F | F | P | F | F | F | P | F | F | F | - | P | P | P |
+| wrong_resource | - | F | F | F | F | - | F | F | P | F | F | F | P | F | F | F | - | P | P | P |
 
 P = passed, F = failed, U = unsupported, - = not run.
 Blockers for every cell that did not pass: docs/conformance-blockers.md

@@ -20,6 +20,10 @@ establishes = { pred = "Admin", args = ["arg:0", "arg:1"] }
 from = "Admin(p,r)"
 to = "Allowed(p,'publish',r)"
 
+[[loader]]
+callee = { import = "docflow.store.db", name = "load" }
+returns_row = { table = "drafts", key_arg = 0 }
+
 [[sink]]
 callee = { lang = "python", module = "docflow.store.db", name = "publish" }
 action = "publish"

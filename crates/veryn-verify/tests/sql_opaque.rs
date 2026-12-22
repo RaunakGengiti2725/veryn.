@@ -3,7 +3,7 @@
 //! guard on the key does not cover that code, so a proof becomes
 //! `Unknown([UnsupportedSql])`. Candidates and every other result are kept.
 use veryn_core::{
-    evidence::UnknownCause::{UnsupportedConstruct, UnsupportedSql},
+    evidence::UnknownCause::{MayMutation, UnsupportedConstruct, UnsupportedSql},
     id::RepoPath,
     snapshot::{FileEntry, Language, PolicySource, Snapshot},
     task::{
@@ -16,6 +16,12 @@ use veryn_verify::{bind::shared, cold, policy};
 
 const PROOF: TaskState = TaskState::Resolved(EstablishedUnderModel);
 const CANDIDATE: TaskState = TaskState::Resolved(StaticCandidate);
+
+/// The answer for a right statement that a helper of the file runs. Only a check and a
+/// statement that both stand in the handler leave a proof.
+fn in_helper() -> TaskState {
+    TaskState::Unknown(vec![MayMutation])
+}
 
 fn opaque() -> TaskState {
     TaskState::Unknown(vec![UnsupportedSql])
@@ -271,7 +277,9 @@ fn helper_statement_is_not_proven_at_the_caller() {
         let case = |name, guarded| helper_case(Route::Ts, name, varargs, false, guarded);
         assert_eq!(case("owner_secret", true), [opaque()], "{varargs}");
         assert_eq!(case("owner_secret", false), [CANDIDATE], "{varargs}");
-        assert_eq!(case("lower", true), [PROOF], "{varargs}");
+        assert_eq!(case("lower", true), [in_helper()], "{varargs}");
+        let listed = call("SELECT lower($2) FROM profiles WHERE user_id = $1", varargs);
+        check(Route::Ts, "", &format!("{GUARD}{listed}"), PROOF);
     }
 }
 
@@ -280,7 +288,7 @@ fn helper_chain_statement_is_not_proven_at_the_caller() {
     let case = |name, guarded| helper_case(Route::Ts, name, false, true, guarded);
     assert_eq!(case("owner_secret", true), [opaque()]);
     assert_eq!(case("owner_secret", false), [CANDIDATE]);
-    assert_eq!(case("lower", true), [PROOF]);
+    assert_eq!(case("lower", true), [in_helper()]);
 }
 
 #[test]

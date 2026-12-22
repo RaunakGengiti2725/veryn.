@@ -21,13 +21,16 @@ use veryn_verify::interproc::{
 };
 use veryn_verify::{bind::shared, cold, policy};
 
-use super::support::{self, Class, Fixture, Row, cold_scheduled, one, report_bytes, summary_of};
+use super::support::{
+    self, Class, Fixture, Row, assert_refused, assert_stopped, cold_scheduled, one, report_bytes,
+    summary_of,
+};
 use super::{PY_POLICY, TS_POLICY};
 
 fn not_eum(rows: &[Row]) {
     assert!(!rows.is_empty(), "no obligation");
     for row in rows {
-        assert_ne!(row.class, Class::Established, "{row:?}");
+        assert_refused(row);
     }
 }
 
@@ -159,15 +162,16 @@ fn scc_fixture4_goldens() {
                 ),
                 // v1 has no recursion, so in TypeScript C's sink lifts
                 // through the chain run -> B -> C. The hand-inlined twin is
-                // `await requirePublisher(u, w); publish(w);`, which is EUM,
-                // and C's own row is dropped (B is its only caller).
+                // `await requirePublisher(u, w); publish(w);`. Every fact of
+                // the proof is there, the calls of the helpers stop it, and
+                // C's own row is dropped (B is its only caller).
                 1 if lang == "ts" => assert_eq!(
                     rows,
                     [Row {
                         entry: "run".into(),
                         sink: "publish#0".into(),
-                        class: Class::Established,
-                        causes: Default::default(),
+                        class: Class::Unknown,
+                        causes: ["MayMutation".to_owned()].into(),
                     }],
                     "ts v1"
                 ),
@@ -214,7 +218,7 @@ fn scc_mutual_recursion_guard_on_every_path() {
     );
     assert_eq!(summary_of(&ts, "f"), Some(false));
     assert_eq!(summary_of(&ts, "g"), Some(false));
-    assert_eq!(one(&ts).class, Class::Established);
+    assert_stopped(&one(&ts), "MayMutation");
     // Python: `f` calls `g` before `g` is bound, so no component forms and
     // the call stays opaque.
     let py = py!(
@@ -235,7 +239,7 @@ fn scc_recursive_establishment_through_cycle() {
         "async function f(u, w, n) { if (n) { await f(u, w, n.next); } else { await requirePublisher(u, w); } }\nexport async function run(user, doc, n) { await f(user, doc, n); publish(doc); }\n"
     );
     assert_eq!(summary_of(&ts, "f"), Some(false));
-    assert_eq!(one(&ts).class, Class::Established);
+    assert_stopped(&one(&ts), "MayMutation");
     let py = py!(
         "def f(u, w, n):\n    if n:\n        f(u, w, n.next)\n    else:\n        require_publisher(u, w)\n\ndef run(user, doc, n):\n    f(user, doc, n)\n    publish(doc)\n"
     );
@@ -246,7 +250,7 @@ fn scc_recursive_establishment_through_cycle() {
 // ---------------------------------------------------------------- test 4
 
 /// A write to the guarded resource on a cycle path ({g, f2}) defeats the
-/// fact; the same program without the write is EUM. Helper sinks are not
+/// fact; the same program without the write has it. Helper sinks are not
 /// lifted, so the sink is in the caller.
 #[test]
 fn scc_cycle_kill_before_sink() {
@@ -257,7 +261,7 @@ fn scc_cycle_kill_before_sink() {
         "async function f(u, w, n, x) { await requirePublisher(u, w); await g(u, w, n, x); }\nasync function g(u, w, n, x) { if (n) { await f2(u, w, n.next, x); } }\nasync function f2(u, w, n, x) { await g(u, w, n, x); }\nexport async function run(user, doc, n, x) { await f(user, doc, n, x); publish(doc); }\n"
     );
     assert_eq!(summary_of(&control, "g"), Some(false));
-    assert_eq!(one(&control).class, Class::Established);
+    assert_stopped(&one(&control), "MayMutation");
     not_eum(&support::cold(&killed));
 }
 
@@ -341,7 +345,7 @@ fn scc_budget_exceeded_is_unknown() {
     for i in 0..40 {
         assert_eq!(census.get(&format!("h{i}")), Some(&Some(false)), "h{i}");
     }
-    assert_eq!(one(&small).class, Class::Established);
+    assert_stopped(&one(&small), "MayMutation");
 
     let pair = ts!(
         "async function f(u, w, n) { await requirePublisher(u, w); if (n) { await g(u, w, n); } }\nasync function g(u, w, n) { await f(u, w, n.next); }\nexport async function run(user, doc, n) { await f(user, doc, n); publish(doc); }\n"
@@ -420,7 +424,7 @@ fn scc_no_normal_exit_matches_always_throw() {
         assert_eq!(summary_of(looping, "loop"), Some(false));
         let (l, t) = (one(looping), one(throwing));
         assert_eq!((&l.class, &l.causes), (&t.class, &t.causes), "{l:?} {t:?}");
-        assert_ne!(l.class, Class::Established);
+        assert_refused(&l);
     }
 }
 
@@ -509,7 +513,7 @@ fn scc_order_and_run_independence() {
     assert_eq!(support::cold(&forward), support::cold(&reversed));
     assert_eq!(rendering(&forward, 64), rendering(&forward, 64));
     assert_eq!(rendering(&forward, 64), rendering(&reversed, 64));
-    assert_eq!(one(&forward).class, Class::Established);
+    assert_stopped(&one(&forward), "MayMutation");
     let ring_a = rendering(&ring(30, None, true), 64);
     assert_eq!(ring_a, rendering(&ring(30, None, true), 64));
 }

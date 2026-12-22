@@ -3,7 +3,7 @@
 //! and not the new value, so a proof becomes `Unknown([UnsupportedSql])`.
 //! Findings and every other result are kept. Inert inputs.
 use veryn_core::{
-    evidence::UnknownCause::UnsupportedSql,
+    evidence::UnknownCause::{MayMutation, UnsupportedSql},
     id::RepoPath,
     snapshot::{FileEntry, Language, PolicySource, Snapshot},
     task::{
@@ -16,6 +16,12 @@ use veryn_verify::{bind::shared, cold, policy};
 
 const PROOF: TaskState = TaskState::Resolved(EstablishedUnderModel);
 const CANDIDATE: TaskState = TaskState::Resolved(StaticCandidate);
+
+/// The answer for a right statement that a helper of the file runs. Only a check and a
+/// statement that both stand in the handler leave a proof.
+fn in_helper() -> TaskState {
+    TaskState::Unknown(vec![MayMutation])
+}
 
 fn refused() -> TaskState {
     TaskState::Unknown(vec![UnsupportedSql])
@@ -420,7 +426,9 @@ fn moved_row_in_a_helper_is_not_proven_at_the_caller() {
             };
             assert_eq!(case(MOVE, &["id"]), [refused()], "{route:?} {varargs}");
             assert_eq!(case(MOVE, &[]), [CANDIDATE], "{route:?} {varargs}");
-            assert_eq!(case(RENAME, &["id"]), [PROOF], "{route:?} {varargs}");
+            assert_eq!(case(RENAME, &["id"]), [in_helper()], "{route:?} {varargs}");
+            let direct = states(route, POSTGRES, &["id"], RENAME, "id, x", varargs, false);
+            assert_eq!(direct, [PROOF], "{route:?} {varargs}");
         }
     }
 }

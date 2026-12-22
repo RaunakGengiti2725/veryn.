@@ -25,6 +25,7 @@ const AUTH: &str =
 const DB: &str = r#"export async function one(pool: unknown, sql: string, params: unknown[]): Promise<unknown> { return null; }
 export function makeLimits(): any { return null; }
 export function makeCheck(): any { return null; }
+export async function getDoc(id: unknown): Promise<any> { return null; }
 export const db = { async execute(sql: string, params: unknown[]): Promise<unknown> { return null; } };
 "#;
 
@@ -33,6 +34,9 @@ export const db = { async execute(sql: string, params: unknown[]): Promise<unkno
 fn policy(file: &str, closures: u32) -> String {
     let mut text = String::from(
         r#"schema_version = 0
+[[loader]]
+callee = { import = "./db.js", name = "getDoc" }
+returns_row = { table = "docs", key_arg = 0 }
 [[guard]]
 callee = { import = "./auth.js", name = "requireOwner" }
 kind = "async_throws"
@@ -161,15 +165,20 @@ fn never_established(rows: &[(u32, TaskState)]) {
     assert!(rows.iter().all(|(_, s)| *s != EUM), "{rows:?}");
 }
 
-const HEAD: &str = "// Inert synthetic input for static analysis only.\nimport { one, db, makeLimits, makeCheck } from \"./db.js\";\nimport { requireOwner } from \"./auth.js\";\n";
+const HEAD: &str = "// Inert synthetic input for static analysis only.\nimport { one, db, makeLimits, makeCheck, getDoc } from \"./db.js\";\nimport { requireOwner } from \"./auth.js\";\n";
 const SQL: &str = "\"SELECT id FROM docs WHERE id = $1\"";
 
 fn routes(module: &str, handlers: &[&str]) -> String {
+    routes_with("request: any", module, handlers)
+}
+
+/// As [`routes`], but the handlers take `params`.
+fn routes_with(params: &str, module: &str, handlers: &[&str]) -> String {
     let mut text =
         format!("{HEAD}{module}export function registerRoutes(app: any, context: any) {{\n");
     for (i, body) in handlers.iter().enumerate() {
         text.push_str(&format!(
-            "  app.get(\"/{i}\", async (request: any) => {{ {} }});\n",
+            "  app.get(\"/{i}\", async ({params}) => {{ {} }});\n",
             body.replace("SQL", SQL)
         ));
     }
@@ -197,6 +206,16 @@ fn opaque_reads(function: &FunctionIr) -> Vec<(UnsupportedReason, bool)> {
 
 const GUARDED: &str = "await requireOwner(request, request.params.id); await one(context.pool, SQL, [request.params.id]);";
 
+/// The parameters of the handlers that prove: the user, and the key by itself.
+const OWN: &str = "user: any, id: any";
+
+/// A loaded row is checked and read by its key. The statement reads the captured `context`
+/// after the check, and that read must not take the proof away.
+const ROW: &str = "const doc = await getDoc(id); await requireOwner(user, doc); await one(context, SQL, [doc.id]);";
+
+/// As [`ROW`], for the key itself.
+const KEY: &str = "await requireOwner(user, id); await one(context, SQL, [id]);";
+
 /// Passing `request` to an opaque call first makes it escaped, so a later
 /// clobber does reach `request.params.id`.
 const ESCAPE: &str = "await makeCheck(request); ";
@@ -205,11 +224,11 @@ fn escaped(body: &str) -> String {
     format!("{ESCAPE}{body}")
 }
 
-// In the plain shapes `request` never escapes (the guard has no effect), and
-// a clobber or an await bumps only escaped values, so these shapes proved
-// before the captured read stopped clobbering as well. The escaped twins
-// show the change: the captured read no longer adds an UnsupportedConstruct
-// cause, while every other clobber still does.
+// The captured read is between the check and the statement in every shape. In the
+// plain shapes with `request` the checked value is read from an object of the caller
+// again after the wait, which costs the proof (MayMutation). The shapes with a loaded
+// row or with the key as its own parameter prove. The escaped twins show that the
+// captured read adds no UnsupportedConstruct cause, while every other clobber still does.
 
 #[test]
 fn pc_guarded_read_survives_captured_read() {
@@ -222,9 +241,14 @@ fn pc_guarded_read_survives_captured_read() {
         ],
     );
     let report = analyze(&src, 3);
+    // The price: the id is read from the request again after the wait for the check.
     assert_eq!(
         rows(&report),
-        vec![(0, EUM), (1, EUM), (2, unknown(UnknownCause::OpaqueCall)),]
+        vec![
+            (0, unknown(UnknownCause::MayMutation)),
+            (1, unknown(UnknownCause::MayMutation)),
+            (2, unknown(UnknownCause::OpaqueCall)),
+        ]
     );
     // The captured read is an operand-free CapturedRead with a result.
     let lowered = lower(&src);
@@ -233,6 +257,49 @@ fn pc_guarded_read_survives_captured_read() {
         vec![(UnsupportedReason::CapturedRead, true)]
     );
     assert_eq!(opaque_reads(closure_ir(&lowered, 1)), vec![]);
+    // The forms that prove, with the same captured read between check and statement.
+    let src = routes_with(OWN, "", &[ROW, KEY]);
+    assert_eq!(rows(&analyze(&src, 2)), vec![(0, EUM), (1, EUM)]);
+    let lowered = lower(&src);
+    for closure in [0, 1] {
+        assert_eq!(
+            opaque_reads(closure_ir(&lowered, closure)),
+            vec![(UnsupportedReason::CapturedRead, true)]
+        );
+    }
+    // The price: a field of the captured value may run a getter.
+    let field = [ROW, KEY].map(|body| body.replace("one(context,", "one(context.pool,"));
+    let src = routes_with(OWN, "", &[&field[0], &field[1]]);
+    let price = unknown(UnknownCause::MayMutation);
+    assert_eq!(
+        rows(&analyze(&src, 2)),
+        vec![(0, price.clone()), (1, price)]
+    );
+}
+
+/// The harmful twins of [`ROW`] and [`KEY`]: no check, a check of something else, and a
+/// check that comes too late. The captured read hides none of them.
+#[test]
+fn pc_proving_forms_keep_their_harmful_twins() {
+    let row = "const doc = await getDoc(id); ";
+    let bodies = [
+        ROW.replace("await requireOwner(user, doc); ", ""),
+        KEY.replace("await requireOwner(user, id); ", ""),
+        ROW.replace(
+            row,
+            &format!("{row}const other = await getDoc(user.other); "),
+        )
+        .replace("requireOwner(user, doc)", "requireOwner(user, other)"),
+        KEY.replace("requireOwner(user, id)", "requireOwner(user, user.other)"),
+        format!("{row}await one(context, SQL, [doc.id]); await requireOwner(user, doc);"),
+        "await one(context, SQL, [id]); await requireOwner(user, id);".to_owned(),
+    ];
+    let bodies = bodies.each_ref().map(String::as_str);
+    let src = routes_with(OWN, "", &bodies);
+    assert_eq!(
+        rows(&analyze(&src, 6)),
+        (0..6).map(|d| (d, CANDIDATE)).collect::<Vec<_>>()
+    );
 }
 
 #[test]
@@ -257,11 +324,16 @@ fn pc_opaque_call_between_still_clobbers() {
     let body = "await requireOwner(request, request.params.id); await makeCheck(); await one(context.pool, SQL, [request.params.id]);";
     let src = routes("", &[body, &escaped(body)]);
     let report = analyze(&src, 2);
-    // `request` is unescaped in closure 0, so the call cannot reach it.
+    // `request` is unescaped in closure 0, so the call is not known to reach it. The
+    // price: any unknown call between check and statement is MayMutation.
     assert_eq!(
         rows(&report),
-        vec![(0, EUM), (1, unknown(UnknownCause::OpaqueCall))]
+        vec![
+            (0, unknown(UnknownCause::MayMutation)),
+            (1, unknown(UnknownCause::OpaqueCall))
+        ]
     );
+    only_the_statement_between("await makeCheck(); ");
 }
 
 #[test]
@@ -274,7 +346,8 @@ fn pc_global_read_still_clobbers() {
     assert_eq!(
         rows(&report),
         vec![
-            (0, EUM),
+            // The price: an unresolved read may run code.
+            (0, unknown(UnknownCause::MayMutation)),
             (
                 1,
                 TaskState::Unknown(vec![
@@ -292,6 +365,21 @@ fn pc_global_read_still_clobbers() {
             (UnsupportedReason::Expression, true),
             (UnsupportedReason::CapturedRead, true)
         ]
+    );
+    only_the_statement_between("const g = someGlobal; ");
+}
+
+/// `event` between the check and the statement costs [`ROW`] and [`KEY`] their proof, and
+/// behind the statement it costs nothing.
+fn only_the_statement_between(event: &str) {
+    let between = [ROW, KEY].map(|body| body.replace("await one(", &format!("{event}await one(")));
+    let behind = [ROW, KEY].map(|body| format!("{body} {event}"));
+    let src = routes_with(OWN, "", &[&between[0], &between[1], &behind[0], &behind[1]]);
+    let price = unknown(UnknownCause::MayMutation);
+    assert_eq!(
+        rows(&analyze(&src, 4)),
+        vec![(0, price.clone()), (1, price), (2, EUM), (3, EUM)],
+        "{event}"
     );
 }
 

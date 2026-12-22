@@ -51,7 +51,7 @@ const FIXTURES: [&str; 22] = [
 /// statement kinds, styles and policy keys must not move any of them.
 // The 34 fixtures/ts SQL outputs at the merged base 6d8a66b.
 const EXISTING_SQL_OUTPUTS: &str =
-    "b3:aae442da9799fdf973366ea42e1a8ad9116fd211a2d9331db519d1b1f0de26dd";
+    "b3:d1271f35455ea1403e36ddd09b82d2d16fa663397621ae2882762f985fe803c0";
 
 const PROOF: &str = "EstablishedUnderModel";
 const CANDIDATE: &str = "StaticCandidate";

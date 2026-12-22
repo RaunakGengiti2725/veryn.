@@ -138,6 +138,8 @@ A guard states which fact a successful call establishes.
 For `throws`, success means normal return. For `returns_bool`, it means a
 truthy result. The `async_` forms apply after `await`. `returns_checked`
 describes the returned value.
+In this version it gives no proof on TypeScript, TSX, JavaScript or Python, see
+[limits.md](limits.md). Use a guard that throws, and write with the value that you checked.
 
 | Key | Presence | Value |
 | --- | --- | --- |
@@ -226,6 +228,9 @@ context = []
 
 A loader states which table supplies the returned row and which argument
 holds its key.
+Declare every call that loads a row as a `[[loader]]`. A row from any other call, also
+from a pure `[[non_guard]]`, can be an object that other code holds too, so a check
+of it proves nothing. A SQL write by an id that was itself checked is not affected.
 
 | Key | Presence | Value |
 | --- | --- | --- |
@@ -245,12 +250,21 @@ arity = 1
 context = []
 ```
 
+A `[[loader]]` entry says that the function returns a new object at every
+call. veryn. does not check this. If the function can return the same object
+twice, for example from a cache, a change of that object before the check can
+be missed, and a read or write can be reported as established although the
+check saw changed data. The proof does not list this as an assumption of its
+own. It counts as part of `A1-guard-semantics-per-policy`. Declare a function
+as a loader only if it reads the row anew each time.
+
 ## non_guard
 
 A non-guard names a call that establishes no guard fact.
 By default, `pure = false` means the call may change the guarded value.
 See `MayMutation` in [analysis limits](limits.md).
 Set `pure` to true only if the call does not mutate the guarded value.
+Do not use it for a call that loads the row: declare that call as a [`[[loader]]`](#loader).
 
 | Key | Presence | Value |
 | --- | --- | --- |
@@ -360,11 +374,11 @@ veryn does not know, a query in a helper or a value that may have changed keeps 
 answer it has without the declarations. If the policy declares any `[[loader]]`,
 there is no such proof. The proof lists the assumption `A9-declared-row-owner`.
 
-Read the id once into a name at the start, as in `const id = request.user.id`, and use
-the name in every query. If other code was given the request in between, for example
-`log(request)`, the result is Unknown also with the name. After an awaited query that
-was given `request.user.id`, veryn counts the path as changed, so a second query that
-reads it again is not proved.
+Only a read with no call and no other query before it is proved. Read the id into a name
+at the start, as in `const id = request.user.id`, and make the read directly after it. A
+second query with the same name is Unknown with `MayMutation`, and so is a read after a
+call such as `tick()`. If other code was given the request before, for example
+`log(request)`, the result is Unknown too.
 
 ## Possible sinks
 

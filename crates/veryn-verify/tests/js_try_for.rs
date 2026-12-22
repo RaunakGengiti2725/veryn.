@@ -14,7 +14,7 @@ use veryn_lang::universal::Grammar;
 use veryn_verify::{bind::shared, cold, policy};
 
 const HEADER: &str =
-    "import { requirePublisher } from \"./auth\";\nimport { publish } from \"./store\";\n";
+    "import { requirePublisher } from \"./auth\";\nimport { loadDoc, publish } from \"./store\";\n";
 
 fn file(g: Grammar) -> &'static str {
     match g {
@@ -41,6 +41,9 @@ to = "Allowed(p,'publish',r)"
 callee = {{ import = "./store", name = "publish" }}
 action = "publish"
 resource = "arg:0"
+[[loader]]
+callee = {{ import = "./store", name = "loadDoc" }}
+returns_row = {{ table = "docs", key_arg = 0 }}
 "#,
         file(g)
     )
@@ -113,12 +116,37 @@ fn unknown(causes: &[UnknownCause]) -> TaskState {
     TaskState::Unknown(causes.to_vec())
 }
 
+/// The same handler, and `doc` is the row that a declared loader returns for a key. The parameter
+/// `doc` goes whole to a sink with an action, so nothing says that it is the object that the
+/// action changes, and a row that needs a proof loads it.
+fn loaded(body: &str) -> String {
+    let (head, rest) = body.split_once(") {\n").unwrap();
+    let start = "export function f(user, doc";
+    assert!(head.starts_with(start), "{body}");
+    let head = head.replace(start, "export async function f(user, key");
+    format!("{head}) {{\n  const doc = await loadDoc(key);\n{rest}")
+}
+
+/// A correct row: a proof if `doc` is loaded, and Unknown for one reason if it is a parameter.
+#[track_caller]
+fn proves(body: &str) {
+    assert_eq!(twin(&loaded(body)), [EUM], "{body}");
+    assert_eq!(
+        twin(body),
+        [unknown(&[UnknownCause::UnboundResource])],
+        "{body}"
+    );
+}
+
 const GUARD_THEN_SINK: &str = "export function f(user, doc) {\n  try {\n    requirePublisher(user, doc);\n  } catch (e) {\n    throw e;\n  }\n  publish(doc);\n}\n";
 const SWALLOWED: &str = "export function f(user, doc) {\n  try {\n    requirePublisher(user, doc);\n  } catch {\n    log(doc);\n  }\n  publish(doc);\n}\n";
 const GUARD_IN_FINALLY: &str = "export function f(user, doc) {\n  try {\n    prepare(doc);\n  } finally {\n    requirePublisher(user, doc);\n  }\n  publish(doc);\n}\n";
 const SINK_IN_FINALLY: &str = "export function f(user, doc) {\n  try {\n    requirePublisher(user, doc);\n  } finally {\n    publish(doc);\n  }\n}\n";
 const GUARD_IN_LOOP: &str = "export function f(user, doc, channels) {\n  for (const channel of channels) {\n    requirePublisher(user, doc);\n  }\n  publish(doc);\n}\n";
 const GUARD_BEFORE_LOOP: &str = "export function f(user, doc, channels) {\n  requirePublisher(user, doc);\n  for (const channel of channels) {\n    publish(doc);\n  }\n}\n";
+const GUARD_IN_LOOP_BODY: &str = "export function f(user, doc, channels) {\n  for (const channel of channels) {\n    requirePublisher(user, doc);\n    publish(doc);\n  }\n}\n";
+const LOAD_IN_LOOP_BODY: &str = "export async function f(user, keys) {\n  for (const key of keys) {\n    const doc = await loadDoc(key);\n    requirePublisher(user, doc);\n    publish(doc);\n  }\n}\n";
+const GUARD_AFTER_FINALLY: &str = "export function f(user, doc) {\n  try {\n    prepare(1);\n  } finally {\n  }\n  requirePublisher(user, doc);\n  publish(doc);\n}\n";
 const LOOP_REASSIGN: &str = "export function f(user, doc, queue) {\n  requirePublisher(user, doc);\n  for (const item of queue) {\n    doc = item;\n    publish(doc);\n  }\n}\n";
 const STRAIGHT: &str =
     "export function f(user, doc) {\n  requirePublisher(user, doc);\n  publish(doc);\n}\n";
@@ -128,7 +156,7 @@ const SWALLOWED_EMPTY: &str = "export function f(user, doc) {\n  try {\n    requ
 
 #[test]
 fn js_try_guard_then_sink_matches_ts() {
-    assert_eq!(twin(GUARD_THEN_SINK), [EUM]);
+    proves(GUARD_THEN_SINK);
 }
 
 #[test]
@@ -146,15 +174,21 @@ fn js_swallowed_failure_never_proves() {
 #[test]
 fn js_finally_paths_match_ts() {
     use veryn_core::task::ResolvedClass::StaticCandidate;
-    // The finalizer runs on every path, so the guard precedes the sink. The call in the `try`
-    // was given the row before that guard, so the guard may be about a changed row.
-    assert_eq!(
-        twin(GUARD_IN_FINALLY),
-        [unknown(&[UnknownCause::ContextUnsupported])]
-    );
+    // The finalizer runs on every path, so the guard precedes the sink. The way from a guard
+    // in a finalizer to the sink is not followed, see `perm::straight`, whatever the `try` does.
+    // The same guard behind the finalizer proves.
     let quiet = GUARD_IN_FINALLY.replace("prepare(doc)", "prepare(1)");
     assert_ne!(quiet, GUARD_IN_FINALLY);
-    assert_eq!(twin(&quiet), [EUM]);
+    for body in [GUARD_IN_FINALLY, &quiet] {
+        for body in [body.to_owned(), loaded(body)] {
+            assert_eq!(
+                twin(&body),
+                [unknown(&[UnknownCause::MayMutation])],
+                "{body}"
+            );
+        }
+    }
+    proves(GUARD_AFTER_FINALLY);
     // The finalizer also runs when the guard throws: the sink is unguarded.
     assert_eq!(
         twin(SINK_IN_FINALLY),
@@ -171,7 +205,26 @@ fn js_loop_guard_does_not_cover_after_loop() {
 
 #[test]
 fn js_loop_guard_before_loop_covers_body_sink() {
-    assert_eq!(twin(GUARD_BEFORE_LOOP), [EUM]);
+    // The guard covers the sink, but a loop stands between them, and the step to the next
+    // element runs code of the collection. With the guard in the body nothing stands between, but see below.
+    for body in [GUARD_BEFORE_LOOP.to_owned(), loaded(GUARD_BEFORE_LOOP)] {
+        assert_eq!(
+            twin(&body),
+            [unknown(&[UnknownCause::MayMutation])],
+            "{body}"
+        );
+    }
+    // The sink of one round is given the row that the next round checks. A row that each round
+    // loads is another one.
+    assert_eq!(
+        twin(&loaded(GUARD_IN_LOOP_BODY)),
+        [unknown(&[UnknownCause::MayMutation])]
+    );
+    assert_eq!(
+        twin(GUARD_IN_LOOP_BODY),
+        [unknown(&[UnknownCause::UnboundResource])]
+    );
+    assert_eq!(twin(LOAD_IN_LOOP_BODY), [EUM]);
 }
 
 #[test]
@@ -185,7 +238,7 @@ fn js_loop_reassignment_invalidates() {
 #[test]
 fn js_export_entry_matches_ts() {
     // The entry is matched through the ES export table.
-    assert_eq!(twin(STRAIGHT), [EUM]);
+    proves(STRAIGHT);
     // CommonJS is not an export model: the entry is not matched and the
     // obligation stays Unknown, never a proof.
     assert_eq!(
@@ -199,6 +252,20 @@ fn js_export_entry_matches_ts() {
 
 #[test]
 fn js_rows_never_prove_where_ts_does_not() {
+    let loads = [
+        GUARD_THEN_SINK,
+        GUARD_AFTER_FINALLY,
+        GUARD_IN_LOOP_BODY,
+        STRAIGHT,
+        SWALLOWED,
+        SWALLOWED_EMPTY,
+        GUARD_IN_FINALLY,
+        SINK_IN_FINALLY,
+        GUARD_IN_LOOP,
+        GUARD_BEFORE_LOOP,
+        LOOP_REASSIGN,
+    ]
+    .map(loaded);
     let rows = [
         GUARD_THEN_SINK,
         SWALLOWED,
@@ -212,7 +279,7 @@ fn js_rows_never_prove_where_ts_does_not() {
         COMMONJS,
     ];
     let mut non_proofs = 0;
-    for body in rows {
+    for body in rows.into_iter().chain(loads.iter().map(String::as_str)) {
         let js = run(Grammar::Javascript, body);
         let ts = run(Grammar::Typescript, body);
         let ts_proves = ts.0.iter().any(|(s, _, _)| *s == EUM);
@@ -222,6 +289,6 @@ fn js_rows_never_prove_where_ts_does_not() {
         }
         assert_eq!(js, ts, "{body}");
     }
-    // One of them is `GUARD_IN_FINALLY`, see `js_finally_paths_match_ts`.
-    assert_eq!(non_proofs, 7);
+    // All ten rows with `doc` as a parameter, and eight of the eleven that load it.
+    assert_eq!(non_proofs, 18);
 }

@@ -1,7 +1,10 @@
 //! A call may throw a closure, and the handler may give what it caught to a trusted call.
 //! What the closure changes is then changed after the check, so no proof may survive it.
-//! Every harmful row has a twin of the same shape that throws nothing harmful and stays a
-//! proof, unless a step before the check costs it, see `changes_first`. All sources are inert synthetic text analyzed in memory.
+//! Every harmful row has a twin of the same shape that throws nothing harmful. The row is a
+//! parameter, and other code runs or may have run, so the twin is Unknown too, but for another
+//! cause: `MayMutation` alone, where the harmful row has `OpaqueCall` or `UnsupportedConstruct`.
+//! Many twins still prove if the handler loads the row and logs before the check, see `PROVES`.
+//! All sources are inert synthetic text analyzed in memory.
 
 use veryn_core::{
     evidence::UnknownCause,
@@ -119,13 +122,73 @@ establishes = {{ pred = "Admin", args = ["arg:0", "arg:1"] }}
     states
 }
 
-fn script(file: &str, helpers: &str, body: &str) -> Vec<TaskState> {
-    let source = format!(
-        "import {{ admin, adminLater }} from \"authlib\";\nimport {{ query, calc, fetch }} from \"dblib\";\n\
-         import {{ mystery, Mystery, cache }} from \"helpers\";\n{helpers}\n\
-         export async function run(u, id, ws, other, flag, v) {{\n{body}\n}}\n"
-    );
-    states(file, &source)
+/// The answers for one program in two forms.
+struct Answers {
+    /// The row is a parameter, and the body is the one of the test.
+    given: Vec<TaskState>,
+    /// The handler loads the row first, and a log directly behind the check moves in front of it.
+    loaded: Vec<TaskState>,
+}
+
+impl std::ops::Deref for Answers {
+    type Target = [TaskState];
+    fn deref(&self) -> &[TaskState] {
+        &self.given
+    }
+}
+
+/// The body of a script with each log that stands directly behind a check in front of it.
+fn log_first(body: &str) -> String {
+    let mut out = String::new();
+    let mut rest = body;
+    while let Some(at) = rest.find(r#" query("INSERT"#) {
+        let (before, from) = rest.split_at(at);
+        let (log, after) = from.split_at(from.find(");").map_or(from.len(), |end| end + 2));
+        let check = ["admin(u, ws);", "admin(u, r);"]
+            .into_iter()
+            .find(|check| before.ends_with(check));
+        if let Some(check) = check {
+            let head = &before[..before.len() - check.len()];
+            out += &format!("{head}{} {check}", log.trim_start());
+        } else {
+            out += before;
+            out += log;
+        }
+        rest = after;
+    }
+    out + rest
+}
+
+/// The same for the lines of a Python body.
+fn log_first_lines(body: &[String]) -> Vec<String> {
+    let mut lines = body.to_vec();
+    let indent = |line: &str| line.len() - line.trim_start().len();
+    for i in 1..lines.len() {
+        let (check, log) = (&lines[i - 1], &lines[i]);
+        if ["admin(u, ws)", "admin(u, r)"].contains(&check.trim_start())
+            && log.trim_start().starts_with(r#"query("INSERT"#)
+            && indent(check) == indent(log)
+        {
+            lines.swap(i - 1, i);
+        }
+    }
+    lines
+}
+
+fn script(file: &str, helpers: &str, body: &str) -> Answers {
+    let answers = |row: &str, body: &str| {
+        let source = format!(
+            "import {{ admin, adminLater }} from \"authlib\";\nimport {{ query, calc, fetch }} from \"dblib\";\n\
+             import {{ mystery, Mystery, cache }} from \"helpers\";\n{helpers}\n\
+             export async function run(u, id, {row}, other, flag, v) {{\n{body}\n}}\n"
+        );
+        states(file, &source)
+    };
+    let moved = format!("const ws = await fetch(key);\n{}", log_first(body));
+    Answers {
+        given: answers("ws", body),
+        loaded: answers("key", &moved),
+    }
 }
 
 /// Lines of Python, four spaces deeper.
@@ -133,14 +196,21 @@ fn deeper(lines: &[String]) -> Vec<String> {
     lines.iter().map(|line| format!("    {line}")).collect()
 }
 
-fn python(helpers: &str, body: &[String]) -> Vec<TaskState> {
-    let source = format!(
-        "from authlib import admin\nfrom dblib import query, calc, fetch\n\
-         from helpers import mystery, Mystery, Other\n{helpers}\n\
-         async def run(u, id, ws, other, flag, v):\n{}\n",
-        deeper(body).join("\n")
-    );
-    states("src/a.py", &source)
+fn python(helpers: &str, body: &[String]) -> Answers {
+    let answers = |row: &str, body: &[String]| {
+        let source = format!(
+            "from authlib import admin\nfrom dblib import query, calc, fetch\n\
+             from helpers import mystery, Mystery, Other\n{helpers}\n\
+             async def run(u, id, {row}, other, flag, v):\n{}\n",
+            deeper(body).join("\n")
+        );
+        states("src/a.py", &source)
+    };
+    let load = vec!["ws = await fetch(key)".to_owned()];
+    Answers {
+        given: answers("ws", body),
+        loaded: answers("key", &[load, log_first_lines(body)].concat()),
+    }
 }
 
 /// The policy of these tests names `calc` and `fetch` for TypeScript only. In the other
@@ -339,11 +409,14 @@ const LOST: &[(&str, &str)] = &[
 
 /// Correct rows whose proof is the price of a step before the check that [`changes_first`] does not
 /// name: the row, or an object that may be the row, is stored, written or given away there by
-/// another name or in a helper. The result of unknown code, a global and an object of the caller
-/// that other code holds may all be the row.
+/// another name or in a helper, or the row or a part of it is given to a call that is also given the
+/// caught value. The result of unknown code, a global and an object of the caller that other code
+/// holds may all be the row.
 const PRICED: &[&str] = &[
     " try { mystery(1); } catch (e) { cache.f = e; } admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], 1); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]);",
     " try { mystery(1); } catch (e) { put(other, e); } admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], 1); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]);",
+    " try { mystery(1); } catch (e) { query(\"INSERT INTO log(x) VALUES ($1)\", [1], e, ws); } admin(u, ws); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]);",
+    " try { mystery(1); } catch (e) { query(\"INSERT INTO log(x) VALUES ($1)\", [1], { m: e, w: ws }); admin(u, ws); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]); } ",
     " try { mystery(1); } catch (e) { ws.err = e; } admin(u, ws); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]);",
     "async function later(o) { throw () => { mystery(o); }; }\n try { await later(ws); } catch (e) {} admin(u, ws); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]);",
     "async function load(i) { const r = await fetch(i); mystery(r); return r; }\nconst r = await load(id); try { calc(1); } catch (e) { admin(u, r); query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, r.id]); }",
@@ -367,6 +440,7 @@ const PRICED: &[&str] = &[
     "query(\"INSERT INTO log(x) VALUES ($1)\", [1], { a: other }); try { mystery(1); } catch (e) { other.f = e; } admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], 1); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]);",
     "src/a.js const box = [1]; mystery(box); try { mystery(1); } catch (e) { query(\"INSERT INTO log(x) VALUES ($1)\", [1], [e, box]); admin(u, ws); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]); } ",
     "src/a.js try { mystery(1); } catch (e) { query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); } try { calc(1); return; } catch {} admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], 1); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]);",
+    "src/a.ts  try { mystery(1); } catch (e) { query(\"INSERT INTO log(x) VALUES ($1)\", [1], [e, ws]); admin(u, ws); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]); } ",
     "src/a.ts \ncache.ws = 1; try { mystery(1); } catch (e) { admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]); }",
     "src/a.ts \ncache.ws = 1; try { mystery(1); } catch (e) { query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); } admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], 1); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]);",
     "src/a.ts \nconst box = mystery(1); box.part.ws = 1; try { mystery(1); } catch (e) { admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]); }",
@@ -375,6 +449,8 @@ const PRICED: &[&str] = &[
     "src/a.ts \nconst box = mystery(1); box.ws = 1; try { await box; } catch (e) { query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); } admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], 1); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]);",
     "src/a.ts \nconst box = mystery(1); box.ws = 1; try { mystery(1); } catch (e) { admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]); }",
     "src/a.ts \nconst box = mystery(1); box.ws = 1; try { mystery(1); } catch (e) { query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); } admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], 1); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]);",
+    "src/a.ts \nmystery(1); try { await calc(ws.ready); } catch (e) { admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]); }",
+    "src/a.ts \nmystery(1); try { await calc(ws.ready); } catch (e) { query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); } admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], 1); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]);",
     "src/a.ts const box = [1]; mystery(box); try { mystery(1); } catch (e) { query(\"INSERT INTO log(x) VALUES ($1)\", [1], [e, box]); admin(u, ws); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]); } ",
     "src/a.ts function pick(o, f) { if (f) { throw o.err; } return o.id; }\nfunction outer(o, f) { pick(o, f); }\ntry { mystery(1); } catch (e) {} outer(ws, flag); admin(u, ws); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]);",
     "src/a.ts function same(o) { return o; }\nfunction fail(o) { throw same(o); }\ntry { try { mystery(1); } catch (e) { if (flag) { fail(ws); } } } catch (a) { admin(u, ws); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]); }",
@@ -453,8 +529,243 @@ const HANDLED: &[(&str, &[UnknownCause])] = &[
     ),
 ];
 
+/// Correct rows whose causes are not `MayMutation` alone. Rows with three arguments in the check
+/// have `GuardActionMismatch`, because the third one may name an action, and the call that is
+/// given the user or the caught value adds the others. In the last four a call between two checks
+/// is given a field of a parameter.
+#[rustfmt::skip]
+const OTHER_CAUSE: &[(&str, &[UnknownCause])] = &[
+    ("\nbox = 1\ntry:\n    mystery(1)\nexcept Exception as e:\n    box = [e]\n    mystery(box)\nadmin(u, ws, box)\nquery(\"UPDATE t SET x = %s WHERE id = %s\", [v, ws.id])", &[UnknownCause::GuardActionMismatch, UnknownCause::OpaqueCall]),
+    ("\ntry:\n    mystery(1)\nexcept Exception as e:\n    mystery([[u]])\nadmin(u, ws, other)\nquery(\"INSERT INTO log(x) VALUES (%s)\", [1], 1)\nquery(\"UPDATE t SET x = %s WHERE id = %s\", [v, ws.id])", &[UnknownCause::GuardActionMismatch, UnknownCause::OpaqueCall]),
+    ("\ntry:\n    mystery(1)\nexcept Exception as e:\n    mystery([[u]])\nadmin(u, ws, other)\nquery(\"UPDATE t SET x = %s WHERE id = %s\", [v, ws.id])", &[UnknownCause::GuardActionMismatch, UnknownCause::OpaqueCall]),
+    ("\ntry:\n    mystery(1)\nexcept Exception as e:\n    mystery([ws])\nadmin(u, ws, other)\nquery(\"INSERT INTO log(x) VALUES (%s)\", [1], 1)\nquery(\"UPDATE t SET x = %s WHERE id = %s\", [v, ws.id])", &[UnknownCause::GuardActionMismatch, UnknownCause::OpaqueCall]),
+    ("\ntry:\n    mystery(1)\nexcept Exception as e:\n    mystery([ws])\nadmin(u, ws, other)\nquery(\"UPDATE t SET x = %s WHERE id = %s\", [v, ws.id])", &[UnknownCause::GuardActionMismatch, UnknownCause::OpaqueCall]),
+    ("\ntry:\n    mystery(1)\nexcept Exception as e:\n    mystery(e, [1])\nadmin(u, ws, other)\nquery(\"UPDATE t SET x = %s WHERE id = %s\", [v, ws.id])", &[UnknownCause::GuardActionMismatch, UnknownCause::OpaqueCall]),
+    ("\ntry:\n    mystery(1)\nexcept Exception as e:\n    mystery(e, [[u]])\nadmin(u, ws, other)\nquery(\"UPDATE t SET x = %s WHERE id = %s\", [v, ws.id])", &[UnknownCause::GuardActionMismatch, UnknownCause::OpaqueCall]),
+    ("\ntry:\n    mystery(1)\nexcept Exception as e:\n    mystery(e, [ws])\nadmin(u, ws, other)\nquery(\"UPDATE t SET x = %s WHERE id = %s\", [v, ws.id])", &[UnknownCause::GuardActionMismatch, UnknownCause::OpaqueCall]),
+    ("\ntry:\n    mystery(1)\nexcept Exception as e:\n    mystery(e, \"x\")\nadmin(u, ws, other)\nquery(\"UPDATE t SET x = %s WHERE id = %s\", [v, ws.id])", &[UnknownCause::GuardActionMismatch, UnknownCause::OpaqueCall]),
+    ("\ntry:\n    mystery(1)\nexcept Exception as e:\n    mystery(e, other)\nadmin(u, ws, other)\nquery(\"UPDATE t SET x = %s WHERE id = %s\", [v, ws.id])", &[UnknownCause::GuardActionMismatch, UnknownCause::OpaqueCall]),
+    ("\ntry:\n    mystery(1)\nexcept Exception as e:\n    mystery(e, u)\nadmin(u, ws, other)\nquery(\"UPDATE t SET x = %s WHERE id = %s\", [v, ws.id])", &[UnknownCause::GuardActionMismatch, UnknownCause::OpaqueCall]),
+    ("\ntry:\n    mystery(1)\nexcept Exception as e:\n    mystery(e, ws)\nadmin(u, ws, other)\nquery(\"UPDATE t SET x = %s WHERE id = %s\", [v, ws.id])", &[UnknownCause::GuardActionMismatch, UnknownCause::OpaqueCall]),
+    ("\ntry:\n    mystery(1)\nexcept Exception as e:\n    mystery(e, ws.id)\nadmin(u, ws, other)\nquery(\"UPDATE t SET x = %s WHERE id = %s\", [v, ws.id])", &[UnknownCause::GuardActionMismatch, UnknownCause::OpaqueCall]),
+    ("\ntry:\n    mystery(1)\nexcept Exception as e:\n    mystery(other)\nadmin(u, ws, other)\nquery(\"INSERT INTO log(x) VALUES (%s)\", [1], 1)\nquery(\"UPDATE t SET x = %s WHERE id = %s\", [v, ws.id])", &[UnknownCause::GuardActionMismatch, UnknownCause::OpaqueCall]),
+    ("\ntry:\n    mystery(1)\nexcept Exception as e:\n    mystery(other)\nadmin(u, ws, other)\nquery(\"UPDATE t SET x = %s WHERE id = %s\", [v, ws.id])", &[UnknownCause::GuardActionMismatch, UnknownCause::OpaqueCall]),
+    ("\ntry:\n    mystery(1)\nexcept Exception as e:\n    mystery(u)\nadmin(u, ws, other)\nquery(\"INSERT INTO log(x) VALUES (%s)\", [1], 1)\nquery(\"UPDATE t SET x = %s WHERE id = %s\", [v, ws.id])", &[UnknownCause::GuardActionMismatch, UnknownCause::OpaqueCall]),
+    ("\ntry:\n    mystery(1)\nexcept Exception as e:\n    mystery(u)\nadmin(u, ws, other)\nquery(\"UPDATE t SET x = %s WHERE id = %s\", [v, ws.id])", &[UnknownCause::GuardActionMismatch, UnknownCause::OpaqueCall]),
+    ("\ntry:\n    mystery(1)\nexcept Exception as e:\n    mystery(ws)\nadmin(u, ws, other)\nquery(\"INSERT INTO log(x) VALUES (%s)\", [1], 1)\nquery(\"UPDATE t SET x = %s WHERE id = %s\", [v, ws.id])", &[UnknownCause::GuardActionMismatch, UnknownCause::OpaqueCall]),
+    ("\ntry:\n    mystery(1)\nexcept Exception as e:\n    mystery(ws)\nadmin(u, ws, other)\nquery(\"UPDATE t SET x = %s WHERE id = %s\", [v, ws.id])", &[UnknownCause::GuardActionMismatch, UnknownCause::OpaqueCall]),
+    ("\ntry:\n    mystery(1)\nexcept Exception as e:\n    mystery(ws.id)\nadmin(u, ws, other)\nquery(\"INSERT INTO log(x) VALUES (%s)\", [1], 1)\nquery(\"UPDATE t SET x = %s WHERE id = %s\", [v, ws.id])", &[UnknownCause::GuardActionMismatch, UnknownCause::OpaqueCall]),
+    ("\ntry:\n    mystery(1)\nexcept Exception as e:\n    mystery(ws.id)\nadmin(u, ws, other)\nquery(\"UPDATE t SET x = %s WHERE id = %s\", [v, ws.id])", &[UnknownCause::GuardActionMismatch, UnknownCause::OpaqueCall]),
+    ("\ntry:\n    mystery(ws)\nexcept Exception as e:\n    mystery([1])\nadmin(u, ws, other)\nquery(\"UPDATE t SET x = %s WHERE id = %s\", [v, ws.id])", &[UnknownCause::GuardActionMismatch, UnknownCause::OpaqueCall, UnknownCause::UnsupportedConstruct]),
+    ("\ntry:\n    mystery(ws)\nexcept Exception as e:\n    mystery(\"x\")\nadmin(u, ws, other)\nquery(\"UPDATE t SET x = %s WHERE id = %s\", [v, ws.id])", &[UnknownCause::GuardActionMismatch, UnknownCause::OpaqueCall, UnknownCause::UnsupportedConstruct]),
+    ("\ntry:\n    mystery(ws)\nexcept Exception as e:\n    mystery(e, \"x\")\nadmin(u, ws, other)\nquery(\"UPDATE t SET x = %s WHERE id = %s\", [v, ws.id])", &[UnknownCause::GuardActionMismatch, UnknownCause::OpaqueCall, UnknownCause::UnsupportedConstruct]),
+    ("\ntry:\n    mystery(ws)\nexcept Exception as e:\n    query(\"INSERT INTO log(x) VALUES (%s)\", [1], [1])\nadmin(u, ws, other)\nquery(\"UPDATE t SET x = %s WHERE id = %s\", [v, ws.id])", &[UnknownCause::GuardActionMismatch, UnknownCause::OpaqueCall, UnknownCause::UnsupportedConstruct]),
+    ("\ntry:\n    mystery(ws)\nexcept Exception as e:\n    query(\"INSERT INTO log(x) VALUES (%s)\", [1], \"x\")\nadmin(u, ws, other)\nquery(\"UPDATE t SET x = %s WHERE id = %s\", [v, ws.id])", &[UnknownCause::GuardActionMismatch, UnknownCause::OpaqueCall, UnknownCause::UnsupportedConstruct]),
+    ("\ntry:\n    mystery(ws)\nexcept Exception as e:\n    query(\"INSERT INTO log(x) VALUES (%s)\", [1], e, \"x\")\nadmin(u, ws, other)\nquery(\"UPDATE t SET x = %s WHERE id = %s\", [v, ws.id])", &[UnknownCause::GuardActionMismatch, UnknownCause::OpaqueCall, UnknownCause::UnsupportedConstruct]),
+    ("admin(u, ws)\nquery(\"INSERT INTO log(x) VALUES (%s)\", [1], other.f)\nadmin(u, ws)\nquery(\"UPDATE t SET x = %s WHERE id = %s\", [v, ws.id])", &[UnknownCause::UnboundResource]),
+    ("src/a.js admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], other.f); admin(u, ws); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]);", &[UnknownCause::UnboundResource]),
+    ("src/a.ts admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], other.f); admin(u, ws); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]);", &[UnknownCause::UnboundResource]),
+    ("src/a.tsx admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], other.f); admin(u, ws); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]);", &[UnknownCause::UnboundResource]),
+];
+
+/// Correct rows that are proofs in the loaded form of [`Answers`]. All other rows are not.
+#[rustfmt::skip]
+const PROVES: &[&str] = &[
+    " try { mystery(1); } catch (e) { const r = query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); const q = query(\"INSERT INTO log(x) VALUES ($1)\", [1], r); } admin(u, ws); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]);",
+    " try { mystery(1); } catch (e) { query(\"INSERT INTO log(x) VALUES ($1)\", [1], [ws.id], e); } admin(u, ws); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]);",
+    " try { mystery(1); } catch (e) { query(\"INSERT INTO log(x) VALUES ($1)\", [1], \"text\", e); } admin(u, ws); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]);",
+    " try { mystery(1); } catch (e) { query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); calc(1); } admin(u, ws); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]);",
+    " try { mystery(1); } catch (e) { query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); } admin(u, ws); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]);",
+    " try { mystery(1); } catch (e) { query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); } admin(u, ws); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]);",
+    " try { mystery(1); } catch (e) { query(\"INSERT INTO log(x) VALUES ($1)\", [1], { m: e }); } admin(u, ws); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]);",
+    " try { new Mystery(1); } catch (e) { admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]); }",
+    " try { new Mystery(1); } catch (e) { query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); } admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], 1); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]);",
+    " try { pass(1); } catch (e) { admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]); }",
+    " try { pass(1); } catch (e) { query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); } admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], 1); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]);",
+    "\ndef show(x):\n    return x\nf = show\nf(other)\nadmin(u, ws)\nquery(\"INSERT INTO log(x) VALUES (%s)\", [1], other)\nquery(\"UPDATE t SET x = %s WHERE id = %s\", [v, ws.id])",
+    "\ndef show(x):\n    return x\nquery(\"INSERT INTO log(x) VALUES (%s)\", [1], [show, other])\nadmin(u, ws)\nquery(\"INSERT INTO log(x) VALUES (%s)\", [1], other)\nquery(\"UPDATE t SET x = %s WHERE id = %s\", [v, ws.id])",
+    "\ndef show(x):\n    return x\nshow(other)\nadmin(u, ws)\nquery(\"INSERT INTO log(x) VALUES (%s)\", [1], other)\nquery(\"UPDATE t SET x = %s WHERE id = %s\", [v, ws.id])",
+    "admin(u, ws)\nquery(\"INSERT INTO log(x) VALUES (%s)\", [1], 1)\nquery(\"UPDATE t SET x = %s WHERE id = %s\", [v, ws.id])",
+    "admin(u, ws)\nquery(\"INSERT INTO log(x) VALUES (%s)\", [1], other)\nquery(\"UPDATE t SET x = %s WHERE id = %s\", [v, ws.id])",
+    "admin(u, ws)\nquery(\"INSERT INTO log(x) VALUES (%s)\", [1], other.f)\nadmin(u, ws)\nquery(\"UPDATE t SET x = %s WHERE id = %s\", [v, ws.id])",
+    "admin(u, ws)\nquery(\"INSERT INTO log(x) VALUES (%s)\", [1], other.f)\nquery(\"UPDATE t SET x = %s WHERE id = %s\", [v, ws.id])",
+    "async function later(o) { throw () => 1; }\n try { await later(ws); } catch (e) { admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]); }",
+    "async function later(o) { throw () => 1; }\n try { await later(ws); } catch (e) { query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); } admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], 1); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]);",
+    "async function later(o) { throw () => 1; }\n try { await later(ws); } catch (e) { query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); } admin(u, ws); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]);",
+    "async function later(o) { throw () => 1; }\n try { await later(ws); } catch (e) {} admin(u, ws); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]);",
+    "async function later(o) { throw 1; }\nconst b = { p: later(ws) }; try { await b.p; } catch (e) { admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]); }",
+    "async function later(o) { throw 1; }\nconst l = [later(ws)]; try { await l[0]; } catch (e) { admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]); }",
+    "async function later(o) { throw 1; }\nconst p = flag ? later(ws) : later(1); try { await p; } catch (e) { admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]); }",
+    "async function later(o) { throw 1; }\nconst p = later(ws); try { await calc(1); await p; } catch (e) { admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]); }",
+    "async function later(o) { throw 1; }\nconst p = later(ws); try { await p; } catch (e) { admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]); }",
+    "async function one(i) { return fetch(i); }\nmystery(1); try { await one(id); } catch (e) { admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]); }",
+    "async function one(i) { return fetch(i); }\nmystery(1); try { await one(id); } catch (e) { query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); } admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], 1); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]);",
+    "const box = { a: 1 }; try { mystery(1); } catch (e) { query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); admin(u, ws); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]); } ",
+    "const box = { a: 1 }; try { mystery(1); } catch (e) { query(\"INSERT INTO log(x) VALUES ($1)\", [1], e, box); admin(u, ws); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]); } ",
+    "const box = {}; const o = { set h(x) { box.m = x; } }; o.h = () => 1; admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], box); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]);",
+    "function attempt(row, o) { try { mystery(row); } catch (e) { throw o; } }\ntry { attempt(id, other); } catch (e) {} admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], other); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]);",
+    "function attempt(row, o) { try { mystery(row); } catch (e) { throw o; } }\ntry { attempt(other, other); } catch (e) {} admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], other); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]);",
+    "function bad(o) { throw 1; }\ntry { try { bad(ws); } catch (a) { await fetch(id); } } catch (e) { admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]); }",
+    "function bad(o) { throw 1; }\ntry { try { bad(ws); } catch (a) { query(\"INSERT INTO log(x) VALUES ($1)\", [1], 1); } } catch (e) { admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]); }",
+    "function held(o) { throw { f: () => 1 }; }\n try { held(ws); } catch (e) { admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]); }",
+    "function held(o) { throw { f: () => 1 }; }\n try { held(ws); } catch (e) { query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); } admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], 1); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]);",
+    "function held(o) { throw { f: () => 1 }; }\n try { held(ws); } catch (e) { query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); } admin(u, ws); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]);",
+    "function held(o) { throw { f: () => 1 }; }\n try { held(ws); } catch (e) {} admin(u, ws); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]);",
+    "function held(o) { throw { f: () => { mystery(o); } }; }\n try { held(ws); } catch (e) {} admin(u, ws); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]);",
+    "function pick(o) { const r = { id: 1 }; o.ws = r; return r; }\nconst d = { a: 1 }; const r = pick(d); try { mystery(1); } catch (e) { admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]); }",
+    "function pick(o) { const r = { id: 1 }; o.ws = r; return r; }\nconst d = { a: 1 }; const r = pick(d); try { mystery(1); } catch (e) { query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); } admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], 1); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]);",
+    "function thr(o) { throw () => 1; }\n try { thr(ws); } catch (e) { admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]); }",
+    "function thr(o) { throw () => 1; }\n try { thr(ws); } catch (e) { query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); } admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], 1); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]);",
+    "function thr(o) { throw () => 1; }\n try { thr(ws); } catch (e) { query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); } admin(u, ws); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]);",
+    "function thr(o) { throw () => 1; }\n try { thr(ws); } catch (e) {} admin(u, ws); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]);",
+    "function thr(o) { throw () => 1; }\nfunction nested(o) { thr(o); }\n try { nested(ws); } catch (e) { admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]); }",
+    "function thr(o) { throw () => 1; }\nfunction nested(o) { thr(o); }\n try { nested(ws); } catch (e) { query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); } admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], 1); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]);",
+    "function thr(o) { throw () => 1; }\nfunction nested(o) { thr(o); }\n try { nested(ws); } catch (e) { query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); } admin(u, ws); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]);",
+    "function thr(o) { throw () => 1; }\nfunction nested(o) { thr(o); }\n try { nested(ws); } catch (e) {} admin(u, ws); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]);",
+    "function thr(o) { throw () => { mystery(o); }; }\n try { thr(ws); } catch (e) {} admin(u, ws); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]);",
+    "function thr(o) { throw () => { mystery(o); }; }\nfunction nested(o) { thr(o); }\n try { nested(ws); } catch (e) {} admin(u, ws); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]);",
+    "let x = 0; try { mystery(1); } catch (e) { x = e; } admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], x); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]);",
+    "mystery(1); try { await calc(1); } catch (e) { admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]); }",
+    "mystery(1); try { await calc(1); } catch (e) { query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); } admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], 1); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]);",
+    "src/a.js  try { mystery(1); } catch (e) { query(\"INSERT INTO log(x) VALUES ($1)\", [1], [1]); admin(u, ws); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]); } ",
+    "src/a.js admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], 1); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]);",
+    "src/a.js admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], other); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]);",
+    "src/a.js admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], other.f); admin(u, ws); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]);",
+    "src/a.js admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], other.f); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]);",
+    "src/a.js const x = await other; admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], 1); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]);",
+    "src/a.js const x = await other; admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], x); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]);",
+    "src/a.js const x = mystery(1); admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], 1); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]);",
+    "src/a.js const x = mystery(1); admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], x); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]);",
+    "src/a.js function need(o) { if (o.closed) { throw 1; } }\ntry { mystery(1); } catch (e) {} need(ws); admin(u, ws); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]);",
+    "src/a.js function pick(o, f) { if (f) { throw o.err; } return o.id; }\ntry { mystery(1); } catch (e) {} pick(ws, flag); admin(u, ws); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]);",
+    "src/a.js try { await mystery(1); } catch (e) { admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], 1); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]); }",
+    "src/a.js try { await other; } catch (e) { admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], 1); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]); }",
+    "src/a.ts  try { await mystery(1); } catch (e) { admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]); }",
+    "src/a.ts  try { await mystery(1); } catch (e) { query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); } admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], 1); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]);",
+    "src/a.ts  try { for (const x of mystery(1)) { calc(1); } } catch (e) { admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]); }",
+    "src/a.ts  try { for (const x of mystery(1)) { calc(1); } } catch (e) { query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); } admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], 1); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]);",
+    "src/a.ts  try { mystery(1); } catch (e) { admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]); }",
+    "src/a.ts  try { mystery(1); } catch (e) { query(\"INSERT INTO log(x) VALUES ($1)\", [1], [e, 1]); admin(u, ws); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]); } ",
+    "src/a.ts  try { mystery(1); } catch (e) { query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); } admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], 1); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]);",
+    "src/a.ts  try { try { mystery(1); } catch (a) { throw a; } } catch (e) { admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]); }",
+    "src/a.ts  try { try { mystery(1); } catch (a) { throw a; } } catch (e) { query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); } admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], 1); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]);",
+    "src/a.ts  try { try { mystery(1); } catch { calc(1); } calc(2); } catch (e) { admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]); }",
+    "src/a.ts  try { try { mystery(1); } catch { calc(1); } calc(2); } catch (e) { query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); } admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], 1); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]);",
+    "src/a.ts \nconst m = mystery(1); try { calc(m[id]); } catch (e) { admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]); }",
+    "src/a.ts \nconst m = mystery(1); try { calc(m[id]); } catch (e) { query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); } admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], 1); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]);",
+    "src/a.ts \nconst m = mystery(1); try { const n = `a ${m}`; } catch (e) { admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]); }",
+    "src/a.ts \nconst m = mystery(1); try { const n = `a ${m}`; } catch (e) { query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); } admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], 1); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]);",
+    "src/a.ts \nconst m = new Mystery(1); try { await m; } catch (e) { admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]); }",
+    "src/a.ts \nconst m = new Mystery(1); try { await m; } catch (e) { query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); } admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], 1); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]);",
+    "src/a.ts \nconst m = new Mystery(1); try { calc(m[id]); } catch (e) { admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]); }",
+    "src/a.ts \nconst m = new Mystery(1); try { calc(m[id]); } catch (e) { query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); } admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], 1); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]);",
+    "src/a.ts \nconst m = new Mystery(1); try { for (const i of m) { calc(1); } } catch (e) { admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]); }",
+    "src/a.ts \nconst m = new Mystery(1); try { for (const i of m) { calc(1); } } catch (e) { query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); } admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], 1); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]);",
+    "src/a.ts \nconst p = mystery(1); try { await p.ready; } catch (e) { admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]); }",
+    "src/a.ts \nconst p = mystery(1); try { await p.ready; } catch (e) { query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); } admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], 1); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]);",
+    "src/a.ts \nmystery(1); try { await admin(u, ws); } catch (e) { admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]); }",
+    "src/a.ts \nmystery(1); try { await admin(u, ws); } catch (e) { query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); } admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], 1); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]);",
+    "src/a.ts \nmystery(1); try { await cache; } catch (e) { admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]); }",
+    "src/a.ts \nmystery(1); try { await cache; } catch (e) { query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); } admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], 1); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]);",
+    "src/a.ts \nmystery(1); try { await ws.ready; } catch (e) { admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]); }",
+    "src/a.ts \nmystery(1); try { await ws.ready; } catch (e) { query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); } admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], 1); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]);",
+    "src/a.ts \nmystery(1); try { const n = +ws; } catch (e) { admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]); }",
+    "src/a.ts \nmystery(1); try { const n = +ws; } catch (e) { query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); } admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], 1); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]);",
+    "src/a.ts \nmystery(1); try { const n = -ws; } catch (e) { admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]); }",
+    "src/a.ts \nmystery(1); try { const n = -ws; } catch (e) { query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); } admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], 1); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]);",
+    "src/a.ts \nmystery(1); try { const n = `a ${id}`; } catch (e) { admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]); }",
+    "src/a.ts \nmystery(1); try { const n = `a ${id}`; } catch (e) { query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); } admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], 1); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]);",
+    "src/a.ts \nmystery(1); try { const n = `a ${ws.name}`; } catch (e) { admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]); }",
+    "src/a.ts \nmystery(1); try { const n = `a ${ws.name}`; } catch (e) { query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); } admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], 1); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]);",
+    "src/a.ts \nmystery(1); try { const n = `a ${ws}`; } catch (e) { admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]); }",
+    "src/a.ts \nmystery(1); try { const n = `a ${ws}`; } catch (e) { query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); } admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], 1); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]);",
+    "src/a.ts \nmystery(1); try { const n = id === 1; } catch (e) { admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]); }",
+    "src/a.ts \nmystery(1); try { const n = id === 1; } catch (e) { query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); } admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], 1); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]);",
+    "src/a.ts \nmystery(1); try { const n = typeof id; } catch (e) { admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]); }",
+    "src/a.ts \nmystery(1); try { const n = typeof id; } catch (e) { query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); } admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], 1); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]);",
+    "src/a.ts \nmystery(1); try { const n = ws + 1; } catch (e) { admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]); }",
+    "src/a.ts \nmystery(1); try { const n = ws + 1; } catch (e) { query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); } admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], 1); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]);",
+    "src/a.ts \nmystery(1); try { const n = ws - 1; } catch (e) { admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]); }",
+    "src/a.ts \nmystery(1); try { const n = ws - 1; } catch (e) { query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); } admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], 1); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]);",
+    "src/a.ts \nmystery(1); try { const n = ws < 1; } catch (e) { admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]); }",
+    "src/a.ts \nmystery(1); try { const n = ws < 1; } catch (e) { query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); } admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], 1); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]);",
+    "src/a.ts \nmystery(1); try { const n = ws == 1; } catch (e) { admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]); }",
+    "src/a.ts \nmystery(1); try { const n = ws == 1; } catch (e) { query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); } admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], 1); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]);",
+    "src/a.ts \nmystery(1); try { const n = ws.n + 1; } catch (e) { admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]); }",
+    "src/a.ts \nmystery(1); try { const n = ws.n + 1; } catch (e) { query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); } admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], 1); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]);",
+    "src/a.ts \nmystery(1); try { for (const i of cache) { calc(1); } } catch (e) { admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]); }",
+    "src/a.ts \nmystery(1); try { for (const i of cache) { calc(1); } } catch (e) { query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); } admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], 1); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]);",
+    "src/a.ts \nmystery(1); try { for (let i = 0; i < 3; i++) { calc(i + 1); } } catch (e) { admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]); }",
+    "src/a.ts \nmystery(1); try { for (let i = 0; i < 3; i++) { calc(i + 1); } } catch (e) { query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); } admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], 1); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]);",
+    "src/a.ts \nnew Mystery(1); try { mystery(1); } catch (e) { admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]); }",
+    "src/a.ts \nnew Mystery(1); try { mystery(1); } catch (e) { query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); } admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], 1); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]);",
+    "src/a.ts \ntry { try { mystery(1); } catch (e) { throw ws; } } catch (a) { admin(u, ws); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]); }",
+    "src/a.ts admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], 1); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]);",
+    "src/a.ts admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], other); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]);",
+    "src/a.ts admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], other.f); admin(u, ws); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]);",
+    "src/a.ts admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], other.f); await adminLater(u, ws); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]);",
+    "src/a.ts admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], other.f); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]);",
+    "src/a.ts async function ready(o) { await o.ready; }\nmystery(1); try { await ready(ws); } catch (e) { admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]); }",
+    "src/a.ts async function ready(o) { await o.ready; }\nmystery(1); try { await ready(ws); } catch (e) { query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); } admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], 1); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]);",
+    "src/a.ts async function same(o) { return o; }\nmystery(1); try { await same(ws.ready); } catch (e) { admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]); }",
+    "src/a.ts async function same(o) { return o; }\nmystery(1); try { await same(ws.ready); } catch (e) { query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); } admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], 1); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]);",
+    "src/a.ts async function save(o) { await calc(o.id); }\ntry { mystery(1); } catch (e) {} await save(ws); admin(u, ws); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]);",
+    "src/a.ts async function settle(p) { await p; }\nmystery(1); try { await settle(ws.ready); } catch (e) { admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]); }",
+    "src/a.ts async function settle(p) { await p; }\nmystery(1); try { await settle(ws.ready); } catch (e) { query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); } admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], 1); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]);",
+    "src/a.ts const p = mystery(1); try { await p; } catch (e) { admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]); }",
+    "src/a.ts const p = mystery(1); try { await p; } catch (e) { query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); } admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], 1); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]);",
+    "src/a.ts const x = await other; admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], 1); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]);",
+    "src/a.ts const x = await other; admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], x); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]);",
+    "src/a.ts const x = mystery(1); admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], 1); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]);",
+    "src/a.ts const x = mystery(1); admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], x); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]);",
+    "src/a.ts function get(o) { return o.ready; }\nconst box = mystery(1); try { calc(get(box)[id]); } catch (e) { admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]); }",
+    "src/a.ts function get(o) { return o.ready; }\nconst box = mystery(1); try { calc(get(box)[id]); } catch (e) { query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); } admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], 1); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]);",
+    "src/a.ts function get(o) { return o.ready; }\nmystery(1); try { await get(ws); } catch (e) { admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]); }",
+    "src/a.ts function get(o) { return o.ready; }\nmystery(1); try { await get(ws); } catch (e) { query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); } admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], 1); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]);",
+    "src/a.ts function need(o) { if (o.closed) { throw 1; } }\ntry { mystery(1); } catch (e) {} need(ws); admin(u, ws); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]);",
+    "src/a.ts function pick(o, f) { if (f) { throw o.err; } return o.id; }\ntry { mystery(1); } catch (e) {} pick(ws, flag); admin(u, ws); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]);",
+    "src/a.ts function quiet(o) { try { throw o; } catch { calc(1); } }\ntry { mystery(1); } catch (e) {} quiet(ws); admin(u, ws); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]);",
+    "src/a.ts function same(o) { return o; }\nmystery(1); try { await same(ws.ready); } catch (e) { admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]); }",
+    "src/a.ts function same(o) { return o; }\nmystery(1); try { await same(ws.ready); } catch (e) { query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); } admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], 1); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]);",
+    "src/a.ts if (flag) { mystery(1); } try { mystery(1); } catch (e) { admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]); }",
+    "src/a.ts mystery(1); try { calc(1); return; } catch {} try { mystery(1); } catch (e) { admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]); }",
+    "src/a.ts mystery(1); try { mystery(1); } catch (e) { admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]); }",
+    "src/a.ts mystery(1); try { mystery(1); } catch (e) { query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); } admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], 1); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]);",
+    "src/a.ts try { await mystery(1); } catch (e) { admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], 1); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]); }",
+    "src/a.ts try { await mystery(1); } catch (e) { admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]); }",
+    "src/a.ts try { await other; } catch (e) { admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], 1); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]); }",
+    "src/a.ts try { await other; } catch (e) { admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]); }",
+    "src/a.ts try { mystery(1); calc(1); } catch (e) { admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]); }",
+    "src/a.ts try { mystery(1); } catch (a) {  } try { calc(1); } catch (e) { admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]); }",
+    "src/a.ts try { mystery(1); } catch (e) { admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], e.message); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]); }",
+    "src/a.ts try { mystery(1); } catch (e) { query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); } try { calc(1); return; } catch {} admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], 1); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]);",
+    "src/a.ts try { mystery(1); } catch (e) { try { calc(1); return; } catch {} admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], e); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]); }",
+    "src/a.tsx  try { mystery(1); } catch (e) { query(\"INSERT INTO log(x) VALUES ($1)\", [1], [1]); admin(u, ws); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]); } ",
+    "src/a.tsx admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], 1); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]);",
+    "src/a.tsx admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], other); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]);",
+    "src/a.tsx admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], other.f); admin(u, ws); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]);",
+    "src/a.tsx admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], other.f); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]);",
+    "src/a.tsx const x = await other; admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], 1); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]);",
+    "src/a.tsx const x = await other; admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], x); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]);",
+    "src/a.tsx const x = mystery(1); admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], 1); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]);",
+    "src/a.tsx const x = mystery(1); admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], x); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]);",
+    "src/a.tsx function need(o) { if (o.closed) { throw 1; } }\ntry { mystery(1); } catch (e) {} need(ws); admin(u, ws); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]);",
+    "src/a.tsx function pick(o, f) { if (f) { throw o.err; } return o.id; }\ntry { mystery(1); } catch (e) {} pick(ws, flag); admin(u, ws); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]);",
+    "src/a.tsx try { await mystery(1); } catch (e) { admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], 1); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]); }",
+    "src/a.tsx try { await other; } catch (e) { admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], 1); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]); }",
+    "try { mystery(1); } catch (e) { admin(u, ws); query(\"INSERT INTO log(x) VALUES ($1)\", [1], { m: e }); query(\"UPDATE t SET x = $1 WHERE id = $2\", [v, ws.id]); }",
+    "x = await other\nadmin(u, ws)\nquery(\"INSERT INTO log(x) VALUES (%s)\", [1], 1)\nquery(\"UPDATE t SET x = %s WHERE id = %s\", [v, ws.id])",
+    "x = await other\nadmin(u, ws)\nquery(\"INSERT INTO log(x) VALUES (%s)\", [1], x)\nquery(\"UPDATE t SET x = %s WHERE id = %s\", [v, ws.id])",
+    "x = mystery(1)\nadmin(u, ws)\nquery(\"INSERT INTO log(x) VALUES (%s)\", [1], 1)\nquery(\"UPDATE t SET x = %s WHERE id = %s\", [v, ws.id])",
+    "x = mystery(1)\nadmin(u, ws)\nquery(\"INSERT INTO log(x) VALUES (%s)\", [1], x)\nquery(\"UPDATE t SET x = %s WHERE id = %s\", [v, ws.id])",
+];
+
+/// The one harmful row that has the cause of a correct row and nothing more.
+const ONLY_MAY_MUTATION: &str = "\ntry:\n    mystery(ws)\nexcept Exception as e:\n    query(\"INSERT INTO log(x) VALUES (%s)\", [1], e, [1])\nadmin(u, ws)\nquery(\"UPDATE t SET x = %s WHERE id = %s\", [v, ws.id])";
+
 /// Whether a step before the last check changes the row, gives it to unknown code, or is an
-/// `except` with a type on Python. Then the check may be about a changed row, see docs/limits.md.
+/// `except` with a type on Python. Then the check may be about a changed row, see docs/limits.md,
+/// and the loaded form is no proof either.
 fn changes_first(row: &str) -> bool {
     let check = row.rfind("admin(").max(row.rfind("adminLater("));
     let before = &row[..check.unwrap_or(row.len())];
@@ -490,56 +801,99 @@ fn known_gap_rows_that_lose_their_proof() {
     let handled: std::collections::BTreeSet<&str> = HANDLED.iter().map(|(row, _)| *row).collect();
     assert_eq!((handled.len(), HANDLED.len()), (12, 12));
     assert!(handled.iter().all(|row| changes_first(row)));
+    let other: std::collections::BTreeSet<&str> = OTHER_CAUSE.iter().map(|row| row.0).collect();
+    assert_eq!((other.len(), OTHER_CAUSE.len()), (31, 31));
+    assert!(other.is_disjoint(&handled));
+    let proves: std::collections::BTreeSet<&str> = PROVES.iter().copied().collect();
+    assert_eq!((proves.len(), PROVES.len()), (187, 187));
+    assert!(proves.is_disjoint(&rows));
+    assert!(
+        !PROVES
+            .iter()
+            .any(|row| changes_first(row) || PRICED.contains(row))
+    );
 }
 
 /// [`check`] reads every answer: here the first write is a proof and the last one is Unknown.
 #[test]
 fn a_proof_before_an_unknown_answer_is_not_hidden() {
     let body = format!("{GUARD} {WRITE} mystery(ws); {WRITE}");
-    let states = script("src/a.ts", "", &body);
+    let states = script("src/a.ts", "", &body).loaded;
     assert_eq!(states.len(), 2, "{states:?}");
     assert_eq!(states[0], PROOF);
-    let refused = |states: &[TaskState]| {
-        std::panic::catch_unwind(|| check(states, false, "a row that must be Unknown")).is_err()
+    let refused = |given: &[TaskState], loaded: &[TaskState]| {
+        let (given, loaded) = (given.to_vec(), loaded.to_vec());
+        let answers = Answers { given, loaded };
+        std::panic::catch_unwind(|| check(&answers, false, "a row that must be Unknown")).is_err()
     };
-    assert!(!refused(&states[1..]), "{states:?}");
-    assert!(refused(&states), "{states:?}");
+    let last = &states[1..];
+    assert!(!refused(last, last), "{states:?}");
+    assert!(refused(&states, last), "{states:?}");
+    assert!(refused(last, &states), "{states:?}");
+    // A cause that a correct row has too says nothing about what was thrown.
+    let price = [TaskState::Unknown(vec![UnknownCause::MayMutation])];
+    assert!(refused(&price, last));
 }
 
-/// `proof` says that the program is correct. Its last write has a proof, unless the row was
-/// changed or given away before the check. Then it is Unknown for that one reason. Both are
-/// exact, so a row that moves in either direction fails. In a row that must be Unknown no write
-/// may be a proof, also not one in a helper.
+/// `proof` says that the program is correct. Its last write is Unknown all the same, for exactly
+/// the cause that the parameter and the calls have, and a row of [`PROVES`] is a proof in the
+/// loaded form. Both are exact, so a row that moves in either direction fails. In a row that must
+/// be Unknown no write may be a proof in either form, also not one in a helper, and the last write
+/// has a cause that says more than a correct row does.
 #[track_caller]
-fn check(states: &[TaskState], proof: bool, row: &str) {
-    let last = states.last().unwrap();
+fn check(answers: &Answers, proof: bool, row: &str) {
+    let (states, last) = (&answers.given, answers.given.last().unwrap());
+    let proves = answers.loaded.last() == Some(&PROOF);
+    assert_eq!(proves, PROVES.contains(&row), "{row}\n{:?}", answers.loaded);
+    let speaks = |state: &TaskState| {
+        let own = [UnknownCause::OpaqueCall, UnknownCause::UnsupportedConstruct];
+        matches!(state, TaskState::Unknown(causes) if own.iter().any(|own| causes.contains(own)))
+    };
     let lost = LOST.iter().find(|(known, _)| *known == row);
     if let (true, Some((_, cause))) = (proof, lost) {
         assert!(
-            matches!(last, TaskState::Unknown(_)),
-            "a lost row ({cause}) is a proof again, take it out of LOST: {row}"
+            speaks(last),
+            "a lost row ({cause}) moved: {row}\n{states:?}"
         );
-    } else if proof && (changes_first(row) || PRICED.contains(&row)) {
-        let causes = HANDLED
-            .iter()
-            .find(|(known, _)| *known == row)
-            .map_or(&[UnknownCause::ContextUnsupported][..], |(_, causes)| {
-                *causes
-            });
-        assert_eq!(*last, TaskState::Unknown(causes.to_vec()), "{row}");
     } else if proof {
-        assert_eq!(*last, PROOF, "{row}");
+        let known = |table: &[(&str, &'static [UnknownCause])]| {
+            table
+                .iter()
+                .find(|(known, _)| *known == row)
+                .map(|row| row.1)
+        };
+        let price: &[UnknownCause] = if row.contains("admin(u, ws, ") {
+            &[UnknownCause::GuardActionMismatch]
+        } else {
+            &[UnknownCause::MayMutation]
+        };
+        let causes = known(HANDLED).or(known(OTHER_CAUSE)).unwrap_or(price);
+        assert_eq!(*last, TaskState::Unknown(causes.to_vec()), "{row}");
     } else {
-        assert!(matches!(last, TaskState::Unknown(_)), "{row}\n{states:?}");
         assert!(!states.contains(&PROOF), "{row}\n{states:?}");
+        assert!(
+            !answers.loaded.contains(&PROOF),
+            "{row}\n{:?}",
+            answers.loaded
+        );
+        if row == ONLY_MAY_MUTATION {
+            let cause = TaskState::Unknown(vec![UnknownCause::MayMutation]);
+            assert_eq!(*last, cause, "{row}");
+        } else {
+            assert!(speaks(last), "{row}\n{states:?}");
+        }
     }
 }
 
-/// The steps that [`changes_first`] names cost the proof only before the check. After the write
-/// the same step costs nothing, and neither does a bare `except` on Python.
+/// The steps that [`changes_first`] names cost the loaded form its proof only before the check.
+/// After the write the same step costs nothing, and neither does a bare `except` on Python. An
+/// `except` with a type costs it in both places. A row that is a parameter is Unknown anyway: with
+/// `UnboundResource` if nothing ran before the check, and with `MayMutation` if something did.
 #[test]
 fn step_before_the_check_costs_the_proof_and_after_the_write_it_does_not() {
-    let price = [TaskState::Unknown(vec![UnknownCause::ContextUnsupported])];
+    let unknown = |cause| [TaskState::Unknown(vec![cause])];
+    let unbound = unknown(UnknownCause::UnboundResource);
+    let changed = unknown(UnknownCause::MayMutation);
     for (file, step) in [
         ("src/a.ts", "mystery(ws);"),
         ("src/a.tsx", "mystery(ws);"),
@@ -551,20 +905,35 @@ fn step_before_the_check_costs_the_proof_and_after_the_write_it_does_not() {
         ("src/a.ts", "cache.ws = 1;"),
     ] {
         let before = script(file, "", &format!("{step} {GUARD} {WRITE}"));
-        assert_eq!(before, price, "{file} {step}");
+        // A field write of the handler itself runs no other code.
+        let given = if step == "ws.f = 1;" {
+            &unbound
+        } else {
+            &changed
+        };
+        assert_eq!(before.given, given, "{file} {step}");
+        assert_eq!(before.loaded, unbound, "{file} {step}");
         let after = script(file, "", &format!("{GUARD} {WRITE} {step}"));
-        assert_eq!(after, [PROOF], "{file} {step}");
+        assert_eq!(after.given, unbound, "{file} {step}");
+        assert_eq!(after.loaded, [PROOF], "{file} {step}");
     }
     let check = [PY_GUARD.to_owned(), PY_WRITE.to_owned()];
     let typed = "try:\n    calc(1)\nexcept Exception:\n    pass";
-    for step in ["mystery(ws)", typed] {
+    let context = unknown(UnknownCause::ContextUnsupported);
+    for (step, first, last) in [
+        ("mystery(ws)", &unbound, &[PROOF]),
+        (typed, &context, &context),
+    ] {
         let before = python("", &[lines(step), check.to_vec()].concat());
-        assert_eq!(before, price, "{step}");
+        assert_eq!(before.given, changed, "{step}");
+        assert_eq!(before.loaded, first, "{step}");
         let after = python("", &[check.to_vec(), lines(step)].concat());
-        assert_eq!(after, [PROOF], "{step}");
+        assert_eq!(after.given, unbound, "{step}");
+        assert_eq!(after.loaded, last, "{step}");
     }
     let bare = lines(&typed.replace(" Exception", ""));
-    assert_eq!(python("", &[bare, check.to_vec()].concat()), [PROOF]);
+    let bare = python("", &[bare, check.to_vec()].concat());
+    assert_eq!((bare.given, bare.loaded), (changed.to_vec(), vec![PROOF]));
 }
 
 /// What a handler does with the caught value: it is given to a call after the check, or
@@ -1044,6 +1413,11 @@ fn function_that_an_await_or_a_loop_lets_through() {
         "await { then: ws.then };",
     ] {
         check_both(TYPESCRIPT, "", "mystery(X);", tried);
+    }
+    // A call that is given a part of the row costs its harmless twin the proof. Without the part
+    // the same handler is a proof.
+    for body in uses("mystery(1);", "await calc(1);") {
+        check(&script("src/a.ts", "", &body), true, &body);
     }
 }
 
@@ -2079,14 +2453,14 @@ fn literal_that_unknown_code_was_given_is_no_private_value() {
     }
 }
 
-/// Known gap, assumption A7, and every proof of a row with `ws` in the `try` is wrong: a
-/// modeled call before the check is given the caught value together with the row, or with an
-/// object that holds the row or that unknown code was given, inside one object or list. That
-/// call may run what unknown code put into the row. The test records today's answer, so a
-/// change shows up here. Each twin, where unknown code in the `try` is given only a constant,
-/// is a proof as well.
+/// A modeled call before the check is given the caught value together with the row, or with an
+/// object that holds the row or that unknown code was given, inside one object or list. That call
+/// may run what unknown code put into the row, so no write after the check is a proof. The twins,
+/// where unknown code in the `try` is given only a constant, pay the same price. Without the row
+/// in the list they are proofs. On TSX and JavaScript the caught value costs the proof in every
+/// call before the check, so there the list has a constant only.
 #[test]
-fn known_gap_caught_value_logged_with_the_row_or_its_holder() {
+fn caught_value_logged_with_the_row_or_its_holder_is_no_proof() {
     let end = format!("{GUARD} {WRITE}");
     // An object literal costs the proof on TSX and JavaScript by itself, so they have lists only.
     let objects = [
@@ -2101,27 +2475,50 @@ fn known_gap_caught_value_logged_with_the_row_or_its_holder() {
         ("", log("[e, ws]")),
         ("const box = [1]; mystery(box);", log("[e, box]")),
     ];
-    for value in ["ws", "1"] {
-        for (before, inside) in &objects {
-            let body = caught_row(before, &format!("{inside} {end}"), "", value);
-            check(&script("src/a.ts", "", &body), true, &body);
+    // Unknown code was given the row before the check, which is the first cause.
+    let refused = |answers: Answers, causes: &[UnknownCause], row: &str| {
+        for states in [&answers.given, &answers.loaded] {
+            assert!(!states.contains(&PROOF), "{row}\n{states:?}");
         }
-        for (before, inside) in &lists {
-            let body = caught_row(before, &format!("{inside} {end}"), "", value);
-            for file in SCRIPTS {
-                check(&script(file, "", &body), true, &format!("{file} {body}"));
-            }
+        let last = answers.loaded.last().unwrap();
+        assert_eq!(*last, TaskState::Unknown(causes.to_vec()), "{row}");
+    };
+    let changed = [UnknownCause::UnboundResource];
+    for (before, inside) in &objects {
+        let row = |value| caught_row(before, &format!("{inside} {end}"), "", value);
+        refused(script("src/a.ts", "", &row("ws")), &changed, &row("ws"));
+        check(&script("src/a.ts", "", &row("1")), true, &row("1"));
+    }
+    for (before, inside) in &lists {
+        let row = |value| caught_row(before, &format!("{inside} {end}"), "", value);
+        for file in SCRIPTS {
+            refused(script(file, "", &row("ws")), &changed, file);
+            let twin = row("1");
+            check(&script(file, "", &twin), true, &format!("{file} {twin}"));
         }
-        let end = [PY_GUARD.to_owned(), PY_WRITE.to_owned()];
-        for (before, inside) in [("", "[e, ws]"), ("box = [1]\nmystery(box)", "[e, box]")] {
-            let body = handler(
-                before,
-                &format!("mystery({value})"),
-                &[py_log(inside)],
-                &end,
-            );
-            check(&python("", &body), true, &body.join("\n"));
-        }
+    }
+    for (file, given) in [
+        ("src/a.ts", "[e, 1]"),
+        ("src/a.tsx", "[1]"),
+        ("src/a.js", "[1]"),
+    ] {
+        let body = caught_row("", &format!("{} {end}", log(given)), "", "1");
+        check(&script(file, "", &body), true, &format!("{file} {body}"));
+    }
+    let end = [PY_GUARD.to_owned(), PY_WRITE.to_owned()];
+    // Python links the caught value to the row in the list itself, which it names first.
+    let linked = [UnknownCause::OpaqueCall, UnknownCause::UnsupportedConstruct];
+    for (before, inside, causes) in [
+        ("", "[e, ws]", &linked[..]),
+        ("box = [1]\nmystery(box)", "[e, box]", &changed),
+    ] {
+        let body = |value: &str| {
+            let tried = format!("mystery({value})");
+            handler(before, &tried, &[py_log(inside)], &end)
+        };
+        refused(python("", &body("ws")), causes, inside);
+        let twin = body("1");
+        check(&python("", &twin), true, &twin.join("\n"));
     }
 }
 

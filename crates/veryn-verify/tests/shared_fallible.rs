@@ -46,12 +46,14 @@ const PY_LAYOUT_HEAD: &str =
 #[derive(Clone, Copy, Debug)]
 enum Want {
     Proof,
+    /// Correct, but something between the check and the write costs the proof.
+    Cost,
     Candidate,
     Gap,
     Unsup,
 }
 
-use Want::{Candidate, Gap, Proof, Unsup};
+use Want::{Candidate, Cost, Gap, Proof, Unsup};
 
 type Table<'a> = &'a [(&'a str, &'a str, Want)];
 
@@ -82,6 +84,7 @@ fn single_state(r: &Run) -> Option<&TaskState> {
 fn matches(r: &Run, want: Want) -> bool {
     match want {
         Proof => single_state(r) == Some(&proof()),
+        Cost => single_state(r) == Some(&TaskState::Unknown(vec![UnknownCause::MayMutation])),
         Candidate => single_state(r) == Some(&TaskState::Resolved(ResolvedClass::StaticCandidate)),
         Gap => {
             r.outcomes
@@ -111,15 +114,24 @@ fn exec(g: Grammar, body: &str) -> Run {
     run(g, fixtures::path(g), &source(g, body), &fixtures::policy(g))
 }
 
+/// A right row loads `doc`, see [`fixtures::loaded`].
+fn text_for(g: Grammar, text: String, want: Want) -> String {
+    match want {
+        Proof | Cost => fixtures::loaded(g, &text),
+        _ => text,
+    }
+}
+
 fn layout_source(body: &str) -> String {
     format!("{PY_LAYOUT_HEAD}{body}")
 }
 
-fn exec_layout(body: &str) -> Run {
+fn exec_layout(body: &str, want: Want) -> Run {
+    let text = text_for(Python, layout_source(body), want);
     run(
         Python,
         fixtures::path(Python),
-        &layout_source(body),
+        &text,
         &fixtures::policy(Python),
     )
 }
@@ -133,18 +145,22 @@ fn grammars(g: Grammar) -> &'static [Grammar] {
 }
 
 fn check(tables: &[(Grammar, Table<'_>)]) {
+    let mut wrong = Vec::new();
     for &(lang, table) in tables {
         for &g in grammars(lang) {
             for &(name, body, want) in table {
-                let r = exec(g, body);
-                assert!(
-                    matches(&r, want),
-                    "{g:?} row {name}: want {want:?}, observed {:?}",
-                    r.outcomes
-                );
+                let text = text_for(g, source(g, body), want);
+                let r = run(g, fixtures::path(g), &text, &fixtures::policy(g));
+                if !matches(&r, want) {
+                    let state = single_state(&r);
+                    wrong.push(format!(
+                        "{g:?} row {name}: want {want:?}, observed {state:?}"
+                    ));
+                }
             }
         }
     }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 /// A guard, a kill of the guarded value inside `try`, then a failure point;
@@ -196,12 +212,12 @@ const TS_CTRL: Table<'static> = &[
     (
         "throw_read_first",
         "  requirePublisher(user, doc);\n  try {\n    if (x) { throw x; }\n    const t = x.title;\n    doc = x;\n  } catch {\n    publish(doc);\n  }\n}\n",
-        Proof,
+        Cost,
     ),
     (
         "read_first",
         "  requirePublisher(user, doc);\n  try {\n    const t = x.title;\n    doc = x;\n  } catch {\n    publish(doc);\n  }\n}\n",
-        Proof,
+        Cost,
     ),
 ];
 
@@ -209,17 +225,17 @@ const PY_CTRL: Table<'static> = &[
     (
         "throw_ctl",
         "    require_publisher(user, doc)\n    try:\n        if x:\n            raise x\n        doc = x\n    except:\n        publish(doc)\n",
-        Proof,
+        Cost,
     ),
     (
         "throw_read_first",
         "    require_publisher(user, doc)\n    try:\n        if x:\n            raise x\n        t = x.title\n        doc = x\n    except:\n        publish(doc)\n",
-        Proof,
+        Cost,
     ),
     (
         "read_first",
         "    require_publisher(user, doc)\n    try:\n        t = x.title\n        doc = x\n    except:\n        publish(doc)\n",
-        Proof,
+        Cost,
     ),
     // D269: built-in truthiness cannot raise, and a `__bool__` or `__len__`
     // hook belongs to the implicit-user-code assumption. This pins a model
@@ -227,7 +243,7 @@ const PY_CTRL: Table<'static> = &[
     (
         "truthiness",
         "    require_publisher(user, doc)\n    try:\n        if x:\n            raise x\n        doc = x\n        if x:\n            pass\n    except:\n        publish(doc)\n",
-        Proof,
+        Cost,
     ),
 ];
 
@@ -330,7 +346,7 @@ const LAYOUT_TWINS: &[(&str, &str, Want)] = &[
     (
         "unmatched_unindent_twin",
         "def run(user, doc):\n    require_publisher(user, doc)\n    if user:\n        publish(doc)\n        log(doc)\n",
-        Proof,
+        Cost,
     ),
     (
         "inconsistent_tabs_twin",
@@ -422,7 +438,7 @@ fn layout_errors_fail_whole_file() {
         }
     }
     for &(name, body, want) in LAYOUT_TWINS {
-        let r = exec_layout(body);
+        let r = exec_layout(body, want);
         assert!(
             matches(&r, want),
             "row {name}: want {want:?}, observed {:?}",
@@ -466,7 +482,7 @@ fn layout_errors_project_row() {
 
     // The twin parses. With the imported guard alone nothing establishes `Publisher` for
     // Python, so the file is not analyzed and must not count as complete.
-    let twin = layout_source(layout_body("over_indented_twin"));
+    let twin = fixtures::loaded(Python, &layout_source(layout_body("over_indented_twin")));
     let report = analyze_project(&project(Some(&imported), &[(file, &twin)])).unwrap();
     let c = report.coverage();
     assert_eq!(c.files.len(), 1);
@@ -513,7 +529,7 @@ fn fallible_repeatable() {
         }
     }
     let twin = layout_body("over_indented_twin");
-    let (a, z) = (exec_layout(twin), exec_layout(twin));
+    let (a, z) = (exec_layout(twin, Proof), exec_layout(twin, Proof));
     assert_eq!(a.outcomes, z.outcomes, "over_indented_twin");
     assert_eq!(a.inputs, z.inputs, "over_indented_twin");
 }

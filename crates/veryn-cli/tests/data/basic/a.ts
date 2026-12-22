@@ -1,11 +1,11 @@
-import { check, save } from "./b";
+import { check, load, save } from "./b";
 
 export function saveOther(user, item, other) {
   check(user, item);
   save(other);
 }
 
-export function saveItem(user, item) {
+export async function saveItem(user, id) { const item = await load(id);
   check(user, item);
   save(item);
 }

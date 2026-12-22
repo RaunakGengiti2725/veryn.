@@ -26,13 +26,32 @@ use veryn_verify::cold;
 const PROOF: TaskState = TaskState::Resolved(ResolvedClass::EstablishedUnderModel);
 const MISS: TaskState = TaskState::Resolved(ResolvedClass::StaticCandidate);
 
+/// `text` with `doc`, and `draft` if there is one, as rows that the declared loader returned.
+/// The wrong cases load their rows too, so they differ from the right ones by the wrong part only.
+fn with_rows(grammar: Grammar, text: &str) -> String {
+    let text = straight::loaded(grammar, text);
+    if !text.contains(", draft") {
+        return text;
+    }
+    let (doc, draft) = if grammar == Python {
+        ("    doc = load_doc(key)\n", "    draft = load_doc(other)\n")
+    } else {
+        (
+            "  let doc = loadDoc(key);\n",
+            "  let draft = loadDoc(other);\n",
+        )
+    };
+    text.replacen(", draft", ", other", 1)
+        .replacen(doc, &format!("{doc}{draft}"), 1)
+}
+
+/// The text of a case, with its rows loaded.
+fn text(grammar: Grammar, case: &Case) -> String {
+    with_rows(grammar, case.source(grammar))
+}
+
 fn case(grammar: Grammar, case: &Case) -> Run {
-    run(
-        grammar,
-        path(grammar),
-        case.source(grammar),
-        &policy(grammar),
-    )
+    source(grammar, &text(grammar, case))
 }
 
 fn source(grammar: Grammar, text: &str) -> Run {
@@ -131,6 +150,27 @@ fn misses<'a>(r: &'a Run, g: Grammar, steps: &[(u32, u32, &str)]) -> &'a Evidenc
     body
 }
 
+/// A right program whose checked value is one of two rows: Unknown on the shared route.
+fn joined(r: &Run) {
+    assert_eq!(one(r).state, TaskState::Unknown(vec![Cause::MayMutation]));
+}
+
+/// Loads by a key that a branch or a condition chose, in the entry `run(user, key, other, a)`.
+const REBOUND_KEY: &str = "let k = key;\nif (a) { k = other; }\nconst doc = loadDoc(k);\n  requirePublisher(user, doc);\n  publish(doc);";
+const COND_KEY_TS: &str = "const second = loadDoc(other);\nconst doc = loadDoc(a ? key : other);\nrequirePublisher(user, doc);\npublish(doc);";
+const COND_KEY_PY: &str = "second = load_doc(other)\ndoc = load_doc(key if a else other)\nrequire_publisher(user, doc)\npublish(doc)";
+
+fn key_source(g: Grammar, ts: &str, py: &str) -> String {
+    let names = if g == Python {
+        ("import publish\n", "import publish, load_doc\n")
+    } else {
+        ("{ publish }", "{ publish, loadDoc }")
+    };
+    probe_source(g, ts, py)
+        .replace(names.0, names.1)
+        .replace("user, doc, a, b, draft", "user, key, other, a")
+}
+
 /// The sink is an unsupported gap: the checker never sees it.
 fn gap(r: &Run) {
     never_proves(r);
@@ -167,9 +207,9 @@ fn branch_both_arms() {
             proves(&r, &both);
             let at: Vec<_> = both.iter().map(|&i| lc(&r.call_location(i))).collect();
             let want = if g == Python {
-                [(5, 9), (7, 9)]
+                [(6, 9), (8, 9)]
             } else {
-                [(5, 5), (7, 5)]
+                [(6, 5), (8, 5)]
             };
             assert_eq!(at, want, "{}", c.name);
         }
@@ -185,8 +225,8 @@ fn branch_one_arm() {
             g,
             &by(
                 g,
-                &[(4, 6, "branch false"), (7, 3, "no derivation for doc#0")],
-                &[(4, 8, "branch false"), (6, 5, "no derivation for doc#0")],
+                &[(5, 6, "branch false"), (8, 3, "no derivation for %t#1")],
+                &[(5, 8, "branch false"), (7, 5, "no derivation for %t#1")],
             ),
         )
         .clone();
@@ -205,8 +245,8 @@ fn branch_one_arm() {
             g,
             &by(
                 g,
-                &[(5, 6, "branch true"), (10, 3, "no derivation for doc#0")],
-                &[(5, 8, "branch true"), (9, 5, "no derivation for doc#0")],
+                &[(6, 6, "branch true"), (11, 3, "no derivation for %t#1")],
+                &[(6, 8, "branch true"), (10, 5, "no derivation for %t#1")],
             ),
         );
         assert!(body.near_misses.is_empty());
@@ -224,8 +264,8 @@ fn branch_early_exit() {
             g,
             &by(
                 g,
-                &[(4, 6, "branch false"), (8, 3, "no derivation for doc#0")],
-                &[(4, 8, "branch false"), (7, 5, "no derivation for doc#0")],
+                &[(5, 6, "branch false"), (9, 3, "no derivation for %t#1")],
+                &[(5, 8, "branch false"), (8, 5, "no derivation for %t#1")],
             ),
         );
     }
@@ -279,12 +319,12 @@ fn branch_path_rebound() {
             &by(
                 g,
                 &[
-                    (5, 6, "branch true"),
-                    (8, 3, "no derivation for phi(doc)@b3"),
+                    (7, 6, "branch true"),
+                    (10, 3, "no derivation for phi(doc)@b3"),
                 ],
                 &[
-                    (5, 8, "branch true"),
-                    (7, 5, "no derivation for phi(doc)@b3"),
+                    (7, 8, "branch true"),
+                    (9, 5, "no derivation for phi(doc)@b3"),
                 ],
             ),
         );
@@ -294,30 +334,41 @@ fn branch_path_rebound() {
             .iter()
             .map(|m| (&m.guard, m.at.clone(), m.covers.as_str()))
             .collect();
-        assert_eq!(near, [(site(&r, guard), r.call_location(guard), "doc#0")]);
-        // The only origin is the guard after the join.
-        let r = case(g, &REBOUND_THEN_GUARD);
+        assert_eq!(near, [(site(&r, guard), r.call_location(guard), "%t#1")]);
+        // A value that is one of two loaded rows is no single row to this route, so its
+        // check proves nothing here. The Oxc route proves it, see `branch_oxc`.
+        joined(&case(g, &REBOUND_THEN_GUARD));
+        // Choosing the key and loading once proves. The only origin is the guard after
+        // the join.
+        let r = source(g, &key_source(g, REBOUND_KEY, ""));
         let post_join = guards(&r, g);
         assert_eq!(post_join.len(), 1);
         proves(&r, &post_join);
-        let want = if g == Python { (7, 5) } else { (8, 3) };
-        assert_eq!(lc(&r.call_location(post_join[0])), want);
+        assert_eq!(lc(&r.call_location(post_join[0])), (7, 3));
+        // The same join with a check of another row.
+        let wrong = REBOUND_KEY.replace("(user, doc)", "(user, loadDoc(key))");
+        assert_eq!(one(&source(g, &key_source(g, &wrong, ""))).state, MISS);
     }
 }
 
 #[test]
 fn branch_conditional() {
     for g in ALL {
-        let r = case(g, &COND_SAME);
+        joined(&case(g, &COND_SAME));
+        // One load by a chosen key is one row.
+        let r = source(g, &key_source(g, COND_KEY_TS, COND_KEY_PY));
         proves(&r, &guards(&r, g));
+        let wrong = |t: &str| t.replace("(user, doc)", "(user, second)");
+        let r = source(g, &key_source(g, &wrong(COND_KEY_TS), &wrong(COND_KEY_PY)));
+        assert_eq!(one(&r).state, MISS);
         // The checked document is one of the two ternary alternatives, so the
         // published value is not covered on the false path.
         let r = case(g, &COND_WRONG);
         never_proves(&r);
         let (branch, end) = if g == Python {
-            ((4, 21), (6, 5))
+            ((6, 21), (8, 5))
         } else {
-            ((4, 18), (6, 3))
+            ((6, 18), (8, 3))
         };
         let task = one(&r);
         assert_eq!(task.state, MISS);
@@ -339,7 +390,7 @@ fn branch_conditional() {
             .iter()
             .map(|m| (&m.guard, m.at.clone(), m.covers.as_str()))
             .collect();
-        assert_eq!(near, [(site(&r, guard), r.call_location(guard), "doc#0")]);
+        assert_eq!(near, [(site(&r, guard), r.call_location(guard), "%t#1")]);
     }
 }
 
@@ -352,8 +403,8 @@ fn branch_short_circuit() {
             g,
             &by(
                 g,
-                &[(4, 3, "branch false"), (5, 3, "no derivation for doc#0")],
-                &[(4, 5, "branch false"), (5, 5, "no derivation for doc#0")],
+                &[(5, 3, "branch false"), (6, 3, "no derivation for %t#1")],
+                &[(5, 5, "branch false"), (6, 5, "no derivation for %t#1")],
             ),
         );
         assert!(body.near_misses.is_empty());
@@ -377,7 +428,7 @@ fn branch_definite_init() {
             .filter(|x| x.owner.is_some())
             .map(|x| (x.location.line, x.location.column, x.cause))
             .collect();
-        let at = if g == Python { (7, 13) } else { (9, 11) };
+        let at = if g == Python { (8, 13) } else { (10, 11) };
         assert_eq!(owner_gaps, [(at.0, at.1, Cause::UnsupportedConstruct)]);
         gap(&r);
     }
@@ -423,9 +474,9 @@ fn summary(r: &Run) -> Vec<(SiteKey, String)> {
 fn branch_evidence() {
     for g in ALL {
         for c in CASES {
-            let text = c.source(g);
+            let text = text(g, c);
             let r = case(g, c);
-            let inputs = ContentDigest::snapshot(&manifest(path(g), text, &policy(g)));
+            let inputs = ContentDigest::snapshot(&manifest(path(g), &text, &policy(g)));
             assert_eq!(r.inputs, inputs, "{}", c.name);
             for (_, _, task) in r.checked() {
                 // The adapter also asserts that check and check_with_dm agree.
@@ -448,7 +499,7 @@ fn branch_evidence() {
                     .collect()
             };
             for line in lines {
-                let moved = source(g, &before_run(g, c.source(g), line));
+                let moved = source(g, &before_run(g, &text(g, c), line));
                 assert_eq!(summary(&moved), summary(&reference), "{} {line:?}", c.name);
                 assert_eq!(guard_keys(&moved), guard_keys(&reference));
                 assert_ne!(moved.inputs, reference.inputs);
@@ -478,7 +529,7 @@ fn oxc(text: &str) -> veryn_core::report::Report {
 fn branch_oxc() {
     for c in CASES {
         let shared = case(Typescript, c);
-        let report = oxc(c.ts);
+        let report = oxc(&text(Typescript, c));
         assert_eq!(
             report.obligations.len(),
             shared.outcomes.len(),
@@ -512,6 +563,13 @@ fn branch_oxc() {
             assert_ne!(task.state, PROOF);
             continue;
         }
+        if [REBOUND_THEN_GUARD.name, COND_SAME.name].contains(&c.name) {
+            // One of two loaded rows, checked and written: right, and only the Oxc route
+            // proves it. The shared route loses it.
+            assert_eq!(finding.task.state, PROOF, "{}", c.name);
+            joined(&shared);
+            continue;
+        }
         assert_eq!(finding.task.state, task.state, "{}", c.name);
         assert_eq!(
             finding.task.obligation.stable_requirement,
@@ -532,13 +590,12 @@ fn branch_oxc() {
                 .map(|o| o.fact.clone())
                 .collect()
         };
-        if c.name == COND_SAME.name {
-            // Reported, not compared: the ternary's join value is labelled
-            // phi(<join>)@b3 by Oxc and phi(#join55)@b3 by the shared route.
-            assert_eq!(facts(task), ["Publisher(user#0,phi(#join55)@b3)"]);
-        } else {
-            assert_eq!(facts(&finding.task), facts(task), "{}", c.name);
-        }
+        // The shared route names a loaded row by its call and not by its local.
+        let named: Vec<_> = facts(task)
+            .iter()
+            .map(|f| f.replace("%t#1", "doc#0"))
+            .collect();
+        assert_eq!(facts(&finding.task), named, "{}", c.name);
         // Witnesses: presence and the sink step are compared. Branch steps
         // differ in column (Oxc points at the condition, the shared route at
         // its parenthesis) and E11's sink note differs in the join label.
@@ -684,14 +741,14 @@ fn branch_lead_probes() {
     for g in ALL {
         for (name, ts, py) in NON_PROOFS.iter().chain(&PROOFS) {
             if g == Python && PY_RULE5_GAPS.contains(name) {
-                gap(&source(g, &probe_source(g, ts, py)));
+                gap(&source(g, &with_rows(g, &probe_source(g, ts, py))));
             }
         }
         for (name, ts, py) in NON_PROOFS {
             if g == Python && PY_RULE5_GAPS.contains(&name) {
                 continue;
             }
-            let r = source(g, &probe_source(g, ts, py));
+            let r = source(g, &with_rows(g, &probe_source(g, ts, py)));
             never_proves(&r);
             assert_eq!(one(&r).state, MISS, "{name} {g:?}");
             assert!(evidence(one(&r)).fact_origins.is_empty(), "{name}");
@@ -700,7 +757,7 @@ fn branch_lead_probes() {
             if g == Python && PY_RULE5_GAPS.contains(&name) {
                 continue;
             }
-            let r = source(g, &probe_source(g, ts, py));
+            let r = source(g, &with_rows(g, &probe_source(g, ts, py)));
             let all = guards(&r, g);
             assert!(!all.is_empty(), "{name}");
             assert!(all.iter().all(|&i| r.lowered.sites[i].is_some()), "{name}");

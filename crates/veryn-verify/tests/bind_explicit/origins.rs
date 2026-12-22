@@ -6,7 +6,16 @@ fn rules() -> String {
     format!("{HEADER}{SINK}").replace("export = \"run\"", "symbol = \"N::run\"")
 }
 
+/// `id` is a row of a declared loader.
 fn input(imports: &str, member: &str, body: &str) -> String {
+    format!(
+        "{imports} import {{row}} from './rows';\nnamespace N {{export const {member}=1}}\n\
+         namespace N {{export async function run(u,key,xs,other){{const id=await row(key);\n  {body}\n}}}}"
+    )
+}
+
+/// `id` is a key that the caller gave, for the tests that load or bind by it.
+fn key_input(imports: &str, member: &str, body: &str) -> String {
     format!(
         "{imports}\nnamespace N {{export const {member}=1}}\n\
          namespace N {{export async function run(u,id,xs,other){{\n  {body}\n}}}}"
@@ -38,9 +47,11 @@ fn guard_requires_a_visible_binding_in_both_namespace_orders() {
         if method {
             policy = policy.replace("name = \"admin\"", "name = \"auth\", method = \"admin\"");
         }
-        let imports = format!("import {import} from './auth'; import {{save}} from './db';");
+        let imports = format!(
+            "import {import} from './auth'; import {{save}} from './db'; import {{row}} from './rows';"
+        );
         let usage = format!(
-            "namespace N.A {{export function run(u,id){{\n  {guard}(u,id);\n  save(id);\n}}}}"
+            "namespace N.A {{export async function run(u,key){{const id=await row(key);\n  {guard}(u,id);\n  save(id);\n}}}}"
         );
         for decl in [
             "namespace N.A {export const g=1}",
@@ -108,7 +119,7 @@ fn sink_origin_is_required_even_for_an_exact_slot_before_a_spread() {
         if method {
             policy = policy.replace("name = \"save\"", "name = \"db\", method = \"save\"");
         }
-        for args in ["id", "id,...[1]", "id,...xs", "...xs,id"] {
+        for args in ["id", "id,1", "id,...[1]", "id,...xs", "...xs,id"] {
             let body = format!("admin(u,id);\n  {target}({args})");
             let clean = one(&policy, &input(&imports, "h", &body));
             let shadow = one(&policy, &input(&imports, "g", &body));
@@ -126,9 +137,13 @@ fn sink_origin_is_required_even_for_an_exact_slot_before_a_spread() {
                 causes.push(Cause::UnboundResource);
             } else if args == "id,...xs" {
                 // Reading the elements of `xs` gives it away before the save
-                // runs, and it may reach `id`. A local array keeps the proof.
+                // runs, and it may reach `id`.
                 // The shadowed call is Unknown either way and gains no cause.
                 unknown(&clean, Cause::UnsupportedConstruct);
+            } else if args == "id,...[1]" {
+                // The price: a spread between the check and the write counts as a call, also
+                // over a local array. A plain second argument keeps the proof.
+                unknown(&clean, Cause::MayMutation);
             } else {
                 established(&clean, "a.ts:4:3");
             }
@@ -172,7 +187,8 @@ fn discovery_survives_unreachable_optional_and_computed_calls() {
                 |_| SiteKind::Sink,
             )
             .unwrap();
-            let call = &out.symbols.calls[1];
+            // The load comes first, then the guard.
+            let call = &out.symbols.calls[2];
             assert_eq!(&call.site, site);
             let target = if sink.contains("?.") {
                 assert!(call.resolved.is_none());
@@ -202,37 +218,38 @@ fn shadowed_non_guards_lose_purity_without_killing_unrelated_facts() {
         );
         let imports = "import {admin,helper as g} from './auth'; import {save} from './db';";
         for member in ["g", "h"] {
-            let src = input(imports, member, "admin(u,id);\n  g(id);\n  save(id)");
-            let f = one(&policy, &src);
-            if pure && member == "h" {
-                established(&f, "a.ts:4:3");
+            let trusted = pure && member == "h";
+            // Before an awaited check only a pure call that is given nothing of the caller
+            // costs nothing.
+            let src = input(imports, member, "g({});\n  await admin(u,id);\n  save(id)");
+            let before = one(&policy, &src);
+            if trusted {
+                established(&before, "a.ts:5:9");
             } else {
-                let cause = if member == "g" {
+                unknown(&before, Cause::MayMutation);
+            }
+            let unchecked = one(&policy, &src.replace("await admin(u,id)", "0"));
+            assert_ne!(unchecked.task.state, PROOF);
+            // Between the check and the write every call costs the proof, also a pure one that
+            // is given a local object. The cause still tells the shadowed call apart when it is
+            // given the row or an object of the caller, which it may change.
+            for given in ["id", "other", "{}"] {
+                let body = format!("admin(u,id);\n  g({given});\n  save(id)");
+                let f = one(&policy, &input(imports, member, &body));
+                let cause = if member == "g" && given != "{}" {
                     Cause::OpaqueCall
                 } else {
                     Cause::MayMutation
                 };
                 unknown(&f, cause);
-                assert!(
-                    f.taints
-                        .iter()
-                        .any(|t| t.cause == cause && t.at.to_string() == "a.ts:5:3")
-                );
+                if given == "id" && !trusted {
+                    assert!(
+                        f.taints
+                            .iter()
+                            .any(|t| t.cause == cause && t.at.to_string() == "a.ts:5:3")
+                    );
+                }
             }
-            // `other` may reach `id`, so only a pure call may be given it. A
-            // local object reaches nothing of the caller.
-            let given = one(&policy, &src.replace("g(id)", "g(other)"));
-            if pure && member == "h" {
-                established(&given, "a.ts:4:3");
-            } else {
-                let cause = if member == "g" {
-                    Cause::OpaqueCall
-                } else {
-                    Cause::MayMutation
-                };
-                unknown(&given, cause);
-            }
-            established(&one(&policy, &src.replace("g(id)", "g({})")), "a.ts:4:3");
         }
     }
 }
@@ -254,11 +271,13 @@ action_for={UPDATE="update"}
 #[test]
 fn only_verified_loaders_contribute_keys_or_shifted_slot_diagnostics() {
     let policy = format!("{}{DATABASE}", rules());
-    let imports = "import {admin} from './auth'; import {fetch as g,save} from './db';";
+    let imports = "import {admin} from './auth'; import {fetch as g,query} from './db';";
+    // The statement names the table of the loader, so a check of the load key covers `a.id`.
+    let write = "query(\"UPDATE workspaces SET name='new' WHERE id=?\",[a.id])";
     for args in ["id", "id,...xs", "...xs,id"] {
-        let body = format!("const a=await g({args});\n  admin(u,id);\n  save(a.id)");
-        let good = one(&policy, &input(imports, "h", &body));
-        let bad = one(&policy, &input(imports, "g", &body));
+        let body = format!("const a=await g({args});\n  admin(u,id);\n  {write}");
+        let good = one(&policy, &key_input(imports, "h", &body));
+        let bad = one(&policy, &key_input(imports, "g", &body));
         assert_eq!(bad.task.id, good.task.id);
         match args {
             "id" => {
@@ -283,16 +302,19 @@ fn only_verified_loaders_contribute_keys_or_shifted_slot_diagnostics() {
         assert!(
             matches!(&bad.task.state, TaskState::Unknown(causes) if causes.contains(&Cause::OpaqueCall))
         );
-        assert_eq!(bad.task.requirement.candidates, ["a#0.id@0".into()].into());
+        // The key of the load is no candidate. After a spread the object is none either.
+        let own: std::collections::BTreeSet<String> = ["a#0".into(), "a#0.id@0".into()].into();
+        if args != "id" {
+            assert_eq!(bad.task.requirement.candidates, ["a#0.id@0".into()].into());
+        } else {
+            assert_eq!(bad.task.requirement.candidates, own);
+        }
         assert!(evidence(&bad).fact_origins.is_empty());
         // Given nothing of the caller, it still contributes no key.
-        let local = "const a=await g({});\n  admin(u,id);\n  save(a.id)";
-        let local = one(&policy, &input(imports, "g", local));
+        let local = format!("const a=await g({{}});\n  admin(u,id);\n  {write}");
+        let local = one(&policy, &key_input(imports, "g", &local));
         assert_eq!(local.task.state, MISS);
-        assert_eq!(
-            local.task.requirement.candidates,
-            ["a#0.id@0".into()].into()
-        );
+        assert_eq!(local.task.requirement.candidates, own);
         assert!(local.taints.is_empty());
         assert!(evidence(&local).fact_origins.is_empty());
         assert!(evidence(&local).path_witness.is_some());
@@ -315,8 +337,8 @@ fn sql_binding_retains_action_and_slot_without_trusting_a_shadowed_call() {
         (format!("{sql},...xs,[id]"), true, false),
     ] {
         let body = format!("admin(u,id);\n  g({args})");
-        let good = one(&policy, &input(imports, "h", &body));
-        let bad = one(&policy, &input(imports, "g", &body));
+        let good = one(&policy, &key_input(imports, "h", &body));
+        let bad = one(&policy, &key_input(imports, "g", &body));
         assert_eq!(good.task.id, bad.task.id);
         assert_eq!(bad.at.to_string(), "a.ts:5:3");
         let stable = &bad.task.obligation.stable_requirement;

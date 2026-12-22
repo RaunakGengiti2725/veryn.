@@ -21,6 +21,10 @@ establishes = { pred = "Checked", args = ["arg:0", "arg:1"] }
 from = "Checked(p,r)"
 to = "Allowed(p,'save',r)"
 
+[[loader]]
+callee = { import = "./b", name = "load" }
+returns_row = { table = "items", key_arg = 0 }
+
 [[sink]]
 callee = { import = "./b", name = "save" }
 action = "save"

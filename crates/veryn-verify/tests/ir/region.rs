@@ -188,10 +188,14 @@ fn label_mapping_requires_whole_values_and_preserves_field_epochs() {
 }
 
 fn paired(f: &FunctionIr, text: &str) -> Evaluation {
-    let compact = check(f, text);
+    paired_at(f, text, descriptor)
+}
+
+fn paired_at(f: &FunctionIr, text: &str, sink: fn(&FunctionIr) -> Sink) -> Evaluation {
+    let compact = checked(f, text, &sink(f));
     let (split, map, sources) = reference(f);
     let policy = policy::parse(text).unwrap();
-    let sink = descriptor(&split);
+    let sink = sink(&split);
     let exact =
         compile::check_with_dm(&split, &policy, &sink, &map, inputs(), Limits::default()).unwrap();
     let regular =
@@ -274,7 +278,7 @@ fn regrant_and_uninterrupted_absence_have_distinct_histories() {
 #[test]
 fn only_the_later_failure_loses_the_grant_before_unwind() {
     for reverse in [false, true] {
-        let (mut f, u, w) = basic();
+        let (mut f, u, w) = loaded();
         let [normal, unwind] = targets(&mut f, reverse);
         f.guard("admin", &[u, w]);
         observe(&mut f, "read", &[w]);
@@ -282,7 +286,7 @@ fn only_the_later_failure_loses_the_grant_before_unwind() {
         f.guard("admin", &[u, w]);
         f.wait(w);
         f.end(Terminator::Region {
-            marks: vec![1, 4],
+            marks: vec![3, 6],
             normal,
             unwind,
         });
@@ -299,7 +303,9 @@ fn only_the_later_failure_loses_the_grant_before_unwind() {
                 (104, 5, "completion unwind"),
             ],
         );
-        proof(&paired(&f, &format!("{ADMIN}{CALLS}")));
+        // The price: a call, a wait and a second check stand between.
+        let stable = paired(&f, &format!("{ADMIN}{CALLS}"));
+        withheld(&stable, UnknownCause::MayMutation);
     }
 }
 
@@ -463,7 +469,7 @@ fn compact_charges_one_full_visit_and_preserves_all_failures() {
 fn delayed_aliases_and_context_follow_the_completed_prefix() {
     for reverse in [false, true] {
         for mode in ["normal", "swallow", "context", "rejected", "independent"] {
-            let (mut f, u, w) = basic();
+            let (mut f, u, w) = loaded();
             let [normal, unwind] = targets(&mut f, reverse);
             let p = f.guard(
                 if mode == "context" {
@@ -478,7 +484,7 @@ fn delayed_aliases_and_context_follow_the_completed_prefix() {
             f.wait(alias);
             observe(&mut f, "read", &[w]);
             f.end(Terminator::Region {
-                marks: vec![3, 4],
+                marks: vec![5, 6],
                 normal,
                 unwind,
             });
@@ -507,9 +513,10 @@ fn delayed_aliases_and_context_follow_the_completed_prefix() {
             );
             let r = paired(&f.finish(), &text);
             match mode {
-                "normal" => proof(&r),
+                // The price: another check and a call stand between.
+                "normal" => withheld(&r, UnknownCause::MayMutation),
                 "context" => unknown(&r, UnknownCause::ContextUnsupported),
-                "independent" => proof(&r),
+                "independent" => withheld(&r, UnknownCause::MayMutation),
                 _ => assert_eq!(candidate(&r)[0].at, location(103, 5)),
             }
         }
@@ -537,8 +544,8 @@ fn loader_keys_are_available_only_after_success_and_before_replacement() {
             f.b.terminate(unwind, Terminator::Throw(Operand::This));
             f.at = normal;
             save_call(&mut f, id);
-            let r = paired(&f.finish(), &format!("{ADMIN}{CALLS}"));
-            candidates(&r, (!write).then_some("ws#0"));
+            let r = paired_at(&f.finish(), &format!("{ADMIN}{CALLS}"), key_sink);
+            key_candidates(&r, (!write).then_some("ws#0"));
             if write {
                 candidate(&r);
             } else {
@@ -552,7 +559,7 @@ fn loader_keys_are_available_only_after_success_and_before_replacement() {
 fn shared_handler_meets_multiple_regions_and_preserves_prior_proof() {
     for reverse in [false, true] {
         for guarded in [false, true] {
-            let (mut f, u, w) = basic();
+            let (mut f, u, w) = loaded();
             let [left, right] = targets(&mut f, reverse);
             let [normal, unwind] = targets(&mut f, reverse);
             if guarded {
@@ -575,7 +582,8 @@ fn shared_handler_meets_multiple_regions_and_preserves_prior_proof() {
             save_call(&mut f, w);
             let r = paired(&f.finish(), &format!("{ADMIN}{CALLS}"));
             if guarded {
-                proof(&r);
+                // The price: a call stands between, on each way.
+                withheld(&r, UnknownCause::MayMutation);
             } else {
                 let steps = candidate(&r);
                 assert_eq!(steps[0].note, "branch true");
@@ -621,7 +629,8 @@ fn retrying_failures_stop_at_the_last_relevant_instruction() {
             if before {
                 candidate(&r);
             } else {
-                proof(&r);
+                // The price: a call stands between, and the object is no loaded row.
+                withheld(&r, UnknownCause::MayMutation);
             }
             for compact in [false, true] {
                 let split = reference(&f).0;

@@ -43,6 +43,9 @@ dialect = "postgres"
 key = "id"
 action_for = { UPDATE = "update" }
 "#;
+/// Calls that [`known`] declares as harmless: they return an object or a value and change
+/// nothing. A result of theirs can still be an object of the caller.
+const LOOKUPS: [&str; 4] = ["current", "get", "nth", "find"];
 const IMPORTS: &str = r#"import { admin, adminLater } from "authlib";
 import { query, loadRow } from "dblib";
 import { mystery, get, current, nth, find, keep, keepLate, changeKept, touch, fails } from "helpers";
@@ -59,10 +62,25 @@ const FIX: &str = "async function fix(r) { r.id = 2; }\n";
 const FIX_LATE: &str = "async function fix(r) { await 0; r.id = 2; }\n";
 const START: &str = "function start(r) { fix(r); }\n";
 
+/// [`POLICY`] with [`LOOKUPS`] as pure calls.
+fn known() -> String {
+    let rule = |name| {
+        format!(
+            "[[non_guard]]\ncallee = {{ import = \"helpers\", name = \"{name}\" }}\npure = true\n"
+        )
+    };
+    [POLICY.to_owned(), LOOKUPS.map(rule).concat()].concat()
+}
+
+#[track_caller]
+fn state(helpers: &str, steps: &[&str]) -> TaskState {
+    state_under(POLICY, helpers, steps)
+}
+
 /// The state of the only update. A second answer for it could be a proof that the other one
 /// hides, so it is an error. Other queries in the source are not counted.
 #[track_caller]
-fn state(helpers: &str, steps: &[&str]) -> TaskState {
+fn state_under(policy: &str, helpers: &str, steps: &[&str]) -> TaskState {
     let body = steps.join("\n");
     let source =
         format!("{IMPORTS}{helpers}export async function run(request, reply) {{\n{body}\n}}\n");
@@ -79,7 +97,7 @@ fn state(helpers: &str, steps: &[&str]) -> TaskState {
     let snapshot = ProjectSnapshot::new(
         Some(PolicySource::new(
             RepoPath::new("veryn.policy.toml").unwrap(),
-            POLICY.to_owned(),
+            policy.to_owned(),
         )),
         [(
             CapturedPath::from_bytes(FILE.as_bytes()),
@@ -111,10 +129,48 @@ fn proves(helpers: &str, steps: &[&str]) {
     assert_eq!(state(helpers, steps), PROOF, "{helpers}{steps:#?}");
 }
 
-/// Unknown or a finding, both are right for a change after the check.
+/// The only cause of an answer that is not a proof because other code could run or write
+/// between the check and the statement, or before a check of what the caller owns.
+fn straight() -> TaskState {
+    TaskState::Unknown(vec![UnknownCause::MayMutation])
+}
+
+/// Unknown or a finding, both are right for a change after the check. It is more than
+/// [`straight`], which correct code gets too, so the change itself was seen. No proof either
+/// if the policy declares the lookups.
 #[track_caller]
 fn not_proved(helpers: &str, steps: &[&str]) {
-    assert_ne!(state(helpers, steps), PROOF, "{helpers}{steps:#?}");
+    let got = state(helpers, steps);
+    assert!(
+        got != PROOF && got != straight(),
+        "{got:?} {helpers}{steps:#?}"
+    );
+    let got = state_under(&known(), helpers, steps);
+    assert_ne!(got, PROOF, "declared lookups: {helpers}{steps:#?}");
+}
+
+/// Correct code that is Unknown only because of what stands before the check, or between the
+/// check and the write.
+#[track_caller]
+fn stopped(helpers: &str, steps: &[&str]) {
+    assert_eq!(state(helpers, steps), straight(), "{helpers}{steps:#?}");
+}
+
+/// Correct code that is [`stopped`] by a call of a lookup, and a proof if the policy
+/// declares the lookups.
+#[track_caller]
+fn proves_if_known(helpers: &str, steps: &[&str]) {
+    stopped(helpers, steps);
+    let got = state_under(&known(), helpers, steps);
+    assert_eq!(got, PROOF, "declared lookups: {helpers}{steps:#?}");
+}
+
+/// A step between the check and the write is [`stopped`], although it changes nothing that
+/// was checked. After the write it costs nothing.
+#[track_caller]
+fn costs_only_between(helpers: &str, first: &[&str], step: &str) {
+    stopped(helpers, &[first, &[CHECK, step, WRITE]].concat());
+    proves(helpers, &[&[CHECK, WRITE], first, &[step]].concat());
 }
 
 /// The change between the check and the write is no proof. The same change before the check
@@ -122,59 +178,75 @@ fn not_proved(helpers: &str, steps: &[&str]) {
 /// it is a proof.
 #[track_caller]
 fn only_after_is_a_proof(helpers: &str, first: &[&str], change: &str) {
-    let before = [first, &[change, CHECK, WRITE]].concat();
-    let context = TaskState::Unknown(vec![UnknownCause::ContextUnsupported]);
-    assert_eq!(state(helpers, &before), context, "{helpers}{before:#?}");
+    stopped(helpers, &[first, &[change, CHECK, WRITE]].concat());
     after_is_the_twin(helpers, first, change);
 }
 
-/// The change after the check is no proof, the same change after the write is one.
+/// The change after the check is no proof, the same change after the write is one. If
+/// something is called before the check, the policy has to declare it.
 #[track_caller]
 fn after_is_the_twin(helpers: &str, first: &[&str], change: &str) {
     not_proved(helpers, &[first, &[CHECK, change, WRITE]].concat());
-    proves(helpers, &[first, &[CHECK, WRITE, change]].concat());
+    let twin = [first, &[CHECK, WRITE, change]].concat();
+    if first.is_empty() {
+        proves(helpers, &twin);
+    } else {
+        proves_if_known(helpers, &twin);
+    }
 }
 
-/// [`after_is_the_twin`] for a check and a write of `id` instead of `request.owner.id`.
+/// [`after_is_the_twin`] for a twin that is [`stopped`] even if the policy declares the
+/// lookups. It is a proof if everything comes after the write.
 #[track_caller]
-fn after_is_the_twin_for(id: &str, helpers: &str, first: &[&str], change: &str) {
-    let check = CHECK.replace("request.owner.id", id);
-    let write = WRITE.replace("request.owner.id", id);
-    not_proved(helpers, &[first, &[&check, change, &write]].concat());
-    proves(helpers, &[first, &[&check, &write, change]].concat());
+fn after_is_stopped_for(id: &str, helpers: &str, first: &[&str], change: &str) {
+    let check: &str = &CHECK.replace("request.owner.id", id);
+    let write: &str = &WRITE.replace("request.owner.id", id);
+    not_proved(helpers, &[first, &[check, change, write]].concat());
+    stopped(helpers, &[first, &[check, write, change]].concat());
+    proves(helpers, &[&[check, write], first, &[change]].concat());
 }
 
-/// The price of the rule that a check answers for the object as it is when the check runs:
-/// nothing changes the checked object, but what is stored, changed or given away before the
-/// check could be that object. This cause alone means that the program is a proof but for
-/// that.
 #[track_caller]
-fn priced(helpers: &str, steps: &[&str]) {
-    let context = TaskState::Unknown(vec![UnknownCause::ContextUnsupported]);
-    assert_eq!(state(helpers, steps), context, "{helpers}{steps:#?}");
+fn after_is_stopped(helpers: &str, first: &[&str], change: &str) {
+    after_is_stopped_for("request.owner.id", helpers, first, change);
 }
 
 /// The change after the check is no proof, and not only because of what `first` does before
-/// the check. The same change after the write is correct code, and it is [`priced`]. With
+/// the check. The same change after the write is correct code, and it is [`stopped`]. With
 /// `first` after the write as well, it is a proof.
 #[track_caller]
 fn first_is_priced_for(id: &str, helpers: &str, first: &[&str], change: &str) {
-    let check: &str = &CHECK.replace("request.owner.id", id);
-    let write: &str = &WRITE.replace("request.owner.id", id);
-    let context = TaskState::Unknown(vec![UnknownCause::ContextUnsupported]);
-    let harmful = [first, &[check, change, write]].concat();
-    let got = state(helpers, &harmful);
-    assert!(
-        got != PROOF && got != context,
-        "{got:?} {helpers}{harmful:#?}"
-    );
-    priced(helpers, &[first, &[check, write, change]].concat());
-    proves(helpers, &[&[check, write], first, &[change]].concat());
+    first_has_the_price(straight(), id, helpers, first, change);
 }
 
 #[track_caller]
 fn first_is_priced(helpers: &str, first: &[&str], change: &str) {
     first_is_priced_for("request.owner.id", helpers, first, change);
+}
+
+/// [`first_is_priced_for`] for an object that the handler made and stored before the check.
+/// Nothing says which row it is, so the price is another cause.
+#[track_caller]
+fn first_is_unbound_for(id: &str, helpers: &str, first: &[&str], change: &str) {
+    let unbound = TaskState::Unknown(vec![UnknownCause::UnboundResource]);
+    first_has_the_price(unbound, id, helpers, first, change);
+}
+
+#[track_caller]
+fn first_is_unbound(helpers: &str, first: &[&str], change: &str) {
+    first_is_unbound_for("request.owner.id", helpers, first, change);
+}
+
+#[track_caller]
+fn first_has_the_price(price: TaskState, id: &str, helpers: &str, first: &[&str], change: &str) {
+    let check: &str = &CHECK.replace("request.owner.id", id);
+    let write: &str = &WRITE.replace("request.owner.id", id);
+    let harmful = [first, &[check, change, write]].concat();
+    not_proved(helpers, &harmful);
+    assert_ne!(state(helpers, &harmful), price, "{helpers}{harmful:#?}");
+    let right = [first, &[check, write, change]].concat();
+    assert_eq!(state(helpers, &right), price, "{helpers}{right:#?}");
+    proves(helpers, &[&[check, write], first, &[change]].concat());
 }
 
 #[test]
@@ -225,16 +297,19 @@ fn helper_starts_a_change_and_does_not_wait() {
 
 /// The change lands while the check is awaited, after its arguments were read. One
 /// clobber at the call of `start` does not cover it.
+///
+/// The check is awaited, and the write reads the request again after it, so correct code is
+/// [`stopped`] too. The rows with [`CHECK`] show the same changes beside a proof.
 #[test]
 fn late_change_falls_into_an_awaited_check() {
     let late = [FIX_LATE, START].concat();
     not_proved(&late, &[ME, "start(me);", CHECK_LATER, WRITE]);
-    proves(&late, &[ME, CHECK_LATER, WRITE, "start(me);"]);
+    stopped(&late, &[ME, CHECK_LATER, WRITE, "start(me);"]);
     let reads =
         "async function look(r) { await 0; return r.id; }\nfunction start(r) { look(r); }\n";
-    // Right code. Other code returned the object that the helper is given before the check.
-    priced(reads, &[ME, "start(me);", CHECK_LATER, WRITE]);
-    proves(reads, &[ME, CHECK_LATER, "start(me);", WRITE]);
+    // Right code, whether the helper that only reads is called before or after the check.
+    stopped(reads, &[ME, "start(me);", CHECK_LATER, WRITE]);
+    stopped(reads, &[ME, CHECK_LATER, "start(me);", WRITE]);
     // The mark of one path has to survive the join with the other.
     let one_path = "if (reply) { start(me); }";
     not_proved(&late, &[ME, one_path, CHECK_LATER, WRITE]);
@@ -247,9 +322,9 @@ fn late_change_without_a_helper_in_between() {
     let started = "const p = fix(me);";
     not_proved(FIX_LATE, &[ME, started, CHECK, "await p;", WRITE]);
     // The check sees the object after its change.
-    priced(FIX_LATE, &[ME, started, "await p;", CHECK, WRITE]);
+    stopped(FIX_LATE, &[ME, started, "await p;", CHECK, WRITE]);
     not_proved(FIX_LATE, &[ME, "fix(me);", CHECK_LATER, WRITE]);
-    proves(FIX_LATE, &[ME, CHECK_LATER, WRITE, "fix(me);"]);
+    stopped(FIX_LATE, &[ME, CHECK_LATER, WRITE, "fix(me);"]);
 }
 
 /// A closure that is only called directly still passes on what its own calls start.
@@ -257,7 +332,7 @@ fn late_change_without_a_helper_in_between() {
 fn called_closure_starts_a_late_change() {
     let go = "const go = () => { fix(me); };";
     not_proved(FIX_LATE, &[ME, go, "go();", CHECK_LATER, WRITE]);
-    proves(FIX_LATE, &[ME, go, CHECK_LATER, WRITE, "go();"]);
+    stopped(FIX_LATE, &[ME, go, CHECK_LATER, WRITE, "go();"]);
 }
 
 /// A closure of the handler makes the writes of its body when it runs, also when the call
@@ -267,14 +342,14 @@ fn closure_called_by_another_name_changes_its_argument() {
     let f = "const f = (r) => { r.id = 2; };";
     after_is_the_twin("", &[ME, f], "f(me);");
     let g = "const g = (r) => { r.id = 2; }; const h = g;";
-    after_is_the_twin("", &[ME, g], "h(me);");
+    after_is_stopped("", &[ME, g], "h(me);");
     let g = "const g = () => { me.id = 2; }; const h = g;";
     after_is_the_twin("", &[ME, g], "h();");
     after_is_the_twin("", &[ME, g, "const h2 = h;"], "h2();");
     let g = "const g = () => { current().id = 2; }; const h = g;";
     after_is_the_twin("", &[ME, g], "h();");
     let g = "const g = (r) => { r.id = 2; }; const k = (r) => { r.note = 2; }; const h = request.flag ? k : g;";
-    after_is_the_twin("", &[ME, g], "h(me);");
+    after_is_stopped("", &[ME, g], "h(me);");
 }
 
 /// The same with a spread argument, which hides the parameter that the row is given to.
@@ -289,17 +364,19 @@ fn closure_called_by_another_name_with_a_spread_changes_its_argument() {
         not_proved("", &[ME, g, CHECK, change, WRITE]);
     }
     // With a spread the call is not proved after the write either.
-    proves("", &[ME, g, CHECK, WRITE, "h(me, 1);"]);
+    stopped("", &[ME, g, CHECK, WRITE, "h(me, 1);"]);
+    proves("", &[CHECK, WRITE, ME, g, "h(me, 1);"]);
     not_proved("", &[ME, g, CHECK, "h(me, 1);", WRITE]);
 }
 
-/// A copy of a closure that writes nothing keeps the proof, also as one of two closures.
+/// A copy of a closure that writes nothing costs the proof only between the check and the
+/// write, also as one of two closures.
 #[test]
 fn closure_called_by_another_name_writes_nothing() {
     let g = "const g = (r) => { return 1; }; const h = g;";
-    proves("", &[ME, g, CHECK, "h(me);", WRITE]);
+    costs_only_between("", &[ME, g], "h(me);");
     let g = "const g = (r) => { return 1; }; const k = (r) => { return 2; }; const h = request.flag ? k : g;";
-    proves("", &[ME, g, CHECK, "h(me);", WRITE]);
+    costs_only_between("", &[ME, g], "h(me);");
 }
 
 /// In a loop, a closure given to unknown code may run at that call in every round, so its
@@ -331,7 +408,7 @@ fn copy_of_a_closure_given_away() {
     ] {
         not_proved("", &[ME, g, CHECK, away, WRITE]);
     }
-    // The twins: the same copy of a closure that writes nothing keeps the proof.
+    // The twins: with a closure that writes nothing, the same step is no finding.
     let g = "const g = () => { }; const h = g;";
     for away in [
         "mystery(h);",
@@ -340,7 +417,7 @@ fn copy_of_a_closure_given_away() {
         "setTimeout(h);",
         "const h2 = h; mystery(h2);",
     ] {
-        proves("", &[ME, g, CHECK, away, WRITE]);
+        costs_only_between("", &[ME, g], away);
     }
 }
 
@@ -356,7 +433,7 @@ fn copy_of_a_closure_or_unknown_code() {
 fn closure_run_only_here_starts_a_late_change() {
     let f = "const f = (r) => { fix(r); };";
     not_proved(FIX_LATE, &[ME, f, "f(me);", CHECK_LATER, WRITE]);
-    proves(FIX_LATE, &[ME, f, CHECK_LATER, WRITE, "f(me);"]);
+    stopped(FIX_LATE, &[ME, f, CHECK_LATER, WRITE, "f(me);"]);
 }
 
 /// The change was started in a block that then failed.
@@ -365,7 +442,7 @@ fn late_change_survives_a_caught_failure() {
     let late = [FIX_LATE, START].concat();
     let caught = "try { start(me); mystery(1); } catch (e) { }";
     not_proved(&late, &[ME, caught, CHECK_LATER, WRITE]);
-    proves(&late, &[ME, CHECK_LATER, WRITE, caught]);
+    stopped(&late, &[ME, CHECK_LATER, WRITE, caught]);
 }
 
 #[test]
@@ -399,7 +476,7 @@ fn returned_closure_changes_what_it_captured() {
 /// An object made here is an object of the caller once it was stored there.
 #[test]
 fn own_object_that_was_stored_in_the_caller() {
-    priced("", &[KEY, OUT, "out[k] = 2;", CHECK, WRITE]);
+    stopped("", &[KEY, OUT, "out[k] = 2;", CHECK, WRITE]);
     first_is_priced("", &[KEY, OUT], "out[k] = 2;");
 }
 
@@ -409,12 +486,12 @@ fn stored_object_that_is_given_away() {
     let row = "const row = await find(1); request.owner = row;";
     first_is_priced("", &[row], "mystery(row);");
     first_is_priced("", &[row], "row.change(2);");
-    first_is_priced("", &[OUT], "mystery(out);");
-    first_is_priced("", &[OUT], "mystery({ x: out });");
+    first_is_unbound("", &[OUT], "mystery(out);");
+    first_is_unbound("", &[OUT], "mystery({ x: out });");
     let pass = "function pass(o) { mystery(o); }\n";
-    first_is_priced(pass, &[OUT], "pass(out);");
+    first_is_unbound(pass, &[OUT], "pass(out);");
     let one_path = "const out = { id: 1 }; if (reply) { request.owner = out; }";
-    first_is_priced("", &[one_path], "mystery(out);");
+    first_is_unbound("", &[one_path], "mystery(out);");
 }
 
 /// Unknown code kept the object and changes it in a later call that is given nothing.
@@ -424,8 +501,9 @@ fn stored_object_that_was_given_away_before_the_check() {
     first_is_priced("", &[given_first], "changeKept();");
     first_is_priced("", &[OUT, "keep(out);"], "changeKept();");
     not_proved("", &[OUT, "keepLate(out);", CHECK_LATER, WRITE]);
-    priced("", &[OUT, CHECK_LATER, WRITE, "keepLate(out);"]);
-    proves("", &[CHECK_LATER, WRITE, OUT, "keepLate(out);"]);
+    stopped("", &[OUT, CHECK_LATER, WRITE, "keepLate(out);"]);
+    stopped("", &[CHECK_LATER, WRITE, OUT, "keepLate(out);"]);
+    proves("", &[CHECK, WRITE, OUT, "keepLate(out);"]);
 }
 
 /// Storing an object also stores what it holds.
@@ -435,33 +513,30 @@ fn stored_object_holds_the_one_that_is_given_away() {
     let write = WRITE.replace("request.owner.id", "request.box.inner.id");
     let stored = "const out = { id: 1 }; const box = { inner: out }; request.box = box;";
     not_proved("", &[stored, check, "mystery(out);", &write]);
-    priced("", &[stored, check, &write, "mystery(out);"]);
+    stopped("", &[stored, check, &write, "mystery(out);"]);
     proves("", &[check, &write, stored, "mystery(out);"]);
     let given_first =
         "const out = { id: 1 }; keep(out); const box = { inner: out }; request.box = box;";
     not_proved("", &[given_first, check, "changeKept();", &write]);
-    priced("", &[given_first, check, &write, "changeKept();"]);
+    stopped("", &[given_first, check, &write, "changeKept();"]);
     proves("", &[check, &write, given_first, "changeKept();"]);
 }
 
 #[test]
 fn given_object_that_was_never_stored_costs_nothing() {
     let kept = "const out = { id: 1 };";
-    proves("", &[kept, CHECK, "mystery(out);", WRITE]);
+    costs_only_between("", &[kept], "mystery(out);");
 }
 
 #[test]
 fn own_object_that_was_kept_costs_nothing() {
     let kept = "const out = { id: 1 };";
-    proves("", &[KEY, kept, CHECK, "out[k] = 2;", WRITE]);
+    costs_only_between("", &[KEY, kept], "out[k] = 2;");
 }
 
 #[test]
 fn closure_that_only_reads_costs_nothing() {
-    proves(
-        "",
-        &[ME, "const read = () => me.id;", CHECK, "read();", WRITE],
-    );
+    costs_only_between("", &[ME, "const read = () => me.id;"], "read();");
 }
 
 #[test]
@@ -483,7 +558,7 @@ fn object_stored_in_another_place_of_the_caller() {
     first_is_priced_for("request.owners[0].id", "", &[find, list], give);
     let loaded = "const row = await loadRow(1); request.owner = row;";
     first_is_priced("", &[loaded], give);
-    first_is_priced("", &[OUT], "mystery(() => { out.id = 2; });");
+    first_is_unbound("", &[OUT], "mystery(() => { out.id = 2; });");
 }
 
 /// What is put into a stored object is stored too, in whatever order.
@@ -497,7 +572,7 @@ fn object_stored_in_a_stored_object() {
     let given = "keep(box); box.inner = out; request.box = box;";
     first_is_priced_for(id, "", &[made, given], "changeKept();");
     let part = "const out = { id: 1 }; const locals = request.locals; locals.owner = out;";
-    first_is_priced_for("request.locals.owner.id", "", &[part], "mystery(out);");
+    first_is_unbound_for("request.locals.owner.id", "", &[part], "mystery(out);");
 }
 
 #[test]
@@ -506,9 +581,9 @@ fn object_stored_or_given_on_one_path() {
     let given = "if (reply) { keep(out); }";
     first_is_priced("", &[made, given, "request.owner = out;"], "changeKept();");
     let two = "let out = { id: 5 }; if (reply) { out = { id: 1 }; } request.owner = out;";
-    first_is_priced("", &[two], "mystery(out);");
+    first_is_unbound("", &[two], "mystery(out);");
     let names = "const a = { id: 1 }; const b = reply ? a : { id: 3 }; request.owner = a;";
-    first_is_priced("", &[names], "mystery(b);");
+    first_is_unbound("", &[names], "mystery(b);");
 }
 
 #[test]
@@ -547,7 +622,7 @@ fn helper_returns_the_object_it_was_given() {
     let same = "function same(o) { return o; }\n";
     let made = "const out = { id: 1 };";
     first_is_priced(same, &[made, "request.owner = same(out);"], "mystery(out);");
-    first_is_priced(same, &[OUT], "mystery(same(out));");
+    first_is_unbound(same, &[OUT], "mystery(same(out));");
 }
 
 #[test]
@@ -571,15 +646,11 @@ fn constructor_changes_its_argument() {
 #[test]
 fn constructor_that_only_fills_its_object_costs_nothing() {
     let class = "class Repo { constructor(r) { this.id = r; } }\n";
-    // Other code returned `me`, and a constructor counts as code that may change it.
-    priced(class, &[ME, CHECK, "new Repo(me);", WRITE]);
-    proves(class, &[ME, CHECK, WRITE, "new Repo(me);"]);
-    proves(class, &[ME, CHECK, "new Repo(5);", WRITE]);
-    proves(
-        class,
-        &["const q = { a: 1 };", CHECK, "new Repo(q);", WRITE],
-    );
-    proves("", &[ME, CHECK, "new Map();", WRITE]);
+    stopped(class, &[ME, CHECK, "new Repo(me);", WRITE]);
+    proves_if_known(class, &[ME, CHECK, WRITE, "new Repo(me);"]);
+    costs_only_between(class, &[ME], "new Repo(5);");
+    costs_only_between(class, &["const q = { a: 1 };"], "new Repo(q);");
+    costs_only_between("", &[ME], "new Map();");
 }
 
 /// Unknown code still has the object that it returned, and finds what is put into it.
@@ -597,8 +668,8 @@ fn late_change_of_an_object_that_is_stored_afterwards() {
     let made = "const out = { id: 1 };";
     let stored = "request.owner = out;";
     not_proved(FIX_LATE, &[made, "fix(out);", stored, CHECK_LATER, WRITE]);
-    priced(FIX_LATE, &[made, stored, CHECK_LATER, WRITE, "fix(out);"]);
-    proves(FIX_LATE, &[CHECK_LATER, WRITE, made, stored, "fix(out);"]);
+    stopped(FIX_LATE, &[made, stored, CHECK_LATER, WRITE, "fix(out);"]);
+    stopped(FIX_LATE, &[CHECK_LATER, WRITE, made, stored, "fix(out);"]);
 }
 
 #[test]
@@ -606,12 +677,12 @@ fn another_object_given_away_costs_nothing() {
     let stored = "const row = await find(1); request.owner = row; const o = { id: 5 };";
     not_proved("", &[stored, CHECK, "mystery(o);", WRITE]);
     let own = [KEY, "const o = { id: 5 };", CHECK, "o[k] = 2;", WRITE];
-    priced("", &[&[OUT], &own[..]].concat());
-    proves("", &[&own[..], &[OUT]].concat());
+    stopped("", &[&[OUT], &own[..]].concat());
+    stopped("", &[&own[..], &[OUT]].concat());
+    costs_only_between("", &[OUT, own[0], own[1]], own[3]);
 }
 
 /// To fill in a loaded row is ordinary code. The row is the only object that gets the value.
-/// An undeclared load may have returned the checked object, so there it is [`priced`].
 #[test]
 fn value_stored_only_in_a_loaded_row_costs_nothing() {
     let row = "const row = await find(1);";
@@ -620,18 +691,13 @@ fn value_stored_only_in_a_loaded_row_costs_nothing() {
         "row.tags = { a: 1 };",
         "const tags = { a: 1 }; row.meta.tags = tags;",
     ] {
-        priced("", &[row, fill, CHECK, "mystery(1);", WRITE]);
-        priced("", &[row, fill, CHECK, "mystery(row);", WRITE]);
-        proves("", &[row, CHECK, WRITE, fill, "mystery(row);"]);
+        stopped("", &[row, fill, CHECK, "mystery(1);", WRITE]);
+        stopped("", &[row, fill, CHECK, "mystery(row);", WRITE]);
+        stopped("", &[row, CHECK, WRITE, fill, "mystery(row);"]);
+        proves("", &[CHECK, WRITE, row, fill, "mystery(row);"]);
         let declared = "const row = await loadRow(1);";
-        proves("", &[declared, fill, CHECK, "mystery(1);", WRITE]);
-        let given = [declared, fill, CHECK, "mystery(row);", WRITE];
-        if fill.contains("get(2)") {
-            // The row now holds what other code returned.
-            priced("", &given);
-        } else {
-            proves("", &given);
-        }
+        costs_only_between("", &[declared, fill], "mystery(1);");
+        costs_only_between("", &[declared, fill], "mystery(row);");
     }
 }
 
@@ -653,10 +719,11 @@ fn row_loaded_with_a_key_of_the_object_that_got_it() {
     first_is_priced_for(id, "", &[ME, load, stored], "mystery(reply ? me : row);");
     let check = CHECK.replace("request.owner.id", id);
     let write = WRITE.replace("request.owner.id", id);
-    priced("", &[ME, load, stored, &check, "mystery(other);", &write]);
+    stopped("", &[ME, load, stored, &check, "mystery(other);", &write]);
     // Both rows come from a declared loader, and the store comes after the write.
     let load = load.replace("find(", "loadRow(");
-    proves("", &[ME, &load, &check, "mystery(other);", &write, stored]);
+    stopped("", &[ME, &load, &check, "mystery(other);", &write, stored]);
+    proves("", &[&check, &write, ME, &load, "mystery(other);", stored]);
 }
 
 /// A part of the object that got the value may be the value, and a value that is one of two
@@ -676,11 +743,9 @@ fn only_the_whole_holder_is_no_gift() {
     let check = CHECK.replace("request.owner.id", id);
     let write = WRITE.replace("request.owner.id", id);
     let given = "mystery(me.name);";
-    priced("", &[&first[..], &[&check, given, &write]].concat());
-    proves(
-        "",
-        &[&[ME, &check, &write, first[0], first[2]], &[given][..]].concat(),
-    );
+    stopped("", &[&first[..], &[&check, given, &write]].concat());
+    let rest = [first[0], first[2], given];
+    proves_if_known("", &[&[ME, &check, &write], &rest[..]].concat());
     let back = [&first[..], &["out.parent = me;"]].concat();
     first_is_priced_for(id, "", &back, "mystery(out);");
 }
@@ -712,7 +777,7 @@ fn helper_changes_a_stored_object_after_a_wait() {
     let late = "async function late(me) { const o = { id: 1 }; me.inner = o; await 0; fix(o); }\n";
     let helpers = ["function fix(r) { r.id = 2; }\n", late].concat();
     not_proved(&helpers, &[ME, "late(me);", &check, &write]);
-    proves(&helpers, &[ME, &check, &write, "late(me);"]);
+    stopped(&helpers, &[ME, &check, &write, "late(me);"]);
 }
 
 #[test]
@@ -743,7 +808,7 @@ fn harmless_bodies_cost_nothing() {
             "new Date();",
         ),
     ] {
-        proves(helpers, &[CHECK, step, WRITE]);
+        costs_only_between(helpers, &[], step);
     }
 }
 
@@ -781,7 +846,7 @@ fn loop_makes_two_holders() {
         );
         let first = [start, made, &pass];
         if made.is_empty() {
-            after_is_the_twin_for(id, "", &first, "mystery(g);");
+            after_is_stopped_for(id, "", &first, "mystery(g);");
         } else {
             first_is_priced_for(id, "", &first, "mystery(g);");
         }
@@ -836,9 +901,9 @@ fn own_code_that_stores_a_constant_costs_nothing() {
     let row = "const row = await find(1);";
     let stamp = "async function stamp(r) { r.seen = 2; }\n";
     let rest = ["await stamp(row);", CHECK, "mystery(row);", WRITE];
-    priced(stamp, &[&[row], &rest[..]].concat());
+    stopped(stamp, &[&[row], &rest[..]].concat());
     let declared = "const row = await loadRow(1);";
-    proves(stamp, &[&[declared], &rest[..]].concat());
+    costs_only_between(stamp, &[declared, rest[0]], rest[2]);
 }
 
 /// A constant is not another object that could be the one that was stored.
@@ -849,10 +914,10 @@ fn part_or_constant_is_no_gift() {
         "mystery(row.name ?? \"x\");",
         "mystery(reply ? row : null);",
     ] {
-        priced("", &[row, CHECK, given, WRITE]);
+        stopped("", &[row, CHECK, given, WRITE]);
         let declared = "const row = await loadRow(1);";
-        proves("", &[declared, CHECK, given, WRITE]);
-        proves("", &[declared, CHECK, WRITE, "row.label = get(2);", given]);
+        costs_only_between("", &[declared], given);
+        costs_only_between("", &[declared, "row.label = get(2);"], given);
     }
 }
 
@@ -884,14 +949,14 @@ fn closure_that_a_helper_only_makes() {
         (make, "const f = make(request.owner);"),
         (nested.as_str(), "const f = h(request.owner);"),
     ] {
-        proves(helpers, &[made, CHECK, WRITE]);
-        proves(helpers, &[CHECK, made, WRITE]);
+        stopped(helpers, &[made, CHECK, WRITE]);
+        costs_only_between(helpers, &[], made);
         not_proved(helpers, &[made, CHECK, "mystery(f);", WRITE]);
         not_proved(helpers, &[CHECK, made, "mystery(f);", WRITE]);
     }
     let own =
         "function m() { return () => { current().id = 2; }; }\nfunction h() { return m(); }\n";
-    after_is_the_twin(own, &["const f = h();"], "mystery(f);");
+    after_is_stopped(own, &["const f = h();"], "mystery(f);");
 }
 
 /// The elements of a spread argument are arguments too. The helper or the constructor puts
@@ -923,9 +988,9 @@ fn one_element_of_a_spread_is_stored_in_another() {
             let first = [user, made, ME, &call, check];
             let change = "mystery(out);";
             not_proved(&helpers, &[&first[..], &[change, &write]].concat());
-            priced(&helpers, &[&first[..], &[&write, change]].concat());
+            stopped(&helpers, &[&first[..], &[&write, change]].concat());
             let late = [user, made, ME, check, &write, &call, change];
-            proves(&helpers, &late);
+            proves_if_known(&helpers, &late);
         }
     }
 }
@@ -933,7 +998,7 @@ fn one_element_of_a_spread_is_stored_in_another() {
 /// The price of the rule for a spread argument. The change comes after the write, so the
 /// code is correct. A function that is called with a spread is judged like unknown code,
 /// which could replace `request.user` before the check. Without a spread only the store
-/// before the check is [`priced`]. After the write each call is a proof.
+/// before the check is [`stopped`]. After the write each call is a proof.
 #[test]
 fn spread_before_the_check_is_unknown_if_the_user_is_read_later() {
     let id = "request.owner.inner.id";
@@ -952,12 +1017,12 @@ fn spread_before_the_check_is_unknown_if_the_user_is_read_later() {
         let made = "const out = { id: 1 };";
         let steps = [made, ME, call, &check, &write, "mystery(out);"];
         let cause = if plain {
-            UnknownCause::ContextUnsupported
+            UnknownCause::MayMutation
         } else {
             UnknownCause::OpaqueCall
         };
         let expected = TaskState::Unknown(vec![cause]);
         assert_eq!(state(helpers, &steps), expected, "{call}");
-        proves(helpers, &[made, ME, &check, &write, call, "mystery(out);"]);
+        proves_if_known(helpers, &[made, ME, &check, &write, call, "mystery(out);"]);
     }
 }

@@ -287,13 +287,17 @@ fn guarded_write_is_clean_with_one_established_obligation() {
 callee = {{ import = "./b", name = "save" }}
 action = "save"
 resource = "arg:0"
+[[loader]]
+callee = {{ import = "./b", name = "find" }}
+returns_row = {{ table = "items", key_arg = 0 }}
 "#
         ),
     );
     repo.write(
         "a.ts",
-        r#"import { check, save } from "./b";
-export function saveItem(user, item) {
+        r#"import { check, find, save } from "./b";
+export function saveItem(user, id) {
+  const item = find(id);
   check(user, item);
   return save(item);
 }
@@ -301,7 +305,7 @@ export function saveItem(user, item) {
     );
     repo.write(
         "b.ts",
-        "export function check(user, item) {}\nexport function save(item) { return item; }\n",
+        "export function check(user, item) {}\nexport function find(id) { return { id }; }\nexport function save(item) { return item; }\n",
     );
     let base = repo.snapshot();
     let out = repo.check(&[&base, "--json"], 0);
@@ -317,6 +321,45 @@ export function saveItem(user, item) {
         assert_eq!(entry[side]["state"], "EstablishedUnderModel");
     }
     assert!(repo.check(&[&base, "--for-agent"], 0).stdout.is_empty());
+}
+
+/// A row checked before a loop and given to the sink in each round is Unknown, because an earlier
+/// round may have changed it. The run must not look clean, neither when the loop is new nor when
+/// both sides have it. The same edit without the loop is the clean control.
+#[test]
+fn a_withheld_loop_proof_is_never_a_clean_check() {
+    let write = |repo: &Repo, body: &str| {
+        repo.write(
+            "a.ts",
+            &format!(
+                "import {{ check, find, save }} from \"./b\";\nexport function saveItem(user, id, rounds) {{\n  const item = find(id);\n  check(user, item);\n{body}}}\n"
+            ),
+        );
+    };
+    let plain = "  save(item);\n";
+    let noted = "  const note = 1;\n  save(item);\n";
+    let looped = "  for (const _round of rounds) {\n    save(item);\n  }\n";
+    for (before, after, exit) in [(plain, noted, 0), (plain, looped, 3), (looped, looped, 4)] {
+        let repo = Repo::new();
+        repo.write(
+            "policy.toml",
+            &format!(
+                "{CHECK_POLICY}\n[[sink]]\ncallee = {{ import = \"./b\", name = \"save\" }}\naction = \"save\"\nresource = \"arg:0\"\n[[loader]]\ncallee = {{ import = \"./b\", name = \"find\" }}\nreturns_row = {{ table = \"items\", key_arg = 0 }}\n"
+            ),
+        );
+        repo.write(
+            "b.ts",
+            "export function check(user, item) {}\nexport function find(id) { return { id }; }\nexport function save(item) { return item; }\n",
+        );
+        write(&repo, before);
+        let base = repo.snapshot();
+        write(&repo, after);
+        let out = repo.check(&[&base, "--json"], exit);
+        let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(doc["clean"], exit == 0, "{after}");
+        let agent = repo.check(&[&base, "--for-agent"], exit).stdout;
+        assert_eq!(agent.is_empty(), exit == 0, "{after}");
+    }
 }
 
 #[test]

@@ -225,6 +225,7 @@ fn effects(snapshot: &Snapshot, guard: &str) -> MayEffectMask {
         entry(snapshot).as_bytes(),
         |call| match model.classify(call.resolved.as_ref().unwrap()) {
             CallClass::Guard(_) => SiteKind::Guard,
+            CallClass::Loader(_) => SiteKind::Loader,
             CallClass::Sink(_) => SiteKind::Sink,
             other => panic!("unexpected call {other:?}"),
         },
@@ -245,14 +246,22 @@ fn effects(snapshot: &Snapshot, guard: &str) -> MayEffectMask {
         .collect::<Vec<_>>();
     assert_eq!(
         params,
-        ["user", "ws", "name"].map(|s| LocalName::Source(s.into()))
+        ["user", "wsId", "name"].map(|s| LocalName::Source(s.into()))
     );
-    let [check, query] = lowered.symbols.calls.as_slice() else {
-        panic!("expected check and query")
+    let [load, check, query] = lowered.symbols.calls.as_slice() else {
+        panic!("expected load, check and query")
     };
-    for (call, module, import, name, kind, line) in [
-        (check, guard, "check", "check", SiteKind::Guard, 4),
-        (query, "./db", "db", "query", SiteKind::Sink, 5),
+    for (call, module, import, name, kind, place) in [
+        (
+            load,
+            "./db",
+            "db",
+            "loadWorkspace",
+            SiteKind::Loader,
+            (4, 20),
+        ),
+        (check, guard, "check", "check", SiteKind::Guard, (5, 9)),
+        (query, "./db", "db", "query", SiteKind::Sink, (6, 9)),
     ] {
         let Some(Callee::Import {
             specifier,
@@ -267,14 +276,11 @@ fn effects(snapshot: &Snapshot, guard: &str) -> MayEffectMask {
         if kind == SiteKind::Guard {
             assert!(member_path.is_empty());
         } else {
-            assert_eq!(
-                member_path.as_slice(),
-                [veryn_core::ir::Field::new("query")]
-            );
+            assert_eq!(member_path.as_slice(), [veryn_core::ir::Field::new(name)]);
         }
         assert_eq!(call.site, SiteKey::new(root.clone(), kind, name, 0));
         let loc = &lowered.locations[root].sites[&call.site];
-        assert_eq!((loc.line, loc.column), (line, 9));
+        assert_eq!((loc.line, loc.column), place);
     }
     must::analyze(f, &policy, Budget::default())
         .unwrap()
@@ -294,7 +300,7 @@ fn rebinding_the_guard_changes_the_verdict_with_identical_effects() {
         assert_eq!(admin.files()[&path].text(), login.files()[&path].text());
     }
     assert_ne!(admin.digest(), login.digest());
-    let mask = MayEffectMask::GUARD_CALL | MayEffectMask::DB_WRITE;
+    let mask = MayEffectMask::DB_READ | MayEffectMask::GUARD_CALL | MayEffectMask::DB_WRITE;
     let a = effects(&admin, "./admin");
     let b = effects(&login, "./login");
     assert_eq!(a, mask);
@@ -303,7 +309,7 @@ fn rebinding_the_guard_changes_the_verdict_with_identical_effects() {
     let proof = analyze(&admin);
     let candidate = analyze(&login);
     assert_eq!(
-        one(&proof, PROOF, 5, 2).task.id,
-        one(&candidate, MISS, 5, 2).task.id
+        one(&proof, PROOF, 6, 2).task.id,
+        one(&candidate, MISS, 6, 2).task.id
     );
 }

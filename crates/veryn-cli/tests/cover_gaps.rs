@@ -80,7 +80,7 @@ fn run_ok(args: &[&str]) -> String {
 fn unpromoted_c_file_marks_all_eight_commands_incomplete_and_diff_exits_3() {
     let dir = TempDir::new("c-all-eight");
     let work = TempDir::new("c-all-eight-work");
-    copy_dir(&repo_root().join("fixtures/ts/loop_guard"), dir.path());
+    copy_dir(&repo_root().join("fixtures/ts/label_exit"), dir.path());
     fs::write(
         dir.path().join("extra.c"),
         "int helper(void) { return 1; }\n",
@@ -212,7 +212,7 @@ fn case_variants_and_extra_registry_suffixes_are_incomplete() {
         ("A.TS", "export const x = 1;\n"),
     ] {
         let dir = TempDir::new("case-variant");
-        copy_dir(&repo_root().join("fixtures/ts/loop_guard"), dir.path());
+        copy_dir(&repo_root().join("fixtures/ts/label_exit"), dir.path());
         fs::write(dir.path().join(filename), content).expect("write file");
         let dir_s = dir.path().to_str().unwrap();
 
@@ -419,7 +419,7 @@ fn shared_route_projects_without_ts_flag_added_c_file() {
 fn non_source_files_and_excluded_dirs_keep_complete_ts_project_clean() {
     let dir = TempDir::new("clean-controls");
     let work = TempDir::new("clean-controls-work");
-    copy_dir(&repo_root().join("fixtures/ts/loop_guard"), dir.path());
+    copy_dir(&repo_root().join("fixtures/ts/label_exit"), dir.path());
     for rel in [
         "README.md",
         "package.json",
@@ -495,7 +495,7 @@ fn metadata_case_variants_and_config_files_are_unknown_language() {
         "src/config.json",
     ] {
         let dir = TempDir::new("meta-neg-control");
-        copy_dir(&repo_root().join("fixtures/ts/loop_guard"), dir.path());
+        copy_dir(&repo_root().join("fixtures/ts/label_exit"), dir.path());
         fs::write(dir.path().join(rel), "{}\n").unwrap();
         let dir_s = dir.path().to_str().unwrap();
 
@@ -528,7 +528,7 @@ fn metadata_case_variants_and_config_files_are_unknown_language() {
 fn statusline_catches_depth_cap_unknown_observation() {
     let dir = TempDir::new("depth-cap");
     let work = TempDir::new("depth-cap-work");
-    copy_dir(&repo_root().join("fixtures/ts/loop_guard"), dir.path());
+    copy_dir(&repo_root().join("fixtures/ts/label_exit"), dir.path());
     let deep = format!(
         "export function deep() {{ {}return 1;{} }}\n",
         "if (true) { ".repeat(70),

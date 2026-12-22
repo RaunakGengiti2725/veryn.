@@ -25,6 +25,13 @@ fn check(ts: &str, py: &str, kind: &str, want: ResolvedClass) {
     let text = format!(
         "import {{ requirePublisher }} from \"./auth\";\nimport {{ publish }} from \"./store\";\nexport async function run(user, doc, x, k) {{\n  {ts}\n}}\n"
     );
+    // A row that must prove loads `doc`.
+    let load = want == EstablishedUnderModel;
+    let text = if load {
+        fixtures::loaded(Typescript, &text)
+    } else {
+        text
+    };
     let config = |g| policy(g).replace("kind = \"throws\"", &format!("kind = \"{kind}\""));
     let snapshot = Snapshot::new(
         [(
@@ -53,6 +60,11 @@ fn check(ts: &str, py: &str, kind: &str, want: ResolvedClass) {
         } else {
             text.clone()
         };
+        let source = if load && g == Python {
+            fixtures::loaded(g, &source)
+        } else {
+            source
+        };
         let r = adapter::run(g, path(g), &source, &config(g));
         assert_eq!(r.outcomes.len(), 1);
         let checked = r.checked();
@@ -73,7 +85,9 @@ fn check(ts: &str, py: &str, kind: &str, want: ResolvedClass) {
                 assert_eq!(shared.site.callee_hint(), oxc.site.callee_hint());
                 assert_eq!(shared.site.ordinal(), oxc.site.ordinal());
                 assert_eq!(shared.at, oxc.at);
-                assert_eq!(shared.fact, oxc.fact);
+                // The shared route names a loaded row by its load, the Oxc route by its variable.
+                assert_eq!(shared.fact, "Publisher(user#0,%t#1)");
+                assert_eq!(oxc.fact, "Publisher(user#0,doc#0)");
             }
         }
         if want == EstablishedUnderModel {
@@ -82,7 +96,7 @@ fn check(ts: &str, py: &str, kind: &str, want: ResolvedClass) {
             let guard = r.calls_named(fixtures::guard_name(g));
             assert_eq!(guard.len(), 1);
             for origin in &body.fact_origins {
-                assert_eq!(origin.fact, "Publisher(user#0,doc#0)");
+                assert_eq!(origin.fact, "Publisher(user#0,%t#1)");
                 assert_eq!(origin.at, r.call_location(guard[0]));
                 assert_eq!(
                     origin.site,

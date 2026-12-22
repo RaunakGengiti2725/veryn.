@@ -21,6 +21,7 @@ const SYMBOL: &str = "registerRoutes::<anon>";
 const AUTH: &str =
     "export async function requireOwner(user: unknown, doc: unknown): Promise<void> {}\n";
 const DB: &str = r#"export async function one(pool: unknown, sql: string, params: unknown[]): Promise<unknown> { return null; }
+export async function load(id: string): Promise<any> { return null; }
 export function makeLimits(): any { return null; }
 export function makeCheck(): any { return null; }
 export const db = { async execute(sql: string, params: unknown[]): Promise<unknown> { return null; } };
@@ -38,6 +39,9 @@ establishes = { pred = "Owner", args = ["arg:0", "arg:1"] }
 [[implies]]
 from = "Owner(p, r)"
 to = "Allowed(p, 'read', r)"
+[[loader]]
+callee = { import = "./db.js", name = "load" }
+returns_row = { table = "docs", key_arg = 0 }
 [[sink]]
 callee = { import = "./db.js", name = "one" }
 sql_arg = 1
@@ -145,7 +149,7 @@ fn position(text: &str, needle: &str, nth: usize) -> (u32, u32) {
     let start = text[..at].rfind('\n').map_or(0, |i| i + 1);
     (line, (at - start) as u32 + 1)
 }
-const HEAD: &str = "// Inert synthetic input for static analysis only.\nimport { one, db, makeLimits, makeCheck } from \"./db.js\";\nimport { requireOwner } from \"./auth.js\";\n";
+const HEAD: &str = "// Inert synthetic input for static analysis only.\nimport { one, db, load, makeLimits, makeCheck } from \"./db.js\";\nimport { requireOwner } from \"./auth.js\";\n";
 const SQL: &str = "\"SELECT id FROM docs WHERE id = $1\"";
 
 fn routes(module: &str, handlers: &[&str]) -> String {
@@ -227,7 +231,7 @@ fn never_established(rows: &[(u32, TaskState)]) {
     assert!(rows.iter().all(|(_, s)| *s != EUM), "{rows:?}");
 }
 
-const PRE: &str = "const doc = request.doc; const pool = request.pool; ";
+const PRE: &str = "const pool = request.pool; const doc = await load(\"1\"); ";
 
 /// The `({})` twin: every regex literal named in `literals` replaced.
 fn twin(body: &str, literals: &[&str]) -> String {
@@ -278,14 +282,22 @@ fn rx_sink_before_regex_proves() {
 
 #[test]
 fn rx_test_call_between_guard_and_sink_matches_twin() {
-    // `test` is an unknown call. Given a part of the request, it may change `doc`.
+    // `test` is an unknown call. Given a part of the request, it may change the user. Given
+    // nothing of the caller, it still runs unknown code between the check and the statement.
     let given = TaskState::Unknown(vec![UnknownCause::OpaqueCall]);
-    for (text, state) in [("request.name", given), ("\"name\"", EUM)] {
+    let between = TaskState::Unknown(vec![UnknownCause::MayMutation]);
+    for (text, state) in [("request.name", given), ("\"name\"", between)] {
         let body = format!(
             "await requireOwner(request, doc); if (!/^[a-z]+$/.test({text})) return; await one(pool, SQL, [doc.id]);"
         );
         let (got, _) = with_twin(&body, &["/^[a-z]+$/"]);
         assert_eq!(got, vec![(0, state)], "{text}");
+        // The same call behind the statement costs nothing.
+        let body = format!(
+            "await requireOwner(request, doc); await one(pool, SQL, [doc.id]); if (!/^[a-z]+$/.test({text})) return;"
+        );
+        let (got, _) = with_twin(&body, &["/^[a-z]+$/"]);
+        assert_eq!(got, vec![(0, EUM)], "{text}");
     }
 }
 

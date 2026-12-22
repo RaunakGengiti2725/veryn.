@@ -56,8 +56,8 @@ The table shows the TypeScript and TSX forms.
 | Context | Rule |
 | --- | --- |
 | C0 | The family body, unchanged. |
-| C1 | The whole body is wrapped in `{` and `}`, indented one level. |
-| C2 | Parameter `flag: boolean` is appended, and the whole body is wrapped in `if (flag) {` and `}`. |
+| C1 | The body after its leading load lines is wrapped in `{` and `}`, indented one level. |
+| C2 | Parameter `flag: boolean` is appended, and the body after its leading load lines is wrapped in `if (flag) {` and `}`. |
 | C3 | Parameter `skip: boolean` is appended, and `if (skip) {`, `return;`, `}` are the first three lines of the body. |
 | C4 | `const target: Document = <resource>;` is inserted immediately before the sink line, at its indentation, and the sink becomes `publish(target);`. The `alias` family first renames its own `target` to `first`. |
 | C5 | Parameter `channels: readonly string[]` is appended, and only the sink line is wrapped in `for (const _channel of channels) {` and `}`. |

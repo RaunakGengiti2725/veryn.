@@ -38,6 +38,9 @@ establishes = {{ pred = "WorkspaceAdmin", args = ["arg:0", "arg:1"] }}
 [[implies]]
 from = "WorkspaceAdmin(p, r)"
 to = "Allowed(p, 'update', r)"
+[[loader]]
+callee = {{ import = "@acme/rows", name = "loadWorkspace" }}
+returns_row = {{ table = "workspaces", key_arg = 0 }}
 [[sink]]
 callee = {{ import = "{sink}", name = "saveWorkspace" }}
 action = "update"
@@ -55,7 +58,9 @@ fn source(name: &str, guard: Option<&str>, sink: &str) -> String {
         text += &format!("import {{ requireWorkspaceAdmin }} from \"{guard}\";\n");
     }
     text += &format!("import {{ saveWorkspace }} from \"{sink}\";\n");
-    text += &format!("export async function {name}(user, ws, name) {{\n");
+    text += "import { loadWorkspace } from \"@acme/rows\";\n";
+    text += &format!("export async function {name}(user, id, name) {{\n");
+    text += "    const ws = await loadWorkspace(id);\n";
     if guard.is_some() {
         text += "    await requireWorkspaceAdmin(user, ws);\n";
     }
@@ -281,39 +286,53 @@ callee = { import = "./log", name = "note" }
 pure = true
 "#;
 
-fn with_note(name: &str) -> String {
+/// `note` runs before the awaited check, or between the check and the write.
+fn with_note(name: &str, first: bool) -> String {
+    let check = "await requireWorkspaceAdmin(user, ws);";
+    let calls = if first {
+        format!("note(\"rename\");\n    {check}")
+    } else {
+        format!("{check}\n    note(ws);")
+    };
     format!(
-        "import {{ requireWorkspaceAdmin }} from \"@acme/auth\";\nimport {{ saveWorkspace }} from \"@acme/db\";\nimport {{ note }} from \"./log\";\nexport async function {name}(user, ws, name) {{\n    await requireWorkspaceAdmin(user, ws);\n    note(ws);\n    await saveWorkspace(ws, {{ name }});\n}}\n"
+        "import {{ requireWorkspaceAdmin }} from \"@acme/auth\";\nimport {{ saveWorkspace }} from \"@acme/db\";\nimport {{ note }} from \"./log\";\nimport {{ loadWorkspace }} from \"@acme/rows\";\nexport async function {name}(user, id, name) {{\n    const ws = await loadWorkspace(id);\n    {calls}\n    await saveWorkspace(ws, {{ name }});\n}}\n"
     )
 }
 
 #[test]
 fn pol_res_ts_ambiguous_non_guard_is_opaque() {
     let log = "export function note(x) {}\n".to_owned();
-    let single = vec![
-        ("src/workspace.ts", with_note("renameWorkspace")),
-        ("src/log.ts", log.clone()),
-    ];
     let policy = policy_text("@acme/auth", "@acme/db", NON_GUARD);
-    let control = all_routes(&single, &policy);
-    let mut twin = single.clone();
-    twin.push(("src/admin/routes.ts", with_note("renameAdmin")));
-    twin.push(("src/admin/log.ts", log));
-    let routes = all_routes(&twin, &policy);
-    let no_rule = all_routes(&single, &policy_text("@acme/auth", "@acme/db", ""));
-    // Purity decides EUM: without the non_guard rule the call is opaque.
-    expect(&control, &[("src/workspace.ts", "renameWorkspace", EUM)]);
-    expect(
-        &no_rule,
-        &[("src/workspace.ts", "renameWorkspace", opaque())],
-    );
-    expect(
-        &routes,
-        &[
-            ("src/admin/routes.ts", "renameAdmin", opaque()),
-            ("src/workspace.ts", "renameWorkspace", opaque()),
-        ],
-    );
+    let bare = policy_text("@acme/auth", "@acme/db", "");
+    let changed = || TaskState::Unknown(vec![UnknownCause::MayMutation]);
+    // Purity decides the proof: without the non_guard rule, or with a rule that two modules
+    // match, the call is unknown code. Between the check and the write a pure call costs the
+    // proof too, and the rule still shows in the cause.
+    for (first, pure, unknown) in [(true, EUM, changed()), (false, changed(), opaque())] {
+        let single = vec![
+            ("src/workspace.ts", with_note("renameWorkspace", first)),
+            ("src/log.ts", log.clone()),
+        ];
+        let mut twin = single.clone();
+        twin.push(("src/admin/routes.ts", with_note("renameAdmin", first)));
+        twin.push(("src/admin/log.ts", log.clone()));
+        let row = "src/workspace.ts";
+        expect(
+            &all_routes(&single, &policy),
+            &[(row, "renameWorkspace", pure)],
+        );
+        expect(
+            &all_routes(&single, &bare),
+            &[(row, "renameWorkspace", unknown.clone())],
+        );
+        expect(
+            &all_routes(&twin, &policy),
+            &[
+                ("src/admin/routes.ts", "renameAdmin", unknown.clone()),
+                (row, "renameWorkspace", unknown),
+            ],
+        );
+    }
 }
 
 #[test]
@@ -748,6 +767,9 @@ establishes = {{ pred = "WorkspaceAdmin", args = ["arg:0", "arg:1"] }}
 [[implies]]
 from = "WorkspaceAdmin(p, r)"
 to = "Allowed(p, 'update', r)"
+[[loader]]
+callee = {{ import = "acme.rows", name = "load_workspace" }}
+returns_row = {{ table = "workspaces", key_arg = 0 }}
 [[sink]]
 callee = {{ lang = "python", module = "{sink}", name = "save_workspace" }}
 action = "update"
@@ -758,7 +780,7 @@ resource = "arg:0"
 
 fn promoted_py_route(guard: &str, sink: &str, name: &str) -> String {
     format!(
-        "from {guard} import require_admin\nfrom {sink} import save_workspace\n\n\ndef {name}(user, ws, name):\n    require_admin(user, ws)\n    save_workspace(ws, name)\n"
+        "from {guard} import require_admin\nfrom {sink} import save_workspace\nfrom acme.rows import load_workspace\n\n\ndef {name}(user, key, name):\n    ws = load_workspace(key)\n    require_admin(user, ws)\n    save_workspace(ws, name)\n"
     )
 }
 

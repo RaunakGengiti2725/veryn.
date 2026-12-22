@@ -48,13 +48,18 @@ fn file(g: Grammar) -> &'static str {
     }
 }
 
-/// The shared conformance policy (guard, publish sink and SQL sink) with an
-/// entrypoint for every named function.
+/// The shared conformance policy (guard, publish sink and SQL sink) with a
+/// loader and an entrypoint for every named function.
 fn policy_text(g: Grammar, entries: &[&str]) -> String {
-    let (auth, guard, store) = if g == Python {
-        ("docflow.auth", "require_publisher", "docflow.store")
+    let (auth, guard, store, load) = if g == Python {
+        (
+            "docflow.auth",
+            "require_publisher",
+            "docflow.store",
+            "load_doc",
+        )
     } else {
-        ("./auth", "requirePublisher", "./store")
+        ("./auth", "requirePublisher", "./store", "loadDoc")
     };
     let mut text = String::from("schema_version = 0\n");
     for entry in entries {
@@ -83,14 +88,27 @@ dialect = "postgres"
 [sink.tables.documents]
 key = "id"
 action_for = {{ UPDATE = "publish" }}
+[[loader]]
+callee = {{ import = "{store}", name = "{load}" }}
+returns_row = {{ table = "documents", key_arg = 0 }}
 "#
     ));
     text
 }
 
+/// The loader rule of the conformance policy. The cases of the corpus load their row.
+const PY_LOADER: &str = r#"[[loader]]
+callee = { import = "docflow.store", name = "db", method = "load_document" }
+returns_row = { table = "documents", key_arg = 0 }
+"#;
+
 /// Runs the shared route exactly as the conformance adapter does.
 fn run(g: Grammar, text: &str, entries: &[&str]) -> Out {
-    let rules = policy_text(g, entries);
+    run_with(g, text, entries, "")
+}
+
+fn run_with(g: Grammar, text: &str, entries: &[&str], loader: &str) -> Out {
+    let rules = policy_text(g, entries) + loader;
     let parsed = policy::parse(&rules).expect("policy");
     let path = RepoPath::new(file(g)).unwrap();
     let policy_path = RepoPath::new("policy.toml").unwrap();
@@ -160,11 +178,14 @@ fn n(g: Grammar, snake: &str) -> String {
     out
 }
 
+/// `straight` loads its row. An object of the caller that goes whole to the sink is
+/// Unknown, because a caller can fill it in.
 const PY_HEAD: &str = "from docflow.auth import require_publisher
-from docflow.store import db, publish, registry
+from docflow.store import db, load_doc, publish, registry
 
 
-def straight(user, doc):
+def straight(user, key):
+    doc = load_doc(key)
     require_publisher(user, doc)
     publish(doc)
 ";
@@ -172,8 +193,9 @@ def straight(user, doc):
 const TS_HEAD: &str = "// Inert input for static analysis only. Do not execute it.
 import { requirePublisher } from \"./auth\";
 import type { Document, Hooks, User } from \"./model\";
-import { db, publish, registry } from \"./store\";
-export function straight(user: User, doc: Document): void {
+import { db, loadDoc, publish, registry } from \"./store\";
+export function straight(user: User, key: string): void {
+  const doc = loadDoc(key);
   requirePublisher(user, doc);
   publish(doc);
 }
@@ -206,13 +228,15 @@ def shadowed_check(user, doc, hooks):
         (true, "dynamic_call") => {
             "
 
-def dynamic_call(user, doc, checks, kind):
+def dynamic_call(user, key, checks, kind):
+    doc = load_doc(key)
     checks[kind](user, doc)
     publish(doc)
 "
         }
         (false, "dynamic_call") => {
-            "export function dynamicCall(user: User, doc: Document, checks: Hooks, kind: string): void {
+            "export function dynamicCall(user: User, key: string, checks: Hooks, kind: string): void {
+  const doc = loadDoc(key);
   checks[kind](user, doc);
   publish(doc);
 }
@@ -252,8 +276,9 @@ checks[\"publisher\"](None, None)
         (true, "nested_closure") => {
             "
 
-def nested_closure(user, doc, hooks):
+def nested_closure(user, key, hooks):
     require_publisher = hooks.lookup(\"publisher\")
+    doc = load_doc(key)
 
     def inner():
         require_publisher(user, doc)
@@ -265,8 +290,9 @@ def nested_closure(user, doc, hooks):
 "
         }
         (false, "nested_closure") => {
-            "export function nestedClosure(user: User, doc: Document, hooks: Hooks): void {
+            "export function nestedClosure(user: User, key: string, hooks: Hooks): void {
   const requirePublisher = hooks.lookup(\"publisher\");
+  const doc = loadDoc(key);
   const inner = () => requirePublisher(user, doc);
   inner();
   publish(doc);
@@ -276,16 +302,57 @@ def nested_closure(user, doc, hooks):
         (true, "read_before_local") => {
             "
 
-def read_before_local(user, doc, hooks):
+def read_before_local(user, key, hooks):
+    doc = load_doc(key)
     require_publisher(user, doc)
     require_publisher = hooks.lookup(\"publisher\")
     publish(doc)
 "
         }
+        (true, "read_before_plain_local") => {
+            "
+
+def read_before_plain_local(user, key, hooks):
+    doc = load_doc(key)
+    require_publisher(user, doc)
+    require_publisher = hooks
+    publish(doc)
+"
+        }
         (false, "read_before_local") => {
-            "export function readBeforeLocal(user: User, doc: Document, hooks: Hooks): void {
+            "export function readBeforeLocal(user: User, key: string, hooks: Hooks): void {
+  const doc = loadDoc(key);
   requirePublisher(user, doc);
   let requirePublisher = hooks.lookup(\"publisher\");
+  publish(doc);
+}
+"
+        }
+        (false, "var_after_check") => {
+            "export function varAfterCheck(user: User, key: string, hooks: Hooks): void {
+  const doc = loadDoc(key);
+  requirePublisher(user, doc);
+  var requirePublisher = hooks;
+  publish(doc);
+}
+"
+        }
+        (false, "nested_closure_sink") => {
+            "export function nestedClosureSink(user: User, key: string, requirePublisher: Hooks): void {
+  const inner = (user: User, key: string) => {
+    const doc = loadDoc(key);
+    requirePublisher(user, doc);
+    publish(doc);
+  };
+  inner(user, key);
+}
+"
+        }
+        (false, "read_before_plain_local") => {
+            "export function readBeforePlainLocal(user: User, key: string, hooks: Hooks): void {
+  const doc = loadDoc(key);
+  requirePublisher(user, doc);
+  let requirePublisher = hooks;
   publish(doc);
 }
 "
@@ -293,23 +360,26 @@ def read_before_local(user, doc, hooks):
         (true, "parameter_shadow") => {
             "
 
-def parameter_shadow(user, doc, require_publisher):
+def parameter_shadow(user, key, require_publisher):
+    doc = load_doc(key)
     require_publisher(user, doc)
     publish(doc)
 "
         }
         (false, "parameter_shadow") => {
-            "export function parameterShadow(user: User, doc: Document, requirePublisher: Hooks): void {
+            "export function parameterShadow(user: User, key: string, requirePublisher: Hooks): void {
+  const doc = loadDoc(key);
   requirePublisher(user, doc);
   publish(doc);
 }
 "
         }
         (false, "var_in_block") => {
-            "export function varInBlock(user: User, doc: Document, hooks: Hooks): void {
+            "export function varInBlock(user: User, key: string, hooks: Hooks): void {
   {
     var requirePublisher = hooks.lookup(\"publisher\");
   }
+  const doc = loadDoc(key);
   requirePublisher(user, doc);
   publish(doc);
 }
@@ -452,6 +522,32 @@ def sql_wrong_key(user, doc, status, target_id):
     }
 }
 
+/// One extra whose local has another name, so that the guard of the module is read.
+/// Nothing else differs, so a difference in the verdict comes from the shadowing.
+fn renamed(g: Grammar, name: &str) -> Out {
+    let body = extra(g, name);
+    let guard = n(g, "require_publisher");
+    let forms = [
+        (format!("{guard} = hooks"), "other = hooks"),
+        (format!("key, {guard})"), "key, other)"),
+        (format!("{guard}: Hooks"), "other: Hooks"),
+    ];
+    let hits: usize = forms
+        .iter()
+        .map(|(from, _)| body.matches(from).count())
+        .sum();
+    assert_eq!(hits, 1, "{g:?} {name}");
+    let text = forms
+        .iter()
+        .fold(body.to_owned(), |text, (from, to)| text.replace(from, to));
+    let spelled = n(g, name);
+    run(
+        g,
+        &format!("{}{text}", head(g)),
+        &["straight", spelled.as_str()],
+    )
+}
+
 /// The head plus the named extras, with an entrypoint for `straight` and
 /// for every extra that is a function in this grammar.
 fn file_with(g: Grammar, extras: &[&str]) -> Out {
@@ -538,11 +634,11 @@ fn taint_subscript_call_owned_by_its_function() {
         let out = file_with(g, &["dynamic_call"]);
         assert_eq!(out.state("straight"), &PROOF, "{g:?}");
         let dynamic = n(g, "dynamic_call");
-        assert!(!out.proves(&dynamic), "{g:?}");
-        assert!(
-            matches!(out.state(&dynamic), TaskState::Unknown(_)),
-            "{g:?}"
-        );
+        assert_eq!(causes(&out, &dynamic), vec![Cause::DynamicCall], "{g:?}");
+        // The computed callee alone costs the proof: the same function proves with the guard.
+        let checked = extra(g, "dynamic_call").replace("checks[kind]", &n(g, "require_publisher"));
+        let checked = run(g, &format!("{}{checked}", head(g)), &[dynamic.as_str()]);
+        assert_eq!(checked.state(&dynamic), &PROOF, "{g:?}");
         let first = out
             .text
             .lines()
@@ -604,12 +700,39 @@ fn taint_wrong_row_and_rebound_stay_negative() {
     }
 }
 
+/// A check inside a closure never proves, with or without a local of the guard's name,
+/// so the first form pins its causes only. In the second form, which TypeScript
+/// separates by cause, the local adds the unsupported construct.
 #[test]
 fn taint_nested_closure_under_local_stays_unproven() {
     for g in ALL {
         let out = file_with(g, &["nested_closure"]);
         assert_eq!(out.state("straight"), &PROOF, "{g:?}");
-        assert!(!out.proves(&n(g, "nested_closure")), "{g:?}");
+        assert_eq!(
+            causes(&out, &n(g, "nested_closure")),
+            vec![Cause::DynamicCall, Cause::OpaqueCall],
+            "{g:?}"
+        );
+    }
+    for g in TS_ONLY {
+        let out = file_with(g, &["nested_closure_sink"]);
+        assert_eq!(out.state("straight"), &PROOF, "{g:?}");
+        assert_eq!(
+            causes(&out, "nestedClosureSink::inner"),
+            vec![
+                Cause::InterproceduralNotSupported,
+                Cause::UnsupportedConstruct
+            ],
+            "{g:?}"
+        );
+        assert_eq!(
+            causes(
+                &renamed(g, "nested_closure_sink"),
+                "nestedClosureSink::inner"
+            ),
+            vec![Cause::InterproceduralNotSupported],
+            "{g:?}"
+        );
     }
 }
 
@@ -618,16 +741,38 @@ fn taint_read_before_local_stays_unproven() {
     for g in ALL {
         let out = file_with(g, &["read_before_local"]);
         assert_eq!(out.state("straight"), &PROOF, "{g:?}");
-        assert!(!out.proves(&n(g, "read_before_local")), "{g:?}");
+        let read = n(g, "read_before_local");
+        assert_eq!(
+            causes(&out, &read),
+            vec![Cause::UnsupportedConstruct],
+            "{g:?}"
+        );
+        // The opaque call after the check costs the proof under any name.
+        assert_eq!(
+            causes(&renamed(g, "read_before_local"), &read),
+            vec![Cause::OpaqueCall],
+            "{g:?}"
+        );
+        assert_only_the_name_costs(g, "read_before_plain_local", Cause::UnsupportedConstruct);
     }
+}
+
+/// `name` is Unknown with `cause`, and proves once its local has another name.
+fn assert_only_the_name_costs(g: Grammar, name: &str, cause: Cause) {
+    let out = file_with(g, &[name]);
+    assert_eq!(out.state("straight"), &PROOF, "{g:?} {name}");
+    assert_eq!(causes(&out, &n(g, name)), vec![cause], "{g:?} {name}");
+    assert_eq!(
+        renamed(g, name).state(&n(g, name)),
+        &PROOF,
+        "{g:?} {name} renamed"
+    );
 }
 
 #[test]
 fn taint_parameter_shadow_stays_local() {
     for g in ALL {
-        let out = file_with(g, &["parameter_shadow"]);
-        assert_eq!(out.state("straight"), &PROOF, "{g:?}");
-        assert!(!out.proves(&n(g, "parameter_shadow")), "{g:?}");
+        assert_only_the_name_costs(g, "parameter_shadow", Cause::DynamicCall);
     }
 }
 
@@ -636,7 +781,13 @@ fn taint_var_in_nested_block_is_function_local() {
     for g in [Typescript, Tsx] {
         let out = file_with(g, &["var_in_block"]);
         assert_eq!(out.state("straight"), &PROOF, "{g:?}");
-        assert!(!out.proves("varInBlock"), "{g:?}");
+        // A `var` in a nested block is a gap under any name.
+        assert_eq!(
+            causes(&out, "varInBlock"),
+            vec![Cause::UnsupportedConstruct],
+            "{g:?}"
+        );
+        assert_only_the_name_costs(g, "var_after_check", Cause::UnsupportedConstruct);
     }
 }
 
@@ -794,10 +945,11 @@ fn reach_tsx_intrinsic_value_keeps_straight() {
 }
 
 const PY_EXCEPT_HEAD: &str = "from docflow.auth import AccessDenied, require_publisher
-from docflow.store import db, pick, publish, registry
+from docflow.store import db, load_doc, pick, publish, registry
 
 
-def straight(user, doc):
+def straight(user, key):
+    doc = load_doc(key)
     require_publisher(user, doc)
     publish(doc)
 ";
@@ -808,7 +960,8 @@ fn exits(ty: &str) -> String {
     format!(
         "
 
-def failure_exits(user, doc):
+def failure_exits(user, key):
+    doc = load_doc(key)
     try:
         require_publisher(user, doc)
     except {ty}:
@@ -904,7 +1057,11 @@ fn except_type_guard_name_still_blocks() {
     for ty in ["require_publisher", "(AccessDenied, require_publisher)"] {
         let out = except_run(&exits(ty), &["failure_exits"]);
         assert_blocked(&out, ty);
-        assert!(!out.proves("failure_exits"), "{ty}");
+        assert_eq!(
+            causes(&out, "failure_exits"),
+            vec![Cause::UnsupportedConstruct],
+            "{ty}"
+        );
     }
 }
 
@@ -975,8 +1132,8 @@ fn except_type_controls_keep_straight() {
 #[test]
 fn except_type_shadowed_name_still_blocks() {
     let body = exits("AccessDenied").replace(
-        "def failure_exits(user, doc):",
-        "def failure_exits(user, doc, AccessDenied):",
+        "def failure_exits(user, key):",
+        "def failure_exits(user, key, AccessDenied):",
     );
     assert_blocked(&except_run(&body, &["failure_exits"]), "parameter");
 }
@@ -985,9 +1142,21 @@ fn except_type_shadowed_name_still_blocks() {
 /// its module guard, and the handler's function is never proved.
 #[test]
 fn except_as_guard_name_never_proves() {
-    let out = except_run(&exits("Exception as require_publisher"), &["failure_exits"]);
-    assert!(!out.proves("failure_exits"));
-    assert_eq!(out.state("straight"), &PROOF);
+    for ty in ["Exception", "AccessDenied"] {
+        let out = except_run(
+            &exits(&format!("{ty} as require_publisher")),
+            &["failure_exits"],
+        );
+        assert_eq!(
+            causes(&out, "failure_exits"),
+            vec![Cause::UnsupportedConstruct],
+            "{ty}"
+        );
+        assert_eq!(out.state("straight"), &PROOF, "{ty}");
+        // Only the name costs the proof.
+        let out = except_run(&exits(&format!("{ty} as err")), &["failure_exits"]);
+        assert_eq!(out.state("failure_exits"), &PROOF, "{ty}");
+    }
 }
 
 // A block-scoped local in a function is confined to its top-level statement:
@@ -1286,7 +1455,12 @@ fn python_block_shadow_covers_calls_after_the_suite() {
 fn conformance_with(trigger: &str) -> Out {
     let mut entries = vec!["straight", "wrong_resource"];
     entries.extend(py_defined(trigger));
-    run(Python, &format!("{PY_CONFORMANCE}{trigger}"), &entries)
+    run_with(
+        Python,
+        &format!("{PY_CONFORMANCE}{trigger}"),
+        &entries,
+        PY_LOADER,
+    )
 }
 
 // Each nested-suite shadow of the guard, appended alone to the conformance

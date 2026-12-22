@@ -1,12 +1,13 @@
 //! Grammars whose files take the shared route in production. A grammar may be
-//! listed only when its conformance lane has no row other than `Passed`.
+//! listed only when its conformance lane has no row other than `Passed`,
+//! except for the lost proofs that the test of the registry lists by their exact text.
 
 use super::shared::Run;
 use crate::bind;
 use veryn_lang::universal::{Grammar, REGISTRY};
 
 /// Grammar ids promoted to the shared route. A grammar is listed only while
-/// its conformance lane has no row other than `Passed`, and the CLI consumers
+/// its conformance lane has no row other than `Passed` and the listed lost proofs, and the CLI consumers
 /// count the shared map.
 pub const PROMOTED: &[&str] = &["javascript", "python", "tsx"];
 
