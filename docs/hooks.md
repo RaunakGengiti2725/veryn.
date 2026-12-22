@@ -23,6 +23,8 @@ entries. Setup does not update user settings or install an executable.
 
 ## Set up Cursor or Codex
 
+Cursor and Codex hooks have not yet been tested live.
+
 Run the pair for your provider from the directory that contains `policy.toml`.
 The first command previews the JSON. The second creates the project file.
 
@@ -84,6 +86,38 @@ runs out during analysis, the hook sends one advisory containing
 `Unknown, time budget` and writes a diagnostic to stderr. It sends no
 context when the deadline passes before it has validated the event and
 found a path to analyze. A timeout says nothing about the edited code.
+
+## Claude Code hook transcript
+
+This example uses the [README demo](../README.md#the-30-second-demo).
+We copied the [base project](../fixtures/ts/f03_alt_branch_join) into a
+scratch repository and simulated a Claude Code `Edit` with veryn. at
+`781d6fb`. No live agent session was involved.
+
+For each event, we ran the command printed by `veryn hooks init claude --print`,
+`veryn hook claude`. It read the event on standard input with the repository
+as `cwd` and the absolute path to `src/workspace.ts` as `tool_input.file_path`.
+
+Before the edit, both branches of `updateWorkspace` check permission to
+write to the workspace. The hook returned this JSON for `PreToolUse`.
+
+```json
+{"hookSpecificOutput":{"additionalContext":"veryn. (advisory, not a review): coverage=complete Unknown=0 StaticCandidate=0 EstablishedUnderModel=1@9:9 \"src/workspace.ts\"","hookEventName":"PreToolUse"}}
+```
+
+We replaced the file with the [edited version](../fixtures/ts/f03_twin/src/workspace.ts).
+The `else` branch now calls `requireLogin(user)` in place of
+`requireWorkspaceAdmin(user, ws)`. The hook read the changed file for
+`PostToolUse`.
+
+```json
+{"hookSpecificOutput":{"additionalContext":"veryn. (advisory, not a review): coverage=complete Unknown=0 StaticCandidate=1@9:9 EstablishedUnderModel=0 \"src/workspace.ts\"","hookEventName":"PostToolUse"}}
+```
+
+Both invocations exited 0. The update at line 9, column 9 changed from
+`EstablishedUnderModel` to `StaticCandidate`. Review whether the user can
+write to this workspace. The hook's `coverage=complete` applies to this
+file. The authorization map warns that the project scan is incomplete.
 
 ## Provider support
 
