@@ -9,8 +9,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use veryn_core::evidence::UnknownCause;
 use veryn_core::id::SemanticKey;
 use veryn_core::ir::{
-    AllocKind, Callee, FunctionCoverage, FunctionIr, Instr, InstrRef, LocalId, LocalName,
-    OpaqueReason, Operand, Point, Terminator, UnsupportedReason,
+    AllocKind, Block, Callee, FunctionCoverage, FunctionIr, Instr, InstrRef, LocalId, LocalName,
+    OpaqueReason, Operand, PendingKind, Point, Terminator, UnsupportedReason,
 };
 
 use super::{
@@ -117,6 +117,16 @@ pub(crate) fn summarize(
     let mut summaries = inert_only(functions);
     summaries.set_gives_extra(gives_extra(functions, policy));
     summaries.set_raises_nothing(raises_nothing(&nodes, &by_key));
+    let quiet = shrink(&nodes, |key, found| {
+        let function = by_key[key];
+        let all: BTreeSet<usize> = (0..function.blocks().len()).collect();
+        blocks_allowed(function, &all, found)
+    });
+    let safe = shrink(&nodes, |key, found| {
+        let function = by_key[key];
+        blocks_allowed(function, &handler_region(function), &quiet) && calls_only(function, found)
+    });
+    summaries.set_handler_facts(quiet, safe);
     summaries.set_uses_no_objects(uses_no_objects(functions, policy));
     let mut strict = summaries.clone();
     strict.set_leaves_out_changed();
@@ -359,6 +369,168 @@ fn uses_no_objects(functions: &[&FunctionIr], policy: &Policy) -> BTreeSet<Seman
             return found;
         }
     }
+}
+
+/// Starts with every candidate and takes out what fails `keeps` until nothing changes, so a
+/// recursive helper is covered too.
+fn shrink(
+    candidates: &BTreeSet<SemanticKey>,
+    keeps: impl Fn(&SemanticKey, &BTreeSet<SemanticKey>) -> bool,
+) -> BTreeSet<SemanticKey> {
+    let mut found = candidates.clone();
+    loop {
+        let left: BTreeSet<SemanticKey> = found
+            .iter()
+            .filter(|key| keeps(key, &found))
+            .cloned()
+            .collect();
+        if left.len() == found.len() {
+            return found;
+        }
+        found = left;
+    }
+}
+
+/// The blocks that may run while the function handles an exception: every block that the
+/// entry does not reach when no step fails and nothing is raised, and every `finally` body.
+/// A `finally` that runs on the normal path counts too, which only costs precision. The code
+/// after a handler is reached without a failure as well, and there no exception is handled
+/// any more.
+/// Blocks are named by their index in [`FunctionIr::blocks`].
+pub(crate) fn handler_region(function: &FunctionIr) -> BTreeSet<usize> {
+    let is_exception = |local: &LocalId| {
+        matches!(
+            &function.locals()[local.index()],
+            LocalName::Source(name) if name == "#exception"
+        )
+    };
+    let mut normal = BTreeSet::new();
+    let mut work = vec![function.entry()];
+    while let Some(at) = work.pop() {
+        if !normal.insert(at.index()) {
+            continue;
+        }
+        let Some(block) = function.block(at) else {
+            continue;
+        };
+        // A `raise` that the function catches itself writes the exception slot and jumps to
+        // the handler.
+        if block
+            .instrs()
+            .iter()
+            .any(|instr| matches!(instr, Instr::Assign { dst, .. } if is_exception(dst)))
+        {
+            continue;
+        }
+        match block.terminator() {
+            Terminator::Goto(next) => work.push(*next),
+            Terminator::Branch { then_, else_, .. } => work.extend([*then_, *else_]),
+            Terminator::Region { normal: next, .. }
+            | Terminator::Completion { normal: next, .. } => {
+                work.push(*next);
+            }
+            // The continuation after a `finally` that rethrows runs only on a failure.
+            Terminator::EnterFinally {
+                kind,
+                resume,
+                entry,
+                ..
+            } => {
+                work.push(*entry);
+                if *kind != PendingKind::Throw {
+                    work.push(*resume);
+                }
+            }
+            Terminator::ExitFinally { .. }
+            | Terminator::Return(_)
+            | Terminator::Throw(_)
+            | Terminator::Unknown(_) => {}
+        }
+    }
+    let mut region: BTreeSet<usize> = (0..function.blocks().len())
+        .filter(|at| !normal.contains(at))
+        .collect();
+    for finalizer in function.finalizers() {
+        region.extend(finalizer.body.iter().map(|at| at.index()));
+    }
+    region
+}
+
+/// Whether every step of `blocks` is one that raises nothing and runs no code that the
+/// analysis does not see, calling only helpers in `quiet` with literals. This is a list of
+/// what is allowed, so a new instruction is never allowed by accident: in Python almost any
+/// step can raise, such as an attribute read, a subscript, an operator or the truth of a value.
+/// A typed clause, a bare `raise` and a `finally` around a step that can fail are lowered with
+/// an unsupported step. Such a body is partial, so the helper is no candidate for these facts.
+fn blocks_allowed(
+    function: &FunctionIr,
+    blocks: &BTreeSet<usize>,
+    quiet: &BTreeSet<SemanticKey>,
+) -> bool {
+    let is_exception = |local: &LocalId| {
+        matches!(
+            &function.locals()[local.index()],
+            LocalName::Source(name) if name == "#exception"
+        )
+    };
+    function
+        .blocks()
+        .iter()
+        .enumerate()
+        .filter(|(at, _)| blocks.contains(at))
+        .all(|(_, block)| allowed_while_handling(block, quiet, &is_exception))
+}
+
+/// See [`blocks_allowed`].
+fn allowed_while_handling(
+    block: &Block,
+    quiet: &BTreeSet<SemanticKey>,
+    is_exception: &dyn Fn(&LocalId) -> bool,
+) -> bool {
+    let literal = |operand: &Operand| matches!(operand, Operand::Const(_));
+    let steps = block.instrs().iter().all(|instr| match instr {
+        Instr::Assign { dst, .. } => !is_exception(dst),
+        Instr::Call {
+            callee: Callee::Local(key),
+            args,
+            ..
+        } => quiet.contains(key) && args.iter().all(literal),
+        _ => false,
+    });
+    steps
+        && match block.terminator() {
+            Terminator::Goto(_)
+            | Terminator::EnterFinally { .. }
+            | Terminator::ExitFinally { .. }
+            | Terminator::Region { .. }
+            | Terminator::Completion { .. }
+            | Terminator::Return(None) => true,
+            Terminator::Return(Some(value)) => literal(value) || matches!(value, Operand::Local(_)),
+            // A user value may run code to say whether it is true.
+            Terminator::Branch { cond, .. } => literal(cond),
+            Terminator::Throw(_) | Terminator::Unknown(_) => false,
+        }
+}
+
+/// Whether the function calls no value and only helpers, or closures, of `safe`.
+fn calls_only(function: &FunctionIr, safe: &BTreeSet<SemanticKey>) -> bool {
+    function.blocks().iter().all(|block| {
+        block.instrs().iter().all(|instr| match instr {
+            Instr::Call {
+                callee: Callee::Local(key),
+                ..
+            } => safe.contains(key),
+            Instr::Call {
+                callee: Callee::Dynamic(_),
+                ..
+            } => false,
+            Instr::Alloc {
+                kind: AllocKind::Closure { func, .. },
+                ..
+            } => safe.contains(func),
+            _ => true,
+        })
+    })
 }
 
 /// A helper is a candidate only when it has complete IR and is not a
@@ -1561,6 +1733,171 @@ mod tests {
             term.unwrap_or(Terminator::Return(Some(Operand::Local(t)))),
         );
         b.finish().unwrap()
+    }
+
+    /// `safe_in_handler` of the helper `attempt` in Python source that is lowered as a whole.
+    fn safe(source: &str) -> bool {
+        safe_with_gap(source, false)
+    }
+
+    /// Like [`safe`], and `gap` says whether a function of the source is not lowered as a whole.
+    fn safe_with_gap(source: &str, gap: bool) -> bool {
+        use veryn_lang::{shared::lower::lower, universal::Grammar};
+        let path = RepoPath::new("src/a.py").unwrap();
+        let lowered = lower(Grammar::Python, &path, source.as_bytes()).unwrap();
+        // A gap without an owner is the module body, which is not lowered when one function of
+        // the module uses another.
+        let found = lowered.gaps.iter().find(|gap| gap.owner.is_some());
+        assert_eq!(found.is_some(), gap, "{source}\n{found:?}");
+        let functions: Vec<&FunctionIr> = lowered.bodies.iter().map(|body| &body.ir).collect();
+        let declared = super::shared_declared_async(&lowered.bodies);
+        let found = summarize(&functions, &declared, &policy(), 8);
+        let attempt = functions
+            .iter()
+            .find(|function| function.key().qualified_symbol() == "attempt")
+            .unwrap();
+        found.safe_in_handler(attempt.key())
+    }
+
+    /// A function that only makes another one has no handler. Known loss: the name of an import is
+    /// a captured name in the inner function, whose body is then partial, so it is not known to
+    /// raise nothing. That costs the maker too.
+    #[test]
+    fn python_function_that_is_made_and_calls_an_import() {
+        let made = |step: &str| {
+            format!("def attempt(row, o):\n    def inner(r):\n        {step}\n    return inner\n")
+        };
+        assert!(safe(&made("x = r.missing")));
+        assert!(safe(&made("mystery(r)")));
+        let imported = format!("from helpers import mystery\n{}", made("mystery(r)"));
+        assert!(!safe_with_gap(&imported, true));
+    }
+
+    /// Every step of an `except` must be one that raises nothing.
+    #[test]
+    fn python_handlers_that_raise_nothing() {
+        let attempt = |clause: &str, step: &str| {
+            format!(
+                "def attempt(row, o):\n    try:\n        mystery(row)\n    {clause}:\n        {step}\n"
+            )
+        };
+        let quiet = "def quiet(x):\n    return x\n";
+        let fail = "def fail(x):\n    raise x\n";
+        for (clause, step, expected) in [
+            ("except", "pass", true),
+            ("except", "x = 1", true),
+            ("except", "return o", true),
+            ("except", "quiet(1)", true),
+            ("except", "raise o", false),
+            ("except", "x = o.missing", false),
+            ("except", "quiet(o)", false),
+            ("except", "fail(1)", false),
+            ("except", "calc(1)", false),
+            // The body of these is partial, so the helper is never safe, whatever its handler
+            // does. These rows say nothing about the list of allowed steps.
+            ("except", "raise", false),
+            ("except Exception", "pass", false),
+            ("except KeyError", "pass", false),
+            ("except Exception as e", "pass", false),
+            ("except Exception as e", "return e", false),
+            ("finally", "pass", false),
+        ] {
+            let source = format!("{quiet}{fail}{}", attempt(clause, step));
+            assert_eq!(safe(&source), expected, "{source}");
+        }
+        // A write of an attribute is not lowered on Python, so this helper has no body at all.
+        let write = attempt("except", "o.x = 1");
+        let path = RepoPath::new("src/a.py").unwrap();
+        let grammar = veryn_lang::universal::Grammar::Python;
+        let lowered = veryn_lang::shared::lower::lower(grammar, &path, write.as_bytes()).unwrap();
+        assert!(
+            lowered.gaps.iter().any(|gap| gap.owner.is_some()),
+            "{write}"
+        );
+        let named = |name: &str| name == "attempt";
+        assert!(
+            !lowered
+                .bodies
+                .iter()
+                .any(|body| named(body.ir.key().qualified_symbol()))
+        );
+        // What the helper calls or makes counts too, and so does a value that it calls.
+        for (step, expected) in [("pass", true), ("raise o", false)] {
+            let inner = format!(
+                "def attempt(row, o):\n    def inner(r):\n        try:\n            mystery(r)\n        except:\n            {step}\n    return inner\n"
+            );
+            assert_eq!(safe(&inner), expected, "{inner}");
+            let other = attempt("except", step).replace("attempt", "other");
+            let outer = format!("{other}def attempt(row, o):\n    other(row, o)\n");
+            assert_eq!(safe(&outer), expected, "{outer}");
+        }
+        assert!(!safe("def attempt(row, o):\n    row(o)\n"));
+        // The raise is in the `try` or after the handler, so no exception is handled there.
+        assert!(safe(
+            "def attempt(row, o):\n    try:\n        raise o\n    except:\n        pass\n"
+        ));
+        assert!(safe(
+            "def attempt(row, o):\n    try:\n        mystery(row)\n    except:\n        pass\n    raise o\n"
+        ));
+    }
+
+    /// The calls that may run while an exception is handled, by the name of what is called.
+    #[test]
+    fn python_calls_in_a_handler() {
+        use veryn_lang::{shared::lower::lower, universal::Grammar};
+        for (body, expected) in [
+            (
+                "try:\n        a()\n    except:\n        b()\n    c()",
+                vec!["b"],
+            ),
+            (
+                "try:\n        a()\n    except KeyError:\n        b()\n    c()",
+                vec!["b"],
+            ),
+            (
+                "try:\n        a()\n    finally:\n        b()\n    c()",
+                vec!["b"],
+            ),
+            // This `try` always fails, so `c` is reached only through the handler and counts too,
+            // although no exception is handled there. That only costs proofs.
+            (
+                "try:\n        raise x\n    except:\n        b()\n    c()",
+                vec!["b", "c"],
+            ),
+            (
+                "try:\n        a()\n    except:\n        pass\n    else:\n        b()\n    c()",
+                vec![],
+            ),
+        ] {
+            let source = format!("def h(x):\n    {body}\n");
+            let path = RepoPath::new("src/a.py").unwrap();
+            let lowered = lower(Grammar::Python, &path, source.as_bytes()).unwrap();
+            let function = lowered
+                .bodies
+                .iter()
+                .map(|body| &body.ir)
+                .find(|ir| ir.key().qualified_symbol() == "h")
+                .unwrap_or_else(|| panic!("{source}\n{:?}", lowered.gaps));
+            let region = super::handler_region(function);
+            let mut found = std::collections::BTreeSet::new();
+            for (at, block) in function.blocks().iter().enumerate() {
+                for instr in block.instrs() {
+                    if let Instr::Call {
+                        callee: Callee::Opaque { name, .. },
+                        ..
+                    } = instr
+                        && region.contains(&at)
+                    {
+                        found.insert(name.as_str());
+                    }
+                }
+            }
+            assert_eq!(
+                found,
+                expected.into_iter().collect(),
+                "{source}\n{function}"
+            );
+        }
     }
 
     /// `may_throw` is set by a call, a field access, a throw or an Unknown

@@ -382,7 +382,14 @@ def run(u, id, ws, other, v):
         run(&["o = []", "put(o, ws)", GUARD, &log("o"), WRITE]),
         opaque
     );
-    assert_eq!(run(&["f = make(ws)", GUARD, WRITE]), PROOF);
+    // Known loss, see docs/limits.md: the function that `make` returns calls an import, so it may
+    // be one that raises while it handles an exception, and `make` was given the row. It costs
+    // nothing after the check, or if `make` is given another object or makes a function that
+    // calls nothing.
+    assert_eq!(run(&["f = make(ws)", GUARD, WRITE]), opaque);
+    assert_eq!(run(&[GUARD, "f = make(ws)", WRITE]), PROOF);
+    assert_eq!(run(&["f = make(other)", GUARD, WRITE]), PROOF);
+    assert_eq!(run(&["f = own()", GUARD, WRITE]), PROOF);
     assert_eq!(run(&["f = own()", GUARD, &log("f"), WRITE]), PROOF);
 }
 
