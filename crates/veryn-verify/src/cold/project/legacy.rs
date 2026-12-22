@@ -22,6 +22,17 @@ fn is_registry_grammar_name(name: &[u8]) -> bool {
         .is_some_and(|probe| matches!(classify(&probe), SourceKind::Grammar(_)))
 }
 
+/// What follows the last `.` of the file name, unless that `.` starts the name. Deep
+/// analysis compares it with `cold::EXTENSIONS` exactly, the registry folds its case.
+pub(super) fn extension(path: &[u8]) -> &str {
+    let name = path.rsplit(|&b| b == b'/').next().unwrap_or_default();
+    name.iter()
+        .rposition(|&b| b == b'.')
+        .filter(|&i| i > 0)
+        .and_then(|i| std::str::from_utf8(&name[i + 1..]).ok())
+        .unwrap_or_default()
+}
+
 // The registry folds the declaration suffix but strict capture is case-sensitive.
 pub(super) fn unavailable(name: &str) -> bool {
     [".D.ts", ".D.mts", ".D.cts"]
@@ -63,12 +74,7 @@ pub(super) fn project(
         let declaration = [".d.ts", ".d.mts", ".d.cts"]
             .iter()
             .any(|d| name.ends_with(d.as_bytes()));
-        let ext = name
-            .iter()
-            .rposition(|&b| b == b'.')
-            .filter(|&i| i > 0)
-            .and_then(|i| std::str::from_utf8(&name[i + 1..]).ok())
-            .unwrap_or_default();
+        let ext = extension(name);
         let ts = super::super::EXTENSIONS.contains(&ext);
         if unavailable(path.as_str()) {
             eligible = false;

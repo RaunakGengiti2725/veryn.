@@ -185,6 +185,13 @@ impl Inventory {
                 if !index.complete && row.causes.is_empty() {
                     row.causes.insert("IncompleteIndex");
                 }
+                // The registry claims `b.TS`, but deep analysis never reads it, so a
+                // sink in it can have no finding.
+                if index.grammar == universal::Grammar::Typescript
+                    && !super::super::EXTENSIONS.contains(&legacy::extension(&path.to_bytes()))
+                {
+                    row.causes.insert("StrictSourceUnavailable");
+                }
                 let definitions = index
                     .definitions
                     .iter()

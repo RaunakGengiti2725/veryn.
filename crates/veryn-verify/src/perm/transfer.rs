@@ -185,6 +185,10 @@ impl vn::CallModel for CallModel<'_> {
             .is_some_and(|summaries| summaries.is_inert(closure))
     }
 
+    fn is_check(&self, callee: &Callee) -> bool {
+        matches!(self.classify(callee), CallClass::Guard(_))
+    }
+
     /// A pure rule runs only what it is given, and an inert helper runs nothing.
     fn runs_kept(&self, callee: &Callee) -> bool {
         match (callee, self.classify(callee)) {
@@ -223,6 +227,24 @@ impl vn::CallModel for CallModel<'_> {
         matches!(self.classify(callee), CallClass::Loader(_))
     }
 
+    /// A guard may return the object that it checked, and so may any other call that is
+    /// given one. A loader and a SQL sink return what the database has. A helper of the file
+    /// may return anything, so it never counts here.
+    fn returns_own(&self, callee: &Callee, args: &[Operand]) -> bool {
+        let literals = || args.iter().all(|arg| matches!(arg, Operand::Const(_)));
+        match self.classify(callee) {
+            CallClass::Loader(_) | CallClass::Sink(_) => {
+                args.iter().enumerate().all(|(index, arg)| {
+                    matches!(arg, Operand::Const(_))
+                        || !vn::CallModel::keeps_argument(self, callee, index)
+                })
+            }
+            CallClass::NonGuard(rule) => rule.pure && literals(),
+            CallClass::Explicit(_) => literals(),
+            _ => false,
+        }
+    }
+
     fn keeps_argument(&self, callee: &Callee, index: usize) -> bool {
         let is = |known: u32| usize::try_from(known) == Ok(index);
         match self.classify(callee) {
@@ -248,6 +270,11 @@ impl vn::CallModel for CallModel<'_> {
         self.summaries.map_or_else(OwnWrites::unknown, |summaries| {
             summaries.constructor_writes(name)
         })
+    }
+
+    fn raises_nothing(&self, helper: &SemanticKey) -> bool {
+        self.summaries
+            .is_some_and(|summaries| summaries.raises_nothing(helper))
     }
 
     fn gives_extra(&self, helper: &SemanticKey) -> bool {
