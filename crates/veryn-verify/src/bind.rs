@@ -14,7 +14,7 @@ use veryn_core::{
     fact::PredicateKind,
     id::{ContentDigest, RepoPath, SemanticKey, SiteKey, SiteKind},
     ir::{Callee, FunctionIr, Instr, InstrRef, OpaqueReason, Terminator},
-    report::{Finding, Report, Taint, Unmodeled},
+    report::{Finding, PolicyCallee, Report, Taint, Unmodeled},
     task::{Obligation, StableRequirement},
 };
 use veryn_lang::{
@@ -493,9 +493,19 @@ fn collect_input<'a>(
             continue;
         };
         let class = model.classify(target);
-        if !matches!(class, CallClass::Sink(_) | CallClass::Explicit(_)) {
-            continue;
-        }
+        let callee = match class {
+            CallClass::Sink(rule) => &rule.callee,
+            CallClass::Explicit(rule) => &rule.callee,
+            _ => continue,
+        };
+        report.coverage.matched_sinks.insert(
+            call.site.clone(),
+            PolicyCallee {
+                import: callee.import.clone(),
+                name: callee.name.clone(),
+                method: callee.method.clone(),
+            },
+        );
         let key = call.site.function();
         let scope = scope(scopes, input, key, policy, model, inputs, summaries)?;
         let source = scope

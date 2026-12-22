@@ -132,9 +132,27 @@ fn gcc_coverage_gaps() {
             env!("CARGO_MANIFEST_DIR")
         ))
     };
-    let parse = fixture("u_parse_error_fatal");
-    assert_eq!(parse.lines().count(), 1);
-    assert!(parse.ends_with("unknown_observations=1 unmodeled_sinks=0 obligations=0\n"));
+    // The file does not parse, so the sink of the policy matches no call. Such a run
+    // writes the project view, which still shows the gap.
+    let parse = document(
+        &format!(
+            "{}/../../fixtures/ts/u_parse_error_fatal",
+            env!("CARGO_MANIFEST_DIR")
+        ),
+        &["--format=gcc"],
+    );
+    assert_eq!(
+        parse,
+        r#"veryn: note: deep coverage files=2 skipped=0 excluded_dirs=0 partial=0 unknown_functions=0 unknown_observations=1 unmodeled_sinks=0 obligations=0
+src/workspace.ts:1:1: warning: veryn ParseError language="typescript"
+veryn: note: file path="src/workspace.ts" language="typescript" status=partial causes={"ParseError"} enumeration_complete=false
+veryn: note: non-source path="FIXTURE.md" kind="documentation"
+veryn: note: non-source path="expected.json" kind="oracle"
+veryn: note: language="typescript" files=2 functions=1 sink_sites=0 unanalyzed_sink_sites=0 enumeration_complete=false
+veryn: note: policy entry matches no call: sink[0] ./db.db.query (no_site)
+veryn: note: project coverage policy="loaded" matching=available enumeration_complete=false lower_bound=true files=2 functions=1 sink_sites=0 unanalyzed_sink_sites=0 dynamic_calls=0 unmatched_calls=0 excluded_dirs=0 non_source=2
+"#
+    );
     let sink = fixture("coverage_unlisted");
     assert!(sink.starts_with("src/workspace.ts:4:9: warning: veryn UnmodeledSink\n"));
     assert!(sink.ends_with("unmodeled_sinks=1 obligations=0\n"));

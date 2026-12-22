@@ -39,15 +39,21 @@ pub fn check(bytes: &[u8]) -> Result<&str, UnknownCause> {
 
 /// Measure with the same grammar as the parser. Keep JSX enabled if unknown.
 pub fn measure_source(bytes: &[u8], jsx: bool) -> Measure {
-    scan(bytes, jsx).0
+    scan(bytes, jsx, MAX_DEPTH).0
 }
 
 /// Only non-JSX sources may treat angle brackets as ordinary punctuation.
 pub fn check_source(bytes: &[u8], jsx: bool) -> Result<&str, UnknownCause> {
-    scan(bytes, jsx).1
+    scan(bytes, jsx, MAX_DEPTH).1
 }
 
-fn scan(bytes: &[u8], jsx: bool) -> (Measure, Result<&str, UnknownCause>) {
+/// Like [`check_source`] with another limit for the chain of one path. The caller has to
+/// parse on a stack that is large enough for it. Brackets keep [`MAX_DEPTH`].
+pub(crate) fn check_chain(bytes: &[u8], jsx: bool, chain: usize) -> Result<&str, UnknownCause> {
+    scan(bytes, jsx, chain).1
+}
+
+fn scan(bytes: &[u8], jsx: bool, chain: usize) -> (Measure, Result<&str, UnknownCause>) {
     let mut stats = Measure::default();
     let result = (|| {
         if bytes.len() > MAX_BYTES {
@@ -80,11 +86,11 @@ fn scan(bytes: &[u8], jsx: bool) -> (Measure, Result<&str, UnknownCause>) {
                 if !matches!(byte, b')' | b']' | b'}') {
                     cost.chain += 1;
                     stats.max_chain = stats.max_chain.max(cost.chain);
-                    if cost.chain > MAX_DEPTH + usize::from(word) {
+                    if cost.chain > chain + usize::from(word) {
                         return Err(UnknownCause::DepthCap);
                     }
                 }
-                if cost.tokens > MAX_TOKENS {
+                if cost.tokens > chain * 2 + 1 {
                     return Err(UnknownCause::DepthCap);
                 }
             }

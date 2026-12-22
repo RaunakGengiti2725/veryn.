@@ -130,6 +130,16 @@ pub(super) fn render(project: &ProjectReport, path: &RepoPath) -> Result<Option<
         syntax.add(&sink.0.at);
     }
     let mut text = String::new();
+    // A sink entry of the policy that matched no call: nothing was checked for it,
+    // so no file of this run may read as complete.
+    let unmatched_sinks = coverage.unmatched_sinks();
+    // Calls of this file that may be a sink but have no obligation.
+    let mut possible = Count::default();
+    for sink in &coverage.possible_sinks {
+        if sink.at.path() == path {
+            possible.add(&sink.at);
+        }
+    }
     let report = match shared {
         Some(file) => Some(file.report.as_ref().ok_or(())?),
         None => project
@@ -142,7 +152,8 @@ pub(super) fn render(project: &ProjectReport, path: &RepoPath) -> Result<Option<
             .iter()
             .filter(|f| f.key.repo_path() == path)
             .peekable();
-        let partial = syntax.total != 0
+        // A gap of this file itself, whatever the policy entries matched.
+        let gap = syntax.total != 0
             || row.is_none_or(|row| {
                 row.status != "indexed"
                     || !row.enumeration_complete
@@ -163,6 +174,7 @@ pub(super) fn render(project: &ProjectReport, path: &RepoPath) -> Result<Option<
                 .iter()
                 .any(|s| s.at.path() == path)
             || deep.unknowns.iter().any(|u| &u.path == path);
+        let partial = gap || unmatched_sinks != 0;
         let [mut unknown, mut candidate, mut established] =
             [Count::default(), Count::default(), Count::default()];
         for finding in &deep.obligations {
@@ -184,7 +196,12 @@ pub(super) fn render(project: &ProjectReport, path: &RepoPath) -> Result<Option<
                 unknown.add(&sink.observation.at);
             }
         }
-        if unknown.total + candidate.total + established.total > 0 {
+        // A file that would be quiet speaks while a sink is unmatched. Only for such a
+        // file are zero counts true: with a gap, it was not read in full.
+        let quiet = !gap && row.is_some_and(|r| r.sink_sites == 0);
+        if unknown.total + candidate.total + established.total > 0
+            || (quiet && unmatched_sinks != 0)
+        {
             text = format!(
                 "coverage={} Unknown={} StaticCandidate={} EstablishedUnderModel={}",
                 if partial { "partial" } else { "complete" },
@@ -192,7 +209,7 @@ pub(super) fn render(project: &ProjectReport, path: &RepoPath) -> Result<Option<
                 candidate.render(),
                 established.render()
             );
-        } else if !partial && row.is_some_and(|r| r.sink_sites == 0) {
+        } else if quiet {
             return Ok(None);
         }
     }
@@ -208,6 +225,18 @@ pub(super) fn render(project: &ProjectReport, path: &RepoPath) -> Result<Option<
             row.sink_sites,
             row.unanalyzed_sink_sites
         ));
+    }
+    if unmatched_sinks != 0 {
+        if text.is_empty() {
+            text.push_str("coverage=partial");
+        }
+        text.push_str(&format!(" unmatched_policy_sinks={unmatched_sinks}"));
+    }
+    if possible.total != 0 {
+        if text.is_empty() {
+            text.push_str("coverage=partial");
+        }
+        text.push_str(&format!(" possible_sinks={}", possible.render()));
     }
     if text.is_empty() || text.len() > 400 {
         return Err(());

@@ -187,6 +187,7 @@ fn a_dependency_that_points_into_the_project_is_never_external() {
         "workspace:*",
         "workspace:../ui-lib",
         " file:../ui-lib",
+        " ../ui-lib",
         "../ui-lib",
         "./ui-lib",
         "/ui-lib",
@@ -294,6 +295,52 @@ fn an_alias_still_leads_into_a_package_of_the_workspace() {
         [("app/b.ts", "ui-lib/index.ts", Side::Both, 1)]
     );
     assert!(graph.unknown.is_empty());
+}
+
+#[test]
+fn a_long_flat_file_keeps_its_imports() {
+    let icons = "<path d='M0 0' />\n".repeat(400);
+    let jsx = format!("import './a';\nexport const I = () => <svg>\n{icons}</svg>;\n");
+    let list = format!(
+        "import './a';\nexport const L = [{}];\n",
+        "'x',".repeat(2_000)
+    );
+    // Without a semicolon or a block the whole file is one path.
+    let lines: Vec<_> = (0..400).map(|i| format!("const a{i} = f({i})")).collect();
+    let bare = format!("import './a'\n{}\n", lines.join("\n"));
+    let rows = [
+        ("b.tsx", &jsx),
+        ("b.jsx", &jsx),
+        ("b.ts", &list),
+        ("b.js", &list),
+        ("b.mjs", &bare),
+        ("b.mts", &bare),
+    ];
+    for (name, text) in rows {
+        let graph = graph(&[("a.ts", OLD)], &[("a.ts", NEW)], &[(name, text)]);
+        assert_eq!(edges(&graph), [(name, "a.ts", Side::Both, 1)]);
+        assert!(graph.unknown.is_empty(), "{name}");
+        assert_eq!(graph.counts.files_skipped, 0, "{name}");
+    }
+}
+
+#[test]
+fn a_file_above_the_nesting_limit_is_a_limit_and_not_a_parse_error() {
+    let deep = format!("import './a';\n{}a;\n", "!".repeat(40_000));
+    let brackets = format!(
+        "import './a';\n{}{};\n",
+        "[".repeat(2_000),
+        "]".repeat(2_000)
+    );
+    for (text, reason) in [
+        (deep.as_str(), Reason::Limit),
+        (brackets.as_str(), Reason::Limit),
+        ("import './a';\nlet = = ;\n", Reason::ParseError),
+    ] {
+        let graph = graph(&[("a.ts", OLD)], &[("a.ts", NEW)], &[("b.ts", text)]);
+        assert!(graph.edges.is_empty());
+        assert_eq!(unknown(&graph), [("b.ts", 1, reason, Side::Both)]);
+    }
 }
 
 #[test]

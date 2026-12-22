@@ -795,6 +795,9 @@ mod tests {
             construction: false,
             resolved,
             optional_import,
+            name: None,
+            builtin_receiver: false,
+            unproven_target: false,
             // Deliberately eligible: the callee shape alone must exclude these calls,
             // whatever eligibility a frontend reports.
             import_eligibility: ImportEligibility::Eligible,

@@ -80,6 +80,24 @@ pub fn render(report: &ProjectReport, editor: bool) -> String {
         writeln!(out, "{note}language={:?} files={} functions={} sink_sites={} unanalyzed_sink_sites={} enumeration_complete={}",
             row.language, row.files, row.functions, row.sink_sites, row.unanalyzed_sink_sites, row.enumeration_complete).unwrap();
     }
+    for e in &c.unmatched_policy_entries {
+        writeln!(
+            out,
+            "{note}policy entry matches no call: {}[{}] {} ({})",
+            e.kind, e.index, e.callee, e.reason
+        )
+        .unwrap();
+    }
+    for p in &c.possible_sinks {
+        writeln!(
+            out,
+            "{note}possible sink not checked: {} {} ({})",
+            p.at,
+            p.callee,
+            p.entries.join(", ")
+        )
+        .unwrap();
+    }
     let matching = if c.matching_available {
         "available"
     } else {

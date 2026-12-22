@@ -685,7 +685,8 @@ fn diff_language_equal_totals_keep_both_names_and_json_bytes() {
     }
     let side = concat!(
         r#"{"project_digest":"digest","policy_present":true,"policy_digest":"digest","policy_version":"digest","#,
-        r#""snapshot":null,"deep_analysis":false,"complete":false,"incomplete":["no_deep_analysis","syntax_sinks","unanalyzed_sink_sites"],"#,
+        // The policy has sinks for seven languages, each project has two of them.
+        r#""snapshot":null,"deep_analysis":false,"complete":false,"incomplete":["enumeration_incomplete","lower_bound","no_deep_analysis","syntax_sinks","unanalyzed_sink_sites","unmatched_policy_entries"],"#,
         r#""obligations":0,"syntax_sinks":2,"sink_sites":2,"unanalyzed_sink_sites":2}"#
     );
     assert_eq!(
@@ -771,7 +772,16 @@ fn diff_tagged_rules_shared_project_is_comparable() {
     for side in ["base", "head"] {
         assert_eq!(doc[side]["deep_analysis"], true);
         assert_eq!(doc[side].get("snapshot"), Some(&Value::Null));
-        assert_eq!(incomplete(&doc, side), ["unanalyzed_sink_sites"]);
+        // Only the Python sink of the seven has a call here.
+        assert_eq!(
+            incomplete(&doc, side),
+            [
+                "enumeration_incomplete",
+                "lower_bound",
+                "unanalyzed_sink_sites",
+                "unmatched_policy_entries"
+            ]
+        );
     }
     only(&doc, "unchanged");
 }

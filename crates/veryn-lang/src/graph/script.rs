@@ -23,12 +23,21 @@ use oxc_span::SourceType;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
+    thread,
 };
 use veryn_core::{
     evidence::UnknownCause,
     id::RepoPath,
     snapshot::{FileEntry, Language, PolicySource, Snapshot},
 };
+
+/// How long one path of tokens may be. The scan before the parser cannot tell a long flat
+/// JSX element or list from a deep one, and [`prescan::MAX_DEPTH`] refuses many ordinary
+/// files. A proof keeps that limit.
+const MAX_CHAIN: usize = 16 * 1024;
+/// The stack for a file above [`prescan::MAX_DEPTH`]: at least twice what the deepest
+/// accepted file needs, because an overflow ends the whole process.
+const STACK_SIZE: usize = 128 * 1024 * 1024;
 
 /// Suffixes of emitted files and of the sources they come from.
 const EMITTED: [(&str, &[&str]); 4] = [
@@ -107,14 +116,21 @@ impl Reader for Script {
     fn read(&self, grammar: Grammar, path: &RepoPath, bytes: &[u8]) -> Result<Read, UnknownCause> {
         // JavaScript files hold JSX in practice, whatever their extension.
         let jsx = grammar != Grammar::Typescript;
-        let text = prescan::check_source(bytes, jsx)?;
+        let (text, long) = match prescan::check_source(bytes, jsx) {
+            Err(UnknownCause::DepthCap) => (prescan::check_chain(bytes, jsx, MAX_CHAIN)?, true),
+            checked => (checked?, false),
+        };
         let text = text.strip_prefix('\u{feff}').unwrap_or(text);
         let lower = path.as_str().to_ascii_lowercase();
         let ty = SourceType::from_path(&lower)
             .map_err(|_| UnknownCause::SkippedFile)?
             .with_jsx(jsx);
         Ok(Read {
-            imports: read(text, ty)?,
+            imports: if long {
+                on_stack(STACK_SIZE, || read(text, ty))?
+            } else {
+                read(text, ty)?
+            },
             facts: Facts::None,
         })
     }
@@ -137,6 +153,22 @@ impl Reader for Script {
 fn import_call(text: &str) -> bool {
     text.match_indices("import")
         .any(|(at, word)| text[at + word.len()..].trim_start().starts_with(['(', '/']))
+}
+
+/// Runs `work` on its own thread, where a panic also ends. A stack that the system refuses
+/// is a limit.
+fn on_stack<T: Send>(
+    size: usize,
+    work: impl FnOnce() -> Result<T, UnknownCause> + Send,
+) -> Result<T, UnknownCause> {
+    thread::scope(|scope| {
+        thread::Builder::new()
+            .stack_size(size)
+            .spawn_scoped(scope, work)
+            .map_err(|_| UnknownCause::BudgetExceeded)?
+            .join()
+            .unwrap_or(Err(UnknownCause::FrontendPanic))
+    })
 }
 
 fn read(text: &str, ty: SourceType) -> Result<Vec<Import>, UnknownCause> {
@@ -376,4 +408,141 @@ fn typescript(path: &RepoPath) -> bool {
         universal::classify(path),
         SourceKind::Grammar(Grammar::Typescript | Grammar::Tsx)
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Start, repeated opening, core and repeated closing of nested code.
+    type Shape = (&'static str, &'static str, &'static str, &'static str);
+
+    const DEEP: [Shape; 50] = [
+        ("", "!", "import('x')", ""),
+        ("", "- ", "import('x')", ""),
+        ("", "typeof ", "import('x')", ""),
+        ("", "await ", "import('x')", ""),
+        ("", "new ", "a(import('x'))", ""),
+        ("", "a=>", "import('x')", ""),
+        ("", "async a=>", "import('x')", ""),
+        ("", "a?b:", "import('x')", ""),
+        ("", "a?", "import('x')", ":b"),
+        ("", "a**", "import('x')", ""),
+        ("", "a=", "import('x')", ""),
+        ("", "a+", "import('x')", ""),
+        ("", "a,", "import('x')", ""),
+        ("", "a&&", "import('x')", ""),
+        ("", "a??", "import('x')", ""),
+        ("", "a:", "import('x')", ""),
+        ("", "if(a)", "import('x')", ""),
+        ("", "if(a);else ", "import('x')", ""),
+        ("", "for(;;)", "import('x')", ""),
+        ("", "while(a)", "import('x')", ""),
+        ("", "", "import('x')", ".a"),
+        ("", "", "import('x')", "()"),
+        ("", "", "import('x')", "[0]"),
+        ("", "", "import('x')", "!"),
+        ("", "", "import('x')", "+a"),
+        ("", "", "import('x')", " as A"),
+        ("", "", "import('x')", "?.a"),
+        ("", "", "import('x')", "``"),
+        ("", "<a>", "{import('x')}", "</a>"),
+        ("", "<a>{", "import('x')", "}</a>"),
+        ("", "<a b=", "<a b={import('x')}/>", "/>"),
+        ("", "(", "import('x')", ")"),
+        ("", "[", "import('x')", "]"),
+        ("", "a[", "import('x')", "]"),
+        ("", "f(", "import('x')", ")"),
+        ("", "new A(", "import('x')", ")"),
+        ("", "({a:", "import('x')", "})"),
+        ("", "`${", "import('x')", "}`"),
+        ("", "()=>{", "import('x')", "}"),
+        ("", "{", "import('x')", "}"),
+        ("", "!- typeof!- typeof!- typeof(", "import('x')", ")"),
+        ("", "new new new new new new(", "import('x')", ")"),
+        ("", "function f(){", "import('x')", "}"),
+        ("", "(class{a=", "import('x')", "})"),
+        ("var ", "[a=", "import('x')", "]=b"),
+        ("type T=", "keyof ", "import('x')", ""),
+        ("type T=", "A extends B?C:", "import('x')", ""),
+        ("type T=", "A<", "import('x')", " >"),
+        ("type T=", "()=>", "import('x')", ""),
+        ("type T=", "{a:", "import('x')", "}"),
+    ];
+
+    fn ty() -> SourceType {
+        SourceType::tsx()
+    }
+
+    fn nested((start, open, core, close): Shape, n: usize) -> String {
+        format!("{start}{}{core}{}", open.repeat(n), close.repeat(n))
+    }
+
+    fn accepted(text: &str) -> bool {
+        prescan::check_chain(text.as_bytes(), true, MAX_CHAIN).is_ok()
+    }
+
+    /// The most levels of a shape that the scan accepts.
+    fn deepest(shape: Shape) -> usize {
+        let (mut low, mut high) = (0, MAX_CHAIN * 2);
+        while high - low > 1 {
+            let middle = usize::midpoint(low, high);
+            if accepted(&nested(shape, middle)) {
+                low = middle;
+            } else {
+                high = middle;
+            }
+        }
+        low
+    }
+
+    /// An overflow would end the test process, so half of the stack has to be enough.
+    #[test]
+    fn the_deepest_accepted_files_need_less_than_half_of_the_stack() {
+        for shape in DEEP {
+            let n = deepest(shape);
+            assert!(n > 200, "{shape:?} {n}");
+            assert!(!accepted(&nested(shape, n + 1)), "{shape:?}");
+            // The shape itself is valid, so the reader goes through the whole tree.
+            let few = on_stack(STACK_SIZE / 2, || read(&nested(shape, 1), ty()));
+            assert_eq!(few.map(|found| found.len()), Ok(1), "{shape:?}");
+            // `[a=` has no valid deeper form here; a refusal by the parser is fine too.
+            let text = nested(shape, n);
+            let _ = on_stack(STACK_SIZE / 2, || read(&text, ty()));
+            let open = &text[..text.len() - shape.3.len() * n];
+            let _ = on_stack(STACK_SIZE / 2, || read(open, ty()));
+        }
+    }
+
+    #[test]
+    fn the_limit_is_exact_and_a_proof_keeps_its_own() {
+        // The last word is not charged to the chain.
+        let text = |n: usize| format!("{}a", "!".repeat(n));
+        assert!(accepted(&text(MAX_CHAIN)));
+        assert!(!accepted(&text(MAX_CHAIN + 1)));
+        for (n, fits) in [(prescan::MAX_DEPTH, true), (prescan::MAX_DEPTH + 1, false)] {
+            assert_eq!(
+                prescan::check_source(text(n).as_bytes(), true).is_ok(),
+                fits
+            );
+        }
+        for (n, fits) in [(prescan::MAX_DEPTH, true), (prescan::MAX_DEPTH + 1, false)] {
+            assert_eq!(accepted(&"(".repeat(n)), fits);
+        }
+        let path = RepoPath::new("a.ts").unwrap();
+        let imports = |n: usize| {
+            let text = format!("import './b';\n{};\n", text(n));
+            Script
+                .read(Grammar::Typescript, &path, text.as_bytes())
+                .map(|read| read.imports.len())
+        };
+        assert_eq!(imports(MAX_CHAIN / 2), Ok(1));
+        assert_eq!(imports(MAX_CHAIN * 2), Err(UnknownCause::DepthCap));
+    }
+
+    #[test]
+    fn a_panic_on_the_large_stack_stays_inside() {
+        let read = on_stack::<()>(STACK_SIZE, || panic!("inert"));
+        assert_eq!(read, Err(UnknownCause::FrontendPanic));
+    }
 }

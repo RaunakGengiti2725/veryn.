@@ -3,9 +3,9 @@ use oxc_ast::{
     AstKind,
     ast::{
         Argument, BindingPattern, ClassElement, Declaration, ExportDefaultDeclarationKind,
-        Expression, MemberExpression, ModuleExportName, ObjectPropertyKind, Statement,
-        TSEnumDeclaration, TSImportEqualsDeclaration, TSModuleReference, TSNamespaceDeclaration,
-        TSNamespaceDeclarationBody, TSTypeName,
+        Expression, IdentifierReference, MemberExpression, ModuleExportName, ObjectPropertyKind,
+        Statement, TSEnumDeclaration, TSImportEqualsDeclaration, TSModuleReference,
+        TSNamespaceDeclaration, TSNamespaceDeclarationBody, TSTypeName,
     },
 };
 use oxc_semantic::{AstNodes, NodeId, ScopeId, Scoping, Semantic, SymbolFlags, SymbolId};
@@ -1187,6 +1187,191 @@ impl Bindings {
     }
 }
 
+/// The methods of the built-in containers. A name that is not here, such as `query`,
+/// is no method of the container, so something else must have put it there.
+fn builtin_method(class: &str, method: &str) -> bool {
+    let methods: &[&str] = match class {
+        "FormData" => &[
+            "append", "delete", "entries", "forEach", "get", "getAll", "has", "keys", "set",
+            "values",
+        ],
+        "Headers" => &[
+            "append",
+            "delete",
+            "entries",
+            "forEach",
+            "get",
+            "getSetCookie",
+            "has",
+            "keys",
+            "set",
+            "values",
+        ],
+        "Map" => &[
+            "clear", "delete", "entries", "forEach", "get", "has", "keys", "set", "values",
+        ],
+        "Set" => &[
+            "add",
+            "clear",
+            "delete",
+            "difference",
+            "entries",
+            "forEach",
+            "has",
+            "intersection",
+            "isDisjointFrom",
+            "isSubsetOf",
+            "isSupersetOf",
+            "keys",
+            "symmetricDifference",
+            "union",
+            "values",
+        ],
+        "URL" => &["toJSON", "toString"],
+        "URLSearchParams" => &[
+            "append", "delete", "entries", "forEach", "get", "getAll", "has", "keys", "set",
+            "sort", "toString", "values",
+        ],
+        "WeakMap" => &["delete", "get", "has", "set"],
+        "WeakSet" => &["add", "delete", "has"],
+        _ => return false,
+    };
+    methods.contains(&method)
+}
+
+/// What the file may change behind a resolved name. It only decides which calls are
+/// listed as possible sinks. No resolved callee and no verdict depends on it.
+pub(super) struct Discovery {
+    /// Modules of which the file writes a member through some import.
+    written: BTreeSet<String>,
+    direct_eval: bool,
+}
+
+impl Discovery {
+    pub fn new(bindings: &Bindings, semantic: &Semantic<'_>, direct_eval: bool) -> Self {
+        let written = bindings
+            .imports
+            .iter()
+            .filter(|(id, _)| member_written(semantic.scoping(), **id))
+            .map(|(_, import)| import.specifier.clone())
+            .collect();
+        Self {
+            written,
+            direct_eval,
+        }
+    }
+
+    /// Whether the resolved target of this callee may be another object at runtime.
+    pub fn unproven(
+        &self,
+        bindings: &Bindings,
+        semantic: &Semantic<'_>,
+        call: NodeId,
+        callee: &Expression<'_>,
+        target: &Callee,
+    ) -> bool {
+        if self.direct_eval {
+            return true;
+        }
+        let mut base = callee.get_inner_expression();
+        while let Some(member) = base.get_member_expr() {
+            base = member.object().get_inner_expression();
+        }
+        let Expression::Identifier(ident) = base else {
+            return true;
+        };
+        let scopes = semantic.scoping();
+        let Some(id) = symbol(scopes, ident) else {
+            return true;
+        };
+        match target {
+            // A second `var` or function of the same name can hold the sink.
+            Callee::Local(_) => stable_value(scopes, id, false).is_none(),
+            Callee::Import { specifier, .. } => {
+                use ImportEligibility::{EnumShadow, NamespaceShadow};
+                let name = ident.name.as_str();
+                self.written.contains(specifier)
+                    || !bindings.eligible_imports.contains(&id)
+                    || matches!(
+                        bindings
+                            .namespaces
+                            .eligibility(semantic.nodes(), call, name),
+                        EnumShadow | NamespaceShadow
+                    )
+            }
+            Callee::Opaque { .. } | Callee::Dynamic(_) => true,
+        }
+    }
+
+    /// Whether the callee is a method of a built-in container, called directly on a
+    /// `const x = new C()` that the file does not patch. A class of the file never
+    /// counts: its constructor can return another object, and its fields can hold a
+    /// method of that object.
+    pub fn builtin_receiver(&self, semantic: &Semantic<'_>, callee: &Expression<'_>) -> bool {
+        let scopes = semantic.scoping();
+        let Some(MemberExpression::StaticMemberExpression(member)) =
+            callee.get_inner_expression().get_member_expr()
+        else {
+            return false;
+        };
+        let Expression::Identifier(receiver) = member.object.get_inner_expression() else {
+            return false;
+        };
+        let Some(id) = symbol(scopes, receiver) else {
+            return false;
+        };
+        let nodes = semantic.nodes();
+        let declaration = scopes.symbol_declaration(id);
+        let AstKind::VariableDeclarator(var) = nodes.kind(declaration) else {
+            return false;
+        };
+        let AstKind::VariableDeclaration(list) = nodes.parent_kind(declaration) else {
+            return false;
+        };
+        let direct = var
+            .id
+            .get_binding_identifier()
+            .is_some_and(|b| b.symbol_id.get() == Some(id));
+        let Some(Expression::NewExpression(new)) =
+            var.init.as_ref().map(|e| e.get_inner_expression())
+        else {
+            return false;
+        };
+        let Expression::Identifier(class) = new.callee.get_inner_expression() else {
+            return false;
+        };
+        let class = class.name.as_str();
+        // `Map = Store` and `Map.prototype.get = query` replace the global itself.
+        let patched = scopes
+            .root_unresolved_references()
+            .get(class)
+            .is_some_and(|ids| {
+                ids.iter().any(|&r| {
+                    let flags = scopes.get_reference(r).flags();
+                    flags.is_write() || flags.is_member_write_target()
+                })
+            });
+        !self.direct_eval
+            && direct
+            && list.kind.is_const()
+            && builtin_method(class, member.property.name.as_str())
+            && !member_written(scopes, id)
+            && !patched
+            && scopes.symbol_names().all(|name| name != class)
+    }
+}
+
+fn symbol(scopes: &Scoping, ident: &IdentifierReference<'_>) -> Option<SymbolId> {
+    scopes.get_reference(ident.reference_id.get()?).symbol_id()
+}
+
+/// Whether the file writes or deletes a member of this name, at any depth.
+fn member_written(scopes: &Scoping, id: SymbolId) -> bool {
+    scopes
+        .get_resolved_references(id)
+        .any(|r| r.flags().is_member_write_target())
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::test_index;
@@ -1382,5 +1567,86 @@ mod tests {
         for (i, call) in index.calls.iter().enumerate() {
             assert_eq!(call.optional_import.is_some(), i < 2);
         }
+    }
+
+    /// The facts for possible sinks. `resolved` stays as it is in every row.
+    #[test]
+    fn a_target_that_the_file_can_replace_is_unproven() {
+        let last = |source: &str| {
+            let calls = test_index(source).calls;
+            let call = calls.last().unwrap();
+            assert!(call.resolved.is_some(), "{source}");
+            call.unproven_target
+        };
+        let import = "import {app, other} from './app'; import * as ns from './app';";
+        for write in [
+            "app.query = q;",
+            "app.db = q;",
+            "app.db.query = q;",
+            "(app as any).query = q;",
+            "(app.db as any).query = q;",
+            "app!.query = q;",
+            "app['query'] = q;",
+            "app[key] = q;",
+            "app.query ||= q;",
+            "[app.query] = [q];",
+            "({q: app.query} = {q});",
+            "for (app.query of [q]) {}",
+            "delete app.query;",
+            "other.query = q;",
+            "ns.app.query = q;",
+            "function later() { app.query = q; }",
+            "eval('app.query = q');",
+        ] {
+            assert!(last(&format!("{import} {write} app.query();")), "{write}");
+        }
+        for read in [
+            "",
+            "q = app.query;",
+            "q[app.id] = 1;",
+            "elsewhere.query = q;",
+        ] {
+            assert!(!last(&format!("{import} {read} app.query();")), "{read}");
+        }
+        assert!(!last("function query() {} query();"));
+        assert!(!last("const query = () => 1; query();"));
+        assert!(last("function query() {} var query = q; query();"));
+        assert!(last("function query() {} function query() {} query();"));
+    }
+
+    #[test]
+    fn only_an_unpatched_builtin_is_a_builtin_receiver() {
+        let last = |source: &str| test_index(source).calls.last().unwrap().builtin_receiver;
+        for source in [
+            "const m = new Map(); m.get(1);",
+            "const m = new Map<string, number>(); m?.delete(1);",
+            "const s = new URLSearchParams(q); function f() { s.get('a'); }",
+        ] {
+            assert!(last(source), "{source}");
+        }
+        for source in [
+            "const m = new Map(); m.query(1);",
+            "let m = new Map(); m.get(1);",
+            "const m = new Map(); m.get = q; m.get(1);",
+            "const m = new Map(); (m as any).get = q; m.get(1);",
+            "const m = Object.assign(new Map(), q); m.get(1);",
+            "const {m} = new Map(); m.get(1);",
+            "const m = new Store(); m.get(1);",
+            "class Map {} const m = new Map(); m.get(1);",
+            "import {Map} from './map'; const m = new Map(); m.get(1);",
+            "const m = new Map(); m.get(1); function f(Map) {} m.get(1);",
+            "Map.prototype.get = q; const m = new Map(); m.get(1);",
+            "Map = q; const m = new Map(); m.get(1);",
+            "eval(q); const m = new Map(); m.get(1);",
+            "function f(m: Map<string, number>) { m.get(1); }",
+        ] {
+            assert!(!last(source), "{source}");
+        }
+        // Calls are indexed from the outside in: a value of the Map is no Map.
+        let calls = test_index("const m = new Map(); m.get('a').get(1);").calls;
+        let methods: Vec<_> = calls.iter().filter(|c| !c.construction).collect();
+        assert!(!methods[0].builtin_receiver, "the outer call");
+        assert!(methods[1].builtin_receiver, "the inner call");
+        assert_eq!(methods.len(), 2);
     }
 }

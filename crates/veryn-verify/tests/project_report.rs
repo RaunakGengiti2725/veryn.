@@ -392,6 +392,7 @@ fn project_recovery_is_local() {
 #[test]
 fn project_legacy_parity() {
     let mut count = 0;
+    let mut project_format = Vec::new();
     for root in fs::read_dir(Path::new(FIXTURES).join("ts")).unwrap() {
         let root = root.unwrap().path();
         let strict = capture::from_dir(
@@ -401,7 +402,12 @@ fn project_legacy_parity() {
         )
         .unwrap();
         let r = analyze_project(&captured(&root)).unwrap();
-        assert!(r.legacy_output_eligible(), "{root:?}");
+        if !r.legacy_output_eligible() {
+            // Nothing else may be the reason for the project format.
+            assert!(r.coverage().has_unmatched_sink(), "{root:?}");
+            assert!(r.shared().is_empty() && r.analysis().is_some(), "{root:?}");
+            project_format.push(root.file_name().unwrap().to_str().unwrap().to_owned());
+        }
         let bytes = to_pretty_document(r.analysis().unwrap());
         assert_eq!(bytes, to_pretty_document(&cold::analyze(&strict).unwrap()));
         assert_eq!(
@@ -411,6 +417,16 @@ fn project_legacy_parity() {
         count += 1;
     }
     assert_eq!(count, 41);
+    // Their only handler file does not parse, so the sink of the policy matches no call.
+    project_format.sort();
+    assert_eq!(
+        project_format,
+        [
+            "u_parse_error_fatal",
+            "u_parse_error_recovered",
+            "u_parse_error_semantic"
+        ]
+    );
 }
 #[test]
 fn project_overlap_once() {

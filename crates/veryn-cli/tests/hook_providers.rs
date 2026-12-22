@@ -134,6 +134,48 @@ fn response(data: &Value, text: &str) -> Vec<u8> {
 /// its one sink is a deep Unknown, no longer a syntax-only match.
 const SHARED_PY: &str = "coverage=partial Unknown=1@4:5 StaticCandidate=0 EstablishedUnderModel=0";
 
+/// The binary itself: a quiet file speaks while a sink entry matches no call, and is
+/// quiet again as soon as the entry has one.
+#[test]
+fn hook_names_an_unmatched_sink() {
+    let root = copy(BASIC);
+    let file = root.join("b.ts");
+    let data = claude("pre", &root, &file);
+    let input = data.to_string();
+    let quiet = send("claude", input.as_bytes());
+    assert!(
+        quiet.stdout.is_empty() && quiet.stderr.is_empty(),
+        "{quiet:?}"
+    );
+    fs::write(root.join("a.ts"), "export function saveItem() {}\n").unwrap();
+    let out = send("claude", input.as_bytes());
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap().as_bytes(),
+        response(
+            &data,
+            "coverage=partial Unknown=0 StaticCandidate=0 EstablishedUnderModel=0 unmatched_policy_sinks=1 \"b.ts\""
+        )
+    );
+
+    // The count of a finding is the real one, not a fixed zero. A file with syntax rules
+    // only has no counts of a deep report. No call for the sinks of the other languages.
+    let mixed = temp();
+    for name in ["policy.toml", "workflow.py", "workflow.go"] {
+        fs::copy(Path::new(MIXED).join(name), mixed.join(name)).unwrap();
+    }
+    for (name, text) in [
+        ("workflow.py", format!("{SHARED_PY} unmatched_policy_sinks=5 \"workflow.py\"")),
+        (
+            "workflow.go",
+            "coverage=partial Unknown(UnsupportedLanguage)=1@6:5 sites=1 unanalyzed=1 unmatched_policy_sinks=5 \"workflow.go\"".into(),
+        ),
+    ] {
+        let data = claude("pre", &mixed, &mixed.join(name));
+        let out = send("claude", data.to_string().as_bytes());
+        assert_eq!(out.stdout, response(&data, &text), "{name}");
+    }
+}
+
 #[test]
 fn hook_claude_pre_and_post() {
     let basic = copy(BASIC);
