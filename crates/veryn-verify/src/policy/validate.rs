@@ -514,6 +514,7 @@ fn build(document: Document, arities: &BTreeMap<String, u32>) -> Policy {
         guard: canonical_order(document.guard),
         implies: canonical_order(implies),
         predicate,
+        loader_declared: !document.loader.is_empty(),
         loader: canonical_order(document.loader),
         non_guard: canonical_order(document.non_guard),
         sink: canonical_order(sql),

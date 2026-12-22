@@ -260,7 +260,8 @@ pub fn parse_project(text: &str) -> Result<ProjectPolicy, PolicyError> {
 /// binds. No module is ever inferred from a spelling, a name or a path. SQL
 /// sinks carry over unchanged with their tables and parameter keys. Legacy
 /// guard, sink, loader and non-guard rules and every other grammar's rules are
-/// left out. The result is validated again on its own.
+/// left out. That a loader was declared is kept, because it rules out the owner proof.
+/// The result is validated again on its own.
 impl ProjectPolicy {
     /// See [`project_grammar`]. An associated function so the policy module's
     /// export list stays unchanged.
@@ -287,6 +288,7 @@ fn project_grammar(text: &str, grammar: Grammar) -> Result<Policy, PolicyError> 
         }),
         _ => None,
     };
+    let loader_declared = !doc.loader.is_empty();
     let mut out = Document {
         entrypoint: doc.entrypoint,
         implies: doc.implies,
@@ -339,5 +341,7 @@ fn project_grammar(text: &str, grammar: Grammar) -> Result<Policy, PolicyError> 
         };
         out.sink.push(Located { at, rule });
     }
-    validate::validate(out)
+    let mut policy = validate::validate(out)?;
+    policy.loader_declared = loader_declared;
+    Ok(policy)
 }
