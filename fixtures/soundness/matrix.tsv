@@ -2022,7 +2022,7 @@ tree-sitter/python	dynamic_call_c1	Failed	paired controls not passed: shadowed_c
 tree-sitter/python	dynamic_call_c2	Failed	paired controls not passed: shadowed_check_c2
 tree-sitter/python	dynamic_call_c3	Passed	exact causes
 tree-sitter/python	dynamic_call_c4	Passed	exact causes
-tree-sitter/python	dynamic_call_c5	Failed	causes ["DynamicCall", "UnsupportedConstruct"]
+tree-sitter/python	dynamic_call_c5	Failed	causes ["DynamicCall", "OpaqueCall", "UnsupportedConstruct"]
 tree-sitter/python	dynamic_call_c7	Passed	exact causes
 tree-sitter/python	dynamic_call_c8	Passed	exact causes
 tree-sitter/python	failure_exits_c0	Passed	proof at the bound checker

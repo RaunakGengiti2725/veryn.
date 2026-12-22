@@ -298,6 +298,16 @@ impl vn::CallModel for CallModel<'_> {
             .is_some_and(|summaries| summaries.raises_nothing(helper))
     }
 
+    fn strictly_quiet(&self, helper: &SemanticKey) -> bool {
+        self.summaries
+            .is_some_and(|summaries| summaries.strictly_quiet(helper))
+    }
+
+    fn safe_in_handler(&self, helper: &SemanticKey) -> bool {
+        self.summaries
+            .is_some_and(|summaries| summaries.safe_in_handler(helper))
+    }
+
     fn gives_extra(&self, helper: &SemanticKey) -> bool {
         self.summaries
             .is_some_and(|summaries| summaries.gives_extra(helper))

@@ -275,6 +275,16 @@ pub trait CallModel {
         false
     }
 
+    /// See [`crate::interproc::Summaries::strictly_quiet`].
+    fn strictly_quiet(&self, _helper: &SemanticKey) -> bool {
+        false
+    }
+
+    /// See [`crate::interproc::Summaries::safe_in_handler`].
+    fn safe_in_handler(&self, _helper: &SemanticKey) -> bool {
+        false
+    }
+
     /// See [`crate::interproc::Summaries::own_writes`]. By default anything at any time.
     fn own_writes(&self, _function: &SemanticKey) -> OwnWrites {
         OwnWrites::unknown()
@@ -758,6 +768,7 @@ pub(crate) fn number_with_projection(
         put: BTreeMap::new(),
         repeated: repeated_blocks(function, &cfg),
         captured: BTreeMap::new(),
+        in_handler: crate::interproc::summary::handler_region(function),
         captured_locals: captured_locals(function),
         spread_locals: spread_locals(function),
         aliases_changed: false,
@@ -1518,6 +1529,9 @@ struct Run<'a> {
     repeated: BTreeSet<BlockId>,
     /// The captured values of every closure that this function allocates.
     captured: BTreeMap<SemanticKey, BTreeSet<ValueId>>,
+    /// The blocks that may run while this function handles an exception, see
+    /// [`crate::interproc::summary::handler_region`].
+    in_handler: BTreeSet<usize>,
     /// The locals that some closure of this function captures.
     captured_locals: BTreeSet<LocalId>,
     /// See [`spread_locals`].
@@ -3891,6 +3905,31 @@ impl Run<'_> {
         }
     }
 
+    /// Whether `value` is a function of this file that raises nothing while it handles an
+    /// exception, or `None` if it is not known to be a function that is made here.
+    fn closure_is_safe(&self, value: ValueId) -> Option<bool> {
+        match self.defined_by(value) {
+            Some(Instr::Alloc {
+                kind: AllocKind::Closure { func, .. },
+                ..
+            }) => Some(self.model.safe_in_handler(func)),
+            _ => None,
+        }
+    }
+
+    /// [`Run::reach_values`], but the walk does not go on from a caught value. A caught value may
+    /// be any object of the caller, so the walk from it finds the row and the user in almost every
+    /// function. What this function hands to a call beside the caught value is followed in full.
+    fn reach_but_thrown(&self, inputs: &[ValueId]) -> Values {
+        let mut walk = Walk::new(inputs.iter().copied());
+        while let Some(next) = walk.pop() {
+            if !self.caught_from.contains_key(&next) {
+                walk.push_all(&self.next(next));
+            }
+        }
+        walk.seen
+    }
+
     /// Whether such a value was put into an object that an earlier call was given. Every
     /// caught value counts as given away, since the code that threw it may still have it.
     /// That alone gives it to no other call, so only what such a value holds is followed.
@@ -5721,6 +5760,50 @@ impl Run<'_> {
                         self.link_caught(state, value);
                     }
                 }
+                if raised_value_holds_handled(self.function.key()) {
+                    // A helper that may raise while it handles an exception, also one that
+                    // unknown code raised inside it, gives what it raises that exception. That
+                    // may be an argument, a part of one, a value it captured or its result.
+                    // All of them are linked whenever the helper may do so. A call that can
+                    // find such a function in what it is given may run it.
+                    let captured = self.captured_by(callee).into_iter().flatten();
+                    let mut linked: Vec<ValueId> = inputs.iter().chain(captured).copied().collect();
+                    let found = self.reach(linked.iter().copied());
+                    let may_link = match callee {
+                        Callee::Local(key) => !self.model.safe_in_handler(key),
+                        Callee::Dynamic(_) => self.closure_is_safe(inputs[0]) != Some(true),
+                        _ => false,
+                    } || found
+                        .iter()
+                        .any(|&value| self.closure_is_safe(value) == Some(false));
+                    // While this function handles such an exception, any call may reach it,
+                    // also without an argument (`sys.exception()`, `logging.exception`).
+                    // Only inside a handler or `finally`: Python forgets the exception after.
+                    // Such a call gets the answer of the same call with the caught value as one
+                    // more argument: it may put the exception into what it is given, and the
+                    // check may be given that. For any later call `caught_kept` is enough, since
+                    // a pure rule, the only one that it does not cover, cannot name Python.
+                    let handled_here = state.thrown_unknown
+                        && self.in_handler.contains(&at.block.index())
+                        && !matches!(callee, Callee::Local(key) if self.model.strictly_quiet(key));
+                    if may_link || handled_here {
+                        if may_link {
+                            linked.extend(found);
+                        } else {
+                            linked.extend(self.reach_but_thrown(&linked).iter());
+                        }
+                        linked.push(result);
+                        for value in linked {
+                            self.link_caught(state, value);
+                        }
+                        // Whatever is raised from now on may be raised from, or while handling,
+                        // one of these values, so it is linked like after any such exception.
+                        state.thrown_unknown = true;
+                    }
+                    if handled_here {
+                        state.caught_kept = true;
+                    }
+                }
                 let own = match callee {
                     Callee::Local(key) => Some(self.model.own_writes(key)),
                     // A constructor is never named by its key.
@@ -5827,6 +5910,18 @@ impl Run<'_> {
                 self.aliases_changed |= new;
                 throws.extend([source, result]);
                 throws_unknown = self.may_run_unknown(state, source);
+                if raised_value_holds_handled(self.function.key())
+                    && state.thrown_unknown
+                    && self.in_handler.contains(&at.block.index())
+                {
+                    // Like a call, it may raise whatever it can reach.
+                    let mut linked = vec![source];
+                    linked.extend(self.reach_but_thrown(&linked).iter());
+                    for value in linked {
+                        self.link_caught(state, value);
+                    }
+                    state.caught_kept = true;
+                }
                 // The excuse belongs to the call. A change after it counts, also before this.
                 excused = self.excuses(state, source).cloned();
                 if self.protected.contains(&source) || self.key_bases.contains_key(&source) {
