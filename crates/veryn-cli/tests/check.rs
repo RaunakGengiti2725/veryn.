@@ -1071,3 +1071,6 @@ fn invalid_budget_has_a_usage_dossier() {
         assert_eq!(doc["not_checked"]["snapshot"], "usage");
     }
 }
+
+#[path = "check/simple.rs"]
+mod simple;

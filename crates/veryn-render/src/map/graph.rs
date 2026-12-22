@@ -1,5 +1,6 @@
 //! Layout uses fixed card slots. Only an explicit import can create an edge.
 mod layout;
+mod simple;
 use super::{dossier, esc, finish, start, text};
 use serde_json::Value;
 use std::{
@@ -311,11 +312,15 @@ fn overflow_color_does_not_depend_on_order() {
     }
 }
 
-fn overflow(out: &mut String, cards: &[Card<'_>], lane: usize) {
+fn overflow(out: &mut String, cards: &[Card<'_>], lane: usize, plain: bool) {
     if cards.is_empty() {
         return;
     }
-    let noun = ["untouched importers", "changed files", "impacts"][lane];
+    let noun = if plain {
+        ["dependent files", "changed files", "checks"][lane]
+    } else {
+        ["untouched importers", "changed files", "impacts"][lane]
+    };
     let worst = worst_color(cards.iter().map(|c| c.tone));
     write!(
         out,
@@ -324,7 +329,12 @@ fn overflow(out: &mut String, cards: &[Card<'_>], lane: usize) {
         cards.len()
     )
     .unwrap();
-    for (tone, word) in [(Red, "findings"), (Amber, "attention"), (Gray, "Unknown")] {
+    let labels = if plain {
+        [(Red, "to review"), (Amber, "to check"), (Gray, "unclear")]
+    } else {
+        [(Red, "findings"), (Amber, "attention"), (Gray, "Unknown")]
+    };
+    for (tone, word) in labels {
         let n = cards.iter().filter(|c| c.tone == tone).count();
         if n > 0 {
             write!(out, " · {n} {word}").unwrap();
@@ -586,7 +596,7 @@ fn badges(out: &mut String, evidence: &super::Assessment) {
     out.push_str("</dl>");
 }
 
-fn unknowns(out: &mut String, doc: &Value, coverage: &str) {
+fn unknowns(out: &mut String, doc: &Value, coverage: &str, plain: bool) {
     let graph = &doc["graph"];
     let mut details = String::new();
     let entries = array(&graph["unknown"]);
@@ -639,7 +649,12 @@ fn unknowns(out: &mut String, doc: &Value, coverage: &str) {
     };
     write!(
         out,
-        r#"<details class="index unknowns"><summary>Unknowns · {title}</summary><p>{}</p>"#,
+        r#"<details class="index unknowns"><summary>{} · {title}</summary><p>{}</p>"#,
+        if plain {
+            "What veryn could not tell"
+        } else {
+            "Unknowns"
+        },
         esc(coverage)
     )
     .unwrap();
@@ -670,9 +685,15 @@ fn columns(
     graph: &Value,
     layout: &layout::Layout<'_>,
     lanes: &[Vec<Card<'_>>; 3],
+    plain: bool,
 ) {
     out.push_str(r#"<div class="board" tabindex="0" role="region" aria-label="Change graph"><div class="grid"><div class="lane-names">"#);
-    for label in LANES {
+    let labels = if plain {
+        ["Files that depend on it", "Changed files", "What to check"]
+    } else {
+        LANES
+    };
+    for label in labels {
         write!(out, "<h2>{label}</h2>").unwrap();
     }
     out.push_str("</div>");
@@ -705,7 +726,9 @@ fn columns(
             out.push_str(r#"<div class="lane">"#);
             if index == 0 && lanes[lane].is_empty() {
                 out.push_str(match lane {
+                    0 if plain => "<p>No dependent files listed</p>",
                     0 => "<p>See Blast Radius and Coverage for the limits of this scan.</p>",
+                    1 if plain => "<p>No changed files listed here</p>",
                     1 => "<p>No changes recorded</p>",
                     _ => "<p>Not checked</p>",
                 });
@@ -721,7 +744,7 @@ fn columns(
         out.push_str(r#"<div class="lane-body overflow">"#);
         for (lane, cards) in lanes.iter().enumerate() {
             out.push_str(r#"<div class="lane">"#);
-            overflow(out, cards.get(LIMIT..).unwrap_or_default(), lane);
+            overflow(out, cards.get(LIMIT..).unwrap_or_default(), lane, plain);
             out.push_str("</div>");
         }
         out.push_str("</div>");
@@ -730,6 +753,14 @@ fn columns(
 }
 
 pub(super) fn render(doc: &Value) -> Result<String, String> {
+    render_map(doc, false)
+}
+
+pub(super) fn render_simple(doc: &Value) -> Result<String, String> {
+    render_map(doc, true)
+}
+
+fn render_map(doc: &Value, plain: bool) -> Result<String, String> {
     if doc["schema"] != "veryn.dossier/0" {
         return Err("expected veryn.dossier/0".into());
     }
@@ -827,22 +858,28 @@ pub(super) fn render(doc: &Value) -> Result<String, String> {
     }
     let layout = layout::Layout::new(graph);
     layout::rank(&layout, &mut lanes);
-    let mut out = start("Change review");
-    dossier::controls(&mut out, true);
-    out.push_str(r#"</div></header><main class="wrap review"><h1>Change review</h1><section class="snapshot" data-snapshot="Diff"><div class="revisions">"#);
-    pin(&mut out, doc);
-    out.push_str("</div>");
-    badges(&mut out, &evidence);
     let counts = &graph["counts"];
-    write!(out,r#"<p class="scope">Comparison across both versions · {} external imports · Files with imports not read · {}</p>"#,number(&counts["imports_external"]),number(&counts["files_imports_not_read"])).unwrap();
-    out.push_str(r#"<div class="key"><span data-tone="blue">Changed</span><span data-tone="green">Established</span><span data-tone="red">Finding</span><span data-tone="amber">Attention</span><span data-tone="gray">Unknown</span><small>Arrows point to imported files. Dots mark files loaded on the way.</small></div>"#);
+    let incomplete = plain && simple::partial(doc);
+    let mut out = if plain {
+        simple::opening(doc, &mut lanes, &evidence, incomplete)
+    } else {
+        let mut out = start("Change review");
+        dossier::controls(&mut out, true);
+        out.push_str(r#"</div></header><main class="wrap review"><h1>Change review</h1><section class="snapshot" data-snapshot="Diff"><div class="revisions">"#);
+        pin(&mut out, doc);
+        out.push_str("</div>");
+        badges(&mut out, &evidence);
+        write!(out,r#"<p class="scope">Comparison across both versions · {} external imports · Files with imports not read · {}</p>"#,number(&counts["imports_external"]),number(&counts["files_imports_not_read"])).unwrap();
+        out.push_str(r#"<div class="key"><span data-tone="blue">Changed</span><span data-tone="green">Established</span><span data-tone="red">Finding</span><span data-tone="amber">Attention</span><span data-tone="gray">Unknown</span><small>Arrows point to imported files. Dots mark files loaded on the way.</small></div>"#);
+        out
+    };
     if edges
         .iter()
         .any(|e| e["side"] == "base" && e["kind"] == "import")
     {
         out.push_str(r#"<p class="history">Dashed line · imported it before</p>"#);
     }
-    columns(&mut out, graph, &layout, &lanes);
+    columns(&mut out, graph, &layout, &lanes, plain);
     for card in lanes[2].iter().filter(|c| c.node.is_none()) {
         write!(out,r#"<button class="unplaced" data-open="n{}" data-tone="{}">Unplaced · {} <code>{}</code></button>"#,card.id,card.tone.as_str(),card.title,card.path).unwrap();
     }
@@ -893,7 +930,7 @@ pub(super) fn render(doc: &Value) -> Result<String, String> {
         }
         out.push_str("</details>");
     }
-    unknowns(&mut out, doc, &evidence.pills[3].word);
+    unknowns(&mut out, doc, &evidence.pills[3].word, plain);
     out.push_str(r#"</section><dialog aria-label="Source and evidence"><form method="dialog"><button aria-label="Close source">Close</button></form><h2>Source and evidence</h2><div class="pins">"#);
     pin(&mut out, doc);
     out.push_str(r#"</div><div class="drawer"></div></dialog>"#);
@@ -936,7 +973,11 @@ pub(super) fn render(doc: &Value) -> Result<String, String> {
                     write!(
                         out,
                         r#"<div data-version="{side}"><p>{side}</p><p>{}</p></div>"#,
-                        importer_summary(n, counts, count)
+                        if count == 0 && incomplete {
+                            "Could not tell which files depend on this file".to_owned()
+                        } else {
+                            importer_summary(n, counts, count)
+                        }
                     )
                     .unwrap();
                 }

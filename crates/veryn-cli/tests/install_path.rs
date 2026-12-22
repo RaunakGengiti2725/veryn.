@@ -142,7 +142,13 @@ fn first_commands_after_install() {
                     concat!("veryn ", env!("CARGO_PKG_VERSION"), "\n").as_bytes()
                 );
             } else {
-                assert!(out.stdout.starts_with(b"usage: veryn analyze "));
+                assert!(
+                    out.stdout
+                        .starts_with(b"veryn. Review your changes locally.")
+                );
+                let full = Command::new(BUILT).args(["help", "all"]).output().unwrap();
+                assert!(full.status.success() && full.stderr.is_empty());
+                assert!(full.stdout.starts_with(b"usage: veryn analyze "));
             }
         }
     }

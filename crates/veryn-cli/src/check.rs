@@ -3,6 +3,7 @@ mod git;
 mod guard;
 mod inputs;
 mod report;
+pub(crate) mod simple;
 
 use serde_json::{Value, json};
 use std::{
@@ -70,6 +71,7 @@ impl Drop for Temp {
 struct Args<'a> {
     reference: Option<&'a str>,
     staged: bool,
+    merge_base: bool,
     budget: Option<u32>,
     json: bool,
     agent: bool,
@@ -322,12 +324,14 @@ fn analyze(args: &Args<'_>, tmp: &Temp) -> Result<Value> {
     let dir = tmp.0.clone();
     let reference = args.reference.map(str::to_owned);
     let staged = args.staged;
+    let merge_base = args.merge_base;
     std::thread::Builder::new()
         .name("check".into())
         .stack_size(16 * 1024 * 1024)
         .spawn(move || {
             let work = || {
-                let Some(pair) = git::prepare(&dir, reference.as_deref(), staged)? else {
+                let Some(pair) = git::prepare(&dir, reference.as_deref(), staged, merge_base)?
+                else {
                     return Err(NO_BASE.to_owned());
                 };
                 phase("git", start);
@@ -424,13 +428,16 @@ fn run(args: Args<'_>) -> Result<ExitCode> {
 }
 // A parser abort cannot be caught by catch_unwind. Keep delivery in the
 // parent so even an interrupted analysis has a machine-readable result.
-fn isolated(args: &[OsString], options: &Args<'_>) -> Result<ExitCode> {
+fn worker(args: &[OsString], merge_base: bool) -> Result<(Temp, std::process::Output)> {
     let start = Instant::now();
     let scratch = Temp::new()?;
     let mut command = Command::new(env::current_exe().map_err(|_| "cannot locate executable")?);
+    if merge_base {
+        command.args(args);
+    } else {
+        command.arg("check").args(args);
+    }
     command
-        .arg("check")
-        .args(args)
         .env("VERYN_CHECK_WORKER", "1")
         .env("TMPDIR", &scratch.0)
         .env("TMP", &scratch.0)
@@ -439,6 +446,11 @@ fn isolated(args: &[OsString], options: &Args<'_>) -> Result<ExitCode> {
     let start = Instant::now();
     let child = command.output().map_err(|_| "cannot start comparison")?;
     phase("worker", start);
+    Ok((scratch, child))
+}
+
+fn isolated(args: &[OsString], options: &Args<'_>) -> Result<ExitCode> {
+    let (scratch, child) = worker(args, options.merge_base)?;
     let start = Instant::now();
     if let Some(code @ (0 | 1 | 3 | 4)) = child.status.code()
         && (!options.json || !child.stdout.is_empty())
@@ -456,6 +468,19 @@ fn isolated(args: &[OsString], options: &Args<'_>) -> Result<ExitCode> {
     Err("analysis was interrupted".into())
 }
 
+pub(crate) fn alias(agent: bool) -> ExitCode {
+    let flag = if agent { "--agent" } else { "--json" };
+    execute(
+        &[flag.into()],
+        Args {
+            agent,
+            json: !agent,
+            merge_base: true,
+            ..Args::default()
+        },
+    )
+}
+
 pub fn main(raw: &[OsString]) -> ExitCode {
     let Some(args) = parse(raw) else {
         if raw.iter().any(|a| a == "--json") && !raw.iter().any(|a| a == "--for-agent") {
@@ -464,6 +489,10 @@ pub fn main(raw: &[OsString]) -> ExitCode {
         eprintln!("{USAGE}");
         return ExitCode::from(64);
     };
+    execute(raw, args)
+}
+
+fn execute(raw: &[OsString], args: Args<'_>) -> ExitCode {
     let json = args.json;
     let agent = args.agent;
     let result = if env::var_os("VERYN_CHECK_WORKER").is_some_and(|v| v == "1") {

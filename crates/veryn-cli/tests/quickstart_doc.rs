@@ -187,8 +187,11 @@ fn quickstart_has_every_section() {
 fn quickstart_commands_come_from_usage() {
     let bin = env!("CARGO_BIN_EXE_veryn");
 
-    let root_out = Command::new(bin).output().expect("failed to run veryn");
-    assert_eq!(root_out.status.code(), Some(64));
+    let root_out = Command::new(bin)
+        .args(["help", "all"])
+        .output()
+        .expect("failed to run veryn help all");
+    assert_eq!(root_out.status.code(), Some(0));
     let hooks_out = Command::new(bin)
         .arg("hooks")
         .output()
@@ -197,12 +200,12 @@ fn quickstart_commands_come_from_usage() {
 
     let usage = format!(
         "{}\n{}",
-        String::from_utf8_lossy(&root_out.stderr),
+        String::from_utf8_lossy(&root_out.stdout),
         String::from_utf8_lossy(&hooks_out.stderr)
     );
     assert!(
         usage.contains("veryn analyze") && usage.contains("veryn hooks init"),
-        "usage floor failed; captured stderr:\n{usage}"
+        "usage floor failed; captured usage:\n{usage}"
     );
 
     let usage_lines: Vec<&str> = usage.lines().collect();

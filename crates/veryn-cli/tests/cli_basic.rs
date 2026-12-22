@@ -24,7 +24,7 @@ fn invoke(args: &[&str]) -> Output {
 #[test]
 fn usage_errors_never_write_stdout() {
     for args in [
-        &[][..],
+        &["--json", "extra"][..],
         &["analyze"],
         &["analyze", ROOT, "--format", "xml"],
         &["analyze", ROOT, "--format", "json", "--extra"],

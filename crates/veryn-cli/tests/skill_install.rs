@@ -23,7 +23,11 @@ fn install_only_the_reviewed_skill() {
     assert!(entries[0].file_type().unwrap().is_file());
 
     let skill = fs::read_to_string(source.join("SKILL.md")).unwrap();
-    assert_eq!(skill, fs::read_to_string(root.join("SKILL.md")).unwrap());
+    // Without this header the short command selects the entire repository.
+    assert_eq!(
+        fs::read_to_string(root.join("SKILL.md")).unwrap(),
+        skill.replacen("---\n", "---\nmetadata: { internal: true }\n", 1)
+    );
     let (header, body) = skill
         .strip_prefix("---\n")
         .unwrap()
