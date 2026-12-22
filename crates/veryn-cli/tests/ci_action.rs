@@ -527,7 +527,10 @@ fn owner_rules_cover_policy_workflows_and_every_hook_provider() {
                 .map(|pair| pair.0)
         })
         .collect();
-    assert_eq!(folders, BTreeSet::from([".claude", ".cursor", ".codex"]));
+    assert_eq!(
+        folders,
+        BTreeSet::from([".claude", ".cursor", ".codex", ".opencode"])
+    );
     assert_eq!(
         rules.lines().collect::<Vec<_>>(),
         [
@@ -536,6 +539,7 @@ fn owner_rules_cover_policy_workflows_and_every_hook_provider() {
             "/.claude/ @your-team",
             "/.cursor/ @your-team",
             "/.codex/ @your-team",
+            "/.opencode/ @your-team",
         ]
     );
     assert!(doc.contains("/services/api/policy.toml"));

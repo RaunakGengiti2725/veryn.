@@ -1,0 +1,30 @@
+one change to the good document	color of Auth Policy	text
+the good document	green	Established
+safety_rules null	neutral	earlier rule set
+safety_rules missing	neutral	earlier rule set
+safety_rules preview-2	neutral	earlier rule set
+safety_rules is the boolean true	neutral	earlier rule set
+schema of the dossier unknown	gray	not checked
+diff null	gray	not checked
+diff missing	gray	not checked
+schema of diff unknown	gray	not checked
+comparable false	gray	not comparable
+comparable missing	gray	not checked
+complete false	gray	incomplete
+complete missing	gray	not checked
+policy_changed true	gray	policy changed
+policy_changed missing	gray	not checked
+no policy in head	gray	not checked
+no policy in base	gray	policy changed
+one changed file skipped	gray	incomplete
+one changed file of an unsupported language	gray	not checked
+one changed file read in part	gray	incomplete
+no operation at all	gray	nothing to check
+one changed file without an operation	gray	nothing to check
+one Unknown among 20 Established in a changed file	gray	Unknown
+one operation with a state of an unknown name	gray	not checked
+one operation amber by operations.tsv	amber	word of that operation
+one operation red by operations.tsv	red	word of that operation
+one operation red AND complete false	red	word of that operation, and incomplete
+diff entry lost that fits no card	red	listed below the picture
+no change between the sides	gray	nothing to check

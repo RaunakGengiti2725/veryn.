@@ -68,7 +68,7 @@ fn top_level_help_and_invalid_arguments() {
     for args in [&["--version", "x"], &["--help", "x"]] {
         assert_eq!(run(args, 64).stderr, usage);
     }
-    let hooks = "usage: veryn hook <claude|cursor|codex>\n       veryn hooks init <claude|cursor|codex> [--dir <project>] [--print]\n";
+    let hooks = "usage: veryn hook <claude|cursor|codex>\n       veryn hooks init <claude|cursor|codex|opencode> [--dir <project>] [--print]\n";
     for cmd in ["hook", "hooks"] {
         assert_eq!(run(&[cmd], 64).stderr, hooks.as_bytes());
     }

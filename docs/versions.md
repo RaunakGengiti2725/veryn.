@@ -22,6 +22,8 @@ that file. `init` prints TOML. The other commands print JSON to standard output.
 | `veryn.links-rpc/0` | output | `veryn links --rpc fixtures/links-rpc/go` | [RPC links](links.md#match-rpc-calls-and-topics) |
 | `veryn-stats/1` | output | `veryn analyze $F --format json --stats-out $OUT` | [Statistics](stats.md) |
 | `2.1.0` | output | `veryn analyze $F --format sarif` | [SARIF](sarif.md), `version` in `veryn-cli/src/sarif.rs` |
+| `veryn.dossier/0` | internal | `veryn check --json` prints the change report and `veryn view` reads it | [Dossier fields](../crates/veryn-cli/src/check/report.rs) |
+| `veryn.rollout/0` | internal | `veryn view` reads rollout evidence inside a dossier when `rollout_status` is `checked` | [Rollout assessment](../crates/veryn-render/src/map/assessment.rs) |
 | `veryn.project_snapshot/1` | internal | `project_digest` hashes the project manifest | [Manifest fields](../crates/veryn-core/src/snapshot/project.rs) |
 | `veryn.resolver/0` | internal | `ResolutionSettings::digest` hashes resolver settings | [Resolver fields](../crates/veryn-lang/src/resolve/settings.rs) |
 | `veryn.contracts/0` | internal | `veryn_contract::parse` reads a change-contract file (no command yet) | [Contract parser](../crates/veryn-contract/src/parse.rs) |
