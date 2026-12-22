@@ -182,7 +182,15 @@ fn run(
         (BTreeMap::new(), Vec::new())
     } else {
         let text = s.policy().map(|p| &**p.text());
-        shared::apply(*s.digest(), text, &jobs, promotion, &mut inventory, s)?
+        shared::apply(
+            *s.digest(),
+            text,
+            &jobs,
+            promotion,
+            &mut inventory,
+            s,
+            parallel,
+        )?
     };
     if analysis.is_none() && !shared.is_empty() {
         let mut incomplete_langs = std::collections::BTreeSet::new();
