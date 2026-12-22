@@ -668,13 +668,18 @@ mod tests {
         let (doc, mut graph) = clean();
         graph["counts"]["files_changed"] = json!(1);
         graph["nodes"] = json!([{"path":"file.go","language":"go","importers_state":"partial","same_package":2}]);
-        let result = finish(doc, graph, 0);
+        let result = finish(doc.clone(), graph.clone(), 0);
         assert_eq!(result["clean"], false);
         assert_eq!(result["importers_incomplete"], true);
         assert_eq!(result["graph"]["nodes"][0]["same_package"], 2);
         assert!(summary(&result, true).contains("Importers incomplete"));
         assert!(summary(&result, false).contains("importers not determined"));
         assert_eq!(result["graph"]["nodes"][0]["importers_state"], "partial");
+        // The state is enough, without other files of a package.
+        graph["nodes"] = json!([{"path":"pkg/__init__.py","language":"python","importers_state":"partial","same_package":0}]);
+        let result = finish(doc, graph, 0);
+        assert_eq!(result["importers_incomplete"], true);
+        assert_eq!(result["clean"], false);
     }
 
     #[test]

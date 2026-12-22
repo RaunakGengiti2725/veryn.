@@ -716,6 +716,108 @@ fn go_files_of_one_package_are_counted() {
 }
 
 #[test]
+fn a_changed_package_initializer_can_have_importers_without_an_edge() {
+    use ImportersState::{NotDetermined, Partial, Read};
+    let init = "pkg/__init__.py";
+    let (old, new) = ("LIMIT = 1\n", "LIMIT = 2\n");
+    let rest = [
+        ("pkg/a.py", "from . import b\nfrom .b import X\n"),
+        ("pkg/b.py", "X = 1\n"),
+        ("pkg/sub/c.py", "from .. import b\nfrom ..b import X\n"),
+    ];
+    for (base, head, id, change, state) in [
+        (
+            Some((init, old)),
+            Some((init, new)),
+            init,
+            Change::Modified,
+            Partial,
+        ),
+        (None, Some((init, new)), init, Change::Added, Partial),
+        (Some((init, old)), None, init, Change::Deleted, Partial),
+        (
+            Some(("pkg/z.py", old)),
+            Some((init, old)),
+            init,
+            Change::Renamed,
+            Partial,
+        ),
+        (
+            Some((init, old)),
+            Some(("pkg/z.py", old)),
+            "pkg/z.py",
+            Change::Renamed,
+            Partial,
+        ),
+        // The state that says less stays.
+        (
+            Some((init, old)),
+            Some(("pkg/z.txt", old)),
+            "pkg/z.txt",
+            Change::Renamed,
+            NotDetermined,
+        ),
+        (
+            Some(("__init__.py", old)),
+            Some(("__init__.py", new)),
+            "__init__.py",
+            Change::Modified,
+            Partial,
+        ),
+        (
+            Some(("pkg/y.py", old)),
+            Some(("pkg/z.py", old)),
+            "pkg/z.py",
+            Change::Renamed,
+            Read,
+        ),
+        (
+            Some(("pkg/my__init__.py", old)),
+            Some(("pkg/my__init__.py", new)),
+            "pkg/my__init__.py",
+            Change::Modified,
+            Read,
+        ),
+        (
+            Some(("__init__.py/z.py", old)),
+            Some(("__init__.py/z.py", new)),
+            "__init__.py/z.py",
+            Change::Modified,
+            Read,
+        ),
+    ] {
+        let graph = graph(base.as_slice(), head.as_slice(), &rest);
+        let node = node(&graph, id);
+        assert_eq!(
+            (node.change, node.importers_state),
+            (change, state),
+            "{base:?} {head:?}"
+        );
+        assert!(
+            graph.edges.is_empty() && graph.unknown.is_empty(),
+            "{base:?} {head:?}"
+        );
+    }
+}
+
+#[test]
+fn an_unchanged_package_initializer_keeps_its_state() {
+    let rest = [("pkg/__init__.py", "from .b import X\n")];
+    let graph = graph(
+        &[("pkg/b.py", "X = 1\n")],
+        &[("pkg/b.py", "X = 2\n")],
+        &rest,
+    );
+    assert_eq!(
+        edges(&graph),
+        [("pkg/__init__.py", "pkg/b.py", Side::Both, 1)]
+    );
+    for node in &graph.nodes {
+        assert_eq!(node.importers_state, ImportersState::Read, "{}", node.id);
+    }
+}
+
+#[test]
 fn symbols_added_modified_and_deleted() {
     let base = "export class Till {\n  open() { return 1; }\n  shut() {}\n}\n\
         export const pay = async () => 1;\nconst LIMIT = 1;\nfunction gone() {}\n\
