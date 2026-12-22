@@ -208,14 +208,17 @@ fn capture_module_call_const_lowers() {
             "const doc = request.doc; request.limits.check(request.body); await one(request.pool, SQL, [doc]);",
             "const limits = makeLimits(); const doc = request.doc; await requireOwner(request, doc); limits.check(\"b\"); await one(request.pool, SQL, [doc]);",
             "const limits = makeLimits(); const doc = request.doc; limits.check(\"b\"); await one(request.pool, SQL, [doc]);",
+            "const limits = makeLimits(); const doc = request.doc; await requireOwner(request, doc); await one(request.pool, SQL, [doc]); limits.check(\"b\");",
         ],
     );
-    let report = analyze(&src, 7);
+    let report = analyze(&src, 8);
     // The body of the request may reach `request.doc`, so a check that is given
-    // it may change the row. A local object given a literal changes nothing.
+    // it may change the row. What `makeLimits` returned may be an object of the caller, so its
+    // method may change the row too, unless it runs after the write.
     let given = TaskState::Unknown(vec![UnknownCause::OpaqueCall]);
     let mut want: Vec<_> = (0..5).map(|row| (row, given.clone())).collect();
-    want.extend([(5, EUM), (6, CANDIDATE)]);
+    let changed = TaskState::Unknown(vec![UnknownCause::ContextUnsupported]);
+    want.extend([(5, changed), (6, CANDIDATE), (7, EUM)]);
     assert_eq!(rows(&report), want);
 }
 

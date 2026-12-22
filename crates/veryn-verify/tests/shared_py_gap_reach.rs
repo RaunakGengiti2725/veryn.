@@ -282,7 +282,9 @@ export function f(user, id, flag) {
 }"#;
     for grammar in [Typescript, Tsx, Javascript] {
         let states = run(grammar, text, &["f", "g"]);
-        assert_eq!(states["f"], PROOF);
+        // The policy declares no loader, so the row of `f` may be one that other code changed.
+        let context = TaskState::Unknown(vec![Cause::ContextUnsupported]);
+        assert_eq!(states["f"], context);
         assert_eq!(states["g"], PROOF);
     }
 }

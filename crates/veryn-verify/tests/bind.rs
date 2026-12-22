@@ -701,14 +701,22 @@ fn sql_nested_calls_and_decoy_arrays_keep_their_own_allocation() {
 
 #[test]
 fn sql_base_and_loader_partners_must_still_be_live_at_the_sink() {
-    for (write, state) in [
-        ("ws.name=name;", PROOF),
-        ("ws.id=otherId;", MISS),
-        ("if (flag) ws.id=otherId;", MISS),
+    // A write of another field leaves the key, but the check is then about a changed row.
+    let changed = TaskState::Unknown(vec![Cause::ContextUnsupported]);
+    let f = one(
+        RULES,
+        &format!("const saved=ws.id;ws.name=name;admin(u,ws);query(\"{UPDATE}\",[saved])"),
+        changed,
+    );
+    assert_eq!(f.task.requirement.resource, None);
+    for (write, late, state) in [
+        ("", "ws.name=name;", PROOF),
+        ("ws.id=otherId;", "", MISS),
+        ("if (flag) ws.id=otherId;", "", MISS),
     ] {
         let f = one(
             RULES,
-            &format!("const saved=ws.id;{write}admin(u,ws);query(\"{UPDATE}\",[saved])"),
+            &format!("const saved=ws.id;{write}admin(u,ws);query(\"{UPDATE}\",[saved]);{late}"),
             state.clone(),
         );
         assert_eq!(f.task.requirement.resource.as_deref(), Some("ws#0.id@0"));

@@ -9,7 +9,10 @@ mod walk;
 use crate::frontend;
 pub use crate::prescan::{MAX_BYTES, MAX_DEPTH};
 pub use registry::{Grammar, PARSER_VERSION, REGISTRY, SourceKind, classify};
-use std::ops::{ControlFlow, Range};
+use std::{
+    ops::{ControlFlow, Range},
+    time::Instant,
+};
 use tree_sitter::{ParseOptions, Parser, Tree};
 use veryn_core::{
     evidence::UnknownCause,
@@ -181,7 +184,7 @@ pub(crate) fn batch<T: Send>(
 
 // Tree-sitter uses a heap stack. Bound delimiter nesting conservatively even
 // inside literals, then count actual CST depth and nodes independently.
-fn check(bytes: &[u8]) -> Result<&str, UnknownCause> {
+pub(crate) fn check(bytes: &[u8]) -> Result<&str, UnknownCause> {
     if bytes.len() > MAX_BYTES {
         return Err(UnknownCause::SkippedFile);
     }
@@ -201,6 +204,16 @@ fn check(bytes: &[u8]) -> Result<&str, UnknownCause> {
 }
 
 pub(crate) fn parse(grammar: Grammar, bytes: &[u8]) -> Result<Tree, UnknownCause> {
+    parse_until(grammar, bytes, None)
+}
+
+/// A deadline makes the result depend on the speed of the machine, so nothing that
+/// supports a proof may set one. Reaching it is [`UnknownCause::Timeout`].
+pub(crate) fn parse_until(
+    grammar: Grammar,
+    bytes: &[u8],
+    deadline: Option<Instant>,
+) -> Result<Tree, UnknownCause> {
     if terminators::unsupported(grammar, bytes) {
         return Err(UnknownCause::ParseError);
     }
@@ -209,22 +222,27 @@ pub(crate) fn parse(grammar: Grammar, bytes: &[u8]) -> Result<Tree, UnknownCause
         .set_language(&grammar.language())
         .map_err(|_| UnknownCause::UnsupportedConstruct)?;
     let mut checks = 0;
+    let mut late = false;
     let mut limit = |_: &tree_sitter::ParseState| {
         checks += 1;
-        if checks > MAX_PROGRESS_CHECKS {
+        late = deadline.is_some_and(|at| Instant::now() >= at);
+        if late || checks > MAX_PROGRESS_CHECKS {
             ControlFlow::Break(())
         } else {
             ControlFlow::Continue(())
         }
     };
     let options = ParseOptions::new().progress_callback(&mut limit);
-    let tree = parser
-        .parse_with_options(
-            &mut |offset, _| bytes.get(offset..).unwrap_or_default(),
-            None,
-            Some(options),
-        )
-        .ok_or(UnknownCause::BudgetExceeded)?;
+    let parsed = parser.parse_with_options(
+        &mut |offset, _| bytes.get(offset..).unwrap_or_default(),
+        None,
+        Some(options),
+    );
+    let tree = parsed.ok_or(if late {
+        UnknownCause::Timeout
+    } else {
+        UnknownCause::BudgetExceeded
+    })?;
     if grammar == Grammar::Python && !pylayout::valid(&tree, bytes) {
         return Err(UnknownCause::ParseError);
     }
@@ -237,6 +255,13 @@ pub(crate) fn parse(grammar: Grammar, bytes: &[u8]) -> Result<Tree, UnknownCause
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_passed_deadline_stops_the_parser() {
+        let text = "f(1)\n".repeat(20_000);
+        let parse = |at| parse_until(Grammar::Python, text.as_bytes(), at).map(|_| ());
+        assert_eq!(parse(Some(Instant::now())), Err(UnknownCause::Timeout));
+        assert_eq!(parse(None), Ok(()));
+    }
     #[test]
     fn caps_precede_dispatch_and_worker_survives_panic() {
         let p = RepoPath::new("sample.py").unwrap();

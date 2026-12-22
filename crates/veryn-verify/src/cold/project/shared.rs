@@ -1,7 +1,9 @@
 //! The third view: promoted files on the shared route. Each promoted file runs
 //! once, in path order, after the universal index. Its observed neutral sinks
 //! join the shared findings on the exact site key. Any failure leaves a
-//! located Unknown for every observed sink; it never removes one.
+//! located Unknown for every observed sink; it never removes one. A file that
+//! fails as a whole is not complete, because its other calls were not compared
+//! with the policy.
 
 use super::{inventory::Inventory, promotion::Promotion};
 use crate::{
@@ -20,7 +22,7 @@ use veryn_core::{
     id::{ContentDigest, RepoPath, SiteKey},
     report::{
         Bounds, Inputs, Report,
-        project::{LocatedSinkUnknown, SharedFailure, SharedFile, SyntaxSink},
+        project::{LocatedSinkUnknown, MissingGuard, SharedFailure, SharedFile, SyntaxSink},
     },
     snapshot::ProjectSnapshot,
     task::TaskState,
@@ -80,11 +82,12 @@ pub(super) fn apply(
     promotion: &Promotion<'_>,
     inventory: &mut Inventory,
     snapshot: &ProjectSnapshot,
-) -> Result<BTreeMap<RepoPath, SharedFile>, Error> {
+) -> Result<(BTreeMap<RepoPath, SharedFile>, Vec<MissingGuard>), Error> {
     let mut out = BTreeMap::new();
+    let mut missing = Vec::new();
     // Without a policy nothing is observed and nothing can bind.
     let Some(text) = text else {
-        return Ok(out);
+        return Ok((out, missing));
     };
     let mut policies = BTreeMap::new();
     for (path, &(grammar, bytes)) in jobs {
@@ -109,9 +112,19 @@ pub(super) fn apply(
             .into_iter()
             .partition(|s| s.0.at.path() == path);
         inventory.sinks = rest;
-        let policy = policies
-            .entry(grammar)
-            .or_insert_with(|| restricted(ProjectPolicy::project_grammar(text, grammar), snapshot));
+        let policy = policies.entry(grammar).or_insert_with(|| {
+            let policy = restricted(ProjectPolicy::project_grammar(text, grammar), snapshot);
+            // The whole policy is valid, so one of its guards establishes the
+            // predicate, and that guard has no form for this language.
+            if let Err(PolicyError::UndefinedPredicate { at, name }) = &policy {
+                missing.push(MissingGuard {
+                    language: grammar.id(),
+                    at: at.clone(),
+                    predicate: name.clone(),
+                });
+            }
+            policy
+        });
         let file = match policy {
             Err(_) => failed(grammar, observed, SharedFailure::Compile),
             Ok(policy) => {
@@ -127,9 +140,36 @@ pub(super) fn apply(
             }
         };
         recount(inventory, row, &file);
+        if failed_as_a_whole(&file) {
+            incomplete(inventory, row);
+        }
         out.insert(path.clone(), file);
     }
-    Ok(out)
+    Ok((out, missing))
+}
+
+/// Without a report, or with one that ends at a failed lowering, no call of the
+/// file was compared with the policy. A failed lowering is an Unknown with neither
+/// a function nor a place.
+fn failed_as_a_whole(file: &SharedFile) -> bool {
+    file.report.as_ref().is_none_or(|report| {
+        report
+            .unknowns
+            .iter()
+            .any(|u| u.function.is_none() && u.at.is_none())
+    })
+}
+
+/// The file and its language are not complete. The run follows from its files.
+fn incomplete(inventory: &mut Inventory, row: usize) {
+    let coverage = &mut inventory.coverage;
+    let file = &mut coverage.files[row];
+    file.enumeration_complete = false;
+    for language in &mut coverage.languages {
+        if language.language == file.language {
+            language.enumeration_complete = false;
+        }
+    }
 }
 
 /// Relative selectors keep only the rules that denote one module, checked over

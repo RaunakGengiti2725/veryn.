@@ -168,6 +168,17 @@ Use identifiers for variables. Only the second argument of `Allowed` takes
 a constant, and it requires a single-quoted action name. Guard roles cannot
 supply that constant. Implications cannot form cycles, even on one predicate.
 
+A TSX, JavaScript or Python file uses only guards that name its language with
+`lang`, `module` and `name`. If an implication needs a predicate that no such guard
+establishes, no file of that language is analyzed. The report then has a shared
+route failure for each file and is not complete, and the text output names the
+first predicate that is missing. Add a guard with a language callee for it, but only
+for a function that actually checks this predicate: veryn. trusts the policy, so a
+guard that does not check it can make a wrong proof. If a guard for that language
+already establishes the predicate but has no `module`, add the `module` to that guard
+instead, under the same condition. Then run again: if another predicate is missing
+too, the next run names that one.
+
 | Key | Presence | Value |
 | --- | --- | --- |
 | `from` | required | Premise string using a defined predicate. |

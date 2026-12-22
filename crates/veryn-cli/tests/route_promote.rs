@@ -346,7 +346,7 @@ fn route_promote_native_policy_fails_closed_py() {
     );
 }
 
-const README_DEEP: &str = "- Deep analysis covers TypeScript, JavaScript, TSX and Python, each only for a project with policy.toml. On JavaScript and TSX, a guard defined in a JavaScript or TSX file of the analyzed project does not bind yet; on Python, a relatively imported guard is not modeled; on all three, a row loader is not modeled. Those obligations stay Unknown.";
+const README_DEEP: &str = "- Deep analysis covers TypeScript, JavaScript, TSX and Python, each only for a project with policy.toml. On JavaScript and TSX, a guard defined in a JavaScript or TSX file of the analyzed project does not bind yet; on Python, a relatively imported guard is not modeled; on all three, a row from a declared loader is not linked to the key that it was loaded with, so a check of the row does not cover a write by that key. Those obligations stay Unknown.";
 
 /// Code and prose move together: the promoted list, the README limits line
 /// and the limits page name the same deep-analysis languages.
@@ -359,4 +359,81 @@ fn readme_deep_languages_match_promoted() {
     let limits = fs::read_to_string(root.join("docs/limits.md")).unwrap();
     let sentence = README_DEEP.trim_start_matches("- ");
     assert!(limits.contains(sentence), "docs/limits.md");
+}
+
+/// The last limit in [`README_DEEP`]. A check of a row from a declared loader covers a write by
+/// the key that is read from the row in every language. It covers one by the key that the row
+/// was loaded with only in TypeScript.
+#[test]
+fn a_checked_row_is_linked_to_its_load_key_only_in_typescript() {
+    let guard = |callee: &str| {
+        format!(
+            "[[guard]]\ncallee = {{ {callee} }}\nkind = \"throws\"\nestablishes = {{ pred = \"May\", args = [\"arg:0\", \"arg:1\"] }}\n"
+        )
+    };
+    let rest = r#"[[implies]]
+from = "May(p, r)"
+to = "Allowed(p, 'update', r)"
+[[loader]]
+callee = { import = "store", name = "find" }
+returns_row = { table = "t", key_arg = 0 }
+[[sink]]
+callee = { import = "store", name = "query" }
+sql_arg = 0
+params_arg = 1
+dialect = "postgres"
+[sink.tables.t]
+key = "id"
+action_for = { UPDATE = "update" }
+"#;
+    for (ext, lang) in [
+        ("ts", None),
+        ("js", Some("javascript")),
+        ("tsx", Some("tsx")),
+        ("py", Some("python")),
+    ] {
+        let entry = if ext == "py" { "symbol" } else { "export" };
+        let mut policy = format!(
+            "schema_version = 0\n[[entrypoint]]\nmatch = {{ file = \"src/a.{ext}\", {entry} = \"pay\" }}\nprincipal = \"param:0\"\n"
+        );
+        policy += &guard("import = \"acl\", name = \"may\"");
+        if let Some(lang) = lang {
+            policy += &guard(&format!(
+                "lang = \"{lang}\", module = \"acl\", name = \"may\""
+            ));
+        }
+        policy += rest;
+        for (key, proves) in [("r.id", true), ("k", ext == "ts")] {
+            let write = format!("await query(\"UPDATE t SET x = 1 WHERE id = $1\", [{key}])");
+            let source = if ext == "py" {
+                format!(
+                    "from acl import may\nfrom store import query, find\nasync def pay(user, k):\n    r = await find(k)\n    may(user, r)\n    {write}\n"
+                )
+            } else {
+                format!(
+                    "import {{ may }} from \"acl\";\nimport {{ query, find }} from \"store\";\nexport async function pay(user, k) {{\n  const r = await find(k);\n  may(user, r);\n  {write};\n}}\n"
+                )
+            };
+            let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+                .join("load_key")
+                .join(format!("{ext}-{}", key.replace('.', "_")));
+            fs::create_dir_all(dir.join("src")).unwrap();
+            fs::write(dir.join("policy.toml"), &policy).unwrap();
+            fs::write(dir.join("src").join(format!("a.{ext}")), source).unwrap();
+            let found = run(&dir);
+            assert!(
+                found.shared_failures.is_empty(),
+                "{ext}: {:?}",
+                found.shared_failures
+            );
+            assert_eq!(found.rows.len(), 1, "{ext} {key}");
+            let (class, causes) = (&found.rows[0].3, &found.rows[0].4);
+            if proves {
+                assert_eq!(class, "EstablishedUnderModel", "{ext} {key} {causes:?}");
+            } else {
+                assert_eq!(class, "Unknown", "{ext} {key}");
+                assert_eq!(causes, &["OpaqueCall"], "{ext} {key}");
+            }
+        }
+    }
 }

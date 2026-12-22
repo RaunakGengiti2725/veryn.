@@ -1717,6 +1717,7 @@ pub(super) fn solve(
             vn,
             calls: CallModel::with_summaries(cx.policy, cx.summaries),
             closure: Closure::new(cx.policy),
+            judge: analysis.judge,
         },
     };
     let sink = cx.sink.at;

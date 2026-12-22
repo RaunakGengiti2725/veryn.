@@ -318,11 +318,18 @@ fn param_alias_caught_value_no_proof() {
 fn param_alias_opaque_result_boundary() {
     // A made object may be written like any other heap object.
     scripts("const c = make(); c.user = other;", FRESH, false);
-    // Named assumption: code that was not given the handler's parameters does
-    // not hold, return or change them while the handler runs. So what `make`
-    // returns does not reach them, and giving it away changes nothing here.
-    scripts("const c = make(); await swap(c);", FRESH, true);
-    python("c = make()\n    await swap(c)", FRESH, true);
+    // What `make` returns may be an object of the caller, so giving it to unknown code
+    // counts as a change of the handler's parameters.
+    let given = TaskState::Unknown(vec![UnknownCause::ContextUnsupported]);
+    let source = script_source("const c = make(); await swap(c);", FRESH);
+    for (file, lang) in SCRIPTS {
+        assert_eq!(state(file, lang, &source), given, "{file}");
+    }
+    python("c = make()\n    await swap(c)", FRESH, false);
+    // Named assumption: code that was given nothing of the handler does not change its
+    // parameters. So these two calls alone change nothing.
+    scripts("const c = make(); await swap(1);", FRESH, true);
+    python("c = make()\n    await swap(1)", FRESH, true);
 }
 
 /// Guards the row `other`, then runs `turn` and a read keyed by a field of that row
@@ -616,7 +623,16 @@ fn param_alias_contributing_call_is_located() {
 
 #[test]
 fn param_alias_noncontributing_call_is_not_located() {
-    let source = script_source("tick(); const c = make(); swap(c);", FRESH);
-    assert_eq!(state(SCRIPTS[1].0, SCRIPTS[1].1, &source), PROOF);
-    assert_eq!(located_opaque(&source), []);
+    let given = TaskState::Unknown(vec![UnknownCause::ContextUnsupported]);
+    // The second call is given what an unknown call returned. That takes the proof away, and
+    // the answer locates no call for it.
+    for (call, expected) in [("swap(1);", PROOF), ("swap(c);", given)] {
+        let source = script_source(&format!("tick(); const c = make(); {call}"), FRESH);
+        assert_eq!(
+            state(SCRIPTS[1].0, SCRIPTS[1].1, &source),
+            expected,
+            "{call}"
+        );
+        assert_eq!(located_opaque(&source), [], "{call}");
+    }
 }

@@ -664,6 +664,7 @@ impl Scope<'_> {
                 &compile::LiftedCall {
                     call_site: &row.call_site,
                     lifted,
+                    strict: &row.strict,
                 },
                 &self.points,
                 self.inputs,

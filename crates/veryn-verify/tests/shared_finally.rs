@@ -21,7 +21,9 @@ use veryn_verify::cold;
 
 // Expected verdict for each publish sink, in source order:
 // E = Resolved(EstablishedUnderModel), S = Resolved(StaticCandidate),
-// G = a located gap whose causes are exactly {UnsupportedConstruct}.
+// G = a located gap whose causes are exactly {UnsupportedConstruct},
+// P = Unknown with the one cause ContextUnsupported. That is the price of an `except` with a type
+// on Python, see docs/limits.md. The same row with a bare `except` is a proof.
 // Row fields: label, TS and TSX body, Python body, TS and TSX verdicts,
 // Python verdicts. A body of None means the shape is not written in that
 // language, and its verdict slice is empty.
@@ -30,6 +32,7 @@ enum V {
     E,
     S,
     G,
+    P,
 }
 
 type Row = (
@@ -160,6 +163,17 @@ const ROWS: &[Row] = &[
         ),
         Some(
             "try: work()\nexcept Exception as e: raise e\nfinally: cleanup()\nrequire_publisher(user, doc)\npublish(doc)",
+        ),
+        &[V::E],
+        &[V::P],
+    ),
+    (
+        "T15 bare_catch_rethrows_into_finally",
+        Some(
+            "try { work(); } catch (e) { throw e; } finally { cleanup(); } requirePublisher(user, doc); publish(doc);",
+        ),
+        Some(
+            "try: work()\nexcept: raise\nfinally: cleanup()\nrequire_publisher(user, doc)\npublish(doc)",
         ),
         &[V::E],
         &[V::E],
@@ -443,6 +457,13 @@ fn check(label: &str, g: Grammar, r: &Run, want: &[V]) {
                     assert!(body.fact_origins.is_empty(), "{at}: fact origins");
                 }
             }
+            V::P => {
+                let Outcome::Checked { task, .. } = o else {
+                    panic!("{at}: expected Checked, got {o:?}");
+                };
+                let price = TaskState::Unknown(vec![UnknownCause::ContextUnsupported]);
+                assert_eq!(task.state, price, "{at}");
+            }
             V::G => {
                 let Outcome::Gap { site, causes } = o else {
                     panic!("{at}: expected Gap, got {o:?}");
@@ -485,7 +506,7 @@ fn table(test: &str, lead: char, count: usize) {
 
 #[test]
 fn finally_u1h_table() {
-    table("finally_u1h_table", 'T', 14);
+    table("finally_u1h_table", 'T', 15);
 }
 
 #[test]
@@ -553,12 +574,12 @@ fn finally_table_integrity() {
     let unique = prefixes.iter().copied().collect::<BTreeSet<_>>();
     assert_eq!(unique.len(), prefixes.len());
     let mut all = BTreeSet::new();
-    for (lead, n) in [("T", 14), ("X", 14), ("D", 6)] {
+    for (lead, n) in [("T", 15), ("X", 14), ("D", 6)] {
         for i in 1..=n {
             all.insert(format!("{lead}{i}"));
         }
     }
-    assert_eq!(all.len(), 34);
+    assert_eq!(all.len(), 35);
     assert_eq!(
         unique
             .iter()
