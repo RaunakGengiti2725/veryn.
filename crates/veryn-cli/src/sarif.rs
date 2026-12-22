@@ -1179,4 +1179,28 @@ mod tests {
         }
         assert_eq!(outputs.len(), 128);
     }
+
+    #[test]
+    fn sarif_uri_preserves_escape_spelling() {
+        const ALPHABET: [char; 6] = ['0', '9', 'A', 'F', 'a', 'f'];
+        let mut outputs = std::collections::BTreeSet::new();
+        for first in ALPHABET {
+            for second in ALPHABET {
+                let suffix = format!("{first}{second}.txt");
+                let literal = uri(&format!("dir/%{suffix}"));
+                let escaped = uri(&format!("dir/%25{suffix}"));
+                assert_eq!(literal, format!("dir/%25{suffix}"));
+                assert_eq!(escaped, format!("dir/%2525{suffix}"));
+                assert!(outputs.insert(literal));
+                assert!(outputs.insert(escaped));
+            }
+        }
+        assert_eq!(outputs.len(), 72);
+
+        let separated = uri("dir/a/b");
+        let literal_slash = uri("dir/a%2Fb");
+        assert_eq!(separated, "dir/a/b");
+        assert_eq!(literal_slash, "dir/a%252Fb");
+        assert_ne!(separated, literal_slash);
+    }
 }
