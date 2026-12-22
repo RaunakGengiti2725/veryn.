@@ -118,6 +118,17 @@ establishes = {{ pred = "Admin", args = ["arg:0", "arg:1"] }}
 
 /// The tasks of a handler with these statements, in report order. `tail` follows it.
 fn tasks(policy: &str, file: &str, steps: &[&str], tail: &str) -> Vec<VerificationTask> {
+    tasks_beside(policy, file, steps, tail, &[])
+}
+
+/// The same with more files in the project.
+fn tasks_beside(
+    policy: &str,
+    file: &str,
+    steps: &[&str],
+    tail: &str,
+    beside: &[(&str, &str)],
+) -> Vec<VerificationTask> {
     let python = file.ends_with(".py");
     let (indent, end) = if python {
         ("    ", "\n")
@@ -137,24 +148,7 @@ fn tasks(policy: &str, file: &str, steps: &[&str], tail: &str) -> Vec<Verificati
             "import {{ admin }} from \"authlib\";\nimport {{ query, fetch }} from \"dblib\";\nimport {{ mystery, tick, current, log, Box }} from \"helpers\";\nexport async function run(request, reply, other) {{\n{body}}}\n{tail}"
         )
     };
-    let path = RepoPath::new(file).unwrap();
-    let route = route_for(&path, classify_project_path(&path));
-    let snapshot = ProjectSnapshot::new(
-        Some(PolicySource::new(
-            RepoPath::new("veryn.policy.toml").unwrap(),
-            policy_for(file, policy),
-        )),
-        [(
-            CapturedPath::from_bytes(file.as_bytes()),
-            ProjectEntry::Captured(SourceFile::new(
-                route.grammar().unwrap().clone(),
-                source.as_bytes(),
-            )),
-        )]
-        .into(),
-        Default::default(),
-    )
-    .unwrap();
+    let snapshot = snapshot(policy, file, &source, beside);
     let report = cold::analyze_project(&snapshot).unwrap();
     report
         .shared()
@@ -167,11 +161,45 @@ fn tasks(policy: &str, file: &str, steps: &[&str], tail: &str) -> Vec<Verificati
         .collect()
 }
 
+fn snapshot(policy: &str, file: &str, source: &str, beside: &[(&str, &str)]) -> ProjectSnapshot {
+    let entries = beside
+        .iter()
+        .copied()
+        .chain([(file, source)])
+        .map(|(file, source)| {
+            let path = RepoPath::new(file).unwrap();
+            let route = route_for(&path, classify_project_path(&path));
+            (
+                CapturedPath::from_bytes(file.as_bytes()),
+                ProjectEntry::Captured(SourceFile::new(
+                    route.grammar().unwrap().clone(),
+                    source.as_bytes(),
+                )),
+            )
+        })
+        .collect();
+    ProjectSnapshot::new(
+        Some(PolicySource::new(
+            RepoPath::new("veryn.policy.toml").unwrap(),
+            policy_for(file, policy),
+        )),
+        entries,
+        Default::default(),
+    )
+    .unwrap()
+}
+
 /// The last obligation of the handler.
 fn last(policy: &str, file: &str, steps: &[&str]) -> VerificationTask {
     tasks(policy, file, steps, "")
         .pop()
         .unwrap_or_else(|| panic!("no obligation: {steps:?}"))
+}
+
+/// The one obligation of a report. A second answer must not go unread.
+fn only(mut tasks: Vec<VerificationTask>, what: &str) -> VerificationTask {
+    assert_eq!(tasks.len(), 1, "{what}");
+    tasks.remove(0)
 }
 
 fn item(task: &VerificationTask) -> &EvidenceBody {
@@ -570,6 +598,51 @@ fn a_policy_with_a_loader_gets_no_owner_proof() {
         &["const id = request.user.id", load, "row.id = 1", READ],
     ] {
         assert_ne!(last(&policy, TS, steps).state, PROOF, "{steps:?}");
+    }
+}
+
+/// A loader binds on TypeScript only, but the policy declares it for the whole project.
+#[test]
+fn a_declared_loader_rules_out_the_owner_proof_in_every_language() {
+    let policy = format!("{POLICY}{LOADER}");
+    for file in FILES {
+        let one = |policy: &str| only(tasks(policy, file, &[READ], ""), file);
+        assert_eq!(one(&policy).state, FINDING, "{file}");
+        assert_owner_proof(&one(POLICY), file);
+    }
+}
+
+/// The answers differ, so the inputs that a report names must differ too.
+#[test]
+fn a_declared_loader_changes_the_full_policy_version_and_the_project_digest() {
+    let with = format!("{POLICY}{LOADER}");
+    for file in FILES {
+        let version = |policy: &str| {
+            let parsed = policy::parse_project(&policy_for(file, policy)).unwrap();
+            *parsed.version()
+        };
+        let digest = |policy: &str| *snapshot(policy, file, "", &[]).digest();
+        assert_ne!(version(&with), version(POLICY), "{file}");
+        assert_ne!(digest(&with), digest(POLICY), "{file}");
+    }
+}
+
+/// `./store` names two modules here, so the loader binds nowhere. It is still declared.
+#[test]
+fn a_loader_that_names_two_modules_rules_out_the_owner_proof() {
+    let load = "import { fetch } from \"./store\";\nexport const load = fetch;\n";
+    let store = "export function fetch(key) { return key; }\n";
+    let beside = [
+        ("src/b.ts", load),
+        ("src/store.ts", store),
+        ("src/sub/b.ts", load),
+        ("src/sub/store.ts", store),
+    ];
+    let policy = format!("{POLICY}{}", LOADER.replace("dblib", "./store"));
+    for file in FILES {
+        let one = |policy: &str| only(tasks_beside(policy, file, &[READ], "", &beside), file);
+        assert_eq!(one(&policy).state, FINDING, "{file}");
+        assert_owner_proof(&one(POLICY), file);
     }
 }
 
