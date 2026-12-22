@@ -1,6 +1,7 @@
 //! Offline, single-directory analysis. Only a complete report goes to stdout.
 
 mod arguments;
+mod check;
 mod comment;
 mod diff;
 mod gcc;
@@ -236,6 +237,7 @@ fn write_report(options: Options<'_>) -> Result<(), Box<dyn std::error::Error>> 
 
 const USAGE: &[&str] = &[
     "usage: veryn analyze <dir> [--coverage] [--format <json|summary|gcc|sarif> [--pretty] [--threads <n>] [--stats-out <path>]]",
+    check::USAGE,
     diff::USAGE,
     review::USAGE,
     view::USAGE,
@@ -307,6 +309,7 @@ fn main() -> ExitCode {
 fn dispatch(args: &[OsString]) -> ExitCode {
     match args.first().and_then(|arg| arg.to_str()) {
         Some("links") => links::main(&args[1..]),
+        Some("check") => check::main(&args[1..]),
         Some("diff") => diff::main(&args[1..]),
         Some("review") => review::main(&args[1..]),
         Some("view") => view::main(&args[1..]),

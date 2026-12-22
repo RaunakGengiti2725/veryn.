@@ -43,6 +43,8 @@ const CODEX: &str = r#"{
 }
 "#;
 
+const OPENCODE: &str = include_str!("opencode.js");
+
 pub(super) fn init(provider: Provider, mut args: &[OsString]) -> ExitCode {
     let mut dir = None;
     let mut print = false;
@@ -67,6 +69,7 @@ pub(super) fn init(provider: Provider, mut args: &[OsString]) -> ExitCode {
     let (path, settings) = match provider {
         Provider::Cursor => (".cursor/hooks.json", CURSOR),
         Provider::Codex => (".codex/hooks.json", CODEX),
+        Provider::OpenCode => (".opencode/plugins/veryn.js", OPENCODE),
         Provider::Claude => (".claude/settings.json", SETTINGS),
     };
     let result = if print {
@@ -117,15 +120,18 @@ fn install(project: &Path, path: &str, settings: &str) -> Result<(), String> {
         ));
     }
     let target = root.join(path);
-    let dir = target.parent().ok_or(INVALID)?;
-    match fs::create_dir(dir) {
-        Ok(()) => {}
-        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-            if !dir.symlink_metadata().map_err(|_| FAILED)?.is_dir() {
-                return Err(INVALID.into());
+    let mut dir = root.clone();
+    for part in Path::new(path).parent().ok_or(INVALID)? {
+        dir.push(part);
+        match fs::create_dir(&dir) {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                if !dir.symlink_metadata().map_err(|_| FAILED)?.is_dir() {
+                    return Err(INVALID.into());
+                }
             }
+            Err(_) => return Err(FAILED.into()),
         }
-        Err(_) => return Err(FAILED.into()),
     }
     match File::create_new(target) {
         Ok(mut file) => file

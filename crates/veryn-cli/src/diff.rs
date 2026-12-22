@@ -631,6 +631,11 @@ fn count_syntax(
     }
 }
 
+/// The same comparison used by the directory command, on already captured projects.
+pub(crate) fn comparison(base: &ProjectReport, head: &ProjectReport) -> String {
+    to_compact_document(&Diff::new(base, head))
+}
+
 struct Diff<'a> {
     base: Side<'a>,
     head: Side<'a>,

@@ -476,7 +476,7 @@ fn doc_flags_parse_usage() {
         ),
         (
             "view".to_string(),
-            entry(&["--before", "--diff", "--out"], &[]),
+            entry(&["--before", "--diff", "--dossier", "--out"], &[]),
         ),
         ("comment".to_string(), entry(&["--map-url", "--out"], &[])),
         (
@@ -489,6 +489,13 @@ fn doc_flags_parse_usage() {
         (
             "init".to_string(),
             entry(&["--force", "--from", "--print"], &[]),
+        ),
+        (
+            "check".to_string(),
+            entry(
+                &["--budget", "--staged", "--json", "--for-agent", "--view"],
+                &[],
+            ),
         ),
         ("links".to_string(), entry(&["--rpc"], &[])),
         ("receipts".to_string(), entry(&["--max-groups"], &[])),
