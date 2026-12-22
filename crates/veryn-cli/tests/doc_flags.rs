@@ -424,6 +424,25 @@ fn doc_flags_match_cli() {
         assert!(out.status.success() && out.stderr.is_empty() && !out.stdout.is_empty());
         documented.entry(option.into()).or_default();
     }
+    // A policy-free folder outside Git gives the agent an incomplete result.
+    let project = TempDir::new("agent");
+    fs::write(project.0.join("one.ts"), "export const one = 1;").unwrap();
+    let out = ProcessCommand::new(env!("CARGO_BIN_EXE_veryn"))
+        .current_dir(&project.0)
+        .env(
+            "GIT_CEILING_DIRECTORIES",
+            project.0.canonicalize().unwrap().parent().unwrap(),
+        )
+        .arg("--agent")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(4), "{out:?}");
+    assert!(out.stderr.is_empty() && !out.stdout.is_empty());
+    assert!(
+        documented
+            .insert("--agent".into(), entry(&[], &[]))
+            .is_none()
+    );
     let root = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."));
     let (files, cmds, errors) = check(root, &documented);
     eprintln!(

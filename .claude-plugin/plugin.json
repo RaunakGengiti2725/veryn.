@@ -1,0 +1,6 @@
+{
+  "name": "veryn",
+  "description": "Review local Git changes after edits and flag checks that need attention.",
+  "version": "1.0.0-preview.1",
+  "author": { "name": "Raunak Gengiti" }
+}
