@@ -5,9 +5,10 @@ pub mod project;
 use crate::canon::{ToCanonical, ValueWriter, Written, to_compact_string};
 use crate::evidence::{CheckerId, Location, UnknownCause};
 use crate::id::{ContentDigest, RepoPath, SemanticKey, SiteKey};
+use crate::ir::Callee;
 use crate::snapshot::{CapturedPath, SkipReason};
 use crate::task::VerificationTask;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Debug)]
 pub struct Bounds {
@@ -148,14 +149,52 @@ pub struct Inventory {
     pub excluded_dirs: BTreeSet<CapturedPath>,
     pub unmodeled_sinks: BTreeSet<Unmodeled>,
     pub unknown_functions: BTreeSet<SemanticKey>,
+    /// The policy callee that each matched sink call was matched to. Not part of the
+    /// written report: a project run reads it to find sink entries that match no call.
+    pub matched_sinks: BTreeMap<SiteKey, PolicyCallee>,
+    /// Calls that the shared route matched to no sink and gave no finding, except calls
+    /// of a function of the file. Not part of the written report: a project run reads
+    /// it to find calls that may be a sink.
+    pub open_calls: Vec<OpenCall>,
 }
-crate::canonical_struct!(Inventory {
-    files,
-    skipped_files,
-    excluded_dirs,
-    unmodeled_sinks,
-    unknown_functions
-});
+impl crate::canon::ToCanonical for Inventory {
+    fn write_canonical(&self, out: crate::canon::ValueWriter<'_>) -> crate::canon::Written {
+        let Self {
+            files,
+            skipped_files,
+            excluded_dirs,
+            unmodeled_sinks,
+            unknown_functions,
+            matched_sinks: _,
+            open_calls: _,
+        } = self;
+        out.object(|m| {
+            m.field("files", files);
+            m.field("skipped_files", skipped_files);
+            m.field("excluded_dirs", excluded_dirs);
+            m.field("unmodeled_sinks", unmodeled_sinks);
+            m.field("unknown_functions", unknown_functions);
+        })
+    }
+}
+
+/// A call without a finding, with the name that the source writes. `target` is the
+/// import that it names, if that is known.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpenCall {
+    pub at: Location,
+    pub name: String,
+    pub target: Option<Callee>,
+}
+
+/// The callee of a policy entry in its parts. Joined with dots, two different callees
+/// can read the same.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct PolicyCallee {
+    pub import: String,
+    pub name: String,
+    pub method: Option<String>,
+}
 
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Unknown {

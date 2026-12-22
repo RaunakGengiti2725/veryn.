@@ -49,7 +49,8 @@ A side is incomplete when any of these hold. JSON lists the reasons under
 `incomplete`, and the summary prints them:
 
 - `no_policy`, `no_deep_analysis`
-- `enumeration_incomplete`, `lower_bound`
+- `enumeration_incomplete`, `lower_bound`, `unmatched_policy_entries` (a policy sink entry matched no call),
+  `possible_sinks` (a call that may be a sink was not checked)
 - `files_not_indexed`, `file_causes`, `file_enumeration_incomplete`, `parse_error`
 - `unanalyzed_sink_sites`, `syntax_sinks`, `dynamic_calls`, `unmatched_calls`
 - `skipped_files`, `unmodeled_sinks`, `unknown_functions`, `analysis_unknowns`,

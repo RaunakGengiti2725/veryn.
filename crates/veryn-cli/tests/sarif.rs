@@ -10,6 +10,10 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+#[path = "support/unparsed.rs"]
+mod unparsed;
+use unparsed::UNPARSED;
+
 const TS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/ts");
 const MIXED: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -148,6 +152,17 @@ resource = "arg:0"
             ]),
         ),
         ("gcc_overlap".into(), project(&overlap)),
+        // No sink entry, so the parse gap is alone and the deep format stays.
+        (
+            "unparsed_alone".into(),
+            project(&[
+                ("policy.toml", b"schema_version = 0"),
+                (
+                    "a.ts",
+                    &fs::read(Path::new(TS).join("u_parse_error_fatal/src/workspace.ts")).unwrap(),
+                ),
+            ]),
+        ),
         ("skipped".into(), skipped_project()),
     ];
     if cfg!(unix) {
@@ -340,6 +355,17 @@ fn notes(properties: &Value) -> Vec<String> {
             ),
             b(&row["enumeration_complete"])
         ));
+    }
+    if let Some(entries) = properties.get("unmatched_policy_entries") {
+        for e in entries.as_array().unwrap() {
+            lines.push(format!(
+                "veryn: note: policy entry matches no call: {}[{}] {} ({})",
+                s(&e["kind"]),
+                e["index"].as_u64().unwrap(),
+                s(&e["callee"]),
+                s(&e["reason"])
+            ));
+        }
     }
     lines.push(format!(
         "veryn: note: project coverage policy={:?} matching={} enumeration_complete={} lower_bound={} {}",
@@ -753,7 +779,22 @@ fn sarif_incomplete_coverage_is_never_silent() {
     assert!(message("skipped").contains("skipped=1,"));
     assert!(message("cp01_workspace_family legacy").contains("partial=1,"));
     assert!(message("u_unmodeled_decorator legacy").contains("unknown_functions=1,"));
-    assert!(message("u_parse_error_semantic legacy").ends_with("unlocated_observations=1)"));
+    assert!(message("unparsed_alone").ends_with("unlocated_observations=1)"));
+    // These have an unmatched sink as well. The parse gap is named beside it.
+    for name in UNPARSED {
+        // Only the recovered parse leaves a call to count.
+        let calls = if name == "u_parse_error_recovered" {
+            "unmatched_calls,"
+        } else {
+            ""
+        };
+        assert_eq!(
+            message(&format!("{name} legacy")),
+            format!(
+                "IncompleteCoverage(analysis_unknowns,enumeration_incomplete,file_causes,file_enumeration_incomplete,files_not_indexed,lower_bound,parse_error,{calls}unmatched_policy_entries)"
+            )
+        );
+    }
     assert!(message("f03_alt_branch_join project").contains("file_causes"));
     assert!(message("mixed_without_python").contains("no_deep_analysis"));
     assert!(!message("mixed").contains("no_deep_analysis"));
@@ -765,10 +806,7 @@ fn sarif_incomplete_coverage_is_never_silent() {
             && complete.contains("f03_alt_branch_join legacy")
     );
     // A gap with no located result at all is still reported.
-    for name in [
-        "u_parse_error_semantic legacy",
-        "u_parse_error_fatal legacy",
-    ] {
+    for name in ["unparsed_alone", "u_parse_error_semantic legacy"] {
         let case = find(name);
         assert_eq!(results(&case.sarif).len(), 1, "{name}");
         assert!(gcc_located(&case.gcc).is_empty());
@@ -830,10 +868,20 @@ fn sarif_project_gaps_match_diff_incompleteness() {
         seen.extend(expected);
         runs += 1;
     }
-    // Every temporary project except `skipped` (a TypeScript project with a policy,
-    // which takes the legacy route) is on the project route.
-    assert!(!find("skipped").project);
-    assert_eq!(runs, 41 + 1 + temporary_project_count() - 1);
+    // Every temporary project except `skipped` and `unparsed_alone` (TypeScript projects
+    // with a policy, which take the legacy route) is on the project route. So are the
+    // runs without --coverage of the three fixtures with an unmatched sink.
+    assert!(!find("skipped").project && !find("unparsed_alone").project);
+    let promoted: Vec<_> = cases()
+        .iter()
+        .filter(|case| case.project)
+        .filter_map(|case| case.name.strip_suffix(" legacy"))
+        .collect();
+    assert_eq!(promoted, UNPARSED);
+    assert_eq!(
+        runs,
+        41 + UNPARSED.len() + 1 + temporary_project_count() - 2
+    );
     for reason in [
         "no_policy",
         "no_deep_analysis",
@@ -858,7 +906,7 @@ fn sarif_project_gaps_match_diff_incompleteness() {
 }
 
 fn temporary_project_count() -> usize {
-    if cfg!(unix) { 8 } else { 7 }
+    if cfg!(unix) { 9 } else { 8 }
 }
 
 fn find_by_fingerprint<'a>(case: &'a Case, prefix: &str) -> &'a Value {

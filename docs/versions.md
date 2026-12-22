@@ -37,7 +37,8 @@ the CLI. See the [benchmark results format](../benchmarks/README.md#results-form
 
 The CLI prints the deep report directly when `legacy_output_eligible()`
 returns true and you omit `--coverage`. Otherwise it prints the project
-report. [Receipts and explanations](receipts.md) and [WhyFlow](whyflow.md)
+report. A run in which a `[[sink]]` entry of the policy matches no call always
+prints the project report, because the deep report has no place for it. [Receipts and explanations](receipts.md) and [WhyFlow](whyflow.md)
 read saved deep reports. The tables list fields in JSON output order.
 
 | Field | Meaning |

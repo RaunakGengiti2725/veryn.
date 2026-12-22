@@ -334,12 +334,18 @@ fn diagnostics_match_guide() {
     let dir = Fixtures::new(&[parse]);
     let json: Value =
         serde_json::from_str(&output(dir.run(&["analyze", parse, "--format", "json"]))).unwrap();
-    let observations = json["unknowns"].as_array().unwrap();
+    // The sink of this policy matches no call, so the deep report is inside the project one.
+    let observations = json["analysis"]["unknowns"].as_array().unwrap();
     assert_eq!(observations.len(), 1);
     assert!(observations[0]["at"].is_null());
     let gcc = output(dir.run(&["analyze", parse, "--format", "gcc"]));
-    assert_eq!(gcc.lines().count(), 1);
-    assert!(gcc.contains(" unknown_observations=1 "));
+    let deep: Vec<_> = gcc
+        .lines()
+        .filter(|line| line.starts_with("veryn: note: deep coverage "))
+        .collect();
+    assert_eq!(deep.len(), 1);
+    assert!(deep[0].contains(" unknown_observations=1 "));
+    assert_eq!(gcc.lines().count(), 8);
     for (args, status) in [
         (vec!["analyze", "missing", "--format", "gcc"], 1),
         (vec!["analyze", parse, "--format", "gcc", "--pretty"], 64),

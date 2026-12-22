@@ -19,6 +19,7 @@ mod inventory;
 mod legacy;
 mod promotion;
 mod shared;
+mod unmatched;
 pub use promotion::{PROMOTED, Promotion, admit};
 
 use super::{Driver, Error, Phase};
@@ -170,6 +171,12 @@ fn run(
         outcomes.insert(path.as_str(), result);
     }
     inventory.collect(s, policy.as_ref(), outcomes)?;
+    // Taken before the shared route moves the sinks of its files out of the syntax view.
+    let observed_sinks = inventory
+        .sinks
+        .iter()
+        .map(|s| (s.0.language.to_owned(), s.0.callee.clone()))
+        .collect();
     // The third view. Bypassed entirely when nothing is promoted.
     let (shared, missing_guards) = if promotion.is_empty() {
         (BTreeMap::new(), Vec::new())
@@ -207,6 +214,18 @@ fn run(
                 }
             }
         }
+    }
+    if let Some(p) = &policy {
+        inventory.list_shared(p, &shared);
+        let files: Vec<_> = shared.values().collect();
+        inventory.coverage.unmatched_policy_entries = unmatched::check(
+            p,
+            &observed_sinks,
+            &inventory.guards,
+            &inventory.call_names,
+            analysis.as_ref(),
+            &files,
+        );
     }
     Ok(ProjectReport::new(
         inputs,
