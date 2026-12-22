@@ -18,6 +18,19 @@ pub struct ProjectReport {
     legacy: bool,
     /// Files that took the shared route. Empty unless a grammar is promoted.
     shared: BTreeMap<RepoPath, SharedFile>,
+    /// Why no file of a language could be analyzed. For the text output only: the JSON
+    /// report states the failure and the incomplete rows.
+    missing_guards: Vec<MissingGuard>,
+}
+
+/// The policy uses a predicate that no guard for this language establishes, so its rules
+/// cannot be used for the files of the language.
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct MissingGuard {
+    pub language: &'static str,
+    /// The place in the policy that uses the predicate, such as `implies[0].from`.
+    pub at: String,
+    pub predicate: String,
 }
 
 #[derive(Debug)]
@@ -323,6 +336,7 @@ impl ProjectReport {
             syntax_guards,
             legacy,
             shared: BTreeMap::new(),
+            missing_guards: Vec::new(),
         }
     }
     /// Attach the shared-route view. Membership means the file took the
@@ -331,6 +345,15 @@ impl ProjectReport {
     pub fn with_shared(mut self, shared: BTreeMap<RepoPath, SharedFile>) -> Self {
         self.shared = shared;
         self
+    }
+    /// Attach the reasons that belong to failed files of the shared route.
+    #[doc(hidden)]
+    pub fn with_missing_guards(mut self, missing: Vec<MissingGuard>) -> Self {
+        self.missing_guards = missing;
+        self
+    }
+    pub fn missing_guards(&self) -> &[MissingGuard] {
+        &self.missing_guards
     }
     pub fn shared(&self) -> &BTreeMap<RepoPath, SharedFile> {
         &self.shared
