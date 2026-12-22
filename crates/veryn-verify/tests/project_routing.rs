@@ -2,10 +2,10 @@
 //! production set is empty; tests promote an explicit set through the hidden
 //! entry, which the CLI never calls.
 
-use std::{collections::BTreeSet, fs, path::Path, sync::Arc};
+use std::{collections::BTreeSet, fs, num::NonZeroU32, path::Path, sync::Arc};
 use veryn_core::{
     canon::{to_compact_string, to_pretty_document},
-    evidence::UnknownCause,
+    evidence::{Location, UnknownCause},
     id::RepoPath,
     report::{
         Report,
@@ -601,6 +601,63 @@ fn refuse(
     Err(veryn_verify::perm::compile::Error::InvalidSink)
 }
 
+/// Fails for one of the three files.
+fn refuse_one(
+    grammar: Grammar,
+    path: &RepoPath,
+    bytes: &[u8],
+    policy: &policy::Policy,
+    inputs: veryn_core::report::Inputs,
+) -> Result<Report, veryn_verify::perm::compile::Error> {
+    if path.as_str() == FILES[1] {
+        return refuse(grammar, path, bytes, policy, inputs);
+    }
+    bind::shared::report(grammar, path, bytes, policy, inputs)
+}
+
+/// The usual report with one more gap that has a place.
+fn located_gap(
+    grammar: Grammar,
+    path: &RepoPath,
+    bytes: &[u8],
+    policy: &policy::Policy,
+    inputs: veryn_core::report::Inputs,
+) -> Result<Report, veryn_verify::perm::compile::Error> {
+    let mut report = bind::shared::report(grammar, path, bytes, policy, inputs)?;
+    report.unknowns.insert(veryn_core::report::Unknown {
+        path: path.clone(),
+        cause: UnknownCause::UnsupportedConstruct,
+        function: None,
+        at: Some(Location::new(
+            path.clone(),
+            NonZeroU32::MIN,
+            NonZeroU32::MIN,
+        )),
+    });
+    Ok(report)
+}
+
+#[test]
+fn one_failed_file_leaves_the_others_complete() {
+    let snap = scoped();
+    let mut one = Promotion::explicit(PY);
+    one.run = refuse_one;
+    let report = cold::analyze_project_promoted(&snap, &one).unwrap();
+    let (run, languages, files) = complete(&report);
+    assert!(!run);
+    assert_eq!(languages, [("python", false)]);
+    assert_eq!(files.len(), 3);
+    for (name, complete) in files {
+        assert_eq!(complete, name != FILES[1], "{name}");
+    }
+    // A gap with a place is a gap of that place, not a failure of the file.
+    let mut gap = Promotion::explicit(PY);
+    gap.run = located_gap;
+    let report = cold::analyze_project_promoted(&snap, &gap).unwrap();
+    let (run, _, files) = complete(&report);
+    assert!(run && files.iter().all(|f| f.1), "{files:?}");
+}
+
 /// The report the shared entry returns when lowering fails as a whole.
 fn unlowered(
     _: Grammar,
@@ -627,10 +684,34 @@ fn unlowered(
     })
 }
 
+/// Each language or file with its complete flag.
+type Flags<'a> = Vec<(&'a str, bool)>;
+
+/// The complete flag of the run, of each language and of each file.
+fn complete(report: &ProjectReport) -> (bool, Flags<'_>, Flags<'_>) {
+    let c = report.coverage();
+    assert_eq!(c.lower_bound, !c.enumeration_complete);
+    (
+        c.enumeration_complete,
+        c.languages
+            .iter()
+            .map(|l| (l.language.as_str(), l.enumeration_complete))
+            .collect(),
+        c.files
+            .iter()
+            .map(|f| (f.path.as_str(), f.enumeration_complete))
+            .collect(),
+    )
+}
+
 /// Every observed sink of every promoted file is one located row with
 /// exactly `cause`, and nothing is established.
 fn all_rows(report: &ProjectReport, failure: Option<SharedFailure>, cause: UnknownCause) {
     assert_eq!(report.shared().len(), 3);
+    let (run, languages, files) = complete(report);
+    assert!(!run);
+    assert_eq!(languages, [("python", false)]);
+    assert!(files.len() == 3 && files.iter().all(|f| !f.1), "{files:?}");
     assert!(no_established(report));
     for name in FILES {
         let file = &report.shared()[&path(name)];
@@ -658,6 +739,12 @@ fn all_rows(report: &ProjectReport, failure: Option<SharedFailure>, cause: Unkno
 #[test]
 fn promoted_failure_is_unknown() {
     let snap = scoped();
+    // The same project without a failure is complete.
+    let report = cold::analyze_project_promoted(&snap, &Promotion::explicit(PY)).unwrap();
+    let (run, languages, files) = complete(&report);
+    assert!(run && files.iter().all(|f| f.1), "{files:?}");
+    assert_eq!(languages, [("python", true)]);
+    assert!(report.missing_guards().is_empty());
     // Panic in shared work after indexing succeeded.
     let mut panics = Promotion::explicit(PY);
     panics.run = boom;
@@ -676,6 +763,8 @@ fn promoted_failure_is_unknown() {
         Some(SharedFailure::Compile),
         UnknownCause::UnsupportedResolution,
     );
+    // The policy is not the reason, so there is no advice on it.
+    assert!(report.missing_guards().is_empty());
     // A projection that fails validation: the only guard establishing the
     // implied predicate is unqualified, so the projected policy has none.
     let files = FILES.map(|name| (name, source(name)));
@@ -695,6 +784,12 @@ fn promoted_failure_is_unknown() {
         Some(SharedFailure::Compile),
         UnknownCause::UnsupportedResolution,
     );
+    // One reason for the language, not one for each of its three files.
+    let [missing] = report.missing_guards() else {
+        panic!("{:?}", report.missing_guards());
+    };
+    assert_eq!(missing.language, "python");
+    assert!(text.contains(&format!("{}(", missing.predicate)));
     // Shared lowering error: the report is Ok with a path-only Unknown. No
     // real file passes the universal index and then fails shared lowering as
     // a whole (both charge the same key budget), so the entry returns exactly
@@ -703,6 +798,9 @@ fn promoted_failure_is_unknown() {
     lowering.run = unlowered;
     let report = cold::analyze_project_promoted(&snap, &lowering).unwrap();
     assert_eq!(report.shared().len(), 3);
+    let (run, languages, files) = complete(&report);
+    assert!(!run && files.iter().all(|f| !f.1), "{files:?}");
+    assert_eq!(languages, [("python", false)]);
     assert!(no_established(&report));
     for name in FILES {
         let file = &report.shared()[&path(name)];

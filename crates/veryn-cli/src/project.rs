@@ -132,6 +132,14 @@ pub fn render(report: &ProjectReport, editor: bool) -> String {
                 .unwrap();
             }
         }
+        for m in report.missing_guards() {
+            writeln!(
+                out,
+                "{note}shared route help grammar={:?}: {} needs the predicate {:?}, but no [[guard]] with lang = {:?} and module establishes it. Add one with callee = {{ lang = {:?}, module = \"...\", name = \"...\" }}, only for a function that actually checks this predicate. If a [[guard]] with lang = {:?} already establishes {:?} but has no module, add the module to that guard instead, only if the function in that module actually checks it. If another predicate is missing too, the next run names it.",
+                m.language, m.at, m.predicate, m.language, m.language, m.language, m.predicate
+            )
+            .unwrap();
+        }
         use veryn_core::evidence::EvidenceClass::*;
         let mut total = 0usize;
         let mut established = 0usize;

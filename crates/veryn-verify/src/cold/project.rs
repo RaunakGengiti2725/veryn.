@@ -171,8 +171,8 @@ fn run(
     }
     inventory.collect(s, policy.as_ref(), outcomes)?;
     // The third view. Bypassed entirely when nothing is promoted.
-    let shared = if promotion.is_empty() {
-        BTreeMap::new()
+    let (shared, missing_guards) = if promotion.is_empty() {
+        (BTreeMap::new(), Vec::new())
     } else {
         let text = s.policy().map(|p| &**p.text());
         shared::apply(*s.digest(), text, &jobs, promotion, &mut inventory, s)?
@@ -216,5 +216,6 @@ fn run(
         inventory.guards,
         eligible,
     )
-    .with_shared(shared))
+    .with_shared(shared)
+    .with_missing_guards(missing_guards))
 }
