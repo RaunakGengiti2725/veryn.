@@ -100,6 +100,28 @@ trust the source and that the checksum matched. After the blocked launch,
 open System Settings > Privacy & Security, choose Open Anyway for `veryn`,
 and run the analysis command again.
 
+## Add the review skill to a project
+
+Install the `veryn` executable first and check that `veryn --version` works
+in the shell your agent uses. The skill gives your agent review instructions.
+It does not install the executable or enable hooks.
+
+We have not tested this command against the public repository yet.
+Run it from the project you want to review with Node.js and npm available.
+The period after `veryn` is part of the repository name.
+
+```sh
+npx skills add "RaunakGengiti2725/veryn./skills/veryn" --skill veryn
+```
+
+Choose your agent and project scope when prompted. The installer uses the
+network to fetch the skill. The `skills/veryn` path selects just the folder
+containing `SKILL.md`. Review the files it adds before committing them.
+
+Ask your agent to use the veryn skill to review your changes. The local
+check reads the code without sending it to a model. Your agent can still
+share the report with its model, so review your agent's privacy settings.
+
 ## Supply chain
 
 CI runs `cargo-deny` daily and on changes to dependency manifests, the lockfile,
