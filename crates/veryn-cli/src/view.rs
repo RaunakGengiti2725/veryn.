@@ -23,6 +23,8 @@ fn write(
         let after = read(after, view3d::report)?;
         let before = before.map(|p| read(p, view3d::report)).transpose()?;
         view3d::html_with_diff(&after, before.as_ref(), diff)
+    } else if before.is_none() && out.extension().is_some_and(|ext| ext == "html") {
+        read(after, veryn_render::map::html)?
     } else {
         let after = read(after, svg)?;
         let before = before.map(|p| read(p, svg)).transpose()?;

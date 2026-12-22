@@ -13,6 +13,7 @@ pub struct Report {
     pub(crate) graph: Graph,
     details: BTreeMap<String, Value>,
     pub(crate) summary: Option<String>,
+    pub(crate) incomplete: bool,
 }
 
 pub struct Diff {
@@ -128,7 +129,7 @@ impl Diff {
 }
 
 // Keep report text on its own line without changing the raw filter key.
-fn line_safe(s: &str) -> String {
+pub(crate) fn line_safe(s: &str) -> String {
     s.replace(
         |c: char| {
             c.is_control()
@@ -202,7 +203,12 @@ fn deep_clean(deep: &Value) -> bool {
 }
 
 // Only fixed vocabulary and integer counts enter the HTML header.
-fn project_summary(project: &Value, sinks: usize, failed: usize, unmatched: usize) -> String {
+fn project_summary(
+    project: &Value,
+    sinks: usize,
+    failed: usize,
+    unmatched: usize,
+) -> (String, bool) {
     let c = &project["coverage"];
     let deep = &project["analysis"];
     let guards = project["syntax_guards"].as_array().map(Vec::len);
@@ -221,6 +227,8 @@ fn project_summary(project: &Value, sinks: usize, failed: usize, unmatched: usiz
         && c["matching_available"] == true
         && c["enumeration_complete"] == true
         && c["lower_bound"] == false
+        && c.get("unmatched_policy_entries")
+            .is_none_or(|entries| entries.as_array().is_some_and(Vec::is_empty))
         && ["unanalyzed_sink_sites", "dynamic_calls", "unmatched_calls"]
             .iter()
             .all(|key| c[*key].as_u64() == Some(0))
@@ -245,9 +253,10 @@ fn project_summary(project: &Value, sinks: usize, failed: usize, unmatched: usiz
     } else {
         ""
     };
-    format!(
+    let summary = format!(
         "Coverage: {status} | Policy: {policy} | Syntax-only sinks: {sinks} | Unanalyzed sink sites: {sites} | Syntax guards (not drawn): {guards}{counts}{note}"
-    )
+    );
+    (summary, !complete)
 }
 
 pub(crate) fn project_report(project: &Value) -> Result<Report, String> {
@@ -262,6 +271,7 @@ pub(crate) fn project_report(project: &Value) -> Result<Report, String> {
             graph: Graph::default(),
             details: BTreeMap::new(),
             summary: None,
+            incomplete: true,
         },
         deep => deep_report(deep)?,
     };
@@ -340,7 +350,9 @@ pub(crate) fn project_report(project: &Value) -> Result<Report, String> {
                 .insert(Node::NoData, [NO_DATA.into(), String::new()]);
         }
     }
-    report.summary = Some(project_summary(project, sinks.len(), failed, unmatched));
+    let (summary, incomplete) = project_summary(project, sinks.len(), failed, unmatched);
+    report.summary = Some(summary);
+    report.incomplete = incomplete;
     let mut ordinals = BTreeMap::new();
     for sink in sinks {
         let language = sink["language"]
@@ -376,10 +388,14 @@ pub(crate) fn project_report(project: &Value) -> Result<Report, String> {
 
 pub fn report(bytes: &[u8]) -> Result<Report, String> {
     let value: Value = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+    from_value(&value)
+}
+
+pub(crate) fn from_value(value: &Value) -> Result<Report, String> {
     if value["schema"] == "veryn.analysis/1" {
-        return project_report(&value);
+        return project_report(value);
     }
-    deep_report(&value)
+    deep_report(value)
 }
 
 fn add_obligations(
@@ -414,6 +430,7 @@ fn deep_report(value: &Value) -> Result<Report, String> {
         graph,
         details,
         summary: None,
+        incomplete: !deep_clean(value),
     })
 }
 
