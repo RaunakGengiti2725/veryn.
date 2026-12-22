@@ -183,7 +183,7 @@ fn empty_registry_changes_nothing() {
         (
             "ts/f03_alt_branch_join",
             1,
-            "ff107ce97974a3978b39c5a968254c2ad48591df714edfbff9519422cf8a3fc3",
+            "515960ebe6fc4c72a2a6a412af51f0ebdab220638ed809022ad9c39df6c77cd2",
         ),
     ] {
         let snap = snapshot(&Path::new(ROOT).join("fixtures").join(name));
@@ -200,6 +200,24 @@ fn empty_registry_changes_nothing() {
             "{name}"
         );
         assert!(!base.contains("\"shared\""), "{name}");
+        // The one entry of these three policies that no call uses, by name.
+        let list = base.split_once("\"unmatched_policy_entries\": ");
+        if name == "ts/f03_alt_branch_join" {
+            let list: String = list
+                .unwrap()
+                .1
+                .split(']')
+                .next()
+                .unwrap()
+                .split_whitespace()
+                .collect();
+            assert_eq!(
+                list,
+                r#"[{"kind":"guard","index":2,"callee":"./auth.requireLogin","reason":"no_site"}"#
+            );
+        } else {
+            assert!(list.is_none(), "{name}");
+        }
         // Production and the observed driver agree with each other, and with
         // the empty registry wherever no promoted file is present.
         let production = to_pretty_document(&cold::analyze_project(&snap).unwrap());
@@ -702,6 +720,52 @@ fn complete(report: &ProjectReport) -> (bool, Flags<'_>, Flags<'_>) {
             .map(|f| (f.path.as_str(), f.enumeration_complete))
             .collect(),
     )
+}
+
+type SharedRun = fn(
+    Grammar,
+    &RepoPath,
+    &[u8],
+    &policy::Policy,
+    veryn_core::report::Inputs,
+) -> Result<Report, veryn_verify::perm::compile::Error>;
+
+/// A file whose shared analysis failed as a whole was not compared with the policy, so
+/// its row, its language and the run are incomplete.
+#[test]
+fn a_failed_shared_file_is_not_complete() {
+    let snap = scoped();
+    let normal = Promotion::explicit(PY).run;
+    let rows: [(&str, SharedRun, bool); 5] = [
+        ("normal", normal, true),
+        ("located gap", located_gap, true),
+        ("panic", boom, false),
+        ("compile error", refuse, false),
+        ("lowering", unlowered, false),
+    ];
+    for (name, run, complete) in rows {
+        let mut promotion = Promotion::explicit(PY);
+        promotion.run = run;
+        let report = cold::analyze_project_promoted(&snap, &promotion).unwrap();
+        let coverage = report.coverage();
+        assert_eq!(coverage.files.len(), 3, "{name}");
+        for row in &coverage.files {
+            assert_eq!(row.enumeration_complete, complete, "{name} {}", row.path);
+        }
+        for row in &coverage.languages {
+            assert_eq!(
+                row.enumeration_complete, complete,
+                "{name} {}",
+                row.language
+            );
+        }
+        if !complete {
+            assert!(
+                !coverage.enumeration_complete && coverage.lower_bound,
+                "{name}"
+            );
+        }
+    }
 }
 
 /// Every observed sink of every promoted file is one located row with

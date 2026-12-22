@@ -419,6 +419,26 @@ mod comparison {
     }
 
     #[test]
+    fn view3d_diff_recomputes_changed_attention_from_both_states() {
+        let diff = marks(json!([
+            {"id":"a","class":"changed","attention":false,
+             "base":{"state":"Unknown"},"head":{"state":"StaticCandidate"}},
+            {"id":"b","class":"changed","attention":true,
+             "base":{"state":"Unknown"},"head":{"state":"Unknown"}}
+        ]));
+        let data = model_with_diff(&parsed(&sample()), None, Some(&diff));
+        for (id, expected) in [("a", true), ("b", false)] {
+            let edge = data["edges"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|edge| edge["id"] == id)
+                .unwrap();
+            assert_eq!(edge["attention"], expected);
+        }
+    }
+
+    #[test]
     fn view3d_diff_never_changes_class() {
         let after = parsed(&sample()[5..7]);
         let before = parsed(&[item("g", json!({"Resolved":"EstablishedUnderModel"}))]);

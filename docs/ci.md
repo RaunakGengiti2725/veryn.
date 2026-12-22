@@ -44,12 +44,13 @@ in `.github` so the second line protects the owner list too.
 /.claude/ @your-team
 /.cursor/ @your-team
 /.codex/ @your-team
+/.opencode/ @your-team
 ```
 
 With `path: services/api`, use `/services/api/policy.toml @your-team` on
 the first line. A policy change can remove a check, so it needs owner
-review. The workflow decides whether veryn. runs at all. The last three
-folders hold the hook settings that `veryn hooks init` writes.
+review. The workflow decides whether veryn. runs at all. Review changes to
+agent settings and plugins because they can change which checks run.
 
 ## What this action does not do yet
 

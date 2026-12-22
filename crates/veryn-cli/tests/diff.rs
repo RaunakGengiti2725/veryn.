@@ -219,13 +219,23 @@ fn check_oracle(doc: &Value, base: &str, head: &str) -> BTreeMap<String, String>
     let entries = doc["entries"].as_array().unwrap();
     assert_eq!(entries.len(), want.len(), "{doc:#}");
     let mut classes = BTreeMap::new();
+    let mut attention = 0u64;
     for (entry, (_, id, class)) in entries.iter().zip(&want) {
         assert_eq!(entry["id"], id.as_str());
         assert_eq!(entry["class"], *class, "{entry:#}");
         assert_eq!(side(&entry["base"]).as_ref(), b.get(id), "{entry:#}");
         assert_eq!(side(&entry["head"]).as_ref(), h.get(id), "{entry:#}");
+        let needs_review = match *class {
+            "removed" | "lost" | "new_unknown" => true,
+            "added" => h[id].state != "EstablishedUnderModel",
+            "changed" => b[id].state == "Unknown" && h[id].state == "StaticCandidate",
+            _ => false,
+        };
+        assert_eq!(entry["attention"], needs_review, "{entry:#}");
+        attention += u64::from(needs_review);
         classes.insert(id.clone(), (*class).to_owned());
     }
+    assert_eq!(doc["attention"], attention);
     for class in CLASSES {
         let n = want.iter().filter(|(_, _, c)| *c == class).count();
         assert_eq!(doc["counts"][class], n as u64, "{class}");
@@ -685,7 +695,8 @@ fn diff_language_equal_totals_keep_both_names_and_json_bytes() {
     }
     let side = concat!(
         r#"{"project_digest":"digest","policy_present":true,"policy_digest":"digest","policy_version":"digest","#,
-        r#""snapshot":null,"deep_analysis":false,"complete":false,"incomplete":["no_deep_analysis","syntax_sinks","unanalyzed_sink_sites"],"#,
+        // The policy has sinks for seven languages, each project has two of them.
+        r#""snapshot":null,"deep_analysis":false,"complete":false,"incomplete":["enumeration_incomplete","lower_bound","no_deep_analysis","syntax_sinks","unanalyzed_sink_sites","unmatched_policy_entries"],"#,
         r#""obligations":0,"syntax_sinks":2,"sink_sites":2,"unanalyzed_sink_sites":2}"#
     );
     assert_eq!(
@@ -771,7 +782,16 @@ fn diff_tagged_rules_shared_project_is_comparable() {
     for side in ["base", "head"] {
         assert_eq!(doc[side]["deep_analysis"], true);
         assert_eq!(doc[side].get("snapshot"), Some(&Value::Null));
-        assert_eq!(incomplete(&doc, side), ["unanalyzed_sink_sites"]);
+        // Only the Python sink of the seven has a call here.
+        assert_eq!(
+            incomplete(&doc, side),
+            [
+                "enumeration_incomplete",
+                "lower_bound",
+                "unanalyzed_sink_sites",
+                "unmatched_policy_entries"
+            ]
+        );
     }
     only(&doc, "unchanged");
 }
@@ -1243,5 +1263,304 @@ fn diff_report_outs_deep_project_report() {
     let json = String::from_utf8(out.stdout).unwrap();
     assert!(json.contains(r#""analysis":{"schema":"veryn.analysis/0""#));
     check_reports(p, p, "veryn.analysis/1", false);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// Keep the opaque call inside the removed check. When it also supplies the
+/// write argument, both analyses can remain Unknown.
+#[test]
+fn diff_changed_candidate_names_the_write_for_review() {
+    const POLICY: &str = r#"schema_version = 0
+[[entrypoint]]
+match = { file = "src/a.ts", export = "run" }
+principal = "param:0"
+[[guard]]
+callee = { import = "authlib", name = "GUARD" }
+kind = "KIND"
+establishes = { pred = "Editor", args = ["arg:0", "arg:1"] }
+[[implies]]
+from = "Editor(p,r)"
+to = "Allowed(p,'update',r)"
+[[loader]]
+callee = { import = "dblib", name = "getP" }
+returns_row = { table = "projects", key_arg = 0 }
+[[sink]]
+callee = { import = "dblib", name = "save" }
+action = "update"
+resource = "arg:0"
+[[sink]]
+callee = { import = "dblib", name = "query" }
+sql_arg = 0
+params_arg = 1
+dialect = "postgres"
+[sink.tables.projects]
+key = "id"
+action_for = { UPDATE = "update" }
+"#;
+    let save = "await save(k, { c: c });";
+    let query = r#"await query("UPDATE projects SET c = $1 WHERE id = $2", [c, k]);"#;
+    let loaded = r#"strange(1);
+await query("UPDATE projects SET c = $1 WHERE id = $2", [c, p.id]);"#;
+    for (before, check, write, candidate) in [
+        ("", "may(user, String(k));", save, true),
+        ("", "await may(user, String(k));", save, true),
+        (
+            "",
+            "may(user, String(row));",
+            "await save(row, { c: c });",
+            true,
+        ),
+        (
+            "const p = await getP(k);",
+            "may(user, String(p));",
+            loaded,
+            true,
+        ),
+        ("", "act(user, String(k), c.UPDATE);", query, true),
+        (
+            "const id = String(k);",
+            "may(user, id);",
+            "await save(id, { c: c });",
+            false,
+        ),
+    ] {
+        let dir = temp_dir("candidate");
+        let policy = POLICY
+            .replace(
+                "GUARD",
+                if check.starts_with("act") {
+                    "act"
+                } else {
+                    "may"
+                },
+            )
+            .replace(
+                "KIND",
+                if check.starts_with("await") {
+                    "async_throws"
+                } else {
+                    "throws"
+                },
+            );
+        let project = |name: &str, guard: &str| {
+            let path = dir.join(name);
+            fs::create_dir_all(path.join("src")).unwrap();
+            fs::write(path.join("policy.toml"), &policy).unwrap();
+            fs::write(
+                path.join("src/a.ts"),
+                format!(
+                    r#"import {{ act, may }} from "authlib";
+import {{ query, getP, save }} from "dblib";
+import {{ strange }} from "lib";
+export async function run(user, k, c, row) {{
+{before}
+{guard}
+{write}
+}}
+"#
+                ),
+            )
+            .unwrap();
+            path.to_str().unwrap().to_owned()
+        };
+        let base = project("base", check);
+        let head = project("head", "");
+        let (mut doc, exit) = json(&base, &head);
+        assert_eq!(exit, 3);
+        assert_eq!(doc["policy_changed"], false);
+        assert_eq!(doc["complete"], false);
+        let entry = only(&doc, "changed");
+        assert_eq!(entry["base"]["state"], "Unknown", "{check}");
+        assert_eq!(
+            entry["head"]["state"],
+            if candidate {
+                "StaticCandidate"
+            } else {
+                "Unknown"
+            },
+            "{check}"
+        );
+        assert_eq!(entry["attention"], candidate);
+        assert_eq!(doc["attention"], u64::from(candidate));
+        let (summary, exit) = text(&base, &head);
+        assert_eq!(exit, 3);
+        no_success_words(&summary);
+        let saved = dir.join("diff.json");
+        let file = saved.to_str().unwrap();
+        let (comment, brief) = saved_reviews(file, &doc);
+        let needs = attention_section(&comment);
+        let entries = brief["data"]["needs_attention"]["entries"]
+            .as_array()
+            .unwrap();
+        let at = entry["head"]["at"].as_str().unwrap();
+        let id = entry["id"].as_str().unwrap();
+        let callee = if write.contains("query(") {
+            "query"
+        } else {
+            "save"
+        };
+        assert_eq!(entries.len(), usize::from(candidate));
+        if candidate {
+            assert!(summary.contains("attention_items=1"));
+            assert!(
+                summary.contains(&format!("changed {at} {callee} Unknown(")),
+                "{summary}"
+            );
+            assert!(summary.contains(" -> StaticCandidate missing: "));
+            for word in ["`changed`", at, callee, "Unknown(", "StaticCandidate", id] {
+                assert!(needs.contains(word), "{needs}");
+            }
+            assert_eq!(entries[0]["id"], id);
+            assert_eq!(entries[0]["head"]["at"], at);
+            assert_eq!(entries[0]["class"], "changed");
+            // Keep the total correct first, so a stale flag alone must be rejected.
+            doc["entries"][0]["attention"] = false.into();
+            for count in [1, 0] {
+                doc["attention"] = count.into();
+                fs::write(&saved, doc.to_string()).unwrap();
+                for args in [vec!["comment", file], vec!["review", "--for-agent", file]] {
+                    let rejected = veryn(&args);
+                    assert_eq!(code(&rejected), 65);
+                    assert!(rejected.stdout.is_empty());
+                }
+            }
+        } else {
+            assert_ne!(entry["base"]["causes"], entry["head"]["causes"]);
+            assert!(summary.contains("attention_items=0"));
+            assert!(summary.contains("changed=1"));
+            assert!(summary.contains("complete=false"));
+            assert_eq!(needs.trim(), "None.");
+            assert!(comment.contains("Comparison is incomplete"));
+            let open = comment.split_once("### Open unknowns").unwrap().1;
+            assert!(open.contains(id) && open.contains("Unknown("));
+            assert_eq!(brief["data"]["open_unknowns"]["entries"][0]["id"], id);
+        }
+        for side in [&base, &head] {
+            let (same, _) = json(side, side);
+            assert_eq!(only(&same, "unchanged")["attention"], false);
+            assert_eq!(same["attention"], 0);
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+fn saved_reviews(file: &str, doc: &Value) -> (String, Value) {
+    fs::write(file, doc.to_string()).unwrap();
+    let comment = veryn(&["comment", file]);
+    assert_eq!(code(&comment), 0);
+    let review = veryn(&["review", "--for-agent", file, "--format", "json"]);
+    assert_eq!(code(&review), 0);
+    (
+        String::from_utf8(comment.stdout).unwrap(),
+        serde_json::from_slice(&review.stdout).unwrap(),
+    )
+}
+
+fn attention_section(comment: &str) -> &str {
+    comment
+        .split_once("### Needs attention")
+        .unwrap()
+        .1
+        .split_once("### Gained")
+        .unwrap()
+        .0
+}
+
+/// The handler writes the timezone directly and the locale through a helper.
+/// The helper's Unknown base must not hide its candidate behind the direct write.
+#[test]
+fn diff_names_save_locale_after_the_handler_check_is_removed() {
+    const POLICY: &str = r#"schema_version = 0
+[[entrypoint]]
+match = { file = "src/a.ts", export = "update" }
+principal = "param:0.user"
+[[guard]]
+callee = { import = "./permissions", name = "requireEditor" }
+kind = "throws"
+establishes = { pred = "Editor", args = ["arg:0", "arg:1"] }
+[[implies]]
+from = "Editor(p,r)"
+to = "Allowed(p,'update',r)"
+[[loader]]
+callee = { import = "./store", name = "getWorkspace" }
+returns_row = { table = "workspaces", key_arg = 0 }
+[[sink]]
+callee = { import = "./store", name = "query" }
+sql_arg = 0
+params_arg = 1
+dialect = "postgres"
+[sink.tables.workspaces]
+key = "id"
+action_for = { UPDATE = "update" }
+"#;
+    const SOURCE: &str = r#"import { getWorkspace, query } from "./store";
+import { requireEditor } from "./permissions";
+
+async function saveLocale(ws: any, locale: string) {
+  await query("UPDATE workspaces SET locale = $1 WHERE id = $2", [locale, ws.id]);
+}
+
+export async function update(request: any, reply: any) {
+  const ws = await getWorkspace(request.params.id);
+  if (!ws) return reply.code(404).send();
+  requireEditor(request.user, ws);
+  await query("UPDATE workspaces SET timezone = $1 WHERE id = $2", [request.body.timezone, ws.id]);
+  await saveLocale(ws, request.body.locale);
+  return reply.code(204).send();
+}
+"#;
+    let dir = temp_dir("locale");
+    let project = |name: &str, source: &str| {
+        let path = dir.join(name);
+        fs::create_dir_all(path.join("src")).unwrap();
+        fs::write(path.join("policy.toml"), POLICY).unwrap();
+        fs::write(path.join("src/a.ts"), source).unwrap();
+        path.to_str().unwrap().to_owned()
+    };
+    let base = project("base", SOURCE);
+    let head = project(
+        "head",
+        &SOURCE.replace("  requireEditor(request.user, ws);", ""),
+    );
+    let (doc, exit) = json(&base, &head);
+    assert_eq!(exit, 3);
+    assert_eq!(doc["attention"], 2);
+    let rows = doc["entries"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    let locale = rows
+        .iter()
+        .find(|e| e["head"]["at"] == "src/a.ts:5:9")
+        .unwrap();
+    assert_eq!(locale["base"]["state"], "Unknown");
+    assert_eq!(locale["head"]["state"], "StaticCandidate");
+    assert_eq!(locale["class"], "changed");
+    assert_eq!(locale["attention"], true);
+    let (summary, exit) = text(&base, &head);
+    assert_eq!(exit, 3);
+    assert!(
+        summary.contains("changed src/a.ts:5:9 query Unknown("),
+        "{summary}"
+    );
+    let (comment, brief) = saved_reviews(dir.join("diff.json").to_str().unwrap(), &doc);
+    let needs = attention_section(&comment);
+    let entries = brief["data"]["needs_attention"]["entries"]
+        .as_array()
+        .unwrap();
+    assert_eq!(entries.len(), 2);
+    for row in rows {
+        let id = row["id"].as_str().unwrap();
+        let at = row["head"]["at"].as_str().unwrap();
+        assert!(
+            needs
+                .lines()
+                .any(|line| line.contains(id) && line.contains(at)),
+            "{needs}"
+        );
+        assert!(
+            entries
+                .iter()
+                .any(|e| e["id"] == id && e["head"]["at"] == at)
+        );
+    }
     fs::remove_dir_all(dir).unwrap();
 }

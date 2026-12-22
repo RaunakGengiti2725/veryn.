@@ -80,7 +80,8 @@ follow the same `region.startLine` and `properties.utf8Column` rule as result lo
 - Single-directory deep report: the integer counters `files`, `skipped`, `excluded_dirs`,
   `partial`, `unknown_functions`, `unknown_observations`, `unmodeled_sinks` and
   `obligations`.
-- Project report (with `--coverage`, and whenever `--format gcc` prints the project view):
+- Project report (with `--coverage`, whenever a `[[sink]]` entry of the policy matches no
+  call, and whenever `--format gcc` prints the project view):
   `deep` (the same eight counters for the TypeScript deep report, present only when that
   report ran; a run where only the shared route ran has no `deep` property), `project`
   (policy status, matching, enumeration completeness, lower-bound flag and the project

@@ -29,10 +29,11 @@ type Response = Result<Option<String>, &'static str>;
 enum Provider {
     Claude,
     Cursor,
+    OpenCode,
     Codex,
 }
 
-pub const USAGE: &str = "usage: veryn hook <claude|cursor|codex>\n       veryn hooks init <claude|cursor|codex> [--dir <project>] [--print]";
+pub const USAGE: &str = "usage: veryn hook <claude|cursor|codex>\n       veryn hooks init <claude|cursor|codex|opencode> [--dir <project>] [--print]";
 
 fn usage() -> ExitCode {
     eprintln!("{USAGE}");
@@ -46,6 +47,7 @@ pub fn run(args: &[OsString]) -> ExitCode {
         _ => return usage(),
     };
     let provider = match name.to_str() {
+        Some("opencode") => Provider::OpenCode,
         Some("claude") => Provider::Claude,
         Some("cursor") => Provider::Cursor,
         Some("codex") => Provider::Codex,
@@ -53,6 +55,9 @@ pub fn run(args: &[OsString]) -> ExitCode {
     };
     if init {
         return config::init(provider, flags);
+    }
+    if matches!(provider, Provider::OpenCode) {
+        return usage();
     }
     // Only the main thread writes output. A late analysis cannot deliver context.
     let deadline = Instant::now() + Duration::from_secs(5);

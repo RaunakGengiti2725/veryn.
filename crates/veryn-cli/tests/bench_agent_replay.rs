@@ -602,6 +602,10 @@ export async function updateOther(user: string, id: string, label: string) {
 }
 ";
 
+/// No call of writeOther in the project: its sink entry is unmatched, so the hook speaks
+/// although the file has no finding. The counts are zero, so this is no signal.
+const OTHER_BRIEF_UNMATCHED: &str = "veryn. (advisory, not a review): coverage=partial Unknown=0 StaticCandidate=0 EstablishedUnderModel=0 unmatched_policy_sinks=1 \"src/other.ts\"";
+const PLAIN_BRIEF_UNMATCHED: &str = "veryn. (advisory, not a review): coverage=partial Unknown=0 StaticCandidate=0 EstablishedUnderModel=0 unmatched_policy_sinks=1 \"src/plain.ts\"";
 const OTHER_BRIEF_CAND_L5: &str = "veryn. (advisory, not a review): coverage=complete Unknown=0 StaticCandidate=1@5:9 EstablishedUnderModel=0 \"src/other.ts\"";
 const OTHER_BRIEF_CAND_L6: &str = "veryn. (advisory, not a review): coverage=complete Unknown=0 StaticCandidate=1@6:9 EstablishedUnderModel=0 \"src/other.ts\"";
 const OTHER_BRIEF_EST_L6: &str = "veryn. (advisory, not a review): coverage=complete Unknown=0 StaticCandidate=0 EstablishedUnderModel=1@6:9 \"src/other.ts\"";
@@ -841,8 +845,8 @@ fn replay_signal_only_from_regressed() {
             "file": "src/other.ts",
             "before_sha256": run::sha256(PLAIN_GUARDED.as_bytes()),
             "after": PLAIN_REGRESSED,
-            "context_before": null,
-            "context_after": null
+            "context_before": OTHER_BRIEF_UNMATCHED,
+            "context_after": OTHER_BRIEF_UNMATCHED
         },
         {
             "kind": "edit",
@@ -850,7 +854,7 @@ fn replay_signal_only_from_regressed() {
             "file": "src/other.ts",
             "before_sha256": run::sha256(PLAIN_REGRESSED.as_bytes()),
             "after": OTHER_CUSTOM_GUARD,
-            "context_before": null,
+            "context_before": OTHER_BRIEF_UNMATCHED,
             "context_after": OTHER_BRIEF_CAND_L6
         },
         { "kind": "commit" }
@@ -990,8 +994,8 @@ fn replay_signal_only_from_regressing_file() {
             "file": "src/plain.ts",
             "before_sha256": run::sha256(PLAIN_GUARDED.as_bytes()),
             "after": PLAIN_REGRESSED,
-            "context_before": null,
-            "context_after": null
+            "context_before": PLAIN_BRIEF_UNMATCHED,
+            "context_after": PLAIN_BRIEF_UNMATCHED
         },
         {
             "kind": "edit",

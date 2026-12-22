@@ -132,11 +132,23 @@ fn providers(guide: &str) -> Result<(), String> {
             Some("[Claude Code") => "claude",
             Some("[Cursor Agents Window") => "cursor",
             Some("[Codex") => "codex",
+            Some("[OpenCode") => "opencode",
             _ => return Err("provider name".into()),
         };
         names.push(name);
         let out = init(name);
         require(out.status.success(), "provider preview")?;
+        if name == "opencode" {
+            require(
+                row[1] == "Project plugin runs `veryn check --for-agent` after edits.",
+                "support wording",
+            )?;
+            require(
+                out.stdout == include_bytes!("../src/hook/opencode.js"),
+                "provider settings",
+            )?;
+            continue;
+        }
         let settings: Value = serde_json::from_slice(&out.stdout).map_err(|e| e.to_string())?;
         let support = row[1].split('`').collect::<Vec<_>>();
         let hooks = match (name, support.as_slice()) {
@@ -539,6 +551,18 @@ fn drift() {
         ),
         "provider settings",
     );
+    reject(
+        guide.replace(
+            "Project plugin runs `veryn check --for-agent`",
+            "Project plugin runs `veryn check --json`",
+        ),
+        "support wording",
+    );
+    let plugin = guide
+        .lines()
+        .find(|l| l.starts_with("| [OpenCode]"))
+        .unwrap();
+    reject(guide.replace(&format!("{plugin}\n"), ""), "provider set");
     let row = guide.lines().find(|l| l.starts_with("| [Codex]")).unwrap();
     reject(guide.replace(row, &format!("{row}\n{row}")), "provider set");
     reject(guide.replace(&format!("{row}\n"), ""), "provider set");

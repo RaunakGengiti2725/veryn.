@@ -9,6 +9,9 @@ use veryn_core::{canon::to_compact_document, id::RepoPath, snapshot::Language};
 use veryn_store::capture::{self, CaptureOptions};
 use veryn_verify::cold;
 
+#[path = "support/unparsed.rs"]
+mod unparsed;
+
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/ts");
 
 fn run(root: &Path, format: &str, flags: &[&str]) -> Vec<u8> {
@@ -38,7 +41,8 @@ fn matrix(root: &Path) {
     assert!(!snapshot.files().is_empty());
     let reference = to_compact_document(&cold::analyze(&snapshot).unwrap());
     let plain = run(root, "json", &[]);
-    assert_eq!(plain, reference.as_bytes());
+    let deep = unparsed::deep_report(root, std::str::from_utf8(&plain).unwrap());
+    assert_eq!(deep, reference);
     for threads in ["1", "8"] {
         for seed in ["1", "2", "3"] {
             let actual = run(

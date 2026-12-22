@@ -1,5 +1,10 @@
 //! An offline authorization map. A row is a recorded operation, never a verdict
 //! for the whole route. Keep the evidence usable without JavaScript.
+mod assessment;
+pub use assessment::{Assessment, Color, Pill, assessment, operation};
+mod dossier;
+mod graph;
+
 use crate::{
     view3d::{self, line_safe, unknown_sink},
     whyflow::{Edge, EdgeClass, Graph, Node},
@@ -9,8 +14,8 @@ use std::{collections::BTreeMap, fmt::Write};
 
 const CSS: &str = include_str!("map/map.css");
 const JS: &str = include_str!("map/map.js");
-const CSS_HASH: &str = "YJidw6HXS1jdF+DOjSiqTubX3wvzKkRS7jpgG5EZuPo=";
-const JS_HASH: &str = "5alxHPuMYPa5vcRbd4aWZv4GpdvfpfakFZ3nJ3wIm28=";
+const CSS_HASH: &str = "sY43hWMhTWwvMPids754ip3yvDVVSZfDns1MO6WlrTA=";
+const JS_HASH: &str = "g8e6ypf/3bun4EzkaCAl3SKscWjlqh1rOb+lsp9EOEY=";
 
 // Only escaped strings from the report enter HTML. Status keys, icons and
 // element names are fixed here, including when the input is unrecognized.
@@ -193,6 +198,17 @@ impl<'a> Operation<'a> {
             self.label, self.at
         )
         .unwrap();
+        if self.state == State::Finding {
+            dossier::prompt(
+                out,
+                serde_json::json!({
+                    "file":item["slice_root"]["repo_path"],"symbol":item["slice_root"]["qualified_symbol"],
+                    "at":item["site"]["at"],"permission":item["requirement"]["pred"],
+                    "action":item["requirement"]["action"],"class":item["state"]["Resolved"],
+                    "cause":item["taints"][0]["cause"],
+                }),
+            );
+        }
         if finding_path {
             out.push_str(
                 "<p>The model found a path to this operation without the required check.</p>",
@@ -368,30 +384,96 @@ fn routes<'a>(
 /// Render both saved report schemas using the same validation as the 3D view.
 pub fn html(bytes: &[u8]) -> Result<String, String> {
     let doc: Value = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
-    let report = view3d::from_value(&doc)?;
-    let rows = routes(&doc, &report.graph);
+    if doc["schema"] == "veryn.dossier/0" {
+        graph::render(&doc)
+    } else {
+        page(&doc, None, None)
+    }
+}
+
+/// Render a standalone change graph from a saved dossier.
+pub fn dossier(bytes: &[u8]) -> Result<String, String> {
+    let doc: Value = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+    graph::render(&doc)
+}
+
+/// Show two saved analyses, optionally annotated by a recorded diff.
+pub fn comparison(after: &[u8], before: &[u8], diff: Option<&[u8]>) -> Result<String, String> {
+    let diff = diff.map(view3d::diff).transpose()?;
+    comparison_with_diff(after, before, diff.as_ref())
+}
+
+/// Use an already validated diff when the caller also supports the 3D view.
+pub fn comparison_with_diff(
+    after: &[u8],
+    before: &[u8],
+    diff: Option<&view3d::Diff>,
+) -> Result<String, String> {
+    let doc: Value = serde_json::from_slice(after).map_err(|e| e.to_string())?;
+    let before: Value = serde_json::from_slice(before).map_err(|e| e.to_string())?;
+    page(&doc, Some(&before), diff)
+}
+
+fn page(
+    after: &Value,
+    before: Option<&Value>,
+    diff: Option<&view3d::Diff>,
+) -> Result<String, String> {
+    let mut out = start("Authorization map");
+    dossier::controls(&mut out, before.is_some());
+    out.push_str(r#"</div></header><main class="wrap"><h1>Authorization map</h1>"#);
+    snapshot(&mut out, after, "After", before.is_some(), diff)?;
+    if let Some(before) = before {
+        snapshot(&mut out, before, "Before", true, diff)?;
+    }
+    Ok(finish(out))
+}
+
+fn start(title: &str) -> String {
+    format!(
+        r#"<!doctype html>
+<html lang="en" class="dark"><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'sha256-{CSS_HASH}'; script-src 'sha256-{JS_HASH}'; base-uri 'none'; form-action 'none'; connect-src 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{title} · veryn.</title><style>{CSS}</style></head>
+<body><header><div class="wrap"><span class="logo">{}veryn<span>.</span></span><span class="file">Offline report</span>
+"#,
+        icon("M3 5l8 14L21 3M4 13l5 8M14 21l7-11")
+    )
+}
+
+fn finish(mut out: String) -> String {
+    writeln!(out, "</main><script>{JS}</script></body></html>").unwrap();
+    out
+}
+
+fn snapshot(
+    out: &mut String,
+    doc: &Value,
+    side: &str,
+    paired: bool,
+    diff: Option<&view3d::Diff>,
+) -> Result<(), String> {
+    let report = view3d::from_value(doc)?;
+    let rows = routes(doc, &report.graph);
     let mut counts = BTreeMap::new();
     for op in rows.values().flatten() {
         *counts.entry(op.state).or_insert(0usize) += 1;
     }
     let total = counts.values().sum::<usize>();
-    let mut out = format!(
-        r#"<!doctype html>
-<html lang="en"><head><meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'sha256-{CSS_HASH}'; script-src 'sha256-{JS_HASH}'; base-uri 'none'; form-action 'none'; connect-src 'none'">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Authorization map · veryn.</title><style>{CSS}</style></head>
-<body><header><div class="wrap"><span class="logo">{}veryn<span>.</span></span><span class="file">Offline report</span></div></header>
-<main class="wrap"><div class="heading"><h1>Authorization map</h1><span id="count" role="status">{total} {}</span></div>"#,
-        icon("M3 5l8 14L21 3M4 13l5 8M14 21l7-11"),
-        if total == 1 {
-            "operation"
-        } else {
-            "operations"
-        }
-    );
+    let unit = if total == 1 {
+        "operation"
+    } else {
+        "operations"
+    };
+    let name = if paired { side } else { "Overview" };
+    write!(out,r#"<section class="snapshot" data-snapshot="{side}"><div class="heading"><h2>{name}</h2><span class="count" role="status">{total} {unit}</span></div>"#).unwrap();
+    dossier::trust(out, doc, report.incomplete, &counts, paired, diff);
+    if paired {
+        dossier::changes(out, diff, &report.graph);
+    }
     if report.incomplete {
-        out.push_str(r#"<p class="notice partial"><strong>This scan is incomplete.</strong> Some files or calls were not analyzed. A green row speaks only for its own operation.</p>"#);
+        out.push_str(r#"<p class="notice partial"><strong>This scan is incomplete.</strong> Some files or calls were not analyzed. An established row speaks only for its own operation.</p>"#);
     } else if report.summary.is_none() {
         out.push_str(r#"<p class="notice">This report does not say whether the whole project was analyzed. Use <code>veryn analyze --coverage --format json</code>.</p>"#);
     }
@@ -406,7 +488,7 @@ pub fn html(bytes: &[u8]) -> Result<String, String> {
             out.push_str("<p>The report has no recorded operations. This does not establish that access is checked.</p>");
         }
         out.push_str("</section>");
-        inventory(&mut out, &doc);
+        inventory(out, doc);
     } else {
         write!(out,r#"<div class="tools"><label hidden>{}<input type="search" placeholder="Search routes or files" aria-label="Search routes or files" autocomplete="off"></label>
 <div class="filters" role="group" aria-label="Filter by result"><button data-filter="all" aria-pressed="true">All</button>"#,icon("M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0zm-2 5 6 6")).unwrap();
@@ -430,7 +512,7 @@ pub fn html(bytes: &[u8]) -> Result<String, String> {
         for ((file, title, _), ops) in ordered {
             write!(out,r#"<details class="route"><summary><span class="entry card"><span class="glyph">{}</span><span class="copy"><b>{title}</b><small>{file}</small></span>{}</span><span class="lanes">"#,icon(ROUTE),icon(CHEVRON)).unwrap();
             for op in &ops {
-                op.flow(&mut out);
+                op.flow(out);
             }
             write!(
                 out,
@@ -438,15 +520,15 @@ pub fn html(bytes: &[u8]) -> Result<String, String> {
             )
             .unwrap();
             for op in &ops {
-                op.detail(&mut out);
+                op.detail(out);
             }
             out.push_str("</div></details>");
         }
-        out.push_str(r#"<p id="none" hidden>No matching routes. Try a different name or filter.</p></div>
+        out.push_str(r#"<p class="none" hidden>No matching routes. Try a different name or filter.</p></div>
 <footer>Open a route to see its code path. Established applies only under the policy model. A finding needs review. Unknown is never a pass.</footer>"#);
     }
-    writeln!(out, "</main><script>{JS}</script></body></html>").unwrap();
-    Ok(out)
+    out.push_str("</section>");
+    Ok(())
 }
 
 fn inventory(out: &mut String, doc: &Value) {

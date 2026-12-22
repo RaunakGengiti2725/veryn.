@@ -119,9 +119,16 @@ Both invocations exited 0. The update at line 9, column 9 changed from
 write to this workspace. The hook's `coverage=complete` applies to this
 file. The authorization map warns that the project scan is incomplete.
 
+## Viewing saved reports
+
+To open a saved dossier as an offline page, run
+`veryn view dossier.json --out review.html`. If you already have separate
+analysis and diff reports, use `veryn view after.json --before before.json --dossier --diff diff.json --out review.html`.
+The HTML can include source code. Keep it private.
+
 ## Provider support
 
-The supported interface matches the provider documentation as fetched
+The Claude Code, Cursor and Codex interfaces match the documentation fetched
 2026-12-12. Tests use local JSON fixtures, not live provider applications.
 Line numbers refer to those copies.
 
@@ -129,6 +136,7 @@ Line numbers refer to those copies.
 | --- | --- | --- |
 | [Claude Code](https://docs.claude.com/en/docs/claude-code/hooks) | Supported for `Edit` and `Write` before and after the tool runs. | Configuration and Hook locations (123-172), Command hook fields (347-396), Common input fields (615-666), Exit code output (667-712), JSON output and Add context for Claude (958-1071), PreToolUse (1647-1902), PostToolUse (2128-2242). |
 | [Cursor Agents Window](https://cursor.com/docs/hooks) | Records `afterFileEdit` paths and delivers context at `postToolUse` for `Write`. | Agents Window hooks and How hooks differ on the two surfaces (10-46), Configuration file (391-468), Matcher configuration (486-536), Common schema / Input (593-630), preToolUse and postToolUse (633-716), afterFileEdit (942-955). |
+| [OpenCode](https://opencode.ai/docs/plugins/) | Project plugin runs `veryn check --for-agent` after edits. | Experimental. No live session tested. |
 | [Codex](https://developers.openai.com/codex/hooks) | Supports `apply_patch` before and after the tool runs. | Trusted project (39), Config shape (61-164), Matcher patterns and Tool coverage (351-401), Common input fields (402-416), PreToolUse (620-688), PostToolUse (739-790). |
 
 Claude Code's Configuration example (821-840) and Command hook fields
@@ -167,3 +175,23 @@ Before the edit, it briefs existing update paths. Afterward, it also
 includes additions and move destinations. Delete headers never request
 a brief. The hook returns `hookSpecificOutput.additionalContext` for the
 given `hook_event_name`, without a permission decision.
+
+### OpenCode
+
+From the project root, preview the plugin with `veryn hooks init opencode --print`.
+Run `veryn hooks init opencode` to create `.opencode/plugins/veryn.js`.
+An existing file stays untouched. Review project plugins before loading them.
+
+The plugin runs `veryn check --for-agent` in the project after an edit, write,
+multi-edit or patch. It appends any advisory to the tool output. It requires
+Git and a local `veryn` executable on the agent's path. It does not block
+edits or change global settings. This integration has not been tested live.
+
+To check only what you staged, run `veryn check --staged --for-agent`
+yourself. The plugin checks the working tree, including unstaged edits.
+Exit 3 calls for review. Exit 4 means evidence is incomplete. Neither
+result tells an agent to edit code automatically.
+
+The default time budget is 20 seconds. For a larger project, run
+`veryn check --budget 60 --json`. An unfinished analysis reports what
+it could check and identifies the missing evidence.

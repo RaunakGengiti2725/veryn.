@@ -114,7 +114,12 @@ fn missing_branch_changes_the_result_for_the_same_operation() {
 fn browser_preview() {
     use std::{env, fs, io::Write};
     let bytes = fs::read(env::var_os("VERYN_MAP_INPUT").unwrap()).unwrap();
-    let page = html(&bytes).unwrap();
+    let page = if let Some(base) = env::var_os("VERYN_MAP_BEFORE") {
+        let diff = env::var_os("VERYN_MAP_DIFF").map(|path| fs::read(path).unwrap());
+        veryn_render::map::comparison(&bytes, &fs::read(base).unwrap(), diff.as_deref()).unwrap()
+    } else {
+        html(&bytes).unwrap()
+    };
     fs::File::create_new(env::var_os("VERYN_MAP_OUTPUT").unwrap())
         .unwrap()
         .write_all(page.as_bytes())
@@ -144,7 +149,8 @@ fn partial_project_warns_even_with_only_established_operations() {
     doc["coverage"]["enumeration_complete"] = json!(false);
     let page = html(doc.to_string().as_bytes()).unwrap();
     assert_warning(&page, INCOMPLETE);
-    assert!(page.contains("A green row speaks only for its own operation."));
+    assert!(!page.contains("A green row"));
+    assert!(page.contains("An established row speaks only for its own operation."));
     assert!(page.contains("Coverage: partial"));
     assert!(page.contains("Syntax-only sinks: 0"));
     assert!(page.contains("<strong>Established</strong>"));
@@ -238,4 +244,195 @@ fn advisory_and_uncertain_operations_never_get_green_rows() {
     let page = html(report.to_string().as_bytes()).unwrap();
     assert!(page.contains("<strong>Unknown</strong><small>UnmodeledCall"));
     assert!(!page.contains(r#"data-state="established""#));
+}
+
+#[test]
+fn dossier_compares_independent_reports_in_one_offline_document() {
+    let before = include_bytes!("../../../fixtures/ts/f03_twin/expected.json");
+    let build = || veryn_render::map::comparison(JOIN, before, None).unwrap();
+    let page = build();
+    assert_eq!(page, build());
+    assert!(page.starts_with("<!doctype html>"));
+    assert!(page.ends_with("</body></html>\n"));
+    for tag in [
+        "<html ",
+        "<head>",
+        "<body>",
+        "<style>",
+        "<script>",
+        "</script>",
+        "</html>",
+    ] {
+        assert_eq!(page.matches(tag).count(), 1, "{tag}");
+    }
+    for directive in [
+        "default-src 'none'",
+        "script-src 'sha256-",
+        "style-src 'sha256-",
+        "connect-src 'none'",
+        "base-uri 'none'",
+        "form-action 'none'",
+    ] {
+        assert!(page.contains(directive), "{directive}");
+    }
+    for text in ["unsafe-inline", "unsafe-eval", "<script src=", "https://"] {
+        assert!(!page.contains(text), "{text}");
+    }
+    let (after, before) = page.split_once(r#"data-snapshot="Before""#).unwrap();
+    assert!(after.contains(r#"data-snapshot="After""#));
+    assert!(after.contains(r#"data-state="established""#));
+    assert!(!after.contains("Copy Fix Prompt"));
+    assert!(before.contains(r#"data-state="finding""#));
+    assert_eq!(before.matches("Copy Fix Prompt").count(), 1);
+    assert_eq!(page.matches(r#"class="trust""#).count(), 2);
+    assert!(page.contains("Export PNG"));
+    assert!(page.contains(r#"class="dark""#));
+    assert!(veryn_render::map::comparison(JOIN, b"{}", None).is_err());
+    assert!(veryn_render::map::comparison(b"{}", JOIN, None).is_err());
+}
+
+#[test]
+fn badges_count_scanned_skipped_and_failed_without_implying_a_pass() {
+    let mut doc = project();
+    doc["coverage"]["files"] =
+        json!([{"status":"indexed"},{"status":"partial"},{"status":"skipped"},{"status":"failed"}]);
+    let page = html(doc.to_string().as_bytes()).unwrap();
+    for label in [
+        "Auth Policy",
+        "Route &amp; RPC Links",
+        "Rollout Skew",
+        "Coverage",
+        "2 scanned",
+        "1 skipped",
+        "1 failed",
+    ] {
+        assert!(page.contains(label), "{label}");
+    }
+    assert_eq!(page.matches(">not checked<").count(), 2);
+    assert!(page.contains(INCOMPLETE));
+    doc["coverage"]["files"][0]["status"] = json!("future");
+    let page = html(doc.to_string().as_bytes()).unwrap();
+    assert!(page.contains("File counts unavailable"));
+    assert!(!page.contains("0 skipped"));
+    let page = html(JOIN).unwrap();
+    assert!(page.contains("3 scanned"));
+    assert!(page.contains("0 skipped"));
+    assert!(!page.contains("Policy: loaded"));
+    assert!(!page.contains(r#"data-snapshot="Before""#));
+}
+
+#[test]
+fn both_snapshot_names_and_fix_prompt_data_are_inert() {
+    let mut report: serde_json::Value = serde_json::from_slice(FAMILY).unwrap();
+    let name = "</textarea><script>example</script>\"&";
+    for item in report["obligations"].as_array_mut().unwrap() {
+        item["slice_root"]["qualified_symbol"] = json!(name);
+        item["slice_root"]["repo_path"] = json!(name);
+        item["site"]["at"] = json!(name);
+        item["state"] = json!({"Resolved":"StaticCandidate"});
+        item["taints"] = json!([{"cause":format!("{name}\nnew line\u{202e}")}]);
+    }
+    let bytes = serde_json::to_vec(&report).unwrap();
+    let page = veryn_render::map::comparison(&bytes, &bytes, None).unwrap();
+    assert_eq!(page.matches("<script>").count(), 1);
+    assert_eq!(page.matches("</script>").count(), 1);
+    assert!(!page.contains("<script>example"));
+    assert!(page.contains("&lt;script&gt;example&lt;/script&gt;&quot;&amp;"));
+    assert_eq!(page.matches("Copy Fix Prompt").count(), 6);
+    for field in page.split("<textarea ").skip(1) {
+        let prompt = field.split_once("</textarea>").unwrap().0;
+        assert!(prompt.contains("&quot;cause&quot;"));
+        assert!(prompt.contains("&lt;script&gt;example"));
+        assert!(prompt.contains("rerun the comparison"));
+        assert!(!prompt.contains(['\n', '\r', '\u{202e}']));
+    }
+}
+
+#[test]
+fn trust_badges_and_unplaced_diffs_fail_closed() {
+    let doc = project();
+    let bytes = serde_json::to_vec(&doc).unwrap();
+    let mut diff = json!({"schema":"veryn.diff/0","comparable":true,"complete":true,"policy_changed":false,"entries":[]});
+    let compare = |d: &serde_json::Value| {
+        veryn_render::map::comparison(&bytes, &bytes, Some(&serde_json::to_vec(d).unwrap()))
+            .unwrap()
+    };
+    let green = r#"data-auth="established""#;
+    for rendered in [html(&bytes).unwrap(), compare(&diff)] {
+        assert!(!rendered.contains(green));
+        assert!(rendered.contains("Established by an earlier rule set"));
+    }
+    for (k, v) in [
+        ("comparable", false),
+        ("complete", false),
+        ("policy_changed", true),
+    ] {
+        let mut changed = diff.clone();
+        changed[k] = json!(v);
+        assert!(!compare(&changed).contains(green));
+    }
+    let pair = veryn_render::map::comparison(&bytes, &bytes, None).unwrap();
+    assert!(pair.contains("No comparison was supplied"));
+    assert!(!pair.contains(green));
+    for class in ["lost", "removed", "new_unknown", "added", "unexpected"] {
+        diff["entries"] = json!([{"id":"unplaced<script>example</script>","class":class,"head":{"state":"Unknown"}}]);
+        let page = compare(&diff);
+        assert!(!page.contains(green));
+        assert!(page.contains("unplaced&lt;script&gt;example&lt;/script&gt;"));
+        assert!(page.contains("Unplaced"));
+        if class == "lost" {
+            assert!(page.contains("Lost"));
+            assert!(page.contains("Copy Fix Prompt"));
+        }
+    }
+    assert!(veryn_render::map::comparison(&bytes, &bytes, Some(b"{}")).is_err());
+    for pointer in ["/coverage/enumeration_complete", "/inputs/policy_present"] {
+        let mut partial = doc.clone();
+        *partial.pointer_mut(pointer).unwrap() = json!(false);
+        assert!(
+            !html(partial.to_string().as_bytes())
+                .unwrap()
+                .contains(green)
+        );
+    }
+    let mut empty = doc;
+    empty["analysis"]["obligations"] = json!([]);
+    let page = html(empty.to_string().as_bytes()).unwrap();
+    assert!(page.contains("nothing checked"));
+    assert!(!page.contains(green));
+}
+
+#[test]
+fn duplicate_changes_keep_the_loss_and_new_unknown_visible() {
+    let doc = project();
+    let id = &doc["analysis"]["obligations"][0]["id"];
+    let bytes = doc.to_string();
+    let mut diff = json!({"schema":"veryn.diff/0","comparable":true,"complete":true,"policy_changed":false,"entries":[
+        {"id":id,"class":"gained","head":{"state":"EstablishedUnderModel"}},
+        {"id":id,"class":"lost","head":{"state":"StaticCandidate"}},
+        {"id":id,"class":"new_unknown","head":{"state":"Unknown"}}
+    ]});
+    let render = |d: &serde_json::Value| {
+        veryn_render::map::comparison(
+            bytes.as_bytes(),
+            bytes.as_bytes(),
+            Some(d.to_string().as_bytes()),
+        )
+        .unwrap()
+    };
+    let page = render(&diff);
+    assert!(page.contains("Recorded change · Lost"));
+    assert!(page.contains("Recorded change · New Unknown"));
+    assert!(!page.contains(r#"data-auth="established""#));
+    diff["entries"].as_array_mut().unwrap().reverse();
+    assert_eq!(page, render(&diff));
+}
+
+#[test]
+fn absent_inventory_is_not_an_all_clear() {
+    let doc = json!({"schema":"veryn.analysis/0","obligations":[]});
+    let page = html(doc.to_string().as_bytes()).unwrap();
+    assert!(page.contains("not recorded"));
+    assert!(page.contains("nothing checked"));
+    assert!(!page.contains(r#"data-auth="established""#));
 }

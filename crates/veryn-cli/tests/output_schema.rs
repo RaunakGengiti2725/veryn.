@@ -104,6 +104,11 @@ fn diff_and_brief_outputs() {
             "fixtures/ts/u_dynamic_call",
             "new_unknown",
         ),
+        (
+            "fixtures/ts/u_dynamic_call",
+            "fixtures/ts/f06_rebind_cold_v2",
+            "changed",
+        ),
         (no_policy, no_policy, ""),
         (GOOD, GOOD, "unchanged"),
     ] {
@@ -142,6 +147,15 @@ fn diff_and_brief_outputs() {
                 brief.check(&limited);
                 assert_eq!(limited["data"]["needs_attention"]["entries"], json!([]));
                 assert_eq!(limited["data"]["needs_attention"]["omitted"], 1);
+            }
+            "changed" => {
+                assert_eq!(entry["base"]["state"], "Unknown");
+                assert_eq!(entry["head"]["state"], "StaticCandidate");
+                assert_eq!(entry["attention"], true);
+                assert_eq!(
+                    report["data"]["needs_attention"]["entries"][0]["id"],
+                    entry["id"]
+                );
             }
             "new_unknown" => {
                 assert_eq!(doc["policy_changed"], true);

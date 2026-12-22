@@ -17,17 +17,17 @@ pub struct Report {
 }
 
 pub struct Diff {
-    comparable: bool,
-    complete: bool,
-    policy_changed: bool,
-    entries: Vec<Mark>,
+    pub(crate) comparable: bool,
+    pub(crate) complete: bool,
+    pub(crate) policy_changed: bool,
+    pub(crate) entries: Vec<Mark>,
 }
 
-struct Mark {
-    id: String,
-    class: String,
-    attention: bool,
-    root: Option<Value>,
+pub(crate) struct Mark {
+    pub(crate) id: String,
+    pub(crate) class: String,
+    pub(crate) attention: bool,
+    pub(crate) root: Option<Value>,
 }
 
 pub fn diff(bytes: &[u8]) -> Result<Diff, String> {
@@ -77,6 +77,9 @@ pub fn diff(bytes: &[u8]) -> Result<Diff, String> {
             None => return Err("missing entry head".into()),
         };
         let attention = matches!(class, "lost" | "removed" | "new_unknown")
+            || (class == "changed"
+                && item["base"]["state"] == "Unknown"
+                && state == Some("StaticCandidate"))
             || (class == "added" && state != Some("EstablishedUnderModel"));
         entries.push(Mark {
             id: id.into(),

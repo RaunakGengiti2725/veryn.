@@ -54,6 +54,132 @@ fn assert_same_outcome(socket: &Path, root: &Path) -> i32 {
     code
 }
 
+/// What surrounds the deep report in the pretty document of `ts/u_parse_error_fatal`.
+/// The only file with a sink call does not parse, so the sink entry matches no call, the
+/// run is incomplete, and the answer is the project document with the report inside.
+const BEFORE_THE_REPORT: &str = r#"{
+  "schema": "veryn.analysis/1",
+  "inputs": {
+    "project_digest": "b3:ea7ac5ff2030223564bbacec9d603368363806da8cb6d8f017ce02f9f203788e",
+    "policy_present": true,
+    "policy_digest": "b3:198cc95bd39d67450a81a11ab4bcabf622320a7b5153556f71e3acdbe98e02cd",
+    "policy_version": "b3:f16dd6865daf68e704d11c6f11214c1eda5dd16f9c22a21202d2898c86333e98",
+    "registry_version": 1,
+    "parser_version": "0.27.2",
+    "grammars": {
+      "bash": "0.25.1",
+      "c": "0.24.2",
+      "cpp": "0.23.4",
+      "csharp": "0.24.0",
+      "dart": "0.3.0",
+      "elixir": "0.3.5",
+      "go": "0.25.0",
+      "java": "0.23.5",
+      "javascript": "0.25.0",
+      "kotlin": "1.1.0",
+      "lua": "0.5.0",
+      "php": "0.25.2",
+      "python": "0.25.0",
+      "ruby": "0.23.1",
+      "rust": "0.24.2",
+      "scala": "0.26.14",
+      "swift": "0.7.4",
+      "tsx": "0.23.2",
+      "typescript": "0.23.2"
+    },
+    "bounds": {
+      "max_bytes": 2097152,
+      "max_depth": 1024,
+      "max_nodes": 200000,
+      "max_progress_checks": 100000,
+      "max_key_bytes": 8388608
+    }
+  },
+  "policy_status": "loaded",
+  "analysis": "#;
+const AFTER_THE_REPORT: &str = r#",
+  "coverage": {
+    "matching_available": true,
+    "enumeration_complete": false,
+    "lower_bound": true,
+    "languages": [
+      {
+        "language": "typescript",
+        "files": 2,
+        "functions": 1,
+        "sink_sites": 0,
+        "unanalyzed_sink_sites": 0,
+        "enumeration_complete": false
+      }
+    ],
+    "files": [
+      {
+        "language": "typescript",
+        "path": "src/workspace.ts",
+        "status": "partial",
+        "causes": [
+          "ParseError"
+        ],
+        "diagnostics": [
+          {
+            "cause": "ParseError",
+            "at": "src/workspace.ts:1:1"
+          }
+        ],
+        "functions": 0,
+        "sink_sites": 0,
+        "unanalyzed_sink_sites": 0,
+        "unmatched_calls": 0,
+        "dynamic_calls": 0,
+        "enumeration_complete": false
+      },
+      {
+        "language": "typescript",
+        "path": "src/z.ts",
+        "status": "indexed",
+        "causes": [],
+        "diagnostics": [],
+        "functions": 1,
+        "sink_sites": 0,
+        "unanalyzed_sink_sites": 0,
+        "unmatched_calls": 0,
+        "dynamic_calls": 0,
+        "enumeration_complete": true
+      }
+    ],
+    "functions": 1,
+    "sink_sites": 0,
+    "unanalyzed_sink_sites": 0,
+    "unmatched_calls": 0,
+    "dynamic_calls": 0,
+    "excluded_dirs": [],
+    "non_source": {
+      "FIXTURE.md": "documentation",
+      "expected.json": "oracle"
+    },
+    "unmatched_policy_entries": [
+      {
+        "kind": "sink",
+        "index": 0,
+        "callee": "./db.db.query",
+        "reason": "no_site"
+      }
+    ]
+  },
+  "syntax_sinks": [],
+  "syntax_guards": []
+}
+"#;
+
+/// The whole expected document of a fixture, made from its golden report.
+fn expected_document(fixture: &str, golden: &str) -> String {
+    if fixture != "ts/u_parse_error_fatal" {
+        return golden.to_owned();
+    }
+    let report = golden.trim_end().replace('\n', "\n  ");
+    format!("{BEFORE_THE_REPORT}{report}{AFTER_THE_REPORT}")
+}
+
 #[test]
 fn fixture_documents_match_the_cli_byte_for_byte() {
     let temp = Temp::new();
@@ -71,15 +197,16 @@ fn fixture_documents_match_the_cli_byte_for_byte() {
         assert_parity(&temp.socket(), &root);
 
         // Independent of the binary: the checked-in golden, where the fixture has one.
-        if let Ok(expected) = fs::read(root.join("expected.json")) {
+        if let Ok(golden) = fs::read_to_string(root.join("expected.json")) {
+            let expected = expected_document(fixture, &golden);
             let pretty = Analyze {
                 format: Format::JsonPretty,
                 ..analyze(&root)
             };
-            assert!(
-                request(&temp.socket(), pretty) == Response::Ok(expected),
-                "{fixture}"
-            );
+            let Response::Ok(ours) = request(&temp.socket(), pretty) else {
+                panic!("no document for {fixture}");
+            };
+            assert_same(&ours, expected.as_bytes(), fixture);
         }
     }
     stop(daemon);

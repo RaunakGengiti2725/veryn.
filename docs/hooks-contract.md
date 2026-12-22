@@ -93,7 +93,13 @@ unavailability counts as a clean review.
 digest, not the nested cold snapshot. It tracks deliveries separately from
 cold events. A syntax sink makes the brief partial: `Unknown(UnsupportedLanguage)`
 gives the count and earliest one-based line and byte column. The brief keeps
-deep results for the same call but counts the site only once. A syntax guard
+deep results for the same call but counts the site only once. While a sink entry
+of the policy matches no call, no brief is silent or complete: it adds
+`unmatched_policy_sinks=<count>`, and a file that was read in full shows its
+counts even when they are zero. A file with a gap of its own, such as a parse
+error, shows no zero counts. Calls of the edited file that may be a sink but were
+not checked add `possible_sinks=<count>@<line>:<column>`, with the first place;
+such calls in other files are not named. A syntax guard
 does not prove protection. Missing policy or syntax alone without a sink
 returns **Unavailable**. This test adds no editor protocol or service.
 

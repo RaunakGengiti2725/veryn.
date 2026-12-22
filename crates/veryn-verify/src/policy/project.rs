@@ -9,6 +9,7 @@ use super::{
 use veryn_core::{
     canon::{ToCanonical, ValueWriter, Written, to_pretty_document},
     id::{ContentDigest, RepoPath},
+    report::PolicyCallee,
 };
 use veryn_lang::universal::{self, Call, Grammar};
 
@@ -52,6 +53,171 @@ pub(super) enum Callee {
     Syntax(SyntaxCallee),
 }
 
+/// Whether a policy entry is a `[[sink]]` or a `[[guard]]` table.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum EntryKind {
+    Sink,
+    Guard,
+}
+
+impl EntryKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Sink => "sink",
+            Self::Guard => "guard",
+        }
+    }
+}
+
+/// How a run can tell that a policy entry matched a call.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EntryTarget {
+    /// A syntax entry. Only [`ProjectPolicy::observe`] credits it.
+    /// `module` is the callee of an entry that names a module.
+    Syntax {
+        grammar: Grammar,
+        name: String,
+        module: Option<PolicyCallee>,
+    },
+    /// An imported or SQL entry. A call that the engine matched to it credits it by
+    /// `callee`. A site without such a match can only fit by `last`, which is the method
+    /// if there is one and the imported name otherwise. `action` is the action of an
+    /// explicit sink; SQL sinks and guards have none.
+    Named {
+        callee: PolicyCallee,
+        last: String,
+        action: Option<String>,
+    },
+}
+
+/// One `[[sink]]` or `[[guard]]` table of the policy file, in file order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PolicyEntry {
+    pub kind: EntryKind,
+    /// Zero-based position among the tables of the same kind.
+    pub index: usize,
+    /// The callee as written: `import.name` or `import.name.method`, or
+    /// `lang:module.name` and `lang:name` for a syntax entry.
+    pub callee: String,
+    pub target: EntryTarget,
+}
+
+/// Read through methods, so the policy module's export list stays unchanged.
+impl PolicyEntry {
+    /// `sink` or `guard`.
+    pub fn kind(&self) -> &'static str {
+        self.kind.as_str()
+    }
+    pub fn is_sink(&self) -> bool {
+        self.kind == EntryKind::Sink
+    }
+    pub fn index(&self) -> usize {
+        self.index
+    }
+    pub fn callee(&self) -> &str {
+        &self.callee
+    }
+    /// The grammar and name of a syntax entry.
+    pub fn syntax(&self) -> Option<(Grammar, &str)> {
+        match &self.target {
+            EntryTarget::Syntax { grammar, name, .. } => Some((*grammar, name)),
+            EntryTarget::Named { .. } => None,
+        }
+    }
+    /// The last name and, for an explicit sink, the action of an imported or SQL entry.
+    pub fn named(&self) -> Option<(&str, Option<&str>)> {
+        match &self.target {
+            EntryTarget::Named { last, action, .. } => Some((last, action.as_deref())),
+            EntryTarget::Syntax { .. } => None,
+        }
+    }
+    /// The module and export that this entry names for a file of this language. A
+    /// syntax entry applies to its own language, and only if it has a module.
+    pub fn export_for(&self, file: Grammar) -> Option<&PolicyCallee> {
+        match &self.target {
+            EntryTarget::Named { callee, .. } => Some(callee),
+            EntryTarget::Syntax {
+                grammar, module, ..
+            } => module.as_ref().filter(|_| *grammar == file),
+        }
+    }
+    /// Whether the engine matched a call to exactly this imported or SQL entry.
+    pub fn is_matched_by(&self, matched: &PolicyCallee) -> bool {
+        matches!(&self.target, EntryTarget::Named { callee, .. } if callee == matched)
+    }
+}
+
+fn named(c: &CalleePattern, action: Option<&str>) -> EntryTarget {
+    EntryTarget::Named {
+        callee: PolicyCallee {
+            import: c.import.clone(),
+            name: c.name.clone(),
+            method: c.method.clone(),
+        },
+        last: c.method.clone().unwrap_or_else(|| c.name.clone()),
+        action: action.map(str::to_owned),
+    }
+}
+
+fn entry(kind: EntryKind, index: usize, callee: &Callee, action: Option<&str>) -> PolicyEntry {
+    let (callee, target) = match callee {
+        Callee::Legacy(c) => (legacy_spelling(c), named(c, action)),
+        Callee::Syntax(c) => (
+            match &c.module {
+                Some(module) => format!("{}:{module}.{}", c.grammar.id(), c.name),
+                None => format!("{}:{}", c.grammar.id(), c.name),
+            },
+            EntryTarget::Syntax {
+                grammar: c.grammar,
+                name: c.name.clone(),
+                module: c.module.as_ref().map(|import| PolicyCallee {
+                    import: import.clone(),
+                    name: c.name.clone(),
+                    method: None,
+                }),
+            },
+        ),
+    };
+    PolicyEntry {
+        kind,
+        index,
+        callee,
+        target,
+    }
+}
+
+fn legacy_spelling(c: &CalleePattern) -> String {
+    match &c.method {
+        Some(method) => format!("{}.{}.{method}", c.import, c.name),
+        None => format!("{}.{}", c.import, c.name),
+    }
+}
+
+/// Every sink and guard table in file order, numbered per kind.
+fn entries(doc: &Document<Callee>) -> Vec<PolicyEntry> {
+    let guards = doc
+        .guard
+        .iter()
+        .enumerate()
+        .map(|(index, located)| entry(EntryKind::Guard, index, &located.rule.callee, None));
+    let sinks = doc
+        .sink
+        .iter()
+        .enumerate()
+        .map(|(index, located)| match &located.rule {
+            SinkRule::Sql(sql) => PolicyEntry {
+                kind: EntryKind::Sink,
+                index,
+                callee: legacy_spelling(&sql.callee),
+                target: named(&sql.callee, None),
+            },
+            SinkRule::Explicit(rule) => {
+                entry(EntryKind::Sink, index, &rule.callee, Some(&rule.action))
+            }
+        });
+    sinks.chain(guards).collect()
+}
+
 /// Check the spelling against an inert call in the selected grammar. Require
 /// the entire supplied spelling to survive as a single static terminal.
 /// No input is executed or resolved.
@@ -90,13 +256,33 @@ pub(super) fn terminal(grammar: Grammar, name: &str) -> bool {
     })
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub struct ProjectPolicy {
     legacy: Policy,
     guards: Vec<SyntaxGuard>,
     sinks: Vec<SyntaxSink>,
     version: ContentDigest,
+    /// In file order, so not part of the canonical document, the version or `==`.
+    entries: Vec<PolicyEntry>,
 }
+
+/// Two policies that differ only in the order of their tables are equal.
+impl PartialEq for ProjectPolicy {
+    fn eq(&self, other: &Self) -> bool {
+        let Self {
+            legacy,
+            guards,
+            sinks,
+            version,
+            entries: _,
+        } = self;
+        *legacy == other.legacy
+            && *guards == other.guards
+            && *sinks == other.sinks
+            && *version == other.version
+    }
+}
+impl Eq for ProjectPolicy {}
 
 /// A name hit with unverified scope, never a resolved call.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -123,6 +309,10 @@ impl ProjectPolicy {
     }
     pub fn version(&self) -> &ContentDigest {
         &self.version
+    }
+    /// Every `[[sink]]` and `[[guard]]` table in file order, numbered per kind.
+    pub fn entries(&self) -> &[PolicyEntry] {
+        &self.entries
     }
     pub fn canonical_document(&self) -> String {
         to_pretty_document(self)
@@ -167,6 +357,7 @@ pub fn parse_project(text: &str) -> Result<ProjectPolicy, PolicyError> {
         Callee::Legacy(pattern) => Key::Import(pattern.clone()),
         Callee::Syntax(c) => Key::Syntax(c.grammar, c.name.clone()),
     })?;
+    let entries = entries(&doc);
     let mut legacy = Document {
         entrypoint: doc.entrypoint,
         implies: doc.implies,
@@ -249,6 +440,7 @@ pub fn parse_project(text: &str) -> Result<ProjectPolicy, PolicyError> {
         legacy,
         guards: canonical_order(guards),
         sinks: canonical_order(sinks),
+        entries,
     };
     policy.version = ContentDigest::policy(&policy);
     Ok(policy)

@@ -62,6 +62,8 @@ impl ImportEligibility {
 pub struct Call {
     pub start: u32,
     pub site: SiteKey,
+    /// The last name of the callee as written, if it has one. Discovery only.
+    pub name: Option<String>,
     /// A constructor is always an opaque call, even for an imported name.
     pub construction: bool,
     /// Only statically resolved imports and local functions. No synthetic IR operands.
@@ -69,6 +71,12 @@ pub struct Call {
     /// A statically named import behind optional chaining. Discovery only:
     /// never a resolved callee or a source of policy facts.
     pub optional_import: Option<Callee>,
+    /// A method of a built-in container on a `const` that starts as `new Map()` or
+    /// the like, so the call is no call of a policy sink. Discovery only.
+    pub builtin_receiver: bool,
+    /// The file may have replaced what `resolved` or `optional_import` names, so the
+    /// call can still be a policy sink. Discovery only: no verdict reads it.
+    pub unproven_target: bool,
     /// Follows the call through reclassification, even for shared offsets.
     pub import_eligibility: ImportEligibility,
 }

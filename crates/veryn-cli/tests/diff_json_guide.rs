@@ -487,6 +487,11 @@ fn check(guide: &str) -> Result<(), String> {
     let body = paragraphs(guide, "Completeness").join(" ");
     let reasons = between(&body, "JSON lists the reasons under `", "`")?;
     let text = paragraphs(guide, "JSON").join(" ");
+    if !text.contains(
+        "For a `changed` entry, `attention` is true only for `Unknown` to `StaticCandidate`.",
+    ) {
+        return Err("changed attention rule".into());
+    }
     ordering(guide, &text)?;
     for run in comparisons() {
         fields(&text, reasons, &run.doc)?;
@@ -646,6 +651,13 @@ fn diff_json_rejects_drift() {
             assert!(error.contains(why), "{why}: {error}");
         }
     };
+    reject(
+        guide.replace(
+            "true only for `Unknown` to `StaticCandidate`",
+            "always false",
+        ),
+        "changed attention rule",
+    );
     let list = between(&guide, "the summary prints them:\n\n", "\n\n").unwrap();
     for changed in hidden(list) {
         reject(guide.replace(list, &changed), "reason");

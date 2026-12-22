@@ -308,6 +308,7 @@ fn identical_offsets_and_discovery_metadata_do_not_establish_the_import_origin()
         assert_eq!(bad.lookup, None);
         let mut expected = good.call;
         expected.import_eligibility = UnprovenBinding;
+        expected.unproven_target = true;
         assert_eq!(bad.call, expected);
     }
 }

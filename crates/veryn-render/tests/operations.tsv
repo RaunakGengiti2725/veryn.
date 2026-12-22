@@ -1,0 +1,64 @@
+base	head	color	word
+EstablishedUnderModel	EstablishedUnderModel	green	Established
+EstablishedUnderModel	StaticCandidate	red	Lost
+EstablishedUnderModel	Unknown	amber	No longer established
+EstablishedUnderModel	BoundedCheckCompleted	amber	No longer established
+EstablishedUnderModel	Conflict	amber	No longer established
+EstablishedUnderModel	(operation absent)	amber	Removed
+EstablishedUnderModel	(state null or missing)	amber	No longer established
+EstablishedUnderModel	SomeNewState	amber	No longer established
+StaticCandidate	EstablishedUnderModel	green	Established
+StaticCandidate	StaticCandidate	amber	Finding
+StaticCandidate	Unknown	amber	Newly unknown
+StaticCandidate	BoundedCheckCompleted	gray	Not established
+StaticCandidate	Conflict	gray	Not established
+StaticCandidate	(operation absent)	amber	Removed
+StaticCandidate	(state null or missing)	gray	Not checked
+StaticCandidate	SomeNewState	gray	Not checked
+Unknown	EstablishedUnderModel	green	Established
+Unknown	StaticCandidate	amber	Finding
+Unknown	Unknown	gray	Unknown
+Unknown	BoundedCheckCompleted	gray	Not established
+Unknown	Conflict	gray	Not established
+Unknown	(operation absent)	amber	Removed
+Unknown	(state null or missing)	gray	Not checked
+Unknown	SomeNewState	gray	Not checked
+BoundedCheckCompleted	EstablishedUnderModel	green	Established
+BoundedCheckCompleted	StaticCandidate	amber	Finding
+BoundedCheckCompleted	Unknown	amber	Newly unknown
+BoundedCheckCompleted	BoundedCheckCompleted	gray	Not established
+BoundedCheckCompleted	Conflict	gray	Not established
+BoundedCheckCompleted	(operation absent)	amber	Removed
+BoundedCheckCompleted	(state null or missing)	gray	Not checked
+BoundedCheckCompleted	SomeNewState	gray	Not checked
+Conflict	EstablishedUnderModel	green	Established
+Conflict	StaticCandidate	amber	Finding
+Conflict	Unknown	amber	Newly unknown
+Conflict	BoundedCheckCompleted	gray	Not established
+Conflict	Conflict	gray	Not established
+Conflict	(operation absent)	amber	Removed
+Conflict	(state null or missing)	gray	Not checked
+Conflict	SomeNewState	gray	Not checked
+(operation absent)	EstablishedUnderModel	green	Established
+(operation absent)	StaticCandidate	red	New finding
+(operation absent)	Unknown	amber	Newly unknown
+(operation absent)	BoundedCheckCompleted	amber	Not established
+(operation absent)	Conflict	amber	Not established
+(operation absent)	(state null or missing)	gray	Not checked
+(operation absent)	SomeNewState	gray	Not checked
+(state null or missing)	EstablishedUnderModel	green	Established
+(state null or missing)	StaticCandidate	amber	Finding
+(state null or missing)	Unknown	gray	Unknown
+(state null or missing)	BoundedCheckCompleted	gray	Not established
+(state null or missing)	Conflict	gray	Not established
+(state null or missing)	(operation absent)	amber	Removed
+(state null or missing)	(state null or missing)	gray	Not checked
+(state null or missing)	SomeNewState	gray	Not checked
+SomeNewState	EstablishedUnderModel	green	Established
+SomeNewState	StaticCandidate	amber	Finding
+SomeNewState	Unknown	gray	Unknown
+SomeNewState	BoundedCheckCompleted	gray	Not established
+SomeNewState	Conflict	gray	Not established
+SomeNewState	(operation absent)	amber	Removed
+SomeNewState	(state null or missing)	gray	Not checked
+SomeNewState	SomeNewState	gray	Not checked

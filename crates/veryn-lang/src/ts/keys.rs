@@ -1,4 +1,4 @@
-use super::scope::Bindings;
+use super::scope::{Bindings, Discovery};
 use crate::{
     frontend::Outcome,
     symbols::{Call, Function, Symbols},
@@ -136,6 +136,20 @@ fn name(nodes: &AstNodes<'_>, id: NodeId) -> String {
     parts.join("::")
 }
 
+/// The last name of a callee, also behind `?.`, a cast or a string in brackets.
+fn callee_name(call: AstKind<'_>) -> Option<String> {
+    let callee = match call {
+        AstKind::CallExpression(c) => &c.callee,
+        AstKind::NewExpression(n) => &n.callee,
+        _ => return None,
+    };
+    if let Expression::Identifier(ident) = callee.get_inner_expression() {
+        return Some(ident.name.as_str().to_owned());
+    }
+    let name = callee.get_member_expr()?.static_property_name()?;
+    name.as_str().map(str::to_owned)
+}
+
 pub(super) fn collect(
     path: &RepoPath,
     offset: u32,
@@ -227,6 +241,7 @@ pub(super) fn collect(
         imports,
         calls: Vec::new(),
     };
+    let discovery = Discovery::new(bindings, semantic, has_direct_eval);
     for (call, owner) in calls {
         let (hint, resolved) = match call {
             AstKind::NewExpression(new) => {
@@ -244,8 +259,23 @@ pub(super) fn collect(
             }
             _ => None,
         };
+        let (builtin_receiver, unproven_target) = match call {
+            AstKind::CallExpression(c) => {
+                let target = resolved.as_ref().or(optional_import.as_ref());
+                (
+                    discovery.builtin_receiver(semantic, &c.callee),
+                    target.is_some_and(|t| {
+                        discovery.unproven(bindings, semantic, c.node_id.get(), &c.callee, t)
+                    }),
+                )
+            }
+            _ => (false, false),
+        };
         symbols.calls.push(Call {
+            name: callee_name(call),
             optional_import,
+            builtin_receiver,
+            unproven_target,
             import_eligibility: bindings.import_eligibility(semantic, call, resolved.as_ref()),
             start: call.span().start + offset,
             construction: matches!(call, AstKind::NewExpression(_)),

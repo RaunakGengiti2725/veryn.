@@ -366,6 +366,107 @@ the name in every query. If other code was given the request in between, for exa
 was given `request.user.id`, veryn counts the path as changed, so a second query that
 reads it again is not proved.
 
+## Possible sinks
+
+A policy names a method of an import, such as `db.query`. The same method on another
+value, as in `const client = await db.connect(); client.query(...)`, may be the same
+sensitive call. veryn does not follow that value. So that the report does not read as
+complete, it lists each such call under `coverage.possible_sinks`, with its place and the
+`[[sink]]` entries it may belong to. The file and the run then have
+`enumeration_complete = false`, and `lower_bound` is `true`. Such a call has no
+obligation: it is neither a finding nor a proof. Check it yourself, or write the call as
+the policy names it.
+
+A call is listed when its last name is that of the entry and its target is not known to be
+something else. Known are:
+
+- a function of the same file, if the name has one declaration and is not written
+- a callee that the policy declares as a guard, a loader or a `[[non_guard]]`
+- an import, or one method of it, unless it can be the sink (see below)
+- a method of `Map`, `Set`, `WeakMap`, `WeakSet`, `URL`, `URLSearchParams`, `Headers` or
+  `FormData`, called on a `const` that starts as a new one of these
+
+A type annotation does not count, and neither does a class of the file or `new`. A call on
+an import is listed if it is
+
+- a longer path on the import of the entry, as in `db.pool.query(...)`
+- another export of the module of the entry, as in `pool.query(...)`, or as in
+  `import query from "../db"` and `query(...)`
+- a path with two or more members on another import, as in `app.db.query(...)`
+- the name and method of the entry from another path, such as `../db.js` or `@/db`
+- on TypeScript, a call on a module of which the file writes a member, as in
+  `app.query = db.query`
+
+If you know that such a call is something else, and a policy can name it, declare it as a
+`[[non_guard]]` and leave `pure` at `false`.
+
+On TSX, JavaScript and Python a call of a SQL sink on an unresolved value or on a changed
+import has an Unknown obligation instead and is not listed a second time. An explicit sink
+with an `import` has no obligations in these languages. There every call of it is listed,
+the direct one too. To have it checked, name it with `lang` and `module`.
+
+SARIF has the same list in the run properties, and SARIF and `veryn diff` add the reason
+`possible_sinks`. The text output has one line each, for example
+`possible sink not checked: src/a.ts:6:16 query (sink[0] ../db.db.query)`. The editor hook
+reports `possible_sinks=<count>@<line>:<column>` when you edit the file that has the call,
+and says nothing about such calls in other files. As for an
+unmatched sink entry, a TypeScript project gets the project report also without
+`--coverage`. The key is absent when nothing is listed.
+
+## Policy entries that match no call
+
+A `[[sink]]` entry that matches no call in the analyzed files makes the report
+incomplete: `enumeration_complete` is `false` and `lower_bound` is `true`, even
+when every file was read. Nothing was checked for that entry, so the report
+must not read as a clean, complete run. A `[[guard]]` entry that matches no call
+is listed as well, but it does not change `enumeration_complete`: a missing
+guard cannot hide an obligation, it leaves the obligations of its sinks without
+their check.
+
+Both are listed under `coverage.unmatched_policy_entries` in JSON, under
+`unmatched_policy_entries` in the SARIF run properties, and as one text line
+each, for example
+`policy entry matches no call: sink[0] app.store.remove (no_site)`.
+
+`sink[0]` is the first `[[sink]]` table of the file and `guard[0]` the first
+`[[guard]]` table; each kind is counted on its own, from zero. The callee is
+written as `import.name`, `import.name.method`, or `lang:module.name` for a
+language callee. A call that veryn. resolves counts only for the entry it was
+matched to. If one module is named from two folder depths, each spelling is its
+own entry, and one that no file uses is listed. The reason is `no_site`, or
+`ambiguous` when only calls that veryn. could not resolve might belong to the
+entry and each of them fits another entry as well: of such a call only the last
+name is known, so neither entry counts as matched. A language callee can only
+belong to calls in files of its language. The key is absent when every
+entry matched.
+
+Without `--coverage`, a project with only TypeScript files normally gets the
+deep report, which has no place for this list. If a sink entry is unmatched,
+`veryn analyze` writes the project report instead, in JSON and in SARIF, because
+the deep report would look clean. A tool that reads the deep report must expect
+this. When every sink entry matches, the output format does not change.
+
+SARIF and `veryn diff` add the reason `unmatched_policy_entries` to the
+incomplete run only for a sink entry. `veryn analyze` still exits with status 0
+because it wrote a report; a side of `veryn diff` with such an entry is
+incomplete, so `veryn diff` exits with status 3.
+
+The editor hook speaks on every edit while a sink entry is unmatched, also for a
+file that would be quiet otherwise. Its text says `coverage=partial` and
+`unmatched_policy_sinks=<count>`. To make it quiet again, repair the entry or
+remove it. A file for which the hook has no advisory keeps that answer.
+
+If a file did not parse, veryn. does not see its calls, so an entry can be listed
+although that file has the call. Repair the file first.
+
+An imported guard counts as matched when any call in the analyzed files has its
+last name, even if that call does not resolve to the guard's import.
+
+A language callee of a sink counts as matched by any call with its name in that
+language, even if `module` is wrong. Such a call is not hidden: it is counted in
+`sink_sites` and `unanalyzed_sink_sites`, and its result is Unknown. So look at
+the sink sites that were not analyzed as well as at this list.
+
 ## Errors
 
 veryn reports one policy error at a time. Fix it and run `veryn analyze` again.

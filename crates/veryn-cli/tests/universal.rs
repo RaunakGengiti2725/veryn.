@@ -11,6 +11,9 @@ use veryn_core::{canon::to_compact_document, id::RepoPath, report::project::Proj
 use veryn_store::capture::{self, ProjectOptions};
 use veryn_verify::cold;
 
+#[path = "support/unparsed.rs"]
+mod unparsed;
+
 const MIXED: &str = "../../fixtures/universal/mixed";
 const CP: &str = "../../fixtures/ts/cp01_workspace_family";
 const POLICY: &str = include_str!("../../../fixtures/universal/mixed/policy.toml");
@@ -243,11 +246,18 @@ fn universal_legacy_bytes() {
     );
     for dir in fixtures() {
         assert_eq!(
-            text(&dir, &["--format=json", "--pretty"]),
+            unparsed::deep_report(&dir, &text(&dir, &["--format=json", "--pretty"])),
             fs::read_to_string(dir.join("expected.json")).unwrap()
         );
         let summary = text(&dir, &["--format", "summary"]);
-        assert!(summary.starts_with("veryn. summary v0\n"));
+        // The project summary of the three fixtures holds the deep one as its first part.
+        let name = dir.file_name().unwrap().to_str().unwrap();
+        let head = if unparsed::UNPARSED.contains(&name) {
+            "veryn. project summary v1\nDeep analysis (subtotal)\nveryn. summary v0\n"
+        } else {
+            "veryn. summary v0\n"
+        };
+        assert!(summary.starts_with(head), "{name}");
         assert!(text(&dir, &[]).contains(&summary));
     }
 }

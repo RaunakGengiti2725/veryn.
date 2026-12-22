@@ -1,0 +1,81 @@
+importers_state	importers	imports_unknown	files_skipped	files_imports_not_read	text
+read	0	0	0	0	No importers found
+read	0	0	0	5	No importers found; 5 files with imports not read
+read	0	0	3	0	No importers found; 3 files skipped
+read	0	0	3	5	No importers found; 3 files skipped, 5 files with imports not read
+read	0	4	0	0	No importers found; 4 imports unknown
+read	0	4	0	5	No importers found; 4 imports unknown, 5 files with imports not read
+read	0	4	3	0	No importers found; 4 imports unknown, 3 files skipped
+read	0	4	3	5	No importers found; 4 imports unknown, 3 files skipped, 5 files with imports not read
+read	2	0	0	0	2 files import it
+read	2	0	0	5	at least 2 files import it; 5 files with imports not read
+read	2	0	3	0	at least 2 files import it; 3 files skipped
+read	2	0	3	5	at least 2 files import it; 3 files skipped, 5 files with imports not read
+read	2	4	0	0	at least 2 files import it; 4 imports unknown
+read	2	4	0	5	at least 2 files import it; 4 imports unknown, 5 files with imports not read
+read	2	4	3	0	at least 2 files import it; 4 imports unknown, 3 files skipped
+read	2	4	3	5	at least 2 files import it; 4 imports unknown, 3 files skipped, 5 files with imports not read
+partial	0	0	0	0	Importers not determined
+partial	0	0	0	5	Importers not determined; 5 files with imports not read
+partial	0	0	3	0	Importers not determined; 3 files skipped
+partial	0	0	3	5	Importers not determined; 3 files skipped, 5 files with imports not read
+partial	0	4	0	0	Importers not determined; 4 imports unknown
+partial	0	4	0	5	Importers not determined; 4 imports unknown, 5 files with imports not read
+partial	0	4	3	0	Importers not determined; 4 imports unknown, 3 files skipped
+partial	0	4	3	5	Importers not determined; 4 imports unknown, 3 files skipped, 5 files with imports not read
+partial	2	0	0	0	at least 2 files import it; other importers not determined
+partial	2	0	0	5	at least 2 files import it; other importers not determined; 5 files with imports not read
+partial	2	0	3	0	at least 2 files import it; other importers not determined; 3 files skipped
+partial	2	0	3	5	at least 2 files import it; other importers not determined; 3 files skipped, 5 files with imports not read
+partial	2	4	0	0	at least 2 files import it; other importers not determined; 4 imports unknown
+partial	2	4	0	5	at least 2 files import it; other importers not determined; 4 imports unknown, 5 files with imports not read
+partial	2	4	3	0	at least 2 files import it; other importers not determined; 4 imports unknown, 3 files skipped
+partial	2	4	3	5	at least 2 files import it; other importers not determined; 4 imports unknown, 3 files skipped, 5 files with imports not read
+not_determined	0	0	0	0	Importers not determined
+not_determined	0	0	0	5	Importers not determined; 5 files with imports not read
+not_determined	0	0	3	0	Importers not determined; 3 files skipped
+not_determined	0	0	3	5	Importers not determined; 3 files skipped, 5 files with imports not read
+not_determined	0	4	0	0	Importers not determined; 4 imports unknown
+not_determined	0	4	0	5	Importers not determined; 4 imports unknown, 5 files with imports not read
+not_determined	0	4	3	0	Importers not determined; 4 imports unknown, 3 files skipped
+not_determined	0	4	3	5	Importers not determined; 4 imports unknown, 3 files skipped, 5 files with imports not read
+not_determined	2	0	0	0	at least 2 files import it; other importers not determined
+not_determined	2	0	0	5	at least 2 files import it; other importers not determined; 5 files with imports not read
+not_determined	2	0	3	0	at least 2 files import it; other importers not determined; 3 files skipped
+not_determined	2	0	3	5	at least 2 files import it; other importers not determined; 3 files skipped, 5 files with imports not read
+not_determined	2	4	0	0	at least 2 files import it; other importers not determined; 4 imports unknown
+not_determined	2	4	0	5	at least 2 files import it; other importers not determined; 4 imports unknown, 5 files with imports not read
+not_determined	2	4	3	0	at least 2 files import it; other importers not determined; 4 imports unknown, 3 files skipped
+not_determined	2	4	3	5	at least 2 files import it; other importers not determined; 4 imports unknown, 3 files skipped, 5 files with imports not read
+(missing)	0	0	0	0	Importers not determined
+(missing)	0	0	0	5	Importers not determined; 5 files with imports not read
+(missing)	0	0	3	0	Importers not determined; 3 files skipped
+(missing)	0	0	3	5	Importers not determined; 3 files skipped, 5 files with imports not read
+(missing)	0	4	0	0	Importers not determined; 4 imports unknown
+(missing)	0	4	0	5	Importers not determined; 4 imports unknown, 5 files with imports not read
+(missing)	0	4	3	0	Importers not determined; 4 imports unknown, 3 files skipped
+(missing)	0	4	3	5	Importers not determined; 4 imports unknown, 3 files skipped, 5 files with imports not read
+(missing)	2	0	0	0	at least 2 files import it; other importers not determined
+(missing)	2	0	0	5	at least 2 files import it; other importers not determined; 5 files with imports not read
+(missing)	2	0	3	0	at least 2 files import it; other importers not determined; 3 files skipped
+(missing)	2	0	3	5	at least 2 files import it; other importers not determined; 3 files skipped, 5 files with imports not read
+(missing)	2	4	0	0	at least 2 files import it; other importers not determined; 4 imports unknown
+(missing)	2	4	0	5	at least 2 files import it; other importers not determined; 4 imports unknown, 5 files with imports not read
+(missing)	2	4	3	0	at least 2 files import it; other importers not determined; 4 imports unknown, 3 files skipped
+(missing)	2	4	3	5	at least 2 files import it; other importers not determined; 4 imports unknown, 3 files skipped, 5 files with imports not read
+some_new_word	0	0	0	0	Importers not determined
+some_new_word	0	0	0	5	Importers not determined; 5 files with imports not read
+some_new_word	0	0	3	0	Importers not determined; 3 files skipped
+some_new_word	0	0	3	5	Importers not determined; 3 files skipped, 5 files with imports not read
+some_new_word	0	4	0	0	Importers not determined; 4 imports unknown
+some_new_word	0	4	0	5	Importers not determined; 4 imports unknown, 5 files with imports not read
+some_new_word	0	4	3	0	Importers not determined; 4 imports unknown, 3 files skipped
+some_new_word	0	4	3	5	Importers not determined; 4 imports unknown, 3 files skipped, 5 files with imports not read
+some_new_word	2	0	0	0	at least 2 files import it; other importers not determined
+some_new_word	2	0	0	5	at least 2 files import it; other importers not determined; 5 files with imports not read
+some_new_word	2	0	3	0	at least 2 files import it; other importers not determined; 3 files skipped
+some_new_word	2	0	3	5	at least 2 files import it; other importers not determined; 3 files skipped, 5 files with imports not read
+some_new_word	2	4	0	0	at least 2 files import it; other importers not determined; 4 imports unknown
+some_new_word	2	4	0	5	at least 2 files import it; other importers not determined; 4 imports unknown, 5 files with imports not read
+some_new_word	2	4	3	0	at least 2 files import it; other importers not determined; 4 imports unknown, 3 files skipped
+some_new_word	2	4	3	5	at least 2 files import it; other importers not determined; 4 imports unknown, 3 files skipped, 5 files with imports not read
