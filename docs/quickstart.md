@@ -24,7 +24,7 @@ Generate a draft policy for your project directory:
 veryn init <dir>
 ```
 
-Every proposal in `policy.draft.toml` is `UNCONFIRMED`. init chooses the proposals from call names. It never chooses the `kind` of a guard: every guard says `kind = "EDIT"` with the facts init saw in its definition, and `veryn analyze` refuses a `policy.toml` in which an uncommented guard still says `kind = "EDIT"`; replace each one with `throws`, `async_throws`, `returns_bool`, `async_returns_bool` or `returns_checked`. Review the draft carefully and save the reviewed result as `policy.toml`. `veryn analyze` reads only `policy.toml` and never reads `policy.draft.toml`. See [init.md](init.md) for details on the draft format and review steps.
+Every proposal in `policy.draft.toml` is `UNCONFIRMED`. init chooses the proposals from call names. It never chooses the `kind` of a guard: every guard says `kind = "EDIT"` with the facts init saw in its definition, and `veryn analyze` refuses a `policy.toml` in which an uncommented guard still says `kind = "EDIT"`; replace each one with `throws`, `async_throws`, `returns_bool`, `async_returns_bool` or `returns_checked`. In this version a `returns_checked` guard gives no proof; see [limits.md](limits.md). Review the draft carefully and save the reviewed result as `policy.toml`. `veryn analyze` reads only `policy.toml` and never reads `policy.draft.toml`. See [init.md](init.md) for details on the draft format and review steps.
 
 ## 3. Analyze
 

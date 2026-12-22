@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.0.0"
+version = "1.0.0-preview.1"
 edition = "2024"
 # Declared minimum supported Rust version. Verified separately from the pinned
 # development toolchain in rust-toolchain.toml (IMPLEMENTATION_PLAN.md §1.2, U16).

@@ -7,7 +7,7 @@ It does not fail the job on findings: veryn analyze exits 0 whenever the analysi
 
 | Input | Value |
 | --- | --- |
-| `version` | Required release tag, such as `v0.1.0`. Start with an ASCII letter or digit. Use only those characters and `.`, `_` or `-`. `latest` is not allowed. |
+| `version` | Required release tag, such as `v1.0.0-preview.1`. Start with an ASCII letter or digit. Use only those characters and `.`, `_` or `-`. `latest` is not allowed. |
 | `path` | Project directory. Defaults to `.`. |
 | `format` | `gcc` (default), `json` or `summary`. |
 | `repository` | Release source. Defaults to `RaunakGengiti2725/veryn.`. Use only a repository you trust to supply executable code. |
@@ -56,7 +56,7 @@ jobs:
           persist-credentials: false
       - uses: RaunakGengiti2725/veryn./action/comment@<commit-sha>
         with:
-          version: <release-tag>
+          version: v1.0.0-preview.1
           pr: ${{ github.event.pull_request.number }}
           base: base
           head: head

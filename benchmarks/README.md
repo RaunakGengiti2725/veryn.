@@ -289,7 +289,7 @@ deep `no`: the directory has no policy, so only discovery and syntax ran.
 
 ## Limits
 
-The S1 and S2 false-pass counts of 0 apply to the published corpora; one false `EstablishedUnderModel` is known outside them at this commit when a write through a value read back from an object field fails to invalidate the stored object, and its fix is pending. The Python lane's S1 counts are as measured on this commit, and Python scenario expectations and Python name-resolution work were still being merged.
+The S1 and S2 false-pass counts of 0 apply to the published corpora only. False `EstablishedUnderModel` results are known outside them. Known limits and assumptions are listed in [docs/limits.md](../docs/limits.md). The Python lane's S1 counts are as measured on this commit, and Python scenario expectations and Python name-resolution work were still being merged.
 
 veryn checks only the behavior its model covers. It can miss defects outside the policy or changes that preserve a faulty baseline. An `Unknown` leaves the question open.
 

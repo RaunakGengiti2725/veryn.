@@ -170,3 +170,72 @@ dependency versions, not identical binary bytes across hosts.
         assert!(!doc.to_ascii_lowercase().contains(claim));
     }
 }
+
+#[test]
+fn preview_tag_matches_the_binary_and_only_stages_release_archives() {
+    let text = workflow();
+    let tag = format!("v{}", env!("CARGO_PKG_VERSION"));
+    assert_eq!(tag, "v1.0.0-preview.1");
+    for (manifest, guide) in [
+        ("action/action.yml", "docs/ci.md"),
+        ("action/comment/action.yml", "action/README.md"),
+    ] {
+        assert!(read(guide).contains(&format!("          version: {tag}\n")));
+        assert!(read(manifest).contains(&format!("description: Release tag, such as {tag}.")));
+    }
+    assert_eq!(text.matches("RELEASE_TAG:").count(), 1);
+    assert!(text.contains(&format!("\n  RELEASE_TAG: {tag}\n")));
+    let (_, publish) = text.split_once("\n  publish:\n").unwrap();
+    assert!(publish.contains("\n    needs: smoke\n"));
+    assert!(publish.contains(r#"[[ "$GITHUB_REF_NAME" == "$RELEASE_TAG" ]] || exit 1"#));
+    assert!(publish.contains(r#"files+=("$dir/$archive" "$dir/$archive.sha256")"#));
+    assert_eq!(text.matches("gh release ").count(), 1);
+    assert!(!text.contains("npm publish"));
+    assert!(!text.contains("brew "));
+    assert!(text.contains("  npm-pack:\n    if: github.ref_type != 'tag'\n"));
+}
+
+#[test]
+fn fresh_runners_smoke_every_download_before_drafting() {
+    let text = workflow();
+    let smoke = text
+        .split_once("\n  smoke:\n")
+        .unwrap()
+        .1
+        .split_once("\n  npm-pack:\n")
+        .unwrap()
+        .0;
+    assert!(smoke.starts_with("    needs: build\n"));
+    assert!(!smoke.contains("continue-on-error"));
+    assert!(!smoke.contains("if:"));
+    assert!(!smoke.contains("cargo "));
+    let mut checked = smoke
+        .lines()
+        .filter_map(|line| line.strip_prefix("            target: "))
+        .collect::<Vec<_>>();
+    checked.sort_unstable();
+    let mut expected = TARGETS;
+    expected.sort_unstable();
+    assert_eq!(checked, expected);
+
+    let mut remaining = smoke;
+    for step in [
+        "actions/download-artifact@",
+        "name: veryn-${{ matrix.target }}",
+        "set -euo pipefail",
+        r#"archive="veryn-$RELEASE_TAG-$TARGET.tar.gz""#,
+        r#"cmp - "$archive.sha256""#,
+        r#"tar -xzf "$archive" -C "$clean""#,
+        r#"cd "$clean""#,
+        "*) exit 1 ;;",
+        "version=$(./veryn --version)",
+        r#"[[ "$version" == "veryn ${RELEASE_TAG#v}" ]] || exit 1"#,
+        r#"./veryn analyze "$fixture" --format json --pretty --threads 1 > actual.json"#,
+        r#"cmp "$fixture/expected.json" actual.json"#,
+    ] {
+        remaining = remaining
+            .split_once(step)
+            .unwrap_or_else(|| panic!("missing {step}"))
+            .1;
+    }
+}

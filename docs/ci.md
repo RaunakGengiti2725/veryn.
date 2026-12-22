@@ -23,7 +23,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - uses: RaunakGengiti2725/veryn./action@<commit-sha>
         with:
-          version: v0.1.0
+          version: v1.0.0-preview.1
           path: .
           format: gcc
 ```
