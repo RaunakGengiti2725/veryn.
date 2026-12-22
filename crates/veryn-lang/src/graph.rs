@@ -20,6 +20,7 @@ mod python;
 mod rust;
 mod script;
 mod symbols;
+mod workspace;
 
 use crate::{
     frontend,
