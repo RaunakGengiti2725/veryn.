@@ -41,7 +41,8 @@ pub(crate) fn shared_declared_async(bodies: &[veryn_lang::shared::lower::Body]) 
         .collect()
 }
 
-/// Summaries for the calls of one file on the shared route.
+/// Summaries for the calls of one Python file. Only a function that is known not to be
+/// declared async starts at the call.
 pub(crate) fn summarize_file(
     input: &BindingInput<'_>,
     declared_async: &DeclaredAsync,
@@ -49,7 +50,15 @@ pub(crate) fn summarize_file(
     max_scc_iters: u32,
 ) -> Summaries {
     let functions: Vec<&FunctionIr> = input.functions.values().filter_map(|f| f.ir).collect();
-    summarize(&functions, declared_async, policy, max_scc_iters)
+    let mut summaries = summarize(&functions, declared_async, policy, max_scc_iters);
+    let starts = functions.iter().map(|function| function.key());
+    summaries.set_starts_at_call(
+        starts
+            .filter(|key| declared_async.get(*key) == Some(&false))
+            .cloned()
+            .collect(),
+    );
+    summaries
 }
 
 /// Whether calling an eligible helper runs its whole body during the call,
@@ -108,26 +117,60 @@ pub(crate) fn summarize(
     let mut summaries = inert_only(functions);
     summaries.set_gives_extra(gives_extra(functions, policy));
     summaries.set_raises_nothing(raises_nothing(&nodes, &by_key));
-    for component in callgraph::components(&nodes, &edges) {
-        if callgraph::is_recursive(&component, &edges) {
+    summaries.set_uses_no_objects(uses_no_objects(functions, policy));
+    let mut strict = summaries.clone();
+    strict.set_leaves_out_changed();
+    let components = callgraph::components(&nodes, &edges);
+    let recursive = |component: &[SemanticKey]| callgraph::is_recursive(component, &edges);
+    let fill = |summaries: &mut Summaries| {
+        summarize_components(
+            summaries,
+            &components,
+            &recursive,
+            &by_key,
+            declared_async,
+            policy,
+            max_scc_iters,
+        );
+    };
+    fill(&mut summaries);
+    // A helper may establish less without some checks, and it may give more away.
+    if !summaries.is_empty() {
+        fill(&mut strict);
+        summaries.set_strict(strict);
+    }
+    summaries
+}
+
+/// Adds the summary of every helper to `summaries`, callees first.
+fn summarize_components(
+    summaries: &mut Summaries,
+    components: &[Vec<SemanticKey>],
+    recursive: &dyn Fn(&[SemanticKey]) -> bool,
+    by_key: &BTreeMap<&SemanticKey, &FunctionIr>,
+    declared_async: &DeclaredAsync,
+    policy: &Policy,
+    max_scc_iters: u32,
+) {
+    for component in components {
+        if recursive(component) {
             let members: Vec<&FunctionIr> = component.iter().map(|key| by_key[key]).collect();
-            for summary in scc::fixpoint(&members, policy, &summaries, max_scc_iters) {
+            for summary in scc::fixpoint(&members, policy, summaries, max_scc_iters) {
                 summaries.insert(Callee::Local(summary.key.clone()), summary);
             }
             continue;
         }
         for key in component {
-            let mut summary = summarize_one(by_key[&key], policy, &summaries);
+            let mut summary = summarize_one(by_key[key], policy, summaries);
             // Set before any caller is summarized, so callers compose with it.
             // Only eligible helpers reach this point; the flag never makes a
             // callee eligible, and an Unknown summary keeps no flag.
             if !summary.is_unknown() {
-                summary.runs_to_completion = runs_to_completion(declared_async.get(&key));
+                summary.runs_to_completion = runs_to_completion(declared_async.get(key));
             }
-            summaries.insert(Callee::Local(key), scc::publish(summary));
+            summaries.insert(Callee::Local(key.clone()), scc::publish(summary));
         }
     }
-    summaries
 }
 
 /// The helpers that some call in `functions` gives a spread argument. A summary names the
@@ -245,6 +288,77 @@ fn body_raises_nothing(function: &FunctionIr, quiet: &BTreeSet<SemanticKey>) -> 
             Instr::Await { .. } | Instr::Unsupported { .. } => false,
         })
     })
+}
+
+/// See [`Summaries::uses_objects`]. A list of what is allowed. A function joins only after
+/// every function of the file that it names, so a recursive one never does.
+fn uses_no_objects(functions: &[&FunctionIr], policy: &Policy) -> BTreeSet<SemanticKey> {
+    let model = CallModel::new(policy);
+    let mut found: BTreeSet<SemanticKey> = BTreeSet::new();
+    let once = |key: &SemanticKey| functions.iter().filter(|f| f.key() == key).count() == 1;
+    loop {
+        let known = found.len();
+        for function in functions {
+            // To fill an object that the body itself makes is no access to another one.
+            let is_new = |operand: &Operand| {
+                let Operand::Local(local) = operand else {
+                    return false;
+                };
+                let instrs = function.blocks().iter().flat_map(|block| block.instrs());
+                !function.params().contains(local)
+                    && instrs
+                        .filter(|instr| instr.dst() == Some(*local))
+                        .all(|instr| {
+                            matches!(
+                                instr,
+                                Instr::Alloc {
+                                    kind: AllocKind::Object | AllocKind::Array(_),
+                                    ..
+                                }
+                            )
+                        })
+            };
+            let passes = |instr: &Instr| match instr {
+                Instr::FieldWrite { obj, .. } if is_new(obj) => true,
+                Instr::Assign { .. }
+                | Instr::Await { .. }
+                | Instr::IsNullish { .. }
+                | Instr::Alloc {
+                    kind: AllocKind::Object | AllocKind::Array(_),
+                    ..
+                }
+                | Instr::Unsupported {
+                    reason: UnsupportedReason::Operator | UnsupportedReason::CapturedRead,
+                    ..
+                } => true,
+                Instr::Alloc {
+                    kind: AllocKind::Closure { func, .. },
+                    ..
+                } => found.contains(func),
+                Instr::Call {
+                    callee: Callee::Local(key),
+                    ..
+                } => found.contains(key),
+                Instr::Call { callee, args, .. } => !(0..args.len())
+                    .any(|index| vn::CallModel::checks_argument(&model, callee, index)),
+                Instr::FieldRead { .. } | Instr::FieldWrite { .. } | Instr::Unsupported { .. } => {
+                    false
+                }
+            };
+            if !found.contains(function.key())
+                && once(function.key())
+                && function.blocks().iter().all(|block| {
+                    !matches!(block.terminator(), Terminator::Unknown(_))
+                        && block.instrs().iter().all(passes)
+                })
+            {
+                found.insert(function.key().clone());
+            }
+        }
+        if found.len() == known {
+            return found;
+        }
+    }
 }
 
 /// A helper is a candidate only when it has complete IR and is not a

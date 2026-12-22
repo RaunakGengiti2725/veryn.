@@ -4,6 +4,7 @@
 //! gift that is proved, so the gift alone decides. All sources are inert synthetic text.
 
 use veryn_core::{
+    evidence::UnknownCause,
     id::RepoPath,
     snapshot::{
         CapturedPath, PolicySource, ProjectEntry, ProjectSnapshot, SourceFile, project::route_for,
@@ -214,6 +215,34 @@ fn harm(setup: &str, read: &str, gift: &str) {
     unknown(setup, read, gift);
 }
 
+/// The price of the rule that a check answers for the object as it is when the check runs:
+/// other code may have changed the object before, so the program is a proof but for that.
+#[track_caller]
+fn priced(setup: &str, read: &str, between: &str) {
+    let lines = program(setup, read, between);
+    let context = TaskState::Unknown(vec![UnknownCause::ContextUnsupported]);
+    assert_eq!(state("src/a.ts", &lines), context, "{lines}");
+}
+
+/// [`harm`] for a program that does `before` between the setup and the check, where it may
+/// change the object that is checked. Without the gift that is [`priced`]. The gift has a
+/// cause of its own, so its row does not rest on the price. After the write all of it is
+/// harmless.
+#[track_caller]
+fn harm_behind(setup: &str, before: &str, read: &str, gift: &str) {
+    let first = format!("{setup}{before}");
+    priced(&first, read, "");
+    let lines = program(&first, read, gift);
+    let cause = match gift {
+        "await 0;" => UnknownCause::DynamicCall,
+        _ => UnknownCause::OpaqueCall,
+    };
+    let given = TaskState::Unknown(vec![cause]);
+    assert_eq!(state("src/a.ts", &lines), given, "{lines}");
+    let late = format!("{}\n{before}{gift}", program(setup, read, ""));
+    assert_eq!(state("src/a.ts", &late), PROOF, "{late}");
+}
+
 #[test]
 fn stored_object_given_after_the_check() {
     for (holder, read) in [
@@ -290,21 +319,34 @@ fn gift_in_a_branch_a_loop_a_block_or_a_helper() {
 /// Other code keeps what it got, and may change it at any later call.
 #[test]
 fn stored_object_given_before_the_check() {
-    for setup in [
-        format!("{LOADED}{BOX}track(out);\n"),
-        format!("{LOADED}track(out);\n{BOX}"),
-        format!("{LOADED}{BOX}if (k) {{ track(out); }}\n"),
+    let setup = format!("{LOADED}{BOX}");
+    for given in [
+        "track(out);\n",
+        "if (k) { track(out); }\n",
+        "track(out);\nif (k) { calc(1); }\n",
+        "if (k) { calc(1); } else { track(out); }\n",
     ] {
-        harm(&setup, "box.o", "track(1);");
-        harm(&setup, "box.o", "await 0;");
+        harm_behind(&setup, given, "box.o", "track(1);");
+        harm_behind(&setup, given, "box.o", "await 0;");
+        // The same program that gives nothing away.
+        let twin = format!("{setup}{}", given.replace("track(out)", "track(2)"));
+        proof(&twin, "box.o", "track(1);");
+        proof(&twin, "box.o", "await 0;");
     }
+    // Given before it is stored. After the write there is no box yet, so `out` is read.
+    let first = format!("{LOADED}track(out);\n{BOX}");
+    priced(&first, "box.o", "");
+    unknown(&first, "box.o", "track(1);");
+    unknown(&first, "box.o", "await 0;");
+    let late = format!("{}\ntrack(out);\n{BOX}", program(LOADED, "out", ""));
+    assert_eq!(state("src/a.ts", &late), PROOF, "{late}");
 }
 
 /// Only the failure of the block reaches the check.
 #[test]
 fn stored_object_given_in_a_block_that_failed() {
-    let setup = format!("{LOADED}{BOX}try {{ track(out); return; }} catch (e) {{ }}\n");
-    harm(&setup, "box.o", "track(1);");
+    let given = "try { track(out); return; } catch (e) { }\n";
+    harm_behind(&format!("{LOADED}{BOX}"), given, "box.o", "track(1);");
 }
 
 #[test]
@@ -437,8 +479,14 @@ fn result_of_a_modeled_call_or_a_caught_value_given() {
     ] {
         harm(&setup, "box.o", gift);
     }
-    let caught = "let s = 1;\ntry { raise(out); } catch (e) { s = e; }\ntrack(s);\n";
-    harm(&format!("{setup}{caught}"), "box.o", "track(1);");
+    let caught = "let s = 1;\ntry { raise(out); } catch (e) { s = e; }\n";
+    harm(&format!("{setup}{caught}"), "box.o", "track(s);");
+    harm_behind(
+        &setup,
+        &format!("{caught}track(s);\n"),
+        "box.o",
+        "track(1);",
+    );
 }
 
 /// A closure of this function that is called here hands out what it captured.
@@ -479,7 +527,9 @@ fn proofs_that_have_to_stay() {
     let neighbour = format!("{TWO}const box = {{ o: out, p: other }};\n");
     proof(&neighbour, "box.o", "track(other);");
     // Given before the check, and nothing runs between the check and the write.
-    proof(&format!("{setup}track(out);\n"), "box.o", "");
+    priced(&format!("{setup}track(out);\n"), "box.o", "");
+    let late = format!("{}\ntrack(out);", program(&setup, "box.o", ""));
+    assert_eq!(state("src/a.ts", &late), PROOF, "{late}");
 }
 
 /// A write under a computed name changes `o`. Its key came from unknown code, but nothing
@@ -515,15 +565,22 @@ fn result_of_unknown_code_stored_in_the_caller() {
     for store in ["row.owner = out;\n", "if (k) { row.owner = out; }\n"] {
         let own = "const o = { id: 5 };\n";
         for gift in ["track(1);", "track(o);", "track(out);"] {
-            let setup = format!("const out = current();\n{store}{own}");
-            harm(&setup, "row.owner", gift);
+            let made = format!("const out = current();\n{own}");
+            harm_behind(&made, store, "row.owner", gift);
         }
+        // The undeclared parts differ only in who else may hold the object.
         for call in ["track(1);", "track(o);"] {
-            proof(&format!("{LOADED}{store}{own}"), "row.owner", call);
+            priced(&format!("{LOADED}{store}{own}"), "row.owner", call);
+            let made = format!("{LOADED}{own}");
+            let late = format!("{}\n{store}", program(&made, "row.owner", call));
+            assert_eq!(state("src/a.ts", &late), PROOF, "{late}");
         }
     }
-    let beside = "const out = current();\nrow.other = out;\n";
-    proof(beside, "row.owner", "track(1);");
+    let beside = "const out = current();\n";
+    let store = "row.other = out;\n";
+    priced(&format!("{beside}{store}"), "row.owner", "track(1);");
+    let late = format!("{}\n{store}", program(beside, "row.owner", "track(1);"));
+    assert_eq!(state("src/a.ts", &late), PROOF, "{late}");
 }
 
 /// A method gets the object it is called on.
@@ -542,8 +599,8 @@ fn stored_in_an_own_object_that_is_read_from_another_one() {
     let setup = format!("{TWO}const box = {{ a: {{}} }};\nbox.a.o = out;\n");
     proof(&setup, "box.a.o", "track(1);");
     harm(&setup, "box.a.o", "track(out);");
-    let given = format!("{TWO}{BOX}const g = {{ a: {{}} }};\ntrack(g);\ng.a.o = out;\n");
-    harm(&given, "box.o", "track(1);");
+    let made = format!("{TWO}{BOX}const g = {{ a: {{}} }};\n");
+    harm_behind(&made, "track(g);\ng.a.o = out;\n", "box.o", "track(1);");
 }
 
 /// The policy says what these calls do with an argument, not with what is in a new object.
@@ -648,17 +705,22 @@ fn key_of_a_computed_read() {
 /// The same object is the key of a read on one path, and is really put there on the other.
 #[test]
 fn key_of_a_computed_read_that_is_also_stored() {
-    let setup = format!("{LOADED}{BOX}const b1 = {{}};\nif (k) {{ b1[out]; return; }}\n");
-    harm(&format!("{setup}b1[v] = out;\n"), "box.o", "track(b1);");
+    let setup = format!("{LOADED}{BOX}const b1 = {{}};\n");
+    let left = "if (k) { b1[out]; return; }\n";
+    for store in ["b1[v] = out;\n", "b1.p = out;\n"] {
+        harm_behind(&setup, &format!("{left}{store}"), "box.o", "track(b1);");
+    }
+    // The store alone is no change of the object that is checked.
     harm(&format!("{setup}b1.p = out;\n"), "box.o", "track(b1);");
+    harm(&setup, "box.o", "b1.p = out;\ntrack(b1);");
 }
 
 /// Unknown code returned `r`, and this function puts the object into it.
 #[test]
 fn put_into_a_result_of_unknown_code() {
     for made in ["current()", "await find(2)", "v"] {
-        let setup = format!("{LOADED}{BOX}const r = {made};\nr[k] = out;\n");
-        harm(&setup, "box.o", "track(r);");
+        let setup = format!("{LOADED}{BOX}const r = {made};\n");
+        harm_behind(&setup, "r[k] = out;\n", "box.o", "track(r);");
     }
 }
 
@@ -744,8 +806,16 @@ fn store_on_one_path_or_in_a_block_that_failed() {
         "const b3 = { ...b1, p: out };\nb1.q = b3;\n",
         "const l = [];\nl.push(out);\nb1.q = l;\n",
     ] {
-        let setup = format!("{LOADED}{BOX}const b1 = {{}};\n{store}");
-        harm(&setup, "box.o", "track(b1);");
+        let setup = format!("{LOADED}{BOX}const b1 = {{}};\n");
+        // A computed store, a spread and a method may change any object.
+        if ["b1[v]", "...b1", "l.push"]
+            .iter()
+            .any(|of| store.contains(of))
+        {
+            harm_behind(&setup, store, "box.o", "track(b1);");
+        } else {
+            harm(&format!("{setup}{store}"), "box.o", "track(b1);");
+        }
     }
 }
 
@@ -758,8 +828,13 @@ fn same_store_by_two_instructions() {
         "if (k) { b1.p = out; } else { b1.p = out; return; }\n",
         "if (k) { b1[v] = out; return; }\nb1[v] = out;\n",
     ] {
-        let setup = format!("{LOADED}{BOX}const b1 = {{}};\n{store}");
-        harm(&setup, "box.o", "track(b1);");
+        let setup = format!("{LOADED}{BOX}const b1 = {{}};\n");
+        // A computed store may change any object.
+        if store.contains("b1[v]") {
+            harm_behind(&setup, store, "box.o", "track(b1);");
+        } else {
+            harm(&format!("{setup}{store}"), "box.o", "track(b1);");
+        }
     }
 }
 
@@ -792,8 +867,9 @@ fn store_between_two_awaits() {
 /// a computed write puts into an object is not told apart from its name.
 #[test]
 fn object_as_the_name_of_a_computed_write() {
-    let setup = format!("{LOADED}{BOX}const b1 = {{}};\nb1[out] = 1;\n");
-    harm(&setup, "box.o", "track(b1);");
+    let setup = format!("{LOADED}{BOX}const b1 = {{}};\n");
+    harm_behind(&setup, "b1[out] = 1;\n", "box.o", "track(b1);");
+    harm(&setup, "box.o", "b1[out] = 1;\ntrack(b1);");
 }
 
 /// The id of a part changes with the object that it was read from. Not a proof in either
@@ -830,7 +906,7 @@ fn by_id(setup: &str, read: &str, between: &str) -> String {
 
 /// Values that a pattern or a spread takes out of something else. The construct puts nothing
 /// into the parameters, although such a value may be one of them.
-const TAKEN_OUT: [&str; 9] = [
+const TAKEN_OUT: [&str; 8] = [
     "const [x, y] = await current();",
     "let [x] = await current();",
     "const [, y] = await current();",
@@ -839,8 +915,25 @@ const TAKEN_OUT: [&str; 9] = [
     "const [x, y] = current();",
     "const [x] = await current(); const [y] = await current();",
     "const b = await current(); const x = { ...b };",
-    "const b = await current(); const x = \"p\" in b;",
 ];
+
+/// The price: `in` is a construct like a call for the analysis, so the object of unknown code
+/// that is asked counts as given away. A row of the caller may be that object.
+#[test]
+fn name_that_is_asked_for_in_an_object_of_unknown_code() {
+    let write = "await run(\"UPDATE inv SET total = $1 WHERE id = $2\", [1, out.id]);";
+    let read = "const out = v.inv;\nawait waitMay(user, out);";
+    let context = TaskState::Unknown(vec![UnknownCause::ContextUnsupported]);
+    let load = "const b = await current();";
+    let asked = format!("{load} const x = \"p\" in b;\n{read}\n{write}");
+    assert_eq!(state("src/a.ts", &asked), context, "{asked}");
+    for lines in [
+        format!("{load}\n{read}\n{write}"),
+        format!("{load}\n{read}\n{write}\nconst x = \"p\" in b;"),
+    ] {
+        assert_eq!(state("src/a.ts", &lines), PROOF, "{lines}");
+    }
+}
 
 #[test]
 fn value_taken_out_of_something_else() {
@@ -909,7 +1002,6 @@ fn link_after_the_write() {
         "v.send(o);",
         "return v.send(o);",
         "await v.send(o);",
-        "v.code(1).send(o);",
         "v.send(o.id);",
         "track(v, o);",
         "track(user, o);",
@@ -919,6 +1011,14 @@ fn link_after_the_write() {
     for lines in rows {
         assert_eq!(state("src/a.ts", &lines), PROOF, "{lines}");
     }
+    // The price: `v.code(1)` is an object of unknown code, and here it is given what the caller
+    // may hold. Without the first gift it stays a proof.
+    let late = "v.code(1).send(o);";
+    let context = TaskState::Unknown(vec![UnknownCause::ContextUnsupported]);
+    let given = format!("{}\n{late}", by_id(own, "row.part", "track(o);"));
+    assert_eq!(state("src/a.ts", &given), context, "{given}");
+    let lines = format!("{}\n{late}", by_id(own, "row.part", ""));
+    assert_eq!(state("src/a.ts", &lines), PROOF, "{lines}");
 }
 
 /// What an unknown call without an argument returned is in no table. A later call does not
@@ -1013,8 +1113,9 @@ fn store_by_a_function_of_this_file() {
         "await fillLater(b1, out);\n",
         "fillLater(b1, out);\n",
     ] {
-        let setup = format!("{LOADED}{BOX}const b1 = {{}};\n{store}");
-        harm(&setup, "box.o", "track(b1);");
+        // The helper was given the object that is checked.
+        let setup = format!("{LOADED}{BOX}const b1 = {{}};\n");
+        harm_behind(&setup, store, "box.o", "track(b1);");
     }
     let made = "const b1 = {};\nconst f = () => { b1.p = out; };\n";
     let setup = format!("{LOADED}{BOX}{made}");

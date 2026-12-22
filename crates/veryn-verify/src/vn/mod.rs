@@ -121,6 +121,7 @@ use veryn_core::ir::{
 
 pub use cfg::Cfg;
 pub(crate) use cfg::instr_reads;
+use cfg::terminator_reads;
 
 /// A value of one function. A runtime handle, never an identity (I3).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -246,6 +247,12 @@ pub trait CallModel {
         false
     }
 
+    /// Whether the policy as written declares this call as a loader, also where the analysis
+    /// of this language does not use the declaration.
+    fn is_declared_load(&self, _callee: &Callee) -> bool {
+        false
+    }
+
     /// Whether the result is known to be no object that the call was given and no part of
     /// one, so that awaiting it or looping over it runs no code of such an object.
     fn returns_own(&self, _callee: &Callee, _args: &[Operand]) -> bool {
@@ -276,6 +283,41 @@ pub trait CallModel {
     /// See [`crate::interproc::Summaries::constructor_writes`].
     fn constructor_writes(&self, _name: &str) -> OwnWrites {
         OwnWrites::unknown()
+    }
+
+    /// Whether changes of a value before a check are followed, see
+    /// [`crate::interproc::Summaries::strict`]. Without it nothing here differs.
+    fn leaves_out_changed(&self) -> bool {
+        false
+    }
+
+    /// Whether the call is a check that is about its own result, so it may return an object
+    /// that it was given.
+    fn returns_checked(&self, _callee: &Callee) -> bool {
+        false
+    }
+
+    /// Whether the policy names this argument as what a check or a write is about. A check
+    /// that only compares two values does not count.
+    fn checks_argument(&self, _callee: &Callee, _index: usize) -> bool {
+        false
+    }
+
+    /// Whether a check, a write or a helper of this run may be behind the call, so that what
+    /// was changed before it matters. By default it may.
+    fn may_ask(&self, _callee: &Callee) -> bool {
+        true
+    }
+
+    /// Whether code of the file may run after the function, with what it changed. By default
+    /// it may.
+    fn is_followed(&self) -> bool {
+        true
+    }
+
+    /// See [`crate::interproc::Summaries::uses_objects`]. By default it may.
+    fn uses_objects(&self, _function: &SemanticKey) -> bool {
+        true
     }
 
     /// The behavior summary of a summarized helper. `None`, the default,
@@ -394,6 +436,18 @@ pub struct InstrValues {
     pub given_closure: bool,
     /// Whether an earlier call may have kept such a closure.
     pub after_kept: bool,
+    /// The values that a fact made at this call may bind and that may have been changed on
+    /// some path before it: a write to a field, or a call that was given them. A check
+    /// makes no fact for them. Filled only at calls that may make a fact.
+    pub stale: BTreeSet<ValueId>,
+    /// What [`InstrValues::stale`] adds in a helper, where two parameters may be one object
+    /// of its caller.
+    pub stale_in_helper: BTreeSet<ValueId>,
+    /// The number of values that existed when `stale` was filled. A later one was not asked.
+    pub asked_of: usize,
+    /// The part of [`InstrValues::stale`] that is not only due to unknown calls: this file
+    /// itself may have written a field.
+    pub stale_by_write: BTreeSet<ValueId>,
 }
 
 /// The value numbering of one function.
@@ -652,6 +706,7 @@ pub(crate) fn number_with_projection(
 ) -> Result<(ValueNumbering, Option<ValueId>), VnError> {
     let cfg = Cfg::new(function);
     let mut run = Run {
+        strict: model.leaves_out_changed(),
         function,
         model,
         cfg: &cfg,
@@ -689,6 +744,15 @@ pub(crate) fn number_with_projection(
         caught_results: BTreeMap::new(),
         given_to_unknown: BTreeSet::new(),
         attached: BTreeSet::new(),
+        stores: BTreeMap::new(),
+        handed_back: BTreeMap::new(),
+        elements: BTreeMap::new(),
+        protected: BTreeSet::new(),
+        key_reads: key_reads(function, model),
+        last_writes: last_writes(function, model),
+        key_bases: BTreeMap::new(),
+        dealt: BTreeMap::new(),
+        writers: BTreeSet::new(),
         stored_fields: WrittenFields::None,
         stored_at: BTreeMap::new(),
         put: BTreeMap::new(),
@@ -935,7 +999,68 @@ struct State {
     /// Objects and arrays of this function that were stored, captured, thrown or given to a
     /// call. Any other one cannot be an object of the caller.
     kept: BTreeSet<ValueId>,
+    /// Objects with a direct write to a field on some path here, by this function or by a
+    /// helper that names the write. Each of them, under every name, and every object that
+    /// it is a part of may have changed. A value read from the field before did not.
+    written: BTreeSet<ValueId>,
+    /// Values that a call was given on some path here, as argument, receiver or capture,
+    /// without a summary that names what it does with them. They may have changed, and so
+    /// may everything that they hold and every object that they are a part of.
+    passed: BTreeSet<ValueId>,
+    /// Like [`State::passed`], but only because an unknown call was given the value and code
+    /// of this file writes nothing through it. Only such a mark can be excused.
+    asked: BTreeSet<ValueId>,
+    /// Result of an unknown call, or a merge of such results -> the marks in
+    /// [`State::asked`] that do not count for it, see [`Run::excuse`].
+    excused: BTreeMap<ValueId, BTreeSet<ValueId>>,
+    /// Changed objects that have no name here any more, each as the parameter that it was
+    /// read from, if that is known. Any object of the caller and any result of an unknown
+    /// call may be one of them, and this is never excused.
+    lost: BTreeSet<Option<u32>>,
+    /// Values stored into an object that other code may find. They count as given at the
+    /// next call that may run other code.
+    stored_out: BTreeSet<ValueId>,
+    /// Values that were defined after the last change that was recorded, on every path to
+    /// here. An earlier mark of a holder is about what they were before.
+    renewed: BTreeSet<ValueId>,
+    /// The part of [`State::renewed`] that is a row which a loader returned since then.
+    loaded: BTreeSet<ValueId>,
 }
+
+/// What a receiver returned and was given, in the whole function.
+#[derive(Default)]
+struct Dealt {
+    made: BTreeSet<ValueId>,
+    given: BTreeSet<ValueId>,
+}
+
+/// Methods that change their receiver or their first argument. They are no lookups.
+const CHANGING_METHODS: [&str; 24] = [
+    "assign",
+    "defineProperty",
+    "defineProperties",
+    "setPrototypeOf",
+    "deleteProperty",
+    "set",
+    "push",
+    "pop",
+    "shift",
+    "unshift",
+    "splice",
+    "sort",
+    "reverse",
+    "fill",
+    "copyWithin",
+    "append",
+    "extend",
+    "insert",
+    "update",
+    "setdefault",
+    "clear",
+    "remove",
+    "setattr",
+    "delattr",
+];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Exits {
@@ -1072,6 +1197,8 @@ struct KeptWalks {
     parts: BTreeMap<ValueId, Rc<Group>>,
     /// Value -> what [`Run::extend_reach`] adds for it.
     next: BTreeMap<ValueId, Rc<Values>>,
+    /// Value and whether parameters are kept apart -> what a change of it may reach.
+    below: BTreeMap<(ValueId, bool), Rc<Values>>,
     /// The last set of shared objects, and everything that can be found through it.
     shared: Option<(BTreeSet<ValueId>, Rc<Group>)>,
     /// The last [`State::given`] and [`State::stores`], and everything that other code can
@@ -1098,6 +1225,10 @@ struct Origins {
     /// Await result -> every source it ever had, across rounds. Awaiting a
     /// value that is not a promise returns that value.
     awaited: BTreeMap<ValueId, BTreeSet<ValueId>>,
+    /// What was given to a check that is about its own result. The result may be the same
+    /// object, so a new object or a loaded row has a second name from there on, and a
+    /// change under one name counts for the other as it does for an object of the caller.
+    returned: BTreeSet<ValueId>,
 }
 
 impl Origins {
@@ -1112,6 +1243,9 @@ impl Origins {
         while let Some(next) = pending.pop() {
             if !seen.insert(next) {
                 continue;
+            }
+            if self.returned.contains(&next) {
+                return true;
             }
             match &values[next.index()] {
                 ValueKey::Param(_) | ValueKey::This => return true,
@@ -1285,6 +1419,8 @@ fn raised_value_holds_handled(function: &SemanticKey) -> bool {
 }
 
 struct Run<'a> {
+    /// See [`CallModel::leaves_out_changed`].
+    strict: bool,
     resumes: Resumes,
     function: &'a FunctionIr,
     model: &'a dyn CallModel,
@@ -1340,6 +1476,31 @@ struct Run<'a> {
     /// was stored. An object of the caller is left out, [`State::caller_given`] covers it.
     /// Without an object, code of the file put the value into one that has no name here.
     attached: BTreeSet<(Option<ValueId>, ValueId)>,
+    /// Field write -> the object that it wrote and the value that it stored there, from the
+    /// last round. A read whose epoch is this write, from this very object, is that value.
+    stores: BTreeMap<InstrRef, (ValueId, ValueId)>,
+    /// Result of a helper of this file that is not known to be new -> what the helper was
+    /// given or captured. It may be one of these. The same for a check that is about its
+    /// result, see [`CallModel::returns_checked`].
+    handed_back: BTreeMap<ValueId, BTreeSet<ValueId>>,
+    /// Element taken out of a collection -> that collection.
+    elements: BTreeMap<ValueId, BTreeSet<ValueId>>,
+    /// Values that a check or a write is about, rows, and objects with a field that code of
+    /// this file reads or writes. Holds for the whole body.
+    protected: BTreeSet<ValueId>,
+    /// See [`key_reads`].
+    key_reads: BTreeMap<InstrRef, InstrRef>,
+    /// See [`last_writes`].
+    last_writes: BTreeSet<InstrRef>,
+    /// Object -> the unknown calls whose argument it was read for, when that is all that the
+    /// read is used for.
+    key_bases: BTreeMap<ValueId, BTreeSet<InstrRef>>,
+    /// Receiver of an unknown call -> what it returned and was given. Holds for the whole
+    /// body.
+    dealt: BTreeMap<ValueId, Dealt>,
+    /// What a helper returned or wrote to that may hold a closure of the helper which writes
+    /// a field.
+    writers: BTreeSet<ValueId>,
     /// Every field under which this function, or code of the file that it runs, stores
     /// something in an object that it did not make. Holds for the whole body too.
     stored_fields: WrittenFields,
@@ -1416,6 +1577,14 @@ impl Run<'_> {
             written_later: WrittenFields::None,
             stored_given: false,
             kept: BTreeSet::new(),
+            written: BTreeSet::new(),
+            passed: BTreeSet::new(),
+            asked: BTreeSet::new(),
+            excused: BTreeMap::new(),
+            lost: BTreeSet::new(),
+            stored_out: BTreeSet::new(),
+            renewed: BTreeSet::new(),
+            loaded: BTreeSet::new(),
         }
     }
 
@@ -1489,6 +1658,8 @@ impl Run<'_> {
     ) -> State {
         let mut column = 0;
         let mut env = Vec::with_capacity(self.function.locals().len());
+        let mut changed_phis: (BTreeSet<ValueId>, BTreeSet<ValueId>) = Default::default();
+        let mut excused = self.merge_excuses(incoming.iter().map(|(_, _, state)| *state));
         for local in self.function.local_ids() {
             let index = local.index();
             if !self.cfg.live_in(block, local) {
@@ -1519,6 +1690,33 @@ impl Run<'_> {
                 let new = inputs.insert(value(*failure, state));
                 self.facts += usize::from(new);
                 self.aliases_changed |= new;
+            }
+            // The merged value is recorded itself, so the record of an input may be dropped
+            // where that input is defined again (a loop).
+            for (_, failure, state) in incoming {
+                let (written, given) = self.changed(state, value(*failure, state), false, true);
+                if given {
+                    changed_phis.1.insert(phi);
+                } else if written {
+                    changed_phis.0.insert(phi);
+                }
+            }
+            if self.strict {
+                // A mark is excused for the merged value only if it does not count for the
+                // value of any path that has the mark.
+                let marks: BTreeSet<ValueId> = incoming
+                    .iter()
+                    .flat_map(|(_, _, state)| state.asked.iter().copied())
+                    .filter(|mark| {
+                        incoming.iter().all(|(_, failure, state)| {
+                            let from = value(*failure, state);
+                            !state.asked.contains(mark)
+                                || self.excuses(state, from).is_some_and(|e| e.contains(mark))
+                                || !self.touches(*mark, from, false)
+                        })
+                    })
+                    .collect();
+                excused.insert(phi, marks);
             }
             if let Some(phis) = phis.as_deref_mut() {
                 phis.push(Phi {
@@ -1634,6 +1832,27 @@ impl Run<'_> {
             .iter()
             .flat_map(|(_, _, state)| state.kept.iter().copied())
             .collect();
+        // A change on any path to here counts.
+        let (mut written, mut passed) = changed_phis;
+        let mut stored_out = BTreeSet::new();
+        let (mut asked, mut lost) = (BTreeSet::new(), BTreeSet::new());
+        for (_, _, state) in incoming {
+            asked.extend(state.asked.iter().copied());
+            lost.extend(state.lost.iter().copied());
+            written.extend(state.written.iter().copied());
+            passed.extend(state.passed.iter().copied());
+            stored_out.extend(state.stored_out.iter().copied());
+        }
+        let on_every_path = |set: fn(&State) -> &BTreeSet<ValueId>| -> BTreeSet<ValueId> {
+            let mut states = incoming.iter().map(|(_, _, state)| set(state));
+            let mut kept = states.next().cloned().unwrap_or_default();
+            for other in states {
+                kept.retain(|value| other.contains(value));
+            }
+            kept
+        };
+        let renewed = on_every_path(|state| &state.renewed);
+        let loaded = on_every_path(|state| &state.loaded);
         State {
             env,
             mem,
@@ -1658,6 +1877,14 @@ impl Run<'_> {
             written_later,
             stored_given,
             kept,
+            written,
+            passed,
+            asked,
+            excused,
+            lost,
+            stored_out,
+            renewed,
+            loaded,
         }
     }
 
@@ -2098,6 +2325,34 @@ impl Run<'_> {
         self.aliases_changed |= self.attached.len() != before;
     }
 
+    /// Records that a helper may have put `stored` into these fields of `holder`. Only the
+    /// second answer asks for it, see [`CallModel::leaves_out_changed`].
+    fn hold_under(
+        &mut self,
+        state: &mut State,
+        at: InstrRef,
+        holder: ValueId,
+        fields: &WrittenFields,
+        stored: &[ValueId],
+    ) {
+        if !self.strict {
+            return;
+        }
+        match fields {
+            WrittenFields::None => {}
+            WrittenFields::Named(names) => {
+                for (field, &of) in names
+                    .iter()
+                    .flat_map(|field| stored.iter().map(move |of| (field, of)))
+                {
+                    self.hold_field(holder, field, of);
+                    self.record_store(state, at, (holder, Some(field.clone()), of));
+                }
+            }
+            WrittenFields::Any => self.put(state, at, holder, stored.iter().copied()),
+        }
+    }
+
     /// The value whose fields were read to get `value`, or `value` itself.
     fn read_from(&self, value: ValueId) -> ValueId {
         let mut root = value;
@@ -2225,8 +2480,11 @@ impl Run<'_> {
     /// Records what code of the file may have stored in a call: its arguments, what it
     /// captured and its result, each in an argument or in an object that has no name here.
     /// If an applied summary names the stores of the arguments, only the result is left.
+    #[allow(clippy::too_many_arguments)]
     fn attach_call(
         &mut self,
+        state: &mut State,
+        at: InstrRef,
         callee: &Callee,
         args: &[ValueId],
         result: ValueId,
@@ -2251,6 +2509,7 @@ impl Run<'_> {
                 let rest: Vec<ValueId> =
                     stored.iter().copied().filter(|&of| of != holder).collect();
                 self.attach(holder, &own.given, &rest);
+                self.hold_under(state, at, holder, &own.given, &rest);
                 self.attach_result(Some(holder), result);
                 // What is put into an object of this function is in its family.
                 for made in self.alternatives(holder) {
@@ -2861,6 +3120,14 @@ impl Run<'_> {
         }
     }
 
+    /// Records that other code runs now, which may change what was stored where it finds it.
+    fn give_stored(&self, state: &mut State) {
+        if !state.stored_out.is_empty() {
+            let stored: Vec<ValueId> = std::mem::take(&mut state.stored_out).into_iter().collect();
+            self.record_given(state, &stored);
+        }
+    }
+
     /// A helper that allocates a closure may return it or store it in an argument. A
     /// known summary that runs no unknown code lists the arguments it writes to.
     fn give_closure(
@@ -3039,6 +3306,246 @@ impl Run<'_> {
                 .iter()
                 .filter(|input| !matches!(values[input.index()], ValueKey::Const(_))),
         );
+    }
+
+    /// Records objects with a direct write to a field (see [`State::written`]).
+    fn record_written(&self, state: &mut State, values: &[ValueId]) {
+        if !self.strict {
+            return;
+        }
+        let keys = &self.interner.values;
+        state.renewed.clear();
+        state.loaded.clear();
+        state.written.extend(
+            values
+                .iter()
+                .filter(|value| !matches!(keys[value.index()], ValueKey::Const(_))),
+        );
+    }
+
+    /// Records values that code of this file may have written through (see [`State::passed`]),
+    /// with what a closure that can be found through them captured.
+    fn record_given(&self, state: &mut State, values: &[ValueId]) {
+        self.record_call(state, values, true);
+    }
+
+    /// Records what a call was given, see [`State::passed`] and [`State::asked`]. With
+    /// `writes`, code of this file may write a field of it.
+    fn record_call(&self, state: &mut State, values: &[ValueId], writes: bool) {
+        if !self.strict {
+            return;
+        }
+        let keys = &self.interner.values;
+        let is_object = |value: &ValueId| !matches!(keys[value.index()], ValueKey::Const(_));
+        let values: BTreeSet<ValueId> = values.iter().copied().filter(is_object).collect();
+        if values.is_empty() {
+            return;
+        }
+        state.renewed.clear();
+        state.loaded.clear();
+        let mut found = Values::default();
+        let mut pending: Vec<ValueId> = values.iter().copied().collect();
+        let mut made: Vec<_> = self.made_of.iter().collect();
+        while let Some(next) = pending.pop() {
+            if found.contains(next) {
+                continue;
+            }
+            found.join(&self.below(next, false));
+            // What a helper may have put into this object is found through it too.
+            made.retain(|&(&of, put)| {
+                let hit = found
+                    .iter()
+                    .any(|value| self.may_be_in(value, &self.parts(of)));
+                if hit {
+                    pending.extend(put);
+                }
+                !hit
+            });
+        }
+        let (mut written, mut asked) = if writes {
+            (values, BTreeSet::new())
+        } else {
+            (BTreeSet::new(), values)
+        };
+        // What a helper only put into another object is given with that object.
+        let put = self.made_of.values().flatten().copied();
+        asked.extend(put.filter(|&of| found.contains(of)).filter(is_object));
+        for func in found.iter().filter_map(|of| self.closure_body(of)) {
+            // A write in the body is a write of this file, whoever runs it. It may be to an
+            // object that has no name here.
+            let writes = !self.model.own_writes(func).is_none();
+            if writes {
+                state.lost.insert(None);
+            }
+            let captured = self.captured.get(func).into_iter().flatten().copied();
+            if writes { &mut written } else { &mut asked }.extend(captured.filter(is_object));
+        }
+        // The same for a closure that a helper made and returned or stored.
+        for &made in &self.writers {
+            if found.iter().any(|of| self.may_be_in(of, &self.parts(made))) {
+                state.lost.insert(None);
+                let of = self.made_of.get(&made).into_iter().flatten().copied();
+                written.extend(of.filter(is_object));
+            }
+        }
+        // A value that is given again counts again.
+        for excused in state.excused.values_mut() {
+            excused.retain(|mark| !asked.contains(mark));
+        }
+        state.passed.extend(written);
+        state.asked.extend(asked);
+    }
+
+    /// Forgets the changes of a value that is defined again, and of what was read from it.
+    /// The changed object itself stays changed: under the other names that it has, in what
+    /// it was stored in, and without a name if it is one that other code may return.
+    fn forget_change(&self, state: &mut State, value: ValueId) {
+        if !self.strict {
+            return;
+        }
+        state.excused.remove(&value);
+        let keys = &self.interner.values;
+        let defined = BTreeSet::from([value]);
+        let is_old = |of: ValueId| self.is_in(&defined, of);
+        let marked = |marks: &BTreeSet<ValueId>| marks.iter().any(|&of| is_old(of));
+        let mut written = marked(&state.written);
+        let mut given = marked(&state.passed) || marked(&state.asked);
+        let anyone = self.may_be_anyone(value);
+        if (written || given) && (anyone || self.may_be_caller_object(value)) {
+            state.lost.insert(self.param_root(value));
+        }
+        // It may be marked under another name only. For the result of an unknown call every
+        // mark counts anyway, also where it is stored.
+        if !anyone {
+            let changed = self.changed(state, value, false, false);
+            written |= changed.0;
+            given |= changed.1;
+        }
+        if written || given {
+            let parts = self.parts(value);
+            let holders: Vec<ValueId> = self
+                .holds
+                .keys()
+                .copied()
+                .filter(|&holder| {
+                    !is_old(holder)
+                        && !self.holds_only_inputs(holder)
+                        && self
+                            .below(holder, false)
+                            .iter()
+                            .any(|held| self.may_be_in(held, &parts))
+                })
+                .collect();
+            if given {
+                state.passed.extend(holders.iter().copied());
+            }
+            if written {
+                state.written.extend(holders);
+            }
+        }
+        let take = |marks: &mut BTreeSet<ValueId>| -> Vec<ValueId> {
+            let old = marks.iter().copied().filter(|&of| is_old(of)).collect();
+            marks.retain(|&of| !is_old(of));
+            old
+        };
+        let written = take(&mut state.written);
+        let given = take(&mut state.passed);
+        let asked = take(&mut state.asked);
+        // What was defined since the change is another object now, and the old one passed
+        // its mark on when that happened.
+        let stays = |of: &ValueId| {
+            !is_old(*of)
+                && !self.is_in(&state.renewed, *of)
+                && !matches!(keys[of.index()], ValueKey::Const(_))
+        };
+        let others = written.iter().flat_map(|&of| self.may_be(of));
+        let others: Vec<ValueId> = others.filter(stays).collect();
+        let below = |marks: &[ValueId]| -> Vec<ValueId> {
+            let found = marks.iter().flat_map(|&of| {
+                let below = self.below(of, false);
+                below.iter().collect::<Vec<_>>()
+            });
+            found.filter(stays).collect()
+        };
+        let (given, asked) = (below(&given), below(&asked));
+        state.written.extend(others);
+        state.passed.extend(given);
+        state.asked.extend(asked);
+    }
+
+    /// Whether `holder` is the result of an unknown call and nothing was put into it since.
+    /// What the call was given has marks of its own.
+    fn holds_only_inputs(&self, holder: ValueId) -> bool {
+        self.given_back.get(&holder).is_some_and(|given| {
+            self.holds.get(&holder).is_none_or(|held| {
+                held.iter().all(|of| {
+                    matches!(self.interner.values[of.index()], ValueKey::Const(_))
+                        || given.contains(of)
+                })
+            })
+        })
+    }
+
+    /// Records that `value` was defined after every change that is known here.
+    fn renew(&self, state: &mut State, value: ValueId, instr: &Instr) {
+        if !self.strict {
+            return;
+        }
+        state.renewed.insert(value);
+        state.loaded.remove(&value);
+        let is_loaded = match instr {
+            Instr::Call { callee, .. } => self.model.returns_row(callee),
+            // A promise from before the change may give the same row again.
+            Instr::Await {
+                src: Operand::Local(local),
+                ..
+            } => state.loaded.contains(&state.env[local.index()]),
+            _ => false,
+        };
+        if is_loaded {
+            state.loaded.insert(value);
+        }
+    }
+
+    /// Whether a field write fills an object literal for the first time: the object was
+    /// allocated by the instruction before, or only filled since (the lowering of a
+    /// literal). A later write to an own object is a change.
+    fn is_first_fill(&self, state: &State, at: InstrRef, base: ValueId) -> bool {
+        let Some(block) = self.function.blocks().get(at.block.index()) else {
+            return false;
+        };
+        // Only copies between locals and fills of this and other new objects lie between, and
+        // none of them puts this one anywhere. A local that a later one of them defines had
+        // another value before, so it counts as this object.
+        let mut redefined = BTreeSet::new();
+        for before in block.instrs()[..at.index as usize].iter().rev() {
+            let names = |operand: &Operand| match operand {
+                Operand::Local(local) => {
+                    redefined.contains(local) || state.env[local.index()] == base
+                }
+                _ => false,
+            };
+            match before {
+                Instr::Alloc { dst, .. }
+                    if !redefined.contains(dst) && state.env[dst.index()] == base =>
+                {
+                    return true;
+                }
+                Instr::Assign { .. }
+                | Instr::Alloc {
+                    kind: AllocKind::Object,
+                    ..
+                } => {}
+                Instr::Alloc {
+                    kind: AllocKind::Array(elements),
+                    ..
+                } if !elements.iter().any(names) => {}
+                Instr::FieldWrite { val, .. } if !names(val) => {}
+                _ => return false,
+            }
+            redefined.extend(before.dst());
+        }
+        false
     }
 
     /// Records objects for which other code may know a name from now on.
@@ -3619,6 +4126,8 @@ impl Run<'_> {
             sets.values().map(BTreeSet::len).sum()
         };
         [
+            &self.handed_back,
+            &self.elements,
             &self.holds,
             &self.unnamed,
             &self.always,
@@ -3640,6 +4149,7 @@ impl Run<'_> {
                 .map(|(to, put)| to.len() + put.len())
                 .sum::<usize>()
             + self.origins.not_caller.len()
+            + self.origins.returned.len()
     }
 
     /// Adds `values` to `names` and follows what each of them may be until nothing is new.
@@ -3858,6 +4368,688 @@ impl Run<'_> {
                 .iter()
                 .any(|&b| may_alias(values, &self.phi_inputs, &self.rows, a, b))
         }) || caller(left) && caller(right)
+    }
+
+    /// Whether `value` may have been changed on some path to here: through a direct write
+    /// (first) or because a call was given it (second). A written object changes itself and
+    /// every object that it is a part of. A given one also changes all that it holds.
+    /// `narrow`: two different parameters are two objects (in the handler).
+    /// `excuse`: leave out the marks that [`Run::excuse`] found for this value.
+    fn changed(&self, state: &State, value: ValueId, narrow: bool, excuse: bool) -> (bool, bool) {
+        if self.is_in(&state.loaded, value) {
+            return (false, false);
+        }
+        let excused = self.excuses(state, value).filter(|_| excuse);
+        let asked = state.asked.iter().any(|&of| {
+            !excused.is_some_and(|excused| excused.contains(&of)) && self.touches(of, value, narrow)
+        });
+        let (written, given) = self.written_through(state, value, narrow);
+        (written, given || asked)
+    }
+
+    /// The part of [`Run::changed`] that is never excused.
+    fn written_through(&self, state: &State, value: ValueId, narrow: bool) -> (bool, bool) {
+        if self.is_in(&state.loaded, value) {
+            return (false, false);
+        }
+        let written = state.written.iter().any(|&of| {
+            self.may_be_anyone(value)
+                || self
+                    .may_have_been(value)
+                    .into_iter()
+                    .any(|value| self.is_part_of(of, value, narrow))
+        });
+        let given = state
+            .passed
+            .iter()
+            .any(|&of| self.touches(of, value, narrow));
+        let lost = !state.lost.is_empty()
+            && (self.may_be_caller_object(value) || self.may_be_anyone(value))
+            && {
+                let root = self.param_root(value);
+                state
+                    .lost
+                    .iter()
+                    .any(|of| !(narrow && of.is_some() && root.is_some() && *of != root))
+            };
+        (written, given || lost)
+    }
+
+    /// Whether a call that was given `of` may have changed `value`: one may be the other, a
+    /// part of it, or something that it holds.
+    fn touches(&self, of: ValueId, value: ValueId, narrow: bool) -> bool {
+        // Two parameters of the handler, and nothing that connects them. The result of an
+        // unknown call may be one and hold the other, but only if the call was given both.
+        if narrow
+            && of != value
+            && matches!((self.param_root(of), self.param_root(value)),
+                (Some(a), Some(b)) if a != b)
+            && !self.may_hold_a_stored_value(of)
+            && !self.may_hold_a_stored_value(value)
+        {
+            return false;
+        }
+        // An unknown call may return any object that other code ever got.
+        if self.may_be_anyone(value) {
+            return true;
+        }
+        // What is found through `of` was given with it, so each of these counts as `of`
+        // does. The checked value may have another name for it, as a merged value has.
+        let found = self.below(of, narrow);
+        self.may_have_been(value).into_iter().any(|value| {
+            let parts = self.parts(value);
+            found.iter().any(|of| {
+                self.is_part_of(of, value, narrow)
+                    || self.may_be_changed_part(of, value, &parts, narrow)
+            })
+        })
+    }
+
+    /// Whether `value` is one of `values` or was read from one.
+    fn is_in(&self, values: &BTreeSet<ValueId>, mut value: ValueId) -> bool {
+        loop {
+            if values.contains(&value) {
+                return true;
+            }
+            match &self.interner.values[value.index()] {
+                ValueKey::Proj { base, .. } => value = *base,
+                _ => return false,
+            }
+        }
+    }
+
+    /// Whether `of` may be `value` or a part of it, under any name: a part that was read
+    /// from it, or one that was stored in it. A change of `of` is then one of `value`.
+    fn is_part_of(&self, of: ValueId, value: ValueId, narrow: bool) -> bool {
+        let parts = self.parts(of);
+        self.below(value, narrow)
+            .iter()
+            .any(|value| self.may_be_changed_part(value, of, &parts, narrow))
+    }
+
+    /// The other values that `value` may be, itself included: the values that were merged,
+    /// and for a read what was stored there.
+    fn may_be(&self, value: ValueId) -> BTreeSet<ValueId> {
+        let mut found = BTreeSet::new();
+        let mut pending = vec![value];
+        while let Some(next) = pending.pop() {
+            if found.insert(next) {
+                pending.extend(self.sources(next).flatten());
+                if let Some(names) = self.names([next]).get(&next) {
+                    pending.extend(names.iter());
+                }
+            }
+        }
+        found
+    }
+
+    /// Everything that can be found through `of`, itself included. Unlike [`Run::reach`],
+    /// this does not take the result of an unknown call for an object that holds what the
+    /// call was given: these values have a mark of their own.
+    fn below(&self, of: ValueId, narrow: bool) -> Rc<Values> {
+        let kept = self.walks().below.get(&(of, narrow)).cloned();
+        if let Some(below) = kept {
+            return below;
+        }
+        let mut found = Values::default();
+        let mut pending = vec![of];
+        while let Some(next) = pending.pop() {
+            // A literal is no object, so it connects nothing.
+            if matches!(self.interner.values[next.index()], ValueKey::Const(_))
+                || !found.insert(next)
+            {
+                continue;
+            }
+            pending.extend(self.sources(next).flatten());
+            // A read may be what was stored there, and that holds things of its own.
+            if let Some(names) = self.names([next]).get(&next) {
+                pending.extend(names.iter());
+            }
+            for (&holder, held) in &self.holds {
+                // The result of a call may be what the call was given, see `sources`. That
+                // does not make it an object that holds it.
+                let given = self.given_back.get(&holder);
+                let is_new = |of: &&ValueId| given.is_none_or(|given| !given.contains(of));
+                let parts = self.parts(holder);
+                let holds = self.may_be_in(next, &parts)
+                    || parts.caller && self.may_be_caller_object(next) && {
+                        let apart = matches!(
+                            (self.param_root(holder), self.param_root(next)),
+                            (Some(a), Some(b)) if a != b
+                        );
+                        !(narrow && apart)
+                    };
+                if holds {
+                    pending.extend(held.iter().filter(is_new));
+                }
+            }
+        }
+        let found = Rc::new(found);
+        self.walks().below.insert((of, narrow), Rc::clone(&found));
+        found
+    }
+
+    /// Every value through which other code can change one of `given`: what each may be, and
+    /// the objects that it was read from.
+    fn second_names(&self, given: &[ValueId]) -> BTreeSet<ValueId> {
+        let mut found = BTreeSet::new();
+        let mut pending = given.to_vec();
+        while let Some(next) = pending.pop() {
+            if matches!(self.interner.values[next.index()], ValueKey::Const(_))
+                || !found.insert(next)
+            {
+                continue;
+            }
+            if let ValueKey::Proj { base, .. } = &self.interner.values[next.index()] {
+                pending.push(*base);
+            }
+            pending.extend(self.may_be(next));
+            pending.extend(self.elements.get(&next).into_iter().flatten());
+            pending.extend(self.handed_back.get(&next).into_iter().flatten());
+        }
+        found
+    }
+
+    /// `value`, and what a helper of this file was given if `value` is or was read from its
+    /// result. The helper may have returned that.
+    fn may_have_been(&self, value: ValueId) -> BTreeSet<ValueId> {
+        let mut found = BTreeSet::from([value]);
+        let mut seen = BTreeSet::new();
+        let mut pending = vec![value];
+        while let Some(next) = pending.pop() {
+            if !seen.insert(next) {
+                continue;
+            }
+            if let ValueKey::Proj { base, .. } = &self.interner.values[next.index()] {
+                pending.push(*base);
+            }
+            pending.extend(self.phi_inputs.get(&next).into_iter().flatten());
+            pending.extend(self.origins.awaited.get(&next).into_iter().flatten());
+            pending.extend(self.elements.get(&next).into_iter().flatten());
+            for &given in self.handed_back.get(&next).into_iter().flatten() {
+                found.insert(given);
+                pending.push(given);
+            }
+        }
+        found
+    }
+
+    /// The marks that do not count for `value`, or for the object that it was read from. A
+    /// field that was written since may hold any other object.
+    fn excuses<'s>(&self, state: &'s State, mut value: ValueId) -> Option<&'s BTreeSet<ValueId>> {
+        loop {
+            match &self.interner.values[value.index()] {
+                ValueKey::Proj {
+                    epoch: Epoch::Write(_),
+                    ..
+                } => return None,
+                ValueKey::Proj { base, .. } => value = *base,
+                _ => return state.excused.get(&value),
+            }
+        }
+    }
+
+    /// The excuses that hold on every path of a merge.
+    fn merge_excuses<'s>(
+        &self,
+        incoming: impl Iterator<Item = &'s State> + Clone,
+    ) -> BTreeMap<ValueId, BTreeSet<ValueId>> {
+        let mut merged: BTreeMap<ValueId, BTreeSet<ValueId>> = BTreeMap::new();
+        for (&value, marks) in incoming.clone().flat_map(|state| &state.excused) {
+            merged
+                .entry(value)
+                .or_default()
+                .extend(marks.iter().copied());
+        }
+        for (value, marks) in &mut merged {
+            marks.retain(|mark| {
+                incoming.clone().all(|state| {
+                    !state.asked.contains(mark)
+                        || state.excused.get(value).is_some_and(|e| e.contains(mark))
+                })
+            });
+        }
+        merged
+    }
+
+    /// Records objects that a check, a write or a field access of this file is about.
+    fn protect(&mut self, values: impl IntoIterator<Item = ValueId>) {
+        if !self.strict {
+            return;
+        }
+        for value in values {
+            if !matches!(self.interner.values[value.index()], ValueKey::Const(_)) {
+                self.aliases_changed |= self.protected.insert(value);
+            }
+        }
+    }
+
+    /// Whether `value` is what a `catch` or `except` caught, by its own name. A value that
+    /// was merged with it, read from it or thrown by name in the same `try` is not.
+    fn is_caught(&self, value: ValueId) -> bool {
+        matches!(
+            self.defined_by(value),
+            Some(Instr::Unsupported { reason: UnsupportedReason::ExceptionHandling, operands, .. })
+                if operands.is_empty()
+        )
+    }
+
+    /// Whether `value` is read by a name from outside the function, like the class in
+    /// `e instanceof X`.
+    fn is_plain_name(&self, value: ValueId) -> bool {
+        matches!(
+            self.defined_by(value),
+            Some(Instr::Unsupported {
+                reason: UnsupportedReason::Expression | UnsupportedReason::CapturedRead,
+                operands,
+                ..
+            }) if operands.is_empty()
+        )
+    }
+
+    /// Whether `value` may be, hold, or be a part of an object in [`Run::protected`]. What
+    /// was read from `result`, the value that is asked about, does not count.
+    ///
+    /// An object that was read only to make the argument of `own` does not count.
+    fn is_protected(&self, value: ValueId, result: ValueId, own: Option<InstrRef>) -> bool {
+        let mut seen = BTreeSet::new();
+        let read_for_another = |(_, calls): &(&ValueId, &BTreeSet<InstrRef>)| {
+            calls.iter().any(|&call| Some(call) != own)
+        };
+        let keys = self.key_bases.iter().filter(read_for_another);
+        let mut pending: Vec<ValueId> = keys.map(|(&base, _)| base).collect();
+        pending.extend(&self.protected);
+        while let Some(next) = pending.pop() {
+            if next == result || !seen.insert(next) {
+                continue;
+            }
+            // Follow each one to the objects that it was read from or merged of.
+            if let ValueKey::Proj { base, .. } = &self.interner.values[next.index()] {
+                pending.push(*base);
+                continue;
+            }
+            // The result of a helper may be what the helper was given. It may be another
+            // object too, so it is still asked about itself below.
+            pending.extend(self.handed_back.get(&next).into_iter().flatten());
+            let sources: Vec<ValueId> = [&self.phi_inputs, &self.origins.awaited, &self.elements]
+                .into_iter()
+                .filter_map(|sources| sources.get(&next))
+                .flatten()
+                .copied()
+                .collect();
+            if !sources.is_empty() {
+                pending.extend(sources);
+                continue;
+            }
+            // The result of an unknown call may be any object at all, so only what is known
+            // to connect the two counts. Its own marks and [`Run::dealt`] cover the rest.
+            let linked = if self.may_be_anyone(next) {
+                let found = self.below(value, true);
+                found.iter().any(|of| self.may_be_in(next, &self.parts(of)))
+            } else {
+                self.touches(value, next, true)
+            };
+            if linked {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// The marks that do not count for `result`, the new result of an unknown call. That
+    /// the call was given a value is no sign that it changed what it returns, and neither
+    /// is an earlier call that had nothing to do with it, as a log before a load. It is one
+    /// if a check, a write or a field access of this file is about the value (it may return
+    /// a row that it changed), or if this call may find an object that was changed before:
+    /// as an argument, or in the receiver.
+    ///
+    /// A call that the policy does not declare as a loader has no excuse at all: it may return
+    /// an object that other code changed before, also one that this file never uses.
+    fn excuse(
+        &self,
+        state: &State,
+        callee: &Callee,
+        older: &BTreeSet<ValueId>,
+        receivers: &[ValueId],
+        args: &[ValueId],
+        result: ValueId,
+    ) -> BTreeSet<ValueId> {
+        if !self.model.is_declared_load(callee) {
+            return BTreeSet::new();
+        }
+        let own = match self.interner.values[result.index()] {
+            ValueKey::Def(at) => Some(at),
+            _ => None,
+        };
+        let mut inputs = receivers.iter().chain(args).copied();
+        if !self.may_be_anyone(result)
+            || receivers
+                .iter()
+                .any(|&receiver| self.may_be_anyone(receiver))
+            || inputs
+                .any(|input| !self.is_plain_key(input) && self.is_protected(input, result, own))
+        {
+            return BTreeSet::new();
+        }
+        let same = |a: ValueId, b: ValueId| {
+            self.may_be_in(a, &self.parts(b)) || self.may_be_in(b, &self.parts(a))
+        };
+        let is_kept_by_receiver = |mark: ValueId| {
+            let is_one = |values: &BTreeSet<ValueId>| values.iter().any(|&of| same(of, mark));
+            self.dealt
+                .iter()
+                .filter(|(of, _)| receivers.iter().any(|&receiver| same(**of, receiver)))
+                .any(|(_, dealt)| is_one(&dealt.made) || is_one(&dealt.given))
+        };
+        let counts = |mark: ValueId| {
+            // What changed before the call counts with every use of it, also this key.
+            let own = own.filter(|_| !older.contains(&mark));
+            self.is_protected(mark, result, own)
+                || older.contains(&mark)
+                    && (args.iter().any(|&arg| self.touches(mark, arg, true))
+                        || !receivers.contains(&mark) && is_kept_by_receiver(mark))
+        };
+        state
+            .asked
+            .iter()
+            .copied()
+            .filter(|&mark| self.is_plain_key(mark) || !counts(mark))
+            .collect()
+    }
+
+    /// Whether `value` is a field of `params` or `query` of a parameter, the parts of a
+    /// request that hold strings. Nothing in this file may have put another value there.
+    fn is_plain_key(&self, value: ValueId) -> bool {
+        let read = |value: ValueId| match &self.interner.values[value.index()] {
+            ValueKey::Proj { base, field, epoch } if !matches!(epoch, Epoch::Write(_)) => {
+                Some((*base, field.as_str()))
+            }
+            _ => None,
+        };
+        let Some((holder, _)) = read(value) else {
+            return false;
+        };
+        read(holder).is_some_and(|(request, field)| {
+            matches!(field, "params" | "query")
+                && matches!(self.interner.values[request.index()], ValueKey::Param(_))
+        }) && !self.may_hold_a_stored_value(value)
+    }
+
+    /// Whether this file may have put something into `value` or into an object that it was
+    /// read from. What an unknown call was given does not count: it has a mark of its own.
+    fn may_hold_a_stored_value(&self, mut value: ValueId) -> bool {
+        loop {
+            for (&holder, held) in &self.holds {
+                let given = self.given_back.get(&holder);
+                // A literal connects no two objects, and `given_back` leaves it out.
+                if held.iter().all(|of| {
+                    matches!(self.interner.values[of.index()], ValueKey::Const(_))
+                        || given.is_some_and(|given| given.contains(of))
+                }) {
+                    continue;
+                }
+                let parts = self.parts(holder);
+                if self.may_be_in(value, &parts) || parts.caller && self.may_be_caller_object(value)
+                {
+                    return true;
+                }
+            }
+            match &self.interner.values[value.index()] {
+                ValueKey::Proj { base, .. } => value = *base,
+                _ => return false,
+            }
+        }
+    }
+
+    /// [`Run::may_be_part`] for a change of `of`, whose parts are `parts`. Two objects of the
+    /// caller may be one object, and so may the result of an unknown call and either. The
+    /// narrow form keeps apart only two different parameters (read through fields): a value
+    /// of the file, a global or the result of an unknown call may still hold a parameter.
+    fn may_be_changed_part(
+        &self,
+        value: ValueId,
+        of: ValueId,
+        parts: &Group,
+        narrow: bool,
+    ) -> bool {
+        if self.may_be_in(value, parts)
+            || parts
+                .reads
+                .iter()
+                .any(|&part| self.may_be_read_as(value, part))
+        {
+            return true;
+        }
+        let callers = parts.caller || parts.values.iter().any(|part| self.may_be_anyone(part));
+        if !callers || !(self.may_be_caller_object(value) || self.may_be_anyone(value)) {
+            return false;
+        }
+        let apart = matches!(
+            (self.param_root(of), self.param_root(value)),
+            (Some(a), Some(b)) if a != b
+        );
+        !(narrow && apart)
+    }
+
+    /// Whether `value` and the read `part` may be one object because their bases may be one,
+    /// as `row.owner` and `box.kept.owner` after `box.kept = row`. [`may_alias`] compares
+    /// the bases by their own names only, not by what was stored where they were read from.
+    fn may_be_read_as(&self, value: ValueId, part: ValueId) -> bool {
+        let keys = &self.interner.values;
+        if !matches!(
+            keys[value.index()],
+            ValueKey::Proj { .. } | ValueKey::Phi(..)
+        ) {
+            return false;
+        }
+        let mut pending = vec![(value, part)];
+        let mut seen = BTreeSet::new();
+        while let Some((left, right)) = pending.pop() {
+            if !seen.insert((left, right)) {
+                continue;
+            }
+            let (left, right) = (self.may_be(left), self.may_be(right));
+            for &a in &left {
+                for &b in &right {
+                    if may_alias(keys, &self.phi_inputs, &self.rows, a, b) {
+                        return true;
+                    }
+                    if let (
+                        ValueKey::Proj {
+                            base: x, field: f, ..
+                        },
+                        ValueKey::Proj {
+                            base: y, field: g, ..
+                        },
+                    ) = (&keys[a.index()], &keys[b.index()])
+                        && f == g
+                    {
+                        pending.push((*x, *y));
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    /// The parameter that `value` is read from, through fields only.
+    /// A read of the field that a write of this function last set on this very object is
+    /// the value it stored, so it is read from that value's parameter instead. A write to
+    /// another object that may be this one gives the same epoch but no such certainty.
+    fn param_root(&self, mut value: ValueId) -> Option<u32> {
+        let mut seen = BTreeSet::new();
+        loop {
+            if !seen.insert(value) {
+                return None;
+            }
+            match &self.interner.values[value.index()] {
+                ValueKey::Param(index) => return Some(*index),
+                // An element is read from its collection, if nothing else was put there.
+                ValueKey::Def(_) => {
+                    let mut from = self.elements.get(&value)?.iter();
+                    match (from.next(), from.next()) {
+                        (Some(&of), None) if self.holds_only_its_own(of) => value = of,
+                        _ => return None,
+                    }
+                }
+                ValueKey::Proj { base, field, epoch } => {
+                    value = match epoch {
+                        Epoch::Write(at) => match self.stores.get(at) {
+                            Some(&(object, stored))
+                                if object == *base
+                                    && matches!(
+                                        &self.function.blocks()[at.block.index()].instrs()
+                                            [at.index as usize],
+                                        Instr::FieldWrite { field: written, .. } if written == field
+                                    ) =>
+                            {
+                                stored
+                            }
+                            _ => *base,
+                        },
+                        _ => *base,
+                    };
+                }
+                _ => return None,
+            }
+        }
+    }
+
+    /// Whether everything that can be found through `collection` was read from the same
+    /// parameter.
+    fn holds_only_its_own(&self, collection: ValueId) -> bool {
+        let root = |value: ValueId| {
+            let mut seen = BTreeSet::new();
+            let mut pending = vec![value];
+            let mut roots = BTreeSet::new();
+            while let Some(next) = pending.pop() {
+                if !seen.insert(next) {
+                    continue;
+                }
+                match &self.interner.values[next.index()] {
+                    ValueKey::Param(index) => {
+                        roots.insert(Some(*index));
+                    }
+                    ValueKey::Proj { base, .. } => pending.push(*base),
+                    ValueKey::Def(_) if self.elements.contains_key(&next) => {
+                        pending.extend(&self.elements[&next]);
+                    }
+                    _ => {
+                        roots.insert(None);
+                    }
+                }
+            }
+            roots
+        };
+        let own = root(collection);
+        own.len() == 1
+            && !own.contains(&None)
+            && self.reach([collection]).into_iter().all(|of| {
+                matches!(self.interner.values[of.index()], ValueKey::Const(_)) || root(of) == own
+            })
+    }
+
+    /// Whether `value` may be the result of an unknown call, which may be any object of the
+    /// caller. A loaded row is not: a loader that returns an object of the handler is a
+    /// limit of its own.
+    fn is_unknown_result(&self, value: ValueId) -> bool {
+        self.comes_from_a_call(value, false)
+    }
+
+    /// Like [`Run::is_unknown_result`], also behind a helper of this file, unless its
+    /// result is known to be new.
+    fn may_be_anyone(&self, value: ValueId) -> bool {
+        self.comes_from_a_call(value, true)
+    }
+
+    fn comes_from_a_call(&self, value: ValueId, helpers: bool) -> bool {
+        let mut seen = BTreeSet::new();
+        let mut pending = vec![value];
+        while let Some(next) = pending.pop() {
+            if !seen.insert(next) {
+                continue;
+            }
+            match &self.interner.values[next.index()] {
+                ValueKey::Proj { base, .. } => {
+                    pending.push(*base);
+                    // What was stored there may be such a result too.
+                    if helpers && let Some(names) = self.names([next]).get(&next) {
+                        pending.extend(names.iter());
+                    }
+                }
+                ValueKey::Phi(..) => {
+                    pending.extend(self.phi_inputs.get(&next).into_iter().flatten())
+                }
+                ValueKey::Def(_) => {
+                    if let Some(sources) = self.origins.awaited.get(&next) {
+                        pending.extend(sources.iter().copied());
+                    } else if helpers && let Some(from) = self.elements.get(&next) {
+                        pending.extend(from);
+                    } else if let Some(Instr::Call { callee, site, .. }) = self.defined_by(next) {
+                        let is_local = matches!(callee, Callee::Local(_));
+                        if is_local && !helpers {
+                            continue;
+                        }
+                        let unknown =
+                            if helpers && (is_local || self.model.summary(callee).is_some()) {
+                                self.handed_back.contains_key(&next)
+                            } else {
+                                self.model.effect(callee, site) == CallEffect::Opaque
+                                    && !self.model.returns_row(callee)
+                            };
+                        if unknown {
+                            return true;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        false
+    }
+
+    /// The values that a fact made by a call with these inputs may bind and that may have
+    /// been changed: each input, what was read from it, and what a merged one may be.
+    fn record_stale(&self, state: &State, inputs: &[ValueId], effects: &mut InstrValues) {
+        if state.written.is_empty()
+            && state.passed.is_empty()
+            && state.asked.is_empty()
+            && state.lost.is_empty()
+        {
+            return;
+        }
+        effects.asked_of = self.interner.values.len();
+        let mut candidates: BTreeSet<ValueId> = inputs.iter().copied().collect();
+        let mut pending: Vec<ValueId> = inputs.to_vec();
+        while let Some(next) = pending.pop() {
+            for &input in self.phi_inputs.get(&next).into_iter().flatten() {
+                if candidates.insert(input) {
+                    pending.push(input);
+                }
+            }
+        }
+        // A projection is interned after its base, so one pass finds every depth.
+        for (index, key) in self.interner.values.iter().enumerate() {
+            if let ValueKey::Proj { base, .. } = key
+                && candidates.contains(base)
+            {
+                candidates.insert(ValueId(index as u32));
+            }
+        }
+        for value in candidates {
+            if matches!(self.interner.values[value.index()], ValueKey::Const(_)) {
+                continue;
+            }
+            // In a helper two parameters may be one object, and nothing is excused.
+            if self.changed(state, value, true, true) != (false, false) {
+                effects.stale.insert(value);
+                if self.written_through(state, value, true) != (false, false) {
+                    effects.stale_by_write.insert(value);
+                }
+            } else if self.changed(state, value, false, false) != (false, false) {
+                effects.stale_in_helper.insert(value);
+            }
+        }
     }
 
     /// Whether something put into `holder` can be found through `value`: `holder` may be
@@ -4105,6 +5297,7 @@ impl Run<'_> {
         // What a failure of this instruction may throw, see [`State::thrown`].
         let mut throws: Vec<ValueId> = Vec::new();
         let mut throws_unknown = false;
+        let mut excused = None;
         let fresh = ValueKey::Def(at);
         // A failed field write stores nothing and escapes nothing: its
         // handler sees the state before the write.
@@ -4130,7 +5323,14 @@ impl Run<'_> {
                 let mut inputs = Vec::with_capacity(args.len() + 1);
                 let mut effect = match callee {
                     Callee::Dynamic(target) => {
-                        inputs.push(self.operand(state, target));
+                        let target = self.operand(state, target);
+                        inputs.push(target);
+                        // A parameter that is called may run code that holds every other
+                        // one, as `next()` does.
+                        if matches!(self.interner.values[target.index()], ValueKey::Param(_)) {
+                            let all: Vec<ValueId> = self.caller_objects().collect();
+                            self.record_given(state, &all);
+                        }
                         CallEffect::Opaque
                     }
                     Callee::Opaque {
@@ -4144,8 +5344,21 @@ impl Run<'_> {
                         self.model.effect(callee, site)
                     }
                 };
+                let has_target = !inputs.is_empty();
                 for arg in args {
                     inputs.push(self.operand(state, arg));
+                }
+                let older = self.strict.then(|| state.asked.clone());
+                self.protect_inputs(callee, &inputs, usize::from(has_target));
+                let quiet = self.changes_nothing(callee, &inputs);
+                let writes = self.may_write_inputs(callee);
+                // Asked before this call records anything, so a check never stales itself.
+                if effect == CallEffect::NoEffect || self.model.summary(callee).is_some() {
+                    self.record_stale(state, &inputs, &mut effects);
+                }
+                // Code that this call runs may change what was stored where it finds it.
+                if effect != CallEffect::NoEffect {
+                    self.give_stored(state);
                 }
                 // A sink or a loader may keep an argument that the policy gives no meaning.
                 let extra: Vec<ValueId> = inputs[inputs.len() - args.len()..]
@@ -4158,6 +5371,16 @@ impl Run<'_> {
                 let gives_unkept = inputs.iter().all(|&input| self.is_unkept(state, input));
                 self.keep(state, &inputs);
                 let result = self.interner.intern(fresh);
+                // A check may return what it was given, so its result was changed as well.
+                for stale in [
+                    &mut effects.stale,
+                    &mut effects.stale_in_helper,
+                    &mut effects.stale_by_write,
+                ] {
+                    if inputs.iter().any(|input| stale.contains(input)) {
+                        stale.insert(result);
+                    }
+                }
                 // A helper that only passes a call on is judged like that call. The call
                 // is also given what the helper captured, so these values are inputs too.
                 // They are known only if this function allocates the helper.
@@ -4228,6 +5451,13 @@ impl Run<'_> {
                     }
                 }
                 self.hand_on(state, &extra);
+                if self.strict {
+                    let keys = &self.interner.values;
+                    let objects = extra
+                        .iter()
+                        .filter(|of| !matches!(keys[of.index()], ValueKey::Const(_)));
+                    state.stored_out.extend(objects);
+                }
                 let had_kept = self.closure_is_kept(state);
                 effects.after_kept = had_kept;
                 if !matches!(callee, Callee::Local(key) if self.model.is_inert(key)) {
@@ -4292,6 +5522,7 @@ impl Run<'_> {
                 }
                 if runs_closure || runs_caught {
                     effect = CallEffect::Opaque;
+                    self.give_stored(state);
                 }
                 let applied = match (callee, self.model.summary(callee)) {
                     (Callee::Local(_) | Callee::Import { .. }, Some(summary))
@@ -4304,6 +5535,33 @@ impl Run<'_> {
                 if applied.is_some()
                     && let Some(summary) = self.model.summary(callee)
                 {
+                    let at_root = |root: &Root| {
+                        root.param()
+                            .and_then(|index| inputs.get(index as usize).copied())
+                    };
+                    let written: Vec<ValueId> = summary
+                        .writes
+                        .iter()
+                        .filter_map(|(root, _)| at_root(root))
+                        .collect();
+                    self.record_written(state, &written);
+                    if summary.clobbers_escaped {
+                        self.record_call(state, &inputs, writes);
+                    } else {
+                        // It ran no unknown code, so it only stored or returned these. That
+                        // is no change, but they are found through what it wrote to.
+                        let known_outside = self.strict
+                            && written.iter().any(|&of| {
+                                self.may_be_unnamed(of)
+                                    || self.is_from_outside(of)
+                                    || self.changed(state, of, false, false).1
+                            });
+                        if known_outside {
+                            state
+                                .stored_out
+                                .extend(summary.escapes.iter().filter_map(at_root));
+                        }
+                    }
                     let made = summary
                         .writes
                         .iter()
@@ -4364,8 +5622,29 @@ impl Run<'_> {
                     escape_result = result_escapes;
                 } else if effect == CallEffect::Opaque {
                     effects.opaque_call = true;
+                    if !quiet {
+                        self.record_call(state, &inputs, writes);
+                        if let Some(captured) = self.captured_by(callee) {
+                            let captured: Vec<ValueId> = captured.iter().copied().collect();
+                            self.record_call(state, &captured, writes);
+                        }
+                    }
                     for &input in &inputs {
                         self.escape(state, input, &mut effects.escaped);
+                    }
+                    // The result of an unknown call may be an object of the caller, so giving
+                    // one away, or what holds one, gives every caller object away, as giving
+                    // a parameter does.
+                    if self.strict
+                        && !quiet
+                        && !state.caller_given
+                        && self
+                            .reach(inputs.iter().copied())
+                            .into_iter()
+                            .any(|value| self.is_unknown_result(value))
+                    {
+                        state.caller_given = true;
+                        effects.escaped.extend(self.caller_objects());
                     }
                     let found = if reached {
                         self.handed_out(&inputs, Some(&private))
@@ -4401,6 +5680,8 @@ impl Run<'_> {
                 if had_kept && !effects.opaque_call && (runs_later || self.model.runs_kept(callee))
                 {
                     effects.runs_kept = true;
+                    self.give_stored(state);
+                    self.record_given(state, &given);
                     self.clobber(state, at, &mut effects);
                 }
                 let inert = matches!(callee, Callee::Local(key) if self.model.is_inert(key));
@@ -4471,8 +5752,35 @@ impl Run<'_> {
                             .summary(callee)
                             .is_some_and(|summary| !summary.clobbers_escaped);
                     let named = runs_known && !own.later && own.given != WrittenFields::Any;
+                    // A write that the summary does not name changes what the helper was
+                    // given, or what it captured.
+                    if !own.given.is_none() && !named {
+                        self.record_given(state, given);
+                    }
+                    // A closure that the helper only makes has changed nothing yet.
+                    if !own.others.is_none() || !own.closures.is_none() && !runs_known {
+                        self.record_given(state, given);
+                        if let Some(captured) = self.captured_by(callee) {
+                            let captured: Vec<ValueId> = captured.iter().copied().collect();
+                            self.record_given(state, &captured);
+                        }
+                        // The object may be one that the helper got itself.
+                        if self.strict {
+                            state.lost.insert(None);
+                        }
+                    }
+                    if self.strict && !own.closures.is_none() {
+                        let written = self.model.summary(callee).into_iter().flat_map(|summary| {
+                            summary.writes.iter().filter_map(|(root, _)| root.param())
+                        });
+                        let written =
+                            written.filter_map(|index| given.get(index as usize).copied());
+                        for holder in written.chain([result]) {
+                            self.aliases_changed |= self.writers.insert(holder);
+                        }
+                    }
                     self.store_under(&own.all());
-                    self.attach_call(callee, given, result, &own, named);
+                    self.attach_call(state, at, callee, given, result, &own, named);
                     let mut fields = own.others.clone();
                     if !named && !gives_unkept {
                         fields.join(&own.given);
@@ -4494,6 +5802,11 @@ impl Run<'_> {
                             && given.iter().any(|&input| self.is_stored(input, None));
                     }
                 }
+                if let Some(older) = older {
+                    excused = Some(
+                        self.follow_result(state, callee, &older, &inputs, has_target, result),
+                    );
+                }
                 Some(result)
             }
             Instr::IsNullish { .. } => {
@@ -4503,6 +5816,7 @@ impl Run<'_> {
             }
             Instr::Await { src, .. } => {
                 effects.suspends = true;
+                self.give_stored(state);
                 self.clobber(state, at, &mut effects);
                 let source = self.operand(state, src);
                 let result = self.interner.intern(fresh);
@@ -4513,14 +5827,49 @@ impl Run<'_> {
                 self.aliases_changed |= new;
                 throws.extend([source, result]);
                 throws_unknown = self.may_run_unknown(state, source);
+                // The excuse belongs to the call. A change after it counts, also before this.
+                excused = self.excuses(state, source).cloned();
+                if self.protected.contains(&source) || self.key_bases.contains_key(&source) {
+                    self.protect([result]);
+                }
                 // A result that may be a caller object follows its source by itself.
                 escape_result = self.is_held(state, source);
                 Some(result)
             }
-            Instr::FieldRead { obj, field, .. } => Some(self.project(state, obj, field)),
+            Instr::FieldRead { obj, field, .. } => {
+                let base = self.operand(state, obj);
+                if !self.is_caught(base) {
+                    match self.key_reads.get(&at) {
+                        Some(&call) if self.strict => {
+                            let new = self.key_bases.entry(base).or_default().insert(call);
+                            self.aliases_changed |= new;
+                        }
+                        _ => self.protect([base]),
+                    }
+                }
+                Some(self.project(state, obj, field))
+            }
             Instr::FieldWrite { obj, field, val } => {
                 let base = self.operand(state, obj);
                 let stored = self.operand(state, val);
+                if self.stores.insert(at, (base, stored)) != Some((base, stored)) {
+                    self.kept_walks.borrow_mut().below.clear();
+                }
+                if self.strict && !self.is_first_fill(state, at, base) {
+                    self.record_written(state, &[base]);
+                    if !self.last_writes.contains(&at) {
+                        self.protect([base]);
+                    }
+                }
+                // Other code may find what is stored into an object that it may know, and
+                // change it from the next call on.
+                if self.strict
+                    && (self.may_be_unnamed(base)
+                        || self.is_from_outside(base)
+                        || self.changed(state, base, false, false).1)
+                {
+                    state.stored_out.insert(stored);
+                }
                 self.heap_write(state, base, field, at, &mut effects);
                 self.follow_store(state, base, Some(field), &[stored]);
                 self.hold_field(base, field, stored);
@@ -4573,6 +5922,9 @@ impl Run<'_> {
                     }
                 }
                 if let AllocKind::Closure { func, .. } = kind {
+                    if self.model.uses_objects(func) {
+                        self.protect(inputs.iter().copied());
+                    }
                     // Other code may run it at any time, unless only this function runs it.
                     // Each call of it here makes its writes, by its name or by a copy.
                     if !instr
@@ -4592,7 +5944,7 @@ impl Run<'_> {
                     self.share(state, &inputs);
                 }
                 let result = self.interner.intern(fresh);
-                self.put(state, at, result, inputs);
+                self.put(state, at, result, inputs.iter().copied());
                 self.facts += usize::from(self.origins.not_caller.insert(result));
                 Some(result)
             }
@@ -4616,6 +5968,58 @@ impl Run<'_> {
                         | UnsupportedReason::ComputedCallee
                 );
                 let computed = *reason == UnsupportedReason::ComputedWrite;
+                // An array pattern and a spread also run only the iterator or the getters of
+                // what they read, as a loop does. What they take out leads back to it, so a
+                // change of an element counts for the object that it came from.
+                let takes_out = own_only
+                    || *reason == UnsupportedReason::SpreadArgument
+                    || *reason == UnsupportedReason::Destructuring && dst.is_some();
+                match reason {
+                    UnsupportedReason::Iteration
+                    | UnsupportedReason::Operator
+                    | UnsupportedReason::CapturedRead => {}
+                    UnsupportedReason::ComputedRead
+                    | UnsupportedReason::ComputedCallee
+                    | UnsupportedReason::ComputedWrite => self.protect(inputs.first().copied()),
+                    // Only the type of what was caught is asked.
+                    UnsupportedReason::ExceptionHandling => {}
+                    // `e instanceof X` and `"x" in e` only read what was caught. A subscript
+                    // looks the same here, so its result leads back to what was caught, and
+                    // counts when a check or a write is about it.
+                    UnsupportedReason::Expression
+                        if inputs.len() == 2
+                            && inputs.iter().any(|&input| self.is_caught(input)) =>
+                    {
+                        for &input in &inputs {
+                            if !self.is_caught(input) {
+                                if !self.is_plain_name(input) {
+                                    self.protect([input]);
+                                }
+                            } else if self.strict && dst.is_some() {
+                                let result = self.interner.intern(fresh.clone());
+                                let new = self.elements.entry(result).or_default().insert(input);
+                                self.facts += usize::from(new);
+                                self.aliases_changed |= new;
+                            }
+                        }
+                    }
+                    _ => self.protect(inputs.iter().copied()),
+                }
+                if self.strict
+                    && takes_out
+                    && dst.is_some()
+                    && let Some(&first) = inputs.first()
+                {
+                    excused = self.excuses(state, first).cloned();
+                    let element = self.interner.intern(fresh.clone());
+                    // The second operand of a spread is what is copied into the first.
+                    let from = if own_only { &inputs[..1] } else { &inputs[..] };
+                    for &of in from {
+                        let new = self.elements.entry(element).or_default().insert(of);
+                        self.facts += usize::from(new);
+                        self.aliases_changed |= new;
+                    }
+                }
                 let target = inputs
                     .first()
                     .copied()
@@ -4648,6 +6052,9 @@ impl Run<'_> {
                         self.write_pending(state, at, &mut effects);
                     }
                 }
+                if computed && let Some(&first) = inputs.first() {
+                    self.record_written(state, &[first]);
+                }
                 if let Some(target) = target {
                     let made_here = self.is_made_here(target, |_| true);
                     self.write_unnamed(state, at, &WrittenFields::Any, made_here, &mut effects);
@@ -4662,6 +6069,9 @@ impl Run<'_> {
                     self.hand_on(state, &inputs);
                     self.give_away(state, &inputs);
                     self.share(state, &inputs);
+                    if !takes_out {
+                        self.record_given(state, &inputs);
+                    }
                 }
                 if own_only {
                     // The iterator or getter may be one that unknown code made.
@@ -4790,6 +6200,15 @@ impl Run<'_> {
                 }
                 self.mark_escaped(state, value, &mut effects.escaped);
             }
+            // A value defined again here is new, and so is all that was read from it. A merged
+            // value that held the old one was recorded itself.
+            if self.interner.ids.get(&ValueKey::Def(at)) == Some(&value) {
+                self.forget_change(state, value);
+                self.renew(state, value, instr);
+                if let Some(excused) = excused.filter(|excused| !excused.is_empty()) {
+                    state.excused.insert(value, excused);
+                }
+            }
             state.env[dst.index()] = value;
             // A closure that exists already may read what the name gets only now.
             if self.captured_locals.contains(&dst) {
@@ -4815,6 +6234,150 @@ impl Run<'_> {
             &self.function.locals()[local.index()],
             LocalName::Source(name) if name == "#exception"
         )
+    }
+
+    /// Records which inputs of a call the policy or a helper of this file makes a check, a
+    /// write or a field access about. The first `skip` inputs are no arguments.
+    fn protect_inputs(&mut self, callee: &Callee, inputs: &[ValueId], skip: usize) {
+        if !self.strict {
+            return;
+        }
+        let mut found: Vec<ValueId> = inputs[skip..]
+            .iter()
+            .enumerate()
+            .filter(|&(index, _)| self.model.checks_argument(callee, index))
+            .map(|(_, &input)| input)
+            .collect();
+        if is_changing_method(callee)
+            || matches!(callee, Callee::Local(key) if self.model.uses_objects(key))
+        {
+            found.extend(inputs);
+            found.extend(self.captured_by(callee).into_iter().flatten());
+        }
+        if matches!(callee, Callee::Local(_) | Callee::Dynamic(_)) {
+            let readers = self.readers(inputs);
+            if !readers.is_empty() {
+                found.extend(inputs);
+                for reader in &readers {
+                    found.extend(self.captured.get(reader).into_iter().flatten());
+                }
+            }
+        }
+        self.protect(found);
+    }
+
+    /// The closures of this file among `inputs` that may read or check an object. Code of the
+    /// file that is given one, or is one, may run it on the other inputs.
+    fn readers(&self, inputs: &[ValueId]) -> BTreeSet<SemanticKey> {
+        self.reach(inputs.iter().copied())
+            .iter()
+            .filter_map(|&found| self.closure_body(found))
+            .filter(|body| self.model.uses_objects(body))
+            .cloned()
+            .collect()
+    }
+
+    /// Whether code of this file may write a field of what the call is given.
+    fn may_write_inputs(&self, callee: &Callee) -> bool {
+        match callee {
+            Callee::Local(key) => !self.model.own_writes(key).is_none(),
+            // Another file, known only by its summary.
+            Callee::Import { .. } => self.model.summary(callee).is_some(),
+            _ => is_changing_method(callee),
+        }
+    }
+
+    /// Whether the call only runs code of this file that is known to change nothing and to
+    /// give nothing to other code.
+    fn changes_nothing(&self, callee: &Callee, inputs: &[ValueId]) -> bool {
+        match callee {
+            Callee::Dynamic(_) => {
+                let mut bodies = self.alternatives(inputs[0]).into_iter().filter(|of| {
+                    !self.phi_inputs.contains_key(of) && !self.origins.awaited.contains_key(of)
+                });
+                bodies.all(|of| {
+                    self.closure_body(of)
+                        .is_some_and(|f| self.model.is_inert(f))
+                })
+            }
+            // What it returns may be what it was given, see [`Run::handed_back`].
+            Callee::Local(key) => {
+                self.model.is_inert(key)
+                    || self.model.gives_no_closure(key) && self.model.own_writes(key).is_none()
+            }
+            _ => false,
+        }
+    }
+
+    /// Records where the result of a call may come from, and finds its excused marks.
+    fn follow_result(
+        &mut self,
+        state: &State,
+        callee: &Callee,
+        older: &BTreeSet<ValueId>,
+        inputs: &[ValueId],
+        has_target: bool,
+        result: ValueId,
+    ) -> BTreeSet<ValueId> {
+        if self.model.returns_row(callee) {
+            self.protect([result]);
+            return BTreeSet::new();
+        }
+        let is_object = |value: &ValueId, run: &Self| {
+            !matches!(run.interner.values[value.index()], ValueKey::Const(_))
+        };
+        let inputs: Vec<ValueId> = inputs
+            .iter()
+            .copied()
+            .filter(|value| is_object(value, self))
+            .collect();
+        let captured: Vec<ValueId> = self
+            .captured_by(callee)
+            .into_iter()
+            .flatten()
+            .copied()
+            .filter(|value| is_object(value, self))
+            .collect();
+        let summary = self.model.summary(callee);
+        let is_helper = matches!(callee, Callee::Local(_)) || summary.is_some();
+        if self.model.returns_checked(callee) {
+            let known = self.handed_back.entry(result).or_default();
+            for &of in &inputs {
+                let new = known.insert(of);
+                self.facts += usize::from(new);
+                self.aliases_changed |= new;
+            }
+            for of in self.second_names(&inputs) {
+                let new = self.origins.returned.insert(of);
+                self.facts += usize::from(new);
+                self.aliases_changed |= new;
+            }
+        }
+        // Inside a helper any of its inputs may be the receiver.
+        let (receivers, args) = if is_helper {
+            if !summary.is_some_and(|summary| !summary.is_unknown() && summary.fresh_result) {
+                let known = self.handed_back.entry(result).or_default();
+                for &of in inputs.iter().chain(&captured) {
+                    let new = known.insert(of);
+                    self.facts += usize::from(new);
+                    self.aliases_changed |= new;
+                }
+            }
+            let all: Vec<ValueId> = inputs.iter().chain(&captured).copied().collect();
+            (all, inputs)
+        } else if has_target && !inputs.is_empty() {
+            (vec![inputs[0]], inputs[1..].to_vec())
+        } else {
+            (Vec::new(), inputs)
+        };
+        for &receiver in &receivers {
+            let dealt = self.dealt.entry(receiver).or_default();
+            self.aliases_changed |= dealt.made.insert(result);
+            for &arg in args.iter().filter(|&&arg| arg != receiver) {
+                self.aliases_changed |= dealt.given.insert(arg);
+            }
+        }
+        self.excuse(state, callee, older, &receivers, &args, result)
     }
 
     /// Applies a known summary at a call whose inputs are `args` (no
@@ -4867,6 +6430,7 @@ impl Run<'_> {
                 let under = WrittenFields::Named(BTreeSet::from([field.clone()]));
                 self.attach(holder, &under, &stored);
                 state.unknown_given |= self.stores_outside(holder, &stored);
+                self.hold_under(state, at, holder, &under, &stored);
             }
         }
         if summary.clobbers_escaped {
@@ -4904,6 +6468,14 @@ impl Run<'_> {
                 written_later: state.written_later.clone(),
                 stored_given: state.stored_given,
                 kept: state.kept.clone(),
+                written: state.written.clone(),
+                passed: state.passed.clone(),
+                asked: state.asked.clone(),
+                excused: state.excused.clone(),
+                lost: state.lost.clone(),
+                stored_out: state.stored_out.clone(),
+                renewed: state.renewed.clone(),
+                loaded: state.loaded.clone(),
             },
         }
     }
@@ -5036,6 +6608,179 @@ fn repeated_blocks(function: &FunctionIr, cfg: &Cfg) -> BTreeSet<BlockId> {
     found
 }
 
+/// The field writes after which no check, no write of the policy and no helper can run any
+/// more, as in `ctx.body = row` at the end of a handler. Such a write says nothing about what
+/// an earlier load returned. In a loop the next round follows. A terminator that is not known
+/// may lead anywhere, and the end of a helper leads to its caller. With a closure that may use
+/// an object, every call and every `await` may run it.
+fn last_writes(function: &FunctionIr, model: &dyn CallModel) -> BTreeSet<InstrRef> {
+    let blocks = function.blocks();
+    let has_closure = blocks.iter().flat_map(|block| block.instrs()).any(|instr| {
+        matches!(instr, Instr::Alloc { kind: AllocKind::Closure { func, .. }, .. }
+            if model.uses_objects(func))
+    });
+    let asks = |instr: &Instr| match instr {
+        Instr::Call { callee, .. } => {
+            has_closure
+                || matches!(callee, Callee::Local(_) | Callee::Dynamic(_))
+                || model.may_ask(callee)
+        }
+        Instr::Await { .. } => has_closure,
+        // A write with a spread argument is decided too.
+        Instr::Unsupported { reason, .. } => {
+            has_closure && *reason != UnsupportedReason::CapturedRead
+                || *reason == UnsupportedReason::SpreadArgument
+        }
+        _ => false,
+    };
+    let is_followed = model.is_followed();
+    let ends_open = |block: BlockId| match blocks[block.index()].terminator() {
+        Terminator::Unknown(_) => true,
+        Terminator::Return(_) | Terminator::Throw(_) => is_followed,
+        _ => false,
+    };
+    // Blocks at whose start such a call may still follow, until nothing is new.
+    let mut before: BTreeSet<BlockId> = function
+        .block_ids()
+        .filter(|&block| ends_open(block) || blocks[block.index()].instrs().iter().any(asks))
+        .collect();
+    let leads_on = |block: BlockId, before: &BTreeSet<BlockId>| {
+        let mut next = blocks[block.index()].terminator().successors().into_iter();
+        next.any(|next| before.contains(&next))
+    };
+    loop {
+        let known = before.len();
+        for block in function.block_ids() {
+            if leads_on(block, &before) {
+                before.insert(block);
+            }
+        }
+        if before.len() == known {
+            break;
+        }
+    }
+    let mut found = BTreeSet::new();
+    for block in function.block_ids() {
+        if ends_open(block) || leads_on(block, &before) {
+            continue;
+        }
+        for (index, instr) in blocks[block.index()].instrs().iter().enumerate().rev() {
+            if asks(instr) {
+                break;
+            }
+            if matches!(instr, Instr::FieldWrite { .. }) {
+                found.insert(InstrRef {
+                    block,
+                    index: index as u32,
+                });
+            }
+        }
+    }
+    found
+}
+
+/// Field read -> the unknown call that its value is an argument of, if the value is used for
+/// nothing else: not by another call, not as a receiver, not kept, checked, written or
+/// captured. A copy and a further field read are followed. A call that the policy or a
+/// summary describes is no unknown call.
+///
+/// A test whether there is a value, as in `if (!id)`, is no use: it says nothing about the
+/// object. A read that is only tested, as in `if (!body.name)`, counts for the one call that is
+/// given a field of the same local. Without such a call it is a use like any other.
+fn key_reads(function: &FunctionIr, model: &dyn CallModel) -> BTreeMap<InstrRef, InstrRef> {
+    let mut definitions: BTreeMap<LocalId, u32> = BTreeMap::new();
+    let mut uses: BTreeMap<LocalId, Vec<Option<(InstrRef, &Instr)>>> = BTreeMap::new();
+    let mut conditions: BTreeSet<LocalId> = BTreeSet::new();
+    for (block, body) in function.block_ids().zip(function.blocks()) {
+        for (index, instr) in body.instrs().iter().enumerate() {
+            let at = InstrRef {
+                block,
+                index: index as u32,
+            };
+            if let Some(dst) = instr.dst() {
+                *definitions.entry(dst).or_default() += 1;
+            }
+            for local in instr_reads(instr) {
+                uses.entry(local).or_default().push(Some((at, instr)));
+            }
+        }
+        // `if (!id)` only asks whether there is a key.
+        let is_test = matches!(body.terminator(), Terminator::Branch { .. });
+        for local in terminator_reads(body.terminator()) {
+            if is_test {
+                conditions.insert(local);
+            } else {
+                uses.entry(local).or_default().push(None);
+            }
+        }
+    }
+    let call_of = |read: LocalId| {
+        let mut seen = BTreeSet::new();
+        let mut pending = vec![read];
+        let mut found = None;
+        while let Some(local) = pending.pop() {
+            if !seen.insert(local) || definitions.get(&local) != Some(&1) {
+                return None;
+            }
+            for used in uses.get(&local).into_iter().flatten() {
+                let (at, instr) = (*used)?;
+                match instr {
+                    Instr::Assign { dst, .. } | Instr::FieldRead { dst, .. } => pending.push(*dst),
+                    Instr::IsNullish { .. } => {}
+                    Instr::Call { callee, site, .. } => {
+                        let is_argument = match callee {
+                            Callee::Import { .. } => true,
+                            Callee::Opaque { receiver, .. } => {
+                                *receiver != Some(Operand::Local(local))
+                            }
+                            Callee::Local(_) | Callee::Dynamic(_) => false,
+                        };
+                        let is_unknown = model.effect(callee, site) == CallEffect::Opaque
+                            && model.summary(callee).is_none()
+                            && !model.returns_row(callee);
+                        if !is_argument || !is_unknown || found.is_some_and(|call| call != at) {
+                            return None;
+                        }
+                        found = Some(at);
+                    }
+                    _ => return None,
+                }
+            }
+        }
+        Some(found)
+    };
+    let mut keys = BTreeMap::new();
+    let mut tested = Vec::new();
+    let mut calls: BTreeMap<&Operand, BTreeSet<InstrRef>> = BTreeMap::new();
+    for (block, body) in function.block_ids().zip(function.blocks()) {
+        for (index, instr) in body.instrs().iter().enumerate() {
+            let Instr::FieldRead { dst, obj, .. } = instr else {
+                continue;
+            };
+            let at = InstrRef {
+                block,
+                index: index as u32,
+            };
+            match call_of(*dst) {
+                Some(Some(call)) => {
+                    keys.insert(at, call);
+                    calls.entry(obj).or_default().insert(call);
+                }
+                Some(None) if conditions.contains(dst) => tested.push((at, obj)),
+                _ => {}
+            }
+        }
+    }
+    for (at, read) in tested {
+        if let Some(calls) = calls.get(&read)
+            && calls.len() == 1
+        {
+            keys.extend(calls.first().map(|&call| (at, call)));
+        }
+    }
+    keys
+}
+
 /// The locals that some closure of `function` captures.
 fn captured_locals(function: &FunctionIr) -> BTreeSet<LocalId> {
     let instrs = function.blocks().iter().flat_map(|block| block.instrs());
@@ -5139,4 +6884,10 @@ fn value_labels(
         labels.push(label);
     }
     labels
+}
+
+/// See [`CHANGING_METHODS`].
+fn is_changing_method(callee: &Callee) -> bool {
+    matches!(callee, Callee::Opaque { name, .. }
+        if CHANGING_METHODS.contains(&name.rsplit('.').next().unwrap_or(name)))
 }

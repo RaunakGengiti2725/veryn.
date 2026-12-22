@@ -116,7 +116,7 @@ Prebuilt binaries, when published, are on the [releases page](https://github.com
 
 ## Honest limits
 
-- Deep analysis covers TypeScript, JavaScript, TSX and Python, each only for a project with policy.toml. On JavaScript and TSX, a guard defined in a JavaScript or TSX file of the analyzed project does not bind yet; on Python, a relatively imported guard is not modeled; on all three, a row loader is not modeled. Those obligations stay Unknown.
+- Deep analysis covers TypeScript, JavaScript, TSX and Python, each only for a project with policy.toml. On JavaScript and TSX, a guard defined in a JavaScript or TSX file of the analyzed project does not bind yet; on Python, a relatively imported guard is not modeled; on all three, a row from a declared loader is not linked to the key that it was loaded with, so a check of the row does not cover a write by that key. Those obligations stay Unknown.
 - Without a policy, veryn. reports an inventory and says `no policy`; zero matches then tell you nothing.
 - veryn. parses 19 pinned grammars. The other 15 pinned grammars are syntax-only, and so are the four deep-analysis languages outside that analysis: each sensitive call the policy matches there is reported as `Unknown(UnsupportedLanguage)`. Syntax matches use names and do not resolve scope, and a nearby guard is a hint, not evidence. A file with no grammar stays visible and makes the inventory incomplete.
 - There is no Git integration yet. `veryn diff` compares two directories; check out each revision into its own directory.

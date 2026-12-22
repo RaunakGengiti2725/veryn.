@@ -20,6 +20,7 @@ use std::fmt;
 use veryn_core::canon::{CanonicalKey, ToCanonical, ValueWriter, Written};
 use veryn_core::evidence::UnknownCause;
 use veryn_core::id::{ContentDigest, RepoPath};
+use veryn_core::ir::{Callee, Field};
 
 /// Defines a fieldless label enum with one written name per variant. `Ord` is the byte
 /// order of the written names, so sets and maps of labels print sorted by name.
@@ -355,6 +356,17 @@ veryn_core::canonical_struct!(CalleePattern {
     name,
     method
 });
+
+impl CalleePattern {
+    /// The call that this pattern matches.
+    pub(crate) fn to_callee(&self) -> Callee {
+        Callee::Import {
+            specifier: self.import.clone(),
+            imported_name: self.name.clone(),
+            member_path: self.method.iter().map(Field::new).collect(),
+        }
+    }
+}
 
 impl fmt::Display for CalleePattern {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -855,6 +867,10 @@ pub struct Policy {
     /// without a dropped loader share a version. A reuse of results must not be keyed on
     /// the version of a projected policy alone; the full policy's version differs.
     pub(super) loader_declared: bool,
+    /// What every loader in the author's document returns, also of one that the policy of a
+    /// language dropped. One whose import text is ambiguous is removed. Like
+    /// `loader_declared` not part of the version.
+    pub(super) row_tables: BTreeMap<Callee, RowReturn>,
     pub(super) non_guard: Vec<NonGuard>,
     pub(super) sink: Vec<SqlSink>,
     pub(super) explicit: Vec<ExplicitSink>,
@@ -893,6 +909,30 @@ impl Policy {
     /// One defined predicate.
     pub fn predicate(&self, name: &str) -> Option<&PredicateInfo> {
         self.predicate.get(name)
+    }
+
+    /// The row that a call returns, by the policy as written. This language or this
+    /// project may not bind that loader, so the answer may only keep or take away a proof
+    /// that stands without it.
+    pub(crate) fn row_table(&self, callee: &Callee) -> Option<&RowReturn> {
+        self.row_tables.get(callee)
+    }
+
+    /// The callee of every loader in the policy as written that [`Policy::row_table`] knows,
+    /// also where [`Policy::loaders`] leaves it out.
+    pub(super) fn declared_loaders(&self) -> impl Iterator<Item = CalleePattern> + '_ {
+        self.row_tables.keys().filter_map(|callee| match callee {
+            Callee::Import {
+                specifier,
+                imported_name,
+                member_path,
+            } => Some(CalleePattern {
+                import: specifier.clone(),
+                name: imported_name.clone(),
+                method: member_path.first().map(|field| field.as_str().to_owned()),
+            }),
+            _ => None,
+        })
     }
 
     /// Loaders, in canonical order.
@@ -936,16 +976,19 @@ impl Policy {
     }
 
     /// A copy without the guard, loader and non-guard rules whose callee is in
-    /// `removed`. Entrypoints, implications, predicates, sinks, explicit sinks
-    /// and the stored version are those of the policy as written. The copy is
-    /// for analysis only and is never serialized: its [`Policy::version`] still
-    /// names the document as written.
+    /// `removed`. Such a loader is no declared one for [`Policy::row_table`] either.
+    /// Entrypoints, implications, predicates, sinks, explicit sinks and the stored version
+    /// are those of the policy as written. The copy is for analysis only and is never
+    /// serialized: its [`Policy::version`] still names the document as written.
     pub(crate) fn without_roles(&self, removed: &BTreeSet<&CalleePattern>) -> Policy {
         let mut copy = self.clone();
         copy.guard.retain(|rule| !removed.contains(&rule.callee));
         copy.loader.retain(|rule| !removed.contains(&rule.callee));
         copy.non_guard
             .retain(|rule| !removed.contains(&rule.callee));
+        for callee in removed {
+            copy.row_tables.remove(&callee.to_callee());
+        }
         copy
     }
 

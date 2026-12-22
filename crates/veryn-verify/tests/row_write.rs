@@ -193,6 +193,17 @@ fn check(proven: bool, rows: impl IntoIterator<Item = (Route, String)>) {
     );
 }
 
+/// The check may be about an object that was changed before it, and that is the only cause.
+fn changed_before(rows: impl IntoIterator<Item = (Route, String)>) {
+    for (route, body) in rows {
+        assert_eq!(
+            state(route, &body),
+            TaskState::Unknown(vec![UnknownCause::ContextUnsupported]),
+            "{route:?} {body}"
+        );
+    }
+}
+
 const LOAD: &str = "const ws = await db.loadWorkspace(wsId);";
 
 fn save(key: &str) -> String {
@@ -356,14 +367,13 @@ fn built_object_from_a_global_function_is_not_a_row() {
     ]);
 }
 
-/// The same functions keep the proof for a loaded row.
+/// The policy declares neither function, so for a loaded row the check may be about an object
+/// that was changed. The loaded row itself is proven.
 #[test]
-fn control_loaded_row_from_a_global_function_stays_proven() {
-    check(
-        true,
-        ["Object.freeze(ws)", "structuredClone(ws)"]
-            .map(|call| checked(&format!("{LOAD}\nconst d = {call};"), "d", "d.id")),
-    );
+fn loaded_row_from_a_global_function_is_unknown() {
+    let row = |of: &str| checked(&format!("{LOAD}\nconst d = {of};"), "d", "d.id");
+    changed_before(["Object.freeze(ws)", "structuredClone(ws)"].map(row));
+    check(true, [row("ws")]);
 }
 
 #[test]
@@ -405,14 +415,18 @@ fn array_that_becomes_an_object_is_not_a_row() {
     refuse(&rows.iter().map(String::as_str).collect::<Vec<_>>());
 }
 
-/// Nothing here says that the handler filled the object itself.
+/// Nothing here says that the handler filled the object itself, but no rule declares the call.
 #[test]
-fn control_object_from_entries_of_a_parameter_stays_proven() {
-    check(
-        true,
-        ["other", "other.map((x) => x)"]
-            .map(|p| checked(&format!("const d = Object.fromEntries({p});"), "d", "d.id")),
+fn object_from_entries_of_a_parameter_is_unknown() {
+    let row = |of: &str| checked(&format!("const d = {of};"), "d", "d.id");
+    changed_before(
+        [
+            "Object.fromEntries(other)",
+            "Object.fromEntries(other.map((x) => x))",
+        ]
+        .map(row),
     );
+    check(true, [row("other")]);
 }
 
 /// Accepted losses (R595, R602). Each is correct code that the rules for built
@@ -428,17 +442,17 @@ fn correct_copies_and_wrapped_queries_are_unknown() {
         ),
         (
             "const d = Object.assign({}, ws);",
-            "const d = Object.freeze(ws);",
+            "const d = ws;",
             UnknownCause::OpaqueCall,
         ),
         (
             "const d = await loadRow(other, wsId);",
-            "const d = await loadRow(wsId);",
+            "const d = await db.loadWorkspace(wsId);",
             UnknownCause::OpaqueCall,
         ),
         (
             "LOAD const d = await load({ id: wsId, active: true });",
-            "LOAD const d = await load(wsId);",
+            "const load = (i) => db.loadWorkspace(i); const d = await load(wsId);",
             UnknownCause::OpaqueCall,
         ),
     ] {
@@ -633,25 +647,60 @@ fn object_of_a_helper_or_an_undeclared_load_names_both_causes() {
     );
 }
 
-/// What a load without a rule does with its arguments is not modeled. The
-/// object that describes the query is not the row that comes back.
+/// A load without a rule may return an object that other code changed. The same load is proven
+/// with a rule, also where it is given an object that describes the query: that object is not the
+/// row that comes back. An async function of the handler around a declared load costs the proof.
 #[test]
-fn control_row_of_an_undeclared_load_stays_proven() {
-    let rows = [
-        "const d = await other.find({ id: wsId, active: true });",
-        "const d = await other.find({ where: { id: wsId }, take: 1 });",
-        "const d = await other.find(wsId, { lock: true });",
-        "const d = other.find(wsId, { lock: true });",
-        "const d = await touch(wsId, { lock: true });",
-        "const load = async (i) => { return await db.loadWorkspace(i); }; const d = await load(wsId);",
-        "const make = (i) => ({ id: i, active: true }); const d = await other.find(make(wsId));",
-        "const q = await other.query({ text: \"x\", values: [wsId] }); const d = q.rows[0];",
-        "const d = (await other.find({ id: wsId, active: true })) ?? (await db.loadWorkspace(wsId));",
-        "const q = await other.query(\"x\", [wsId]); const d = q.rows.find((x) => x.id);",
-        "const load = (i) => db.loadWorkspace(i); const d = await load(wsId);",
-        "const load = async (q) => { return await other.find(q); }; const d = await load([wsId]);",
-    ];
-    check(true, rows.map(|prefix| checked(prefix, "d", "d.id")));
+fn row_of_an_undeclared_load_is_unknown() {
+    for (undeclared, declared) in [
+        (
+            "const d = await other.find({ id: wsId, active: true });",
+            "const d = await db.loadWorkspace({ id: wsId, active: true });",
+        ),
+        (
+            "const d = await other.find({ where: { id: wsId }, take: 1 });",
+            "const d = await db.loadWorkspace({ where: { id: wsId }, take: 1 });",
+        ),
+        (
+            "const d = await other.find(wsId, { lock: true });",
+            "const d = await db.loadWorkspace(wsId, { lock: true });",
+        ),
+        (
+            "const d = other.find(wsId, { lock: true });",
+            "const d = db.loadWorkspace(wsId, { lock: true });",
+        ),
+        (
+            "const d = await touch(wsId, { lock: true });",
+            "const d = await db.loadWorkspace(wsId, { lock: true });",
+        ),
+        (
+            "const d = (await other.find({ id: wsId, active: true })) ?? (await db.loadWorkspace(wsId));",
+            "const d = (await db.loadWorkspace({ id: wsId, active: true })) ?? (await db.loadWorkspace(wsId));",
+        ),
+        (
+            "const make = (i) => ({ id: i, active: true }); const d = await other.find(make(wsId));",
+            "const make = (i) => ({ id: i, active: true }); const d = await db.loadWorkspace(make(wsId));",
+        ),
+        (
+            "const q = await other.query({ text: \"x\", values: [wsId] }); const d = q.rows[0];",
+            "const q = await db.loadWorkspace({ text: \"x\", values: [wsId] }); const d = q.rows[0];",
+        ),
+        (
+            "const q = await other.query(\"x\", [wsId]); const d = q.rows.find((x) => x.id);",
+            "const q = await db.loadWorkspace(wsId); const d = q.rows;",
+        ),
+        (
+            "const load = async (q) => { return await other.find(q); }; const d = await load([wsId]);",
+            "const load = (i) => db.loadWorkspace(i); const d = await load(wsId);",
+        ),
+        (
+            "const load = async (i) => { return await db.loadWorkspace(i); }; const d = await load(wsId);",
+            "const load = (i) => db.loadWorkspace(i); const d = await load(wsId);",
+        ),
+    ] {
+        changed_before([checked(undeclared, "d", "d.id")]);
+        check(true, [checked(declared, "d", "d.id")]);
+    }
 }
 
 /// These languages refuse every object that the handler builds. A change of

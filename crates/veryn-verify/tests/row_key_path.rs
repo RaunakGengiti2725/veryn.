@@ -264,63 +264,143 @@ fn r_checked(load: &str, middle: &str, end: &str) -> String {
     )
 }
 
-/// The loads without a rule whose row has the checked key.
-const UNDECLARED: [&str; 7] = [
-    "const r=await other.find(id);",
-    "const r=await other.find({id,a:1});",
-    "const r=await other.find({where:{id}});",
-    "const r=await wrong(id);",
-    "const ld=async(i)=>{return await wrong(i);}; const r=await ld(id);",
-    "const p=other.find(id); const r=await p;",
-    "const q=await other.query('x',[id]); const r=q.rows[0];",
+/// Loads without a rule whose row has the checked key, each beside one that the policy declares.
+const UNDECLARED: [(&str, &str); 7] = [
+    ("const r=await other.find(id);", "const r=await fetch(id);"),
+    (
+        "const r=await other.find({id,a:1});",
+        "const r=await fetch(id);",
+    ),
+    (
+        "const r=await other.find({where:{id}});",
+        "const r=await fetch(id);",
+    ),
+    ("const r=await wrong(id);", "const r=await fetch(id);"),
+    (
+        "const ld=async(i)=>{return await wrong(i);}; const r=await ld(id);",
+        "const r=await fetch(id);",
+    ),
+    (
+        "const p=other.find(id); const r=await p;",
+        "const p=fetch(id); const r=await p;",
+    ),
+    (
+        "const q=await other.query('x',[id]); const r=q.rows[0];",
+        "const q=await fetch(id); const r=q.rows[0];",
+    ),
 ];
 
-/// What an unknown body does is not modeled, so neither the await of its
-/// result nor an ordinary statement before the load is a change of the key.
+/// Every first row is Unknown because the check may be about a changed object, and every second
+/// one is a proof. Lists all rows that are wrong.
+fn only_the_second_is_proven(rows: impl IntoIterator<Item = (String, String)>) {
+    let mut wrong = Vec::new();
+    let mut count = 0;
+    for (undeclared, declared) in rows {
+        count += 1;
+        let changed = TaskState::Unknown(vec![UnknownCause::ContextUnsupported]);
+        for (body, expected) in [(undeclared, changed), (declared, PROOF)] {
+            let state = analyze(RULES, &body).task.state;
+            if state != expected {
+                wrong.push(format!("{state:?}: {body}"));
+            }
+        }
+    }
+    assert!(count > 0, "no rows");
+    assert!(wrong.is_empty(), "of {count}:\n{}", wrong.join("\n"));
+}
+
+/// A load without a rule may return an object that other code changed, so a check of its row is no
+/// proof. The same steps with a declared loader are one. What an unknown body does is not modeled,
+/// so an ordinary statement before the load costs the declared row nothing.
 #[test]
-fn row_of_an_undeclared_load_is_proven() {
+fn row_of_an_undeclared_load_is_unknown() {
     let before = [
         "",
         "wrong(v);",
         "await wrong(v);",
         "const z={}; z.n=1;",
         "const z={}; z.id=v;",
-        "const w=await other.find(v);",
+        "const w=await fetch(v);",
     ];
+    let checked = |text: String| r_checked(&text, "", "");
     let mut rows = Vec::new();
-    for load in UNDECLARED {
-        rows.extend(before.map(|first| r_checked(&format!("{first} {load}"), "", "")));
-        rows.push(r_checked(
-            &format!("{load} if(!r) throw new Error('x');"),
-            "",
-            "",
+    for (load, declared) in UNDECLARED {
+        rows.extend(before.map(|first| {
+            (
+                checked(format!("{first} {load}")),
+                checked(format!("{first} {declared}")),
+            )
+        }));
+        rows.push((
+            checked(format!("const w=await other.find(v); {load}")),
+            checked(format!("const w=await other.find(v); {declared}")),
+        ));
+        let tested = "if(!r) throw new Error('x');";
+        rows.push((
+            checked(format!("{load} {tested}")),
+            checked(format!("{declared} {tested}")),
         ));
     }
-    for load in [
-        "let r=await other.find(id); if(!r){ r=await other.find(v); }",
-        "const r=(await other.find(id))??(await fetch(id));",
-        "const r=flag?await other.find(id):await other.get(id);",
-        "let r; try { r=await other.find(id); } catch(e) { return; }",
-        "const o={}; o.id=id; const r=await other.find(o);",
-        "const w=await fetch(v); wrong(w); const r=w.row;",
-        "wrong(v); const r=xs.row;",
-        "const f=(i)=>fetch(i); const r=await f(id);",
-        "const f=(i)=>fetch(i); wrong(v); const r=await f(id);",
-        "const f=(i)=>wrong(i); const r=await f(id);",
-        "const f=async(i)=>{return await fetch(i);}; const r=await f(id);",
-        "const g=(i)=>i; const f=(i)=>g(i); const r=await f(id);",
-        "const g=(i)=>wrong(i); const f=(i)=>wrong(i); const r=await wrong(id);",
+    let plain = "const r=await fetch(id);";
+    for (load, declared) in [
+        (
+            "let r=await other.find(id); if(!r){ r=await other.find(v); }",
+            "let r=await fetch(id); if(!r){ r=await fetch(v); }",
+        ),
+        (
+            "const r=(await other.find(id))??(await fetch(id));",
+            "const r=(await fetch(id))??(await fetch(id));",
+        ),
+        (
+            "const r=flag?await other.find(id):await other.get(id);",
+            "const r=flag?await fetch(id):await get(id);",
+        ),
+        (
+            "let r; try { r=await other.find(id); } catch(e) { return; }",
+            "let r; try { r=await fetch(id); } catch(e) { return; }",
+        ),
+        (
+            "const o={}; o.id=id; const r=await other.find(o);",
+            "const o={}; o.id=id; const r=await fetch(o);",
+        ),
+        // Here the declared row itself was given away before the check.
+        (
+            "const w=await fetch(v); wrong(w); const r=w.row;",
+            "const w=await fetch(v); const r=w.row;",
+        ),
+        // A function of the handler around the load costs the proof if it is async, if it
+        // calls another one, or if an unknown call came first.
+        (
+            "const f=(i)=>fetch(i); wrong(v); const r=await f(id);",
+            "const f=(i)=>fetch(i); const r=await f(id);",
+        ),
+        ("const f=(i)=>wrong(i); const r=await f(id);", plain),
+        (
+            "const f=async(i)=>{return await fetch(i);}; const r=await f(id);",
+            plain,
+        ),
+        (
+            "const g=(i)=>i; const f=(i)=>g(i); const r=await f(id);",
+            plain,
+        ),
+        (
+            "const g=(i)=>wrong(i); const f=(i)=>wrong(i); const r=await wrong(id);",
+            plain,
+        ),
     ] {
-        rows.push(r_checked(load, "", ""));
+        rows.push((checked(load.to_owned()), checked(declared.to_owned())));
     }
-    expect(true, rows);
+    only_the_second_is_proven(rows);
+    // A part of a parameter that no call was given.
+    expect(true, [checked("wrong(v); const r=xs.row;".to_owned())]);
 }
 
 /// A lost proof, not a finding: these handlers are correct. A function that captures
 /// another function which calls other code may return it or store it in any object, so from
 /// its creation on a call that is given an object may run it. This also holds if it is never
 /// called, as in the last row. The rows of the test above have the same loads with one
-/// function, with two that do not use each other, or with an inner one that calls nothing.
+/// function, with two that do not use each other, or with an inner one that calls nothing, and
+/// another cause.
 #[test]
 fn row_loaded_beside_a_function_that_captures_another_is_unknown() {
     use UnknownCause::{InterproceduralNotSupported, OpaqueCall};
@@ -435,7 +515,15 @@ fn undeclared_load_after_a_key_write_to_its_possible_result_is_unknown() {
         state("v.id=id;"),
         TaskState::Unknown(vec![UnknownCause::OpaqueCall])
     );
-    assert_eq!(state("v.name=id;"), PROOF);
+    // Another field is no change of the key, but the load may still return a changed object.
+    // A declared load returns a new one.
+    let other = "v.name=id;";
+    assert_eq!(
+        state(other),
+        TaskState::Unknown(vec![UnknownCause::ContextUnsupported])
+    );
+    let declared = r_checked(&format!("{other} const r=await fetch(id);"), "", "");
+    assert_eq!(analyze(RULES, &declared).task.state, PROOF);
 }
 
 /// Accepted loss (R602): `Promise.all` may return any part of its argument, so
@@ -448,8 +536,13 @@ fn equality_check_of_a_row_from_promise_all_is_unknown() {
         state(all),
         TaskState::Unknown(vec![UnknownCause::OpaqueCall])
     );
+    // One by one they are only loads without a rule.
     assert_eq!(
         state("const s=await other.get(v); const r=await other.find(id);"),
+        TaskState::Unknown(vec![UnknownCause::ContextUnsupported])
+    );
+    assert_eq!(
+        state("const s=await get(v); const r=await fetch(id);"),
         PROOF
     );
 }

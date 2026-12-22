@@ -147,6 +147,28 @@ fn opaque(helpers: &str, steps: &[&str]) {
     );
 }
 
+/// The first step changes the row, or gives a closure that changes it to other code. A check
+/// answers for the object as it is when the check runs, so there is no proof. The same step
+/// after all the others takes nothing away.
+#[track_caller]
+fn first_step_counts(helpers: &str, steps: &[&str]) {
+    assert_eq!(
+        state("src/a.ts", helpers, steps),
+        TaskState::Unknown(vec![UnknownCause::ContextUnsupported]),
+        "{helpers}\n{steps:?}"
+    );
+    proves(helpers, &[&steps[1..], &steps[..1]].concat());
+}
+
+/// [`only_a_change_counts`] where the first step stores `CLOSURE` in an object that the check
+/// is about. The store is a change of that object, also of a closure that only reads.
+#[track_caller]
+fn a_store_counts_too(helpers: &str, steps: &[&str]) {
+    let first = |closure: &str| steps[0].replace("CLOSURE", closure);
+    opaque(helpers, &[&[first(CHANGE).as_str()], &steps[1..]].concat());
+    first_step_counts(helpers, &[&[first(READ).as_str()], &steps[1..]].concat());
+}
+
 /// `CLOSURE` in the steps is a closure: one that changes the row takes the proof away, and one that
 /// only reads does not.
 #[track_caller]
@@ -239,7 +261,7 @@ fn kept_closure_runs_while_the_helper_waits_for_its_guard() {
     let kept = keep("CLOSURE");
     let helper = format!("async {}", save(&["await adminLater(u, ws);", WRITE]));
     only_a_change_counts(&helper, &[&kept, "await save(u, v, ws, other, flag);"]);
-    only_a_change_counts(
+    a_store_counts_too(
         &helper,
         &["ws.f = CLOSURE;", "await save(u, v, ws, other, flag);"],
     );
@@ -285,19 +307,20 @@ fn loop_in_the_helper_runs_the_closure_before_the_next_write() {
         ["while (flag) {", "calc(1);", "}", WRITE],
         [WRITE, "while (flag) {", LOG, "}"],
     ] {
-        proves(&save(&body), &[&kept, GUARD, SAVE]);
-        proves(&save(&[&[GUARD], &body[..]].concat()), &[&kept, SAVE]);
+        first_step_counts(&save(&body), &[&kept, GUARD, SAVE]);
+        first_step_counts(&save(&[&[GUARD], &body[..]].concat()), &[&kept, SAVE]);
     }
 }
 
-/// Every round checks again, so the proof would be right, and the handler alone has it. A helper
-/// does not: it records that the call may come after the check, and not that a check follows.
+/// Every round checks again, and the handler alone has the proof if the closure is given away
+/// after the loop. A helper has none in any order: it records that the call may come after the
+/// check, and not that a check follows.
 #[test]
 fn check_in_every_round_of_a_loop_in_the_helper_is_lost() {
     let kept = keep("CLOSURE");
     let body = ["while (flag) {", GUARD, WRITE, LOG, "}"];
     only_a_change_counts(&save(&body), &[&kept, SAVE]);
-    proves("", &[&keep(CHANGE), &body.join(" ")]);
+    first_step_counts("", &[&keep(CHANGE), &body.join(" ")]);
 }
 
 /// Two branches check, and only one of them makes a call after its check.
@@ -319,9 +342,9 @@ fn call_after_only_one_of_two_checks() {
     only_a_change_counts(&both(&[GUARD, LOG], &[GUARD]), &[&kept, SAVE]);
     only_a_change_counts(&both(&[GUARD], &[GUARD, LOG]), &[&kept, SAVE]);
     let kept = keep(CHANGE);
-    proves(&both(&[GUARD], &[GUARD]), &[&kept, SAVE]);
-    proves(&both(&[LOG, GUARD], &[LOG, GUARD]), &[&kept, SAVE]);
-    proves(
+    first_step_counts(&both(&[GUARD], &[GUARD]), &[&kept, SAVE]);
+    first_step_counts(&both(&[LOG, GUARD], &[LOG, GUARD]), &[&kept, SAVE]);
+    first_step_counts(
         &save(&[GUARD, WRITE, "if (flag) {", LOG, "}"]),
         &[&kept, SAVE],
     );
@@ -353,31 +376,31 @@ fn check_in_a_finally_block_is_no_proof() {
 #[test]
 fn write_before_the_next_call_is_not_changed_by_it() {
     let kept = keep(CHANGE);
-    proves(&save(&[WRITE]), &[&kept, GUARD, SAVE]);
-    proves(&save(&[WRITE, LOG]), &[&kept, GUARD, SAVE]);
-    proves(&save(&["calc(1);", WRITE]), &[&kept, GUARD, SAVE]);
-    proves(&save(&[GUARD, WRITE]), &[&kept, SAVE]);
-    proves(&save(&[LOG, GUARD, WRITE]), &[&kept, SAVE]);
-    proves(&save(&[GUARD, WRITE, LOG]), &[&kept, SAVE]);
+    first_step_counts(&save(&[WRITE]), &[&kept, GUARD, SAVE]);
+    first_step_counts(&save(&[WRITE, LOG]), &[&kept, GUARD, SAVE]);
+    first_step_counts(&save(&["calc(1);", WRITE]), &[&kept, GUARD, SAVE]);
+    first_step_counts(&save(&[GUARD, WRITE]), &[&kept, SAVE]);
+    first_step_counts(&save(&[LOG, GUARD, WRITE]), &[&kept, SAVE]);
+    first_step_counts(&save(&[GUARD, WRITE, LOG]), &[&kept, SAVE]);
 }
 
 #[test]
 fn closure_that_an_input_carries() {
     let work = save(&[GUARD, WRITE]);
-    only_a_change_counts(&work, &["ws.f = CLOSURE;", SAVE]);
-    only_a_change_counts(&work, &["u.f = CLOSURE;", SAVE]);
-    only_a_change_counts(&work, &["if (flag) { ws.f = CLOSURE; }", SAVE]);
+    a_store_counts_too(&work, &["ws.f = CLOSURE;", SAVE]);
+    a_store_counts_too(&work, &["u.f = CLOSURE;", SAVE]);
+    a_store_counts_too(&work, &["if (flag) { ws.f = CLOSURE; }", SAVE]);
     // The guard is in the handler. One among the inputs counts as run by any helper.
     for helper in [
         save(&[WRITE]),
         save(&["calc(o);", WRITE]),
         save(&[&keep("o"), WRITE]),
     ] {
-        only_a_change_counts(&helper, &["ws.f = CLOSURE;", GUARD, SAVE]);
+        a_store_counts_too(&helper, &["ws.f = CLOSURE;", GUARD, SAVE]);
         only_a_change_counts(&helper, &["other.f = CLOSURE;", GUARD, SAVE]);
         only_a_change_counts(&helper, &[GUARD, "save(u, v, ws, CLOSURE, flag);"]);
     }
-    proves(&work, &["ws.f = () => ws.id;", SAVE]);
+    first_step_counts(&work, &["ws.f = () => ws.id;", SAVE]);
 }
 
 /// The closure is written into an object that has no name here, because `box` put the row into
@@ -439,7 +462,7 @@ fn two_levels_of_helpers() {
     unproved(&both(&[WRITE], &[LOG, SAVE]), &[&kept, GUARD, OUTER]);
     only_a_change_counts(&both(&[WRITE], &[GUARD, LOG, SAVE]), &[&kept, OUTER]);
     // The row carries the closure from the outermost call.
-    only_a_change_counts(&both(&[GUARD, WRITE], &[SAVE]), &["ws.f = CLOSURE;", OUTER]);
+    a_store_counts_too(&both(&[GUARD, WRITE], &[SAVE]), &["ws.f = CLOSURE;", OUTER]);
     // The outer helper keeps the closure itself.
     let own = |closure: &str| both(&[LOG, WRITE], &[&keep(closure), GUARD, SAVE]);
     opaque(&own("() => { ws.id = other; }"), &[OUTER]);
@@ -458,19 +481,20 @@ fn guard_in_the_handler_above_two_levels_of_helpers() {
         opaque(&helpers, &[&change, guard, OUTER]);
         proves(&helpers, &[&keep(READ), guard, OUTER]);
     }
-    // Nothing runs the closure after the check.
-    proves(&both(&[write], &[SAVE]), &[&change, guard, OUTER]);
+    // Nothing runs the closure after the check, but it may have run before.
+    first_step_counts(&both(&[write], &[SAVE]), &[&change, guard, OUTER]);
 }
 
 #[test]
 fn two_levels_without_a_call_in_between_prove() {
     let kept = keep(CHANGE);
     let work = save(&[GUARD, WRITE]) + "\n" + &outer(&[SAVE]);
-    proves(&work, &[&kept, OUTER]);
+    first_step_counts(&work, &[&kept, OUTER]);
     proves(&work, &[OUTER]);
-    // A check beside the write holds, whatever ran before it.
+    // A check beside the write holds for calls after the first check, but not if the closure may
+    // have run before both.
     let again = save(&[GUARD, WRITE]) + "\n" + &outer(&[GUARD, LOG, SAVE]);
-    proves(&again, &[&kept, OUTER]);
+    first_step_counts(&again, &[&kept, OUTER]);
 }
 
 /// The closure takes a proof away. It is no reason for a finding and hides none.
@@ -497,9 +521,16 @@ fn missing_guard_stays_a_finding() {
 fn only_the_write_after_the_call_is_lost() {
     let helpers = save(&[WRITE, LOG, WRITE]);
     assert_eq!(states("src/a.ts", &helpers, &[GUARD, SAVE]), [PROOF, PROOF]);
+    let kept = keep(CHANGE);
+    let context = TaskState::Unknown(vec![UnknownCause::ContextUnsupported]);
+    let opaque = TaskState::Unknown(OPAQUE.to_vec());
     assert_eq!(
-        states("src/a.ts", &helpers, &[&keep(CHANGE), GUARD, SAVE]),
-        [PROOF, TaskState::Unknown(OPAQUE.to_vec())]
+        states("src/a.ts", &helpers, &[&kept, GUARD, SAVE]),
+        [context, opaque]
+    );
+    assert_eq!(
+        states("src/a.ts", &helpers, &[GUARD, SAVE, &kept]),
+        [PROOF, PROOF]
     );
 }
 

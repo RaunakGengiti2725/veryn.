@@ -17,6 +17,7 @@ use veryn_core::ir::{AllocKind, Callee, FunctionCoverage, FunctionIr, Instr, Ins
 use super::Summaries;
 use super::callgraph;
 use crate::perm::compile::{self, Lifted, Sink};
+use crate::perm::must;
 use crate::policy::Policy;
 
 /// Work bound: lifted requirements instantiated per entry, and composed
@@ -51,6 +52,8 @@ struct Reached {
     sink: usize,
     chain: Vec<CallLink>,
     outcome: Result<Lifted, UnknownCause>,
+    /// See [`Row::strict`].
+    strict: Result<Lifted, UnknownCause>,
 }
 
 /// One lifted obligation of an entry.
@@ -63,6 +66,8 @@ pub(crate) struct Row {
     /// From the entry's call down to the helper that holds the sink.
     pub chain: Vec<CallLink>,
     pub outcome: Result<Lifted, UnknownCause>,
+    /// The same without the checks of changed values, see [`Summaries::strict`].
+    pub strict: Result<Lifted, UnknownCause>,
     pub budget_exceeded: bool,
 }
 
@@ -138,6 +143,7 @@ pub(crate) fn plan(
     policy: &Policy,
     summaries: &Summaries,
 ) -> Plan {
+    let strict = summaries.strict();
     let mut declared: BTreeMap<&str, usize> = BTreeMap::new();
     for key in functions.keys() {
         *declared.entry(key.qualified_symbol()).or_default() += 1;
@@ -188,16 +194,14 @@ pub(crate) fn plan(
         let mut over = false;
         for (index, helper) in sinks.iter().enumerate().filter(|(_, s)| s.key == *key) {
             sinks_here.insert(index);
+            let describe = |summaries: &Summaries| {
+                compile::describe_sink(function, policy, &helper.sink, helper.array, summaries)
+            };
             list.push(Reached {
                 sink: index,
                 chain: Vec::new(),
-                outcome: compile::describe_sink(
-                    function,
-                    policy,
-                    &helper.sink,
-                    helper.array,
-                    summaries,
-                ),
+                outcome: describe(summaries),
+                strict: describe(&strict),
             });
         }
         let mut analysis = None;
@@ -207,26 +211,35 @@ pub(crate) fn plan(
             };
             over |= overflow.contains(target);
             sinks_here.extend(reach.get(target).into_iter().flatten().copied());
-            let analysis = analysis.get_or_insert_with(|| {
+            let analyze = |summaries: &Summaries| {
                 compile::helper_analysis(function, policy, None, None, summaries)
-            });
+            };
+            let (analysis, strict_analysis) =
+                analysis.get_or_insert_with(|| (analyze(summaries), analyze(&strict)));
             for r in inner {
                 if list.len() >= MAX_LIFTED {
                     over = true;
                     break;
                 }
-                let outcome = match (&*analysis, &r.outcome) {
-                    (Ok(analysis), Ok(lifted)) => {
-                        compile::compose(function, policy, analysis, at, lifted, summaries)
+                let compose = |analysis: &Result<must::Analysis, UnknownCause>,
+                               inner: &Result<Lifted, UnknownCause>,
+                               summaries: &Summaries| {
+                    match (analysis, inner) {
+                        (Ok(analysis), Ok(lifted)) => {
+                            compile::compose(function, policy, analysis, at, lifted, summaries)
+                        }
+                        (Err(cause), _) | (_, Err(cause)) => Err(*cause),
                     }
-                    (Err(cause), _) | (_, Err(cause)) => Err(*cause),
                 };
+                let outcome = compose(analysis, &r.outcome, summaries);
+                let strict = compose(strict_analysis, &r.strict, &strict);
                 let mut chain = vec![CallLink::new(key.clone(), ordinal)];
                 chain.extend(r.chain.iter().cloned());
                 list.push(Reached {
                     sink: r.sink,
                     chain,
                     outcome,
+                    strict,
                 });
             }
         }
@@ -269,6 +282,7 @@ pub(crate) fn plan(
                     sink: r.sink,
                     chain,
                     outcome: r.outcome.clone(),
+                    strict: r.strict.clone(),
                     budget_exceeded: false,
                 });
             }

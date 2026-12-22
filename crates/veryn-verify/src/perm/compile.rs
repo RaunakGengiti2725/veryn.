@@ -33,6 +33,7 @@ pub(crate) type LoaderSpreads<'a> = BTreeMap<SiteKey, (&'a Loader, bool)>;
 
 /// Only frontend calls have syntax provenance. For real SQL calls the
 /// params argument is an array, not the synthetic IR's preselected key.
+#[derive(Clone, Copy)]
 pub(crate) struct IndexedCall<'a> {
     pub loader_spreads: &'a LoaderSpreads<'a>,
     pub array: Option<InstrRef>,
@@ -1135,7 +1136,70 @@ impl Context<'_> {
         }
     }
 
+    /// The answer with every check. If it is a proof, it must also hold without the checks
+    /// of values that may have been changed before them, see [`Summaries::strict`]. This
+    /// only takes a proof away: every other answer stays as it is, with its causes.
     fn run(
+        &self,
+        limits: Limits,
+        force: bool,
+        indexed: Option<IndexedCall<'_>>,
+        lift: Option<&LiftedCall<'_>>,
+    ) -> Result<Evaluation, Error> {
+        let proof = TaskState::Resolved(ResolvedClass::EstablishedUnderModel);
+        let first = self.answer(limits, force, indexed, lift)?;
+        if first.task.state != proof {
+            return Ok(first);
+        }
+        // Only a proof is taken away. Without a check the write has none at either time.
+        let time = match lift {
+            None => sink_time(self.function, self.summaries, self.sink),
+            Some(lift) => {
+                let time = lift.lifted.time;
+                time.seen_from(self.function, self.summaries, self.sink.at)
+            }
+        };
+        if time == WriteTime::Later {
+            return self.without_proof(first, UnknownCause::InterproceduralNotSupported);
+        }
+        if self.summaries.leaves_out_changed() {
+            return Ok(first);
+        }
+        let summaries = self.summaries.strict();
+        let strict = Context {
+            summaries: &summaries,
+            ..*self
+        };
+        let second = match lift {
+            None => strict.answer(limits, force, indexed, None)?,
+            Some(lift) => match lift.strict {
+                Ok(lifted)
+                    if lifted.index == lift.lifted.index && lifted.field == lift.lifted.field =>
+                {
+                    let lift = LiftedCall { lifted, ..*lift };
+                    strict.answer(limits, force, indexed, Some(&lift))?
+                }
+                _ => return self.without_proof(first, UnknownCause::ContextUnsupported),
+            },
+        };
+        if second.task.state == proof {
+            return Ok(second);
+        }
+        self.without_proof(first, UnknownCause::ContextUnsupported)
+    }
+
+    /// Takes the proof of the first answer away. What the two passes found with every check
+    /// stays: the second answer left checks out, so it would report paths and causes that
+    /// are not what this obligation lacks.
+    fn without_proof(&self, first: Evaluation, cause: UnknownCause) -> Result<Evaluation, Error> {
+        Ok(Evaluation {
+            must_proved: first.must_proved,
+            dm: first.dm,
+            ..verdict::unknown(self, [cause])?
+        })
+    }
+
+    fn answer(
         &self,
         limits: Limits,
         force: bool,
@@ -1407,6 +1471,120 @@ pub(crate) struct Lifted {
     pub runs_kept_before: bool,
     /// Whether a fact was dropped on the way because such a closure may have run.
     pub closure_lost: bool,
+    /// When the write runs, seen from inside the function.
+    pub time: WriteTime,
+}
+
+/// When the write behind a call runs, if the callee may be asynchronous and start only when
+/// its result is awaited.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum WriteTime {
+    /// During the call, or at an `await` that follows at once. Also if nothing uses the
+    /// result: then the write ran during the call, or it never runs.
+    Call,
+    /// The function returns the result at once, so its caller may await it.
+    Returned,
+    /// Perhaps after something else.
+    Later,
+}
+
+impl WriteTime {
+    /// The same for a write in a helper, seen from the function that calls it at `at`.
+    fn seen_from(self, function: &FunctionIr, summaries: &Summaries, at: InstrRef) -> Self {
+        match (self, instr_at(function, at)) {
+            (Self::Returned, Some(Instr::Call { callee, .. })) => match callee {
+                Callee::Local(key) if summaries.starts_at_call(key) => write_time(function, at),
+                // Awaiting an asynchronous helper gives its caller the result to await.
+                _ => Self::Later,
+            },
+            (Self::Returned, _) => Self::Later,
+            (time, _) => time,
+        }
+    }
+}
+
+/// When a declared sink writes. The key of a SQL statement is a value that the call was
+/// given, so nothing changes it later. An object can be changed until the write reads it, and
+/// a field such as `row.id` may be an object too.
+fn sink_time(function: &FunctionIr, summaries: &Summaries, sink: &Sink) -> WriteTime {
+    if summaries.imports_start_at_call() || matches!(sink.resource, Resource::SqlKey { .. }) {
+        return WriteTime::Call;
+    }
+    write_time(function, sink.at)
+}
+
+/// See [`WriteTime`]. Every name that may ever hold the result counts, on every path. Testing
+/// the result does not start the write; any other use may, or it hands the result on.
+fn write_time(function: &FunctionIr, at: InstrRef) -> WriteTime {
+    let Some(result) = instr_at(function, at).and_then(Instr::dst) else {
+        return WriteTime::Later;
+    };
+    let next = InstrRef {
+        block: at.block,
+        index: at.index + 1,
+    };
+    if matches!(instr_at(function, next), Some(Instr::Await { src: Operand::Local(src), .. }) if *src == result)
+    {
+        return WriteTime::Call;
+    }
+    let instrs = || function.blocks().iter().flat_map(|block| block.instrs());
+    let mut names = BTreeSet::from([result]);
+    let mut known = 0;
+    while known < names.len() {
+        known = names.len();
+        for instr in instrs() {
+            if let Instr::Assign {
+                dst,
+                src: Operand::Local(src),
+            } = instr
+                && names.contains(src)
+            {
+                names.insert(*dst);
+            }
+        }
+    }
+    let holds = |operand: &Operand| matches!(operand, Operand::Local(name) if names.contains(name));
+    let is_used = instrs().any(|instr| match instr {
+        Instr::Assign { .. } | Instr::IsNullish { .. } => false,
+        Instr::Call { callee, args, .. } => {
+            args.iter().any(holds)
+                || match callee {
+                    Callee::Dynamic(callee) => holds(callee),
+                    Callee::Opaque { receiver, .. } => receiver.as_ref().is_some_and(holds),
+                    Callee::Import { .. } | Callee::Local(_) => false,
+                }
+        }
+        Instr::Await { src, .. } => holds(src),
+        Instr::FieldRead { obj, .. } => holds(obj),
+        Instr::FieldWrite { obj, val, .. } => holds(obj) || holds(val),
+        Instr::Alloc { kind, .. } => match kind {
+            AllocKind::Object => false,
+            AllocKind::Array(items) => items.iter().any(holds),
+            AllocKind::Closure { captures, .. } => captures.iter().any(|name| names.contains(name)),
+        },
+        Instr::Unsupported { operands, .. } => operands.iter().any(holds),
+    });
+    if is_used {
+        return WriteTime::Later;
+    }
+    let mut time = WriteTime::Call;
+    for block in function.block_ids() {
+        let Some(body) = function.block(block) else {
+            return WriteTime::Later;
+        };
+        match body.terminator() {
+            Terminator::Return(Some(value)) if holds(value) => {
+                let mut after = body.instrs().iter().skip(next.index as usize);
+                if block != at.block || !after.all(|instr| matches!(instr, Instr::Assign { .. })) {
+                    return WriteTime::Later;
+                }
+                time = WriteTime::Returned;
+            }
+            Terminator::Throw(value) if holds(value) => return WriteTime::Later,
+            _ => {}
+        }
+    }
+    time
 }
 
 /// A fact that a helper establishes before its sink.
@@ -1423,6 +1601,8 @@ pub(crate) struct InsideFact {
 pub(crate) struct LiftedCall<'a> {
     pub call_site: &'a SiteKey,
     pub lifted: &'a Lifted,
+    /// The same sink without the checks of changed values, see [`Summaries::strict`].
+    pub strict: &'a Result<Lifted, UnknownCause>,
 }
 
 /// Decides a lifted sink at an entry's call: `sink.at` is the call,
@@ -1770,6 +1950,7 @@ pub(crate) fn describe_sink(
         awaits_before: suspends_before(function, vn, sink.at),
         runs_kept_before: kept_before.any(),
         closure_lost: false,
+        time: sink_time(function, summaries, sink),
     })
 }
 
@@ -1823,6 +2004,7 @@ pub(crate) fn compose(
         awaits_before: inner.awaits_before || suspends_before(function, vn, at),
         runs_kept_before: inner.runs_kept_before || kept_before.any(),
         closure_lost,
+        time: inner.time.seen_from(function, summaries, at),
     })
 }
 
@@ -1842,7 +2024,8 @@ struct LiftedState {
 /// (a superset of the helper's effects before its sink), plus the facts the
 /// helper establishes before its sink. If the helper suspends before its
 /// sink and the call is not awaited at once, the caller's later code may
-/// run first, so nothing is known.
+/// run first, so nothing is known. The same holds if the helper may start only
+/// when it is awaited: the facts at the call are then not those at its start.
 fn lifted_state(
     analysis: &must::Analysis,
     function: &FunctionIr,
@@ -1860,7 +2043,8 @@ fn lifted_state(
     else {
         return Err(UnknownCause::UnsupportedConstruct);
     };
-    if lifted.awaits_before && !directly_awaited(function, vn, at) {
+    let starts_at_call = calls.starts_at_call(callee);
+    if (lifted.awaits_before || !starts_at_call) && !directly_awaited(function, vn, at) {
         return Err(UnknownCause::InterproceduralNotSupported);
     }
     let mut events = vn
@@ -1930,6 +2114,15 @@ fn lifted_state(
         let Some(bound) = bound else {
             continue;
         };
+        // The helper made this check about its parameters. It does not know what this
+        // function did to the arguments before the call.
+        let equal = fact.template.predicate == super::PredicateKind::Equal;
+        if bound
+            .iter()
+            .any(|arg| analysis.judge.is_stale(vn, at, arg, equal))
+        {
+            continue;
+        }
         let key = FactKey {
             predicate: fact.template.predicate.clone(),
             args: bound,

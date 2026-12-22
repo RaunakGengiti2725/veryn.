@@ -1080,7 +1080,7 @@ fn failed_revisit_distinguishes_the_previous_copy_from_the_fresh_result() {
                     (180, 5, "no derivation for ws#0"),
                 ],
             ),
-            _ => proof(&result),
+            _ => proof_but_for_the_user(&result),
         }
     }
 }
@@ -1139,7 +1139,7 @@ fn successful_revisit_keeps_old_and_new_promise_dependencies_separate() {
                     dm.sink_states
                 );
                 if order == "other-other" || mode == "fallback" {
-                    proof(&result);
+                    proof_but_for_the_user(&result);
                     assert!(dm.taints.is_empty());
                 } else {
                     unknown(&result, UnknownCause::ContextUnsupported);
@@ -1425,7 +1425,7 @@ fn delayed_results_follow_the_resource_saved_on_the_preceding_turn() {
         );
         match mode {
             "fallback" | "opposite" => {
-                proof(&result);
+                proof_but_for_the_user(&result);
                 assert!(dm.taints.is_empty());
             }
             "context" => {
@@ -1514,7 +1514,7 @@ fn context_activated_before_retry_follows_the_producing_argument() {
                 assert_eq!(dm.taints.len(), 1);
                 assert_eq!(dm.taints.first().unwrap().at, location(120, 5));
             } else {
-                proof(&r);
+                proof_but_for_the_user(&r);
                 assert!(dm.taints.is_empty());
             }
         }
@@ -1804,7 +1804,7 @@ fn retry_context_reaches_a_later_merge_or_an_implicit_field_base() {
                 let dm = r.dm.as_ref().unwrap();
                 assert!(r.must_proved && !dm.definitely_missing());
                 if departed {
-                    proof(&r);
+                    proof_but_for_the_user(&r);
                     assert!(dm.taints.is_empty());
                 } else {
                     unknown(&r, UnknownCause::ContextUnsupported);
@@ -1926,7 +1926,12 @@ fn saved_rows_and_keys_remember_their_own_fulfillment() {
                 let untouched =
                     matches!(mode, "unrelated" | "never") || (mode == "replaced" && !early);
                 if untouched && !caller {
-                    proof(&r);
+                    if mode == "replaced" {
+                        // The key was written before the check.
+                        unknown(&r, UnknownCause::ContextUnsupported);
+                    } else {
+                        proof(&r);
+                    }
                     assert!(dm.taints.is_empty());
                 } else {
                     let mut causes = BTreeSet::from([UnknownCause::ContextUnsupported]);
@@ -2008,7 +2013,13 @@ fn loader_replacement_affects_only_aliases_of_one_invocation() {
         let dm = r.dm.as_ref().unwrap();
         assert!(r.must_proved && !dm.definitely_missing());
         if matches!(mode, "current" | "saved" | "alias" | "reawait") {
-            proof(&r);
+            if matches!(mode, "saved" | "reawait") {
+                // The key was written through another name of the row before the check: the saved
+                // one, or the one from the first await of the same promise.
+                unknown(&r, UnknownCause::ContextUnsupported);
+            } else {
+                proof(&r);
+            }
             assert!(dm.taints.is_empty());
         } else {
             unknown(&r, UnknownCause::UnboundResource);
@@ -2097,7 +2108,7 @@ fn projected_context_uses_the_selected_field_and_its_epoch() {
                     location(if nested { 122 } else { 121 }, 5)
                 );
             } else {
-                proof(&r);
+                proof_but_for_the_user(&r);
                 assert!(dm.taints.is_empty());
             }
         }
@@ -2305,7 +2316,7 @@ fn retry_projection_write(kind: &str, reverse: bool, shift: bool, base: &str, wr
         assert_eq!(cause.site.as_ref().unwrap().callee_hint(), "lookup");
         assert!(cause.reached.is_empty());
     } else {
-        proof(&r);
+        proof_but_for_the_user(&r);
         assert!(dm.taints.is_empty());
     }
 }
@@ -2466,7 +2477,7 @@ fn a_captured_child_keeps_its_own_history_across_a_parent_store() {
                         assert_eq!(cause.site.as_ref().unwrap().callee_hint(), "lookup");
                         assert!(cause.reached.is_empty());
                     } else {
-                        proof(&r);
+                        proof_but_for_the_user(&r);
                         assert!(dm.taints.is_empty());
                     }
                 }
@@ -2573,7 +2584,7 @@ fn a_possible_escape_does_not_replace_a_captured_child() {
                         assert_eq!(cause.site.as_ref().unwrap().callee_hint(), "lookup");
                         assert!(cause.reached.is_empty());
                     } else {
-                        proof(&r);
+                        proof_but_for_the_user(&r);
                         assert!(dm.taints.is_empty());
                     }
                 }

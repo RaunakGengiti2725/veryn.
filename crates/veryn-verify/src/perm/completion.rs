@@ -1,5 +1,6 @@
 //! Exercise delayed state that a public verdict cannot distinguish.
 use super::*;
+use crate::perm::transfer::Judge;
 use veryn_core::id::{RepoPath, SemanticKey, SiteKind};
 use veryn_core::ir::{AllocKind, FunctionBuilder, Operand::Local};
 
@@ -90,6 +91,11 @@ fn rejection_of_a_swapping_phi_retires_possible_or_selected_sources() {
         vn,
         calls: CallModel::new(&policy),
         closure: Closure::new(&policy),
+        judge: Judge {
+            strict: false,
+            helper: false,
+            principal: None,
+        },
     };
     let note = Taint {
         cause: UnknownCause::MayMutation,
