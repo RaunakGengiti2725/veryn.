@@ -5,7 +5,10 @@
 //! `import.meta.glob`, `require.resolve` or a mock library, are not imports here.
 
 use super::{
-    Facts, Import, Lookup, Module, Read, Reader, Reason, Resolved, Tree, config::Projects, count,
+    Facts, Import, Lookup, Module, Read, Reader, Reason, Resolved, Tree,
+    config::Projects,
+    count,
+    workspace::{Need, Place, below},
 };
 use crate::{
     prescan,
@@ -339,6 +342,56 @@ impl Index<'_> {
         self.relative(importer, &format!("./{up}{path}"))
     }
 
+    /// The one file in the directory of a package that all of its paths lead to.
+    fn member(
+        &self,
+        importer: &RepoPath,
+        dir: &str,
+        paths: &[(Need, String)],
+    ) -> Result<RepoPath, Reason> {
+        let open = Err(Reason::UnresolvedImport);
+        let mut files = BTreeSet::new();
+        for (need, path) in paths {
+            let found = match need {
+                Need::Exact => match RepoPath::new(path) {
+                    Ok(path) if self.tree.files().contains_key(&path) => Found::File(path),
+                    _ => Found::Missing,
+                },
+                Need::Probed | Need::Agrees => self.rooted(importer, path),
+            };
+            match found {
+                Found::File(path) => {
+                    files.insert(path);
+                }
+                Found::Missing if *need == Need::Agrees => {}
+                Found::Missing | Found::Unclear => return open,
+            }
+        }
+        let Some(path) = files.pop_first() else {
+            return open;
+        };
+        if !files.is_empty() {
+            return Err(Reason::AmbiguousImport);
+        }
+        if !below(path.as_str(), dir) || self.declares_a_source(&path) {
+            return open;
+        }
+        Ok(path)
+    }
+
+    /// Whether a declaration file stands beside the source that it describes.
+    fn declares_a_source(&self, path: &RepoPath) -> bool {
+        let ends = [".d.ts", ".d.mts", ".d.cts"];
+        let stem = ends.iter().find_map(|end| path.as_str().strip_suffix(end));
+        stem.is_some_and(|stem| {
+            let sources = ["ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs"];
+            sources.iter().any(|end| {
+                RepoPath::new(&format!("{stem}.{end}"))
+                    .is_ok_and(|p| self.tree.files().contains_key(&p))
+            })
+        })
+    }
+
     fn settle(&self, importer: &RepoPath, spec: &str) -> Resolved {
         let unknown = |reason| Resolved {
             unknown: vec![reason],
@@ -378,14 +431,24 @@ impl Index<'_> {
                 Found::Unclear => return unknown(Reason::UnresolvedImport),
             }
         }
+        let builtin = BUILTIN.contains(&spec.split('/').next().unwrap_or_default());
+        if files.is_empty() {
+            match self.projects.place(importer, spec) {
+                Place::Elsewhere => {}
+                // Node takes its own module before a package of the project with that name.
+                Place::Paths { dir, paths } if candidates.is_some() && !builtin => {
+                    return match self.member(importer, &dir, &paths) {
+                        Ok(path) => file(path),
+                        Err(reason) => unknown(reason),
+                    };
+                }
+                Place::Open | Place::Paths { .. } => return unknown(Reason::UnresolvedImport),
+            }
+        }
         match files.pop_first() {
             Some(path) if files.is_empty() => file(path),
             Some(_) => unknown(Reason::AmbiguousImport),
-            None if BUILTIN.contains(&spec.split('/').next().unwrap_or_default())
-                || self.projects.external(importer, spec) =>
-            {
-                external
-            }
+            None if builtin || self.projects.external(importer, spec) => external,
             None => unknown(Reason::UnresolvedImport),
         }
     }
