@@ -188,6 +188,10 @@ Without an entry, `alias_mutation` and `field_write` invalidate the fact.
 `invalidated_by` replaces that default list. Omitting either default trigger
 weakens the check. With `[]`, no trigger invalidates the fact.
 The example keeps both defaults and adds `await`.
+A fact that an implication derives is invalidated by the triggers of every
+predicate on its way, from the predicate of the guard to the derived one. A
+predicate without an entry counts with the default list, so to narrow the
+list, write the entry for each of them.
 
 The first guard to establish a custom predicate sets its argument count.
 The built-in names take one argument (`Authenticated`, `InTx`), two

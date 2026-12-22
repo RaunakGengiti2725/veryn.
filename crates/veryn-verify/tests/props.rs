@@ -49,6 +49,9 @@ to = "Allowed(p,'update',r)"
 [[predicate]]
 name = "Guard"
 invalidated_by = ["field_write:name","alias_mutation","await"]
+[[predicate]]
+name = "Allowed"
+invalidated_by = []
 "#,
     );
     policy::parse(&text).unwrap()
