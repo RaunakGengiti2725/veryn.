@@ -1,10 +1,12 @@
 //! What changed between two sets of files, and which untouched files import it.
 //!
-//! [`build`] is a pure function over two [`Tree`]s. It reads no file, runs no git and has
-//! no clock, so equal input gives equal bytes. Every edge comes from a parsed import that
-//! resolves to one file of the project. An import that cannot be settled is listed in
-//! [`Graph::unknown`] and is never drawn. An edge says that a file imports another one,
-//! not that it calls the changed code.
+//! [`build`] and [`build_until`] read no file and run no git. Parsing has time limits, and
+//! reaching one is listed as [`Reason::Limit`]; equal input gives equal bytes as long as
+//! none is reached. Every edge comes from a parsed import that resolves to one file of the
+//! project. An import that is read but cannot be settled is listed in [`Graph::unknown`]
+//! and is never drawn. A few forms are not read as imports at all, or count as external by
+//! mistake; `docs/limits.md` names them. An edge says that a file imports another one, not
+//! that it calls the changed code.
 //!
 //! Text leaves this module only for files of a registered grammar. Any other changed file,
 //! such as `.env` or an image, is listed by name.
@@ -733,7 +735,9 @@ pub(super) fn parse(grammar: Grammar, bytes: &[u8]) -> Result<tree_sitter::Tree,
 fn gap(cause: UnknownCause, bytes: usize) -> Reason {
     match cause {
         _ if bytes > MAX_FILE_BYTES => Reason::TooLarge,
-        UnknownCause::BudgetExceeded | UnknownCause::Timeout => Reason::Limit,
+        UnknownCause::BudgetExceeded | UnknownCause::DepthCap | UnknownCause::Timeout => {
+            Reason::Limit
+        }
         _ => Reason::ParseError,
     }
 }

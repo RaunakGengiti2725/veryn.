@@ -173,13 +173,17 @@ An `UPDATE` that sets the table's `key`, its `parent_key` or one of its `alterna
 
 ### Imports in the change graph
 
-An edge of the change graph means that one file imports another one, not that it calls the changed code. It is drawn only if the import leads to a file of the repository. An import with two possible files, or a package that no manifest declares, is listed as unknown. A package counts as outside the project by its declared version. If the `package.json` of a workspace package cannot be parsed, or if yarn `resolutions` or pnpm `overrides` send a package to a local folder, an import of project code can be counted as external, and the graph shows no edge for it.
+An edge of the change graph means that one file imports another one, not that it calls the changed code. It is drawn only if the import leads to a file of the repository. Most imports that cannot be settled are listed as unknown, for example an import with two possible files or a package that no manifest declares. The exceptions that are known are named here. A package counts as outside the project by its declared version. If the `package.json` of a workspace package cannot be parsed, or if yarn `resolutions` or pnpm `overrides` send a package to a local folder, an import of project code can be counted as external, and the graph shows no edge for it.
 
 - Python: only folders around the importing file, and a `src` folder in one of them, are searched. Changes of the search path at run time are not followed.
 - Rust: macros are not expanded, so modules and names that a macro makes are unknown. A name that is forwarded through more than 40 modules is unknown. A dependency by version or from a repository is unknown if the project holds a package of that name. A path among the tokens of a macro call that leads to no known module or crate is left out without an unknown.
-- TypeScript and JavaScript: `import.meta.glob`, `require.resolve`, `new URL(..., import.meta.url)` for workers, and the calls of mock libraries are not read as imports. They leave neither an edge nor an unknown.
+- TypeScript and JavaScript: `import.meta.glob`, `require.resolve`, `new URL(..., import.meta.url)` for workers, and the calls of mock libraries are not read as imports. They leave neither an edge nor an unknown. JavaScript is covered by written test cases only; the edges that were checked on real repositories are between `.ts` and `.tsx` files.
 - Go: files of one package use each other without an import. No edge shows that; the graph gives the number of the other files in the package.
 
 ### Time limits in the change graph
 
 The change graph stops parsing a file with tree-sitter after 200 milliseconds, and a run can have a deadline. A file that hits a limit is listed as unknown with the reason `limit`; it is never counted as read. The same input gives byte-identical output only for runs in which no time limit was reached, because reaching one depends on the machine and its load. No proof uses these time limits.
+
+### Size limits in the change graph
+
+A TypeScript or JavaScript file is listed as unknown with the reason `limit`, and its imports are not read, if its brackets nest more than 1,024 deep or if one uninterrupted path of code is longer than 16,384 tokens. A long JSX element or list counts as one path, and so do statements that follow each other without semicolons, which is the usual style of many JavaScript projects. A very large file of either kind can reach this. Proofs use a lower limit of 1,024 tokens.
