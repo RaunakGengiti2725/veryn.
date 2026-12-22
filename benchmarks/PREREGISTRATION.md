@@ -151,3 +151,126 @@ that remain after holding out the 10 practice pull requests listed in
 `benchmarks/r4/PRACTICE-PREREG.md`. Every tool is scored on the same 40.
 The score on all 50 is shown beside it, labeled as including the practice
 pull requests.
+
+**A4. B1 case list, paired runs and a matcher for other tools**
+
+2026-12-22, before any scored run on B1. The text above Amendments and the
+B1 matcher stand except where this amendment changes them.
+
+What was seen before. The notes we have record veryn runs on the outline
+development case and on one file of actualbudget. n8n was only read. None
+of the three was detected with the default limits; outline became a
+StaticCandidate only in an experiment with a raised limit. The notes record
+no source or run of an evaluation case. One listing did print the root
+files and sink line ranges of all 12 TypeScript and JavaScript records. The
+notes say that nothing from it was used.
+
+Case list. The list is the 30 records of the B1 file in Dataset pins, by
+its commit and sha256. No case is added, dropped or replaced after a run.
+A case that cannot be fetched or analyzed stays in the denominator as not
+paired. The three development cases are the ones named under Datasets. A
+comparison with other tools is headlined on the other 27; the result on all
+30 is shown beside it. Before the first run, the repository names in the
+list are compared with every project that was used to develop veryn or its
+policies. A case of such a project moves to the development set by a dated
+amendment, and the headline excludes it.
+
+Policies for veryn. Two results per case, never merged:
+
+- Zero-config: the unedited output of `veryn init` on the vulnerable
+  commit. Its proposals are commented out, so we expect no detections.
+- Reviewed policy: the primary result. It lists conventions of the whole
+  application, with one line on why each entry exists. For an evaluation
+  case the author writes it from the vulnerable commit alone, before
+  opening the case's record, the advisory, the fixed commit or the fix, and
+  must not have seen the listing named above. The policies of the
+  development cases are not blind, and the results say so.
+
+The sha256 of every policy and the veryn commit are committed before the
+first scored run of that case. The same policy bytes are used on both
+commits. A policy or a veryn build is not changed for a case after its
+result is seen; a later build is a new, separately labeled result. An
+author may know an advisory from public sources. We state who wrote the
+policies, and whether that author has also worked on veryn.
+
+Stricter paired rule for veryn. Silence is not a fix. The fixed commit
+counts as gone only if, in addition to the B1 matcher, the place that was
+flagged is now established. For at least one finding that matched on the
+vulnerable commit, the fixed commit must have obligations with the same
+`slice_root` (file, symbol and disambiguator) and the same
+`site.callee_hint`, and all of them must be EstablishedUnderModel. If there
+is no such obligation, for example because the function was renamed, the
+case is reported as `gone_without_evidence` and is not paired. A run that
+crashes, passes 10 minutes or writes no complete JSON document is neither
+detected nor gone. RQ1 uses this rule.
+
+How a report of veryn is read. The obligations are those under `analysis`
+and those of every file under `shared`. The following also count as an
+Unknown in their file: an `unmatched` entry, a shared file without a report,
+an entry of `syntax_sinks`, a file whose status is not `indexed`, and every
+state other than a finding or EstablishedUnderModel. The fixed commit is not
+gone if a `sink_files` file is missing from the coverage list.
+
+Input for tools that review pull requests. Each case gives two pull
+requests, one per commit, in separate private repositories without other
+history. The base of each is that commit without the case's `sink_files`;
+the head is the whole commit. So both show the same files as added, and
+neither shows the fix. Titles, branches and repository names carry only a
+random number, and descriptions are empty. The two are never open in the
+same repository, and no reply is sent to a tool.
+
+Matcher for every tool, including veryn. A comment is on the topic if it
+says that a check of who may do or see something is missing, wrong or can
+be bypassed. The words do not matter: "any user can delete the file of
+another user" is on the topic. A finding of veryn states this by
+construction; for all other comments it is decided as follows.
+
+- All comments in a `sink_files` file, from both commits, are put in one
+  list without tool, commit, run or case, in ascending order of the sha256
+  of their text. Product names and signatures are removed first.
+- Two readers who did not write veryn's policies label each comment yes or
+  no, independently. A third decides where they differ. We publish the
+  labels, the agreement and Cohen's kappa, and say whether a reader is a
+  person or a model. A comment labeled no stays in the count of all
+  comments.
+
+The location is then applied by the scorer, with the same scope on both
+commits in the primary rule:
+
+- Primary, by file. Hit: an on-topic comment in a `sink_locations` file of
+  the vulnerable commit. Quiet: no on-topic comment in any `sink_files`
+  file of the fixed commit. A comment without a line counts on both sides
+  if it belongs to such a file.
+- Secondary, by line. Hit: the comment's line or line range meets the range
+  of a `sink_locations` entry. Quiet: as in the primary rule. This is
+  closest to the B1 matcher and is stricter for tools that comment at the
+  top of a handler.
+- Paired: hit and quiet. A tool that fails or does not finish on either
+  commit is not paired. An Unknown of veryn in a `sink_files` file of the
+  fixed commit is not quiet.
+
+The CWE scope clause of the B1 matcher applies to all tools alike. The
+comparison table uses this matcher for all tools, shows the stricter number
+for veryn beside it, and states in its caption that veryn had a policy
+written by hand for each application and the other tools did not, unless
+they were given one.
+
+Repeated runs. A tool that uses a language model runs three times on each
+commit. Run 1 of the vulnerable commit is paired with run 1 of the fixed
+commit, and so on. A case is paired for the tool if at least two of the
+three pairs are paired. We also publish the count of each single run. Only
+a run that produced no output because of an outage or a usage limit is
+repeated, and we report how often. Arm A of veryn runs three times too, and
+any difference between its outputs is reported as a failure of RQ5.
+
+Reporting. For each tool: hits, paired cases, on-topic comments on fixed
+commits, and all comments, with a Wilson 95 percent interval for each rate.
+Two tools are compared by an exact McNemar test on the paired result per
+case. We publish the scorer, the case ids and each verdict, and the result
+of veryn whatever it is. Raw output that repeats dataset records or
+application code is not published; its sha256 is.
+
+Other tools. This amendment permits no run of another tool. Such a run needs
+the maintainer's explicit approval and a further dated amendment that
+names the tool, its version or run date and its settings, merged before the
+run. Until then the only comparators are published values.

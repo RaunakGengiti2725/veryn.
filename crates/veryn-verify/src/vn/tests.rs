@@ -2458,6 +2458,8 @@ mod summary_effect {
             },
             writes: BTreeSet::new(),
             escapes: BTreeSet::new(),
+            throws_params: BTreeSet::new(),
+            returns_rejection: BTreeSet::new(),
             clobbers_escaped: false,
             fresh_result: true,
             gives_closure: false,
@@ -2894,5 +2896,204 @@ mod summary_effect {
             assert!(!vn.instr(call).unwrap().opaque_call);
             assert_eq!(vn.is_escaped_at_exit(bb, other(&vn)), caller);
         }
+    }
+}
+
+/// A helper catches what unknown code threw and gives it to a call, which may keep it. The
+/// report to the caller has to say so. Nothing is reported if that code was given only a
+/// literal, or if the caught value goes nowhere.
+#[test]
+fn helper_reports_a_caught_function_it_gave_away() {
+    for (given, used, kept) in [
+        (true, true, true),
+        (false, true, false),
+        (true, false, false),
+    ] {
+        let mut f = F::new("logged");
+        let row = f.b.param("o");
+        let entry = f.b.entry();
+        let (normal, unwind) = (f.b.block(), f.b.block());
+        let (called, caught, logged) = (f.b.temp(), f.b.local("e"), f.b.temp());
+        let one = Operand::Const(ConstValue::Num("1".to_owned()));
+        let arg = if given { l(row) } else { one.clone() };
+        f.opaque_call(entry, called, "mystery", vec![arg]);
+        f.b.terminate(entry, Terminator::Completion { normal, unwind });
+        f.b.terminate(normal, Terminator::Return(None));
+        f.b.push(
+            unwind,
+            Instr::Unsupported {
+                dst: Some(caught),
+                reason: UnsupportedReason::ExceptionHandling,
+                operands: Vec::new(),
+            },
+        );
+        let extra = if used { l(caught) } else { one };
+        f.import_call(unwind, logged, "log", vec![extra]);
+        f.b.terminate(unwind, Terminator::Return(None));
+        let vn = vn(&f.finish());
+        assert_eq!(vn.keeps_closure(), kept, "given {given}, used {used}");
+    }
+}
+
+/// Runs `shape`, then an `await`, and says whether what `shape` returned, an object and a
+/// path in it, reads as another value after it. Every kept answer is compared with a fresh
+/// one on the way.
+fn changes_at_the_last_await(
+    shape: impl Fn(&mut F, BlockId, LocalId) -> (LocalId, &'static [&'static str]),
+) -> bool {
+    let mut f = F::new("run");
+    let bb0 = f.b.entry();
+    let out = f.object(bb0, "out", false);
+    let (watched, path) = shape(&mut f, bb0, out);
+    let read_path = |f: &mut F| {
+        let mut of = watched;
+        for name in path {
+            let part = f.b.temp();
+            f.read(bb0, part, of, name);
+            of = part;
+        }
+    };
+    read_path(&mut f);
+    pause(&mut f, bb0);
+    read_path(&mut f);
+    f.b.terminate(bb0, Terminator::Return(None));
+    let function = f.finish();
+    let last = u32::try_from(function.block(bb0).unwrap().instrs().len()).unwrap() - 1;
+    let vn = vn(&function);
+    let before = last - 1 - u32::try_from(path.len()).unwrap();
+    def(&vn, bb0, before) != def(&vn, bb0, last)
+}
+
+/// An `await` of a literal. Its result is not given, so what was given stays the same.
+fn pause(f: &mut F, bb: BlockId) {
+    let dst = f.b.temp();
+    let src = Operand::Const(ConstValue::Num("0".to_owned()));
+    f.b.push(bb, Instr::Await { dst, src });
+}
+
+fn unsupported(f: &mut F, bb: BlockId, reason: UnsupportedReason, of: &[LocalId]) -> LocalId {
+    let dst = f.b.temp();
+    let operands = of.iter().copied().map(l).collect();
+    f.b.push(
+        bb,
+        Instr::Unsupported {
+            dst: Some(dst),
+            reason,
+            operands,
+        },
+    );
+    dst
+}
+
+/// Both `await`s ask about the same objects, and only a store between them differs.
+#[test]
+fn a_store_between_two_awaits_counts_at_the_second() {
+    for store in [false, true] {
+        // The given object gets `out`.
+        let given = changes_at_the_last_await(|f, bb, out| {
+            let (own, other) = (f.object(bb, "own", false), f.object(bb, "other", false));
+            let r = f.b.temp();
+            f.write(bb, other, "o", l(out));
+            f.opaque_call(bb, r, "track", vec![l(own)]);
+            pause(f, bb);
+            if store {
+                f.write(bb, own, "p", l(out));
+            }
+            (other, &["o", "id"])
+        });
+        assert_eq!(given, store);
+        // The field of a read that is there already gets `out`, which was given.
+        let field = changes_at_the_last_await(|f, bb, out| {
+            let (own, other) = (f.object(bb, "own", false), f.object(bb, "other", false));
+            let (read, r) = (f.b.temp(), f.b.temp());
+            f.write(bb, other, "o", l(out));
+            f.read(bb, read, own, "o");
+            f.opaque_call(bb, r, "track", vec![l(out)]);
+            pause(f, bb);
+            if store {
+                f.write(bb, own, "o", l(out));
+            }
+            (read, &["id"])
+        });
+        assert_eq!(field, store);
+        // `own.q.p` leads to `out` only by the second of two links.
+        let link = changes_at_the_last_await(|f, bb, out| {
+            let (own, other) = (f.object(bb, "own", false), f.object(bb, "other", false));
+            let (q, p, r) = (f.b.temp(), f.b.temp(), f.b.temp());
+            f.write(bb, other, "p", l(out));
+            f.read(bb, q, own, "q");
+            f.read(bb, p, q, "p");
+            f.opaque_call(bb, r, "track", vec![l(out)]);
+            pause(f, bb);
+            if store {
+                f.write(bb, own, "q", l(other));
+            }
+            (p, &["id"])
+        });
+        assert_eq!(link, store);
+        // With a prototype a read may return an object that no table lists.
+        let unlisted = changes_at_the_last_await(|f, bb, out| {
+            let (own, other) = (f.object(bb, "own", false), f.object(bb, "other", false));
+            let (read, r) = (f.b.temp(), f.b.temp());
+            f.write(bb, other, "o", l(out));
+            f.read(bb, read, own, "o");
+            f.opaque_call(bb, r, "track", vec![l(out)]);
+            pause(f, bb);
+            if store {
+                f.write(bb, own, "__proto__", l(other));
+            }
+            (read, &["id"])
+        });
+        assert_eq!(unlisted, store);
+    }
+}
+
+/// A computed read connects its operands without a store. With `first` a store has linked the
+/// same two before, and the read still counts by itself.
+#[test]
+fn a_link_without_a_store_counts() {
+    for (first, linked) in [(false, false), (false, true), (true, true)] {
+        let changed = changes_at_the_last_await(|f, bb, out| {
+            let (own, other) = (f.object(bb, "own", false), f.object(bb, "other", false));
+            let h = f.object(bb, "h", false);
+            let (q, p, r) = (f.b.temp(), f.b.temp(), f.b.temp());
+            f.write(bb, other, "p", l(out));
+            if first {
+                unsupported(f, bb, UnsupportedReason::ComputedWrite, &[own, other]);
+            }
+            if linked {
+                unsupported(f, bb, UnsupportedReason::ComputedRead, &[own, other]);
+            }
+            f.read(bb, q, own, "q");
+            f.read(bb, p, q, "p");
+            f.write(bb, h, "o", l(p));
+            f.opaque_call(bb, r, "track", vec![l(out)]);
+            (h, &["o", "id"])
+        });
+        assert_eq!(changed, linked, "first {first}");
+    }
+}
+
+/// The result of an unknown call may be its argument, from that call on.
+#[test]
+fn the_result_of_an_unknown_call_leads_to_its_argument() {
+    for called in [false, true] {
+        let changed = changes_at_the_last_await(|f, bb, out| {
+            let (own, h) = (f.object(bb, "own", false), f.object(bb, "h", false));
+            f.write(bb, own, "p", l(out));
+            let made = if called {
+                let made = f.b.temp();
+                f.opaque_call(bb, made, "current", vec![l(own)]);
+                made
+            } else {
+                f.object(bb, "made", false)
+            };
+            let (p, r) = (f.b.temp(), f.b.temp());
+            f.read(bb, p, made, "p");
+            f.write(bb, h, "o", l(p));
+            f.opaque_call(bb, r, "track", vec![l(out)]);
+            (h, &["o", "id"])
+        });
+        assert_eq!(changed, called);
     }
 }

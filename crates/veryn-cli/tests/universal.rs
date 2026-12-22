@@ -528,3 +528,32 @@ fn universal_parallel_bytes() {
         }
     }
 }
+
+/// The reader has to see which file was not analyzed. The exit code is that of any other
+/// incomplete report, such as one with a `.D.ts` file.
+#[test]
+fn universal_suffix_case_names_the_file() {
+    let policy = "schema_version = 0\n[[sink]]\ncallee = { import = \"store\", name = \"save\" }\naction = \"update\"\nresource = \"arg:0\"\n";
+    let code =
+        "import { save } from \"store\";\nexport async function run(row) { await save(row); }\n";
+    let mut exits = Vec::new();
+    for name in ["b.TS", "b.D.ts"] {
+        let p = project(&[("policy.toml", policy), ("ok.ts", code), (name, code)]);
+        let r = json_report(&p);
+        let files = r["coverage"]["files"].as_array().unwrap();
+        let row = files.iter().find(|f| f["path"] == name).unwrap();
+        let causes = row["causes"].as_array().unwrap();
+        assert!(causes.contains(&json!("StrictSourceUnavailable")), "{row}");
+        assert_eq!(r["coverage"]["enumeration_complete"], json!(false));
+        let s = text(&p, &[]);
+        let line = s
+            .lines()
+            .find(|l| l.contains(&format!("file path={name:?}")))
+            .unwrap();
+        assert!(line.contains("StrictSourceUnavailable"), "{line}");
+        assert!(line.ends_with("enumeration_complete=false"), "{line}");
+        assert!(s.contains("Enumeration is incomplete."), "{s}");
+        exits.push(run(&p, &[]).status.code());
+    }
+    assert_eq!(exits, [Some(0), Some(0)]);
+}

@@ -366,7 +366,7 @@ impl Scope<'_> {
         // it. So no policy with a loader gets an owner proof.
         let owner = self.entry.principal_id.as_ref().filter(|_| {
             self.capture.is_none()
-                && self.policy.loaders().is_empty()
+                && !self.policy.declares_loader()
                 && reads_owned_rows(&parsed, target, action, &column, alternate)
         });
         if let Some(from) = rule.params_from_arg {

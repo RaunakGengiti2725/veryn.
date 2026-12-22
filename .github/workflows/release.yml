@@ -63,7 +63,7 @@ jobs:
             fi
           done
           shopt -s nullglob
-          (cd package && tar -czf "../dist/$archive" veryn LICENSE* docs/install.md)
+          (cd package && COPYFILE_DISABLE=1 tar -czf "../dist/$archive" veryn LICENSE* docs/install.md)
           cd dist
           if [[ "$RUNNER_OS" == macOS ]]; then
             shasum -a 256 "$archive" > "$archive.sha256"
@@ -116,6 +116,9 @@ jobs:
       contents: write
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: dist
@@ -125,17 +128,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          cat > notes.md <<'EOF'
-          These binaries are unsigned. Choose the archive for your platform:
-
-          - Linux: `x86_64-unknown-linux-gnu` or `aarch64-unknown-linux-gnu`
-          - macOS: `aarch64-apple-darwin` or `x86_64-apple-darwin`
-
-          Download the archive and its `.sha256` file into the same directory.
-          Replace `<archive>` with the full archive name and run
-          `shasum -a 256 -c <archive>.sha256` on macOS or `sha256sum -c <archive>.sha256` on Linux.
-          EOF
-          printf '\n[Installation instructions](https://github.com/%s/blob/%s/docs/install.md)\n' "$GH_REPO" "$GITHUB_SHA" >> notes.md
           files=()
           for target in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu aarch64-apple-darwin x86_64-apple-darwin; do
             archive="veryn-$GITHUB_REF_NAME-$target.tar.gz"
@@ -143,4 +135,4 @@ jobs:
             (cd "$dir" && sha256sum -c "$archive.sha256")
             files+=("$dir/$archive" "$dir/$archive.sha256")
           done
-          gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" --notes-file notes.md "${files[@]}"
+          gh release create "$GITHUB_REF_NAME" --verify-tag --prerelease --title "$GITHUB_REF_NAME" --notes-file docs/release-notes.md "${files[@]}"

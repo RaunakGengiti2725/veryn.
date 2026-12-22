@@ -598,6 +598,7 @@ fn a_failed_field_write_is_never_a_definite_kill() {
              kind = \"throws\"\nestablishes = { pred = \"Admin\", args = [\"arg:0\", \"arg:1\"] }\n\
              [[implies]]\nfrom = \"Admin(p, r)\"\nto = \"Allowed(p, 'update', r)\"\n\
              [[predicate]]\nname = \"Admin\"\ninvalidated_by = [\"field_write\"]\n\
+             [[predicate]]\nname = \"Allowed\"\ninvalidated_by = []\n\
              [[non_guard]]\ncallee = { import = \"./auth\", name = \"requireLogin\" }\npure = true\n\
              [[non_guard]]\ncallee = { import = \"./ops\", name = \"read\" }\npure = true\n",
         )

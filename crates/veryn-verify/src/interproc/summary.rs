@@ -9,8 +9,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use veryn_core::evidence::UnknownCause;
 use veryn_core::id::SemanticKey;
 use veryn_core::ir::{
-    AllocKind, Callee, FunctionCoverage, FunctionIr, Instr, InstrRef, LocalId, OpaqueReason,
-    Operand, Point, Terminator, UnsupportedReason,
+    AllocKind, Callee, FunctionCoverage, FunctionIr, Instr, InstrRef, LocalId, LocalName,
+    OpaqueReason, Operand, Point, Terminator, UnsupportedReason,
 };
 
 use super::{
@@ -77,9 +77,14 @@ pub(crate) fn summarize(
     for key in by_key.keys() {
         *declared.entry(key.qualified_symbol()).or_default() += 1;
     }
+    let spread = called_with_spread(functions);
     let nodes: BTreeSet<SemanticKey> = by_key
         .iter()
-        .filter(|(key, function)| declared[key.qualified_symbol()] == 1 && eligible(key, function))
+        .filter(|(key, function)| {
+            declared[key.qualified_symbol()] == 1
+                && eligible(key, function)
+                && !spread.contains(**key)
+        })
         .map(|(key, _)| (*key).clone())
         .collect();
     let mut edges: BTreeMap<SemanticKey, BTreeSet<SemanticKey>> = BTreeMap::new();
@@ -102,6 +107,7 @@ pub(crate) fn summarize(
     // summarized with the same answer its callers get.
     let mut summaries = inert_only(functions);
     summaries.set_gives_extra(gives_extra(functions, policy));
+    summaries.set_raises_nothing(raises_nothing(&nodes, &by_key));
     for component in callgraph::components(&nodes, &edges) {
         if callgraph::is_recursive(&component, &edges) {
             let members: Vec<&FunctionIr> = component.iter().map(|key| by_key[key]).collect();
@@ -122,6 +128,32 @@ pub(crate) fn summarize(
         }
     }
     summaries
+}
+
+/// The helpers that some call in `functions` gives a spread argument. A summary names the
+/// parameters by position, and such a call does not say which argument is at which one. So
+/// the helper gets no summary, and all its calls are judged like calls of a helper whose
+/// body is not known. A caller with such a call is never complete, so every function is
+/// read here, not only the ones that get a summary. The summary of a helper therefore
+/// depends on every call in the file and not only on its own body, so a stored summary
+/// would have to be keyed on the file.
+fn called_with_spread(functions: &[&FunctionIr]) -> BTreeSet<SemanticKey> {
+    let mut found = BTreeSet::new();
+    for function in functions {
+        let spread = vn::spread_locals(function);
+        for instr in function.blocks().iter().flat_map(|block| block.instrs()) {
+            if let Instr::Call {
+                callee: Callee::Local(key),
+                args,
+                ..
+            } = instr
+                && vn::has_spread(&spread, args)
+            {
+                found.insert(key.clone());
+            }
+        }
+    }
+    found
 }
 
 /// See [`Summaries::gives_extra`]. If two functions share a key, one is enough.
@@ -154,6 +186,65 @@ fn gives_extra(functions: &[&FunctionIr], policy: &Policy) -> BTreeSet<SemanticK
             return found;
         }
     }
+}
+
+/// See [`Summaries::raises_nothing`]. Starts with every candidate for a summary and takes
+/// out what may raise until nothing changes, so a recursive helper is covered too.
+fn raises_nothing(
+    candidates: &BTreeSet<SemanticKey>,
+    functions: &BTreeMap<&SemanticKey, &FunctionIr>,
+) -> BTreeSet<SemanticKey> {
+    let mut found = candidates.clone();
+    loop {
+        let left: BTreeSet<SemanticKey> = found
+            .iter()
+            .filter(|key| body_raises_nothing(functions[*key], &found))
+            .cloned()
+            .collect();
+        if left.len() == found.len() {
+            return found;
+        }
+        found = left;
+    }
+}
+
+/// Whether the body has no `raise` and no `await` and calls only helpers in `quiet`. This is
+/// a list of what is allowed, so a new instruction is never allowed by accident. All blocks
+/// count, also those that cannot be reached.
+fn body_raises_nothing(function: &FunctionIr, quiet: &BTreeSet<SemanticKey>) -> bool {
+    // A `raise` that a handler of the body catches is an assignment to this local.
+    let is_exception = |local: LocalId| {
+        matches!(
+            &function.locals()[local.index()],
+            LocalName::Source(name) if name == "#exception"
+        )
+    };
+    function.blocks().iter().all(|block| {
+        !matches!(
+            block.terminator(),
+            Terminator::Throw(_) | Terminator::Unknown(_)
+        ) && block.instrs().iter().all(|instr| match instr {
+            Instr::Assign { dst, .. } => !is_exception(*dst),
+            Instr::Call {
+                callee: Callee::Local(key),
+                ..
+            } => quiet.contains(key),
+            Instr::Alloc {
+                kind: AllocKind::Closure { func, .. },
+                ..
+            } => quiet.contains(func),
+            Instr::Call {
+                callee: Callee::Dynamic(_),
+                ..
+            } => false,
+            Instr::Call { .. }
+            | Instr::FieldRead { .. }
+            | Instr::FieldWrite { .. }
+            | Instr::IsNullish { .. }
+            | Instr::Alloc { .. } => true,
+            Instr::Await { .. } | Instr::Unsupported { .. } => false,
+        })
+    })
 }
 
 /// A helper is a candidate only when it has complete IR and is not a
@@ -816,6 +907,58 @@ fn instr_at(function: &FunctionIr, at: InstrRef) -> Option<&Instr> {
     function.block(at.block)?.instrs().get(at.index as usize)
 }
 
+/// Adds the parameters that `value` may carry when it is `thrown`, or that a rejection of
+/// it may carry when it is a promise. A new object and the result of an unknown call add
+/// nothing: what they were given has escaped already. Anything not known adds all.
+fn add_carried(
+    function: &FunctionIr,
+    vn: &ValueNumbering,
+    value: Option<ValueId>,
+    thrown: bool,
+    carried: &mut BTreeSet<u32>,
+) {
+    let all = 0..function.params().len() as u32;
+    let Some(value) = value else {
+        carried.extend(all);
+        return;
+    };
+    let mut seen = BTreeSet::new();
+    let mut pending = vec![(value, thrown)];
+    while let Some((next, thrown)) = pending.pop() {
+        if !seen.insert((next, thrown)) {
+            continue;
+        }
+        let known = match vn.value_key(next) {
+            Some(ValueKey::Const(_)) => true,
+            Some(ValueKey::Phi(..)) => {
+                pending.extend(vn.phi_sources(next).map(|source| (source, thrown)));
+                true
+            }
+            Some(ValueKey::Def(at)) => match instr_at(function, *at) {
+                Some(Instr::Alloc { .. } | Instr::IsNullish { .. }) => true,
+                Some(Instr::Call { .. }) => {
+                    pending.extend(vn.rejected_with(next).map(|source| (source, true)));
+                    // A guard may return the object that it was given.
+                    !thrown || !vn.may_be_caller_object(next)
+                }
+                Some(Instr::Await { .. }) => !vn.may_be_caller_object(next),
+                // A caught value is one of these.
+                _ => false,
+            },
+            _ => match root_of(vn, next).as_ref().and_then(Root::param) {
+                Some(index) => {
+                    carried.insert(index);
+                    true
+                }
+                None => false,
+            },
+        };
+        if !known {
+            carried.extend(all.clone());
+        }
+    }
+}
+
 fn all_params(function: &FunctionIr) -> impl Iterator<Item = Root> + '_ {
     (0..function.params().len()).map(|index| Root::Param(index as u32))
 }
@@ -911,6 +1054,8 @@ fn describe(function: &FunctionIr, analysis: &Analysis, nested: &Summaries) -> B
     let mut writes = BTreeSet::new();
     let mut escapes = BTreeSet::new();
     let mut escape_all_params = false;
+    let mut throws_params = BTreeSet::new();
+    let mut returns_rejection = BTreeSet::new();
     let mut clobbers_escaped = false;
     let mut fresh_result = true;
     let mut gives_closure = false;
@@ -991,6 +1136,18 @@ fn describe(function: &FunctionIr, analysis: &Analysis, nested: &Summaries) -> B
                     };
                     match summary {
                         Some(inner) if !inner.is_unknown() && !events.opaque_call => {
+                            // It may throw during the call. A handler around the call is
+                            // not looked for, which only adds parameters.
+                            if inner.runs_to_completion != Some(false) {
+                                for index in &inner.throws_params {
+                                    // A missing argument is undefined.
+                                    let Some(arg) = args.get(*index as usize) else {
+                                        continue;
+                                    };
+                                    let arg = value_at(vn, Point::Instr(at), arg);
+                                    add_carried(function, vn, arg, true, &mut throws_params);
+                                }
+                            }
                             clobbers_escaped |= inner.clobbers_escaped;
                             for template in &inner.may_establish {
                                 may_establish.insert(MayTemplate {
@@ -1066,6 +1223,11 @@ fn describe(function: &FunctionIr, analysis: &Analysis, nested: &Summaries) -> B
                     ..
                 } => makes_closure |= !nested.is_inert(func),
                 Instr::FieldWrite { .. } => may_store = true,
+                // A rejection that is not handled here goes on to the caller.
+                Instr::Await { src, .. } => {
+                    let source = value_at(vn, Point::Instr(at), src);
+                    add_carried(function, vn, source, false, &mut throws_params);
+                }
                 _ => {}
             }
         }
@@ -1101,6 +1263,9 @@ fn describe(function: &FunctionIr, analysis: &Analysis, nested: &Summaries) -> B
                 let returned = value
                     .as_ref()
                     .and_then(|operand| value_at(vn, point, operand));
+                if value.is_some() {
+                    add_carried(function, vn, returned, false, &mut returns_rejection);
+                }
                 match (value, returned) {
                     (None, _) | (Some(Operand::Const(_)), _) => {}
                     (Some(_), Some(id)) => {
@@ -1131,6 +1296,11 @@ fn describe(function: &FunctionIr, analysis: &Analysis, nested: &Summaries) -> B
                 }
             }
             Terminator::Throw(_) | Terminator::Unknown(_) => {
+                let thrown = match body.terminator() {
+                    Terminator::Throw(operand) => value_at(vn, point, operand),
+                    _ => None,
+                };
+                add_carried(function, vn, thrown, true, &mut throws_params);
                 may_throw = true;
                 may_store = true;
             }
@@ -1188,6 +1358,8 @@ fn describe(function: &FunctionIr, analysis: &Analysis, nested: &Summaries) -> B
         opaque_reach: reach,
         writes,
         escapes,
+        throws_params,
+        returns_rejection,
         clobbers_escaped,
         fresh_result,
         gives_closure,
@@ -1204,8 +1376,8 @@ fn describe(function: &FunctionIr, analysis: &Analysis, nested: &Summaries) -> B
 mod tests {
     use veryn_core::id::{RepoPath, SemanticKey, SiteKey, SiteKind};
     use veryn_core::ir::{
-        Callee, ConstValue, Field, FunctionBuilder, FunctionIr, Instr, OpaqueReason, Operand,
-        Terminator, UnsupportedReason,
+        AllocKind, Callee, ConstValue, Field, FunctionBuilder, FunctionIr, Instr, LocalId,
+        OpaqueReason, Operand, Terminator, UnsupportedReason,
     };
 
     use super::{Summaries, summarize, summarize_one};
@@ -1336,6 +1508,165 @@ mod tests {
             assert_eq!(summary.is_unknown(), !settles, "{limit}");
             assert_eq!(summary.gives_closure, !settles, "{limit}");
         }
+    }
+
+    /// A call with a spread argument takes the summary of the helper away, wherever the
+    /// spread stands and although the calling function is never complete. The other calls
+    /// of that helper then have an unknown callee. A copy into an object costs nothing.
+    #[test]
+    fn a_spread_argument_takes_the_summary_away() {
+        let policy = policy();
+        let call = |symbol: &str, operands: usize, first: bool| {
+            let k = key(symbol);
+            let mut b = FunctionBuilder::new(k.clone());
+            let w = b.param("w");
+            let (made, t) = (b.temp(), b.temp());
+            let bb = b.entry();
+            if operands > 0 {
+                b.push(
+                    bb,
+                    Instr::Unsupported {
+                        dst: Some(made),
+                        reason: UnsupportedReason::SpreadArgument,
+                        operands: vec![Operand::Local(w); operands],
+                    },
+                );
+            } else {
+                b.push(
+                    bb,
+                    Instr::Assign {
+                        dst: made,
+                        src: Operand::Local(w),
+                    },
+                );
+            }
+            let mut args = vec![Operand::Local(w), Operand::Local(made)];
+            if first {
+                args.reverse();
+            }
+            b.push(
+                bb,
+                Instr::Call {
+                    dst: t,
+                    callee: Callee::Local(key("h")),
+                    args,
+                    site: SiteKey::new(k, SiteKind::Call, "h", 0),
+                },
+            );
+            b.terminate(bb, Terminator::Return(None));
+            b.finish().unwrap()
+        };
+        let (h, plain) = (helper("none", None), call("plain", 0, false));
+        let none = super::DeclaredAsync::new();
+        for (operands, first, kept) in [
+            (0, false, true),
+            (1, false, false),
+            (1, true, false),
+            (2, false, true),
+        ] {
+            let caller = call("caller", operands, first);
+            let summaries = summarize(
+                &[&h, &plain, &caller],
+                &none,
+                &policy,
+                super::super::DEFAULT_MAX_SCC_ITERS,
+            );
+            let get = |symbol: &str| summaries.get(&Callee::Local(key(symbol)));
+            assert_eq!(get("h").is_some(), kept, "{operands} {first}");
+            let plain = get("plain").unwrap();
+            assert_eq!(plain.clobbers_escaped, !kept, "{operands} {first}");
+        }
+    }
+
+    /// A `raise`, one that a handler of the body catches, an `await` and a call of a helper
+    /// that has one of them each count. So do a call of a value and a closure that may raise.
+    /// Returning an argument and recursion do not.
+    #[test]
+    fn helpers_that_raise_nothing() {
+        let build = |name: &str, calls: Option<&str>, awaits: bool, caught: bool, throws: bool| {
+            let k = key(name);
+            let mut b = FunctionBuilder::new(k.clone());
+            let w = b.param("w");
+            let bb = b.entry();
+            if let Some(callee) = calls {
+                let t = b.temp();
+                b.push(
+                    bb,
+                    Instr::Call {
+                        dst: t,
+                        callee: Callee::Local(key(callee)),
+                        args: vec![Operand::Local(w)],
+                        site: SiteKey::new(k, SiteKind::Call, callee, 0),
+                    },
+                );
+            }
+            if awaits {
+                let (t, src) = (b.temp(), Operand::Local(w));
+                b.push(bb, Instr::Await { dst: t, src });
+            }
+            if caught {
+                let dst = b.local("#exception");
+                let src = Operand::Local(w);
+                b.push(bb, Instr::Assign { dst, src });
+            }
+            let end = if throws {
+                Terminator::Throw(Operand::Local(w))
+            } else {
+                Terminator::Return(Some(Operand::Local(w)))
+            };
+            b.terminate(bb, end);
+            b.finish().unwrap()
+        };
+        let with = |name: &str, instr: &dyn Fn(LocalId, Operand) -> Instr| {
+            let mut b = FunctionBuilder::new(key(name));
+            let w = b.param("w");
+            let (t, bb) = (b.temp(), b.entry());
+            b.push(bb, instr(t, Operand::Local(w)));
+            b.terminate(bb, Terminator::Return(Some(Operand::Local(w))));
+            b.finish().unwrap()
+        };
+        let value = |dst: LocalId, target: Operand| Instr::Call {
+            dst,
+            callee: Callee::Dynamic(target),
+            args: Vec::new(),
+            site: SiteKey::new(key("value"), SiteKind::Call, "w", 0),
+        };
+        let closure = |dst: LocalId, func: &str| Instr::Alloc {
+            dst,
+            kind: AllocKind::Closure {
+                func: key(func),
+                captures: Vec::new(),
+            },
+        };
+        let rows = [
+            (with("value", &value), false),
+            (with("makes", &|dst, _| closure(dst, "same")), true),
+            (with("raiser", &|dst, _| closure(dst, "throws")), false),
+            (build("same", None, false, false, false), true),
+            (build("outer", Some("same"), false, false, false), true),
+            (build("again", Some("again"), false, false, false), true),
+            (build("throws", None, false, false, true), false),
+            (build("catches", None, false, true, false), false),
+            (build("waits", None, true, false, false), false),
+            (build("calls", Some("throws"), false, false, false), false),
+            (build("deeper", Some("calls"), false, false, false), false),
+            (
+                build("missing", Some("nowhere"), false, false, false),
+                false,
+            ),
+        ];
+        let functions: Vec<&FunctionIr> = rows.iter().map(|(function, _)| function).collect();
+        let summaries = summarize(
+            &functions,
+            &super::DeclaredAsync::new(),
+            &policy(),
+            super::super::DEFAULT_MAX_SCC_ITERS,
+        );
+        for (function, expected) in &rows {
+            let key = function.key();
+            assert_eq!(summaries.raises_nothing(key), *expected, "{key:?}");
+        }
+        assert!(!summaries.raises_nothing(&key("nowhere")));
     }
 
     /// One summary per eligible helper, and summarizing the same functions
