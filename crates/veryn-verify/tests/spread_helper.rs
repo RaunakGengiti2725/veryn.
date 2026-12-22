@@ -33,6 +33,9 @@ to = "Allowed(p, 'update', r)"
 callee = { import = "models", name = "share" }
 action = "share"
 resource = "arg:0"
+[[loader]]
+callee = { import = "models", name = "loadDoc" }
+returns_row = { table = "docs", key_arg = 0 }
 "#;
 /// Unknown code alone does not end a check here, only a write to a field does.
 const ONLY_FIELD_WRITE: &str = r#"[[predicate]]
@@ -93,12 +96,14 @@ fn analyze(extra: &str, source: &str) -> (Vec<(String, TaskState)>, bool) {
     (states, located)
 }
 
+/// `doc` is a loaded row, so a direct check of it can prove.
 fn source(helpers: &str, steps: &[&str]) -> String {
     let steps = steps.join("\n");
     format!(
-        "import {{ authorize }} from \"policies\";\nimport {{ share }} from \"models\";\n\
+        "import {{ authorize }} from \"policies\";\nimport {{ share, loadDoc }} from \"models\";\n\
          import {{ mystery }} from \"helpers\";\n{helpers}\
-         export async function run(user, doc, flag, act, ws) {{\n{steps}\n}}\n"
+         export async function run(user, key, flag, act, ws) {{\n\
+         const doc = await loadDoc(key);\n{steps}\n}}\n"
     )
 }
 
@@ -125,6 +130,31 @@ fn proves(helpers: &str, steps: &[&str]) {
     assert_eq!(state("", helpers, steps), PROOF, "{helpers}{steps:#?}");
 }
 
+/// A check in a helper is no proof with or without a spread. The causes still tell the two
+/// apart. The action of `can` is a parameter, so a call whose arguments are known by their
+/// position is a check that names no action.
+#[track_caller]
+fn read_by_position(helpers: &str, steps: &[&str]) {
+    let causes = vec![UnknownCause::GuardActionMismatch, UnknownCause::OpaqueCall];
+    assert_eq!(
+        state("", helpers, steps),
+        TaskState::Unknown(causes),
+        "{helpers}{steps:#?}"
+    );
+}
+
+/// No argument is known by its position, so the check inside is not even looked at.
+#[track_caller]
+fn not_read(helpers: &str, steps: &[&str]) {
+    let state = state("", helpers, steps);
+    assert!(
+        matches!(&state, TaskState::Unknown(causes)
+            if causes.contains(&UnknownCause::OpaqueCall)
+                && !causes.contains(&UnknownCause::GuardActionMismatch)),
+        "{helpers}{steps:#?}\n{state:?}"
+    );
+}
+
 /// Unknown or a finding, both are right for code without a check of the row.
 #[track_caller]
 fn not_proved(helpers: &str, steps: &[&str]) {
@@ -144,8 +174,8 @@ fn unknown(helpers: &str, steps: &[&str]) {
 /// `d` is `act` and `doc` is one argument too many, so the check is not one of `doc`.
 #[test]
 fn spread_moves_the_row_out_of_the_check() {
-    proves(CAN, &[r#"can(user, "share", doc);"#, SHARE]);
-    not_proved(CAN, &[r#"can(user, "share", act);"#, SHARE]);
+    read_by_position(CAN, &[r#"can(user, "share", doc);"#, SHARE]);
+    read_by_position(CAN, &[r#"can(user, "share", act);"#, SHARE]);
     for call in [
         r#"can(user, ...["share", act], doc);"#,
         r#"const xs = ["share", act]; can(user, ...xs, doc);"#,
@@ -153,15 +183,15 @@ fn spread_moves_the_row_out_of_the_check() {
         "can(user, ...act, doc);",
         r#"can(...[user, "share"], act, doc);"#,
     ] {
-        not_proved(CAN, &[call, SHARE]);
+        not_read(CAN, &[call, SHARE]);
     }
 }
 
 #[test]
 fn spread_moves_the_row_through_two_helpers() {
     let may = [CAN, "function may(u, a, d) { can(u, a, d); }\n"].concat();
-    proves(&may, &[r#"may(user, "share", doc);"#, SHARE]);
-    not_proved(&may, &[r#"may(user, ...["share", act], doc);"#, SHARE]);
+    read_by_position(&may, &[r#"may(user, "share", doc);"#, SHARE]);
+    not_read(&may, &[r#"may(user, ...["share", act], doc);"#, SHARE]);
     // The spread stands in the helper between the two.
     let inside = [CAN, "function may(u, a, d) { can(u, ...a, d); }\n"].concat();
     not_proved(&inside, &[r#"may(user, ["share", act], doc);"#, SHARE]);
@@ -176,9 +206,9 @@ fn spread_moves_the_row_of_a_nested_function() {
         "const can = function (u, a, d) { authorize(u, a, d); };",
         "function can(u, a, d) { authorize(u, a, d); }",
     ] {
-        not_proved("", &[can, r#"can(user, ...["share", act], doc);"#, SHARE]);
+        not_read("", &[can, r#"can(user, ...["share", act], doc);"#, SHARE]);
     }
-    proves(
+    read_by_position(
         "",
         &[
             "const can = (u, a, d) => { authorize(u, a, d); };",
@@ -190,50 +220,50 @@ fn spread_moves_the_row_of_a_nested_function() {
 
 #[test]
 fn spread_holds_the_action() {
-    proves(CAN_ROW_FIRST, &[r#"can(user, doc, "share");"#, SHARE]);
-    not_proved(CAN_ROW_FIRST, &[r#"can(user, doc, ...["update"]);"#, SHARE]);
+    read_by_position(CAN_ROW_FIRST, &[r#"can(user, doc, "share");"#, SHARE]);
+    not_read(CAN_ROW_FIRST, &[r#"can(user, doc, ...["update"]);"#, SHARE]);
 }
 
 /// Correct code. The check is not credited, but nothing says that it is missing either.
 #[test]
 fn correct_call_with_a_spread_is_unknown() {
-    unknown(CAN, &[r#"can(...[], user, "share", doc);"#, SHARE]);
-    unknown(CAN, &[r#"can(user, ...["share"], doc);"#, SHARE]);
-    unknown(CAN, &[r#"can(user, "share", ...[doc]);"#, SHARE]);
+    not_read(CAN, &[r#"can(...[], user, "share", doc);"#, SHARE]);
+    not_read(CAN, &[r#"can(user, ...["share"], doc);"#, SHARE]);
+    not_read(CAN, &[r#"can(user, "share", ...[doc]);"#, SHARE]);
     let kept = r#"const xs = [user, "share", doc]; can(...xs);"#;
-    unknown(CAN, &[kept, SHARE]);
+    not_read(CAN, &[kept, SHARE]);
     // The spread stands after everything that the check reads.
-    unknown(
+    not_read(
         CAN_ROW_FIRST,
         &[r#"can(user, doc, "share", ...act);"#, SHARE],
     );
 }
 
-/// One call with a spread takes the summary away, so a correct call of the same helper loses
-/// its proof too. Other helpers keep theirs.
+/// One call with a spread takes the summary away, so a correct call of the same helper is not
+/// read any more either. Other helpers keep theirs.
 #[test]
 fn one_spread_call_costs_every_call_of_that_helper() {
     let steps = [r#"can(user, "share", doc);"#, SHARE];
     let other = |body: &str| format!("{CAN}{MARK}export function go(user, xs) {{ {body} }}\n");
-    proves(&other("can(user, 1, xs);"), &steps);
-    unknown(&other("can(user, ...xs);"), &steps);
-    unknown(&other("can(user, 1, ...xs);"), &steps);
-    proves(&other("mark(...xs);"), &steps);
+    read_by_position(&other("can(user, 1, xs);"), &steps);
+    not_read(&other("can(user, ...xs);"), &steps);
+    not_read(&other("can(user, 1, ...xs);"), &steps);
+    read_by_position(&other("mark(...xs);"), &steps);
     // A copy into an object or an array is no spread argument.
-    proves(&other("can(user, 1, { ...xs });"), &steps);
-    proves(&other("can(user, 1, [...xs]);"), &steps);
+    read_by_position(&other("can(user, 1, { ...xs });"), &steps);
+    read_by_position(&other("can(user, 1, [...xs]);"), &steps);
     // The call with the spread stands in a function of the handler itself.
     let nested = r#"const later = () => { can(user, ...["share", act], doc); };"#;
-    unknown(CAN, &[nested, steps[0], steps[1]]);
+    not_read(CAN, &[nested, steps[0], steps[1]]);
     let plain = r#"const later = () => { can(user, "share", doc); };"#;
-    proves(CAN, &[plain, steps[0], steps[1]]);
+    read_by_position(CAN, &[plain, steps[0], steps[1]]);
 }
 
 /// A guard of the policy that is called with a spread itself.
 #[test]
 fn spread_in_a_direct_guard_call() {
     proves("", &[CHECK, SHARE]);
-    not_proved("", &[r#"authorize(user, ...["share", act], doc);"#, SHARE]);
+    not_read("", &[r#"authorize(user, ...["share", act], doc);"#, SHARE]);
 }
 
 /// The write of the helper goes to an element of the spread or to a moved argument.
@@ -284,12 +314,19 @@ fn write_after_a_check_in_the_same_call() {
 
 #[test]
 fn only_a_field_write_ends_the_check() {
-    let check = r#"authorize(user, "share", act);"#;
-    let run = |change: &str| state(ONLY_FIELD_WRITE, PUT, &[check, change, "share(act);"]);
-    assert_eq!(run("mystery(flag);"), PROOF);
-    assert_ne!(run("put(flag, act);"), PROOF);
-    assert_ne!(run("put(...[flag, act]);"), PROOF);
-    assert_ne!(run("const xs = [flag, act]; put(...xs);"), PROOF);
+    let check = r#"authorize(user, "share", doc);"#;
+    let run = |change: &str| state(ONLY_FIELD_WRITE, PUT, &[check, change, SHARE]);
+    // Unknown code between the check and the write is Unknown whatever the policy says. After
+    // the write it costs nothing, and neither does the helper.
+    let late = vec![UnknownCause::MayMutation];
+    assert_eq!(run("mystery(flag);"), TaskState::Unknown(late));
+    for change in ["mystery(flag);", "put(flag, doc);", "put(...[flag, doc]);"] {
+        let steps = [check, SHARE, change];
+        assert_eq!(state(ONLY_FIELD_WRITE, PUT, &steps), PROOF, "{change}");
+    }
+    assert_ne!(run("put(flag, doc);"), PROOF);
+    assert_ne!(run("put(...[flag, doc]);"), PROOF);
+    assert_ne!(run("const xs = [flag, doc]; put(...xs);"), PROOF);
 }
 
 /// The helper or the constructor writes to an element of the spread, at once or after an
@@ -306,7 +343,12 @@ fn only_a_field_write_to_an_element_ends_the_check() {
                 "new Row",
             ),
         ] {
-            for (made, row) in [("", "ws"), ("const own = { id: 1 };", "own")] {
+            // An object that the handler made is no loaded row, so it proves nowhere.
+            let unbound = TaskState::Unknown(vec![UnknownCause::UnboundResource]);
+            for (made, row, twin) in [
+                ("", "doc", PROOF),
+                ("const own = { id: 1 };", "own", unbound),
+            ] {
                 let check = format!(r#"authorize(user, "share", {row});"#);
                 let share = format!("share({row});");
                 let change = format!("{call}(...[flag, {row}]); await 0;");
@@ -318,7 +360,7 @@ fn only_a_field_write_to_an_element_ends_the_check() {
                 );
                 assert_eq!(
                     run(&[made, &check, &share, &change]),
-                    PROOF,
+                    twin,
                     "{helpers}{row}"
                 );
             }
@@ -373,24 +415,30 @@ fn write_in_the_helper_is_not_silent() {
     }
 }
 
-/// `run` is correct. The spread stands in another function. A helper with the check and the
-/// write is Unknown without a spread too, a helper with only the write is a proof.
+/// `run` is correct. The spread stands in another function. Neither helper is a proof without
+/// a spread, and a spread never turns the Unknown into a finding.
 #[test]
 fn correct_write_in_the_helper_is_no_finding() {
     let save = "function save(u, d) { authorize(u, \"share\", d); share(d); }\n";
     let put = "function put(a, d) { share(d); }\n";
-    for (helper, name, steps, proof) in [
-        (save, "save", vec!["save(user, doc);"], false),
-        (put, "put", vec![CHECK, "put(flag, doc);"], true),
+    for (helper, name, steps, cause) in [
+        (
+            save,
+            "save",
+            vec!["save(user, doc);"],
+            UnknownCause::ContextUnsupported,
+        ),
+        (
+            put,
+            "put",
+            vec![CHECK, "put(flag, doc);"],
+            UnknownCause::MayMutation,
+        ),
     ] {
         let go =
             |args: &str| format!("{helper}export function go(user, xs) {{ {name}({args}); }}\n");
         let plain = state("", &go("user, xs"), &steps);
-        if proof {
-            assert_eq!(plain, PROOF, "{name}");
-        } else {
-            assert!(matches!(plain, TaskState::Unknown(_)), "{name} {plain:?}");
-        }
+        assert_eq!(plain, TaskState::Unknown(vec![cause]), "{name}");
         let spread = analyze("", &source(&go("...xs"), &steps)).0;
         assert!(spread.iter().any(|(root, _)| root == "run"), "{name}");
         for (root, state) in spread {

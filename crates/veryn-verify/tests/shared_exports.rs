@@ -72,6 +72,13 @@ fn compare(a: &Run, b: &Run) {
     }
 }
 
+/// The conformance cases load the row that they check. Without this rule every answer would be
+/// the same Unknown, and the comparison below would say nothing.
+const LOADER: &str = r#"[[loader]]
+callee = { import = "./store", name = "db", method = "loadDocument" }
+returns_row = { table = "documents", key_arg = 0 }
+"#;
+
 #[test]
 fn exports_equivalence() {
     let catalog =
@@ -107,6 +114,7 @@ fn exports_equivalence() {
             let body = &body[..body.find("\n}").unwrap() + 2];
             let bare = body.strip_prefix("export ").unwrap();
             let mut rules = policy(g).replace("\"run\"", &format!("\"{entry}\""));
+            rules.push_str(LOADER);
             // The shared adapter selects explicit sinks by their terminal name.
             if case["sink"].as_str() == Some("execute") {
                 rules = rules.replace("name = \"publish\"", "name = \"db\", method = \"execute\"");
@@ -217,6 +225,7 @@ fn single_checked(r: &Run) -> (&TaskState, veryn_core::evidence::EvidenceBody) {
 }
 
 /// The guard import is absent in effect: the guard call is an unresolved global.
+// Call 0 loads the row, call 1 is the guard.
 fn assert_stripped(r: &Run) {
     let (state, body) = single_checked(r);
     assert_ne!(
@@ -232,7 +241,7 @@ fn assert_stripped(r: &Run) {
     assert!(body.fact_origins.is_empty());
     assert!(body.path_witness.is_none());
     assert!(matches!(
-        r.callee(0),
+        r.callee(1),
         Some(Callee::Opaque {
             reason: OpaqueReason::UnresolvedGlobal,
             ..
@@ -251,7 +260,7 @@ fn assert_original(original: &Run, r: &Run) {
     assert!(body.path_witness.is_none());
     compare(original, r);
     assert!(matches!(
-        r.callee(0),
+        r.callee(1),
         Some(Callee::Import { specifier, imported_name, member_path })
             if specifier == "./auth"
                 && imported_name == "requirePublisher"
@@ -311,6 +320,7 @@ fn export_forms_equivalence() {
             let body = &body[..body.find("\n}").unwrap() + 2];
             let bare = body.strip_prefix("export ").unwrap();
             let mut rules = policy(g).replace("\"run\"", &format!("\"{entry}\""));
+            rules.push_str(LOADER);
             // The shared adapter selects explicit sinks by their terminal name.
             if case["sink"].as_str() == Some("execute") {
                 rules = rules.replace("name = \"publish\"", "name = \"db\", method = \"execute\"");
@@ -361,7 +371,7 @@ fn export_forms_equivalence() {
 #[test]
 fn reexport_guard_never_proves() {
     for g in [Typescript, Tsx] {
-        let base = fixtures::STRAIGHT.source(g);
+        let base = &fixtures::loaded(g, fixtures::STRAIGHT.source(g));
         let original = run(g, path(g), base, &policy(g));
         for (label, line) in [
             ("named", "export { requirePublisher } from \"./auth\";"),
@@ -405,7 +415,7 @@ fn reexport_guard_never_proves() {
 #[test]
 fn redeclared_guard_never_proves() {
     for g in [Typescript, Tsx] {
-        let base = fixtures::STRAIGHT.source(g);
+        let base = &fixtures::loaded(g, fixtures::STRAIGHT.source(g));
         let original = run(g, path(g), base, &policy(g));
         let checked = original.checked();
         assert_eq!(checked.len(), 1);

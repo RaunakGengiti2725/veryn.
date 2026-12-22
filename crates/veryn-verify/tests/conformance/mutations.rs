@@ -392,9 +392,9 @@ pub(super) fn all() -> Vec<Mutation> {
             apply: |c| {
                 edit(
                     c,
-                    "javascript/bindings.toml",
+                    "java/bindings.toml",
                     "id = \"straight\"\n",
-                    "id = \"straight\"\nloader_symbol = \"./store.js#db.loadDocument\"\n",
+                    "id = \"straight\"\nloader_symbol = \"com.example.docflow.store.Store.db.loadDocument\"\n",
                 )
             },
             error: "loader_symbol belongs",
@@ -543,7 +543,7 @@ pub(super) fn all() -> Vec<Mutation> {
                     "7",
                 );
             },
-            error: "byte offset 7 on line 11 is not a character boundary",
+            error: "byte offset 7 on line 12 is not a character boundary",
         },
         Mutation {
             name: "multibyte_stale_columns",

@@ -9,12 +9,12 @@
     }
   },
   "inputs": {
-    "snapshot": "b3:71e6647bf08f12c3b30c1bea8589a39479e7cad1529e1defdbea143df437820e",
+    "snapshot": "b3:1f75841f4a1e2fbec7eab7d02a34bfc803232417620cbdbf565bb3f060558003",
     "parser_ir_version": 2,
     "resolver_config_hash": "none",
     "package_resolution_hash": "none",
     "framework_pack_versions": [],
-    "policy_version": "b3:19672b79fcd5722410040f250169358ee4ef91890ca0579879f7276969886f8b",
+    "policy_version": "b3:ec772fb5ff1d51ffd28291438270de8f8313846beb0202cc99611bb0bf6a5ec5",
     "rule_versions": [
       "perm-dataflow/0"
     ],
@@ -56,18 +56,18 @@
         "kind": "sink",
         "callee_hint": "saveWorkspace",
         "ordinal": 0,
-        "at": "src/workspace.ts:11:9"
+        "at": "src/workspace.ts:12:9"
       },
       "state": {
         "Resolved": "StaticCandidate"
       },
       "evidence": [
         {
-          "id": "b3:227f133bd8dc944ef77a1c943d955fafc14021a2d6d8264d77598cd12acd87fd",
+          "id": "b3:7d93bf60a554f130224307e85955bf29c80b0acea6b70dd12cb06ec7699017c3",
           "obligation": "b3:b33ebcd5cbf679dbf540f716dc9dfa7015213712bd2a9921bb2f231d652ef4cd",
           "class": "StaticCandidate",
           "checker": "perm-dataflow/0",
-          "inputs_digest": "b3:c2fe263df84dfca1196860e07f5dbb6639e60e6652a01bd2b52968685a524c6e",
+          "inputs_digest": "b3:516ac86928fc0771e87aa1a3c46671320a95fa0ccabd172a7d54d348bc6812e0",
           "assumptions": [],
           "assumption_checks": {},
           "bounds": null,
@@ -78,11 +78,11 @@
           "path_witness": {
             "steps": [
               {
-                "at": "src/workspace.ts:6:9",
+                "at": "src/workspace.ts:7:9",
                 "note": "branch true"
               },
               {
-                "at": "src/workspace.ts:11:9",
+                "at": "src/workspace.ts:12:9",
                 "note": "no derivation for ws#0"
               }
             ]
@@ -99,6 +99,14 @@
       "key": {
         "repo_path": "src/auth.ts",
         "qualified_symbol": "requireWorkspaceAdmin",
+        "disambiguator": 0
+      },
+      "coverage": "Complete"
+    },
+    {
+      "key": {
+        "repo_path": "src/db.ts",
+        "qualified_symbol": "loadWorkspace",
         "disambiguator": 0
       },
       "coverage": "Complete"

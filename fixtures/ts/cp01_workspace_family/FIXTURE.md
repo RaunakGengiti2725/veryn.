@@ -20,8 +20,9 @@ The policy covers these entrypoints and takes precedence over the empty
 guard bodies. Guards behave as declared and are never monkeypatched.
 Successful completion of each awaited guard establishes its predicate.
 Both `ServiceWrite` and `WorkspaceAdmin` imply update permission for the
-same principal and resource. Property reads are pure, and `loadWorkspace`
-is a pure non-guard. The model treats distinct load results as separate
+same principal and resource. Property reads are pure. The policy declares
+`loadWorkspace` as a loader: it returns the `workspaces` row whose key is its
+first argument. The model treats distinct load results as separate
 values, assumes parameters have not escaped at entry, and preserves these
 facts across suspension.
 

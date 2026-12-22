@@ -3,6 +3,10 @@
 //! or holds nothing but the key. An object that the handler fills itself is
 //! neither: a check of it reads what the handler put there.
 //!
+//! The key that a statement takes from a checked object counts only if a declared loader returned
+//! that object. For any other object the answer is `UnboundResource`, also for a correct handler.
+//! Each such row stands beside one that is still a proof.
+//!
 //! The refused shapes assert only that there is no proof; the exact refusal is
 //! not fixed here. Each test checks all its rows before it fails and lists
 //! every wrong row with its state. Inert inputs.
@@ -193,15 +197,58 @@ fn check(proven: bool, rows: impl IntoIterator<Item = (Route, String)>) {
     );
 }
 
-/// The check may be about an object that was changed before it, and that is the only cause.
-fn changed_before(rows: impl IntoIterator<Item = (Route, String)>) {
+/// Check that `cause` alone is the answer of every row, then fail once with all wrong rows.
+fn unknown(cause: UnknownCause, rows: impl IntoIterator<Item = (Route, String)>) {
+    let want = TaskState::Unknown(vec![cause]);
+    let mut wrong = Vec::new();
+    let mut count = 0;
     for (route, body) in rows {
-        assert_eq!(
-            state(route, &body),
-            TaskState::Unknown(vec![UnknownCause::ContextUnsupported]),
-            "{route:?} {body}"
-        );
+        count += 1;
+        let found = state(route, &body);
+        if found != want {
+            wrong.push(format!(
+                "{route:?} {found:?}: {}",
+                body.replace('\n', " | ")
+            ));
+        }
     }
+    assert!(count > 0, "no rows");
+    assert!(
+        wrong.is_empty(),
+        "expected {want:?}, {} of {count} rows:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+}
+
+/// The handler filled the checked object. That is no proof, and also not the `UnboundResource`
+/// of an object that holds nothing but the key.
+fn filled(rows: impl IntoIterator<Item = (Route, String)>) {
+    let harmless = TaskState::Unknown(vec![UnknownCause::UnboundResource]);
+    let mut wrong = Vec::new();
+    let mut count = 0;
+    for (route, body) in rows {
+        count += 1;
+        let found = state(route, &body);
+        if found == PROOF || found == harmless {
+            wrong.push(format!(
+                "{route:?} {found:?}: {}",
+                body.replace('\n', " | ")
+            ));
+        }
+    }
+    assert!(count > 0, "no rows");
+    assert!(
+        wrong.is_empty(),
+        "{} of {count}:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+}
+
+/// The checked object is no row of a declared loader, so its key is not linked to the check.
+fn unbound(rows: impl IntoIterator<Item = (Route, String)>) {
+    unknown(UnknownCause::UnboundResource, rows);
 }
 
 const LOAD: &str = "const ws = await db.loadWorkspace(wsId);";
@@ -247,7 +294,7 @@ fn object_built_by_the_handler_is_not_a_row() {
     ] {
         rows.push(checked(&prefix.replace("BUILT", BUILT), "d", "d.id"));
     }
-    check(false, rows);
+    filled(rows);
 }
 
 /// A guard that ran earlier says nothing about what a later guard reads. The
@@ -260,16 +307,19 @@ fn object_filled_after_an_earlier_guard_is_not_a_row() {
         "requireWorkspaceAdmin(user, otherId);",
         "if (flag) { requireWorkspaceAdmin(user, otherId); }",
     ];
-    let rows = first.map(|guard| {
-        let prefix = format!("const d = {{ id: wsId }}; {guard} {fill}");
-        checked(&prefix, "d", "d.id")
-    });
-    check(false, rows);
-    let plain = first.map(|guard| {
-        let prefix = format!("const d = {{ id: wsId }}; {guard}");
-        checked(&prefix, "d", "d.id")
-    });
-    check(true, plain);
+    let object = "const d = { id: wsId };";
+    let after = |make: &str, last: &str| {
+        first.map(|guard| checked(&format!("{make} {guard} {last}"), "d", "d.id"))
+    };
+    // The handler filled the object that it built, so its check is worth nothing.
+    for (route, body) in after(object, fill) {
+        assert_eq!(state(route, &body), FINDING, "{body}");
+    }
+    unbound(after(object, ""));
+    // A loaded row is proven until the handler fills it.
+    let row = "const d = await db.loadWorkspace(wsId);";
+    check(false, after(row, fill));
+    check(true, after(row, ""));
 }
 
 /// An asynchronous guard may read the object until it is awaited. The policy
@@ -282,9 +332,9 @@ fn object_filled_while_its_guard_is_pending_is_not_a_row() {
         "invalidated_by = []\n[[predicate]]\nname = \"Allowed\"\ninvalidated_by = []",
     );
     assert_eq!(policy.matches("invalidated_by = []").count(), 2);
-    let found = |fill: &str| {
+    let found = |make: &str, fill: &str| {
         let body = lines(&[
-            "const d = { id: wsId };",
+            make,
             "const p = requireWorkspaceAdmin(user, d);",
             fill,
             "await p;",
@@ -292,41 +342,56 @@ fn object_filled_while_its_guard_is_pending_is_not_a_row() {
         ]);
         state_of(Ts, &body, &source(Ts, &body), &policy)
     };
-    assert_ne!(found("d.ownerId = user.id;"), PROOF);
-    assert_eq!(found(""), PROOF);
+    let fill = "d.ownerId = user.id;";
+    let object = "const d = { id: wsId };";
+    assert_eq!(found(object, fill), FINDING);
+    assert_eq!(
+        found(object, ""),
+        TaskState::Unknown(vec![UnknownCause::UnboundResource])
+    );
+    let row = "const d = await db.loadWorkspace(wsId);";
+    assert_ne!(found(row, fill), PROOF);
+    assert_eq!(found(row, ""), PROOF);
 }
 
 #[test]
 fn control_object_that_stands_for_its_key_stays_proven() {
     let built = format!("const d = {BUILT};");
+    let object = "const d = { id: wsId };";
+    let other = "const e = {}; e.x = 1;";
     let row = |rest: &str| format!("{LOAD}\n{rest}");
+    let boxed = row(&format!("const box = {{ w: ws, by: {BUILT} }};"));
+    let done = |checked: &str, key: &str| {
+        let guard = format!("requireWorkspaceAdmin(user, {checked});");
+        (Ts, lines(&[object, &guard, &save(key), "d.done = 1;"]))
+    };
+    // The key itself is checked, or a loaded row under one name.
     check(
         true,
         [
-            checked("const d = { id: wsId };", "d", "d.id"),
-            checked(&built, "d.id", "d.id"),
+            checked(object, "wsId", "wsId"),
             checked(&built, "wsId", "wsId"),
-            checked(
-                "const d = { id: wsId }; const e = {}; e.x = 1;",
-                "d",
-                "d.id",
-            ),
-            (
-                Ts,
-                lines(&[
-                    "const d = { id: wsId };",
-                    "requireWorkspaceAdmin(user, d);",
-                    &save("d.id"),
-                    "d.done = 1;",
-                ]),
-            ),
+            checked(&format!("{object} {other}"), "wsId", "wsId"),
+            done("wsId", "wsId"),
+            checked(&row("const list = [ws];"), "ws", "ws.id"),
+            checked(&row("const box = { l: [ws] };"), "ws", "ws.id"),
+            checked(&format!("{boxed} const d = box.w;"), "d", "d.id"),
+        ],
+    );
+    // Correct handlers too, but no loader returned the object that gives the key.
+    unbound([
+        checked(object, "d", "d.id"),
+        checked(&format!("{object} {other}"), "d", "d.id"),
+        done("d", "d.id"),
+    ]);
+    // Correct as well. The key is read a second time, from a container or a built object.
+    unknown(
+        UnknownCause::MayMutation,
+        [
+            checked(&built, "d.id", "d.id"),
             checked(&row("const list = [ws];"), "list[0]", "list[0].id"),
             checked(&row("const box = { l: [ws] };"), "box.l[0]", "box.l[0].id"),
-            checked(
-                &row(&format!("const box = {{ w: ws, by: {BUILT} }};")),
-                "box.w",
-                "box.w.id",
-            ),
+            checked(&boxed, "box.w", "box.w.id"),
         ],
     );
 }
@@ -345,7 +410,7 @@ fn refuse(prefixes: &[&str]) {
     let rows = prefixes
         .iter()
         .flat_map(|prefix| both_sinks(&prefix.replace("BUILT", BUILT)));
-    check(false, rows);
+    filled(rows);
 }
 
 /// Control for `refuse`: both sinks are proven for a loaded row.
@@ -367,12 +432,12 @@ fn built_object_from_a_global_function_is_not_a_row() {
     ]);
 }
 
-/// The policy declares neither function, so for a loaded row the check may be about an object
-/// that was changed. The loaded row itself is proven.
+/// The policy declares neither function, so what it returns is no loaded row. The loaded row
+/// itself is proven.
 #[test]
 fn loaded_row_from_a_global_function_is_unknown() {
     let row = |of: &str| checked(&format!("{LOAD}\nconst d = {of};"), "d", "d.id");
-    changed_before(["Object.freeze(ws)", "structuredClone(ws)"].map(row));
+    unbound(["Object.freeze(ws)", "structuredClone(ws)"].map(row));
     check(true, [row("ws")]);
 }
 
@@ -390,8 +455,12 @@ fn built_object_from_a_method_of_its_array_is_not_a_row() {
     refuse(&[
         "const d = [BUILT].find((x) => true);",
         "const d = [BUILT].pop();",
-        "const d = [BUILT].map((x) => x)[0];",
     ]);
+    // Here the key of the statement has the answer of a harmless object. Only the other sink
+    // still shows that the handler filled this one.
+    let [object, key] = both_sinks(&format!("const d = [{BUILT}].map((x) => x)[0];"));
+    filled([object]);
+    unbound([key]);
 }
 
 #[test]
@@ -419,14 +488,16 @@ fn array_that_becomes_an_object_is_not_a_row() {
 #[test]
 fn object_from_entries_of_a_parameter_is_unknown() {
     let row = |of: &str| checked(&format!("const d = {of};"), "d", "d.id");
-    changed_before(
+    unbound(
         [
+            "other",
             "Object.fromEntries(other)",
             "Object.fromEntries(other.map((x) => x))",
         ]
         .map(row),
     );
-    check(true, [row("other")]);
+    // The key of a parameter is proven where the check is given the key.
+    check(true, [checked("const d = other;", "d.id", "d.id")]);
 }
 
 /// Accepted losses (R595, R602). Each is correct code that the rules for built
@@ -629,8 +700,17 @@ fn key_passed_on_by_a_helper_needs_its_own_check() {
         assert!(object.contains(&FINDING), "{load} {object:?}");
         assert!(!object.contains(&PROOF), "{load} {object:?}");
     }
-    let key = states("const d = await db.loadWorkspace(wsId);", "d.id");
-    assert!(key.contains(&PROOF) && !key.contains(&FINDING), "{key:?}");
+    // With the check of the key the call of the helper still stands between, but nothing is
+    // missing. Without the helper it is a proof.
+    let load = "const d = await db.loadWorkspace(wsId);";
+    let between = TaskState::Unknown(vec![UnknownCause::MayMutation]);
+    assert_eq!(states(load, "d.id"), [between]);
+    let direct = |checked: &str| {
+        let body = format!("{load}\nrequireWorkspaceAdmin(user, {checked});\nstore(d.id);");
+        states_of(Ts, &body, &source(Ts, &body), &policy)
+    };
+    assert_eq!(direct("d.id"), [PROOF]);
+    assert_eq!(direct("d"), [FINDING]);
 }
 
 /// Both limits are named where both matter.
@@ -647,9 +727,10 @@ fn object_of_a_helper_or_an_undeclared_load_names_both_causes() {
     );
 }
 
-/// A load without a rule may return an object that other code changed. The same load is proven
-/// with a rule, also where it is given an object that describes the query: that object is not the
-/// row that comes back. An async function of the handler around a declared load costs the proof.
+/// What a load without a rule returns is no loaded row. The same load is proven with a rule, also
+/// where it is given an object that describes the query: that object is not the row that comes
+/// back. An async function of the handler around a declared load costs the proof, and so does a
+/// second argument of the loader or a row that is only a part of what the loader returned.
 #[test]
 fn row_of_an_undeclared_load_is_unknown() {
     for (undeclared, declared) in [
@@ -663,15 +744,15 @@ fn row_of_an_undeclared_load_is_unknown() {
         ),
         (
             "const d = await other.find(wsId, { lock: true });",
-            "const d = await db.loadWorkspace(wsId, { lock: true });",
+            "const d = await db.loadWorkspace({ id: wsId, lock: true });",
         ),
         (
             "const d = other.find(wsId, { lock: true });",
-            "const d = db.loadWorkspace(wsId, { lock: true });",
+            "const d = db.loadWorkspace({ id: wsId, lock: true });",
         ),
         (
             "const d = await touch(wsId, { lock: true });",
-            "const d = await db.loadWorkspace(wsId, { lock: true });",
+            "const d = await db.loadWorkspace({ id: wsId, lock: true });",
         ),
         (
             "const d = (await other.find({ id: wsId, active: true })) ?? (await db.loadWorkspace(wsId));",
@@ -683,11 +764,11 @@ fn row_of_an_undeclared_load_is_unknown() {
         ),
         (
             "const q = await other.query({ text: \"x\", values: [wsId] }); const d = q.rows[0];",
-            "const q = await db.loadWorkspace({ text: \"x\", values: [wsId] }); const d = q.rows[0];",
+            "const d = await db.loadWorkspace({ text: \"x\", values: [wsId] });",
         ),
         (
             "const q = await other.query(\"x\", [wsId]); const d = q.rows.find((x) => x.id);",
-            "const q = await db.loadWorkspace(wsId); const d = q.rows;",
+            "const q = { row: await db.loadWorkspace(wsId) }; const d = q.row;",
         ),
         (
             "const load = async (q) => { return await other.find(q); }; const d = await load([wsId]);",
@@ -698,9 +779,24 @@ fn row_of_an_undeclared_load_is_unknown() {
             "const load = (i) => db.loadWorkspace(i); const d = await load(wsId);",
         ),
     ] {
-        changed_before([checked(undeclared, "d", "d.id")]);
+        let row = checked(undeclared, "d", "d.id");
+        if undeclared.contains("db.loadWorkspace(i)") {
+            // The loader is declared, but the function around it is async.
+            unknown(UnknownCause::ContextUnsupported, [row]);
+        } else {
+            unbound([row]);
+        }
         check(true, [checked(declared, "d", "d.id")]);
     }
+    unbound(
+        [
+            "const d = await db.loadWorkspace(wsId, { lock: true });",
+            "const d = db.loadWorkspace(wsId, { lock: true });",
+            "const q = await db.loadWorkspace({ text: \"x\", values: [wsId] }); const d = q.rows[0];",
+            "const q = await db.loadWorkspace(wsId); const d = q.rows;",
+        ]
+        .map(|load| checked(load, "d", "d.id")),
+    );
 }
 
 /// These languages refuse every object that the handler builds. A change of

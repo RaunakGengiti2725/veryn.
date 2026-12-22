@@ -1,8 +1,8 @@
 //! A guard proof names the assumptions it rests on. Two of them cover changes that
 //! veryn. does not see: a function that it did not see being created (A7), and an object
-//! that a called function reaches through a module variable (A8). The handlers of the
-//! named cases can be wrong at run time. Their proofs are known limits, so each test
-//! checks that the proof names the assumption, not that the handler is correct.
+//! that a called function reaches through a module variable (A8). Between the check and the
+//! write such a call takes the proof away. Before the check it does not, and that proof rests
+//! on the assumption, so each test checks that the proof names it.
 //! All sources are inert synthetic text analyzed in memory.
 
 use std::collections::BTreeSet;
@@ -45,21 +45,34 @@ action_for = { UPDATE = "update" }
 key = "id"
 action_for = { SELECT = "read" }
 reference = { kinds = ["SELECT"], reason = "public catalogue" }
+[[loader]]
+callee = { import = "dblib", name = "fetch" }
+returns_row = { table = "t", key_arg = 0 }
 "#;
 
 const GUARD: &str = "admin(u, ws)";
 const WRITE: &str = r#"query("UPDATE t SET x = $1 WHERE id = $2", [v, ws.id])"#;
+/// Loads the row, so that it is not an object of the caller.
+const LOAD: &str = "const ws = await fetch(id)";
 
 /// The state of the last obligation of a handler with these statements, and the
-/// assumptions that its evidence lists.
+/// assumptions that its evidence lists. The row is a parameter unless a step is [`LOAD`].
 fn last(file: &str, steps: &[&str]) -> (TaskState, BTreeSet<AssumptionId>) {
+    let given = if steps.contains(&LOAD) { "row" } else { "ws" };
     let (source, lang) = if file.ends_with(".py") {
-        let body: String = steps.iter().map(|s| format!("    {s}\n")).collect();
-        let head = "from authlib import admin\nfrom dblib import query\nfrom helpers import refresh\n\ndef run(u, id, ws, cb, v):\n";
+        let body: String = steps
+            .iter()
+            .map(|s| format!("    {}\n", s.trim_start_matches("const ")))
+            .collect();
+        let head = format!(
+            "from authlib import admin\nfrom dblib import query, fetch\nfrom helpers import refresh\n\nasync def run(u, id, {given}, cb, v):\n"
+        );
         (format!("{head}{body}"), Some("python"))
     } else {
         let body: String = steps.iter().map(|s| format!("  {s};\n")).collect();
-        let head = "import { admin } from \"authlib\";\nimport { query } from \"dblib\";\nimport { refresh } from \"helpers\";\nexport async function run(u, id, ws, cb, v) {\n";
+        let head = format!(
+            "import {{ admin }} from \"authlib\";\nimport {{ query, fetch }} from \"dblib\";\nimport {{ refresh }} from \"helpers\";\nexport async function run(u, id, {given}, cb, v) {{\n"
+        );
         let lang = match file.rsplit_once('.') {
             Some((_, "tsx")) => Some("tsx"),
             Some((_, "js")) => Some("javascript"),
@@ -130,54 +143,83 @@ fn guard_proof() -> BTreeSet<AssumptionId> {
     ])
 }
 
+#[track_caller]
+fn unknown(file: &str, steps: &[&str], cause: UnknownCause) {
+    let answer = (TaskState::Unknown(vec![cause]), BTreeSet::new());
+    assert_eq!(last(file, steps), answer, "{file}\n{steps:?}");
+}
+
+/// A call of `call` between the check and the write takes the proof away, whether the row is
+/// loaded or a parameter. Before the check and after the write it does not, and the proof
+/// lists every assumption, `named` among them. `loaded` is the cause for a loaded row outside
+/// TypeScript.
+#[track_caller]
+fn only_between_counts(call: &str, named: AssumptionId, loaded: UnknownCause) {
+    assert!(guard_proof().contains(&named));
+    for file in FILES {
+        let cause = if file == "src/a.ts" {
+            UnknownCause::MayMutation
+        } else {
+            loaded
+        };
+        unknown(file, &[LOAD, GUARD, call, WRITE], cause);
+        unknown(file, &[GUARD, call, WRITE], UnknownCause::MayMutation);
+        for steps in [[LOAD, call, GUARD, WRITE], [LOAD, GUARD, WRITE, call]] {
+            assert_eq!(
+                last(file, &steps),
+                (PROOF, guard_proof()),
+                "{file}\n{steps:?}"
+            );
+        }
+    }
+}
+
 #[test]
 fn a_guard_proof_lists_every_guard_assumption() {
     for file in FILES {
         assert_eq!(
-            last(file, &[GUARD, WRITE]),
+            last(file, &[LOAD, GUARD, WRITE]),
+            (PROOF, guard_proof()),
+            "{file}"
+        );
+        // A check of a row that the caller passed says nothing about the stored row.
+        unknown(file, &[GUARD, WRITE], UnknownCause::UnboundResource);
+    }
+}
+
+/// `cb` can change `ws`, which the same call was given.
+#[test]
+fn a_function_given_with_the_row_takes_the_proof_away() {
+    let call = r#"query("INSERT INTO log(x) VALUES ($1)", [1], ws, cb)"#;
+    for file in FILES {
+        unknown(file, &[LOAD, GUARD, call, WRITE], UnknownCause::MayMutation);
+        unknown(file, &[GUARD, call, WRITE], UnknownCause::MayMutation);
+        assert_eq!(
+            last(file, &[LOAD, GUARD, WRITE, call]),
             (PROOF, guard_proof()),
             "{file}"
         );
     }
 }
 
-/// Known limit: `cb` can change `ws`, and the later write is still a proof.
-#[test]
-fn a_function_given_with_the_row_is_named_by_a7() {
-    let call = r#"query("INSERT INTO log(x) VALUES ($1)", [1], ws, cb)"#;
-    for file in FILES {
-        let (state, assumptions) = last(file, &[GUARD, call, WRITE]);
-        assert_eq!(state, PROOF, "{file}");
-        assert!(
-            assumptions.contains(&GivenFunctionsLeaveCheckedValues),
-            "{file}"
-        );
-    }
-}
-
-/// Known limit: the caller may have created `cb` with the row in it, so the call does not
-/// have to be given the row.
+/// The caller may have created `cb` with an object of its own in it, so the call does not
+/// have to be given that object.
 #[test]
 fn a_parameter_given_alone_is_named_by_a7() {
     let call = r#"query("INSERT INTO log(x) VALUES ($1)", [1], cb)"#;
-    for file in FILES {
-        let (state, assumptions) = last(file, &[GUARD, call, WRITE]);
-        assert_eq!(state, PROOF, "{file}");
-        assert!(
-            assumptions.contains(&GivenFunctionsLeaveCheckedValues),
-            "{file}"
-        );
-    }
+    only_between_counts(
+        call,
+        GivenFunctionsLeaveCheckedValues,
+        UnknownCause::MayMutation,
+    );
 }
 
-/// Known limit: `refresh` can reach the row through a module variable of its own file.
+/// `refresh` can reach an object of the caller through a module variable of its own file.
 #[test]
 fn a_call_that_is_not_given_the_row_is_named_by_a8() {
-    for file in FILES {
-        let (state, assumptions) = last(file, &[GUARD, "refresh()", WRITE]);
-        assert_eq!(state, PROOF, "{file}");
-        assert!(assumptions.contains(&EntryObjectsNotShared), "{file}");
-    }
+    // The policy does not declare `refresh`. Outside TypeScript the wait for the load gave the
+    // row to other code, so there the call may have changed it.
+    only_between_counts("refresh()", EntryObjectsNotShared, UnknownCause::OpaqueCall);
 }
 
 #[test]

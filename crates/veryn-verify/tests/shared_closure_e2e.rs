@@ -20,7 +20,8 @@ use veryn_verify::cold;
 
 fn child_case(code: &str, asynchronous: bool, positive: bool) {
     let source = format!(
-        "import {{requirePublisher}} from './auth'; import {{publish}} from './store'; export function run(user,doc,hooks){{{code}}}"
+        "import {{requirePublisher}} from './auth'; import {{publish{}}} from './store'; export function run(user,doc,hooks){{{code}}}",
+        if positive { ",loadDoc" } else { "" }
     );
     let config = |g, child| {
         let mut p = policy(g);
@@ -100,7 +101,11 @@ fn child_case(code: &str, asynchronous: bool, positive: bool) {
                 .collect::<Vec<_>>();
             assert_eq!(
                 imports,
-                [("./auth", "requirePublisher"), ("./store", "publish")]
+                [
+                    ("./store", "loadDoc"),
+                    ("./auth", "requirePublisher"),
+                    ("./store", "publish")
+                ]
             );
         } else {
             for callee in calls {
@@ -174,12 +179,12 @@ fn shadowed_checker_block() {
 #[test]
 fn local_parameter_controls() {
     child_case(
-        "const f=(user,doc)=>{requirePublisher(user,doc); publish(doc);}",
+        "const f=(user,key)=>{const doc=loadDoc(key); requirePublisher(user,doc); publish(doc);}",
         false,
         true,
     );
     child_case(
-        "const f=async(user,doc)=>{await requirePublisher(user,doc); publish(doc);}",
+        "const f=async(user,key)=>{const doc=loadDoc(key); await requirePublisher(user,doc); publish(doc);}",
         true,
         true,
     );
@@ -285,7 +290,9 @@ fn definition_failure_before_guard() {
     }
 }
 
-use veryn_core::evidence::UnknownCause::{DynamicCall, OpaqueCall, UnboundResource};
+use veryn_core::evidence::UnknownCause::{
+    DynamicCall, GuardActionMismatch, MayMutation, OpaqueCall, UnboundResource,
+};
 use veryn_lang::universal::Grammar::{self, Python};
 use veryn_verify::{perm::transfer::CallModel, vn};
 
@@ -299,6 +306,30 @@ fn source(g: Grammar, body: &str) -> String {
             "import {{requirePublisher}} from './auth'; import {{publish}} from './store'; export function run(user,doc,other){{{body}}}"
         )
     }
+}
+/// The same entry with `doc` as a loaded row, for a right program.
+fn loaded_source(g: Grammar, body: &str) -> String {
+    let text = source(g, body);
+    let (names, more, load) = if g == Python {
+        (
+            "import publish\n",
+            "import publish, load_doc\n",
+            "other):\n doc=load_doc(key)\n",
+        )
+    } else {
+        (
+            "{publish}",
+            "{publish,loadDoc}",
+            "other){const doc=loadDoc(key); ",
+        )
+    };
+    let head = if g == Python { "other):\n" } else { "other){" };
+    for part in [names, "(user,doc,other)", head] {
+        assert_eq!(text.matches(part).count(), 1, "{text}");
+    }
+    text.replace(names, more)
+        .replace(head, load)
+        .replace("(user,doc,other)", "(user,key,other)")
 }
 fn field_policy(g: Grammar) -> String {
     policy(g).replace("arg:1", "arg:1.owner")
@@ -528,7 +559,8 @@ fn escaping_field() {
     for read in [true, false] {
         for invoke in [false, true] {
             let expected = match (read, invoke) {
-                (true, false) => TaskState::Resolved(EstablishedUnderModel),
+                // The policy binds a field of the guard argument, so the call proves no action.
+                (true, false) => TaskState::Unknown(vec![GuardActionMismatch]),
                 (true, true) => TaskState::Unknown(vec![OpaqueCall]),
                 (false, false) => TaskState::Unknown(vec![UnboundResource]),
                 (false, true) => TaskState::Unknown(vec![OpaqueCall, UnboundResource]),
@@ -543,6 +575,11 @@ fn escaping_field() {
                 if read { "doc.owner\n " } else { "" },
                 if invoke { "opaque(f)\n " } else { "" }
             );
+            let source = if read && !invoke {
+                loaded_source
+            } else {
+                source
+            };
             reference(
                 &source(Typescript, &ts),
                 field_policy(Typescript),
@@ -555,6 +592,63 @@ fn escaping_field() {
                 if invoke {
                     effects(&r, false, false);
                 }
+            }
+        }
+    }
+}
+
+/// The fact that a field write takes away, on the whole loaded row. The function that captures
+/// the row proves after the sink only.
+#[test]
+fn escaping_row() {
+    let made = ("const f=()=>doc;", "f=lambda: doc");
+    for (ts, py, expected) in [
+        (
+            format!("requirePublisher(user,doc); publish(doc); {}", made.0),
+            format!("require_publisher(user,doc)\n publish(doc)\n {}", made.1),
+            Some(TaskState::Resolved(EstablishedUnderModel)),
+        ),
+        (
+            format!("requirePublisher(user,doc); {} publish(doc)", made.0),
+            format!("require_publisher(user,doc)\n {}\n publish(doc)", made.1),
+            Some(TaskState::Unknown(vec![MayMutation])),
+        ),
+        (
+            format!(
+                "requirePublisher(user,doc); {} opaque(f); publish(doc)",
+                made.0
+            ),
+            format!(
+                "require_publisher(user,doc)\n {}\n opaque(f)\n publish(doc)",
+                made.1
+            ),
+            Some(TaskState::Unknown(vec![OpaqueCall])),
+        ),
+        // The write takes the fact away, and the function after the sink costs nothing. The
+        // shared adapter has no field write and leaves a gap.
+        (
+            "requirePublisher(user,doc); doc.owner=other; publish(doc); const f=()=>doc;".into(),
+            "require_publisher(user,doc)\n doc.owner=other\n publish(doc)\n f=lambda: doc".into(),
+            None,
+        ),
+    ] {
+        let config = |g| field_policy(g).replace("arg:1.owner", "arg:1");
+        reference(
+            &loaded_source(Typescript, &ts),
+            config(Typescript),
+            expected.clone().unwrap_or(TaskState::Resolved(
+                veryn_core::task::ResolvedClass::StaticCandidate,
+            )),
+        );
+        for g in [Typescript, Tsx, Python] {
+            let text = loaded_source(g, if g == Python { &py } else { &ts });
+            let r = adapter::run(g, path(g), &text, &config(g));
+            match (&expected, r.outcomes.as_slice()) {
+                (Some(expected), _) => checked(&r, expected),
+                (None, [Outcome::Gap { causes, .. }]) => {
+                    assert_eq!(causes, &[UnsupportedConstruct].into(), "{text}");
+                }
+                (None, other) => panic!("{text}: {other:?}"),
             }
         }
     }
@@ -622,30 +716,42 @@ fn parameter_alias() {
 fn caller_obligations() {
     // A named closure call is opaque on Oxc. Same class on shared:
     // closure values have no Local provenance, so the call is dynamic.
-    for (ts, py, oxc, shared) in [
+    // The check of the first two is a call of `run` itself. They load the row.
+    for (ts, py, oxc, shared, own) in [
+        (
+            "requirePublisher(user,doc); publish(doc); const f=()=>log(user);",
+            "require_publisher(user,doc)\n publish(doc)\n f=lambda:log(user)",
+            None,
+            None,
+            true,
+        ),
         (
             "requirePublisher(user,doc); const f=()=>log(user); publish(doc)",
             "require_publisher(user,doc)\n f=lambda:log(user)\n publish(doc)",
-            None,
-            None,
+            Some(MayMutation),
+            Some(MayMutation),
+            true,
         ),
         (
             "const f=()=>requirePublisher(user,doc); f(); publish(doc)",
             "f=lambda:require_publisher(user,doc)\n f()\n publish(doc)",
             Some(OpaqueCall),
             Some(DynamicCall),
+            false,
         ),
         (
             "(()=>requirePublisher(user,doc))(); publish(doc)",
             "(lambda:require_publisher(user,doc))()\n publish(doc)",
             Some(DynamicCall),
             Some(DynamicCall),
+            false,
         ),
         (
             "[doc].forEach(d=>requirePublisher(user,d)); publish(doc)",
             "[doc].forEach(lambda d:require_publisher(user,d))\n publish(doc)",
             Some(OpaqueCall),
             Some(OpaqueCall),
+            false,
         ),
     ] {
         let state = |cause: Option<_>| {
@@ -653,6 +759,7 @@ fn caller_obligations() {
                 TaskState::Unknown(vec![c])
             })
         };
+        let source = if own { loaded_source } else { source };
         reference(&source(Typescript, ts), policy(Typescript), state(oxc));
         for g in [Typescript, Tsx, Python] {
             let text = source(g, if g == Python { py } else { ts });
@@ -668,8 +775,8 @@ fn caller_obligations() {
                     _ => None,
                 })
                 .collect::<Vec<_>>();
-            assert_eq!(calls.len(), 2, "{text}");
-            assert_eq!(calls.iter().filter(|c|matches!(c,Callee::Import{imported_name,..} if imported_name==fixtures::guard_name(g))).count(),usize::from(shared.is_none()));
+            assert_eq!(calls.len(), if own { 3 } else { 2 }, "{text}");
+            assert_eq!(calls.iter().filter(|c|matches!(c,Callee::Import{imported_name,..} if imported_name==fixtures::guard_name(g))).count(),usize::from(own));
         }
     }
 }
@@ -891,14 +998,21 @@ fn checker_scopes() {
             ("function run(){F}", None),
         ]) {
             let arg = if cause == Some(DynamicCall) { "x" } else { "u" };
-            let child = format!("const f={prefix}({arg},d)=>{{{wait}x({arg},d);publish(d);}};");
+            // Only the right program loads its row.
+            let (row, load, names) = if cause.is_none() {
+                ("k", "const d=loadDoc(k);", "publish,loadDoc")
+            } else {
+                ("d", "", "publish")
+            };
+            let child =
+                format!("const f={prefix}({arg},{row})=>{{{load}{wait}x({arg},d);publish(d);}};");
             let import = if outer.starts_with("function x") {
                 ""
             } else {
                 "import {x} from './auth'; "
             };
             let text = format!(
-                "{import}import {{publish}} from './store'; {}",
+                "{import}import {{{names}}} from './store'; {}",
                 outer.replace('F', &child)
             );
             let symbol = if outer.contains("mid") {

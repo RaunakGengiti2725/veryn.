@@ -109,7 +109,10 @@ fn hook_recipe_static_candidate() {
 fn hook_recipe_skips_unknown_and_established() {
     let project = Project::new(
         "a.ts",
-        &source().replace("save(other)", "save(item)"),
+        &source().replace("save(other)", "save(item)").replace(
+            "export function saveOther(user, item, other) {",
+            "export async function saveOther(user, id, other) { const item = await load(id);",
+        ),
         &policy(),
     );
     let brief = enabled(&project.0, "a.ts");

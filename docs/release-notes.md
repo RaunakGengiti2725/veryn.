@@ -15,6 +15,7 @@ A call that the policy does not match has no answer at all. A missing line does 
 ## What works today
 
 - TypeScript files (`.ts`) with SQL for PostgreSQL or SQLite get answers today. Start there.
+- A write of a loaded row can be proved only if the policy declares the function that loads it as a [`[[loader]]`](https://github.com/RaunakGengiti2725/veryn./blob/v0.1.0/docs/policy.md#loader), and if nothing but the check stands between the load and the write. A read of the caller's own rows is proved only if no call or query comes before it.
 - TSX, JavaScript and Python are early. Most ordinary handlers in them are Unknown, because one form that veryn. does not read yet is enough. [The limits page](https://github.com/RaunakGengiti2725/veryn./blob/v0.1.0/docs/limits.md#unknown-causes) lists the forms, for example a template literal, an f-string or `return { ok: true }`.
 - In 15 other languages veryn. only finds the calls that the policy names and reports them as Unknown.
 

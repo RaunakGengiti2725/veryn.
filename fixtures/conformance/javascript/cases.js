@@ -3,12 +3,14 @@ import { requirePublisher } from "./auth.js";
 import { requirePublisher as ensurePublisher } from "./auth.js";
 import { db, publish } from "./store.js";
 
-export function straight(user, doc) {
+export async function straight(user, docId) {
+  const doc = await db.loadDocument(docId);
   requirePublisher(user, doc);
   publish(doc);
 }
 
-export function bothArms(user, doc, urgent) {
+export async function bothArms(user, docId, urgent) {
+  const doc = await db.loadDocument(docId);
   if (urgent) {
     requirePublisher(user, doc);
   } else {
@@ -17,7 +19,8 @@ export function bothArms(user, doc, urgent) {
   publish(doc);
 }
 
-export function alias(user, doc) {
+export async function alias(user, docId) {
+  const doc = await db.loadDocument(docId);
   const target = doc;
   requirePublisher(user, doc);
   publish(target);
@@ -30,7 +33,8 @@ export function stableLoop(user, doc, channels) {
   }
 }
 
-export function failureExits(user, doc) {
+export async function failureExits(user, docId) {
+  const doc = await db.loadDocument(docId);
   try {
     requirePublisher(user, doc);
   } catch {
@@ -39,12 +43,14 @@ export function failureExits(user, doc) {
   publish(doc);
 }
 
-export function importedCheck(user, doc) {
+export async function importedCheck(user, docId) {
+  const doc = await db.loadDocument(docId);
   ensurePublisher(user, doc);
   publish(doc);
 }
 
-export function sqlKey(user, doc, status) {
+export async function sqlKey(user, docId, status) {
+  const doc = await db.loadDocument(docId);
   requirePublisher(user, doc);
   db.execute("UPDATE documents SET status = $1 WHERE id = $2", [status, doc.id]);
 }
@@ -55,24 +61,30 @@ export async function loaderEqual(user, docId, status) {
   db.execute("UPDATE documents SET status = $1 WHERE id = $2", [status, docId]);
 }
 
-export function wrongResource(user, doc, draft) {
+export async function wrongResource(user, docId, draftId) {
+  const draft = await db.loadDocument(draftId);
+  const doc = await db.loadDocument(docId);
   requirePublisher(user, draft);
   publish(doc);
 }
 
-export function wrongPrincipal(user, doc, reviewer) {
+export async function wrongPrincipal(user, docId, reviewer) {
+  const doc = await db.loadDocument(docId);
   requirePublisher(reviewer, doc);
   publish(doc);
 }
 
-export function oneArm(user, doc, urgent) {
+export async function oneArm(user, docId, urgent) {
+  const doc = await db.loadDocument(docId);
   if (urgent) {
     requirePublisher(user, doc);
   }
   publish(doc);
 }
 
-export function rebound(user, doc, draft) {
+export async function rebound(user, docId, draftId) {
+  const draft = await db.loadDocument(draftId);
+  let doc = await db.loadDocument(docId);
   requirePublisher(user, doc);
   doc = draft;
   publish(doc);
@@ -86,7 +98,8 @@ export function loopRebound(user, doc, queue) {
   }
 }
 
-export function failureSwallowed(user, doc) {
+export async function failureSwallowed(user, docId) {
+  const doc = await db.loadDocument(docId);
   try {
     requirePublisher(user, doc);
   } catch {
@@ -95,7 +108,8 @@ export function failureSwallowed(user, doc) {
   publish(doc);
 }
 
-export function sqlWrongKey(user, doc, status, targetId) {
+export async function sqlWrongKey(user, docId, status, targetId) {
+  const doc = await db.loadDocument(docId);
   requirePublisher(user, doc);
   db.execute("UPDATE documents SET status = $1 WHERE id = $2", [status, targetId]);
 }
@@ -107,18 +121,22 @@ export async function loaderOther(user, docId, otherId, status) {
   db.execute("UPDATE documents SET status = $1 WHERE id = $2", [status, other.id]);
 }
 
-export function dynamicCall(user, doc, checks, kind) {
+export async function dynamicCall(user, docId, checks, kind) {
+  const doc = await db.loadDocument(docId);
   checks[kind](user, doc);
   publish(doc);
 }
 
-export function shadowedCheck(user, doc, hooks) {
+export async function shadowedCheck(user, docId, hooks) {
+  const doc = await db.loadDocument(docId);
   const requirePublisher = hooks.lookup("publisher");
   requirePublisher(user, doc);
   publish(doc);
 }
 
-export function distinctJoin(user, doc, draft, useDraft) {
+export async function distinctJoin(user, docId, draftId, useDraft) {
+  const draft = await db.loadDocument(draftId);
+  const doc = await db.loadDocument(docId);
   let target;
   if (useDraft) {
     requirePublisher(user, draft);
@@ -130,7 +148,8 @@ export function distinctJoin(user, doc, draft, useDraft) {
   publish(target);
 }
 
-export function sqlNonliteral(user, doc, status, statement) {
+export async function sqlNonliteral(user, docId, status, statement) {
+  const doc = await db.loadDocument(docId);
   requirePublisher(user, doc);
   db.execute(statement, [status, doc.id]);
 }

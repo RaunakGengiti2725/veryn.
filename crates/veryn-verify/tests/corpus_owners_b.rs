@@ -1713,7 +1713,9 @@ fn corpus_guard_calls() {
             "elixir" => (20, 7, 2, 3, 3),
             "lua" => (21, 5, 1, 3, 3),
             "bash" => (20, 5, 2, 3, 30),
-            "javascript" | "tsx" | "python" | "dart" => (21, 7, 1, 3, 1),
+            // These three load the row that they check.
+            "javascript" | "tsx" | "python" => (21, 7, 1, 22, 1),
+            "dart" => (21, 7, 1, 3, 1),
             _ => unreachable!("{g}"),
         };
         assert_eq!((guards, arms, dynamic, loaders, other), expected, "{g}");

@@ -25,6 +25,7 @@ struct Case {
     file: String,
     entry: String,
     model: String,
+    loads: bool,
     text: String,
     base: Report,
 }
@@ -44,14 +45,20 @@ struct Counts {
     verdict_changes: usize,
 }
 
-fn analyze(lane: &str, file: &str, model: &str, text: &str, entry: &str) -> Report {
+fn analyze(
+    lane: &str,
+    file: &str,
+    (model, loads): (&str, bool),
+    text: &str,
+    entry: &str,
+) -> Report {
     let python = lane == "tree-sitter/python";
     let modules = if python {
         &policy::PYTHON
     } else {
         &policy::TYPESCRIPT
     };
-    let rules = policy::text(modules, file, entry, model).unwrap();
+    let rules = policy::text(modules, file, entry, model, loads).unwrap();
     assert!(rules.contains(&format!("export = \"{entry}\"")));
     let path = RepoPath::new(file).unwrap();
     let language = if python {
@@ -124,12 +131,14 @@ fn lanes() -> &'static [Lane] {
                         let file = field("source");
                         let entry = field("entry");
                         let model = field("policy");
+                        let loads = row.get("loader_symbol").is_some();
                         let text = fs::read_to_string(dir.join(&file)).unwrap();
-                        let base = analyze(name, &file, &model, &text, &entry);
+                        let base = analyze(name, &file, (&model, loads), &text, &entry);
                         cases.push(Case {
                             file,
                             entry,
                             model,
+                            loads,
                             text,
                             base,
                         });
@@ -212,7 +221,7 @@ impl Case {
         analyze(
             lane,
             &self.file,
-            &self.model,
+            (&self.model, self.loads),
             &src,
             if edit == "E5" { &new } else { entry },
         )

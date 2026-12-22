@@ -43,6 +43,9 @@ establishes = {{ pred = "Guard", args = ["arg:0","{role}"] }}
     }
     text.push_str(
         r#"
+[[loader]]
+callee = { import = "./test", name = "load" }
+returns_row = { table = "workspaces", key_arg = 0 }
 [[implies]]
 from = "Guard(p,r)"
 to = "Allowed(p,'update',r)"
@@ -81,6 +84,8 @@ struct Program {
     arms: [Arm; 2],
     after: usize,
     flip: bool,
+    /// Whether the program loads both objects itself. Otherwise they are parameters.
+    loaded: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -132,6 +137,7 @@ impl Builder {
         let kind = match name {
             "save" => SiteKind::Sink,
             "opaque" => SiteKind::Call,
+            "load" => SiteKind::Loader,
             _ => SiteKind::Guard,
         };
         let ordinal = self.calls.entry(name.to_owned()).or_default();
@@ -257,24 +263,20 @@ fn run(policy: &Policy, p: Program, change: Change) -> Evaluation {
     let key = SemanticKey::new(RepoPath::new("generated.ts").unwrap(), "example", 0).unwrap();
     let mut b = FunctionBuilder::new(key.clone());
     let u = b.param("user");
-    let w = b.param("ws");
-    let other = b.param("other");
+    let [w, other] = ["ws", "other"].map(|name| match p.loaded {
+        true => b.local(name),
+        false => b.param(name),
+    });
     let c = b.param("cond");
+    let keys = p
+        .loaded
+        .then(|| ["ws_id", "other_id"].map(|name| b.param(name)));
     let start = b.entry();
     let blocks: [BlockId; 6] = std::array::from_fn(|_| b.block());
     let [a, b1, aa, bb, denied, join] = match change {
         Change::Shuffle(order) => order.map(|i| blocks[i]),
         _ => blocks,
     };
-    let (then_, else_) = if p.flip { (b1, a) } else { (a, b1) };
-    b.terminate(
-        start,
-        Terminator::Branch {
-            cond: Local(c),
-            then_,
-            else_,
-        },
-    );
     b.terminate(denied, Terminator::Throw(Local(c)));
     let mut f = Builder {
         b,
@@ -286,6 +288,20 @@ fn run(policy: &Policy, p: Program, change: Change) -> Evaluation {
         count: BTreeMap::new(),
         locations: Locations::new(),
     };
+    for (row, key) in [w, other].into_iter().zip(keys.into_iter().flatten()) {
+        let (promise, _, _) = f.call(start, "load", &[key], 1);
+        let src = Local(promise);
+        f.push(start, Instr::Await { dst: row, src }, 1);
+    }
+    let (then_, else_) = if p.flip { (b1, a) } else { (a, b1) };
+    f.b.terminate(
+        start,
+        Terminator::Branch {
+            cond: Local(c),
+            then_,
+            else_,
+        },
+    );
     f.locations.insert(Point::Terminator(start), location(1));
     f.arm(
         [a, aa, denied, join],
@@ -344,13 +360,45 @@ fn run(policy: &Policy, p: Program, change: Change) -> Evaluation {
     if let TaskState::Unknown(causes) = &result.task.state {
         assert!(!causes.contains(&UnknownCause::BudgetExceeded));
     }
-    let withheld = TaskState::Unknown(vec![UnknownCause::ContextUnsupported]);
-    if result.must_proved && result.task.state != withheld {
+    if result.must_proved {
         let evidence = result.task.ledger.evidence_log().next().unwrap().body();
-        assert_eq!(evidence.coverage, CoverageStatus::Complete);
+        let coverage = match withheld(&result) {
+            Some(_) => CoverageStatus::None,
+            None => CoverageStatus::Complete,
+        };
+        assert_eq!(evidence.coverage, coverage);
         assert_eq!(evidence.bounds, None);
     }
     result
+}
+
+/// Why the answer is not a proof although a check holds on every path. The cause stands alone.
+fn withheld(result: &Evaluation) -> Option<UnknownCause> {
+    let TaskState::Unknown(causes) = &result.task.state else {
+        return None;
+    };
+    match causes.as_slice() {
+        [cause @ (UnknownCause::UnboundResource | UnknownCause::MayMutation)]
+            if result.must_proved =>
+        {
+            Some(*cause)
+        }
+        _ => None,
+    }
+}
+
+/// Whether a check directly before the statement is a proof: the program loaded the row, no
+/// check returned another one, and between load and check nothing is written, replaced or
+/// given to unknown code. An `await` and an earlier check of the other row do no harm.
+fn last_check_proves(p: Program) -> bool {
+    let harmless = |event: usize| matches!(event, 0..=2 | 7);
+    p.loaded
+        && harmless(p.after)
+        && p.arms.iter().all(|arm| {
+            harmless(arm.during)
+                && harmless(arm.after)
+                && GUARDS.get(arm.kind) != Some(&"returns_checked")
+        })
 }
 
 /// An object that the workspace variable may be.
@@ -454,12 +502,32 @@ fn changed_before_last_check(p: Program) -> bool {
     written || given || given_other || after
 }
 
+/// An object of the caller may be shared, so no program that checks its parameter is a proof.
 #[test]
-fn must_implies_no_definitely_missing_path() {
+fn must_implies_no_definitely_missing_path_for_a_parameter() {
+    let [proofs, unbound, mutated] = must_implies_no_definitely_missing_path(false);
+    assert_eq!(proofs, 0);
+    assert!(unbound > 0 && mutated > 0);
+}
+
+#[test]
+fn must_implies_no_definitely_missing_path_for_a_loaded_row() {
+    let [proofs, unbound, mutated] = must_implies_no_definitely_missing_path(true);
+    assert!(proofs > 0 && unbound > 0 && mutated > 0);
+}
+
+/// Counts the proofs, and the proofs withheld for each cause.
+fn must_implies_no_definitely_missing_path(loaded: bool) -> [u32; 3] {
     let mut rng = SplitMix64(PROPTEST_SEED);
     let policy = rules();
     let mut counts = BTreeMap::new();
     let mut changed = 0;
+    let mut answers = [0; 3];
+    let mut count = |result: &Evaluation| match withheld(result) {
+        Some(UnknownCause::UnboundResource) => answers[1] += 1,
+        Some(_) => answers[2] += 1,
+        None => answers[0] += u32::from(result.must_proved),
+    };
     let mut delayed = 0;
     let mut mutated = 0;
     let mut changed_before = 0;
@@ -470,8 +538,10 @@ fn must_implies_no_definitely_missing_path() {
             arms: [Arm::generate(&mut rng), Arm::generate(&mut rng)],
             after: rng.below(9),
             flip: rng.coin(),
+            loaded,
         };
         let original = run(&policy, p, Change::None);
+        count(&original);
         *counts
             .entry(original.task.state.class().unwrap())
             .or_insert(0u32) += 1;
@@ -493,13 +563,18 @@ fn must_implies_no_definitely_missing_path() {
             assert!(!run(&policy, p, Change::Fresh).must_proved);
             let last = run(&policy, p, Change::Guard);
             assert!(last.must_proved);
-            // The last check is a proof unless it may be about a changed object. Then only
-            // checks that already were a proof without it count.
+            count(&last);
             let proof = TaskState::Resolved(ResolvedClass::EstablishedUnderModel);
-            let stale = changed_before_last_check(p);
             assert_eq!(
                 last.task.state == proof,
-                !stale || original.task.state == proof,
+                last_check_proves(p),
+                "case {index} {p:?}"
+            );
+            // It is never a proof about an object that may have been changed before, unless
+            // the checks already were one without it.
+            let stale = changed_before_last_check(p);
+            assert!(
+                last.task.state != proof || !stale || original.task.state == proof,
                 "case {index} {p:?}"
             );
             changed_before += u32::from(stale);
@@ -514,19 +589,19 @@ fn must_implies_no_definitely_missing_path() {
         }
     }
     assert_eq!(counts.values().sum::<u32>(), total);
-    for class in [
-        EvidenceClass::EstablishedUnderModel,
-        EvidenceClass::StaticCandidate,
-        EvidenceClass::Unknown,
-    ] {
-        assert!(counts[&class] > 0);
+    let mut classes = vec![EvidenceClass::StaticCandidate, EvidenceClass::Unknown];
+    classes.extend(loaded.then_some(EvidenceClass::EstablishedUnderModel));
+    for class in &classes {
+        assert!(counts[class] > 0);
     }
+    assert_eq!(counts.len(), classes.len());
     assert!(delayed > 0 && mutated > 0);
     assert!(changed_before > 0 && changed_before < changed);
     assert_eq!(changed, 1000);
     eprintln!(
-        "seed={PROPTEST_SEED} base={total} counts={counts:?} delayed={delayed} mutated={mutated} transformations=5x{changed}"
+        "seed={PROPTEST_SEED} loaded={loaded} answers={answers:?} base={total} counts={counts:?} delayed={delayed} mutated={mutated} transformations=5x{changed}"
     );
+    answers
 }
 
 #[test]
@@ -542,6 +617,7 @@ fn witness_uses_canonical_predecessor_across_100_insertions() {
         arms: [missing; 2],
         after: 0,
         flip: false,
+        loaded: false,
     };
     let original = run(&policy, p, Change::None);
     let expected = original

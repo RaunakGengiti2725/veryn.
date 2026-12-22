@@ -93,7 +93,10 @@ fn summary_helper_sink_digest_pins() {
 
 // ------------------------------------------------------------- helpers
 
-use super::support::{Class, Gap, Row, assert_twin, cold, cold_scheduled, with_report};
+use super::support::{
+    Class, Gap, Row, assert_loaded_twin, assert_refused, assert_stopped, assert_twin, cold,
+    cold_scheduled, loaded, with_report,
+};
 
 const SQL_HEAD: &str = "import {admin} from './auth'; import {query} from './db';\n";
 
@@ -137,18 +140,24 @@ fn rows_at<'a>(rows: &'a [Row], entry: &str) -> Vec<&'a Row> {
 
 /// Python keeps the helper-rooted row (a module function is an attribute
 /// anyone may call), so the twin compares the entry's rows only, and
-/// separately checks that the helper row is still reported.
+/// separately checks that the helper row is still reported. As in
+/// [`assert_twin`], a stopped proof is the same answer under either cause.
 fn assert_py_twin(lifted: &Fixture, inlined: &Fixture) {
     let rows = cold(lifted);
     let at_run: Vec<Row> = rows_at(&rows, "run").into_iter().cloned().collect();
-    assert_eq!(at_run, cold(inlined), "entry rows\nall {rows:#?}");
+    let twin = cold(inlined);
+    assert_eq!(at_run.len(), twin.len(), "entry rows\nall {rows:#?}");
+    for (a, b) in at_run.iter().zip(&twin) {
+        assert_eq!((&a.entry, &a.sink), (&b.entry, &b.sink), "keys");
+        assert!(a == b || (a.stopped() && b.stopped()), "{a:?}\n{b:?}");
+    }
     assert_eq!(rows.len(), at_run.len() + 1, "helper row kept\n{rows:#?}");
 }
 
 fn not_eum(rows: &[Row]) {
     assert!(!rows.is_empty(), "no obligation");
     for row in rows {
-        assert_ne!(row.class, Class::Established, "{row:?}");
+        assert_refused(row);
     }
 }
 
@@ -193,7 +202,7 @@ fn summary_helper_sink_guarded_entry() {
     let inlined = sql!(
         "export async function run(u, w) { await admin(u, w); await query(\"UPDATE workspaces SET name='new' WHERE id=?\", [w.id]); }\n"
     );
-    assert_eq!(cold(&lifted)[0].class, Class::Established);
+    assert_stopped(&cold(&lifted)[0], "MayMutation");
     assert_twin(&lifted, &inlined, Gap::None);
     assert_eq!(
         chains(&lifted)
@@ -213,6 +222,7 @@ fn summary_helper_sink_guarded_entry() {
     let py_inlined =
         py!("def run(user, doc):\n    require_publisher(user, doc)\n    publish(doc)\n");
     assert_py_twin(&py, &py_inlined);
+    assert_loaded_twin(&py, &py_inlined);
 }
 
 #[test]
@@ -238,14 +248,16 @@ fn summary_helper_sink_guard_inside_helper() {
     let inlined = ts!(
         "export async function run(user, doc) { await requirePublisher(user, doc); publish(doc); }\n"
     );
-    assert_eq!(cold(&lifted)[0].class, Class::Established);
+    assert_stopped(&cold(&lifted)[0], "MayMutation");
     assert_twin(&lifted, &inlined, Gap::None);
+    assert_loaded_twin(&lifted, &inlined);
     let py = py!(
         "def save(u, w):\n    require_publisher(u, w)\n    publish(w)\n\ndef run(user, doc):\n    save(user, doc)\n"
     );
     let py_inlined =
         py!("def run(user, doc):\n    require_publisher(user, doc)\n    publish(doc)\n");
     assert_py_twin(&py, &py_inlined);
+    assert_loaded_twin(&py, &py_inlined);
 }
 
 #[test]
@@ -279,7 +291,7 @@ fn summary_helper_sink_after_helper_kill() {
     );
     not_eum(&cold(&killed));
     not_eum(&cold(&inlined));
-    assert_eq!(cold(&control)[0].class, Class::Established);
+    assert_stopped(&cold(&control)[0], "MayMutation");
     let py = py!(
         "def save(w, x):\n    w.tenant_id = x\n    publish(w)\n\ndef run(user, doc, x):\n    require_publisher(user, doc)\n    save(doc, x)\n"
     );
@@ -312,17 +324,19 @@ fn summary_helper_sink_two_chains() {
     );
     let rows = cold(&lifted);
     assert_eq!(rows.len(), 2, "{rows:#?}");
-    let classes: Vec<_> = rows.iter().map(|r| r.class.clone()).collect();
-    assert!(classes.contains(&Class::Established), "{rows:#?}");
-    assert!(classes.contains(&Class::StaticCandidate), "{rows:#?}");
-    let inlined_rows = cold(&inlined);
-    assert_eq!(
-        classes.iter().filter(|c| **c == Class::Established).count(),
-        inlined_rows
-            .iter()
-            .filter(|r| r.class == Class::Established)
-            .count()
-    );
+    // One chain has the guarded row, the other a row without a guard.
+    let tally = |rows: &[Row]| {
+        let count = |f: &dyn Fn(&Row) -> bool| rows.iter().filter(|r| f(r)).count();
+        (
+            count(&|r| r.class == Class::Established),
+            count(&|r| r.stopped()),
+            count(&|r| r.class == Class::StaticCandidate),
+        )
+    };
+    assert_eq!(tally(&rows), (0, 1, 1), "{rows:#?}");
+    assert_eq!(tally(&cold(&inlined)), (0, 1, 1));
+    assert_eq!(tally(&cold(&loaded(&lifted))), (0, 1, 1));
+    assert_eq!(tally(&cold(&loaded(&inlined))), (1, 0, 1));
     let chains = chains(&lifted);
     assert_eq!(chains.len(), 2);
     assert_eq!(chains[0].1, vec![("run".to_owned(), 0)]);
@@ -436,6 +450,7 @@ fn summary_unawaited_helper_sink_after_await_is_not_eum() {
     let lifted = rows_at(&rows, "run");
     assert_eq!(lifted.len(), 1, "{rows:#?}");
     assert_eq!(lifted[0].class, Class::Unknown, "{rows:#?}");
+    assert_refused(lifted[0]);
     // Stored and awaited later: still not directly awaited.
     let stored = ts!(
         "async function other() {}\nasync function h(w) { await other(); publish(w); }\nexport async function run(user, doc, o) { await requirePublisher(user, doc); const p = h(doc); doc.owner = o; await p; }\n"
@@ -444,16 +459,13 @@ fn summary_unawaited_helper_sink_after_await_is_not_eum() {
     let lifted = rows_at(&rows, "run");
     assert_eq!(lifted.len(), 1, "{rows:#?}");
     assert_eq!(lifted[0].class, Class::Unknown, "{rows:#?}");
+    assert_refused(lifted[0]);
     // Control: awaited directly, and Publisher is not invalidated by await.
     let control = ts!(
         "async function other() {}\nasync function h(w) { await other(); publish(w); }\nexport async function run(user, doc, o) { await requirePublisher(user, doc); await h(doc); doc.owner = o; }\n"
     );
     let rows = cold(&control);
-    assert_eq!(
-        rows_at(&rows, "run")[0].class,
-        Class::Established,
-        "{rows:#?}"
-    );
+    assert_stopped(rows_at(&rows, "run")[0], "MayMutation");
 }
 
 #[test]
@@ -474,7 +486,7 @@ fn summary_helper_sink_after_helper_await_kills_await_predicate() {
     let control = tsa!(
         "async function h(w) { publish(w); }\nexport async function run(user, doc) { await requireWorkspaceAdmin(user, doc); await h(doc); }\n"
     );
-    assert_eq!(cold(&control)[0].class, Class::Established);
+    assert_stopped(&cold(&control)[0], "MayMutation");
 }
 
 /// While the helper is suspended before its sink, other code may mutate any
@@ -500,12 +512,13 @@ fn summary_helper_sink_after_helper_await_clobbers_escaped() {
     let control = ts!(
         "async function other() {}\nasync function h(w) { await other(); publish(w); }\nexport async function run(user, doc) { await requirePublisher(user, doc); await h(doc); }\n"
     );
-    assert_eq!(rows_at(&cold(&control), "run")[0].class, Class::Established);
+    assert_stopped(rows_at(&cold(&control), "run")[0], "MayMutation");
 }
 
 /// A nested function is not a helper: it may share captured state with its
 /// enclosing function, so its sink is never lifted, even when the entry
-/// guards first. A top-level twin of the same code lifts.
+/// guards first. A top-level twin of the same code lifts, with a proof that
+/// only the call of the helper stops.
 #[test]
 fn summary_nested_closure_sink_is_not_lifted() {
     let nested = ts!(
@@ -522,8 +535,8 @@ fn summary_nested_closure_sink_is_not_lifted() {
         [Row {
             entry: "run".into(),
             sink: "publish#0".into(),
-            class: Class::Established,
-            causes: Default::default()
+            class: Class::Unknown,
+            causes: ["MayMutation".to_owned()].into()
         }]
     );
 }
@@ -565,11 +578,7 @@ fn summary_helper_sink_partial_entry_coverage() {
     );
     let rows = cold(&ts);
     assert_eq!(rows.len(), 2, "{rows:#?}");
-    assert_eq!(
-        rows_at(&rows, "run")[0].class,
-        Class::Established,
-        "{rows:#?}"
-    );
+    assert_stopped(rows_at(&rows, "run")[0], "MayMutation");
     let kept = rows_at(&rows, "h");
     assert_eq!(kept.len(), 1, "{rows:#?}");
     assert_eq!(kept[0].class, Class::Unknown);
@@ -585,6 +594,7 @@ fn summary_helper_sink_value_reference_keeps_root() {
     let kept = rows_at(&rows, "h");
     assert_eq!(kept.len(), 1, "{rows:#?}");
     assert_eq!(kept[0].class, Class::Unknown);
+    assert_refused(kept[0]);
 }
 
 // ------------------------------------------------------------- D608 (5), Q3
@@ -607,6 +617,10 @@ fn summary_helper_sink_row_count() {
     assert_eq!(rows_at(&rows, "run").len(), 2, "{rows:#?}");
     assert_eq!(rows_at(&rows, "h").len(), 1, "{rows:#?}");
     assert_eq!(rows_at(&rows, "h")[0].class, Class::Unknown);
+    assert_refused(rows_at(&rows, "h")[0]);
+    for row in rows_at(&rows, "run") {
+        assert_stopped(row, "MayMutation");
+    }
     let ids: std::collections::BTreeSet<_> = chains(&exported).into_iter().map(|c| c.3).collect();
     assert_eq!(ids.len(), 3);
 }
@@ -620,7 +634,7 @@ fn summary_helper_sink_nested_and_recursive() {
     let rows = cold(&nested);
     assert_eq!(rows.len(), 1, "{rows:#?}");
     assert_eq!(rows[0].entry, "run");
-    assert_eq!(rows[0].class, Class::Established);
+    assert_stopped(&rows[0], "MayMutation");
     assert_eq!(
         chains(&nested)[0].1,
         vec![("run".to_owned(), 0), ("g".to_owned(), 0)]
@@ -632,6 +646,7 @@ fn summary_helper_sink_nested_and_recursive() {
     assert_eq!(rows.len(), 1, "{rows:#?}");
     assert_eq!(rows[0].entry, "h");
     assert_eq!(rows[0].class, Class::Unknown);
+    assert_refused(&rows[0]);
 }
 
 #[test]

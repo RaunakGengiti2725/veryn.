@@ -1,6 +1,30 @@
 use std::{collections::BTreeMap, fmt::Write, fs, path::Path};
 
+#[allow(dead_code)]
+mod command_line;
+
 const SOURCE: &str = "fixtures/conformance/matrix.tsv";
+
+const ALL_PASSED: &str = "all passed";
+/// Every scenario passed except exactly the rows of [`LOOP_PAIR`].
+pub const LOOP_PAIR_OPEN: &str = "all but stable_loop and loop_rebound";
+const COVERAGE_ONLY: &str = "coverage only";
+
+/// The one named form that a lane may lack: a row given to the sink in every round of a loop,
+/// checked once before the loop. Scenario, state and text must all be these, and no other row
+/// may be open. Everything else is [`COVERAGE_ONLY`].
+pub const LOOP_PAIR: [(&str, &str, &str); 2] = [
+    (
+        "loop_rebound",
+        "Failed",
+        "paired controls not passed: stable_loop",
+    ),
+    (
+        "stable_loop",
+        "Failed",
+        "verdict Unknown, expected EstablishedUnderModel",
+    ),
+];
 
 #[derive(Debug, PartialEq)]
 pub struct Rendered {
@@ -17,6 +41,7 @@ pub fn from_root(root: &Path) -> Result<Rendered, String> {
 struct Lane<'a> {
     cells: BTreeMap<&'a str, char>,
     counts: [usize; 4],
+    open: Vec<(&'a str, &'a str, &'a str)>,
     blockers: String,
 }
 
@@ -71,6 +96,7 @@ pub fn render(input: &str) -> Result<Rendered, String> {
             if detail.trim().is_empty() {
                 return Err(format!("empty detail: {name} {id}"));
             }
+            lane.open.push((id, state, detail));
             writeln!(lane.blockers, "- {id}: {state}. {detail}").unwrap();
         }
         if !scenarios.contains(&id) {
@@ -122,10 +148,14 @@ pub fn render(input: &str) -> Result<Rendered, String> {
     for name in &order {
         let lane = &lanes[name];
         let [p, f, u, n] = lane.counts;
+        let mut open = lane.open.clone();
+        open.sort_unstable();
         let status = if p == scenarios.len() {
-            "all passed"
+            ALL_PASSED
+        } else if open == LOOP_PAIR {
+            LOOP_PAIR_OPEN
         } else {
-            "coverage only"
+            COVERAGE_ONLY
         };
         writeln!(out, "| {name} | {status} | {p} | {f} | {u} | {n} |").unwrap();
         if !lane.blockers.is_empty() {
@@ -135,7 +165,14 @@ pub fn render(input: &str) -> Result<Rendered, String> {
     if blockers == header {
         blockers.push_str("\nNo blockers.\n");
     }
-    out.push_str("\nall passed: every conformance scenario passed for this route in the test harness. coverage only: at least one scenario did not pass.\n");
+    writeln!(
+        out,
+        "\n{ALL_PASSED}: every conformance scenario passed for this route in the test harness. \
+         {LOOP_PAIR_OPEN}: every other scenario passed, but one check before a loop does not establish a write in every round of it (stable_loop is Unknown), and its wrong twin loop_rebound counts only together with it. \
+         {COVERAGE_ONLY}: at least one other scenario did not pass."
+    )
+    .unwrap();
+    writeln!(out, "\n{}", command_line::paragraph().trim_end()).unwrap();
     writeln!(out, "\n| Scenario | {} |", order.join(" | ")).unwrap();
     writeln!(out, "| --- |{}", " --- |".repeat(order.len())).unwrap();
     for id in scenarios {

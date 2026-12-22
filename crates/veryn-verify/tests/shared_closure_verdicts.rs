@@ -39,6 +39,14 @@ const DYN_OPQ: V = V::U(&[UnknownCause::DynamicCall, UnknownCause::OpaqueCall]);
 const UNS: V = V::U(&[UnknownCause::UnsupportedConstruct]);
 const INTERPROC: V = V::U(&[UnknownCause::InterproceduralNotSupported]);
 
+// A function that the handler makes between the check and the sink may change the loaded row,
+// also if nobody calls it.
+const MUT: V = V::U(&[UnknownCause::MayMutation]);
+// On the shared route a function that is made before the check takes the binding of the row.
+const UNB: V = V::U(&[UnknownCause::UnboundResource]);
+// The policy binds a field of the guard argument, so the call proves no action.
+const GAM: V = V::U(&[UnknownCause::GuardActionMismatch]);
+
 // The guard kind the policy declares for requirePublisher. The entry owner
 // `run` is `async` exactly when the kind is AsyncThrows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -78,8 +86,8 @@ const ROWS: &[Row] = &[
         P::Plain,
         Some("const f = () => doc;\nrequirePublisher(user, doc);\npublish(doc);"),
         Some("f = lambda: doc\nrequire_publisher(user, doc)\npublish(doc)"),
-        &[V::E],
-        &[V::E],
+        &[UNB],
+        &[UNB],
         &[V::E],
     ),
     (
@@ -88,9 +96,9 @@ const ROWS: &[Row] = &[
         P::Plain,
         Some("requirePublisher(user, doc);\nconst f = () => doc;\npublish(doc);"),
         Some("require_publisher(user, doc)\nf = lambda: doc\npublish(doc)"),
-        &[V::E],
-        &[V::E],
-        &[V::E],
+        &[MUT],
+        &[MUT],
+        &[MUT],
     ),
     (
         "C3 function_expression",
@@ -98,9 +106,9 @@ const ROWS: &[Row] = &[
         P::Plain,
         Some("requirePublisher(user, doc);\nconst f = function () { return doc; };\npublish(doc);"),
         Some("require_publisher(user, doc)\ndef f():\n    return doc\npublish(doc)"),
-        &[V::E],
-        &[V::E],
-        &[V::E],
+        &[MUT],
+        &[MUT],
+        &[MUT],
     ),
     (
         "C4 nested_declaration",
@@ -108,9 +116,9 @@ const ROWS: &[Row] = &[
         P::Plain,
         Some("requirePublisher(user, doc);\nfunction f() { return doc; }\npublish(doc);"),
         Some("def f():\n    return doc\nrequire_publisher(user, doc)\npublish(doc)"),
-        &[V::E],
-        &[V::E],
-        &[V::E],
+        &[V::G],
+        &[UNB],
+        &[UNS],
     ),
     (
         "C5 parameter_shadows_capture",
@@ -118,9 +126,9 @@ const ROWS: &[Row] = &[
         P::Plain,
         Some("requirePublisher(user, doc);\nconst f = (doc) => { doc = x; };\npublish(doc);"),
         Some("require_publisher(user, doc)\ndef f(doc):\n    doc = x\npublish(doc)"),
-        &[V::E],
-        &[V::E],
-        &[V::E],
+        &[MUT],
+        &[MUT],
+        &[MUT],
     ),
     (
         "C6 local_shadows_capture",
@@ -130,9 +138,9 @@ const ROWS: &[Row] = &[
             "requirePublisher(user, doc);\nconst f = () => { let doc = x; doc = k; };\npublish(doc);",
         ),
         Some("require_publisher(user, doc)\ndef f():\n    doc = x\n    doc = k\npublish(doc)"),
-        &[V::E],
-        &[V::E],
-        &[V::E],
+        &[MUT],
+        &[MUT],
+        &[MUT],
     ),
     (
         "C7 nested_closure_reads",
@@ -140,9 +148,9 @@ const ROWS: &[Row] = &[
         P::Plain,
         Some("requirePublisher(user, doc);\nconst f = () => () => doc;\npublish(doc);"),
         Some("require_publisher(user, doc)\nf = lambda: lambda: doc\npublish(doc)"),
-        &[V::E],
-        &[V::E],
-        &[V::E],
+        &[MUT],
+        &[MUT],
+        &[MUT],
     ),
     (
         "C8 sink_inside_closure",
@@ -150,9 +158,9 @@ const ROWS: &[Row] = &[
         P::Plain,
         Some("requirePublisher(user, doc);\nconst f = () => publish(doc);\npublish(doc);"),
         Some("require_publisher(user, doc)\nf = lambda: publish(doc)\npublish(doc)"),
-        &[V::E],
-        &[V::E],
-        &[V::E, INTERPROC],
+        &[MUT],
+        &[MUT],
+        &[MUT, INTERPROC],
     ),
     (
         "C9 guarded_sink_inside_closure",
@@ -164,9 +172,9 @@ const ROWS: &[Row] = &[
         Some(
             "require_publisher(user, doc)\ndef f(d):\n    require_publisher(user, d)\n    publish(d)\npublish(doc)",
         ),
-        &[V::E],
-        &[V::E],
-        &[V::E, INTERPROC],
+        &[MUT],
+        &[MUT],
+        &[MUT, INTERPROC],
     ),
     (
         "C10 async_closure_after_await",
@@ -174,9 +182,9 @@ const ROWS: &[Row] = &[
         P::Plain,
         Some("await requirePublisher(user, doc);\nconst f = async () => doc;\npublish(doc);"),
         Some("await require_publisher(user, doc)\nasync def f():\n    return doc\npublish(doc)"),
-        &[V::E],
-        &[V::E],
-        &[V::E],
+        &[MUT],
+        &[MUT],
+        &[MUT],
     ),
     (
         "C11 awaited_closure_after_await",
@@ -188,9 +196,9 @@ const ROWS: &[Row] = &[
         Some(
             "await require_publisher(user, doc)\nasync def f():\n    await None\nawait f()\npublish(doc)",
         ),
-        &[V::E],
-        &[V::E],
-        &[V::E],
+        &[MUT],
+        &[MUT],
+        &[MUT],
     ),
     (
         "C12 field_closure_captures_other",
@@ -200,9 +208,9 @@ const ROWS: &[Row] = &[
             "doc.owner;\nrequirePublisher(user, doc);\nconst f = () => user;\npublish(doc.owner);",
         ),
         Some("doc.owner\nrequire_publisher(user, doc)\nf = lambda: user\npublish(doc.owner)"),
-        &[V::E],
-        &[V::E],
-        &[V::E],
+        &[GAM],
+        &[GAM],
+        &[GAM],
     ),
     (
         "C13 field_closure_reads_field",
@@ -212,9 +220,9 @@ const ROWS: &[Row] = &[
             "doc.owner;\nrequirePublisher(user, doc);\nconst f = () => doc.owner;\npublish(doc.owner);",
         ),
         Some("doc.owner\nrequire_publisher(user, doc)\nf = lambda: doc.owner\npublish(doc.owner)"),
-        &[V::E],
-        &[V::E],
-        &[V::E],
+        &[GAM],
+        &[GAM],
+        &[GAM],
     ),
     (
         "C14 field_opaque_call_without_capture",
@@ -222,9 +230,9 @@ const ROWS: &[Row] = &[
         P::Field,
         Some("doc.owner;\nrequirePublisher(user, doc);\n(() => 1)();\npublish(doc.owner);"),
         Some("doc.owner\nrequire_publisher(user, doc)\n(lambda: 1)()\npublish(doc.owner)"),
-        &[V::E],
-        &[V::E],
-        &[V::E],
+        &[GAM],
+        &[GAM],
+        &[GAM],
     ),
     (
         "C15 field_closure_before_guard",
@@ -232,9 +240,9 @@ const ROWS: &[Row] = &[
         P::Field,
         Some("doc.owner;\nconst f = () => doc;\nrequirePublisher(user, doc);\npublish(doc.owner);"),
         Some("doc.owner\nf = lambda: doc\nrequire_publisher(user, doc)\npublish(doc.owner)"),
-        &[V::E],
-        &[V::E],
-        &[V::E],
+        &[GAM],
+        &[GAM],
+        &[GAM],
     ),
     (
         "C16 constant_default",
@@ -242,9 +250,9 @@ const ROWS: &[Row] = &[
         P::Plain,
         Some("requirePublisher(user, doc);\nconst f = (a = 1) => a;\npublish(doc);"),
         Some("require_publisher(user, doc)\ndef f(a=1):\n    return a\npublish(doc)"),
-        &[V::E],
-        &[V::E],
-        &[V::E],
+        &[MUT],
+        &[MUT],
+        &[MUT],
     ),
     (
         "C17 this_in_function_expression",
@@ -254,9 +262,9 @@ const ROWS: &[Row] = &[
             "requirePublisher(user, doc);\nconst f = function () { return this; };\npublish(doc);",
         ),
         None,
-        &[V::E],
+        &[MUT],
         &[],
-        &[V::E],
+        &[MUT],
     ),
     (
         "N1 guard_in_uncalled_closure",
@@ -592,9 +600,9 @@ const ROWS: &[Row] = &[
             "for (const i of k) { const f = () => doc; }\nrequirePublisher(user, doc);\npublish(doc);",
         ),
         Some("for i in k:\n    f = lambda: doc\nrequire_publisher(user, doc)\npublish(doc)"),
-        &[V::E],
+        &[UNB],
         &[V::G],
-        &[V::E],
+        &[UNB],
     ),
     (
         "L3 closure_captures_loop_variable",
@@ -628,9 +636,9 @@ const ROWS: &[Row] = &[
         Some(
             "try:\n    require_publisher(user, doc)\n    f = lambda: doc\nexcept Exception:\n    return\npublish(doc)",
         ),
-        &[V::E],
-        &[V::E],
-        &[V::E],
+        &[MUT],
+        &[MUT],
+        &[MUT],
     ),
     (
         "L6 generator_closure",
@@ -638,9 +646,9 @@ const ROWS: &[Row] = &[
         P::Plain,
         Some("requirePublisher(user, doc);\nconst f = function* () { yield doc; };\npublish(doc);"),
         Some("require_publisher(user, doc)\ndef f():\n    yield doc\npublish(doc)"),
-        &[V::E],
-        &[V::E],
-        &[V::E],
+        &[MUT],
+        &[MUT],
+        &[MUT],
     ),
     (
         "L7 non_constant_default",
@@ -648,9 +656,9 @@ const ROWS: &[Row] = &[
         P::Plain,
         Some("requirePublisher(user, doc);\nconst f = (a = x()) => a;\npublish(doc);"),
         Some("require_publisher(user, doc)\ndef f(a=x()):\n    return a\npublish(doc)"),
-        &[V::E],
+        &[MUT],
         &[V::G],
-        &[V::E],
+        &[MUT],
     ),
     (
         "L8 async_generator_closure",
@@ -660,9 +668,9 @@ const ROWS: &[Row] = &[
             "await requirePublisher(user, doc);\nconst f = async function* () { yield doc; };\npublish(doc);",
         ),
         Some("await require_publisher(user, doc)\nasync def f():\n    yield doc\npublish(doc)"),
-        &[V::E],
-        &[V::E],
-        &[V::E],
+        &[MUT],
+        &[MUT],
+        &[MUT],
     ),
     (
         "L9 field_called_closure_captures_other",
@@ -776,9 +784,9 @@ const ROWS: &[Row] = &[
         Some(
             "require_publisher(user, doc)\nclass C:\n    def m(self):\n        return doc\npublish(doc)",
         ),
-        &[V::E],
+        &[MUT],
         &[V::G],
-        &[V::E],
+        &[MUT],
     ),
     (
         "G2 decorated_nested_def",
@@ -808,7 +816,7 @@ const ROWS: &[Row] = &[
         None,
         &[V::G],
         &[],
-        &[V::E],
+        &[MUT],
     ),
 ];
 
@@ -854,6 +862,25 @@ fn config(g: Grammar, k: K, p: P) -> String {
     text
 }
 
+/// The rows of right programs. They load the row that they check, since an object of the caller
+/// has no proof. The function in them costs the proof where it stands. `proving` moves it.
+fn right(tag: &str) -> bool {
+    tag.starts_with('C') || ["L2", "L5", "L6", "L7", "L8", "G1", "G4"].contains(&tag)
+}
+
+fn row_source(tag: &str, g: Grammar, body: &str, k: K) -> String {
+    let text = if g == Python {
+        py_source(body, k)
+    } else {
+        ts_source(body, k)
+    };
+    if right(tag) {
+        fixtures::loaded(g, &text)
+    } else {
+        text
+    }
+}
+
 fn ts_source(body: &str, k: K) -> String {
     let a = if k == K::AsyncThrows { "async " } else { "" };
     format!(
@@ -889,9 +916,9 @@ impl Cell {
 fn row_cell(row: &Row, g: Grammar) -> Option<Cell> {
     let (name, k, p, ts, py, want_ts, want_py, _) = *row;
     let (source, want) = if g == Python {
-        (py_source(py?, k), want_py)
+        (row_source(label(name), g, py?, k), want_py)
     } else {
-        (ts_source(ts?, k), want_ts)
+        (row_source(label(name), g, ts?, k), want_ts)
     };
     Some(Cell {
         label: label(name),
@@ -900,6 +927,80 @@ fn row_cell(row: &Row, g: Grammar) -> Option<Cell> {
         policy: config(g, k, p),
         want,
     })
+}
+
+/// The policy of a row, with the whole row checked and sent. A `Field` row keeps its predicate,
+/// so a field write still takes the fact away.
+fn whole_config(g: Grammar, k: K, p: P) -> String {
+    let mut text = config(g, k, P::Plain);
+    if p == P::Field {
+        text.push_str(FIELD_PREDICATE);
+    }
+    text
+}
+
+/// The right program of `row` with its function made after the sink, and its twin without the
+/// check. None when the row has no body in that language.
+fn proving(row: &Row, g: Grammar) -> Option<[String; 2]> {
+    let (name, k, _, ts, py, ..) = *row;
+    let tag = label(name);
+    assert!(
+        right(tag),
+        "{name}: only a right program has a proving form"
+    );
+    let body = if g == Python { py? } else { ts? };
+    let (mut checked, unchecked);
+    if tag == "L5" {
+        // The check stands in the `try`, and its twin goes on after a failed check.
+        let made = if g == Python {
+            "    f = lambda: doc\n"
+        } else {
+            "  const f = () => doc;\n"
+        };
+        assert_eq!(body.matches(made).count(), 1, "{name}");
+        assert_eq!(body.matches("return").count(), 1, "{name}");
+        checked = format!("{}\n{}", body.replace(made, ""), made.trim());
+        unchecked = if g == Python {
+            checked.replace("return", "pass")
+        } else {
+            checked.replace("return;", "")
+        };
+    } else {
+        let is_check = |line: &&str| {
+            let call = line.strip_prefix("await ").unwrap_or(line);
+            [
+                "requirePublisher(user, doc);",
+                "require_publisher(user, doc)",
+            ]
+            .contains(&call)
+        };
+        let is_sink = |line: &&str| line.trim_end_matches(';').starts_with("publish(doc");
+        let is_read = |line: &&str| line.trim_end_matches(';') == "doc.owner";
+        let lines = body.lines().collect::<Vec<_>>();
+        let one = |pick: &dyn Fn(&&str) -> bool| {
+            let found = lines.iter().copied().filter(pick).collect::<Vec<_>>();
+            assert_eq!(found.len(), 1, "{name} {g:?}");
+            found[0]
+        };
+        let sink = one(&is_sink).replace("doc.owner", "doc");
+        let mut rest = lines
+            .iter()
+            .copied()
+            .filter(|line| !is_check(line) && !is_sink(line) && !is_read(line))
+            .collect::<Vec<_>>()
+            .join("\n");
+        if tag == "C4" && g != Python {
+            // A declaration is hoisted over the load, so it cannot capture the row.
+            assert_eq!(rest.matches("return doc;").count(), 1, "{name}");
+            rest = rest.replace("return doc;", "return user;");
+        }
+        let read = lines.iter().copied().find(is_read);
+        let read = read.map_or(String::new(), |line| format!("{line}\n"));
+        checked = format!("{read}{}\n{sink}\n{rest}", one(&is_check));
+        unchecked = format!("{read}{sink}\n{rest}");
+    }
+    checked = row_source(tag, g, &checked, k);
+    Some([checked, row_source(tag, g, &unchecked, k)])
 }
 
 fn all_cells(row: &Row) -> Vec<Cell> {
@@ -1057,6 +1158,94 @@ fn closure_never_prove() {
     );
 }
 
+/// Every right program of the table has a form that proves: the same function, made after the
+/// sink. The same text without the check is a finding, so the check alone carries the proof.
+/// These rows load with a plain call. A function that captures an awaited row costs the proof
+/// after the sink too, on TSX and Python.
+#[test]
+fn closure_controls_prove_with_the_function_after_the_sink() {
+    verdicts("closure_controls_prove", &proving_cells(true));
+    verdicts("closure_controls_without_check", &proving_cells(false));
+    let mut rows = 0;
+    for row in ROWS.iter().filter(|row| right(label(row.0))) {
+        let (name, k, p, .., want_ox) = *row;
+        rows += 1;
+        let policy = whole_config(Typescript, k, p);
+        let [checked, unchecked] = proving(row, Typescript).expect("a right program has a TS body");
+        for (text, first) in [(checked, EUM), (unchecked, CANDIDATE)] {
+            let mut want = vec![first];
+            want.extend(want_ox[1..].iter().map(|v| oxc_state(name, *v)));
+            assert_eq!(oxc(&text, policy.clone()), want, "{name}: {text}");
+        }
+    }
+    assert_eq!(rows, 24, "right programs");
+}
+
+/// The proving form of every right program, or its twin without the check.
+fn proving_cells(with_check: bool) -> Vec<Cell> {
+    let mut cells = Vec::new();
+    for row in ROWS.iter().filter(|row| right(label(row.0))) {
+        let (name, k, p, _, _, want_ts, want_py, _) = *row;
+        for g in fixtures::ALL {
+            let Some([checked, unchecked]) = proving(row, g) else {
+                continue;
+            };
+            let gap = *(if g == Python { want_py } else { want_ts }) == [V::G];
+            let hoisted = label(name) == "C4" && g != Python;
+            cells.push(Cell {
+                label: label(name),
+                g,
+                source: if with_check { checked } else { unchecked },
+                policy: whole_config(g, k, p),
+                want: match (gap && !hoisted, with_check) {
+                    // A gap of the lexical scope stays one wherever the function stands.
+                    (true, _) => &[V::G],
+                    // A hoisted declaration is made before the check wherever it stands.
+                    (_, true) if hoisted => &[UNB],
+                    (_, true) => &[V::E],
+                    (_, false) => &[V::S],
+                },
+            });
+        }
+    }
+    assert_eq!(cells.len(), 24 * 2 + 22, "proving cells");
+    cells
+}
+
+/// No false proof with a loaded row either, with the whole row checked and sent. Most of these
+/// rows make a function before the sink, and that alone costs the proof here. The twins without
+/// the check in `closure_controls_prove_with_the_function_after_the_sink` show a harm alone.
+#[test]
+fn closure_never_prove_with_a_loaded_row() {
+    let mut runs = 0;
+    for row in ROWS.iter().filter(|row| row.0.starts_with('N')) {
+        let (name, k, p, ts, py, ..) = *row;
+        for g in fixtures::ALL {
+            let Some(body) = (if g == Python { py } else { ts }) else {
+                continue;
+            };
+            let body = body.replace("publish(doc.owner)", "publish(doc)");
+            let text = if g == Python {
+                py_source(&body, k)
+            } else {
+                ts_source(&body, k)
+            };
+            let text = fixtures::loaded(g, &text);
+            let policy = whole_config(g, k, p);
+            let r = run(g, fixtures::path(g), &text, &policy);
+            assert_eq!(r.outcomes.len(), 1, "{name} {g:?}");
+            assert!(!is_eum(&r.outcomes[0]), "FALSE PROOF {name} {g:?}: {text}");
+            runs += 1;
+            if g == Typescript {
+                let states = oxc(&text, policy);
+                assert!(!states.is_empty(), "{name}: no Oxc state");
+                assert!(!states.contains(&EUM), "OXC FALSE PROOF {name}: {text}");
+            }
+        }
+    }
+    assert_eq!(runs, 77, "loaded cells");
+}
+
 // Precision limits, not soundness pins: for example, calling a closure that
 // only reads its captures is a dynamic call and makes the sink Unknown.
 #[test]
@@ -1084,11 +1273,11 @@ fn closure_stops() {
 #[test]
 fn closure_deferred_gaps() {
     let cells = row_cells("closure_deferred_gaps", 'G', 4, 7);
-    let mut promoted = 0;
+    let mut lowered = 0;
     for cell in &cells {
         if cell.label == "G1" && matches!(cell.g, Typescript | Grammar::Tsx) {
-            assert_eq!(cell.want, &[V::E]);
-            promoted += 1;
+            assert_eq!(cell.want, &[MUT]);
+            lowered += 1;
         } else {
             assert!(
                 cell.want.iter().all(|v| *v == V::G),
@@ -1098,7 +1287,7 @@ fn closure_deferred_gaps() {
             );
         }
     }
-    assert_eq!(promoted, 2);
+    assert_eq!(lowered, 2);
     verdicts("closure_deferred_gaps", &cells);
 }
 
@@ -1288,7 +1477,10 @@ fn closure_oxc_states() {
             assert!(want_ox.is_empty(), "{name}: no TS body, no Oxc states");
             continue;
         };
-        let states = oxc(&ts_source(body, k), config(Typescript, k, p));
+        let states = oxc(
+            &row_source(tag, Typescript, body, k),
+            config(Typescript, k, p),
+        );
         writeln!(std::io::stdout().lock(), "oxc {tag} {states:?}").unwrap();
         if tag.starts_with('N') {
             assert!(!states.contains(&EUM), "OXC FALSE PROOF {tag}");
@@ -1345,14 +1537,16 @@ fn closure_table_integrity() {
         want.into_iter().collect::<BTreeSet<_>>(),
         "labels"
     );
-    const PROMOTED: &[(&str, &[V], &[V])] = &[
-        ("L2", &[V::E], &[V::G]),
-        ("L5", &[V::E], &[V::E]),
-        ("L6", &[V::E], &[V::E]),
-        ("L8", &[V::E], &[V::E]),
-        ("G1", &[V::E], &[V::G]),
+    // Label, TS and TSX verdicts, Python verdicts, Oxc states.
+    type Pin = (&'static str, &'static [V], &'static [V], &'static [V]);
+    const LOWERED: &[Pin] = &[
+        ("L2", &[UNB], &[V::G], &[UNB]),
+        ("L5", &[MUT], &[MUT], &[MUT]),
+        ("L6", &[MUT], &[MUT], &[MUT]),
+        ("L8", &[MUT], &[MUT], &[MUT]),
+        ("G1", &[MUT], &[V::G], &[MUT]),
     ];
-    for &(id, _, _) in PROMOTED {
+    for &(id, ..) in LOWERED {
         assert_eq!(all.iter().filter(|&&tag| tag == id).count(), 1, "{id}");
     }
     for row in ROWS {
@@ -1360,16 +1554,26 @@ fn closure_table_integrity() {
         let tag = label(name);
         let slices = [want_ts, want_py];
         // (b) What each family may expect.
-        if let Some(&(_, ts_pin, py_pin)) = PROMOTED.iter().find(|r| r.0 == tag) {
-            assert_eq!(want_ts, ts_pin, "{name}: promoted TS/TSX");
-            assert_eq!(want_py, py_pin, "{name}: promoted Python");
-            assert_eq!(want_ox, &[V::E], "{name}: promoted Oxc");
+        if let Some(&(_, ts_pin, py_pin, ox_pin)) = LOWERED.iter().find(|r| r.0 == tag) {
+            assert_eq!(want_ts, ts_pin, "{name}: lowered TS/TSX");
+            assert_eq!(want_py, py_pin, "{name}: lowered Python");
+            assert_eq!(want_ox, ox_pin, "{name}: lowered Oxc");
         } else {
             match &tag[..1] {
-                "C" => assert!(
-                    slices.iter().all(|s| s.iter().all(|v| *v == V::E)),
-                    "{name}: a control proves"
-                ),
+                // `closure_controls_prove_with_the_function_after_the_sink` holds the proof.
+                "C" => {
+                    assert!(right(tag), "{name}: a control has a proving form");
+                    let costs: &[V] = match tag {
+                        "C1" => &[UNB],
+                        "C4" => &[V::G, UNB],
+                        "C12" | "C13" | "C14" | "C15" => &[GAM],
+                        _ => &[MUT],
+                    };
+                    assert!(
+                        slices.iter().all(|s| s.iter().all(|v| costs.contains(v))),
+                        "{name}: a control loses its proof for its own cause only"
+                    );
+                }
                 "N" => assert!(
                     slices.iter().all(|s| !s.contains(&V::E)),
                     "{name}: never proves"
@@ -1434,8 +1638,10 @@ fn closure_table_integrity() {
 
 #[test]
 fn closure_repeatable() {
-    let cells = ROWS.iter().flat_map(all_cells).collect::<Vec<_>>();
+    let mut cells = ROWS.iter().flat_map(all_cells).collect::<Vec<_>>();
     assert_eq!(cells.len(), 50 + 77 + 27 + 24 + 7, "cell count");
+    cells.extend(proving_cells(true));
+    cells.extend(proving_cells(false));
     for cell in &cells {
         let a = cell.exec();
         let b = cell.exec();
@@ -1447,9 +1653,10 @@ fn closure_repeatable() {
     }
 }
 
-/// The own-writes table is what lets a call to an awaited local closure that
-/// writes nothing keep the proof. Without the table, the same call falls back
-/// to the bare call model, which must stay Unknown (the safe default).
+/// The own-writes table knows an awaited local closure that writes nothing, so its call is no
+/// dynamic call. The function itself stands between the check and the sink and costs the proof
+/// in both cases, but for another cause. Without the table the call falls back to the bare call
+/// model, which must stay Unknown (the safe default).
 #[test]
 fn closure_call_without_the_own_writes_table_stays_unknown() {
     let g = Typescript;
@@ -1458,6 +1665,7 @@ fn closure_call_without_the_own_writes_table_stays_unknown() {
         "await requirePublisher(user, doc);\nconst f = async () => { await null; };\nawait f();\npublish(doc);",
         k,
     );
+    let src = fixtures::loaded(g, &src);
     let pol = config(g, k, P::Plain);
     let state = |r: &Run| -> TaskState {
         assert_eq!(r.outcomes.len(), 1, "one sink site: {}", summary(r));
@@ -1467,7 +1675,12 @@ fn closure_call_without_the_own_writes_table_stays_unknown() {
         }
     };
     let with_table = run(g, fixtures::path(g), &src, &pol);
-    assert_eq!(state(&with_table), EUM, "{}", summary(&with_table));
+    assert_eq!(
+        state(&with_table),
+        TaskState::Unknown(vec![UnknownCause::MayMutation]),
+        "{}",
+        summary(&with_table)
+    );
     let bare = adapter::run_without_own_writes(g, fixtures::path(g), &src, &pol);
     assert_eq!(
         state(&bare),

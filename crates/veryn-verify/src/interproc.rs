@@ -351,6 +351,10 @@ pub struct Summaries {
     leaves_out_changed: bool,
     /// The summaries of the same file made that way, if they can differ from these.
     strict: Option<Box<Summaries>>,
+    /// See [`Summaries::returns_load`].
+    returns_load: BTreeMap<SemanticKey, BTreeSet<String>>,
+    /// See [`Summaries::loads`] and [`Summaries::gives_load`].
+    load_facts: BTreeMap<SemanticKey, (bool, bool)>,
 }
 
 /// The map used where no helper is ever summarized.
@@ -373,6 +377,8 @@ pub static NO_SUMMARIES: Summaries = Summaries {
     imports_start_at_call: true,
     leaves_out_changed: false,
     strict: None,
+    returns_load: BTreeMap::new(),
+    load_facts: BTreeMap::new(),
 };
 
 impl Summaries {
@@ -413,6 +419,32 @@ impl Summaries {
     /// whatever it can reach.
     pub fn is_inert(&self, key: &SemanticKey) -> bool {
         self.inert.contains(key)
+    }
+
+    /// The tables of the rows that the helper returns, if every exit returns what a declared
+    /// load gave it or a constant such as `null`. A recursive helper is never listed.
+    pub(crate) fn returns_load(&self, key: &SemanticKey) -> Option<&BTreeSet<String>> {
+        self.returns_load.get(key)
+    }
+
+    /// Whether the function, a helper that it calls or a closure that it makes calls a
+    /// declared loader or a SQL sink. A function that is not known may.
+    pub(crate) fn loads(&self, key: &SemanticKey) -> bool {
+        self.load_facts.get(key).is_none_or(|(loads, _)| *loads)
+    }
+
+    /// Whether one of them gives a row that it loaded itself to code other than its caller,
+    /// or keeps it. A function that is not known may, and so may a recursive one that loads.
+    pub(crate) fn gives_load(&self, key: &SemanticKey) -> bool {
+        self.load_facts.get(key).is_none_or(|(_, gives)| *gives)
+    }
+
+    pub(crate) fn set_load_facts(&mut self, facts: BTreeMap<SemanticKey, (bool, bool)>) {
+        self.load_facts = facts;
+    }
+
+    pub(crate) fn add_returns_load(&mut self, key: SemanticKey, tables: BTreeSet<String>) {
+        self.returns_load.insert(key, tables);
     }
 
     pub(crate) fn set_inert(&mut self, inert: BTreeSet<SemanticKey>) {

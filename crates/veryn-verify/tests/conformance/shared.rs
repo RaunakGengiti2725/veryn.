@@ -257,8 +257,14 @@ fn inputs(s: &Shared, path: &RepoPath, text: &str, rules: &str) -> Result<Inputs
 /// The policy text the route runs for one case: a function of the lane's
 /// module table and the case's file name, entry and model only.
 pub(super) fn rules(s: &Shared, case: &Case) -> Result<String, String> {
-    policy::text(s.modules, &case.source, &case.entry, &case.policy)
-        .ok_or_else(|| format!("no shared policy for model {}", case.policy))
+    policy::text(
+        s.modules,
+        &case.source,
+        &case.entry,
+        &case.policy,
+        super::bindings::LOADING.contains(&s.lane.grammar),
+    )
+    .ok_or_else(|| format!("no shared policy for model {}", case.policy))
 }
 
 /// Run the shared route on one case. Each error names its source; only an
@@ -374,6 +380,7 @@ fn shared_route_unknowns_are_located() {
     use veryn_core::{evidence::UnknownCause, task::TaskState};
     let (corpus, catalog, bound) = super::corpus_ok();
     let mut exceptions: BTreeMap<String, (usize, usize, usize)> = BTreeMap::new();
+    let mut unlocated_changes = Vec::new();
     for s in &LANES {
         let mut opaque_count = 0;
         let mut opaque_names = BTreeSet::new();
@@ -437,6 +444,19 @@ fn shared_route_unknowns_are_located() {
                         .iter()
                         .any(|u| u.cause == *cause && u.at.is_some())
                     {
+                        // In a later round the row was already given to the sink. The cause
+                        // stands on the finding and nowhere else, and it is the only one. No
+                        // other scenario has it.
+                        if id == "stable_loop" && *cause == UnknownCause::MayMutation {
+                            assert_eq!((name, causes.len()), (c.entry.as_str(), 1));
+                            assert_eq!(f.at.path(), &RepoPath::new(c.source.as_str()).unwrap());
+                            assert_eq!(
+                                (f.at.line().get() as usize, f.at.column().get() as usize),
+                                (c.line, c.call_column)
+                            );
+                            unlocated_changes.push(s.lane.name());
+                            continue;
+                        }
                         // D728: bind/shared.rs locates this opaque sink call on
                         // the finding itself, outside report.unknowns.
                         assert_eq!(
@@ -510,6 +530,17 @@ fn shared_route_unknowns_are_located() {
         .map(|(l, a, b, c)| ((*l).to_owned(), (*a, *b, *c)))
         .collect();
     assert_eq!(exceptions, expected, "the measured exceptions, exactly");
+    unlocated_changes.sort_unstable();
+    assert_eq!(
+        unlocated_changes,
+        [
+            "tree-sitter/javascript",
+            "tree-sitter/python",
+            "tree-sitter/tsx",
+            "tree-sitter/typescript",
+        ],
+        "one stable_loop finding in each lane that loads its row"
+    );
 }
 
 /// Independent of the judge and of which function owns an obligation: on a
@@ -691,15 +722,38 @@ fn assert_views(corpus: &Corpus, bound: &[Bindings], lane: &str, cases: &[(&str,
 /// entry proves at the exact sink call through the bound checker.
 #[test]
 fn wave1_s_java_straight_and_alias() {
+    // The Java cases take their row from the caller, so it is not bound. The guard and the sink
+    // are: no opaque call is left, and the wrong values below still give their witness.
     let (corpus, _, bound) = super::corpus_ok();
     assert_views(
         &corpus,
         &bound,
         "tree-sitter/java",
         &[
-            ("straight", ("EstablishedUnderModel", (19, 9), vec![])),
-            ("alias", ("EstablishedUnderModel", (34, 9), vec![])),
-            ("both_arms", ("EstablishedUnderModel", (28, 9), vec![])),
+            (
+                "straight",
+                (
+                    "Unknown[UnboundResource]",
+                    (19, 9),
+                    vec![("UnboundResource", 19, 9)],
+                ),
+            ),
+            (
+                "alias",
+                (
+                    "Unknown[UnboundResource]",
+                    (34, 9),
+                    vec![("UnboundResource", 34, 9)],
+                ),
+            ),
+            (
+                "both_arms",
+                (
+                    "Unknown[UnboundResource]",
+                    (28, 9),
+                    vec![("UnboundResource", 28, 9)],
+                ),
+            ),
         ],
     );
 }
@@ -818,6 +872,9 @@ fn wave1_s_java_unicode_escapes_are_never_proven() {
     let write = "doc = null;";
     let import = "import static com.example.docflow.auth.Other.requirePublisher;";
     let state = |t: &str| entry_view(&run_text(s, c, t), &c.entry).0;
+    // The row comes from the caller, so no text of this case proves. Text that stays a comment
+    // gives this cause alone, and each escape that becomes code gives another answer.
+    let comment = "Unknown[UnboundResource]";
     for t in [
         insert(class + 1, &format!("// \\u000a {member}")),
         insert(18, &format!("// \\u000a {write}")),
@@ -828,6 +885,7 @@ fn wave1_s_java_unicode_escapes_are_never_proven() {
     ] {
         let state = state(&t);
         assert!(state.starts_with("Unknown"), "{state}\n{t}");
+        assert_ne!(state, comment, "{t}");
     }
     for t in [
         text.to_string(),
@@ -837,7 +895,7 @@ fn wave1_s_java_unicode_escapes_are_never_proven() {
         insert(0, &format!("// {import}")),
         text.replace('\n', "\r\n"),
     ] {
-        assert_eq!(state(&t), "EstablishedUnderModel", "{t}");
+        assert_eq!(state(&t), comment, "{t}");
     }
 }
 
@@ -854,7 +912,7 @@ fn python_source_encodings_are_never_proven() {
     let b = bound.iter().find(|b| b.grammar == s.lane.grammar).unwrap();
     let c = b.case("straight").unwrap();
     let text = oxc::source(&corpus, b, c).unwrap();
-    let guard = "def straight(user, doc):\n    require_publisher(user, doc)";
+    let guard = "async def straight(user, doc_id):\n    doc = await db.load_document(doc_id)\n    require_publisher(user, doc)";
     assert_eq!(text.matches(guard).count(), 1);
     let declare = |name: &str, t: &str| format!("# -*- coding: {name} -*-\n{t}");
     let write = |comment: &str| text.replace(guard, &format!("{guard}{comment}"));

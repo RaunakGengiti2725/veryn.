@@ -2,9 +2,14 @@
 //! or code that was given the object may have changed it before, on some path, the check
 //! makes no proof for it: the obligation is Unknown, never a finding. All sources are inert
 //! synthetic text analyzed in memory.
+//!
+//! Some tests say that they pin the answer only. Their rows that have no proving twin are
+//! right to be Unknown, but they do not show that the change in the name of the test decides:
+//! without any single line of the handler they are no proof either. Another reason, such as a
+//! check in a helper or a value read out of a box, already costs the proof there.
 
 use veryn_core::{
-    evidence::UnknownCause,
+    evidence::UnknownCause::{self, *},
     id::RepoPath,
     snapshot::{
         CapturedPath, PolicySource, ProjectEntry, ProjectSnapshot, SourceFile, project::route_for,
@@ -101,6 +106,9 @@ const D: [&str; 2] = [
     "may(user, row);",
     r#"await run("UPDATE inv SET total = $1 WHERE id = $2", [1, row.id]);"#,
 ];
+
+/// The handler loads `row` itself. An object of the caller has no proof, see [`lost`].
+const ROW: &str = "row = await find(k);";
 
 fn state(helpers: &str, steps: &[&str]) -> TaskState {
     let body = steps.join("\n");
@@ -335,27 +343,69 @@ fn proves(helpers: &str, steps: &[&str]) {
     assert_eq!(state(helpers, steps), PROOF, "{helpers}{steps:#?}");
 }
 
-/// Unknown for one reason only: a check may be about a changed object. For correct code this is
-/// the price.
+/// Correct code that has no proof, for exactly these reasons. That is a price, and docs/limits.md
+/// names it. A twin beside it shows the form that has one:
+///
+/// - `UnboundResource`: the checked object does not come straight from a declared loader. It is an
+///   object of the caller, a part of a loaded row, or what an unknown call or a check returned.
+/// - `MayMutation`: something stands between the check and the write, or one of them is in a helper.
+/// - `GuardActionMismatch`: the check has an argument that the policy does not bind.
+#[track_caller]
+fn lost(causes: &[UnknownCause], helpers: &str, steps: &[&str]) {
+    let causes = TaskState::Unknown(causes.to_vec());
+    assert_eq!(state(helpers, steps), causes, "{helpers}{steps:#?}");
+}
+
+/// [`lost`] for a program whose loads are declared, see [`declared`].
+#[track_caller]
+fn declared_lost(causes: &[UnknownCause], helpers: &str, steps: &[&str]) {
+    let causes = TaskState::Unknown(causes.to_vec());
+    let got = declared(FILE, helpers, steps);
+    assert_eq!(got, causes, "declared: {helpers}{steps:#?}");
+}
+
+/// Unknown for one reason only: the row comes from a load that the policy does not declare. For
+/// correct code this is the price.
 #[track_caller]
 fn priced(helpers: &str, steps: &[&str]) {
-    let context = TaskState::Unknown(vec![UnknownCause::ContextUnsupported]);
-    assert_eq!(state(helpers, steps), context, "{helpers}{steps:#?}");
+    lost(&[UnboundResource], helpers, steps);
 }
+
+/// What the TSX analysis does not know in the steps of [`load_proves`], and the exact causes it
+/// then gives. TypeScript proves the same steps. No cause here says that the row is unbound or
+/// changed, so a loss of that kind cannot pass for one of these.
+const TSX_PRICE: [(&str, &[UnknownCause]); 16] = [
+    ("find({ where: { id: k } })", &[UnsupportedConstruct]),
+    ("r.ownerId = \"me\";", &[UnsupportedConstruct]),
+    ("touch(v, r);", &[UnsupportedConstruct]),
+    ("track(v);", &[UnsupportedConstruct]),
+    ("fix(row);", &[UnsupportedConstruct]),
+    ("const box = { d };", &[UnsupportedConstruct]),
+    ("const { owner } = d;", &[UnsupportedConstruct]),
+    ("switch (e.code)", &[UnsupportedConstruct]),
+    ("(e.code === 1)", &[UnsupportedConstruct]),
+    ("throw new Error(", &[UnsupportedConstruct]),
+    (".body = 1;", &[UnsupportedConstruct]),
+    (".name = 1;", &[UnsupportedConstruct]),
+    ("row.seen = 1;", &[UnsupportedConstruct]),
+    ("list(row)", &[UnsupportedConstruct]),
+    ("obj(row).o", &[OpaqueCall]),
+    ("keep(row)()", &[DynamicCall, OpaqueCall]),
+];
 
 /// Correct code with a load that the policy does not declare has no proof: the call may return
 /// an object that other code changed before. The same code with a declared load is a proof.
-/// In TSX that is so unless something else there is not known, a construct or a call.
+/// In TSX that is so too, except for the steps in [`TSX_PRICE`].
 #[track_caller]
 fn load_proves(helpers: &str, steps: &[&str]) {
     priced(helpers, steps);
     declared_proves(helpers, steps);
+    let price = TSX_PRICE
+        .iter()
+        .find(|(part, _)| steps.iter().any(|step| step.contains(part)));
+    let want = price.map_or(PROOF, |(_, causes)| TaskState::Unknown(causes.to_vec()));
     let got = declared("src/a.tsx", helpers, steps);
-    let changed = |causes: &[UnknownCause]| causes.contains(&UnknownCause::ContextUnsupported);
-    assert!(
-        got == PROOF || matches!(&got, TaskState::Unknown(causes) if !changed(causes)),
-        "declared, TSX: {got:?}: {helpers}{steps:#?}"
-    );
+    assert_eq!(got, want, "declared, TSX: {helpers}{steps:#?}");
 }
 
 /// Like [`load_proves`], but TSX knows less about the result of a declared load than
@@ -378,6 +428,18 @@ fn load_proves_in_ts(helpers: &str, steps: &[&str]) {
 fn new_row_in_ts(helpers: &str, steps: &[&str]) {
     unknown(helpers, steps);
     declared_proves(helpers, steps);
+    let got = declared("src/a.tsx", helpers, steps);
+    assert!(
+        matches!(got, TaskState::Unknown(_)),
+        "declared, TSX: {got:?}: {helpers}{steps:#?}"
+    );
+}
+
+/// Like [`new_row_in_ts`], but the declared load has no proof in TypeScript either.
+#[track_caller]
+fn new_row_lost(causes: &[UnknownCause], helpers: &str, steps: &[&str]) {
+    unknown(helpers, steps);
+    declared_lost(causes, helpers, steps);
     let got = declared("src/a.tsx", helpers, steps);
     assert!(
         matches!(got, TaskState::Unknown(_)),
@@ -431,15 +493,15 @@ fn before_is_unknown(helpers: &str, setup: &str, change: &str, [check, write]: [
 #[test]
 fn a_call_given_the_user_or_the_row_before_the_check_is_unknown() {
     before_is_unknown("", "", "track(user);", K);
-    before_is_unknown("", "", "track(row);", D);
+    before_is_unknown("", ROW, "track(row);", D);
     before_is_unknown("", "", "user.setRole(\"admin\");", K);
-    before_is_unknown("", "", "row.members.push(\"me\");", D);
+    before_is_unknown("", ROW, "row.members.push(\"me\");", D);
     before_is_unknown("", "", "if (v) { track(user); }", K);
 }
 
 #[test]
 fn a_part_given_away_changes_what_holds_it() {
-    before_is_unknown("", "", "track(row.members);", D);
+    before_is_unknown("", ROW, "track(row.members);", D);
     before_is_unknown("", "", "track(user.roles);", K);
 }
 
@@ -448,7 +510,7 @@ fn a_direct_write_before_the_check_is_unknown() {
     before_is_unknown("", "", "user.role = \"admin\";", K);
     before_is_unknown("", "", "if (v) { user.role = \"admin\"; }", K);
     before_is_unknown("", "", "const u = user; u.role = \"admin\";", K);
-    before_is_unknown("", "", "row.ownerId = \"me\";", D);
+    before_is_unknown("", ROW, "row.ownerId = \"me\";", D);
     before_is_unknown("", "", "Object.assign(user, v);", K);
 }
 
@@ -488,13 +550,23 @@ fn a_store_where_other_code_finds_it_is_given() {
     before_is_unknown("", "const s = session();", "s.user = user; refresh();", K);
 }
 
+/// Pins the answer only, see the top of this file.
 #[test]
 fn a_part_saved_before_its_object_is_given_away_is_unknown() {
     let check = [
         "may(user, f);",
         r#"await run("UPDATE inv SET total = $1 WHERE id = $2", [1, f.id]);"#,
     ];
-    before_is_unknown("", "const f = row.folder;", "track(row);", check);
+    let part = "const f = row.folder;";
+    unknown("", &[ROW, part, "track(row);", check[0], check[1]]);
+    // A part of a row has no proof in any order. The row itself has one, and is Unknown if the
+    // part was given away before the check.
+    lost(
+        &[UnboundResource],
+        "",
+        &[ROW, part, check[0], check[1], "track(row);"],
+    );
+    before_is_unknown("", &format!("{ROW} {part}"), "track(f);", D);
 }
 
 #[test]
@@ -608,12 +680,15 @@ fn a_read_is_the_stored_value_only_for_the_same_object_and_field() {
     unknown("", &["user.id = v;", by_key[0], by_key[1]]);
 }
 
+/// Pins the answer only, see the top of this file.
 #[test]
 fn two_parameters_of_a_helper_may_be_one_object() {
     let check = "function check(a, u, id) { track(a); may(u, id); }\n";
     unknown(check, &["check(user, user, k);", K[1]]);
     let twin = "function check(a, u, id) { may(u, id); }\n";
-    proves(twin, &["check(user, user, k);", K[1]]);
+    lost(&[MayMutation], twin, &["check(user, user, k);", K[1]]);
+    // A check in a helper has no proof, with the change or without. In the handler it has one.
+    before_is_unknown("", "", "track(user);", K);
 }
 
 #[test]
@@ -658,19 +733,25 @@ fn a_change_in_a_helper_before_the_check_is_unknown() {
     before_is_unknown(give, "", "give(user);", K);
 }
 
+/// Pins the answer only, see the top of this file.
 #[test]
 fn a_change_in_the_caller_before_a_check_in_a_helper_is_unknown() {
     let check = "function check(u, id) { may(u, id); }\n";
-    proves(check, &["check(user, k);", K[1]]);
+    lost(&[MayMutation], check, &["check(user, k);", K[1]]);
+    // A check in a helper has no proof, with the change or without. In the handler it has one.
+    before_is_unknown("", "", "track(user);", K);
     unknown(check, &["track(user);", "check(user, k);", K[1]]);
 }
 
+/// Pins the answer only, see the top of this file.
 #[test]
 fn a_change_and_a_check_in_one_helper_is_unknown_and_not_a_finding() {
     let both = "function both(u, id) { track(u); may(u, id); }\n";
     unknown(both, &["both(user, k);", K[1]]);
     let only = "function only(u, id) { may(u, id); }\n";
-    proves(only, &["only(user, k);", K[1]]);
+    lost(&[MayMutation], only, &["only(user, k);", K[1]]);
+    // A check in a helper has no proof, with the change or without. In the handler it has one.
+    before_is_unknown("", "", "track(user);", K);
 }
 
 #[test]
@@ -687,19 +768,20 @@ fn a_change_in_a_try_reaches_the_check_after_it() {
 
 #[test]
 fn a_row_loaded_again_in_each_round_stays_a_proof() {
-    proves(
-        "",
-        &[
-            "for (const key of v) {",
-            "const d = await find(key);",
-            "may(user, d);",
-            r#"await run("UPDATE inv SET total = $1 WHERE id = $2", [1, d.id]);"#,
-            "track(d);",
-            "}",
-        ],
-    );
+    let steps = [
+        "for (const key of v) {",
+        "const d = await find(key);",
+        "may(user, d);",
+        r#"await run("UPDATE inv SET total = $1 WHERE id = $2", [1, d.id]);"#,
+        "track(d);",
+        "}",
+    ];
+    // The price: other code got a row of the round before, although this round loads a new one.
+    lost(&[UnboundResource], "", &steps);
+    proves("", &[&steps[..4], &steps[5..]].concat());
 }
 
+/// Pins the answer only, see the top of this file.
 #[test]
 fn a_row_kept_from_the_round_before_stays_changed() {
     unknown(
@@ -756,19 +838,21 @@ fn later(helpers: &str, first: &[&str], change: &str) {
     load_proves(helpers, &[first, &R, &[change]].concat());
 }
 
+/// Pins the answer only, see the top of this file.
 #[test]
 fn a_row_that_an_unknown_call_loaded_stays_a_proof() {
     loaded(true, "", &[LOAD]);
     loaded(true, "", &["const r = await v.find({ where: { id: k } });"]);
     loaded(true, "", &["const p = v.find(k);", "const r = await p;"]);
-    loaded(
-        true,
-        "",
-        &[
-            "const q = await v.query(\"x\", [k]);",
-            "const r = q.rows[0];",
-        ],
-    );
+    // A part of what a load returned has no proof, declared or not.
+    let part = [
+        "const q = await v.query(\"x\", [k]);",
+        "const r = q.rows[0];",
+        R[0],
+        R[1],
+    ];
+    priced("", &part);
+    declared_lost(&[UnboundResource], "", &part);
     loaded(
         true,
         "",
@@ -782,6 +866,7 @@ fn a_row_that_an_unknown_call_loaded_stays_a_proof() {
     priced(get, &["const r = await get(v, k);", R[0], R[1]]);
 }
 
+/// Pins the answer only, see the top of this file.
 #[test]
 fn a_changed_object_that_a_call_hands_back_is_unknown() {
     let grab = "function grab(o, m) { return o.setOwner(m); }\n";
@@ -835,7 +920,11 @@ fn a_changed_object_that_a_call_hands_back_is_unknown() {
     );
     // Nothing was given to anyone here.
     for (helpers, r) in [("", "const r = track(1);"), (give, "const r = give(1);")] {
-        proves(helpers, &["const old = row.id;", r, R[0], R[1]]);
+        lost(
+            &[UnboundResource],
+            helpers,
+            &["const old = row.id;", r, R[0], R[1]],
+        );
     }
     // Read only in a helper.
     let look = "function look(o) { return o.id; }\n";
@@ -889,8 +978,11 @@ fn a_change_after_the_load_counts() {
     ];
     // With a declared load this is the known limit of
     // `two_parts_of_one_declared_result_are_a_known_limit`.
-    loaded_new("", &[&pair[..], &["a.ownerId = \"me\";"]].concat());
-    later("", &pair, "a.ownerId = \"me\";");
+    let change = "a.ownerId = \"me\";";
+    new_row_lost(&[UnboundResource], "", &[&pair[..], &[change], &R].concat());
+    let after = [&pair[..], &R, &[change]].concat();
+    priced("", &after);
+    declared_lost(&[UnboundResource], "", &after);
     // Two names that meet again.
     loaded(
         false,
@@ -936,7 +1028,8 @@ fn a_change_before_the_load_that_it_may_return_is_unknown() {
         // With a load that was given nothing, the order alone decides.
         let load = "const r = session(1);";
         judge("", &[change, load]);
-        proves("", &[load, R[0], R[1], change]);
+        priced("", &[load, R[0], R[1], change]);
+        declared_proves("", &[load, R[0], R[1], change]);
     }
     let fix = "function fix(o) { o.ownerId = \"me\"; }\n";
     loaded_new(fix, &["fix(row);", LOAD]);
@@ -954,7 +1047,8 @@ fn a_change_before_the_load_that_it_may_return_is_unknown() {
         if change.starts_with("const x") {
             loaded(false, "", &first);
         } else {
-            loaded_new("", &first);
+            // The price: other code got a loaded row before the check.
+            new_row_lost(&[UnboundResource], "", &[&first[..], &R].concat());
         }
         if change.starts_with("const box") || change.starts_with("const {") {
             load_proves("", &after);
@@ -979,14 +1073,17 @@ fn a_change_before_the_load_that_it_may_return_is_unknown() {
     later("", &[LOAD], "await v.attach(row);");
     let give = "function give(o, x) { o.setOwner(x); }\n";
     let row = "const a = await v.find(\"1\");";
-    loaded_new("", &[row, "row.setOwner(a);", LOAD]);
-    loaded_new(give, &[row, "give(row, a);", LOAD]);
+    for (helpers, change) in [("", "row.setOwner(a);"), (give, "give(row, a);")] {
+        let steps = [row, change, LOAD, R[0], R[1]];
+        new_row_lost(&[UnboundResource], helpers, &steps);
+    }
     later("", &[row, LOAD], "row.setOwner(a);");
     load_proves_in_ts(give, &[row, LOAD, R[0], R[1], "give(row, a);"]);
     // A row that was only loaded was never changed.
     loaded(true, "", &[row, "const r = await v.find(\"2\");"]);
 }
 
+/// Pins the answer only, see the top of this file.
 #[test]
 fn an_object_changed_in_the_round_before_stays_changed() {
     let round = |load: &str, last: &str| {
@@ -1004,7 +1101,9 @@ fn an_object_changed_in_the_round_before_stays_changed() {
         }
     }
     assert_eq!(round("await find(i)", ""), PROOF);
-    assert_eq!(round("await find(i)", "track(r);"), PROOF);
+    // The price: other code got the row of the round before.
+    let unbound = TaskState::Unknown(vec![UnboundResource]);
+    assert_eq!(round("await find(i)", "track(r);"), unbound);
     let me = ["for (const i of k) { const me = current();", K[0], K[1]];
     unknown(
         "",
@@ -1027,12 +1126,18 @@ fn a_closure_that_a_helper_made_changes_nothing_until_it_may_run() {
     before_is_unknown("", "", "track(() => { current().role = \"admin\"; });", K);
 }
 
+/// Pins the answer only, see the top of this file.
 #[test]
 fn a_key_that_is_only_compared_may_have_been_given_to_the_load() {
     let write = r#"await run("UPDATE inv SET total = $1 WHERE id = $2", [1, k]);"#;
     let compared = [LOAD, "same(r.id, k);", "may(user, r);", write];
-    load_proves("", &compared);
-    new_row_in_ts("", &[&["k.x = 1;"], &compared[..]].concat());
+    // The price: a second check stands between the load and the write. Without it the declared
+    // load has a proof.
+    lost(&[MayMutation], "", &compared);
+    declared_lost(&[MayMutation], "", &compared);
+    let changed = [&["k.x = 1;"], &compared[..]].concat();
+    new_row_lost(&[MayMutation], "", &changed);
+    declared_proves("", &[LOAD, "may(user, r);", write]);
     // The principal side stays strict, by any name and in a helper.
     not_proved(
         "",
@@ -1076,13 +1181,16 @@ fn an_awaited_check_is_treated_the_same() {
             "user.role = \"admin\";",
             "if (v) { track(user); }",
         ] {
-            before_is_unknown("", "", change, [&check, write]);
+            // With [`K`] the loaded row is not used.
+            before_is_unknown("", ROW, change, [&check, write]);
         }
     }
 }
 
 /// Without types a value that a call was given may be an object that it kept. A field of
 /// `params` or `query` of the request, or a literal, is evidence for a plain key.
+///
+/// Pins the answer only, see the top of this file.
 #[test]
 fn a_second_load_through_one_receiver_needs_a_plain_key() {
     // A declared loader is taken to return a new row, also where it was given an object before.
@@ -1110,6 +1218,8 @@ fn a_second_load_through_one_receiver_needs_a_plain_key() {
 
 /// An object that is used only as a receiver may change itself and return itself. It looks
 /// like an ordinary load, which no policy declares.
+///
+/// Pins the answer only, see the top of this file.
 #[test]
 fn a_receiver_that_may_change_and_return_itself_is_unknown() {
     priced("", &["const r = row.setOwner(k);", R[0], R[1]]);
@@ -1117,10 +1227,12 @@ fn a_receiver_that_may_change_and_return_itself_is_unknown() {
 
 /// A merged value counts as changed if one path changed what it is there. A gift on the path
 /// where it is another object changes nothing.
+///
+/// Pins the answer only, see the top of this file.
 #[test]
 fn a_merged_value_is_judged_on_each_path() {
     let merged = |then: &str, otherwise: &str| {
-        let branch = format!("let r = row; if (v) {{ {then} }} else {{ {otherwise} }}");
+        let branch = format!("{ROW} let r = row; if (v) {{ {then} }} else {{ {otherwise} }}");
         state("", &[&branch, R[0], R[1]])
     };
     let load = "r = await find(1);";
@@ -1218,7 +1330,8 @@ fn a_change_after_the_merge_through_another_name_reaches_the_merged_value() {
         }
     }
     // The same for the parameters of the handler.
-    let merge = "let r = row; if (v) { r = await find(1); } const box = { kept: row };";
+    let merge = "row = await find(k); let r = row; if (v) { r = await find(1); } \
+                 const box = { kept: row };";
     for change in ["track(row);", "track(box.kept);", "row.ownerId = \"me\";"] {
         unknown("", &[merge, change, R[0], R[1]]);
         proves("", &[merge, R[0], R[1], change]);
@@ -1231,7 +1344,7 @@ fn a_change_after_the_merge_through_another_name_reaches_the_merged_value() {
 fn a_change_in_the_body_reaches_the_merge_at_the_head_of_the_loop() {
     let round = |change: &str| {
         [
-            "let r = row; for (const key of v) { const d = await find(key);".to_owned(),
+            format!("{ROW} let r = row; for (const key of v) {{ const d = await find(key);"),
             R[0].to_owned(),
             R[1].to_owned(),
             format!("{change} r = d; }}"),
@@ -1243,7 +1356,7 @@ fn a_change_in_the_body_reaches_the_merge_at_the_head_of_the_loop() {
     }
     proves("", &round("").each_ref().map(String::as_str));
     let own = |change: &str| format!("{change} }}");
-    let head = "let r = row; for (const key of v) {";
+    let head = "row = await find(k); let r = row; for (const key of v) {";
     for change in ["track(r);", "track(row);", "r.ownerId = \"me\";"] {
         unknown("", &[head, R[0], R[1], &own(change)]);
     }
@@ -1252,6 +1365,8 @@ fn a_change_in_the_body_reaches_the_merge_at_the_head_of_the_loop() {
 
 /// Giving an object away gives away everything that is found through it, whatever name the
 /// check uses for a part of it. The same change after the write stays a proof.
+///
+/// Pins the answer only, see the top of this file.
 #[test]
 fn a_change_through_a_holder_reaches_the_checked_value_under_every_name() {
     let rows = "const a = await find(1); const b = await find(2);";
@@ -1344,17 +1459,29 @@ fn a_change_through_a_holder_reaches_the_checked_value_under_every_name() {
     ];
     for (setup, changes) in cases {
         let setup = setup.join(" ");
+        // A part of a row, a row merged twice and what a helper returned have no proof.
+        let is_lost = [".owner;", "let s = a;", "same_("]
+            .iter()
+            .any(|of| setup.contains(of));
         for &change in changes {
             unknown(helpers, &[&setup, change, R[0], R[1]]);
-            proves(helpers, &[&setup, R[0], R[1], change]);
+            let after = [&setup, R[0], R[1], change];
+            if is_lost {
+                lost(&[UnboundResource], helpers, &after);
+            } else {
+                proves(helpers, &after);
+            }
         }
     }
     // An object that holds none of the rows changes none of them, and neither does a box
     // that gets another row.
     let setup = [rows, "const c = { id: 4 }; const box = { c };", merge].join(" ");
-    for change in ["track(box);", "track(c);", "c.id = 5;", "track(k);"] {
+    for change in ["track(box);", "track(c);", "track(k);"] {
         proves(helpers, &[&setup, change, R[0], R[1]]);
     }
+    // The price of a field write to an object that was put into another one.
+    let written = [&setup, "c.id = 5;", R[0], R[1]];
+    lost(&[UnboundResource], helpers, &written);
     proves(
         helpers,
         &[&[rows, kept, merge].join(" "), "box.kept = a;", R[0], R[1]],
@@ -1372,7 +1499,10 @@ fn check_of(x: &str) -> String {
 const HOLDERS: &str = "function same_(o) { return o; }\nfunction put(o, x) { o.kept = x; }\n";
 
 /// The row `d` is changed at the end of a round, where `CHANGE` stands, and a later round
-/// checks it under the name that was kept for it. Without the change each of them is a proof.
+/// checks it under the name that was kept for it. Without the change half of them are proofs. A row
+/// that was kept in an object, a list or beside a new object has none.
+///
+/// Pins the answer only, see the top of this file.
 #[test]
 fn a_row_changed_in_one_round_stays_changed_under_the_name_kept_for_the_next() {
     let last = check_of("box.last");
@@ -1430,8 +1560,20 @@ fn a_row_changed_in_one_round_stays_changed_under_the_name_kept_for_the_next() {
             check_of("e")
         ),
     ];
+    let mut proofs = 0;
     for round in &rounds {
-        proves(HOLDERS, &[&round.replace("CHANGE", "")]);
+        let unchanged = round.replace("CHANGE", "");
+        if ["box.last = ", "last[0]"]
+            .iter()
+            .any(|of| round.contains(of))
+        {
+            lost(&[MayMutation], HOLDERS, &[&unchanged]);
+        } else if round.contains("const t = { d }") {
+            lost(&[UnboundResource], HOLDERS, &[&unchanged]);
+        } else {
+            proves(HOLDERS, &[&unchanged]);
+            proofs += 1;
+        }
         for change in [
             "track(d);",
             "d.ownerId = \"me\";",
@@ -1446,9 +1588,11 @@ fn a_row_changed_in_one_round_stays_changed_under_the_name_kept_for_the_next() {
             }
         }
     }
-    // A write to the object around the row does not change the row.
-    for round in &rounds[5..=6] {
-        proves(HOLDERS, &[&round.replace("CHANGE", "t.ownerId = \"me\";")]);
+    assert_eq!(proofs, 5);
+    // A write to the object around the row does not change the row, and adds no other cause.
+    for (round, cause) in rounds[5..=6].iter().zip([MayMutation, UnboundResource]) {
+        let written = round.replace("CHANGE", "t.ownerId = \"me\";");
+        lost(&[cause], HOLDERS, &[&written]);
     }
     // The next round loads a new row, whatever happened to the old one.
     for change in [
@@ -1461,47 +1605,73 @@ fn a_row_changed_in_one_round_stays_changed_under_the_name_kept_for_the_next() {
         let check = check_of("d");
         let round =
             format!("for (const key of v) {{ {load} const t = {{ d }}; {check} {change} }}");
-        proves(HOLDERS, &[&round]);
+        lost(&[UnboundResource], HOLDERS, &[&round]);
     }
 }
 
-/// The checked value is read out of a list, a pattern, a box or a helper that returns it.
+/// The checked value is read out of a list, a pattern, a box or a helper that returns it. None of
+/// these has a proof, in any order. The row by its own name has one.
+///
+/// Pins the answer only, see the top of this file.
 #[test]
 fn a_change_of_a_row_reaches_what_was_read_or_returned_from_it() {
     let rows = "const a = await find(1); const b = await find(2);";
     let written = "b.ownerId = \"me\";";
     let given = ["track(b);", "track({ b });", "track([b]);"];
     // What stands before the change, what stands after it, and the checked value.
-    for (before, after, x) in [
-        ("const list = [a, b];", "const r = list[1];", "r"),
-        ("const box = {}; box.b = b;", "", "box.b"),
+    for (before, after, x, cause) in [
+        (
+            "const list = [a, b];",
+            "const r = list[1];",
+            "r",
+            UnboundResource,
+        ),
+        ("const box = {}; box.b = b;", "", "box.b", MayMutation),
         (
             "const box = {}; box.b = b; const o = { box };",
             "",
             "o.box.b",
+            MayMutation,
         ),
-        ("const r = same_(b);", "", "r"),
-        ("const r = same_(b).owner;", "", "r"),
+        ("const r = same_(b);", "", "r", UnboundResource),
+        ("const r = same_(b).owner;", "", "r", UnboundResource),
     ] {
         let check = check_of(x);
-        proves(HOLDERS, &[rows, before, after, &check]);
+        let cause = &[cause];
+        lost(cause, HOLDERS, &[rows, before, after, &check]);
         for change in given.into_iter().chain([written]) {
             unknown(HOLDERS, &[rows, before, change, after, &check]);
-            proves(HOLDERS, &[rows, before, after, &check, change]);
+            lost(cause, HOLDERS, &[rows, before, after, &check, change]);
         }
     }
-    // The owner is another object: a gift of the row reaches it, a write to the row does not.
+    let check = check_of("b");
+    for change in given.into_iter().chain([written]) {
+        unknown(HOLDERS, &[rows, change, &check]);
+        proves(HOLDERS, &[rows, &check, change]);
+    }
+    // The owner is another object: a gift of the row reaches it. A write to the row does not, but
+    // a part of a row has no proof.
     let owner = "const { owner: r } = b;";
     for change in given {
         unknown(HOLDERS, &[rows, change, owner, R[0], R[1]]);
         unknown(HOLDERS, &[rows, owner, change, R[0], R[1]]);
     }
-    proves(HOLDERS, &[rows, written, owner, R[0], R[1]]);
-    proves(HOLDERS, &[rows, owner, written, R[0], R[1]]);
+    lost(
+        &[UnboundResource],
+        HOLDERS,
+        &[rows, written, owner, R[0], R[1]],
+    );
+    lost(
+        &[UnboundResource],
+        HOLDERS,
+        &[rows, owner, written, R[0], R[1]],
+    );
 }
 
 /// Known limits: here the check makes no proof although nothing changes the row. A copy of the
-/// row is no such case.
+/// row is such a case too. Without the copy the row has a proof.
+///
+/// Pins the answer only, see the top of this file.
 #[test]
 fn a_row_that_a_helper_or_an_unknown_call_stored_is_a_known_limit() {
     let rows = "const a = await find(1); const b = await find(2);";
@@ -1512,7 +1682,9 @@ fn a_row_that_a_helper_or_an_unknown_call_stored_is_a_known_limit() {
     ] {
         unknown(HOLDERS, &[rows, setup, &check_of(x)]);
     }
-    proves(HOLDERS, &[rows, "const box = { ...b };", &check_of("b")]);
+    let copied = [rows, "const box = { ...b };", &check_of("b")];
+    lost(&[UnboundResource], HOLDERS, &copied);
+    proves(HOLDERS, &[rows, &check_of("b")]);
     for (name, store) in [
         ("box.last", "box.last = same_(d);"),
         ("box.kept", "put(box, d);"),
@@ -1528,7 +1700,10 @@ fn a_row_that_a_helper_or_an_unknown_call_stored_is_a_known_limit() {
 }
 
 /// A closure that other code got before the row was loaded may change the row. It finds the
-/// row in the object that both know.
+/// row in the object that both know. A row that is checked inside an object has no proof, also
+/// without the closure. By its own name it has one.
+///
+/// Pins the answer only, see the top of this file.
 #[test]
 fn a_closure_given_away_before_the_load_may_change_the_loaded_row() {
     let give = "track(() => { box.row.ownerId = 1; });";
@@ -1539,11 +1714,24 @@ fn a_closure_given_away_before_the_load_may_change_the_loaded_row() {
     ];
     for run in ["refresh();", "await pause();"] {
         unknown("", &["const box = {};", give, load, run, &check, &write]);
-        proves("", &["const box = {};", load, run, &check, &write]);
-        proves("", &["const box = {};", load, run, &check, &write, give]);
+        lost(
+            &[MayMutation],
+            "",
+            &["const box = {};", load, run, &check, &write],
+        );
+        lost(
+            &[MayMutation],
+            "",
+            &["const box = {};", load, run, &check, &write, give],
+        );
     }
     let kept = give.replace("track(", "const f = (");
-    proves("", &["const box = {};", &kept, load, &check, &write]);
+    lost(
+        &[MayMutation],
+        "",
+        &["const box = {};", &kept, load, &check, &write],
+    );
+    proves("", &[LOAD_R, "refresh();", R[0], R[1], give]);
     // The price: the object that the closure changes is known to be another one here.
     let other = "const o = await find(1); track(() => { o.ownerId = \"me\"; });";
     unknown("", &[other, LOAD_R, "refresh();", R[0], R[1]]);
@@ -1633,7 +1821,7 @@ fn a_captured_name_that_is_assigned_later_is_not_modeled() {
 #[track_caller]
 fn not_modeled(got: TaskState) {
     assert!(
-        matches!(&got, TaskState::Unknown(causes) if causes.contains(&UnknownCause::UnsupportedConstruct)),
+        matches!(&got, TaskState::Unknown(causes) if causes.contains(&UnsupportedConstruct)),
         "{got:?}"
     );
 }
@@ -1669,6 +1857,12 @@ const PY: [&str; 3] = [
 
 /// The check returns the object that it is about. A change of what it was given is a change
 /// of what it checked.
+///
+/// No write by the result of such a check has a proof, see [`no_form_of_a_returning_check_proves`].
+/// So the rows here and in the next tests do not show that the change alone costs it. They say
+/// that none of these programs is a proof, and why the correct ones are none.
+///
+/// Pins the answer only, see the top of this file.
 #[test]
 fn a_change_before_a_check_that_returns_the_row_is_unknown() {
     let own = "const ok = checked(user, row);";
@@ -1681,20 +1875,108 @@ fn a_change_before_a_check_that_returns_the_row_is_unknown() {
         "track(user);",
     ] {
         unknown("", &[change, own, &write]);
-        proves("", &[own, &write, change]);
+        lost(&[GuardActionMismatch], "", &[own, &write, change]);
     }
-    proves("", &["track(k);", own, &write]);
+    let unknown_call = [GuardActionMismatch, OpaqueCall];
+    lost(&unknown_call, "", &["track(k);", own, &write]);
     let by_key = "const ok = checked(user, k);";
-    proves("", &["track(row);", by_key, &write]);
+    lost(&unknown_call, "", &["track(row);", by_key, &write]);
     unknown("", &["track(k);", by_key, &write]);
     let by_loaded = "const ok = checked(user, r);";
     for change in ["r.ownerId = \"me\";", "track(r);"] {
         unknown("", &[LOAD_R, change, by_loaded, &write]);
-        proves("", &[LOAD_R, by_loaded, &write, change]);
+        lost(
+            &[GuardActionMismatch],
+            "",
+            &[LOAD_R, by_loaded, &write, change],
+        );
     }
 }
 
-/// The returned object is checked again. It may be the row that was changed.
+/// A guard that returns the row it checked gives no proof in this version, however the row was
+/// loaded, whether the policy binds the second argument or the check has none, and however the
+/// result is written. The last row is the control: a check that throws, for the same loaded row.
+#[test]
+fn no_form_of_a_returning_check_proves() {
+    let bound = |file: &str| {
+        let returns = r#"args = ["arg:0", "ret"]"#;
+        let policy = policy_of("param:0", file);
+        assert!(policy.contains(returns));
+        policy.replace(
+            &format!("pred = \"May\", {returns}"),
+            r#"pred = "Gave", args = ["arg:0", "arg:1", "ret"]"#,
+        ) + "[[implies]]\nfrom = \"Gave(p,q,r)\"\nto = \"Allowed(p,'edit',r)\"\n"
+    };
+    let write = "await run(\"UPDATE inv SET total = $1 WHERE id = $2\", [1, ID])";
+    let answer = |file: &str, is_bound: bool, steps: &[&str]| {
+        let source = if file.ends_with(".py") {
+            let body: String = steps.iter().map(|step| format!("    {step}\n")).collect();
+            format!(
+                "from acl import may, checked\nfrom store import run, find, save\n\
+                 async def pay(user, k, v, row):\n{body}"
+            )
+        } else {
+            let body = script_of(steps).split_off(IMPORTS.len());
+            format!("{IMPORTS}import {{ save }} from \"store\";\n{body}")
+        };
+        let policy = if is_bound {
+            bound(file)
+        } else {
+            policy_of("param:0", file)
+        };
+        let mut all = the_write(answers_in(policy, &[(file, &source)]), file, &source);
+        assert_eq!(all.len(), 1, "{source}");
+        all.remove(0).state
+    };
+    // An argument that the policy does not bind comes first. Then TypeScript does not take the
+    // result for a loaded row, and the other languages do not know that it still is that row.
+    let causes = |file: &str, is_bound: bool, load: &str, check: &str| {
+        let has_other_route = file != FILE;
+        if !is_bound && check.contains("(user, r)") {
+            if has_other_route && load.contains("find(k)") {
+                vec![GuardActionMismatch, OpaqueCall]
+            } else {
+                vec![GuardActionMismatch]
+            }
+        } else if has_other_route && load.contains("find(") {
+            vec![MayMutation]
+        } else {
+            vec![UnboundResource]
+        }
+    };
+    let by_id = write.replace("ID", "ok.id");
+    let by_saved = write.replace("ID", "i");
+    for file in [FILE, "src/a.tsx", "src/a.js", "src/a.py"] {
+        for load in ["r = await find(k)", "r = await find(1)", "r = row"] {
+            for (is_bound, check) in [
+                (false, "ok = checked(user, r)"),
+                (true, "ok = checked(user, r)"),
+                (false, "ok = checked(user)"),
+            ] {
+                for end in [
+                    &[by_id.as_str()][..],
+                    &["i = ok.id", &by_saved],
+                    &["save(ok)"],
+                    &["await save(ok)"],
+                ] {
+                    let steps = [&[load, check], end].concat();
+                    let got = answer(file, is_bound, &steps);
+                    let want = TaskState::Unknown(causes(file, is_bound, load, check));
+                    assert_eq!(got, want, "{file} {is_bound} {steps:?}");
+                }
+            }
+        }
+        let write = write.replace("ID", "r.id");
+        let control = ["r = await find(1)", "may(user, r)", &write];
+        assert_eq!(answer(file, false, &control), PROOF, "{file}");
+        assert_eq!(answer(file, true, &control), PROOF, "{file}");
+    }
+}
+
+/// The returned object is checked again. It may be the row that was changed. What a check
+/// returned is no loaded row, so the second check has no proof either.
+///
+/// Pins the answer only, see the top of this file.
 #[test]
 fn a_second_check_of_what_a_check_returned_does_not_hide_the_change() {
     let own = "const ok = checked(user, row);";
@@ -1702,14 +1984,17 @@ fn a_second_check_of_what_a_check_returned_does_not_hide_the_change() {
     for change in ["row.ownerId = \"me\";", "track(row);"] {
         unknown("", &[change, own, &check]);
         unknown("", &[own, change, &check]);
-        proves("", &[own, &check, change]);
+        lost(&[UnboundResource], "", &[own, &check, change]);
     }
-    proves("", &[own, &check]);
+    lost(&[UnboundResource], "", &[own, &check]);
     // The check was about another object, which nothing changed. The object that it returned
     // may still be any object of the caller, so a change after it counts.
     let by_key = "const ok = checked(user, k);";
-    for change in ["row.ownerId = \"me\";", "track(row);"] {
-        proves("", &[change, by_key, &check]);
+    for (change, cause) in [
+        ("row.ownerId = \"me\";", UnboundResource),
+        ("track(row);", MayMutation),
+    ] {
+        lost(&[cause], "", &[change, by_key, &check]);
         unknown("", &[by_key, change, &check]);
     }
     // The first check is about somebody else, so only the second one can prove the write.
@@ -1718,9 +2003,9 @@ fn a_second_check_of_what_a_check_returned_does_not_hide_the_change() {
         for change in ["r.ownerId = \"me\";", "track(r);"] {
             unknown("", &[LOAD_R, change, &first, &check]);
             unknown("", &[LOAD_R, &first, change, &check]);
-            proves("", &[LOAD_R, &first, &check, change]);
+            lost(&[UnboundResource], "", &[LOAD_R, &first, &check, change]);
         }
-        proves("", &[LOAD_R, &first, &check]);
+        lost(&[UnboundResource], "", &[LOAD_R, &first, &check]);
     }
 }
 
@@ -1728,7 +2013,7 @@ fn a_second_check_of_what_a_check_returned_does_not_hide_the_change() {
 /// later call may then change it, and so may code that runs while the handler waits.
 #[test]
 fn an_extra_argument_of_a_loader_or_a_sink_may_be_changed_later() {
-    for value in [LOAD_R, "const r = row;"] {
+    for value in [LOAD_R, "row = await find(k); const r = row;"] {
         for keep in [
             "await run(\"SELECT 1\", [], EXTRA);",
             "await find(1, EXTRA);",
@@ -1745,8 +2030,11 @@ fn an_extra_argument_of_a_loader_or_a_sink_may_be_changed_later() {
             }
             // The price: other code also runs while the handler waits for this very call.
             unknown("", &[value, &keep.replace("EXTRA", "r"), R[0], R[1]]);
-            let started = keep.replace("EXTRA", "r").replace("await ", "");
-            proves("", &[value, &started, R[0], R[1]]);
+            // The call may run a function that changes the row, also without a wait. The key
+            // of the row says nothing about the row and keeps the proof.
+            let started = keep.replace("await ", "");
+            unknown("", &[value, &started.replace("EXTRA", "r"), R[0], R[1]]);
+            proves("", &[value, &started.replace("EXTRA", "r.id"), R[0], R[1]]);
         }
     }
     let [load, check, write] = PY;
@@ -1774,7 +2062,9 @@ fn a_trusted_call_that_runs_a_closure_may_change_what_was_stored() {
     ] {
         unknown("", &[LOAD_R, store, run, R[0], R[1]]);
         proves("", &[LOAD_R, run, R[0], R[1]]);
-        proves("", &[LOAD_R, store, R[0], R[1], run]);
+        // A statement that is given the row before the check costs the proof by itself.
+        unknown("", &[LOAD_R, store, R[0], R[1], run]);
+        proves("", &[LOAD_R, R[0], R[1], store, run]);
     }
     let kept = "track(() => { refresh(); });";
     for run in ["note(1);", "find(1);"] {
@@ -1782,13 +2072,17 @@ fn a_trusted_call_that_runs_a_closure_may_change_what_was_stored() {
         proves("", &[LOAD_R, kept, run, R[0], R[1]]);
     }
     // A pure rule runs only what it is given.
-    proves("", &[LOAD_R, store, "calc(1);", R[0], R[1]]);
+    unknown("", &[LOAD_R, store, "calc(1);", R[0], R[1]]);
+    let store_key = "run(\"SELECT 1\", [], r.id);";
+    proves("", &[LOAD_R, store_key, "calc(1);", R[0], R[1]]);
 }
 
 const CHECKED: &str = "const ok = checked(user, r);";
 
 /// The check returned the row that it was given, so both names are one object. A change of
 /// the row after the check changes what the check returned, in every language.
+///
+/// Pins the answer only, see the top of this file.
 #[test]
 fn a_change_of_the_row_after_a_check_that_returns_it_is_unknown_in_each_language() {
     let own = "ok = checked(user, r)";
@@ -1829,7 +2123,8 @@ fn a_change_of_the_row_after_a_check_that_returns_it_is_unknown_in_each_language
                         "{got:?} {file} {twin:?}"
                     );
                 } else {
-                    assert_eq!(got, PROOF, "{file} {twin:?}");
+                    let unbound = TaskState::Unknown(vec![GuardActionMismatch]);
+                    assert_eq!(got, unbound, "{file} {twin:?}");
                 }
             }
         }
@@ -1837,6 +2132,8 @@ fn a_change_of_the_row_after_a_check_that_returns_it_is_unknown_in_each_language
 }
 
 /// Every way to change the row that the check was given, under its own name.
+///
+/// Pins the answer only, see the top of this file.
 #[test]
 fn a_change_of_the_row_after_a_check_that_returns_it_is_unknown() {
     let write = R[1].replace("r.id", "ok.id");
@@ -1857,22 +2154,32 @@ fn a_change_of_the_row_after_a_check_that_returns_it_is_unknown() {
             "if (v) { track([r]); }",
         ] {
             not_proved(fix, &[load, CHECKED, change, &write]);
-            proves(fix, &[load, CHECKED, &write, change]);
+            lost(
+                &[GuardActionMismatch],
+                fix,
+                &[load, CHECKED, &write, change],
+            );
             // The same when the result of the check is a promise.
             let waited = ["const ok = await checked(user, r);", "may(user, ok);"];
             not_proved(fix, &[load, waited[0], waited[1], change, &write]);
         }
-        proves(fix, &[load, CHECKED, &write]);
+        lost(&[GuardActionMismatch], fix, &[load, CHECKED, &write]);
     }
     // Other code got the row before the check and changes it after the check.
     for give in ["track(r);", "track({ r });"] {
         unknown("", &[LOAD_R, give, CHECKED, "refresh();", &write]);
     }
-    proves("", &[LOAD_R, CHECKED, "refresh();", &write]);
+    lost(
+        &[GuardActionMismatch],
+        "",
+        &[LOAD_R, CHECKED, "refresh();", &write],
+    );
 }
 
 /// The row has other names than the one that the check was given: an input of a merge, the
 /// object that it was read from, another result of the same promise.
+///
+/// Pins the answer only, see the top of this file.
 #[test]
 fn a_change_through_another_name_after_a_check_that_returns_the_row_is_unknown() {
     let write = R[1].replace("r.id", "ok.id");
@@ -1916,10 +2223,14 @@ fn a_change_through_another_name_after_a_check_that_returns_the_row_is_unknown()
                 format!("if (v) {{ track({name}); }}"),
             ] {
                 unknown("", &[&load, CHECKED, &change, &write]);
-                proves("", &[&load, CHECKED, &write, &change]);
+                lost(
+                    &[GuardActionMismatch],
+                    "",
+                    &[&load, CHECKED, &write, &change],
+                );
             }
         }
-        proves("", &[&load, CHECKED, &write]);
+        lost(&[GuardActionMismatch], "", &[&load, CHECKED, &write]);
     }
     // A name that was made from the row, before or after the check.
     let made = "function same_(o) { return o; }\nfunction part_(o) { return o.part; }\n\
@@ -1927,13 +2238,22 @@ fn a_change_through_another_name_after_a_check_that_returns_the_row_is_unknown()
     let list = "const l = await find(k); const r = l[0];";
     let copy = format!("{LOAD_R} const a = same_(r);");
     // The price: the name comes from a helper that was given the row after the check, and
-    // may be the row. With the helper after the write it is a proof.
+    // may be the row. With the helper after the write these two causes are gone.
     for helper in ["same_", "part_"] {
         let copy = format!("const a = {helper}(r);");
         unknown(made, &[LOAD_R, CHECKED, &copy, "track(a);", &write]);
-        priced(made, &[LOAD_R, CHECKED, &copy, &write, "track(a);"]);
-        priced(made, &[LOAD_R, CHECKED, &copy, &write]);
-        proves(made, &[LOAD_R, CHECKED, &write, &copy, "track(a);"]);
+        let causes = [GuardActionMismatch, InterproceduralNotSupported, OpaqueCall];
+        lost(
+            &causes,
+            made,
+            &[LOAD_R, CHECKED, &copy, &write, "track(a);"],
+        );
+        lost(&causes, made, &[LOAD_R, CHECKED, &copy, &write]);
+        lost(
+            &[GuardActionMismatch],
+            made,
+            &[LOAD_R, CHECKED, &write, &copy, "track(a);"],
+        );
     }
     for (first, check, name) in [
         (
@@ -1953,32 +2273,47 @@ fn a_change_through_another_name_after_a_check_that_returns_the_row_is_unknown()
     ] {
         let change = format!("track({name});");
         unknown(made, &[first, check, &change, &write]);
-        proves(made, &[first, check, &write, &change]);
+        let by_helper = ["= same_(", "= part_("].iter().any(|of| first.contains(of));
+        let causes = [GuardActionMismatch, InterproceduralNotSupported];
+        let causes = &causes[..1 + usize::from(by_helper)];
+        lost(causes, made, &[first, check, &write, &change]);
     }
     // A write through an input of the merge.
     let load = format!("{two} const r = row ? a : b;");
     for change in ["a.id = v;", "b.id = v;"] {
         not_proved("", &[&load, CHECKED, change, &write]);
-        proves("", &[&load, CHECKED, &write, change]);
+        lost(
+            &[GuardActionMismatch],
+            "",
+            &[&load, CHECKED, &write, change],
+        );
     }
 }
 
 /// The price: the check may return any object that it was given, so a change of the other
 /// one counts too. An object that the check was not given stays apart.
+///
+/// Pins the answer only, see the top of this file.
 #[test]
 fn a_change_of_another_object_that_the_check_was_given_counts() {
     let write = R[1].replace("r.id", "ok.id");
     let load = "const r = await find(k); const o = await find(1);";
     let both = "const ok = checked(user, r, o);";
-    for change in ["o.id = v;", "track(o);"] {
+    let unknown_call = [GuardActionMismatch, OpaqueCall];
+    for (change, causes) in [
+        ("o.id = v;", &unknown_call[..1]),
+        ("track(o);", &unknown_call),
+    ] {
         not_proved("", &[load, both, change, &write]);
-        proves("", &[load, both, &write, change]);
-        proves("", &[load, CHECKED, change, &write]);
+        lost(&[GuardActionMismatch], "", &[load, both, &write, change]);
+        lost(causes, "", &[load, CHECKED, change, &write]);
     }
-    proves("", &[load, both, &write]);
+    lost(&[GuardActionMismatch], "", &[load, both, &write]);
 }
 
 /// An unknown call may return the row of the round before, which was changed after its write.
+///
+/// Pins the answer only, see the top of this file.
 #[test]
 fn a_row_that_an_unknown_call_returns_again_in_the_next_round_stays_changed() {
     for load in ["session()", "session(1)"] {
@@ -1993,25 +2328,32 @@ fn a_row_that_an_unknown_call_returns_again_in_the_next_round_stays_changed() {
             let got = round(change);
             assert!(matches!(got, TaskState::Unknown(_)), "{got:?} {change}");
         }
-        assert_eq!(round(""), PROOF, "{load}");
+        // What an unknown call returned has no proof. A declared loader is in
+        // `a_row_loaded_again_in_each_round_stays_a_proof`.
+        let unbound = TaskState::Unknown(vec![UnboundResource]);
+        assert_eq!(round(""), unbound, "{load}");
     }
 }
 
 /// A known limit: what an unknown call loaded has no proof through the result of a check,
-/// though nothing changed it. With a declared loader TypeScript proves it, also through the
+/// though nothing changed it. With a declared loader TypeScript proves the row itself, but not the
 /// result of the check.
+///
+/// Pins the answer only, see the top of this file.
 #[test]
 fn a_row_of_an_unknown_call_that_a_check_returned_is_a_known_limit() {
     let write = R[1].replace("r.id", "ok.id");
     for load in ["const r = await v.find(k);", "const r = await session(k);"] {
-        new_row_in_ts("", &[load, CHECKED, &write]);
+        new_row_lost(&[GuardActionMismatch], "", &[load, CHECKED, &write]);
         load_proves("", &[load, R[0], R[1]]);
     }
-    proves("", &[LOAD_R, CHECKED, &write]);
+    lost(&[GuardActionMismatch], "", &[LOAD_R, CHECKED, &write]);
 }
 
 /// To read what was caught says nothing about the key that a load was given. Correct code
 /// asks for a code of an error everywhere.
+///
+/// Pins the answer only, see the top of this file.
 #[test]
 fn reading_a_caught_error_costs_no_proof() {
     let load = "const r = await v.find(k);";
@@ -2029,7 +2371,8 @@ fn reading_a_caught_error_costs_no_proof() {
     }
     let [_, check, write] = PY;
     let write = format!("    {write}");
-    let context = TaskState::Unknown(vec![UnknownCause::ContextUnsupported]);
+    let context = TaskState::Unknown(vec![ContextUnsupported]);
+    let unbound = TaskState::Unknown(vec![UnboundResource]);
     // The price: in Python a class behind `except` counts as a use of an object that the load
     // may have returned. A bare `except` keeps the proof.
     for (except, body, expected) in [
@@ -2042,7 +2385,7 @@ fn reading_a_caught_error_costs_no_proof() {
     ] {
         let load = "r = await v.find(k)";
         let steps = [load, check, "try:", &write, except, body];
-        assert_eq!(python(&steps), context, "{except} {body}");
+        assert_eq!(python(&steps), unbound, "{except} {body}");
         assert_eq!(
             python_declared(&steps),
             *expected,
@@ -2053,7 +2396,9 @@ fn reading_a_caught_error_costs_no_proof() {
 
 /// The price: after an undeclared load, asking for the class of what was caught, for a key in
 /// it or for a field of a field counts as a use of an object that the load may have returned.
-/// With a declared loader, and with a field of the error itself, it is a proof.
+/// With a declared loader it is a proof.
+///
+/// Pins the answer only, see the top of this file.
 #[test]
 fn some_reads_of_a_caught_error_cost_the_proof_after_an_undeclared_load() {
     let load = "const r = await v.find(k);";
@@ -2074,6 +2419,8 @@ fn some_reads_of_a_caught_error_cost_the_proof_after_an_undeclared_load() {
 
 /// The object that the load was given was changed before the check, and the load may have
 /// returned it. That a caught error is only read does not hide it.
+///
+/// Pins the answer only, see the top of this file.
 #[test]
 fn a_changed_key_object_counts_also_when_a_caught_error_is_read() {
     let load = "const r = await v.find(row);";
@@ -2090,13 +2437,17 @@ fn a_changed_key_object_counts_also_when_a_caught_error_is_read() {
                 // `instanceof` is not analyzed, so there a declared load has no proof either.
                 if read.contains("instanceof") {
                     load_unknown("", &steps);
+                } else if first == load && change.starts_with("row.") {
+                    // The price: the object that the load was given is written after it.
+                    new_row_lost(&[UnboundResource], "", &steps);
                 } else {
                     new_row_in_ts("", &steps);
                 }
             }
         }
     }
-    let context = TaskState::Unknown(vec![UnknownCause::ContextUnsupported]);
+    let unbound = TaskState::Unknown(vec![UnboundResource]);
+    let context = TaskState::Unknown(vec![ContextUnsupported]);
     // A part of what was caught that is checked is still a part of it, by a name or by a key.
     for part in ["e.row", "e[\"row\"]", "e[0]", "e[0].row"] {
         let used = format!("    may(user, {part})");
@@ -2116,7 +2467,7 @@ fn a_changed_key_object_counts_also_when_a_caught_error_is_read() {
         assert_ne!(got, context, "{part}");
         // The price: the failed call was given no object, so the error holds none of the
         // caller. A check of a part of the error counts all the same.
-        assert_eq!(given("    refresh(1)"), context, "{part}");
+        assert_eq!(given("    refresh(1)"), unbound, "{part}");
     }
     let bare = [
         "try:",
@@ -2127,7 +2478,7 @@ fn a_changed_key_object_counts_also_when_a_caught_error_is_read() {
         PY[1],
         PY[2],
     ];
-    assert_eq!(python(&bare), context);
+    assert_eq!(python(&bare), unbound);
     assert_eq!(python_declared(&bare), PROOF);
     for read in ["if (e.code) { return 1; } throw e;", "throw e;"] {
         let caught = format!("}} catch (e) {{ {read} }}");
@@ -2212,7 +2563,8 @@ fn a_use_of_the_changed_object_through_a_new_one_that_holds_it_counts() {
 /// declaration. The same change after the write keeps the proof in every language.
 #[test]
 fn a_load_by_an_unknown_call_after_a_change_that_nothing_uses_is_unknown() {
-    let context = TaskState::Unknown(vec![UnknownCause::ContextUnsupported]);
+    let context = TaskState::Unknown(vec![ContextUnsupported]);
+    let unbound = TaskState::Unknown(vec![UnboundResource]);
     let write = "await run(\"UPDATE inv SET total = $1 WHERE id = $2\", [1, r.id])";
     for name in [
         "",
@@ -2243,7 +2595,7 @@ fn a_load_by_an_unknown_call_after_a_change_that_nothing_uses_is_unknown() {
                 in_each_language(&steps.into_iter().flatten().collect::<Vec<_>>())
             };
             for (file, got) in steps("track(row)", load) {
-                assert_eq!(got, context, "{file} {between:?} {load}");
+                assert_eq!(got, unbound, "{file} {between:?} {load}");
             }
             for (file, got) in steps("track(row)", "r = await find(k)") {
                 // Outside TypeScript a key that another call was given too counts as an object.
@@ -2253,7 +2605,7 @@ fn a_load_by_an_unknown_call_after_a_change_that_nothing_uses_is_unknown() {
             }
             if between.is_none() {
                 for (file, got) in steps("track(1)", load) {
-                    assert_eq!(got, context, "{file} {load}");
+                    assert_eq!(got, unbound, "{file} {load}");
                 }
                 let twin = ["track(1)", load, "may(user, r)", write];
                 for (file, got) in in_each_declared(&twin) {
@@ -2261,7 +2613,7 @@ fn a_load_by_an_unknown_call_after_a_change_that_nothing_uses_is_unknown() {
                 }
                 let after = [load, "may(user, r)", write, "track(row)"];
                 for (file, got) in in_each_language(&after) {
-                    assert_eq!(got, context, "{file} {load} change after the write");
+                    assert_eq!(got, unbound, "{file} {load} change after the write");
                 }
                 for (file, got) in in_each_declared(&after) {
                     assert_eq!(got, PROOF, "declared, {file} {load} change after the write");
@@ -2273,14 +2625,16 @@ fn a_load_by_an_unknown_call_after_a_change_that_nothing_uses_is_unknown() {
 
 /// A declared loader is one function of one module. A method or a function of this file with
 /// the same name is no loader, so its result is no new row after a change.
+///
+/// Pins the answer only, see the top of this file.
 #[test]
 fn a_call_with_the_name_of_a_declared_loader_is_no_loader() {
     let write = "await run(\"UPDATE inv SET total = $1 WHERE id = $2\", [1, r.id])";
-    let context = TaskState::Unknown(vec![UnknownCause::ContextUnsupported]);
+    let unbound = TaskState::Unknown(vec![UnboundResource]);
     for load in ["r = await v.find(k)", "r = await refresh.find(k)"] {
         let steps = ["track(row)", load, "may(user, r)", write];
         for (file, got) in in_each_language(&steps) {
-            assert_eq!(got, context, "{file} {load}");
+            assert_eq!(got, unbound, "{file} {load}");
         }
     }
     let script = "import { may } from \"acl\";\nimport { run } from \"store\";\n\
@@ -2334,7 +2688,7 @@ fn a_loader_whose_import_leads_to_two_modules_is_no_declared_loader() {
              export async function {name}(user, k, v, row) {{\n{body}}}\n"
         )
     };
-    let context = TaskState::Unknown(vec![UnknownCause::ContextUnsupported]);
+    let unbound = TaskState::Unknown(vec![UnboundResource]);
     for (ext, language) in [
         ("ts", None),
         ("tsx", Some("tsx")),
@@ -2388,7 +2742,7 @@ fn a_loader_whose_import_leads_to_two_modules_is_no_declared_loader() {
         }
         // Python follows no relative import, so its rows show no proof at all.
         if ext != "py" {
-            assert_eq!(state(true, &[]), context, "{ext}");
+            assert_eq!(state(true, &[]), unbound, "{ext}");
             assert_eq!(state(false, &[]), PROOF, "{ext}");
             assert_eq!(state(false, &["track(1)"]), PROOF, "{ext}");
         }
@@ -2397,6 +2751,8 @@ fn a_loader_whose_import_leads_to_two_modules_is_no_declared_loader() {
 
 /// A helper loads the row, writes a field of it and gives nothing back. The declared loader may
 /// give the handler the same object after that, so the check may be about a changed row.
+///
+/// Pins the answer only, see the top of this file.
 #[test]
 fn a_helper_that_loads_the_row_and_writes_a_field_counts_before_the_load() {
     let second = "function set_(o) { o.ownerId = 7; }\nfunction read_(o) { return o.ownerId; }\n";
@@ -2413,8 +2769,12 @@ fn a_helper_that_loads_the_row_and_writes_a_field_counts_before_the_load() {
     }
     // The price: a helper that returns the row costs the proof, also when it changes nothing and
     // the handler does not use the result.
-    for step in ["a.ownerId = 7; return a;", "return a;"] {
-        priced(&touch(step), &["await touch(k, user);", LOAD_R, R[0], R[1]]);
+    for (step, cause) in [
+        ("a.ownerId = 7; return a;", UnboundResource),
+        ("return a;", ContextUnsupported),
+    ] {
+        let steps = ["await touch(k, user);", LOAD_R, R[0], R[1]];
+        lost(&[cause], &touch(step), &steps);
     }
     let alone = |step: &str| {
         format!("{second}async function touch(k) {{ const a = await find(k); {step} }}\n")
@@ -2446,9 +2806,11 @@ fn a_helper_that_loads_the_row_and_writes_a_field_counts_before_the_load() {
 
 /// A field that is read only to make the argument of the load is no use of its object, so an
 /// ordinary load by a key of the request or of another row keeps the proof.
+///
+/// Pins the answer only, see the top of this file.
 #[test]
 fn a_load_by_a_field_of_a_parameter_stays_a_proof() {
-    let context = TaskState::Unknown(vec![UnknownCause::ContextUnsupported]);
+    let unbound = TaskState::Unknown(vec![UnboundResource]);
     let write = "await run(\"UPDATE inv SET total = $1 WHERE id = $2\", [1, r.id])";
     for first in [
         &["r = await v.find(row.id)"][..],
@@ -2461,12 +2823,18 @@ fn a_load_by_a_field_of_a_parameter_stays_a_proof() {
     ] {
         let steps = [first, &["may(user, r)", write]].concat();
         for (file, got) in in_each_language(&steps) {
-            assert_eq!(got, context, "{file}: {steps:?}");
+            assert_eq!(got, unbound, "{file}: {steps:?}");
         }
         // As a declared receiver `v` is an import, and to read its field is not analyzed.
-        let construct = TaskState::Unknown(vec![UnknownCause::UnsupportedConstruct]);
+        let construct = TaskState::Unknown(vec![UnsupportedConstruct]);
         let own_field = first[0].contains("v.id");
-        let expected = if own_field { construct } else { PROOF };
+        // The price: a declared loader that is given two values has no proof there.
+        let two_keys = first[0].contains("row.org");
+        let expected = match (own_field, two_keys) {
+            (true, _) => construct,
+            (_, true) => unbound.clone(),
+            _ => PROOF,
+        };
         for (file, got) in in_each_declared(&steps) {
             assert_eq!(got, expected, "declared, {file}: {steps:?}");
         }
@@ -2494,8 +2862,12 @@ fn a_load_by_a_field_of_an_object_that_is_also_used_is_unknown() {
         unknown("", &[load, used, R[0], R[1]]);
     }
     // The user is checked, so a load by a field of the user may have changed it.
-    loaded_new("", &["const r = await session(user.accountId);"]);
-    loaded_new("", &["const r = await session(user.org.id);"]);
+    for load in [
+        "const r = await session(user.accountId);",
+        "const r = await session(user.org.id);",
+    ] {
+        new_row_lost(&[MayMutation], "", &[load, R[0], R[1]]);
+    }
     // The value is kept, or another call is given a field of the same object.
     loaded_new("", &["const r = await session({ id: row.id });"]);
     loaded_new(
@@ -2637,8 +3009,11 @@ fn a_field_write_after_the_last_write_costs_no_proof() {
     // A `catch` with a write, and a closure that a later call may run, follow it too.
     let last = "await run(\"UPDATE inv SET total = $1 WHERE id = $2\", [1, r.id]);";
     let end = |step: &str| format!("try {{ {step} }} catch {{ {last} }}");
-    load_proves("", &[LOAD, R[0], &end("calc(1);")]);
-    new_row_in_ts("", &[LOAD, R[0], &end("v.body = 1;")]);
+    // The price: a write in a `catch` follows what stands in the `try`.
+    let caught = [LOAD, R[0], &end("calc(1);")];
+    lost(&[MayMutation], "", &caught);
+    declared_lost(&[MayMutation], "", &caught);
+    new_row_lost(&[MayMutation], "", &[LOAD, R[0], &end("v.body = 1;")]);
     let closure = "const f = (q) => { q.name = 1; };";
     load_proves("", &[closure, LOAD, R[0], R[1], "track(1);"]);
     load_proves("", &[closure, LOAD, R[0], R[1], "v.body = 1;"]);
@@ -2666,15 +3041,17 @@ fn a_field_write_of_the_changed_object_after_the_write_is_a_known_limit() {
 const SAVE: &str = "async function save(u, r, x) { may(u, r); \
                     await run(\"UPDATE inv SET total = $1 WHERE id = $2\", [1, r.id]); }\n";
 
-/// The helper checks and writes. What the handler did to its arguments before the call counts
-/// like a change before a check in the handler itself.
+/// The helper checks and writes. That has no proof, so the rows with a change say only that there
+/// is none. The same steps in the handler have a proof, and there the change alone decides.
+///
+/// Pins the answer only, see the top of this file.
 #[test]
 fn a_change_in_the_caller_before_a_helper_that_checks_and_writes_is_unknown() {
     let call = "await save(user, row, v);";
-    proves(SAVE, &[call]);
+    lost(&[MayMutation], SAVE, &[call]);
     let middle = "async function middle(u, r, x) { await save(u, r, x); }\n";
     let deep = format!("{SAVE}{middle}");
-    proves(&deep, &["await middle(user, row, v);"]);
+    lost(&[MayMutation], &deep, &["await middle(user, row, v);"]);
     for change in [
         "user.role = \"admin\";",
         "track(user);",
@@ -2687,7 +3064,8 @@ fn a_change_in_the_caller_before_a_helper_that_checks_and_writes_is_unknown() {
     ] {
         unknown(SAVE, &[change, call]);
         unknown(&deep, &[change, "await middle(user, row, v);"]);
-        proves(SAVE, &[call, change]);
+        lost(&[MayMutation], SAVE, &[call, change]);
+        before_is_unknown("", ROW, change, D);
     }
     // The change is in the helper between, or in another one.
     for change in ["track(r);", "u.role = \"admin\";"] {
@@ -2698,16 +3076,22 @@ fn a_change_in_the_caller_before_a_helper_that_checks_and_writes_is_unknown() {
     let fix = format!("{SAVE}function fix(u) {{ u.role = \"admin\"; }}\n");
     unknown(&fix, &["fix(user);", call]);
     // The check of the helper is not about the changed object.
-    proves(SAVE, &["track(v);", call]);
-    proves(SAVE, &["v.name = 1;", call]);
+    lost(&[MayMutation], SAVE, &["track(v);", call]);
+    lost(&[MayMutation], SAVE, &["v.name = 1;", call]);
     // A row that was loaded after the change.
     let load = "const r = await find(k);";
-    proves(SAVE, &["track(v);", load, "await save(user, r, v);"]);
+    lost(
+        &[MayMutation],
+        SAVE,
+        &["track(v);", load, "await save(user, r, v);"],
+    );
     unknown(SAVE, &[load, "track(r);", "await save(user, r, v);"]);
 }
 
 /// The principal is a field that only the helper reads, so the handler has no value for it
 /// before the call. It is judged like the object that holds it.
+///
+/// Pins the answer only, see the top of this file.
 #[test]
 fn a_change_of_the_object_that_holds_the_principal_counts_for_a_check_in_a_helper() {
     let source = |steps: &str| {
@@ -2717,14 +3101,29 @@ fn a_change_of_the_object_that_holds_the_principal_counts_for_a_check_in_a_helpe
              await save(user, row, v);\n}}\n"
         )
     };
-    assert_eq!(state_as("param:0.me", FILE, &source("")), PROOF);
+    // A check and a write in a helper have no proof. In the handler they have one, here by the key,
+    // because an `await` between two reads of the user costs it.
+    let helper = TaskState::Unknown(vec![MayMutation]);
+    assert_eq!(state_as("param:0.me", FILE, &source("")), helper);
+    let inline = |steps: &str| {
+        format!(
+            "{IMPORTS}export async function pay(user, k, v, row) {{\n{steps}\n\
+             may(user.me, k);\n{}\n}}\n",
+            K[1]
+        )
+    };
+    assert_eq!(state_as("param:0.me", FILE, &inline("")), PROOF);
     for change in ["user.session = 1;", "track(user);", "user.me = k;"] {
         let got = state_as("param:0.me", FILE, &source(change));
         assert!(matches!(got, TaskState::Unknown(_)), "{change}: {got:?}");
+        // A new principal in its place is somebody else, so that may be a finding too.
+        assert_ne!(state_as("param:0.me", FILE, &inline(change)), PROOF);
     }
 }
 
-/// The same in every language that proves the write in the helper without the change.
+/// The same in Python. There the helper has no proof either, and the handler has one.
+///
+/// Pins the answer only, see the top of this file.
 #[test]
 fn a_change_before_a_helper_that_checks_and_writes_is_unknown_in_python() {
     let write = "await run(\"UPDATE inv SET total = $1 WHERE id = $2\", [1, r.id])";
@@ -2736,10 +3135,16 @@ fn a_change_before_a_helper_that_checks_and_writes_is_unknown_in_python() {
         )
     };
     let got = |steps: &str| reached("src/a.py", &source(steps), 1);
-    assert_eq!(got(""), PROOF);
+    assert_eq!(got(""), TaskState::Unknown(vec![MayMutation]));
+    let load = "row = await find(k)";
+    let by_id = write.replace("r.id", "row.id");
+    assert_eq!(python(&[load, PY_CHECK, &by_id]), PROOF);
     for change in ["track(user)", "track(row)", "track(row.members)"] {
         let got = got(&format!("    {change}\n"));
         assert!(matches!(got, TaskState::Unknown(_)), "{change}: {got:?}");
+        let got = python(&[load, change, PY_CHECK, &by_id]);
+        assert!(matches!(got, TaskState::Unknown(_)), "{change}: {got:?}");
+        assert_eq!(python(&[load, PY_CHECK, &by_id, change]), PROOF, "{change}");
     }
 }
 
@@ -2747,7 +3152,7 @@ fn a_change_before_a_helper_that_checks_and_writes_is_unknown_in_python() {
 fn python_source(helpers: &str, steps: &[&str]) -> String {
     let body: String = steps.iter().map(|step| format!("    {step}\n")).collect();
     format!(
-        "import asyncio\nfrom acl import may\nfrom store import run, save\nfrom helpers import track\n\
+        "import asyncio\nfrom acl import may\nfrom store import run, save, find\nfrom helpers import track\n\
          {helpers}async def pay(user, k, v, row):\n{body}"
     )
 }
@@ -2760,6 +3165,8 @@ fn python_reaches(helpers: &str, steps: &[&str]) -> TaskState {
 }
 
 /// A reader that keeps one answer would hide the other one.
+///
+/// Pins the answer only, see the top of this file.
 #[test]
 #[should_panic(expected = "2 answers for the write")]
 fn a_second_answer_for_the_write_is_not_hidden() {
@@ -2772,10 +3179,14 @@ const PY_WRITE: &str = "async def write(r):\n    \
 const PY_CHECK: &str = "may(user, row)";
 
 /// In Python the body of an async helper starts when its result is awaited. What the caller
-/// does between the call and the `await` comes before the write, so such a call is Unknown.
+/// does between the call and the `await` comes before the write, so such a call is Unknown. A
+/// write in a helper has no proof at all, and the cause tells the two apart.
+///
+/// Pins the answer only, see the top of this file.
 #[test]
 fn a_python_helper_that_is_called_now_and_awaited_later_is_unknown() {
-    let late = TaskState::Unknown(vec![UnknownCause::InterproceduralNotSupported]);
+    let late = TaskState::Unknown(vec![InterproceduralNotSupported]);
+    let helper = TaskState::Unknown(vec![MayMutation]);
     let save = PY_WRITE.replace("write(r):\n", "save1(u, r):\n    may(u, r)\n");
     for steps in [
         &["await write(row)"][..],
@@ -2785,9 +3196,9 @@ fn a_python_helper_that_is_called_now_and_awaited_later_is_unknown() {
         &["await write(row)", "track(row)"],
     ] {
         let steps = [&[PY_CHECK][..], steps].concat();
-        assert_eq!(python_reaches(PY_WRITE, &steps), PROOF, "{steps:?}");
+        assert_eq!(python_reaches(PY_WRITE, &steps), helper, "{steps:?}");
     }
-    assert_eq!(python_reaches(&save, &["await save1(user, row)"]), PROOF);
+    assert_eq!(python_reaches(&save, &["await save1(user, row)"]), helper);
     for between in [
         "track(row)",
         "track(user)",
@@ -2806,7 +3217,7 @@ fn a_python_helper_that_is_called_now_and_awaited_later_is_unknown() {
     let middle =
         |steps: &str| format!("{PY_WRITE}async def middle(u, r):\n    may(u, r)\n    {steps}\n");
     let call = ["await middle(user, row)"];
-    assert_eq!(python_reaches(&middle("await write(r)"), &call), PROOF);
+    assert_eq!(python_reaches(&middle("await write(r)"), &call), helper);
     let steps = "p = write(r)\n    track(r)\n    await p";
     assert_eq!(python_reaches(&middle(steps), &call), late);
     // Without a check only the direct form is a finding.
@@ -2827,33 +3238,38 @@ fn a_python_helper_that_is_called_now_and_awaited_later_is_unknown() {
     // A generator starts later too, also if it never reaches its `yield`.
     let plain = PY_WRITE.replace("async def", "def").replace("await ", "");
     let steps = [PY_CHECK, "p = write(row)", "track(row)", "next(p)"];
-    assert_eq!(python_reaches(&plain, &steps), PROOF);
+    assert_eq!(python_reaches(&plain, &steps), helper);
     let generator = format!("{plain}    return\n    yield 1\n");
-    let refused = vec![
-        UnknownCause::InterproceduralNotSupported,
-        UnknownCause::UnsupportedConstruct,
-    ];
+    let refused = vec![InterproceduralNotSupported, UnsupportedConstruct];
     // The handler has no answer then, only the helper by itself has one.
     let got = state_in("src/a.py", &python_source(&generator, &steps));
     assert_eq!(got, TaskState::Unknown(refused));
 }
 
 /// A helper that is not async runs at the call, in every language. An async one does so in
-/// TypeScript, TSX and JavaScript, up to its first `await`.
+/// TypeScript, TSX and JavaScript, up to its first `await`. A write in a helper has no proof, but
+/// the cause is not the one of a helper that runs later.
+///
+/// Pins the answer only, see the top of this file.
 #[test]
 fn a_helper_that_runs_at_the_call_needs_no_await() {
     let plain = PY_WRITE.replace("async def", "def").replace("await ", "");
     for steps in [&["write(row)"][..], &["write(row)", "track(row)"]] {
         let steps = [&[PY_CHECK][..], steps].concat();
-        assert_eq!(python_reaches(&plain, &steps), PROOF, "{steps:?}");
+        let helper = TaskState::Unknown(vec![MayMutation]);
+        assert_eq!(python_reaches(&plain, &steps), helper, "{steps:?}");
     }
     let write = "async function write(r) { \
                  await run(\"UPDATE inv SET total = $1 WHERE id = $2\", [1, r.id]); }\n";
     let late = ["const p = write(row);", "track(row);", "await p;"];
-    proves(write, &[&[D[0]][..], &late[..]].concat());
+    lost(&[MayMutation], write, &[&[D[0]][..], &late[..]].concat());
     let middle =
         "async function middle(u, r) { may(u, r); const p = write(r); track(r); await p; }\n";
-    proves(&format!("{write}{middle}"), &["await middle(user, row);"]);
+    lost(
+        &[MayMutation],
+        &format!("{write}{middle}"),
+        &["await middle(user, row);"],
+    );
     let generator = write
         .replace("async function", "function*")
         .replace("await ", "");
@@ -2876,7 +3292,8 @@ fn a_helper_that_runs_at_the_call_needs_no_await() {
 /// it is there. A sink that is not async writes at the call, and nothing awaits its result.
 #[test]
 fn a_python_sink_that_is_called_now_and_awaited_later_is_unknown() {
-    let late = TaskState::Unknown(vec![UnknownCause::InterproceduralNotSupported]);
+    let helper = TaskState::Unknown(vec![MayMutation]);
+    let unbound = TaskState::Unknown(vec![UnboundResource]);
     let put = "def put(r):\n    return save(r)\n";
     let outer = format!("{put}def outer(r):\n    return put(r)\n");
     let checking = "async def put(u, r):\n    may(u, r)\n    await save(r)\n";
@@ -2914,7 +3331,28 @@ fn a_python_sink_that_is_called_now_and_awaited_later_is_unknown() {
         (&outer, &[PY_CHECK, "await outer(row)"]),
         (checking, &["await put(user, row)"]),
     ] {
-        assert_eq!(python_reaches(helpers, steps), PROOF, "{helpers}{steps:?}");
+        // A row of the caller has no proof, and neither has a write in a helper. The promise of
+        // the SQL statement is given a row that other code gets before it is awaited.
+        let is_sql = steps.iter().any(|step| step.contains("UPDATE"));
+        let cause = if helpers.is_empty() && !is_sql {
+            &unbound
+        } else {
+            &helper
+        };
+        assert_eq!(python_reaches(helpers, steps), *cause, "{helpers}{steps:?}");
+        // The handler loads the row.
+        if helpers.is_empty() {
+            let steps = [&["row = await find(k)"], steps].concat();
+            // The price: a class behind `except`, see `reading_a_caught_error_costs_no_proof`.
+            let expected = if is_sql {
+                &helper
+            } else if steps.contains(&"except Exception:") {
+                &TaskState::Unknown(vec![ContextUnsupported])
+            } else {
+                &PROOF
+            };
+            assert_eq!(python_reaches(helpers, &steps), *expected, "{steps:?}");
+        }
     }
     let later = "async def put(u, r):\n    may(u, r)\n    p = save(r)\n    track(r)\n    await p\n";
     let returned = "def put(u, r):\n    may(u, r)\n    return save(r)\n";
@@ -3006,22 +3444,39 @@ fn a_python_sink_that_is_called_now_and_awaited_later_is_unknown() {
             &[PY_CHECK, "p = await put(row)", "track(row)", "await p"],
         ),
     ] {
-        assert_eq!(python_reaches(helpers, steps), late, "{helpers}{steps:?}");
+        // Not awaited with the call: the loop and the read of a field have another cause.
+        let is_unbound = ["for c in save(row):", "track(p.id)"]
+            .iter()
+            .any(|of| steps.contains(of));
+        let cause = if is_unbound { &unbound } else { &helper };
+        assert_eq!(python_reaches(helpers, steps), *cause, "{helpers}{steps:?}");
+        // Also for a loaded row there is no proof.
+        if helpers.is_empty() {
+            let steps = [&["row = await find(k)"], steps].concat();
+            let got = python_reaches(helpers, &steps);
+            assert!(matches!(got, TaskState::Unknown(_)), "{got:?} {steps:?}");
+        }
     }
     // A missing check stays a finding.
     let found = TaskState::Resolved(ResolvedClass::StaticCandidate);
     for steps in [&["await save(row)"][..], &["p = save(row)", "await p"]] {
         assert_eq!(python_reaches("", steps), found, "{steps:?}");
     }
-    // In the other languages the sink starts at the call.
+    // In the other languages the sink starts at the call. The call that is given the row before
+    // the `await` costs the proof there too. After the `await` it does not.
     for file in [FILE, "src/a.tsx", "src/a.js"] {
-        let source = format!(
-            "{IMPORTS}import {{ save }} from \"store\";\n\
-             export async function pay(user, k, v, row) {{\n{}\n\
-             const p = save(row);\ntrack(row);\nawait p;\n}}\n",
-            D[0]
-        );
-        assert_eq!(state_in(file, &source), PROOF, "{file}");
+        let source = |load: &str, end: &str| {
+            format!(
+                "{IMPORTS}import {{ save }} from \"store\";\n\
+                 export async function pay(user, k, v, row) {{\n{load}\n{}\n\
+                 const p = save(row);\n{end}\n}}\n",
+                D[0]
+            )
+        };
+        let given = "track(row);\nawait p;";
+        assert_eq!(state_in(file, &source("", given)), helper, "{file}");
+        let after = "await p;\ntrack(row);";
+        assert_eq!(state_in(file, &source(ROW, after)), PROOF, "{file}");
     }
 }
 
@@ -3058,7 +3513,10 @@ fn a_loaded_row_that_is_read_out_of_a_new_object_after_the_write_stays_a_proof()
 }
 
 /// An array pattern, a loop and a spread run only the iterator or the getters of what they
-/// read. That changes nothing here, but a change of what they took out does.
+/// read. That changes nothing here, but the checked row itself has no proof after it, and a row of
+/// the caller has none at all. A loaded row has one if they read another value.
+///
+/// Pins the answer only, see the top of this file.
 #[test]
 fn an_element_that_was_taken_out_changes_the_checked_object_only_if_it_is_changed() {
     let row_write = r#"await run("UPDATE inv SET total = $1 WHERE id = $2", [1, row.id]);"#;
@@ -3081,7 +3539,12 @@ fn an_element_that_was_taken_out_changes_the_checked_object_only_if_it_is_change
             of.to_owned(),
         ] {
             for step in taken(&from, "") {
-                proves("", &[load, &step, check[0], check[1]]);
+                let cause = if load.is_empty() && !step.starts_with("for ") {
+                    MayMutation
+                } else {
+                    UnboundResource
+                };
+                lost(&[cause], "", &[load, &step, check[0], check[1]]);
             }
             for change in [
                 "track(x);",
@@ -3096,7 +3559,12 @@ fn an_element_that_was_taken_out_changes_the_checked_object_only_if_it_is_change
         }
         // The copy holds the parts of the object, not the object.
         let copy = format!("const x = {{ ...{of} }};");
-        proves("", &[load, &copy, check[0], check[1]]);
+        let cause = if load.is_empty() {
+            MayMutation
+        } else {
+            UnboundResource
+        };
+        lost(&[cause], "", &[load, &copy, check[0], check[1]]);
         for change in ["track(x);", "x.members.push(1);", "track(x.members);"] {
             unknown("", &[load, &copy, change, check[0], check[1]]);
         }
@@ -3109,8 +3577,20 @@ fn an_element_that_was_taken_out_changes_the_checked_object_only_if_it_is_change
         "await find(1)",
     ] {
         for step in taken(from, "") {
-            proves("", &[LOAD_R, &step, R[0], R[1]]);
-            proves("", &[&step, "may(user, row);", row_write]);
+            // An `await` between the load and the check costs the proof.
+            let steps = [LOAD_R, &step, R[0], R[1]];
+            if from.starts_with("await ") {
+                lost(&[UnboundResource], "", &steps);
+            } else {
+                proves("", &steps);
+            }
+            let is_loop = step.starts_with("for ") && !from.contains("current()");
+            let cause = if is_loop {
+                UnboundResource
+            } else {
+                MayMutation
+            };
+            lost(&[cause], "", &[&step, "may(user, row);", row_write]);
         }
     }
 }
@@ -3127,33 +3607,39 @@ fn a_reply_after_the_write_costs_no_proof() {
     }
 }
 
-/// Known limit, named in docs/limits.md: different fields of what a declared loader returned
-/// are taken for different objects. For any other object the same change counts.
+/// Different fields of what a declared loader returned are taken for different objects, see
+/// docs/limits.md. These rows were wrong proofs for that reason. They are Unknown now, because a
+/// part of a loaded row has no proof in any order. That says nothing about the two fields.
+///
+/// Pins the answer only, see the top of this file.
 #[test]
 fn two_parts_of_one_declared_result_are_a_known_limit() {
     let parts = |load| [load, "const a = q.a;", "const r = q.r;"];
     let own = parts("const q = await find(1);");
-    // The wrong proofs. When the engine follows this, only this line has to change.
-    let wrong_today = |steps: &[&str]| proves("", steps);
     for change in [
         "a.ownerId = \"me\";",
         "a.id = v;",
         "track(a);",
         "a.touch();",
     ] {
-        wrong_today(&[&own[..], &[change], &R].concat());
+        lost(&[UnboundResource], "", &[&own[..], &[change], &R].concat());
         for load in ["const q = current();", "const q = row;"] {
             unknown("", &[&parts(load)[..], &[change], &R].concat());
-            proves("", &[&parts(load)[..], &R, &[change]].concat());
+            lost(
+                &[UnboundResource],
+                "",
+                &[&parts(load)[..], &R, &[change]].concat(),
+            );
         }
     }
     for change in ["track(a);", "a.touch();"] {
-        wrong_today(&[&own[..], &[R[0], change, R[1]]].concat());
+        let between = [&own[..], &[R[0], change, R[1]]].concat();
+        lost(&[MayMutation], "", &between);
     }
     // The checked part itself, by any name, and the whole result.
     for change in ["r.ownerId = \"me\";", "q.r.ownerId = \"me\";", "track(q);"] {
         unknown("", &[&own[..], &[change], &R].concat());
-        proves("", &[&own[..], &R, &[change]].concat());
+        lost(&[UnboundResource], "", &[&own[..], &R, &[change]].concat());
     }
 }
 
@@ -3162,7 +3648,7 @@ fn two_parts_of_one_declared_result_are_a_known_limit() {
 /// the proof, and so does a twin of each in the other languages.
 #[test]
 fn a_loop_or_a_second_load_costs_the_proof_outside_typescript() {
-    let context = TaskState::Unknown(vec![UnknownCause::ContextUnsupported]);
+    let context = TaskState::Unknown(vec![ContextUnsupported]);
     let give = "function give(o) { track(o); }\n";
     let (load, fixed) = ("const r = await session(k);", "const r = await session(1);");
     let round = format!("for (const x of w_) {{ {} {} }}", R[0], R[1]);
@@ -3207,7 +3693,7 @@ fn a_loop_or_a_second_load_costs_the_proof_outside_typescript() {
 /// given a constant, it is a proof.
 #[test]
 fn a_helper_that_awaits_a_declared_load_costs_the_proof() {
-    let context = TaskState::Unknown(vec![UnknownCause::ContextUnsupported]);
+    let context = TaskState::Unknown(vec![ContextUnsupported]);
     let get = |body: &str| format!("async function get(i) {{ {body} }}\n");
     let (load, fixed) = ("const r = await get(k);", "const r = await get(1);");
     for body in [
@@ -3252,14 +3738,13 @@ fn a_helper_that_awaits_a_declared_load_costs_the_proof() {
     assert_eq!(python("1"), PROOF);
 }
 
-/// OPEN, not an accepted limit: a wrong proof that is to be closed, named in docs/limits.md. The
-/// handler changes the row before the check through a getter or a prototype that it wrote itself.
-/// Through a plain field or a list the change counts.
+/// The handler changes the row before the check through a getter or a prototype that it wrote
+/// itself. The engine does not follow either, see docs/limits.md, and these rows were wrong proofs.
+/// They are Unknown now, because the row was put into another object that is written. Through a
+/// plain field or a list the change itself counts.
 #[test]
 fn a_change_through_an_own_getter_or_prototype_is_open() {
-    // The wrong proofs. When the engine follows this, only this line has to change.
-    let wrong_today = |steps: &[&str]| proves("", steps);
-    for (load, of, check) in [(LOAD_R, "r", R), ("", "row", D)] {
+    for (load, of, check) in [(LOAD_R, "r", R), (ROW, "row", D)] {
         for (make, read, is_followed) in [
             ("const o = { get child() { return X; } };", "o.child", false),
             (
@@ -3276,7 +3761,7 @@ fn a_change_through_an_own_getter_or_prototype_is_open() {
             if is_followed {
                 unknown("", &steps);
             } else {
-                wrong_today(&steps);
+                lost(&[UnboundResource], "", &steps);
             }
             proves("", &[load, &make, check[0], check[1], &change]);
         }

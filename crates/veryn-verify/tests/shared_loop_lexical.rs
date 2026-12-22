@@ -1,7 +1,7 @@
 //! Inert shared-route probes for lexical bindings across loop iterations.
 use veryn_core::{
     evidence::UnknownCause::{
-        ContextUnsupported, InterproceduralNotSupported, OpaqueCall, UnsupportedConstruct,
+        InterproceduralNotSupported, MayMutation, OpaqueCall, UnboundResource, UnsupportedConstruct,
     },
     id::RepoPath,
     ir::{Instr, Operand, Terminator},
@@ -13,6 +13,16 @@ use veryn_lang::universal::Grammar::{Javascript, Tsx, Typescript};
 use veryn_verify::{bind::shared, cold, policy};
 
 const PROOF: TaskState = TaskState::Resolved(ResolvedClass::EstablishedUnderModel);
+const MISSING: TaskState = TaskState::Resolved(ResolvedClass::StaticCandidate);
+
+/// Checks every row and names every wrong one, so that the first does not hide the others.
+fn check_rows(rows: &[(&str, TaskState)]) {
+    let wrong = rows
+        .iter()
+        .flat_map(|(body, expected)| wrong_answers(body, expected.clone(), committed, None))
+        .collect::<Vec<_>>();
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
 
 fn check(body: &str, expected: TaskState, inspect: impl Fn(&Lowered)) {
     check_with_js(body, expected, inspect, None);
@@ -24,6 +34,18 @@ fn check_with_js(
     inspect: impl Fn(&Lowered),
     js_gap: Option<&str>,
 ) {
+    let wrong = wrong_answers(body, expected, inspect, js_gap);
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// One line for each grammar that does not answer `expected`.
+fn wrong_answers(
+    body: &str,
+    expected: TaskState,
+    inspect: impl Fn(&Lowered),
+    js_gap: Option<&str>,
+) -> Vec<String> {
+    let mut wrong = Vec::new();
     for (grammar, file, language) in [
         (Javascript, "cases.js", Language::JavaScript),
         (Typescript, "cases.ts", Language::TypeScript),
@@ -45,6 +67,9 @@ to = "Allowed(p,'publish',r)"
 callee = {{ import = "./store", name = "publish" }}
 action = "publish"
 resource = "arg:0"
+[[loader]]
+callee = {{ import = "./store", name = "loadDoc" }}
+returns_row = {{ table = "documents", key_arg = 0 }}
 "#
         );
         let path = RepoPath::new(file).unwrap();
@@ -58,7 +83,7 @@ resource = "arg:0"
             )
         };
         let text = format!(
-            "import {{ requirePublisher }} from './auth';\nimport {{ publish }} from './store';\nexport function visit(user, doc, cs, cond) {{ {body} }}"
+            "import {{ requirePublisher }} from './auth';\nimport {{ publish, loadDoc }} from './store';\nexport function visit(user, doc, cs, cond) {{ {body} }}"
         );
         let case = make([(path.clone(), FileEntry::new(text.as_str(), language))].into());
         let mut inputs = cold::analyze(&make(Default::default())).unwrap().inputs;
@@ -80,8 +105,14 @@ resource = "arg:0"
             }
             _ => expected.clone(),
         };
-        assert_eq!(finding.task.state, expected, "{grammar:?} {body}");
+        if finding.task.state != expected {
+            wrong.push(format!(
+                "{grammar:?} {:?}, expected {expected:?}: {body}",
+                finding.task.state
+            ));
+        }
     }
+    wrong
 }
 
 fn committed(unit: &Lowered) {
@@ -130,11 +161,21 @@ fn check_loop_body(unit: &Lowered) {
 
 #[test]
 fn loop_const_alias_of_guarded_value_proves() {
-    check(
-        "requirePublisher(user, doc); for (const c of cs) {const target = doc; publish(target);}",
-        PROOF,
-        committed,
-    );
+    check_rows(&[
+        (
+            "for (const c of cs) {const row = loadDoc(c); requirePublisher(user, row); const target = row; publish(target);}",
+            PROOF,
+        ),
+        (
+            "for (const c of cs) {const row = loadDoc(c); const target = row; publish(target);}",
+            MISSING,
+        ),
+        // A write of an earlier trip stands between the check and the write of this trip.
+        (
+            "const row = loadDoc(cond); requirePublisher(user, row); for (const c of cs) {const target = row; publish(target);}",
+            TaskState::Unknown(vec![MayMutation]),
+        ),
+    ]);
 }
 
 #[test]
@@ -153,6 +194,10 @@ fn loop_const_rebound_each_trip_is_not_proved() {
         TaskState::Unknown(vec![OpaqueCall, UnsupportedConstruct]),
         committed,
     );
+    check_rows(&[(
+        "const row = loadDoc(cond); requirePublisher(user, row); for (const c of cs) {const target = loadDoc(c); publish(target);}",
+        MISSING,
+    )]);
 }
 
 #[test]
@@ -162,21 +207,34 @@ fn loop_const_fact_does_not_cross_trips() {
         TaskState::Unknown(vec![OpaqueCall, UnsupportedConstruct]),
         check_loop_body,
     );
+    check_rows(&[(
+        "for (const c of cs) {const t = loadDoc(c); publish(t); requirePublisher(user, t);}",
+        MISSING,
+    )]);
 }
 
 #[test]
 fn loop_const_guarded_each_trip_proves() {
-    check(
-        "for (const c of cs) {const t = c.id; requirePublisher(user, t); publish(t);}",
-        PROOF,
-        committed,
-    );
-    // The policy declares no loader, so `load` may return an object that was changed.
-    check(
-        "for (const c of cs) {const t = load(c); requirePublisher(user, t); publish(t);}",
-        TaskState::Unknown(vec![ContextUnsupported]),
-        committed,
-    );
+    check_rows(&[
+        (
+            "for (const c of cs) {const t = loadDoc(c); requirePublisher(user, t); publish(t);}",
+            PROOF,
+        ),
+        (
+            "for (const c of cs) {const t = loadDoc(c); publish(t);}",
+            MISSING,
+        ),
+        // A field of an object of the caller is no loaded row.
+        (
+            "for (const c of cs) {const t = c.id; requirePublisher(user, t); publish(t);}",
+            TaskState::Unknown(vec![UnboundResource]),
+        ),
+        // The policy does not declare `load`, so it may return an object that was changed.
+        (
+            "for (const c of cs) {const t = load(c); requirePublisher(user, t); publish(t);}",
+            TaskState::Unknown(vec![UnboundResource]),
+        ),
+    ]);
 }
 
 #[test]
@@ -223,11 +281,21 @@ fn loop_const_read_before_declaration() {
 
 #[test]
 fn outer_binding_unchanged_after_loop() {
-    check(
-        "const target = doc; requirePublisher(user, doc); for (const c of cs) {const other = target;} publish(target);",
-        PROOF,
-        committed,
-    );
+    check_rows(&[
+        (
+            "const row = loadDoc(cond); const target = row; for (const c of cs) {const other = target;} requirePublisher(user, row); publish(target);",
+            PROOF,
+        ),
+        (
+            "const row = loadDoc(cond); const target = row; for (const c of cs) {const other = target;} publish(target);",
+            MISSING,
+        ),
+        // The loop between the check and the write runs code of the iterator.
+        (
+            "const row = loadDoc(cond); const target = row; requirePublisher(user, row); for (const c of cs) {const other = target;} publish(target);",
+            TaskState::Unknown(vec![MayMutation]),
+        ),
+    ]);
 }
 
 #[test]
@@ -248,16 +316,28 @@ fn loop_const_copy_does_not_carry_a_later_guard() {
 
 #[test]
 fn initialized_let_is_rebound_in_the_loop_body() {
-    check(
-        "requirePublisher(user, doc); for (const c of cs) { let target = doc; publish(target); }",
-        PROOF,
-        committed,
-    );
-    check(
-        "requirePublisher(user, doc); for (const c of cs) { let target = doc; target = c; publish(target); }",
-        TaskState::Unknown(vec![UnsupportedConstruct]),
-        committed,
-    );
+    check_rows(&[
+        (
+            "for (const c of cs) { const row = loadDoc(c); requirePublisher(user, row); let target = row; publish(target); }",
+            PROOF,
+        ),
+        (
+            "for (const c of cs) { const row = loadDoc(c); let target = row; publish(target); }",
+            MISSING,
+        ),
+        (
+            "for (const c of cs) { const row = loadDoc(c); requirePublisher(user, row); let target = row; target = c; publish(target); }",
+            TaskState::Unknown(vec![UnsupportedConstruct]),
+        ),
+        (
+            "const row = loadDoc(cond); requirePublisher(user, row); for (const c of cs) { let target = row; publish(target); }",
+            TaskState::Unknown(vec![MayMutation]),
+        ),
+        (
+            "requirePublisher(user, doc); for (const c of cs) { let target = doc; target = c; publish(target); }",
+            TaskState::Unknown(vec![UnsupportedConstruct]),
+        ),
+    ]);
 }
 
 #[test]

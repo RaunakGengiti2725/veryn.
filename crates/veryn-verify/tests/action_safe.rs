@@ -3,9 +3,10 @@
 //! needs a different declared action. Such an obligation is
 //! Unknown([GuardActionMismatch]) at the guard call, never
 //! EstablishedUnderModel. A matching literal, a literal that is not a
-//! declared action and a variable action keep today's behavior.
+//! declared action is unchanged. A variable action is a mismatch too,
+//! because the analysis cannot tell which action it names.
 use veryn_core::{
-    evidence::UnknownCause::{GuardActionMismatch, OpaqueCall},
+    evidence::UnknownCause::{GuardActionMismatch, MayMutation, OpaqueCall, UnboundResource},
     id::RepoPath,
     report::Finding,
     snapshot::{FileEntry, Language, PolicySource, Snapshot},
@@ -38,7 +39,11 @@ callee = { import = "./models", name = "share" }
 action = "share"
 resource = "arg:0"
 
-{UPDATE_SINK}"#;
+{UPDATE_SINK}
+[[loader]]
+callee = { import = "./models", name = "loadDoc" }
+returns_row = { table = "docs", key_arg = 0 }
+"#;
 
 const UPDATE_IMPLIED: &str =
     "\n[[implies]]\nfrom = \"Can(p, r)\"\nto = \"Allowed(p, 'update', r)\"\n";
@@ -66,7 +71,7 @@ fn findings_with(policy: &str, g: Option<Grammar>, module: &str, body: &str) -> 
         Some(Grammar::Python) => (
             "a.py",
             format!(
-                "from policies import authorize\nfrom models import share, update\n{module}def run(user, doc, flag):\n    {}\n",
+                "from policies import authorize\nfrom models import share, update, loadDoc\n{module}async def run(user, doc, flag):\n    {}\n",
                 body.replace('\n', "\n    ")
             ),
             policy
@@ -78,7 +83,7 @@ fn findings_with(policy: &str, g: Option<Grammar>, module: &str, body: &str) -> 
         _ => (
             "a.ts",
             format!(
-                "import {{ authorize }} from \"./policies\";\nimport {{ share, update }} from \"./models\";\n{module}export async function run(user, doc, flag) {{\n  {}\n}}\n",
+                "import {{ authorize }} from \"./policies\";\nimport {{ share, update, loadDoc }} from \"./models\";\n{module}export async function run(user, doc, flag) {{\n  {}\n}}\n",
                 body.replace('\n', "\n  ")
             ),
             policy.to_owned(),
@@ -149,6 +154,11 @@ fn taints(finding: &Finding) -> Vec<String> {
         .collect()
 }
 
+/// The rows that prove check a loaded row. An object of the caller that goes
+/// to an explicit sink is Unknown with `UnboundResource`, whatever the action.
+const LOADED: &str = "const row = await loadDoc(flag);\n";
+const LOADED_PY: &str = "row = await loadDoc(flag)\n";
+
 fn at(location: &str) -> Vec<String> {
     vec![format!("GuardActionMismatch@{location}")]
 }
@@ -168,21 +178,40 @@ fn action_safe_mismatch_is_unknown_py() {
 
 #[test]
 fn action_safe_match_unchanged() {
-    let body = "authorize(user, \"share\", doc);\nshare(doc);";
-    assert_eq!(single(None, "", body), (PROOF, vec![]));
+    let body = |action: &str| format!("{LOADED}authorize(user, \"{action}\", row);\nshare(row);");
+    assert_eq!(single(None, "", &body("share")), (PROOF, vec![]));
+    assert_eq!(
+        single(None, "", &body("update")),
+        (mismatch(), at("a.ts:5:3"))
+    );
+    // The same call for an object of the caller names the right action, but
+    // nothing says where the object comes from.
+    let given = "authorize(user, \"share\", doc);\nshare(doc);";
+    let unbound = TaskState::Unknown(vec![UnboundResource]);
+    assert_eq!(single(None, "", given), (unbound, vec![]));
 }
 
 #[test]
 fn action_safe_match_unchanged_py() {
-    let body = "authorize(user, \"share\", doc)\nshare(doc)";
-    assert_eq!(single(Some(Grammar::Python), "", body), (PROOF, vec![]));
+    let g = Some(Grammar::Python);
+    let body = |action: &str| format!("{LOADED_PY}authorize(user, \"{action}\", row)\nshare(row)");
+    assert_eq!(single(g, "", &body("share")), (PROOF, vec![]));
+    let TaskState::Unknown(causes) = single(g, "", &body("update")).0 else {
+        panic!("the wrong action is not Unknown");
+    };
+    assert!(causes.contains(&GuardActionMismatch), "{causes:?}");
+    let given = "authorize(user, \"share\", doc)\nshare(doc)";
+    let unbound = TaskState::Unknown(vec![UnboundResource]);
+    assert_eq!(single(g, "", given), (unbound, vec![]));
 }
 
 #[test]
-fn action_safe_variable_unchanged() {
-    // Documented gap: a variable action is not a carried action.
+fn action_safe_variable_is_unknown() {
+    // The variable may name any action, also with a row that would prove.
     let body = "authorize(user, flag, doc);\nshare(doc);";
-    assert_eq!(single(None, "", body), (PROOF, vec![]));
+    assert_eq!(single(None, "", body), (mismatch(), at("a.ts:4:3")));
+    let body = format!("{LOADED}authorize(user, flag, row);\nshare(row);");
+    assert_eq!(single(None, "", &body), (mismatch(), at("a.ts:5:3")));
 }
 
 #[test]
@@ -208,15 +237,16 @@ fn action_safe_helper_mismatch_is_unknown() {
 }
 
 #[test]
-fn action_safe_helper_match_unchanged() {
+fn action_safe_helper_match_is_no_mismatch() {
     // With one implied action a matching literal withholds nothing, so the
-    // helper summary proves as before.
+    // helper is no action mismatch. A check in a helper is still no proof:
+    // the call of the helper may change the object after the check.
     let module = "def check(u, d):\n    authorize(u, \"share\", d)\n\n";
     let body = "check(user, doc)\nshare(doc)";
     let one = POLICY.replace(UPDATE_IMPLIED, "");
     assert_eq!(
         single_with(&one, Some(Grammar::Python), module, body),
-        (PROOF, vec![])
+        (TaskState::Unknown(vec![MayMutation]), vec![])
     );
 }
 
@@ -258,8 +288,8 @@ fn action_safe_conflicting_literals_fail_closed() {
 fn action_safe_matching_sink_still_proves() {
     // The withheld permission is only the other action: the update sink
     // after an "update" guard still proves.
-    let body = "authorize(user, \"update\", doc);\nupdate(doc);";
-    assert_eq!(single(None, "", body), (PROOF, vec![]));
+    let body = format!("{LOADED}authorize(user, \"update\", row);\nupdate(row);");
+    assert_eq!(single(None, "", &body), (PROOF, vec![]));
 }
 
 /// The exact action-dropping probe policy: only "share" is declared.
@@ -278,21 +308,25 @@ fn with_role_guard() -> String {
 fn action_safe_non_action_literal_unchanged() {
     // A principal-only guard carries only declared actions, and "admin"
     // is none: the role literal changes nothing.
-    let body = "requireRole(user, \"admin\");\nauthorize(user, \"share\", doc);\nshare(doc);";
+    let body = format!(
+        "{LOADED}requireRole(user, \"admin\");\nauthorize(user, \"share\", row);\nshare(row);"
+    );
     let module = "import { requireRole } from \"./policies\";\n";
     assert_eq!(
-        single_with(&with_role_guard(), None, module, body),
+        single_with(&with_role_guard(), None, module, &body),
         (PROOF, vec![])
     );
 }
 
 #[test]
 fn action_safe_non_action_literal_unchanged_py() {
-    let body = "require_role(user, \"admin\")\nauthorize(user, \"share\", doc)\nshare(doc)";
+    let body = format!(
+        "{LOADED_PY}require_role(user, \"admin\")\nauthorize(user, \"share\", row)\nshare(row)"
+    );
     let module = "from policies import require_role\n";
     let policy = with_role_guard().replace("requireRole", "require_role");
     assert_eq!(
-        single_with(&policy, Some(Grammar::Python), module, body),
+        single_with(&policy, Some(Grammar::Python), module, &body),
         (PROOF, vec![])
     );
 }

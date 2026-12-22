@@ -100,6 +100,7 @@ pub fn report(
         _ => {
             let functions: Vec<_> = input.functions.values().filter_map(|f| f.ir).collect();
             let mut summaries = interproc::summary::inert_only(&functions);
+            interproc::summary::set_load_facts(&mut summaries, &functions, policy);
             if starts_at_call(grammar) {
                 let keys = functions.iter().map(|function| function.key().clone());
                 summaries.set_starts_at_call(keys.collect());

@@ -17,8 +17,10 @@ use veryn_verify::{bind::shared, cold, policy};
 mod fixed_version;
 use fixed_version::fixed_version;
 
-const TS: &str = "import { requirePublisher } from \"./auth\";\nimport { publish } from \"./store\";\nexport function straight(user,doc){\n  requirePublisher(user,doc);\n  publish(doc);\n}\n";
-const PY: &str = "from docflow.auth import require_publisher\nfrom docflow.store import publish\ndef straight(user, doc):\n    require_publisher(user, doc)\n    publish(doc)\n";
+// The row is loaded, on the line of the header, so that every row here differs from a proof
+// only by the gap that it is about.
+const TS: &str = "import { requirePublisher } from \"./auth\";\nimport { load, publish } from \"./store\";\nexport async function straight(user,id){ const doc = await load(id);\n  requirePublisher(user,doc);\n  publish(doc);\n}\n";
+const PY: &str = "from docflow.auth import require_publisher\nfrom docflow.store import load, publish\nasync def straight(user, id):\n    doc = await load(id)\n    require_publisher(user, doc)\n    publish(doc)\n";
 const MODULE: &str = "<module>";
 const ENTRY: &str = "straight";
 const PROVED: TaskState = TaskState::Resolved(ResolvedClass::EstablishedUnderModel);
@@ -61,6 +63,9 @@ establishes = {{ pred = "CanPublish", args = ["arg:0", "arg:1"] }}
 [[implies]]
 from = "CanPublish(p,r)"
 to = "Allowed(p,'publish',r)"
+[[loader]]
+callee = {{ import = "{store}", name = "load" }}
+returns_row = {{ table = "docs", key_arg = 0 }}
 [[sink]]
 callee = {{ import = "{store}", name = "publish" }}
 action = "publish"
@@ -161,13 +166,13 @@ fn export_gap_python_branch_assignment_names_its_cause() {
     // SH-TAINT B: a conditional assignment inside `g` is a gap owned by
     // `g` (reach Owner), so its record names `g`, the export table stays
     // complete and `straight` proves (formerly `<module>` and Unknown).
-    let first = ("g", Construct, 8, 9);
+    let first = ("g", Construct, 9, 9);
     check(&run(Python, &source), &[(ENTRY, PROVED)], &[first]);
     check(
         &run(Python, &format!("{source}    else:\n        target = b\n")),
         &[(ENTRY, PROVED)],
         // Rule 5 stops `g` at its first gap, so the second arm's assignment
-        // (10:9) is not reported separately.
+        // (11:9) is not reported separately.
         &[first],
     );
 }
@@ -192,7 +197,7 @@ fn export_gap_computed_call_names_its_cause() {
             format!(
                 "{PY}def g(user,doc,checks,kind):\n    checks[kind](user,doc)\n    publish(doc)\n"
             ),
-            7,
+            8,
             5,
             vec![],
         ),
@@ -217,7 +222,7 @@ fn export_gap_computed_call_names_its_cause() {
             (MODULE, Construct, 8, 1),
             (MODULE, Construct, 8, 7),
             (MODULE, Construct, 8, 19),
-            (ENTRY, Construct, 5, 3),
+            (ENTRY, Construct, 3, 60),
         ],
     );
 }
@@ -226,7 +231,7 @@ fn export_gap_computed_call_names_its_cause() {
 fn export_gap_written_export_never_proves() {
     for (g, source, base, line) in [
         (Typescript, format!("{TS}straight = other;\n"), TS_BASE, 7),
-        (Python, format!("{PY}straight = other\n"), PY_MODULE, 6),
+        (Python, format!("{PY}straight = other\n"), PY_MODULE, 7),
     ] {
         let report = run(g, &source);
         for f in &report.obligations {
@@ -248,17 +253,21 @@ fn export_gap_dynamic_namespace_names_its_cause() {
     check(
         &run(Typescript, &format!("{TS}module.exports.x = 1;\n")),
         &[(ENTRY, unknown(Construct))],
-        &[TS_BASE, (ENTRY, Construct, 4, 3), (MODULE, Construct, 7, 1)],
+        &[
+            TS_BASE,
+            (ENTRY, Construct, 3, 60),
+            (MODULE, Construct, 7, 1),
+        ],
     );
     check(
         &run(Python, &format!("{PY}globals()[\"x\"] = 1\n")),
         &[(ENTRY, unknown(Construct))],
         &[
             PY_MODULE,
-            (ENTRY, Construct, 4, 5),
-            (MODULE, Construct, 6, 1),
-            (MODULE, Construct, 6, 10),
-            (MODULE, Construct, 6, 14),
+            (ENTRY, Construct, 4, 17),
+            (MODULE, Construct, 7, 1),
+            (MODULE, Construct, 7, 10),
+            (MODULE, Construct, 7, 14),
         ],
     );
 }
@@ -275,15 +284,15 @@ fn export_gap_dynamic_only_names_its_cause() {
         &[(ENTRY, TaskState::Unknown(vec![Construct, Resolution]))],
         &[
             PY_MODULE,
-            (ENTRY, Construct, 4, 5),
-            (MODULE, Resolution, 6, 1),
+            (ENTRY, Construct, 4, 17),
+            (MODULE, Resolution, 7, 1),
         ],
     );
 }
 
 #[test]
 fn export_gap_alias_and_forward() {
-    let base = TS.replace("export function straight", "function a");
+    let base = TS.replace("export async function straight", "async function a");
     check(
         &run(
             Typescript,
@@ -303,7 +312,7 @@ fn export_gap_alias_and_forward() {
     check(
         &run(Python, &format!("{PY}straight = other\n")),
         &[(ENTRY, unknown(Resolution))],
-        &[PY_MODULE, (MODULE, Resolution, 6, 1)],
+        &[PY_MODULE, (MODULE, Resolution, 7, 1)],
     );
 }
 
@@ -348,7 +357,7 @@ fn export_gap_controls_prove() {
             records,
         );
     }
-    let base = TS.replace("export function straight", "function a");
+    let base = TS.replace("export async function straight", "async function a");
     for blank in ["", "\n"] {
         check(
             &run(
@@ -364,7 +373,7 @@ fn export_gap_controls_prove() {
 #[test]
 fn export_gap_beside_valid_role_keeps_its_verdict() {
     use veryn_core::canon::to_compact_string;
-    let base = TS.replace("export function straight", "function a");
+    let base = TS.replace("export async function straight", "async function a");
     for (grammar, source, record, line, pins) in [
         (
             Typescript,
@@ -373,12 +382,12 @@ fn export_gap_beside_valid_role_keeps_its_verdict() {
             8,
             [
                 (
-                    "b3:0a39d5e309b9ad7d2ff502dada29da865a699f8bc6792a3ea2aa1f4c342c9adc",
-                    "51ec3843d00f29d438160eaa1d41e29f83c5aea9df7a158ebed6bd7454101c4c",
+                    "b3:008ef6b1f1baf0080fe3169c0747fba407bdf0492d05ccfa78bf76407549b7c8",
+                    "32ba66a14fe333a4871ef5c5dc8af601038db97129370d8ccf3a4476ac730c6b",
                 ),
                 (
-                    "b3:93e2765dfa4910bfaa13a15eaad46c5bd534fcb204d0f5b0b3af04e9a9595c88",
-                    "0061c3cc2c2545e2d5b9a07fa971fda23b17d8437f8b0b007b7edbe7cdbfc371",
+                    "b3:4db27a26aa093f8b84dd71f7bd5e550599fc037125c096cc2df9f29c882aa712",
+                    "90077ffdb679c204825a26ad09f2df9746478bed9d25f7004bc7ffbb06bfe744",
                 ),
             ],
         ),
@@ -386,15 +395,15 @@ fn export_gap_beside_valid_role_keeps_its_verdict() {
             Python,
             format!("{}a = other\n", PY.replace("straight", "a")),
             PY_MODULE,
-            6,
+            7,
             [
                 (
-                    "b3:afe1cf78a006b686e0175788fa0c017bb3ad8b211fe55caefd155e8170b7d2b3",
-                    "cac2864387d2bb726edf8c21b2e8a7b09c7502d7dda73d0af0fe0db63d4a2674",
+                    "b3:268857e8319fbf61bc0d74fbd6ae2c7ef1783e54265cc529b487d986b5011121",
+                    "bf950e86d6b798943a9290d0bdff97daeb3ef670f76c90f4e7868cdce08f165b",
                 ),
                 (
-                    "b3:766e2cecf0ac41d64537c0be387f0e70936224a457227e178ad3f65f11d180da",
-                    "9575812486b19849996c7e3c5f649ecd8de06e840c782ddcf8ac7b73d937d404",
+                    "b3:abd313a1c6608d83dd3c2f775630b7ad6d2079bc9a7a479d4837d4730a9e34a5",
+                    "55a5cce10020c99771613697f30582942ae531d943f8d60854792c4d0ab05f46",
                 ),
             ],
         ),

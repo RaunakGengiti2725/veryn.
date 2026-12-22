@@ -25,13 +25,17 @@ establishes = { pred = "Admin", args = ["arg:0", "arg:1"] }
 [[implies]]
 from = "Admin(p,r)"
 to = "Allowed(p,'update',r)"
+[[loader]]
+callee = { import = "./rows", name = "row" }
+returns_row = { table = "t", key_arg = 0 }
 "#;
 const SINK: &str = r#"[[sink]]
 callee = { import = "./db", name = "save" }
 action = "update"
 resource = "arg:0"
 "#;
-const IMPORTS: &str = "import {admin} from './auth'; import {save} from './db';\n";
+const IMPORTS: &str =
+    "import {admin} from './auth'; import {save} from './db'; import {row} from './rows';\n";
 const PROOF: TaskState = TaskState::Resolved(ResolvedClass::EstablishedUnderModel);
 const MISS: TaskState = TaskState::Resolved(ResolvedClass::StaticCandidate);
 
@@ -57,8 +61,18 @@ fn analyze(policy: &str, ts: &str) -> Report {
     result
 }
 
+/// `ws` and `other` are rows of a declared loader. An object of the caller proves nothing,
+/// so the wrong bodies load their rows too and are wrong for their own reason only. `ws` is
+/// loaded last: a call between the load and the check costs the proof.
 fn run(body: &str, role: &str) -> Finding {
-    let source = format!("{IMPORTS}export function run(user, ws, other, flag) {{\n{body}\n}}");
+    let word = if body.contains("var ws") {
+        "var"
+    } else {
+        "let"
+    };
+    let source = format!(
+        "{IMPORTS}export async function run(user, key, second, flag) {{ {word} other = await row(second), ws = await row(key);\n{body}\n}}"
+    );
     let text = format!("{HEADER}{}", SINK.replace("arg:0", role));
     one(&text, &source)
 }
@@ -76,6 +90,11 @@ fn evidence(f: &Finding) -> &EvidenceBody {
 
 fn unknown(f: &Finding, cause: Cause) {
     unknown_causes(f, vec![cause]);
+}
+
+/// Unknown code, or any call, stands between the check and the write.
+fn between() -> TaskState {
+    TaskState::Unknown(vec![Cause::MayMutation])
 }
 
 fn unknown_causes(f: &Finding, causes: Vec<Cause>) {
@@ -190,12 +209,8 @@ fn projection_tracks_writes_joins_and_clobbers() {
             &format!("const old = ws.id; {edit}; admin(user, ws.id); save(ws)"),
             "arg:0.id",
         );
-        // Only a key that was certainly written is known at the check.
-        if edit == "ws.id = flag" {
-            assert_eq!(fresh.task.state, PROOF, "{edit}");
-        } else {
-            unknown(&fresh, Cause::ContextUnsupported);
-        }
+        // The price: a loaded row that was changed is no longer the row of the table.
+        unknown(&fresh, Cause::MayMutation);
         assert_ne!(
             fresh.task.requirement.resource.as_deref(),
             Some("ws#0.id@0")
@@ -208,7 +223,27 @@ fn projection_tracks_writes_joins_and_clobbers() {
         "admin(user, ws.id); ws.name = flag; admin(user, ws.id); save(ws)",
         "arg:0.id",
     );
-    unknown(&checked_again, Cause::ContextUnsupported);
+    unknown(&checked_again, Cause::MayMutation);
+    // An object inside the row can be checked again after a write. The old key, and a check
+    // before the write, do not cover it.
+    for (edit, state) in [
+        ("ws.row.id = flag", PROOF),
+        ("if(flag) ws.row.id = other", PROOF),
+        ("ws.row.name = flag", PROOF),
+        (
+            "touch(ws.row)",
+            TaskState::Unknown(vec![Cause::ContextUnsupported]),
+        ),
+    ] {
+        let fresh = format!("{edit}; admin(user, ws.row.id); save(ws.row)");
+        assert_eq!(run(&fresh, "arg:0.id").task.state, state, "{fresh}");
+        let early = format!("admin(user, ws.row.id); {edit}; save(ws.row)");
+        assert_ne!(run(&early, "arg:0.id").task.state, PROOF, "{early}");
+        if edit != "ws.row.name = flag" {
+            let old = format!("const old = ws.row.id; {edit}; admin(user, old); save(ws.row)");
+            assert_ne!(run(&old, "arg:0.id").task.state, PROOF, "{old}");
+        }
+    }
     let unrelated = run("admin(user, ws.id); save(ws); ws.name = flag", "arg:0.id");
     assert_eq!(
         unrelated.task.requirement.resource.as_deref(),
@@ -229,14 +264,28 @@ establishes={{ pred="Equal",args=["arg:0","arg:1"] }}
     );
     for args in ["ws,other", "other,ws"] {
         let source = format!(
-            "{IMPORTS}import {{equal}} from './auth'; export function run(user, ws, other) {{ admin(user,ws); equal({args}); save(other) }}"
+            "{IMPORTS}import {{equal}} from './auth'; export async function run(user, key, second) {{ const ws = await row(key), other = await row(second); admin(user,ws); equal({args}); save(other) }}"
         );
-        let finding = one(&text, &source);
-        assert_eq!(finding.task.state, PROOF);
-        assert_eq!(
-            finding.task.requirement.candidates,
-            ["ws#0".into(), "other#0".into()].into()
+        // The price: a later guard call ends what an earlier one established, so a permission
+        // that needs two guard calls is not established, in either order.
+        unknown(&one(&text, &source), Cause::MayMutation);
+        let swapped = source.replace(
+            &format!("admin(user,ws); equal({args});"),
+            &format!("equal({args}); admin(user,ws);"),
         );
+        assert_ne!(swapped, source);
+        unknown(&one(&text, &swapped), Cause::MayMutation);
+        // The way out: the check of the written row comes last. Without it, and with the check
+        // of the other row alone, the write is a candidate.
+        let last = source.replace(
+            &format!("admin(user,ws); equal({args});"),
+            &format!("equal({args}); admin(user,other);"),
+        );
+        assert_eq!(one(&text, &last).task.state, PROOF);
+        let only_equal = last.replace("admin(user,other);", "");
+        assert_eq!(one(&text, &only_equal).task.state, MISS);
+        let only_admin = source.replace(&format!("equal({args});"), "");
+        assert_eq!(one(&text, &only_admin).task.state, MISS);
         let indirect = source.replace("save(other)", "equal(user,other); save(user)");
         assert_eq!(one(&text, &indirect).task.state, MISS);
         let killed = source.replace("save(other)", "other.id = user; save(other)");
@@ -298,7 +347,7 @@ fn wrong_resource_preserves_origins_and_witness() {
 #[test]
 fn export_runtime_binding_and_symbol_controls() {
     let policy = format!("{HEADER}{SINK}");
-    let f = "function run(u,w){admin(u,w);save(w)}";
+    let f = "async function run(u,k){const w=await row(k);admin(u,w);save(w)}";
     for (prefix, suffix, expected) in [
         ("export ", "", PROOF),
         (
@@ -331,8 +380,9 @@ fn export_runtime_binding_and_symbol_controls() {
             PROOF
         );
     }
-    let alias =
-        format!("{IMPORTS}function local(u,w){{admin(u,w);save(w)}} export {{local as run}}");
+    let alias = format!(
+        "{IMPORTS}async function local(u,k){{const w=await row(k);admin(u,w);save(w)}} export {{local as run}}"
+    );
     assert_eq!(one(&policy, &alias).task.state, PROOF);
     unknown(
         &one(&policy, &alias.replace("as run", "as alt")),
@@ -345,8 +395,17 @@ fn export_runtime_binding_and_symbol_controls() {
         ),
         Cause::ContextUnsupported,
     );
-    let inner = format!("{IMPORTS}export function run(u,w){{admin(u,w); save(w); {f} }}");
+    let inner = format!(
+        "{IMPORTS}export async function run(u,k){{const w=await row(k);admin(u,w); save(w); {f} }}"
+    );
+    // The price: a nested function declaration that loads a row itself costs the proof here.
     let result = analyze(&policy, &inner);
+    assert_eq!(result.obligations.len(), 2);
+    unknown(&result.obligations[0], Cause::UnboundResource);
+    unknown(&result.obligations[1], Cause::InterproceduralNotSupported);
+    let plain = inner.replace(f, "function run(u,w){admin(u,w);save(w)}");
+    assert_ne!(plain, inner);
+    let result = analyze(&policy, &plain);
     assert_eq!(result.obligations.len(), 2);
     assert_eq!(result.obligations[0].task.state, PROOF);
     unknown(&result.obligations[1], Cause::InterproceduralNotSupported);
@@ -354,7 +413,9 @@ fn export_runtime_binding_and_symbol_controls() {
 
 #[test]
 fn export_and_symbol_overlap_coalesces_or_fails_closed() {
-    let ts = format!("{IMPORTS}function f(u,w) {{admin(u,w);save(w)}} export {{f as run}}");
+    let ts = format!(
+        "{IMPORTS}async function f(u,k) {{const w=await row(k);admin(u,w);save(w)}} export {{f as run}}"
+    );
     let policy = format!(
         "{HEADER}{SINK}[[entrypoint]]\nmatch={{file='a.ts',symbol='f'}}\nprincipal='param:0'\n"
     );
@@ -367,8 +428,9 @@ fn export_and_symbol_overlap_coalesces_or_fails_closed() {
         &one(&format!("{policy}context=['region']"), &ts),
         Cause::ContextUnsupported,
     );
-    let alias =
-        format!("{IMPORTS}function f(u,w){{admin(u,w);save(w)}} export {{f as run, f as alt}}");
+    let alias = format!(
+        "{IMPORTS}async function f(u,k){{const w=await row(k);admin(u,w);save(w)}} export {{f as run, f as alt}}"
+    );
     let policy = policy.replace("symbol='f'", "export='alt'");
     assert_eq!(one(&policy, &alias).task.state, PROOF);
     unknown(
@@ -383,8 +445,9 @@ fn keep_every_site_before_and_after_unknown_control() {
         ("try {} catch {} finally {}", Cause::UnsupportedConstruct),
         ("eval('')", Cause::DynamicCall),
     ] {
-        let source =
-            format!("{IMPORTS}export function run(u,w){{\nadmin(u,w); save(w);\n{gap};\nsave(w)}}");
+        let source = format!(
+            "{IMPORTS}export async function run(u,k){{const w=await row(k);\nadmin(u,w); save(w);\n{gap};\nsave(w)}}"
+        );
         let r = analyze(&format!("{HEADER}{SINK}"), &source);
         assert_eq!(r.obligations.len(), 2);
         assert_eq!(r.functions.len(), 1);
@@ -446,11 +509,11 @@ fn identity_uses_import_and_full_path_even_for_aliases() {
     ] {
         assert!(analyze(&p, source).obligations.is_empty(), "{source}");
     }
-    let ts = "import {save as write} from './db';import {admin as ok} from './auth';export function run(u,w){ok(u,w);write(w)}";
+    let ts = "import {save as write} from './db';import {admin as ok} from './auth';import {row} from './rows';export async function run(u,k){const w=await row(k);ok(u,w);write(w)}";
     assert_eq!(one(&p, ts).task.state, PROOF);
     assert_ne!(one(&p, &ts.replace("./auth", "./other")).task.state, PROOF);
     let p = p.replace("name = \"save\"", "name = \"db\",method='save'");
-    let source = "import {db} from './db';import {admin} from './auth';export function run(u,w){admin(u,w);db.save(w)}";
+    let source = "import {db} from './db';import {admin} from './auth';import {row} from './rows';export async function run(u,k){const w=await row(k);admin(u,w);db.save(w)}";
     assert_eq!(one(&p, source).task.state, PROOF);
     unknown(
         &one(&p, &source.replace("db.save", "db['save']")),
@@ -548,12 +611,18 @@ action_for = {{ UPDATE="update" }}
         assert_eq!(evidence(explicit).path_witness, evidence(save).path_witness);
         r.obligations.into_iter().nth(1).unwrap()
     };
-    let positive = check(&ts);
+    // An explicit sink does not say of which table its value is a key, so a check of the load
+    // key does not reach `row.id` here. A statement does say it, see the tests of `bind`.
+    unknown(&check(&ts), Cause::UnboundResource);
+    let positive = check(&ts.replace("admin(u,id)", "admin(u,row.id)"));
     assert_eq!(positive.task.state, PROOF);
-    assert!(positive.task.requirement.candidates.contains("id#0"));
+    assert!(positive.task.requirement.candidates.contains("row#0.id@0"));
     let item = evidence(&positive);
     assert_eq!(item.fact_origins.len(), 1);
-    assert_eq!(item.fact_origins.first().unwrap().fact, "Admin(u#0,id#0)");
+    assert_eq!(
+        item.fact_origins.first().unwrap().fact,
+        "Admin(u#0,row#0.id@0)"
+    );
     assert!(item.path_witness.is_none());
 
     for (source, guarded) in [
@@ -738,22 +807,51 @@ fn projected_aliases_invalidate_symmetrically_without_creating_proofs() {
                         }
                         let given = selection == "other" && !reguard && effect.contains("touch");
                         if given {
-                            unknown(&result, Cause::OpaqueCall);
-                            // A local object is nothing the caller can reach.
-                            let local = format!(
-                                "const p={{row:{{info:{{}}}}}}; admin(user,ws.{path}); {} save(ws.{path})",
-                                effect.replace("obj", &format!("p.{path}"))
-                            );
-                            assert_eq!(run(&local, "arg:0").task.state, PROOF, "{local}");
+                            unknown(&result, Cause::MayMutation);
+                            // The price: a call costs the proof between the check and the
+                            // write, also if it is given a local object only.
+                            let local = "const p={row:{info:{}}};";
+                            let gift = effect.replace("obj", &format!("p.{path}"));
+                            let check = format!("admin(user,ws.{path}.id);");
+                            let write = format!("save(ws.{path})");
+                            for (code, state) in [
+                                (format!("{local} {check} {gift} {write}"), between()),
+                                (format!("{local} {gift} {check} {write}"), PROOF),
+                                (format!("{local} {check} {write}; {gift}"), PROOF),
+                                (format!("{local} {gift} {write}"), MISS),
+                            ] {
+                                assert_eq!(run(&code, "arg:0.id").task.state, state, "{code}");
+                            }
                             continue;
                         }
-                        // Under a merged name the change may be one of the checked object, also
-                        // for the second check. Behind the write it costs nothing.
+                        // An object inside a row is known by its key only, so the role
+                        // `arg:0` has no resource. Under a merged name the change may be one
+                        // of the checked object, also for the second check. The write through
+                        // `ws` is seen when the second check reads `p` again. Behind the
+                        // write a change costs nothing.
                         if reguard {
-                            unknown(&result, Cause::ContextUnsupported);
                             let late =
                                 format!("const p={selection}; {call} save({access}); {change}");
+                            if role == "arg:0" {
+                                unknown(&result, Cause::UnboundResource);
+                                unknown(&run(&late, role), Cause::UnboundResource);
+                                continue;
+                            }
                             assert_eq!(run(&late, role).task.state, PROOF, "{role} {late}");
+                            if guarded == "p" && effect == "obj.id=other;" {
+                                assert_eq!(result.task.state, PROOF, "{code}");
+                                // No second check, and the change after the last check.
+                                for wrong in [
+                                    format!("const p={selection}; {call} {change} save({access})"),
+                                    format!(
+                                        "const p={selection}; {call} {change} {call} {change} save({access})"
+                                    ),
+                                ] {
+                                    assert_eq!(run(&wrong, role).task.state, MISS, "{wrong}");
+                                }
+                            } else {
+                                unknown(&result, Cause::ContextUnsupported);
+                            }
                             continue;
                         }
                         assert_eq!(result.task.state == PROOF, expected, "{role} {code}");
@@ -782,17 +880,31 @@ fn projected_aliases_survive_a_join_but_do_not_cross_siblings() {
     // a projection of another parameter may change the guarded one.
     for op in ["touch(other.row)", "touch(p.different)"] {
         let code = format!("const p=flag ? ws : other; admin(user,ws.row.id); {op}; save(ws.row)");
-        unknown(&run(&code, "arg:0.id"), Cause::OpaqueCall);
+        unknown(&run(&code, "arg:0.id"), Cause::MayMutation);
     }
-    // A call on a projection of a local object does not clobber a projection
-    // that never escaped.
+    // A call on a projection of a local object costs the proof between the check and the
+    // write only.
     for setup in [
         "const p=flag ? ws : other; const o={row:{}}",
         "const o={row:{}}; const p=o",
     ] {
         for op in ["touch(o.row)", "touch({row:1})"] {
-            let code = format!("{setup}; admin(user,ws.row.id); {op}; save(ws.row)");
-            assert_eq!(run(&code, "arg:0.id").task.state, PROOF, "{code}");
+            for (code, state) in [
+                (
+                    format!("{setup}; admin(user,ws.row.id); {op}; save(ws.row)"),
+                    between(),
+                ),
+                (
+                    format!("{setup}; {op}; admin(user,ws.row.id); save(ws.row)"),
+                    PROOF,
+                ),
+                (
+                    format!("{setup}; {op}; admin(user,other.row.id); save(ws.row)"),
+                    MISS,
+                ),
+            ] {
+                assert_eq!(run(&code, "arg:0.id").task.state, state, "{code}");
+            }
         }
     }
     // D724: a direct field write through a heap-read projection may reach
@@ -816,8 +928,20 @@ fn changing_the_epoch_does_not_prove_that_a_saved_row_is_distinct() {
                 let code = format!("{prefix} save({guarded})");
                 assert_ne!(run(&code, "arg:0.id").task.state, PROOF, "{code}");
                 let fresh = format!("{prefix} {guard} save({guarded})");
-                // The second check is about an object that may have been changed.
-                unknown(&run(&fresh, "arg:0.id"), Cause::ContextUnsupported);
+                let again = run(&fresh, "arg:0.id");
+                if guarded == "saved" {
+                    // The price: `saved` was read before the row may have changed.
+                    unknown(&again, Cause::MayMutation);
+                } else if change.starts_with("if") && effect.starts_with("saved.id") {
+                    // The second check reads `ws.row.id` again and nothing follows it.
+                    assert_eq!(again.task.state, PROOF, "{fresh}");
+                    let after = format!("{prefix} {guard} {effect} save({guarded})");
+                    assert_eq!(run(&after, "arg:0.id").task.state, MISS, "{after}");
+                    assert_eq!(run(&code, "arg:0.id").task.state, MISS, "{code}");
+                } else {
+                    // The second check is about an object that may have been changed.
+                    unknown(&again, Cause::ContextUnsupported);
+                }
                 let late =
                     format!("const saved=ws.row; {guard} save({guarded}); {change} {effect}");
                 assert_eq!(run(&late, "arg:0.id").task.state, PROOF, "{late}");
@@ -906,15 +1030,26 @@ fn optional_call_retains_both_neighbors_and_their_locations() {
 #[test]
 fn protected_empty_catch_keeps_both_saves() {
     let gap = "try {} catch {}";
-    let source =
-        format!("{IMPORTS}export function run(u,w){{\nadmin(u,w); save(w);\n{gap};\nsave(w)}}");
-    let r = analyze(&format!("{HEADER}{SINK}"), &source);
+    let source = format!(
+        "{IMPORTS}export async function run(u,k){{const w=await row(k);\nadmin(u,w); save(w);\n{gap};\nconst z=await row(k); admin(u,z); save(z)}}"
+    );
+    let policy = format!("{HEADER}{SINK}");
+    // The price: the first save is a call that was given the row, so a second save of the same
+    // row is Unknown. A new load without a check is a candidate.
+    let again = source.replace("const z=await row(k); admin(u,z); save(z)", "save(w)");
+    assert_eq!(
+        analyze(&policy, &again).obligations[1].task.state,
+        between()
+    );
+    let unchecked = source.replace("admin(u,z); ", "");
+    assert_eq!(analyze(&policy, &unchecked).obligations[1].task.state, MISS);
+    let r = analyze(&policy, &source);
     assert_eq!(r.obligations.len(), 2);
     assert_eq!(r.functions.len(), 1);
     assert_eq!(r.functions[0].coverage, Coverage::Complete);
     for (i, f) in r.obligations.iter().enumerate() {
         assert_eq!(f.task.obligation.site.ordinal(), i as u32);
-        assert_eq!(f.at.to_string(), ["a.ts:3:13", "a.ts:5:1"][i]);
+        assert_eq!(f.at.to_string(), ["a.ts:3:13", "a.ts:5:35"][i]);
         assert_eq!(f.task.state, PROOF);
         assert_eq!(evidence(f).fact_origins.len(), 1);
     }
@@ -943,9 +1078,19 @@ fn protected_guard_and_sink_use_different_sides_of_success() {
             "admin(user,ws);try{if(flag)throw ws;throw ws}catch(e){save(e)}",
             PROOF,
         ),
+        // The call in the `try` stands between the check and the write, which costs the proof.
+        // With the check in the `catch`, the failed assignment left the old row in `ws`.
         (
             "admin(user,ws);try{ws=admin(user,other)}catch{save(ws)}",
+            between(),
+        ),
+        (
+            "const c=ws;try{ws=admin(user,other)}catch{admin(user,c);save(ws)}",
             PROOF,
+        ),
+        (
+            "const c=ws;try{admin(user,ws=other)}catch{admin(user,c);save(ws)}",
+            MISS,
         ),
         (
             "admin(user,ws);try{admin(user,ws=other)}catch{save(ws)}",
@@ -971,9 +1116,10 @@ fn protected_guard_and_sink_use_different_sides_of_success() {
     }
 }
 
-// A proof that survives a call-only catch must come from the guard before
-// the try (line 3, column 1, first admin site) and never from the payload.
-fn pre_try_proof(f: &Finding, body: &str) {
+// A proof in a call-only catch must come from the last guard before the write, which stands in
+// the catch, and never from the payload. `body` is line 3 of the source.
+fn last_check_proof(f: &Finding, body: &str) {
+    let at = body.rfind("admin(user,").unwrap();
     assert_eq!(f.task.state, PROOF, "{body}");
     assert_eq!(
         f.task.requirement.candidates,
@@ -985,9 +1131,14 @@ fn pre_try_proof(f: &Finding, body: &str) {
     assert!(item.path_witness.is_none(), "{body}");
     assert_eq!(item.fact_origins.len(), 1, "{body}");
     let origin = item.fact_origins.first().unwrap();
-    assert_eq!(origin.at.to_string(), "a.ts:3:1", "{body}");
+    assert_eq!(
+        origin.at.to_string(),
+        format!("a.ts:3:{}", at + 1),
+        "{body}"
+    );
     assert_eq!(origin.site.callee_hint(), "admin", "{body}");
-    assert_eq!(origin.site.ordinal(), 0, "{body}");
+    let earlier = body[..at].matches("admin(").count() as u32;
+    assert_eq!(origin.site.ordinal(), earlier, "{body}");
 }
 
 #[test]
@@ -995,14 +1146,33 @@ fn protected_missing_payload_cannot_authorize_a_read_or_capture() {
     // When only calls can throw, the payload is an opaque value: it never
     // equals a guarded value, so reading it stays a candidate, and a
     // capture that is never called does not touch the guarded binding.
+    // The price: the call in the `try` ends the check before it.
     for (body, state) in [
         ("try{admin(user,ws)}catch(e){save(e)}", MISS),
-        ("try{admin(user,ws)}catch(e){const f=()=>e;save(ws)}", PROOF),
+        (
+            "try{admin(user,ws)}catch(e){const f=()=>e;save(ws)}",
+            between(),
+        ),
+        (
+            "try{admin(user,other)}catch(e){const f=()=>e;admin(user,ws);save(ws)}",
+            PROOF,
+        ),
+        (
+            "try{admin(user,other)}catch(e){const f=()=>e;admin(user,ws);save(e)}",
+            MISS,
+        ),
     ] {
-        let f = run(&format!("admin(user,ws);{body}"), "arg:0");
+        // The rows with a check in the catch need none before the `try`.
+        let before = if body.contains("e;admin(user,ws)") {
+            ""
+        } else {
+            "admin(user,ws);"
+        };
+        let body = format!("{before}{body}");
+        let f = run(&body, "arg:0");
         assert_eq!(f.task.state, state, "{body}");
         if state == PROOF {
-            pre_try_proof(&f, body);
+            last_check_proof(&f, &body);
         }
     }
     for body in [
@@ -1072,12 +1242,21 @@ fn protected_phi_selection_needs_a_common_fact() {
             );
         }
     }
+    // The price: a call in the branch or in the `try` ends the check before it.
     for body in [
         "admin(user,ws);try{admin(user,other);ws=ws;admin(user,ws)}catch{save(ws)}",
         "admin(user,ws);if(flag){admin(user,other);ws=ws}save(ws)",
     ] {
+        unknown(&run(body, "arg:0"), Cause::MayMutation);
+    }
+    for body in [
+        "admin(user,ws);try{if(flag)throw 1;ws=ws;throw 2}catch{save(ws)}",
+        "admin(user,ws);if(flag){ws=ws}save(ws)",
+    ] {
+        let wrong = body.replace("ws=ws", "ws=other");
+        assert_eq!(run(&wrong, "arg:0").task.state, MISS, "{wrong}");
         let f = run(body, "arg:0");
-        assert_eq!(f.task.state, PROOF);
+        assert_eq!(f.task.state, PROOF, "{body}");
         assert_eq!(f.task.requirement.candidates, ["ws#0".into()].into());
         let origins = &evidence(&f).fact_origins;
         assert_eq!(origins.len(), 1);
@@ -1138,13 +1317,26 @@ fn protected_nested_argument_fails_before_outer_guard_and_await_keeps_old_slot()
     assert_eq!(steps[0].at.to_string(), "a.ts:3:16");
     assert_eq!(steps[1].note, "no derivation for ws#0");
     assert_eq!(steps[1].at, nested.at);
-    for (target, state) in [("ws", PROOF), ("other", MISS)] {
+    // A failed await leaves the old row in `ws`. The await costs a check before it.
+    for (body, state) in [
+        ("admin(user,ws);try{ws=await p}catch{save(ws)}", between()),
+        ("admin(user,other);try{ws=await p}catch{save(ws)}", MISS),
+        (
+            "const c=ws;try{ws=await p}catch{admin(user,c);save(ws)}",
+            PROOF,
+        ),
+        (
+            "const c=ws;try{ws=await p}catch{admin(user,other);save(ws)}",
+            MISS,
+        ),
+    ] {
         let source = format!(
-            "{IMPORTS}export async function run(user,ws,other,p){{admin(user,{target});try{{ws=await p}}catch{{save(ws)}}}}"
+            "{IMPORTS}export async function run(user,key,second,p){{let other=await row(second),ws=await row(key);{body}}}"
         );
         let f = one(&format!("{HEADER}{SINK}"), &source);
-        assert_eq!(f.task.state, state);
-        assert_eq!(f.task.requirement.resource.as_deref(), Some("ws#0"));
+        assert_eq!(f.task.state, state, "{body}");
+        let resource = (state != between()).then_some("ws#0");
+        assert_eq!(f.task.requirement.resource.as_deref(), resource, "{body}");
     }
 }
 
@@ -1221,6 +1413,10 @@ fn protected_catch_var_never_inherits_a_hoisted_value() {
         ),
         (
             "admin(user,ws);try{admin(user,other)}catch(e){var e;const f=()=>e;save(ws)}",
+            between(),
+        ),
+        (
+            "try{admin(user,other)}catch(e){var e;const f=()=>e;admin(user,ws);save(ws)}",
             PROOF,
         ),
         (
@@ -1233,12 +1429,13 @@ fn protected_catch_var_never_inherits_a_hoisted_value() {
         ),
         (
             // The thrown value may hold a caller object, so calling it may
-            // change `ws`. A call that is given nothing keeps the proof.
+            // change `ws`. A call that is given nothing costs nothing before
+            // the check.
             "admin(user,ws);try{admin(user,other)}catch(k){k();var k=()=>ws;save(ws)}",
             TaskState::Unknown(vec![Cause::DynamicCall]),
         ),
         (
-            "admin(user,ws);try{admin(user,other)}catch(k){touch();var k=()=>ws;save(ws)}",
+            "try{admin(user,other)}catch(k){touch();var k=()=>ws;admin(user,ws);save(ws)}",
             PROOF,
         ),
         (
@@ -1254,14 +1451,14 @@ fn protected_catch_var_never_inherits_a_hoisted_value() {
             MISS,
         ),
         (
-            "admin(user,ws);try{admin(user,other)}catch(e){if(flag)e=ws;const f=()=>e;save(ws)}",
+            "try{admin(user,other)}catch(e){if(flag)e=ws;const f=()=>e;admin(user,ws);save(ws)}",
             PROOF,
         ),
     ] {
         let f = run(body, "arg:0");
         assert_eq!(f.task.state, state, "{body}");
         if state == PROOF {
-            pre_try_proof(&f, body);
+            last_check_proof(&f, body);
         }
     }
     for body in [
@@ -1281,6 +1478,8 @@ fn protected_catch_var_never_inherits_a_hoisted_value() {
 
 #[test]
 fn protected_catch_var_writes_only_the_inner_binding() {
+    // Where the `try` holds a call, `c` or `ws` is checked again in the catch, and each proof
+    // has a twin that puts the other row into the written name.
     for (body, state) in [
         ("try{throw ws}catch(e){var e;save(e)}", PROOF),
         ("try{throw ws}catch(e){var e;}save(e)", MISS),
@@ -1291,54 +1490,120 @@ fn protected_catch_var_writes_only_the_inner_binding() {
             PROOF,
         ),
         (
-            "try{admin(user,other)}catch(e){if(flag){var e=ws;}else{return}save(e)}",
+            "try{admin(user,other)}catch(e){if(flag){var e=ws;}else{return}admin(user,ws);save(e)}",
             PROOF,
         ),
         (
-            "try{admin(user,other)}catch(e){if(flag){var e=ws;}else{var e=ws;}save(e)}",
+            "try{admin(user,other)}catch(e){if(flag){var e=other;}else{return}admin(user,ws);save(e)}",
+            MISS,
+        ),
+        (
+            "try{admin(user,other)}catch(e){if(flag){var e=ws;}else{var e=ws;}admin(user,ws);save(e)}",
             PROOF,
         ),
         (
-            "try{throw ws}catch(e){try{admin(user,other)}catch(e){var e=other}save(e)}",
+            "try{admin(user,other)}catch(e){if(flag){var e=ws;}else{var e=other;}admin(user,ws);save(e)}",
+            MISS,
+        ),
+        (
+            "try{throw ws}catch(e){try{admin(user,other)}catch(e){var e=other}admin(user,ws);save(e)}",
             PROOF,
+        ),
+        (
+            "try{throw other}catch(e){try{admin(user,other)}catch(e){var e=ws}admin(user,ws);save(e)}",
+            MISS,
         ),
         (
             "try{throw other}catch(e){try{throw ws}catch(e){var e=ws}save(e)}",
             MISS,
         ),
         (
-            "try{admin(user,other)}catch(e){e=ws;try{admin(user,other)}catch{save(e)}}",
+            "try{admin(user,other)}catch(e){e=ws;try{admin(user,other)}catch{admin(user,ws);save(e)}}",
             PROOF,
+        ),
+        (
+            "try{admin(user,other)}catch(e){e=other;try{admin(user,other)}catch{admin(user,ws);save(e)}}",
+            MISS,
         ),
         ("try{throw other}catch(ws){var ws;save(ws)}", MISS),
-        ("try{admin(user,other)}catch(e){var e;save(ws)}", PROOF),
-        ("try{admin(user,other)}catch(e){var e=ws;save(e)}", PROOF),
-        ("try{admin(user,other)}catch(e){var e=other;save(e)}", MISS),
-        ("try{admin(user,other)}catch(e){var e;e=ws;save(e)}", PROOF),
         (
-            "try{admin(user,other)}catch(e){if(flag)e=ws;else e=ws;save(e)}",
+            "try{admin(user,other)}catch(e){var e;admin(user,ws);save(ws)}",
             PROOF,
         ),
         (
-            "try{admin(user,other)}catch(ws){var ws=other}save(ws)",
+            "try{admin(user,other)}catch(e){var e;admin(user,ws);save(e)}",
+            MISS,
+        ),
+        (
+            "try{admin(user,other)}catch(e){var e=ws;admin(user,ws);save(e)}",
             PROOF,
+        ),
+        (
+            "try{admin(user,other)}catch(e){var e=other;admin(user,ws);save(e)}",
+            MISS,
+        ),
+        ("try{admin(user,other)}catch(e){var e=other;save(e)}", MISS),
+        (
+            "try{admin(user,other)}catch(e){var e;e=ws;admin(user,ws);save(e)}",
+            PROOF,
+        ),
+        (
+            "try{admin(user,other)}catch(e){var e;e=other;admin(user,ws);save(e)}",
+            MISS,
+        ),
+        (
+            "try{admin(user,other)}catch(e){if(flag)e=ws;else e=ws;admin(user,ws);save(e)}",
+            PROOF,
+        ),
+        (
+            "try{admin(user,other)}catch(e){if(flag)e=ws;else e=other;admin(user,ws);save(e)}",
+            MISS,
+        ),
+        (
+            "const c=ws;try{admin(user,other)}catch(ws){var ws=other}admin(user,c);save(ws)",
+            PROOF,
+        ),
+        (
+            "const c=ws;try{admin(user,other)}catch(e){ws=other}admin(user,c);save(ws)",
+            MISS,
         ),
         ("try{throw other}catch(ws){var ws}save(ws)", PROOF),
         ("try{admin(user,other)}catch(e){var e=ws}save(e)", MISS),
         (
-            "try{admin(user,other)}catch(e){var e;{let e=ws;save(e)}}",
+            "try{admin(user,other)}catch(e){var e;{let e=ws;admin(user,ws);save(e)}}",
             PROOF,
         ),
         (
-            "try{admin(user,other)}catch(e){for(var e=ws;flag;){save(e)}}",
+            "try{admin(user,other)}catch(e){var e;{let e=other;admin(user,ws);save(e)}}",
+            MISS,
+        ),
+        (
+            "try{admin(user,other)}catch(e){for(var e=ws;flag;){admin(user,ws);save(e);break}}",
             PROOF,
         ),
         (
-            "try{admin(user,other)}catch(e){var e;try{throw ws}catch(e){var e;save(e)}}",
+            "try{admin(user,other)}catch(e){for(var e=other;flag;){admin(user,ws);save(e);break}}",
+            MISS,
+        ),
+        (
+            "try{admin(user,other)}catch(e){var e;try{throw ws}catch(e){var e;admin(user,ws);save(e)}}",
             PROOF,
+        ),
+        (
+            "try{admin(user,other)}catch(e){var e;try{throw other}catch(e){var e;admin(user,ws);save(e)}}",
+            MISS,
         ),
     ] {
-        let f = run(&format!("admin(user,ws);{body}"), "arg:0");
+        // The check before the `try` reaches the rows without a call in it.
+        let before = if body.contains("admin(user,ws);") || body.contains("admin(user,c);") {
+            ""
+        } else {
+            "admin(user,ws);"
+        };
+        let f = run(&format!("{before}{body}"), "arg:0");
         assert_eq!(f.task.state, state, "{body}");
     }
+    // The price: the call in the `try` stands between the check and the write.
+    let lost = "admin(user,ws);try{admin(user,other)}catch(e){var e=ws;save(e)}";
+    unknown(&run(lost, "arg:0"), Cause::MayMutation);
 }

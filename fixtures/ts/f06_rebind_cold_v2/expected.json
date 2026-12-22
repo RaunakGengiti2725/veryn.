@@ -9,12 +9,12 @@
     }
   },
   "inputs": {
-    "snapshot": "b3:91fb51332fc68c33a172475dba46d92b724daaca962dcd23087d8f131bcea8d3",
+    "snapshot": "b3:0da62a4e9d4f9ce7a89af9bdad8653ab8f6f4814693512de47afbd698df619b2",
     "parser_ir_version": 2,
     "resolver_config_hash": "none",
     "package_resolution_hash": "none",
     "framework_pack_versions": [],
-    "policy_version": "b3:7f81d2c640c6fceaa67a310f7547834850c8f4c1b83cc48634311a282227558f",
+    "policy_version": "b3:f172474aa3c9d415de8601b32be8b62dcdf846305d280d5f7413316c2e4fce99",
     "rule_versions": [
       "perm-dataflow/0"
     ],
@@ -45,7 +45,8 @@
         "resource": "ws#0.id@0",
         "candidates": [
           "ws#0",
-          "ws#0.id@0"
+          "ws#0.id@0",
+          "wsId#0"
         ]
       },
       "slice_root": {
@@ -57,18 +58,18 @@
         "kind": "sink",
         "callee_hint": "query",
         "ordinal": 0,
-        "at": "src/workspace.ts:5:9"
+        "at": "src/workspace.ts:6:9"
       },
       "state": {
         "Resolved": "StaticCandidate"
       },
       "evidence": [
         {
-          "id": "b3:e18f684b6be52cfd569ccf2509615d733a386bfee8929f86b73abc25c6c2869e",
+          "id": "b3:8b69570dfac182f9de226c188cbe235e60a3b1aa6aa45d8d23bb954246fd8549",
           "obligation": "b3:272884bc6eb0701f2f730078e8b73c8b6639506ff3d8b86285a64e67cbfa6a0f",
           "class": "StaticCandidate",
           "checker": "perm-dataflow/0",
-          "inputs_digest": "b3:8f6a516000da82d5d2b901f5d577253b3c99b77a74949f8dccab4e3fcf8497c2",
+          "inputs_digest": "b3:ef8d03e72a9fcfc286508f33045a34a6eb1f4f9f8dcc5c7e5f61b95b6cf58091",
           "assumptions": [],
           "assumption_checks": {},
           "bounds": null,
@@ -79,7 +80,7 @@
           "path_witness": {
             "steps": [
               {
-                "at": "src/workspace.ts:5:9",
+                "at": "src/workspace.ts:6:9",
                 "note": "no derivation for ws#0.id@0"
               }
             ]

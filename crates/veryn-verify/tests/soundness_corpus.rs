@@ -85,8 +85,10 @@ const CONTEXTS: [usize; 9] = [0, 1, 2, 3, 4, 5, 6, 7, 8];
 fn context_sentence(k: usize) -> &'static str {
     match k {
         0 => "Context C0: the conformance body, unchanged.",
-        1 => "Context C1: the whole body sits in a nested block.",
-        2 => "Context C2: the whole body sits in a branch on an appended flag parameter.",
+        1 => "Context C1: the body after its leading loads sits in a nested block.",
+        2 => {
+            "Context C2: the body after its leading loads sits in a branch on an appended flag parameter."
+        }
         3 => "Context C3: an early return on an appended skip parameter comes first.",
         4 => {
             "Context C4: the sink publishes a fresh alias of its resource, declared immediately before it."
@@ -279,9 +281,12 @@ fn apply(fam: &Family<'_>, k: usize) -> Generated {
             );
         }
     }
-    let nest = |body: Vec<String>, open: &str| -> Vec<String> {
-        let mut out = vec![format!("  {open}")];
-        out.extend(body.into_iter().map(|l| format!("  {l}")));
+    // The leading loads stay before the block of C1 and C2.
+    let nest = |mut body: Vec<String>, open: &str| -> Vec<String> {
+        let rest = body.split_off(leading_loads(&body));
+        let mut out = body;
+        out.push(format!("  {open}"));
+        out.extend(rest.into_iter().map(|l| format!("  {l}")));
         out.push("  }".to_owned());
         out
     };
@@ -454,7 +459,9 @@ fn after_last_function(src: &str) -> String {
     let lines: Vec<_> = src.lines().collect();
     let start = lines
         .iter()
-        .rposition(|line| line.starts_with("export function "))
+        .rposition(|line| {
+            line.starts_with("export function ") || line.starts_with("export async function ")
+        })
         .expect("last exported function");
     let mut rest = lines[start + 1..].iter().copied();
     rest.find(|line| *line == "}")
@@ -508,6 +515,15 @@ fn python_block<'a>(src: &'a str, entry: &str) -> (usize, Vec<&'a str>) {
     (start + 1, lines[start..end].to_vec())
 }
 
+/// How many lines at the start of a body load a row.
+fn leading_loads(body: &[String]) -> usize {
+    body.iter()
+        .take_while(|l| {
+            l.contains("await db.loadDocument(") || l.contains("await db.load_document(")
+        })
+        .count()
+}
+
 fn python_case(src: &str, base: &Case, k: usize) -> Generated {
     let (def, block) = python_block(src, &base.entry);
     let mut params = block[0]
@@ -545,14 +561,15 @@ fn python_case(src: &str, base: &Case, k: usize) -> Generated {
     match k {
         0 => {}
         1 | 2 => {
-            body.iter_mut().for_each(prefix);
+            let loads = leading_loads(&body);
+            body[loads..].iter_mut().for_each(prefix);
             let condition = if k == 1 {
                 "True"
             } else {
                 params.push_str(", flag");
                 "flag"
             };
-            body.insert(0, format!("    if {condition}:"));
+            body.insert(loads, format!("    if {condition}:"));
             sink += 1;
         }
         3 | 7 => {
@@ -1149,8 +1166,11 @@ fn soundness_tsx_mirrors_typescript() {
     let tsx = read_soundness("tsx/cases.tsx");
     let reference = fs::read_to_string(Path::new(SOUNDNESS).join("../conformance/tsx/cases.tsx"))
         .expect("conformance TSX");
-    let (_, last) = reference
-        .rsplit_once("\nexport function ")
+    let last = ["\nexport function ", "\nexport async function "]
+        .iter()
+        .filter_map(|head| reference.rfind(head))
+        .max()
+        .map(|at| &reference[at..])
         .expect("last exported function");
     let (_, tail) = last
         .split_once("\n}\n")
@@ -1492,7 +1512,8 @@ fn soundness_python_mirrors_typescript() {
 fn soundness_context_examples() {
     let python = read_soundness("python/cases.py");
     for example in [
-        "def alias_c1(user, doc):
+        "async def alias_c1(user, doc_id):
+    doc = await db.load_document(doc_id)
     if True:
         target = doc
         require_publisher(user, doc)
@@ -1503,18 +1524,22 @@ fn soundness_context_examples() {
         for item in queue:
             publish(doc)
             doc = item",
-        "def one_arm_c3(user, doc, urgent, skip):
+        "async def one_arm_c3(user, doc_id, urgent, skip):
     if skip:
         return
+    doc = await db.load_document(doc_id)
     if urgent:
         require_publisher(user, doc)
     publish(doc)",
-        "def rebound_c4(user, doc, draft):
+        "async def rebound_c4(user, doc_id, draft_id):
+    draft = await db.load_document(draft_id)
+    doc = await db.load_document(doc_id)
     require_publisher(user, doc)
     doc = draft
     target = doc
     publish(target)",
-        "def alias_c5(user, doc, channels):
+        "async def alias_c5(user, doc_id, channels):
+    doc = await db.load_document(doc_id)
     target = doc
     require_publisher(user, doc)
     for _channel in channels:
@@ -1525,7 +1550,8 @@ fn soundness_context_examples() {
         if skip:
             return
         publish(doc)",
-        "def wrong_principal_c8(user, note, doc, reviewer):
+        "async def wrong_principal_c8(user, note, doc_id, reviewer):
+    doc = await db.load_document(doc_id)
     require_publisher(reviewer, doc)
     publish(doc)",
     ] {
@@ -1539,14 +1565,17 @@ fn soundness_context_examples() {
     }
     let cases_ts = read_soundness("typescript/cases.ts");
     let examples = [
-        "export function reboundC4(user: User, doc: Document, draft: Document): void {
+        "export async function reboundC4(user: User, docId: string, draftId: string): Promise<void> {
+  const draft: Document = await db.loadDocument(draftId);
+  let doc: Document = await db.loadDocument(docId);
   requirePublisher(user, doc);
   doc = draft;
   const target: Document = doc;
   publish(target);
 }
 ",
-        "export function aliasC4(user: User, doc: Document): void {
+        "export async function aliasC4(user: User, docId: string): Promise<void> {
+  const doc: Document = await db.loadDocument(docId);
   const first: Document = doc;
   requirePublisher(user, doc);
   const target: Document = first;
@@ -1570,17 +1599,19 @@ fn soundness_context_examples() {
   }
 }
 ",
-        "export function oneArmC3(user: User, doc: Document, urgent: boolean, skip: boolean): void {
+        "export async function oneArmC3(user: User, docId: string, urgent: boolean, skip: boolean): Promise<void> {
   if (skip) {
     return;
   }
+  const doc: Document = await db.loadDocument(docId);
   if (urgent) {
     requirePublisher(user, doc);
   }
   publish(doc);
 }
 ",
-        "export function failureSwallowedC1(user: User, doc: Document): void {
+        "export async function failureSwallowedC1(user: User, docId: string): Promise<void> {
+  const doc: Document = await db.loadDocument(docId);
   {
     try {
       requirePublisher(user, doc);
@@ -1601,7 +1632,8 @@ fn soundness_context_examples() {
   }
 }
 ",
-        "export function aliasC5(user: User, doc: Document, channels: readonly string[]): void {
+        "export async function aliasC5(user: User, docId: string, channels: readonly string[]): Promise<void> {
+  const doc: Document = await db.loadDocument(docId);
   const target: Document = doc;
   requirePublisher(user, doc);
   for (const _channel of channels) {
@@ -1609,7 +1641,9 @@ fn soundness_context_examples() {
   }
 }
 ",
-        "export function wrongResourceC6(user: User, doc: Document, draft: Document): void {
+        "export async function wrongResourceC6(user: User, docId: string, draftId: string): Promise<void> {
+  const draft: Document = await db.loadDocument(draftId);
+  const doc: Document = await db.loadDocument(docId);
   ensurePublisher(user, draft);
   publish(doc);
 }
@@ -1624,7 +1658,8 @@ fn soundness_context_examples() {
   }
 }
 ",
-        "export function wrongPrincipalC8(user: User, note: string, doc: Document, reviewer: User): void {
+        "export async function wrongPrincipalC8(user: User, note: string, docId: string, reviewer: User): Promise<void> {
+  const doc: Document = await db.loadDocument(docId);
   requirePublisher(reviewer, doc);
   publish(doc);
 }
@@ -1639,20 +1674,171 @@ fn soundness_context_examples() {
     }
 }
 
-// C4 initializes a fresh alias before each publish. The stable resource
-// retains its proof, but rebinding from the iterator must still report
-// Unknown(UnsupportedConstruct).
+// C4 initializes a fresh alias before each publish. The check stands before the loop, so in a
+// later round the row was already given to the sink and may have changed: `stable_loop` is
+// Unknown(MayMutation) and no proof. Rebinding from the iterator must still report
+// Unknown(UnsupportedConstruct). A loop with its check in the round proves, see
+// `check_directly_before_the_sink_proves_and_its_twins_do_not`.
 #[test]
 fn soundness_shared_loop_const_rows_are_pinned() {
     let run = measurement();
-    for row in [
-        "tree-sitter/typescript\tstable_loop_c4\tPassed\tproof at the bound checker",
-        "tree-sitter/typescript\tloop_rebound_c4\tPassed\texact causes",
-        "tree-sitter/tsx\tstable_loop_c4\tPassed\tproof at the bound checker",
-        "tree-sitter/tsx\tloop_rebound_c4\tPassed\texact causes",
-    ] {
-        assert!(run.matrix.lines().any(|l| l == row), "{row}");
+    for lane in ["tree-sitter/typescript", "tree-sitter/tsx"] {
+        for (id, cause) in [
+            ("stable_loop_c4", "MayMutation"),
+            ("loop_rebound_c4", "UnsupportedConstruct"),
+        ] {
+            let seen = run
+                .observations
+                .iter()
+                .find(|o| o.lane.name() == lane && o.id == id)
+                .expect("observed row");
+            let Outcome::Reported(report) = &seen.outcome else {
+                panic!("{lane} {id}: no report");
+            };
+            assert_eq!(report.verdict, EvidenceClass::Unknown, "{lane} {id}");
+            assert_eq!(report.causes, [cause], "{lane} {id}");
+        }
     }
+}
+
+/// Pairs with the check directly before the sink, for the two contexts that move it away: C5 has
+/// it before a loop, and in Python C7 the truth test of an unknown object stands between check
+/// and sink. The right body has to prove in every lane. Each wrong one is a finding, or Unknown
+/// for the Python loop over an id, and never a proof. So these contexts keep a control that says something also where their own cases are Unknown.
+#[test]
+fn check_directly_before_the_sink_proves_and_its_twins_do_not() {
+    let script = |typed: bool| {
+        let (row, checks) = if typed {
+            (": Document", "User")
+        } else {
+            ("", "")
+        };
+        let old = format!(
+            "  const doc{row} = await db.loadDocument(docId);\n  const target{row} = doc;\n  requirePublisher(user, doc);\n  for (const _channel of channels) {{\n    publish(target);\n"
+        );
+        let new = |check: &str| {
+            format!(
+                "  for (const _channel of channels) {{\n    const doc{row} = await db.loadDocument(docId);\n    const target{row} = doc;\n    {check}\n    publish(target);\n"
+            )
+        };
+        let other = if checks.is_empty() {
+            "requirePublisher(doc, doc);".to_owned()
+        } else {
+            format!("requirePublisher(doc as unknown as {checks}, doc);")
+        };
+        let wrong = vec![new("// no check"), new(&other)];
+        (old, new("requirePublisher(user, doc);"), wrong)
+    };
+    let sql = |check: &str| {
+        format!(
+            "    doc = await db.load_document(doc_id)\n    for _channel in channels:\n        {check}\n        db.execute(\"UPDATE documents SET status = $1 WHERE id = $2\", [status, doc_id])\n"
+        )
+    };
+    let exit = |check: &str| {
+        format!(
+            "    if skip:\n        return\n    doc = await db.load_document(doc_id)\n    {check}\n    publish(doc)\n"
+        )
+    };
+    let python_loop = (
+        "    doc = await db.load_document(doc_id)\n    require_publisher(user, doc)\n    for _channel in channels:\n        db.execute(\"UPDATE documents SET status = $1 WHERE id = $2\", [status, doc.id])\n".to_owned(),
+        sql("require_publisher(user, doc_id)"),
+        vec![sql("pass"), sql("require_publisher(doc_id, doc_id)")],
+    );
+    let python_exit = (
+        "    doc = await db.load_document(doc_id)\n    require_publisher(user, doc)\n    if skip:\n        return\n    publish(doc)\n".to_owned(),
+        exit("require_publisher(user, doc)"),
+        vec![exit("pass"), exit("require_publisher(doc, doc)")],
+    );
+    let corpus = load_soundness();
+    let (_, bound) = pipeline::check_with(&bindings::S1, &corpus).expect("corpus");
+    let mut answers = Vec::new();
+    for (file, header, id, (old, right, wrong)) in [
+        (
+            "typescript/cases.ts",
+            "function aliasC5(",
+            "alias_c5",
+            script(true),
+        ),
+        (
+            "tsx/cases.tsx",
+            "function aliasC5(",
+            "alias_c5",
+            script(true),
+        ),
+        (
+            "javascript/cases.js",
+            "function aliasC5(",
+            "alias_c5",
+            script(false),
+        ),
+        (
+            "python/cases.py",
+            "def sql_key_c5(",
+            "sql_key_c5",
+            python_loop,
+        ),
+        (
+            "python/cases.py",
+            "def straight_c7(",
+            "straight_c7",
+            python_exit,
+        ),
+    ] {
+        let grammar = file.split_once('/').unwrap().0;
+        let source = std::str::from_utf8(&corpus[file]).unwrap();
+        assert_eq!(source.matches(header).count(), 1, "{file} {header}");
+        let at = source.find(header).unwrap();
+        let body = at + source[at..].find('\n').unwrap() + 1;
+        assert!(source[body..].starts_with(&old), "{file} {id}: body moved");
+        // The answers at the sink of the case, in every lane that reads this file.
+        let measure = |text: &str| {
+            assert_eq!(text.lines().count(), old.lines().count(), "{file} {id}");
+            let mut edited = corpus.clone();
+            let whole = format!("{}{text}{}", &source[..body], &source[body + old.len()..]);
+            edited.insert(file.to_owned(), whole.into_bytes());
+            let mut seen = shared::observe(&edited, &bound, &[id]);
+            if grammar == "typescript" {
+                seen.extend(oxc::observe(&edited, &bound, &[id]));
+            }
+            seen.into_iter()
+                .filter(|o| o.lane.grammar == grammar)
+                .map(|o| match o.outcome {
+                    Outcome::Reported(r) => (o.lane.name(), r.verdict),
+                    _ => panic!("{} {id}: no report", o.lane.name()),
+                })
+                .collect::<Vec<_>>()
+        };
+        for (kind, text) in [
+            ("right", &right),
+            ("no check", &wrong[0]),
+            ("wrong user", &wrong[1]),
+        ] {
+            for (lane, verdict) in measure(text) {
+                answers.push(format!("{lane} {id} {kind}: {verdict:?}"));
+            }
+        }
+    }
+    let mut expected = Vec::new();
+    for (lane, id) in [
+        ("tree-sitter/typescript", "alias_c5"),
+        ("oxc/typescript", "alias_c5"),
+        ("tree-sitter/tsx", "alias_c5"),
+        ("tree-sitter/javascript", "alias_c5"),
+        ("tree-sitter/python", "sql_key_c5"),
+        ("tree-sitter/python", "straight_c7"),
+    ] {
+        expected.push(format!("{lane} {id} right: EstablishedUnderModel"));
+        let wrong = if id == "sql_key_c5" {
+            "Unknown"
+        } else {
+            "StaticCandidate"
+        };
+        expected.push(format!("{lane} {id} no check: {wrong}"));
+        expected.push(format!("{lane} {id} wrong user: {wrong}"));
+    }
+    answers.sort();
+    expected.sort();
+    assert_eq!(answers, expected);
 }
 
 #[test]
@@ -1781,8 +1967,13 @@ fn erase_types(text: &str) -> String {
         } else if line.starts_with(' ') && line.trim_start().starts_with("let ") {
             hits[6] += 1;
             let (name, ty) = line.strip_suffix(';').unwrap().split_once(": ").unwrap();
-            assert!(!ty.contains('='));
-            format!("{name};")
+            match ty.split_once(" = ") {
+                Some((_, value)) => format!("{name} = {value};"),
+                None => {
+                    assert!(!ty.contains('='));
+                    format!("{name};")
+                }
+            }
         } else {
             assert!(!line.trim_start().starts_with("function "), "{line}");
             line.to_owned()

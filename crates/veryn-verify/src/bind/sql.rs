@@ -4,6 +4,7 @@
 
 use veryn_core::{
     evidence::UnknownCause as Cause,
+    id::SiteKey,
     ir::{AllocKind, ConstValue, FunctionIr, Instr, InstrRef, Operand},
 };
 use veryn_lang::{sql, ts::lower::LiteralKind};
@@ -42,9 +43,50 @@ fn parse(dialect: Dialect, value: Option<&Operand>, pyformat: bool) -> Result<sq
 
 /// Decided from the call site's file, the only host signal the binder has.
 /// Anything not named as a Python source is not Python (fail closed).
-fn python_host(call: &CallRecord<'_>) -> bool {
-    let path = call.site.function().repo_path().as_str();
+fn python_host(site: &SiteKey) -> bool {
+    let path = site.function().repo_path().as_str();
     path.ends_with(".py") || path.ends_with(".pyi")
+}
+
+/// The table of the rule that the call reads with a plain `SELECT`, so that its result holds
+/// stored rows of this table, or `None`. A statement that is not a literal here is not known to.
+/// Every returned column must be a plain column too: `$1 AS owner_id` puts a value of the
+/// caller into the row.
+pub(crate) fn selects_rows(rule: &SqlSink, site: &SiteKey, args: &[Operand]) -> Option<String> {
+    let has_params = match (rule.params_arg, rule.params_from_arg) {
+        (Some(index), None) | (None, Some(index)) => args.len() > index as usize,
+        _ => false,
+    };
+    let sql = args.get(rule.sql_arg as usize);
+    let parsed = parse(rule.dialect, sql, has_params && python_host(site)).ok()?;
+    let table = parsed.table().join(".");
+    (parsed.plain_read()
+        && rule.tables.contains_key(&table)
+        && matches!(sql, Some(Operand::Const(ConstValue::Str(text))) if plain_columns(text)))
+    .then_some(table)
+}
+
+/// Whether the text between `SELECT` and the first `FROM` is a list of `*` and unquoted
+/// column names. Anything else, also an alias or a comment, is refused without a closer look.
+fn plain_columns(text: &str) -> bool {
+    let mut words = text.split_ascii_whitespace();
+    if !words
+        .next()
+        .is_some_and(|word| word.eq_ignore_ascii_case("select"))
+    {
+        return false;
+    }
+    let list: Vec<&str> = words
+        .take_while(|word| !word.eq_ignore_ascii_case("from"))
+        .collect();
+    list.join(" ").split(',').map(str::trim).all(|column| {
+        let name = column.strip_suffix(".*").unwrap_or(column);
+        column == "*"
+            || name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.'))
+    })
 }
 
 fn kind(parsed: &sql::Parsed) -> StatementKind {
@@ -289,7 +331,7 @@ impl Scope<'_> {
             shifted(rule.sql_arg) || params_shifted,
         ));
 
-        let pyformat = values.is_some() && python_host(call);
+        let pyformat = values.is_some() && python_host(call.site);
         let parsed = match parse(rule.dialect, sql, pyformat) {
             Ok(parsed) => parsed,
             Err(error) => {

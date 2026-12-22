@@ -22,11 +22,13 @@ const AUTH: &str =
     "export async function requireOwner(user: unknown, doc: unknown): Promise<void> {}\n";
 const AUTH_JS: &str = "export async function requireOwner(user, doc) {}\n";
 const DB: &str = r#"export async function one(pool: unknown, sql: string, params: unknown[]): Promise<unknown> { return null; }
+export async function load(id: string): Promise<any> { return null; }
 export function makeLimits(): any { return null; }
 export function makeCheck(): any { return null; }
 export const db = { async execute(sql: string, params: unknown[]): Promise<unknown> { return null; } };
 "#;
 const DB_JS: &str = r#"export async function one(pool, sql, params) { return null; }
+export async function load(id) { return null; }
 export function makeLimits() { return null; }
 export function makeCheck() { return null; }
 export const db = { async execute(sql, params) { return null; } };
@@ -44,6 +46,9 @@ establishes = { pred = "Owner", args = ["arg:0", "arg:1"] }
 [[implies]]
 from = "Owner(p, r)"
 to = "Allowed(p, 'read', r)"
+[[loader]]
+callee = { import = "./db.js", name = "load" }
+returns_row = { table = "docs", key_arg = 0 }
 [[sink]]
 callee = { import = "./db.js", name = "one" }
 sql_arg = 1
@@ -122,7 +127,7 @@ fn causes(report: &Report, closure: u32) -> Vec<UnknownCause> {
         .collect()
 }
 
-const HEAD: &str = "// Inert synthetic input for static analysis only.\nimport { one } from \"./db.js\";\nimport { requireOwner } from \"./auth.js\";\n";
+const HEAD: &str = "// Inert synthetic input for static analysis only.\nimport { one, load } from \"./db.js\";\nimport { requireOwner } from \"./auth.js\";\n";
 const SQL: &str = "\"SELECT id FROM docs WHERE id = $1\"";
 
 fn routes(ext: &str, handlers: &[&str]) -> String {
@@ -189,26 +194,47 @@ fn never_established(states: &[TaskState]) {
     assert!(states.iter().all(|s| *s != EUM), "{states:?}");
 }
 
-const ARRAY_GUARDED: &str = "const [x, y] = await loadPair(request.params.id); const doc = request.doc; await requireOwner(request, doc); await one(request.pool, SQL, [doc]);";
-const CATCH_GUARDED: &str = "try { await risky(); } catch (err) { log(err); } const doc = request.doc; await requireOwner(request, doc); await one(request.pool, SQL, [doc]);";
+const ARRAY_GUARDED: &str = "const [x, y] = await loadPair(request.params.id); const doc = await load(\"1\"); await requireOwner(request, doc); await one(request.pool, SQL, [doc.id]);";
+const CATCH_GUARDED: &str = "try { await risky(); } catch (err) { log(err); } const doc = await load(\"1\"); await requireOwner(request, doc); await one(request.pool, SQL, [doc.id]);";
+
+const ARRAY_AFTER: &str = "const doc = await load(\"1\"); await requireOwner(request, doc); await one(request.pool, SQL, [doc.id]); const [x, y] = await loadPair(request.params.id);";
+const CATCH_AFTER: &str = "const doc = await load(\"1\"); await requireOwner(request, doc); await one(request.pool, SQL, [doc.id]); try { await risky(); } catch (err) { log(err); }";
+
+/// The state of one handler under the awaited guard.
+fn state(body: &str) -> TaskState {
+    states("ts", &[body]).0.pop().unwrap()
+}
+
+/// Unknown code runs before an awaited guard, so the user may have changed by the write.
+fn between() -> TaskState {
+    unknown(UnknownCause::MayMutation)
+}
 
 #[test]
 fn f5c_array_pattern_proves_when_guarded() {
     // `loadPair` is given a part of the request, and it may change any other
-    // part while the guard is awaited.
+    // part while the guard is awaited. Taking its answer apart runs unknown code
+    // too, which costs the result before an awaited guard.
     let local = ARRAY_GUARDED.replace("request.params.id", "\"1\"");
     let (states, report) = states("ts", &[ARRAY_GUARDED, &local]);
     let given = unknowns(&[UnknownCause::OpaqueCall, UnknownCause::UnsupportedConstruct]);
-    assert_eq!(states, vec![given, EUM], "{:?}", causes(&report, 1));
-    // With the values saved first and a guard that does not suspend, nothing
-    // can change between the guard and the read.
-    let saved = "const user = request; const pool = request.pool; const doc = request.doc; const [x, y] = await loadPair(\"1\"); requireOwner(user, doc); await one(pool, SQL, [doc]);";
-    assert_eq!(sync_guard_state(saved), EUM);
+    assert_eq!(states, vec![given, between()], "{:?}", causes(&report, 1));
+    assert_eq!(state(ARRAY_AFTER), EUM);
+    // With the values saved first, a guard that does not suspend and a pattern over a list
+    // of the handler, nothing can change between the guard and the read.
+    let saved = "const user = request; const pool = request.pool; const doc = await load(\"1\"); const [x, y] = await loadPair(\"1\"); requireOwner(user, doc); await one(pool, SQL, [doc.id]);";
+    let own = saved.replace("await loadPair(\"1\")", "[1, 2]");
+    assert_eq!(sync_guard_state(&own), EUM);
+    let unguarded = own.replace("requireOwner(user, doc); ", "");
+    assert_eq!(sync_guard_state(&unguarded), CANDIDATE);
+    // The answer of unknown code may hold the row.
+    let bound = unknown(UnknownCause::UnboundResource);
+    assert_eq!(sync_guard_state(saved), bound);
     // The price: a call that is given a part of the request may change the user or the row
-    // before the guard. The pattern has no part in it.
-    let given = saved.replace("\"1\"", "request.params.id");
+    // before the guard, also without the pattern.
+    let given = saved.replace("loadPair(\"1\")", "loadPair(request.params.id)");
     let context = unknown(UnknownCause::ContextUnsupported);
-    assert_eq!(sync_guard_state(&given), context);
+    assert_eq!(sync_guard_state(&given), bound);
     let plain = given.replace("const [x, y]", "const pair");
     assert_eq!(sync_guard_state(&plain), context);
 }
@@ -218,9 +244,9 @@ fn f5c_array_pattern_missing_guard_is_candidate() {
     let (states, _) = states(
         "ts",
         &[
-            "const [x, y] = await loadPair(request.params.id); const doc = request.doc; await one(request.pool, SQL, [doc]);",
+            "const [x, y] = await loadPair(request.params.id); const doc = await load(\"1\"); await one(request.pool, SQL, [doc.id]);",
             // Nothing of the caller is given away here.
-            "const [x, y] = await loadPair(\"1\"); const doc = request.doc; await one(request.pool, SQL, [doc]);",
+            "const [x, y] = await loadPair(\"1\"); const doc = await load(\"1\"); await one(request.pool, SQL, [doc.id]);",
         ],
     );
     assert_eq!(
@@ -237,9 +263,9 @@ fn f5c_array_pattern_wrong_resource_is_candidate() {
     let (states, _) = states(
         "ts",
         &[
-            "const [x, y] = await loadPair(request.params.id); const doc = request.doc; await requireOwner(request, request.other); await one(request.pool, SQL, [doc]);",
+            "const [x, y] = await loadPair(request.params.id); const doc = await load(\"1\"); await requireOwner(request, request.other); await one(request.pool, SQL, [doc.id]);",
             // Nothing of the caller is given away here.
-            "const [x, y] = await loadPair(\"1\"); const doc = request.doc; await requireOwner(request, request.other); await one(request.pool, SQL, [doc]);",
+            "const [x, y] = await loadPair(\"1\"); const doc = await load(\"1\"); await requireOwner(request, request.other); await one(request.pool, SQL, [doc.id]);",
         ],
     );
     assert_eq!(
@@ -272,8 +298,15 @@ fn f5c_catch_implicit_proves_when_guarded() {
     let local = CATCH_GUARDED.replace("log(err)", "log(\"failed\")");
     let (states, report) = states("ts", &[CATCH_GUARDED, &local]);
     let given = unknowns(&[UnknownCause::DynamicCall, UnknownCause::OpaqueCall]);
-    assert_eq!(states, vec![given, EUM], "{:?}", causes(&report, 1));
-    let saved = "const user = request; const pool = request.pool; const doc = request.doc; try { await risky(); } catch (err) { log(\"failed\"); } requireOwner(user, doc); await one(pool, SQL, [doc]);";
+    assert_eq!(states, vec![given, between()], "{:?}", causes(&report, 1));
+    // The catch binding itself costs nothing: a declared load in the `try` and an empty
+    // handler, or the whole statement after the write.
+    let own = "try { await load(\"2\"); } catch (err) { } const doc = await load(\"1\"); await requireOwner(request, doc); await one(request.pool, SQL, [doc.id]);";
+    assert_eq!(state(own), EUM);
+    let unguarded = own.replace("await requireOwner(request, doc); ", "");
+    assert_eq!(state(&unguarded), CANDIDATE);
+    assert_eq!(state(CATCH_AFTER), EUM);
+    let saved = "const user = request; const pool = request.pool; const doc = await load(\"1\"); try { await risky(); } catch (err) { log(\"failed\"); } requireOwner(user, doc); await one(pool, SQL, [doc.id]);";
     assert_eq!(sync_guard_state(saved), EUM);
     // The price: `risky` may throw the request itself, and `log` may change it before the guard.
     let given = saved.replace("log(\"failed\")", "log(err)");
@@ -286,7 +319,7 @@ fn f5c_catch_implicit_missing_guard_is_candidate() {
     let (states, _) = states(
         "ts",
         &[
-            "try { await risky(); } catch (err) { log(err); } const doc = request.doc; await one(request.pool, SQL, [doc]);",
+            "try { await risky(); } catch (err) { log(err); } const doc = await load(\"1\"); await one(request.pool, SQL, [doc.id]);",
         ],
     );
     assert_eq!(states, vec![CANDIDATE]);
@@ -297,7 +330,7 @@ fn f5c_catch_payload_key_never_proves() {
     let (states, _) = states(
         "ts",
         &[
-            "const doc = request.doc; await requireOwner(request, doc); try { await risky(); } catch (err) { await one(request.pool, SQL, [err.id]); }",
+            "const doc = await load(\"1\"); await requireOwner(request, doc); try { await risky(); } catch (err) { await one(request.pool, SQL, [err.id]); }",
         ],
     );
     never_established(&states);
@@ -311,9 +344,9 @@ fn f5c_catch_reassignment_invalidates() {
     let (states, _) = states(
         "ts",
         &[
-            "let doc = request.doc; await requireOwner(request, doc); try { await risky(); } catch (err) { log(err); doc = request.other; } await one(request.pool, SQL, [doc]);",
+            "let doc = await load(\"1\"); await requireOwner(request, doc); try { await risky(); } catch (err) { log(err); doc = request.other; } await one(request.pool, SQL, [doc.id]);",
             // Nothing of the caller is given away here.
-            "let doc = request.doc; await requireOwner(request, doc); try { await risky(); } catch (err) { log(\"failed\"); doc = request.other; } await one(request.pool, SQL, [doc]);",
+            "let doc = await load(\"1\"); await requireOwner(request, doc); try { await risky(); } catch (err) { log(\"failed\"); doc = request.other; } await one(request.pool, SQL, [doc.id]);",
         ],
     );
     never_established(&states);
@@ -325,7 +358,7 @@ fn f5c_catch_mixed_paths_stay_unknown() {
     let (states, report) = states(
         "ts",
         &[
-            "const doc = request.doc; try { if (request.c) throw doc; await risky(); } catch (err) { log(err); } await requireOwner(request, doc); await one(request.pool, SQL, [doc]);",
+            "const doc = await load(\"1\"); try { if (request.c) throw doc; await risky(); } catch (err) { log(err); } await requireOwner(request, doc); await one(request.pool, SQL, [doc.id]);",
         ],
     );
     assert_eq!(
@@ -378,7 +411,7 @@ fn f5c_catch_payload_alias_write_never_proves() {
     let (states, _) = states(
         "ts",
         &[
-            "const doc = request.doc; try { await risky(doc); } catch (err) { await requireOwner(request, doc.id); err.id = request.other; await one(request.pool, SQL, [doc.id]); }",
+            "const doc = await load(\"1\"); try { await risky(doc); } catch (err) { await requireOwner(request, doc.id); err.id = request.other; await one(request.pool, SQL, [doc.id]); }",
         ],
     );
     never_established(&states);
@@ -397,7 +430,7 @@ fn f5c_catch_after_throwing_guard_is_candidate() {
     let (states, _) = states(
         "ts",
         &[
-            "const doc = request.doc; try { await requireOwner(request, doc); } catch (err) { await one(request.pool, SQL, [doc]); }",
+            "const doc = await load(\"1\"); try { await requireOwner(request, doc); } catch (err) { await one(request.pool, SQL, [doc.id]); }",
         ],
     );
     never_established(&states);

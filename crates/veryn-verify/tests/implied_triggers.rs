@@ -1,11 +1,15 @@
 //! A fact that an implication derives ends with the events of every predicate on its way:
 //! that of the guard, each one between, and its own. Such a row has a twin that stays a
 //! proof, and a control with the same event and without the entry, or it would show
-//! nothing. They run in TypeScript, TSX, JavaScript and Python; `is_followed` names the
+//! nothing. An `await` of another value or a field write between the check and the write costs the
+//! proof in any case, so there the control is Unknown and the row with the entry is a finding.
+//! A second `await` of the settled check costs nothing without an entry, so that control still
+//! proves. They run in TypeScript, TSX, JavaScript and Python; `is_followed` names the
 //! programs that a language does not follow. All sources are inert synthetic text analyzed
 //! in memory.
 
 use veryn_core::{
+    evidence::UnknownCause as Cause,
     id::RepoPath,
     snapshot::{
         CapturedPath, PolicySource, ProjectEntry, ProjectSnapshot, SourceFile, project::route_for,
@@ -141,8 +145,8 @@ fn source(ext: &str, helper: &str, words: &[&str]) -> String {
     }
 }
 
-/// Whether every obligation is proven. None without a report or an obligation.
-fn proven(ext: &str, policy: &str, source: &str) -> Option<bool> {
+/// The state of every obligation. None without a report or an obligation.
+fn states(ext: &str, policy: &str, source: &str) -> Option<Vec<TaskState>> {
     let path = RepoPath::new(&format!("src/a.{ext}")).unwrap();
     let route = route_for(&path, classify_project_path(&path));
     let snapshot = ProjectSnapshot::new(
@@ -166,8 +170,30 @@ fn proven(ext: &str, policy: &str, source: &str) -> Option<bool> {
         Some(file) => file.report.as_ref()?,
         None => report.analysis()?,
     };
-    let mut states = report.obligations.iter().map(|found| &found.task.state);
-    (states.len() > 0).then(|| states.all(|state| *state == PROOF))
+    let states = report.obligations.iter().map(|found| &found.task.state);
+    (states.len() > 0).then(|| states.cloned().collect())
+}
+
+/// The answer for every write of a handler that the analysis follows.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Want {
+    Proof,
+    /// The write is right, but the row may have changed since the check: an `await`, a field
+    /// write or a helper stands between. Unknown for exactly this cause.
+    Lost,
+    /// The fact ended, or the check does not count, so the write is a finding.
+    Ended,
+}
+use Want::{Ended, Lost, Proof};
+
+impl Want {
+    fn state(self) -> TaskState {
+        match self {
+            Proof => PROOF,
+            Lost => TaskState::Unknown(vec![Cause::MayMutation]),
+            Ended => TaskState::Resolved(ResolvedClass::StaticCandidate),
+        }
+    }
 }
 
 struct Row {
@@ -176,8 +202,8 @@ struct Row {
     rules: &'static str,
     entries: &'static [(&'static str, &'static str)],
     helper: &'static str,
-    /// Each handler, and whether its write is proven.
-    handlers: &'static [(&'static [&'static str], bool)],
+    /// Each handler, and the answer for its write.
+    handlers: &'static [(&'static [&'static str], Want)],
 }
 
 const PLAIN: Row = Row {
@@ -207,12 +233,18 @@ fn check(rows: &[Row]) {
         for (ext, lang) in LANGUAGES {
             let policy = policy(ext, lang, row.kind, row.rules, row.entries);
             for &(words, want) in row.handlers {
-                let want = want && is_followed(ext, row.helper, words);
                 let source = source(ext, row.helper, words);
-                let got = proven(ext, &policy, &source);
-                if got != Some(want) {
+                let got = states(ext, &policy, &source);
+                let holds = got.as_ref().is_some_and(|states| {
+                    if is_followed(ext, row.helper, words) {
+                        states.iter().all(|state| *state == want.state())
+                    } else {
+                        !states.contains(&PROOF)
+                    }
+                });
+                if !holds {
                     failed.push(format!(
-                        "{} {ext} {words:?}: {got:?}, want {want}",
+                        "{} {ext} {words:?}: {got:?}, want {want:?}",
                         row.name
                     ));
                 }
@@ -222,9 +254,16 @@ fn check(rows: &[Row]) {
     assert!(failed.is_empty(), "{failed:#?}");
 }
 
-const NEVER: &[(&[&str], bool)] = &[
-    (&["check", "edit"], true),
-    (&["check", "wait", "edit"], false),
+const NEVER: &[(&[&str], Want)] = &[
+    (&["check", "edit"], Proof),
+    (&["wait", "check", "edit"], Proof),
+    (&["check", "wait", "edit"], Ended),
+];
+
+/// The same with a guard that is awaited, where the event is a second `await` of its promise.
+const TWICE: &[(&[&str], Want)] = &[
+    (&["promise", "settle", "edit"], Proof),
+    (&["promise", "settle", "settle", "edit"], Ended),
 ];
 
 /// An entry counts wherever its predicate is on the way to the permission.
@@ -234,9 +273,10 @@ fn an_await_ends_a_fact_through_every_predicate_on_its_way() {
         Row {
             name: "no entry",
             handlers: &[
-                (&["check", "edit"], true),
-                (&["check", "wait", "edit"], true),
-                (&["check", "x", "edit"], false),
+                (&["check", "edit"], Proof),
+                (&["wait", "check", "edit"], Proof),
+                (&["check", "wait", "edit"], Lost),
+                (&["check", "x", "edit"], Ended),
             ],
             ..PLAIN
         },
@@ -268,8 +308,8 @@ fn a_field_write_counts_for_the_predicate_that_names_it() {
             name: "x on the last",
             entries: &[("May", ""), ("Admin", ""), ("Allowed", "\"field_write:x\"")],
             handlers: &[
-                (&["check", "x", "edit"], false),
-                (&["check", "y", "edit"], true),
+                (&["check", "x", "edit"], Ended),
+                (&["check", "y", "edit"], Lost),
             ],
             ..PLAIN
         },
@@ -277,13 +317,16 @@ fn a_field_write_counts_for_the_predicate_that_names_it() {
         Row {
             name: "empty on the guard",
             entries: &[("May", ""), ("Admin", "")],
-            handlers: &[(&["check", "edit"], true), (&["check", "x", "edit"], false)],
+            handlers: &[
+                (&["check", "edit"], Proof),
+                (&["check", "x", "edit"], Ended),
+            ],
             ..PLAIN
         },
         Row {
             name: "empty on all",
             entries: &[("May", ""), ("Admin", ""), ("Allowed", "")],
-            handlers: &[(&["check", "x", "edit"], true)],
+            handlers: &[(&["check", "x", "edit"], Lost)],
             ..PLAIN
         },
     ]);
@@ -297,10 +340,10 @@ fn a_trigger_ends_only_the_facts_behind_it() {
         rules: "May(p, r) > Allowed(p, 'drop', r); May(p, r) > Admin(p, r); Admin(p, r) > Allowed(p, 'edit', r)",
         entries: &[("Admin", AWAIT)],
         handlers: &[
-            (&["check", "drop"], true),
-            (&["check", "wait", "drop"], true),
-            (&["check", "edit"], true),
-            (&["check", "wait", "edit"], false),
+            (&["check", "drop"], Proof),
+            (&["check", "wait", "drop"], Lost),
+            (&["check", "edit"], Proof),
+            (&["check", "wait", "edit"], Ended),
         ],
         ..PLAIN
     }]);
@@ -318,11 +361,11 @@ fn two_chains_to_one_fact_share_their_triggers() {
         ("B", "\"field_write:x\""),
         ("Allowed", ""),
     ];
-    const EITHER: &[(&[&str], bool)] = &[
-        (&["check", "edit"], true),
-        (&["check", "wait", "edit"], false),
-        (&["check", "x", "edit"], false),
-        (&["check", "y", "edit"], true),
+    const EITHER: &[(&[&str], Want)] = &[
+        (&["check", "edit"], Proof),
+        (&["check", "wait", "edit"], Ended),
+        (&["check", "x", "edit"], Ended),
+        (&["check", "y", "edit"], Lost),
     ];
     let row = |name, rules, entries, handlers| Row {
         name,
@@ -332,10 +375,13 @@ fn two_chains_to_one_fact_share_their_triggers() {
         ..PLAIN
     };
     const NONE: &[(&str, &str)] = &[("May", ""), ("A", ""), ("B", ""), ("Allowed", "")];
-    const WAIT: &[(&[&str], bool)] = &[(&["check", "wait", "edit"], true)];
-    const BOTH: &[(&[&str], bool)] = &[
-        (&["check", "wait", "edit"], true),
-        (&["check", "x", "edit"], true),
+    const WAIT: &[(&[&str], Want)] = &[
+        (&["wait", "check", "edit"], Proof),
+        (&["check", "wait", "edit"], Lost),
+    ];
+    const BOTH: &[(&[&str], Want)] = &[
+        (&["check", "wait", "edit"], Lost),
+        (&["check", "x", "edit"], Lost),
     ];
     check(&[
         row("control", A_FIRST, &[], WAIT),
@@ -349,6 +395,20 @@ fn two_chains_to_one_fact_share_their_triggers() {
         row("await and x", A_FIRST, APART, EITHER),
         row("await and x, B first", B_FIRST, APART, EITHER),
     ]);
+    // Without an entry the second await of the check costs nothing in either order.
+    let twice = |name, rules, entries, handlers| Row {
+        kind: "async_throws",
+        ..row(name, rules, entries, handlers)
+    };
+    const SETTLED: &[(&[&str], Want)] = &[(&["promise", "settle", "settle", "edit"], Proof)];
+    check(&[
+        twice("awaited, control", A_FIRST, &[], SETTLED),
+        twice("awaited, control, B first", B_FIRST, &[], SETTLED),
+        twice("awaited, A", A_FIRST, &[("A", AWAIT)], TWICE),
+        twice("awaited, B", A_FIRST, &[("B", AWAIT)], TWICE),
+        twice("awaited, A, B first", B_FIRST, &[("A", AWAIT)], TWICE),
+        twice("awaited, B, B first", B_FIRST, &[("B", AWAIT)], TWICE),
+    ]);
 }
 
 #[test]
@@ -361,10 +421,10 @@ fn a_helper_hands_the_triggers_on() {
         handlers,
         ..PLAIN
     };
-    const CAN: &[(&[&str], bool)] = &[
-        (&["can", "edit"], true),
-        (&["can", "wait", "edit"], false),
-        (&["can", "x", "edit"], false),
+    const CAN: &[(&[&str], Want)] = &[
+        (&["can", "edit"], Lost),
+        (&["can", "wait", "edit"], Ended),
+        (&["can", "x", "edit"], Ended),
     ];
     let control = |name, helper, handlers| Row {
         name,
@@ -376,23 +436,23 @@ fn a_helper_hands_the_triggers_on() {
         control(
             "control, helper",
             "sync",
-            &[(&["can", "wait", "edit"], true)],
+            &[(&["can", "wait", "edit"], Lost)],
         ),
-        control("control, deep", "deep", &[(&["can", "wait", "edit"], true)]),
+        control("control, deep", "deep", &[(&["can", "wait", "edit"], Lost)]),
         control(
             "control, async",
             "async",
-            &[(&["await can", "wait", "edit"], true)],
+            &[(&["await can", "wait", "edit"], Lost)],
         ),
         control(
             "control, two parameters",
             "both",
-            &[(&["twice", "wait", "edit"], true)],
+            &[(&["twice", "wait", "edit"], Lost)],
         ),
         control(
             "control, write in a helper",
             "sink",
-            &[(&["check", "wait", "put"], true)],
+            &[(&["check", "wait", "put"], Lost)],
         ),
         row("check in a helper", "sync", CAN),
         row("check two helpers deep", "deep", CAN),
@@ -400,24 +460,24 @@ fn a_helper_hands_the_triggers_on() {
             "check in an async helper",
             "async",
             &[
-                (&["await can", "edit"], true),
-                (&["await can", "wait", "edit"], false),
+                (&["await can", "edit"], Lost),
+                (&["await can", "wait", "edit"], Ended),
             ],
         ),
         row(
             "one row for two parameters",
             "both",
             &[
-                (&["twice", "edit"], true),
-                (&["twice", "wait", "edit"], false),
+                (&["twice", "edit"], Lost),
+                (&["twice", "wait", "edit"], Ended),
             ],
         ),
         row(
             "write in a helper",
             "sink",
             &[
-                (&["check", "put"], true),
-                (&["check", "wait", "put"], false),
+                (&["check", "put"], Lost),
+                (&["check", "wait", "put"], Ended),
             ],
         ),
     ]);
@@ -426,15 +486,11 @@ fn a_helper_hands_the_triggers_on() {
 /// The first await of the promise delivers the facts, the second one is an event.
 #[test]
 fn a_second_await_of_the_check_is_an_event() {
-    const TWICE: &[(&[&str], bool)] = &[
-        (&["promise", "settle", "edit"], true),
-        (&["promise", "settle", "settle", "edit"], false),
-    ];
     check(&[
         Row {
             name: "no entry",
             kind: "async_throws",
-            handlers: &[(&["promise", "settle", "settle", "edit"], true)],
+            handlers: &[(&["promise", "settle", "settle", "edit"], Proof)],
             ..PLAIN
         },
         // The own trigger of the guard's predicate counts on main too.
@@ -452,6 +508,13 @@ fn a_second_await_of_the_check_is_an_event() {
             handlers: TWICE,
             ..PLAIN
         },
+        Row {
+            name: "middle",
+            kind: "async_throws",
+            entries: &[("Admin", AWAIT)],
+            handlers: TWICE,
+            ..PLAIN
+        },
         // The fact that needs only May was delivered before and stays.
         Row {
             name: "two permissions",
@@ -459,8 +522,8 @@ fn a_second_await_of_the_check_is_an_event() {
             rules: "May(p, r) > Allowed(p, 'drop', r); May(p, r) > Admin(p, r); Admin(p, r) > Allowed(p, 'edit', r)",
             entries: &[("May", DEFAULT), ("Admin", AWAIT)],
             handlers: &[
-                (&["promise", "settle", "settle", "drop"], true),
-                (&["promise", "settle", "settle", "edit"], false),
+                (&["promise", "settle", "settle", "drop"], Proof),
+                (&["promise", "settle", "settle", "edit"], Ended),
             ],
             ..PLAIN
         },
@@ -477,8 +540,8 @@ fn a_helper_that_returns_the_promise_of_the_check() {
             kind: "async_throws",
             helper: "returns",
             handlers: &[
-                (&["await can", "edit"], false),
-                (&["await can", "wait", "edit"], false),
+                (&["await can", "edit"], Ended),
+                (&["await can", "wait", "edit"], Ended),
             ],
             ..PLAIN
         },
@@ -488,8 +551,8 @@ fn a_helper_that_returns_the_promise_of_the_check() {
             helper: "returns",
             entries: &[("Allowed", AWAIT)],
             handlers: &[
-                (&["await can", "edit"], false),
-                (&["await can", "wait", "edit"], false),
+                (&["await can", "edit"], Ended),
+                (&["await can", "wait", "edit"], Ended),
             ],
             ..PLAIN
         },

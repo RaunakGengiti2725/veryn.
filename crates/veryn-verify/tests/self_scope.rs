@@ -1,14 +1,17 @@
 //! A SELECT that is limited to the caller's own rows needs no guard, if the policy
 //! declares the path of the caller's id (`principal_id`) and the owner column of the
 //! table (`owner`). Every row that must not be a proof has a control that differs only in
-//! the thing under test and is a proof, so a row cannot pass for another reason.
+//! the thing under test, so a row cannot pass for another reason. The control is a proof. Where
+//! it holds a statement that can run code before the read, it is `held_up` instead: the id is
+//! still the caller's, and only that statement takes the proof away. Such a test also has a
+//! control without the statement, and that one is a proof.
 //! All sources are inert synthetic text analyzed in memory.
 
 use std::collections::BTreeSet;
 use veryn_core::{
     evidence::{
         AssumptionId::{self, *},
-        EvidenceBody,
+        EvidenceBody, UnknownCause,
     },
     id::RepoPath,
     snapshot::{
@@ -230,10 +233,36 @@ fn assert_owner_proof(task: &VerificationTask, what: &str) {
     assert!(body.near_misses.is_empty(), "{what}");
 }
 
+/// The answer where the id is the caller's, but something that can run code stands before the
+/// read. No other cause is named, so nothing says that the id changed.
+fn held_up() -> TaskState {
+    TaskState::Unknown(vec![UnknownCause::MayMutation])
+}
+
+fn assert_held_up(task: &VerificationTask, what: &str) {
+    assert_eq!(task.state, held_up(), "{what}");
+    assert!(
+        !item(task).assumptions.contains(&DeclaredRowOwner),
+        "{what}"
+    );
+}
+
+/// `never` is no proof and `control` is held up. The answers differ, so what differs between
+/// the two handlers was seen.
+fn held_up_pair(name: &str, never: &[&str], control: &[&str]) {
+    let task = last(POLICY, TS, never);
+    assert_ne!(task.state, PROOF, "{name}");
+    let control = last(POLICY, TS, control);
+    assert_held_up(&control, &format!("{name}, control"));
+    assert_ne!(task.state, control.state, "{name}");
+}
+
 /// `never` is no proof and `control` is an owner proof, on TypeScript.
 fn pair(name: &str, never: &[&str], control: &[&str]) {
     let task = last(POLICY, TS, never);
     assert_ne!(task.state, PROOF, "{name}");
+    // A harmless statement in the same place would be held up.
+    assert_ne!(task.state, held_up(), "{name}");
     assert!(
         !item(&task).assumptions.contains(&DeclaredRowOwner),
         "{name}"
@@ -280,11 +309,13 @@ fn every_spelling_of_the_entry_value_is_a_proof() {
         &["const u = request.user", &read_with("u.id")],
         &["const { user } = request", &read_with("user.id")],
         &[&read_with("request.user!.id")],
-        &["tick()", READ],
-        &["await tick()", READ],
-        &["request.user.name = other", READ],
+        &["const o = { name: other }", READ],
+        &["if (request.flag) { return }", READ],
     ] {
         assert_owner_proof(&last(POLICY, TS, steps), &format!("{steps:?}"));
+    }
+    for step in ["tick()", "await tick()", "request.user.name = other"] {
+        assert_held_up(&last(POLICY, TS, &[step, READ]), step);
     }
 }
 
@@ -406,7 +437,7 @@ fn an_id_that_may_have_changed_is_no_proof() {
     // A local, because the awaited query in the loop already changes request.user.id.
     let start = "let id = request.user.id";
     let read = read_with("id");
-    pair(
+    held_up_pair(
         "changed after the read in a loop",
         &[
             start,
@@ -414,14 +445,26 @@ fn an_id_that_may_have_changed_is_no_proof() {
         ],
         &[start, &format!("while (request.more) {{ {read} }}")],
     );
+    pair(
+        "changed before the read on a branch",
+        &[
+            start,
+            &format!("if (request.more) {{ id = other; {read} }}"),
+        ],
+        &[
+            start,
+            &format!("if (request.more) {{ {read}; id = other }}"),
+        ],
+    );
     // The first query is given the id in an array, and its await counts as a change of
     // every object of the caller. A name keeps the value.
     let save = "const id = request.user.id";
-    pair(
+    held_up_pair(
         "read again after an awaited query",
         &[READ, READ],
         &[save, &read, &read],
     );
+    assert_owner_proof(&last(POLICY, TS, &[save, &read]), "the first query");
 }
 
 /// A helper of the same file that no summary describes, called on one branch.
@@ -446,10 +489,10 @@ fn on_a_branch(first: &[&str], step: &str, tail: &str) -> VerificationTask {
 }
 
 /// `never` is a finding, so the comparison was reached and said no. An Unknown would show
-/// nothing about it. `control` is an owner proof.
+/// nothing about it. In `control` the comparison said yes, and the call holds the proof up.
 fn finding_pair(name: &str, never: &VerificationTask, control: &VerificationTask) {
     assert_eq!(never.state, FINDING, "{name}");
-    assert_owner_proof(control, &format!("{name}, control"));
+    assert_held_up(control, &format!("{name}, control"));
 }
 
 /// An owner proof has no facts that a call could take away. It rests on the value alone,
@@ -478,6 +521,7 @@ fn a_function_that_may_change_the_id_is_no_proof() {
         ),
         &on_a_branch(&[], "try { mystery(1) } catch (e) { log(e) }", ""),
     );
+    assert_owner_proof(&on_a_branch(&[], "", ""), "a branch without a call");
 }
 
 /// The helper calls nothing. For `r.user` its own write decides. A write to a field of
@@ -494,6 +538,8 @@ fn a_helper_that_writes_a_level_of_the_path_is_no_proof() {
         &after("r.user.id = v"),
         &after("const z = r.user.id"),
     );
+    let idle = "function put(r, v) { r.user.id = v }\n";
+    assert_owner_proof(&on_a_branch(&[], "", idle), "a helper that is not called");
     // The price of that: the name is not the id, but this is no proof either.
     assert_eq!(after("r.user.name = v").state, FINDING);
 }
@@ -503,10 +549,16 @@ fn a_helper_that_writes_a_level_of_the_path_is_no_proof() {
 #[test]
 fn a_value_that_equals_the_id_is_not_the_id() {
     let same = "if (request.params.id !== request.user.id) { return }";
-    pair(
+    held_up_pair(
         "compared",
         &[same, &read_with("request.params.id")],
         &[same, READ],
+    );
+    let named = "if (request.params.id) { return }";
+    pair(
+        "not compared",
+        &[named, &read_with("request.params.id")],
+        &[named, READ],
     );
 
     // Only a guard of the policy makes two values equal for the engine. After `same` each
@@ -521,6 +573,8 @@ fn a_value_that_equals_the_id_is_not_the_id() {
     let control = answer(READ);
     finding_pair("equal by a guard", &never, &control);
     assert_eq!(never.requirement.candidates.len(), 2);
+    let control = tasks(&policy, TS, &[READ], tail).pop().unwrap();
+    assert_owner_proof(&control, "equal by a guard, without it");
     assert_eq!(control.requirement.candidates.len(), 1);
 }
 
@@ -532,8 +586,10 @@ fn a_changed_id_is_no_proof_in_any_language() {
         for change in ["request.user.id = other", "mystery(request)"] {
             let task = last(POLICY, file, &[change, READ]);
             assert_ne!(task.state, PROOF, "{file}: {change}");
+            assert_ne!(task.state, held_up(), "{file}: {change}");
         }
-        assert_owner_proof(&last(POLICY, file, &["mystery(1)", READ]), file);
+        assert_held_up(&last(POLICY, file, &["mystery(1)", READ]), file);
+        assert_owner_proof(&last(POLICY, file, &[READ]), file);
     }
 }
 
@@ -578,8 +634,10 @@ fn an_unknown_answer_stays_unknown() {
         matches!(state, TaskState::Unknown(_)),
         "the retry: {state:?}"
     );
-    assert_owner_proof(&answer(&[row, same, &read]), "the retry, no check");
-    assert_owner_proof(&answer(&[row, check, &read]), "the retry, other id");
+    assert_held_up(&answer(&[row, same, &read]), "the retry, no check");
+    assert_held_up(&answer(&[row, check, &read]), "the retry, other id");
+    let plain = "const w = { id: 1 }";
+    assert_owner_proof(&answer(&[plain, &read]), "the retry, no call");
 }
 
 /// The object of a declared loader may be the caller's own user object. No policy with a
@@ -649,10 +707,15 @@ fn a_loader_that_names_two_modules_rules_out_the_owner_proof() {
 /// `current()` is named nowhere in the policy and returns the very object `request.user`.
 #[test]
 fn a_write_through_the_result_of_an_unnamed_function_is_no_proof() {
-    pair(
+    held_up_pair(
         "result is the user object",
         &["const me = current()", "me.id = other", READ],
         &["const me = current()", "me.name = other", READ],
+    );
+    pair(
+        "the user object without the function",
+        &["const me = request.user", "me.id = other", READ],
+        &["const me = request.user", READ],
     );
 }
 
@@ -756,20 +819,25 @@ fn a_policy_without_the_keys_keeps_its_document() {
 
 /// The handler changes something of the user, checks, and reads the caller's own rows. The
 /// check answers for a changed user, so it proves nothing. The rows are the caller's own
-/// if the id is still the one that the caller came with.
+/// if the id is still the one that the caller came with, but the write of the role and the
+/// check stand before the read, so no owner proof is left either.
 #[test]
-fn a_change_before_a_guarded_read_leaves_only_the_owner_proof() {
+fn a_change_before_a_guarded_read_leaves_no_proof() {
     let guard = "admin(request.user, request.user.id)";
     let kept = last(POLICY, TS, &[guard, READ]);
     assert_eq!(kept.state, PROOF);
     assert!(!item(&kept).fact_origins.is_empty(), "a guard proof");
     assert!(!item(&kept).assumptions.contains(&DeclaredRowOwner));
 
-    // The role is not the id. This is an owner proof and must not look like a kept check.
+    // The role is not the id. The answer must not look like a kept check.
     let role = "request.user.role = \"admin\"";
-    let owned = last(POLICY, TS, &[role, guard, READ]);
-    assert_owner_proof(&owned, "role written before the check");
-    assert!(item(&owned).fact_origins.is_empty(), "no check is named");
+    let changed = last(POLICY, TS, &[role, guard, READ]);
+    let expected = TaskState::Unknown(vec![UnknownCause::ContextUnsupported]);
+    assert_eq!(changed.state, expected, "role written before the check");
+    assert!(item(&changed).fact_origins.is_empty(), "no check is named");
+    assert!(!item(&changed).assumptions.contains(&DeclaredRowOwner));
+    assert_held_up(&last(POLICY, TS, &[role, READ]), "without the check");
+    assert_owner_proof(&last(POLICY, TS, &[READ]), "without the write");
 
     let read = read_with("id");
     let again = "const id = request.user.id";

@@ -13,10 +13,15 @@ pub fn path(grammar: Grammar) -> &'static str {
 }
 
 pub fn policy(grammar: Grammar) -> String {
-    let (auth, check, store) = if grammar == Python {
-        ("docflow.auth", "require_publisher", "docflow.store")
+    let (auth, check, store, load) = if grammar == Python {
+        (
+            "docflow.auth",
+            "require_publisher",
+            "docflow.store",
+            "load_doc",
+        )
     } else {
-        ("./auth", "requirePublisher", "./store")
+        ("./auth", "requirePublisher", "./store", "loadDoc")
     };
     format!(
         r#"schema_version = 0
@@ -34,9 +39,40 @@ to = "Allowed(p,'publish',r)"
 callee = {{ import = "{store}", name = "publish" }}
 action = "publish"
 resource = "arg:0"
+[[loader]]
+callee = {{ import = "{store}", name = "{load}" }}
+returns_row = {{ table = "documents", key_arg = 0 }}
 "#,
         file = path(grammar)
     )
+}
+
+/// `text` with `doc` as a loaded row and not as a parameter of `run`. An object of the caller
+/// that goes whole to the sink is Unknown, because a caller can fill it in, so a right program
+/// loads it. A wrong program keeps its parameter: on the shared route the load is one more
+/// call that is not read, and the missing check would be Unknown and no finding.
+#[allow(dead_code)]
+pub fn loaded(grammar: Grammar, text: &str) -> String {
+    let (names, more, load) = if grammar == Python {
+        (
+            "import publish\n",
+            "import publish, load_doc\n",
+            "    doc = load_doc(key)\n",
+        )
+    } else {
+        (
+            "{ publish }",
+            "{ publish, loadDoc }",
+            "  let doc = loadDoc(key);\n",
+        )
+    };
+    assert_eq!(text.matches(names).count(), 1, "{text}");
+    let text = text.replace(names, more);
+    assert_eq!(text.matches("run(user, doc").count(), 1, "{text}");
+    let text = text.replace("run(user, doc", "run(user, key");
+    let run = text.find("run(user, key").unwrap();
+    let body = run + text[run..].find('\n').unwrap() + 1;
+    format!("{}{load}{}", &text[..body], &text[body..])
 }
 
 /// The guard's imported name, as the policy spells it.

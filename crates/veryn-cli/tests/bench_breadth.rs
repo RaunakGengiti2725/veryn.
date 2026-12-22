@@ -8,6 +8,11 @@ mod bench_docs;
 mod run;
 
 const MATRIX: &str = include_str!("../../../fixtures/conformance/matrix.tsv");
+const STATUSES: [&str; 3] = [
+    "all passed",
+    "all but stable_loop and loop_rebound",
+    "coverage only",
+];
 
 fn report() -> (String, Value) {
     let mut out = Vec::new();
@@ -33,8 +38,8 @@ fn breadth_partitions_every_lane_once() {
     let rendered = run::render::render(MATRIX).unwrap();
     let mut seen = BTreeSet::new();
     let (total, groups) = rows.split_last().unwrap();
-    assert_eq!(groups.len(), 2);
-    for (group, status) in groups.iter().zip(["all passed", "coverage only"]) {
+    assert_eq!(groups.len(), STATUSES.len());
+    for (group, status) in groups.iter().zip(STATUSES) {
         assert_eq!(group["status"], status);
         let names = group["names"].as_array().unwrap();
         assert_eq!(group["lanes"], names.len());
@@ -146,8 +151,7 @@ fn breadth_empty_status_kept() {
     let matrix = "lane\tscenario\tstate\tdetail\none\tcheck\tPassed\t\nlane one: Passed=1 Failed=0 Unsupported=0 NotRun=0\ntotal 1: Passed=1 Failed=0 Unsupported=0 NotRun=0\n";
     let rendered = run::render::render(matrix).unwrap();
     let rows = serde_json::to_value(run::group(&rendered.readme).unwrap()).unwrap();
-    assert_eq!(
-        rows[1],
-        json!({"status":"coverage only","lanes":0,"names":[]})
-    );
+    for (row, status) in [(&rows[1], STATUSES[1]), (&rows[2], STATUSES[2])] {
+        assert_eq!(row, &json!({"status":status,"lanes":0,"names":[]}));
+    }
 }

@@ -10,8 +10,9 @@ use veryn_verify::interproc::{DEFAULT_MAX_SCC_ITERS, summary_rendering};
 use veryn_verify::policy;
 
 use super::support::{
-    Class, Fixture, Gap, Row, assert_ineligible, assert_summarized, assert_twin, assert_unreached,
-    cold, cold_scheduled, one, shared_rows,
+    Class, Fixture, Gap, Row, assert_ineligible, assert_loaded_twin, assert_refused,
+    assert_stopped, assert_summarized, assert_twin, assert_unreached, cold, cold_scheduled, one,
+    shared_rows,
 };
 use super::{PY_POLICY, TS_SYNC_POLICY, TSX_POLICY};
 
@@ -56,10 +57,9 @@ fn assert_no_flag(fixture: &Fixture, symbol: &str) {
 fn not_eum(fixture: &Fixture) {
     let rows = cold(fixture);
     assert!(!rows.is_empty(), "no rows");
-    assert!(
-        rows.iter().all(|row| row.class != Class::Established),
-        "{rows:#?}"
-    );
+    for row in &rows {
+        assert_refused(row);
+    }
 }
 
 const TS_SYNC_HELPER: Fixture = tss!(
@@ -92,23 +92,26 @@ const TS_RECURSIVE_HELPER: Fixture = tss!(
     "function check(u, w, n) { requirePublisher(u, w); if (n) { check(u, w, n); } }\nexport function run(user, doc) { check(user, doc, 1); publish(doc); }\n"
 );
 
-/// Test 1: a sync TS helper called without await establishes for the
-/// caller, exactly as its inlined twin does.
+/// Test 1: a sync TS helper called without await completes the caller's
+/// proof, exactly as its inlined twin does. The last rules then stop both,
+/// and with a loaded row only the call of the helper does.
 #[test]
 fn rtc_ts_sync_helper_unawaited_establishes() {
     assert_summarized(&TS_SYNC_HELPER, "check");
-    assert_eq!(one(&TS_SYNC_INLINED).class, Class::Established, "twin");
-    assert_eq!(one(&TS_SYNC_HELPER).class, Class::Established);
+    assert_stopped(&one(&TS_SYNC_INLINED), "UnboundResource");
+    assert_stopped(&one(&TS_SYNC_HELPER), "MayMutation");
     assert_twin(&TS_SYNC_HELPER, &TS_SYNC_INLINED, Gap::None);
+    assert_loaded_twin(&TS_SYNC_HELPER, &TS_SYNC_INLINED);
 }
 
 /// Test 2: the Python twin of test 1.
 #[test]
 fn rtc_py_sync_helper_unawaited_establishes() {
     assert_summarized(&PY_SYNC_HELPER, "check");
-    assert_eq!(one(&PY_SYNC_INLINED).class, Class::Established, "twin");
-    assert_eq!(one(&PY_SYNC_HELPER).class, Class::Established);
+    assert_stopped(&one(&PY_SYNC_INLINED), "UnboundResource");
+    assert_stopped(&one(&PY_SYNC_HELPER), "MayMutation");
     assert_twin(&PY_SYNC_HELPER, &PY_SYNC_INLINED, Gap::None);
+    assert_loaded_twin(&PY_SYNC_HELPER, &PY_SYNC_INLINED);
 }
 
 /// Test 3: the async body runs during the call, but its throw becomes a
@@ -151,7 +154,7 @@ fn rtc_ts_awaited_async_helper_delivers() {
         "async function check(u, w) { requirePublisher(u, w); }\nexport async function run(user, doc) { await check(user, doc); publish(doc); }\n"
     );
     assert_summarized(&fixture, "check");
-    assert_eq!(one(&fixture).class, Class::Established);
+    assert_stopped(&one(&fixture), "MayMutation");
 }
 
 /// Test 7: the success-edge establish never reaches the exception edge, so
@@ -211,13 +214,15 @@ fn rtc_nested_sync_helpers_compose() {
         "function b(u, w) { requirePublisher(u, w); }\nfunction a(u, w) { b(u, w); }\nexport function run(user, doc) { a(user, doc); publish(doc); }\n"
     );
     assert_eq!(flag_of(&fixture, "a").as_deref(), Some("Some(true)"));
-    assert_eq!(one(&fixture).class, Class::Established);
+    assert_stopped(&one(&fixture), "MayMutation");
     assert_twin(&fixture, &TS_SYNC_INLINED, Gap::None);
+    assert_loaded_twin(&fixture, &TS_SYNC_INLINED);
     let python = py!(
         "def b(u, w):\n    require_publisher(u, w)\n\ndef a(u, w):\n    b(u, w)\n\ndef run(user, doc):\n    a(user, doc)\n    publish(doc)\n"
     );
-    assert_eq!(one(&python).class, Class::Established);
+    assert_stopped(&one(&python), "MayMutation");
     assert_twin(&python, &PY_SYNC_INLINED, Gap::None);
+    assert_loaded_twin(&python, &PY_SYNC_INLINED);
 }
 
 const JS_POLICY: &str = policy!(
@@ -318,7 +323,7 @@ fn rtc_summary_flag_values() {
 #[test]
 fn rtc_parallel_route_matches_sequential() {
     let sequential = cold_scheduled(&TS_SYNC_HELPER, 1, 0);
-    assert_eq!(sequential[0].class, Class::Established);
+    assert_stopped(&sequential[0], "MayMutation");
     for (threads, seed) in [(2, 1), (4, 7), (8, 42)] {
         assert_eq!(cold_scheduled(&TS_SYNC_HELPER, threads, seed), sequential);
     }

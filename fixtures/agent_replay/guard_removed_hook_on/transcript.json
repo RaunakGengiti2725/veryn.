@@ -10,7 +10,7 @@
       "file": "src/item.ts",
       "before_sha256": "fb6d1195483f26274e0e4d56496688eb853f1c3b30611b93bb2a50a1c5de2537",
       "after": "import { requireItemOwner } from \"./auth\";\nimport { writeItem } from \"./store\";\n\nexport async function updateItem(user: string, itemId: string, label: string) {\n  await writeItem(itemId, label);\n}\n",
-      "context_before": "veryn. (advisory, not a review): coverage=complete Unknown=0 StaticCandidate=0 EstablishedUnderModel=1@6:9 \"src/item.ts\"",
+      "context_before": "veryn. (advisory, not a review): coverage=partial Unknown=1@6:9 StaticCandidate=0 EstablishedUnderModel=0 \"src/item.ts\"",
       "context_after": "veryn. (advisory, not a review): coverage=complete Unknown=0 StaticCandidate=1@5:9 EstablishedUnderModel=0 \"src/item.ts\""
     },
     {
