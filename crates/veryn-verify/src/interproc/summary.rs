@@ -77,9 +77,14 @@ pub(crate) fn summarize(
     for key in by_key.keys() {
         *declared.entry(key.qualified_symbol()).or_default() += 1;
     }
+    let spread = called_with_spread(functions);
     let nodes: BTreeSet<SemanticKey> = by_key
         .iter()
-        .filter(|(key, function)| declared[key.qualified_symbol()] == 1 && eligible(key, function))
+        .filter(|(key, function)| {
+            declared[key.qualified_symbol()] == 1
+                && eligible(key, function)
+                && !spread.contains(**key)
+        })
         .map(|(key, _)| (*key).clone())
         .collect();
     let mut edges: BTreeMap<SemanticKey, BTreeSet<SemanticKey>> = BTreeMap::new();
@@ -122,6 +127,32 @@ pub(crate) fn summarize(
         }
     }
     summaries
+}
+
+/// The helpers that some call in `functions` gives a spread argument. A summary names the
+/// parameters by position, and such a call does not say which argument is at which one. So
+/// the helper gets no summary, and all its calls are judged like calls of a helper whose
+/// body is not known. A caller with such a call is never complete, so every function is
+/// read here, not only the ones that get a summary. The summary of a helper therefore
+/// depends on every call in the file and not only on its own body, so a stored summary
+/// would have to be keyed on the file.
+fn called_with_spread(functions: &[&FunctionIr]) -> BTreeSet<SemanticKey> {
+    let mut found = BTreeSet::new();
+    for function in functions {
+        let spread = vn::spread_locals(function);
+        for instr in function.blocks().iter().flat_map(|block| block.instrs()) {
+            if let Instr::Call {
+                callee: Callee::Local(key),
+                args,
+                ..
+            } = instr
+                && vn::has_spread(&spread, args)
+            {
+                found.insert(key.clone());
+            }
+        }
+    }
+    found
 }
 
 /// See [`Summaries::gives_extra`]. If two functions share a key, one is enough.
@@ -1335,6 +1366,74 @@ mod tests {
             let summary = summaries.get(&callee).unwrap();
             assert_eq!(summary.is_unknown(), !settles, "{limit}");
             assert_eq!(summary.gives_closure, !settles, "{limit}");
+        }
+    }
+
+    /// A call with a spread argument takes the summary of the helper away, wherever the
+    /// spread stands and although the calling function is never complete. The other calls
+    /// of that helper then have an unknown callee. A copy into an object costs nothing.
+    #[test]
+    fn a_spread_argument_takes_the_summary_away() {
+        let policy = policy();
+        let call = |symbol: &str, operands: usize, first: bool| {
+            let k = key(symbol);
+            let mut b = FunctionBuilder::new(k.clone());
+            let w = b.param("w");
+            let (made, t) = (b.temp(), b.temp());
+            let bb = b.entry();
+            if operands > 0 {
+                b.push(
+                    bb,
+                    Instr::Unsupported {
+                        dst: Some(made),
+                        reason: UnsupportedReason::SpreadArgument,
+                        operands: vec![Operand::Local(w); operands],
+                    },
+                );
+            } else {
+                b.push(
+                    bb,
+                    Instr::Assign {
+                        dst: made,
+                        src: Operand::Local(w),
+                    },
+                );
+            }
+            let mut args = vec![Operand::Local(w), Operand::Local(made)];
+            if first {
+                args.reverse();
+            }
+            b.push(
+                bb,
+                Instr::Call {
+                    dst: t,
+                    callee: Callee::Local(key("h")),
+                    args,
+                    site: SiteKey::new(k, SiteKind::Call, "h", 0),
+                },
+            );
+            b.terminate(bb, Terminator::Return(None));
+            b.finish().unwrap()
+        };
+        let (h, plain) = (helper("none", None), call("plain", 0, false));
+        let none = super::DeclaredAsync::new();
+        for (operands, first, kept) in [
+            (0, false, true),
+            (1, false, false),
+            (1, true, false),
+            (2, false, true),
+        ] {
+            let caller = call("caller", operands, first);
+            let summaries = summarize(
+                &[&h, &plain, &caller],
+                &none,
+                &policy,
+                super::super::DEFAULT_MAX_SCC_ITERS,
+            );
+            let get = |symbol: &str| summaries.get(&Callee::Local(key(symbol)));
+            assert_eq!(get("h").is_some(), kept, "{operands} {first}");
+            let plain = get("plain").unwrap();
+            assert_eq!(plain.clobbers_escaped, !kept, "{operands} {first}");
         }
     }
 

@@ -224,6 +224,22 @@ fn closure_called_by_another_name_changes_its_argument() {
     after_is_the_twin("", &[ME, g], "h(me);");
 }
 
+/// The same with a spread argument, which hides the parameter that the row is given to.
+#[test]
+fn closure_called_by_another_name_with_a_spread_changes_its_argument() {
+    let g = "const g = (r, s) => { r.id = 2; }; const h = g;";
+    for change in [
+        "h(...[], me, 1);",
+        "const xs = []; h(...xs, me, 1);",
+        "const xs = [me]; h(...xs, 1);",
+    ] {
+        not_proved("", &[ME, g, CHECK, change, WRITE]);
+    }
+    // With a spread the call is not proved after the write either.
+    proves("", &[ME, g, CHECK, WRITE, "h(me, 1);"]);
+    not_proved("", &[ME, g, CHECK, "h(me, 1);", WRITE]);
+}
+
 /// A copy of a closure that writes nothing keeps the proof, also as one of two closures.
 #[test]
 fn closure_called_by_another_name_writes_nothing() {
@@ -786,4 +802,67 @@ fn closure_that_a_helper_only_makes() {
     let own =
         "function m() { return () => { current().id = 2; }; }\nfunction h() { return m(); }\n";
     after_is_the_twin(own, &["const f = h();"], "mystery(f);");
+}
+
+/// The elements of a spread argument are arguments too. The helper or the constructor puts
+/// one of them into another one, and the handler then gives it away under its own name.
+/// The user is read before the call, because unknown code could replace `request.user`.
+#[test]
+fn one_element_of_a_spread_is_stored_in_another() {
+    let user = "const user = request.user;";
+    let made = "const out = { id: 1 };";
+    let check = "admin(user, request.owner.inner.id);";
+    let write = WRITE.replace("request.owner.id", "request.owner.inner.id");
+    let into_first = "(q, a) { q.inner = a; }";
+    let into_second = "(q, a) { a.inner = q; }";
+    for (body, args) in [
+        (into_first, "me, out"),
+        (into_first, "...[me, out]"),
+        (into_first, "me, ...[out]"),
+        (into_first, "...[me], out"),
+        (into_second, "out, ...[me]"),
+        (into_second, "out, ...get(1)"),
+    ] {
+        for (helpers, call) in [
+            (format!("function link{body}\n"), format!("link({args});")),
+            (
+                format!("class Link {{ constructor{body} }}\n"),
+                format!("new Link({args});"),
+            ),
+        ] {
+            let first = [user, made, ME, &call, check];
+            let change = "mystery(out);";
+            not_proved(&helpers, &[&first[..], &[change, &write]].concat());
+            proves(&helpers, &[&first[..], &[&write, change]].concat());
+        }
+    }
+}
+
+/// The price of the rule for a spread argument. The change comes after the write, so the
+/// code is correct. A function that is called with a spread is judged like unknown code,
+/// which could replace `request.user` before the check. Without a spread it is a proof.
+#[test]
+fn spread_before_the_check_is_unknown_if_the_user_is_read_later() {
+    let id = "request.owner.inner.id";
+    let check = CHECK.replace("request.owner.id", id);
+    let write = WRITE.replace("request.owner.id", id);
+    let link = "function link(q, a) { q.inner = a; }\n";
+    let class = "class Link { constructor(q, a) { q.inner = a; } }\n";
+    for (helpers, call, proof) in [
+        (link, "link(me, out);", true),
+        (class, "new Link(me, out);", true),
+        (link, "link(...[me, out]);", false),
+        (link, "link(me, ...[out]);", false),
+        (class, "new Link(...[me, out]);", false),
+        (class, "new Link(me, ...[out]);", false),
+    ] {
+        let made = "const out = { id: 1 };";
+        let steps = [made, ME, call, &check, &write, "mystery(out);"];
+        let expected = if proof {
+            PROOF
+        } else {
+            TaskState::Unknown(vec![UnknownCause::OpaqueCall])
+        };
+        assert_eq!(state(helpers, &steps), expected, "{call}");
+    }
 }

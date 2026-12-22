@@ -654,6 +654,7 @@ pub(crate) fn number_with_projection(
         repeated: repeated_blocks(function, &cfg),
         captured: BTreeMap::new(),
         captured_locals: captured_locals(function),
+        spread_locals: spread_locals(function),
         aliases_changed: false,
     };
     let entry_state = run.entry_state();
@@ -1224,6 +1225,8 @@ struct Run<'a> {
     captured: BTreeMap<SemanticKey, BTreeSet<ValueId>>,
     /// The locals that some closure of this function captures.
     captured_locals: BTreeSet<LocalId>,
+    /// See [`spread_locals`].
+    spread_locals: BTreeSet<LocalId>,
     // Loop-carried row provenance can grow after local ids stabilize.
     aliases_changed: bool,
 }
@@ -3463,7 +3466,12 @@ impl Run<'_> {
                     Callee::Dynamic(_) => &given[1..],
                     _ => &given[..],
                 };
-                if let Some(own) = own {
+                if let Some(mut own) = own {
+                    // The elements of a spread argument are arguments too, but they are not
+                    // among the values here. A write to a parameter may be to any of them.
+                    if has_spread(&self.spread_locals, args) {
+                        own.others.join(&own.given);
+                    }
                     // An applied summary names the writes to its arguments, unless they come
                     // late or the helper handed the argument on.
                     let runs_known = applied.is_some()
@@ -3834,6 +3842,31 @@ pub(crate) fn copies(function: &FunctionIr, local: LocalId) -> BTreeSet<LocalId>
             return found;
         }
     }
+}
+
+/// The locals that hold a spread argument, as in `f(...xs)`. It may stand for any number of
+/// arguments, so nothing in such a call can be bound by its position. With two operands the
+/// same reason stands for a copy into an object, as in `{ ...xs }`.
+pub(crate) fn spread_locals(function: &FunctionIr) -> BTreeSet<LocalId> {
+    function
+        .blocks()
+        .iter()
+        .flat_map(|block| block.instrs())
+        .filter_map(|instr| match instr {
+            Instr::Unsupported {
+                dst,
+                reason: UnsupportedReason::SpreadArgument,
+                operands,
+            } if operands.len() == 1 => *dst,
+            _ => None,
+        })
+        .collect()
+}
+
+/// Whether one of `args` is in `spread`, the [`spread_locals`] of the calling function.
+pub(crate) fn has_spread(spread: &BTreeSet<LocalId>, args: &[Operand]) -> bool {
+    args.iter()
+        .any(|arg| matches!(arg, Operand::Local(local) if spread.contains(local)))
 }
 
 /// Whether the closure in `local` is used only by calls that name its function. Such a call
