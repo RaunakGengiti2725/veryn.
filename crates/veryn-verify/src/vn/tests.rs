@@ -2898,3 +2898,39 @@ mod summary_effect {
         }
     }
 }
+
+/// A helper catches what unknown code threw and gives it to a call, which may keep it. The
+/// report to the caller has to say so. Nothing is reported if that code was given only a
+/// literal, or if the caught value goes nowhere.
+#[test]
+fn helper_reports_a_caught_function_it_gave_away() {
+    for (given, used, kept) in [
+        (true, true, true),
+        (false, true, false),
+        (true, false, false),
+    ] {
+        let mut f = F::new("logged");
+        let row = f.b.param("o");
+        let entry = f.b.entry();
+        let (normal, unwind) = (f.b.block(), f.b.block());
+        let (called, caught, logged) = (f.b.temp(), f.b.local("e"), f.b.temp());
+        let one = Operand::Const(ConstValue::Num("1".to_owned()));
+        let arg = if given { l(row) } else { one.clone() };
+        f.opaque_call(entry, called, "mystery", vec![arg]);
+        f.b.terminate(entry, Terminator::Completion { normal, unwind });
+        f.b.terminate(normal, Terminator::Return(None));
+        f.b.push(
+            unwind,
+            Instr::Unsupported {
+                dst: Some(caught),
+                reason: UnsupportedReason::ExceptionHandling,
+                operands: Vec::new(),
+            },
+        );
+        let extra = if used { l(caught) } else { one };
+        f.import_call(unwind, logged, "log", vec![extra]);
+        f.b.terminate(unwind, Terminator::Return(None));
+        let vn = vn(&f.finish());
+        assert_eq!(vn.keeps_closure(), kept, "given {given}, used {used}");
+    }
+}

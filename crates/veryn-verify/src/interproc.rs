@@ -331,6 +331,8 @@ pub struct Summaries {
     links_captures_only: BTreeSet<SemanticKey>,
     /// See [`Summaries::gives_extra`].
     gives_extra: BTreeSet<SemanticKey>,
+    /// See [`Summaries::raises_nothing`].
+    raises_nothing: BTreeSet<SemanticKey>,
     /// See [`Summaries::own_writes`].
     own_writes: BTreeMap<SemanticKey, OwnWrites>,
 }
@@ -345,6 +347,7 @@ pub static NO_SUMMARIES: Summaries = Summaries {
     keeps_captures_in: BTreeSet::new(),
     links_captures_only: BTreeSet::new(),
     gives_extra: BTreeSet::new(),
+    raises_nothing: BTreeSet::new(),
     own_writes: BTreeMap::new(),
 };
 
@@ -397,6 +400,22 @@ impl Summaries {
     /// an argument that the policy gives no meaning. The callee may keep it.
     pub fn gives_extra(&self, key: &SemanticKey) -> bool {
         self.gives_extra.contains(key)
+    }
+
+    /// Whether neither the body of the helper nor a helper of the file that it calls has a
+    /// `raise` or an `await`, not even one inside a `try`. Such a helper raises none of its
+    /// arguments by itself. What unknown code raises that it calls is not included. This is
+    /// also known if the summary is unknown because the helper returns an argument. A call of
+    /// a value may run any function of the file, so a helper with one does not count. Nor does
+    /// one that makes a closure which may raise. The TypeScript lowering does not show a
+    /// `throw` that a `catch` without a name handles, so do not use this to say that a helper
+    /// of that language throws nothing.
+    pub fn raises_nothing(&self, key: &SemanticKey) -> bool {
+        self.raises_nothing.contains(key)
+    }
+
+    pub(crate) fn set_raises_nothing(&mut self, raises_nothing: BTreeSet<SemanticKey>) {
+        self.raises_nothing = raises_nothing;
     }
 
     /// What the body of the function writes itself. Also known for a function without a

@@ -9,8 +9,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use veryn_core::evidence::UnknownCause;
 use veryn_core::id::SemanticKey;
 use veryn_core::ir::{
-    AllocKind, Callee, FunctionCoverage, FunctionIr, Instr, InstrRef, LocalId, OpaqueReason,
-    Operand, Point, Terminator, UnsupportedReason,
+    AllocKind, Callee, FunctionCoverage, FunctionIr, Instr, InstrRef, LocalId, LocalName,
+    OpaqueReason, Operand, Point, Terminator, UnsupportedReason,
 };
 
 use super::{
@@ -107,6 +107,7 @@ pub(crate) fn summarize(
     // summarized with the same answer its callers get.
     let mut summaries = inert_only(functions);
     summaries.set_gives_extra(gives_extra(functions, policy));
+    summaries.set_raises_nothing(raises_nothing(&nodes, &by_key));
     for component in callgraph::components(&nodes, &edges) {
         if callgraph::is_recursive(&component, &edges) {
             let members: Vec<&FunctionIr> = component.iter().map(|key| by_key[key]).collect();
@@ -185,6 +186,65 @@ fn gives_extra(functions: &[&FunctionIr], policy: &Policy) -> BTreeSet<SemanticK
             return found;
         }
     }
+}
+
+/// See [`Summaries::raises_nothing`]. Starts with every candidate for a summary and takes
+/// out what may raise until nothing changes, so a recursive helper is covered too.
+fn raises_nothing(
+    candidates: &BTreeSet<SemanticKey>,
+    functions: &BTreeMap<&SemanticKey, &FunctionIr>,
+) -> BTreeSet<SemanticKey> {
+    let mut found = candidates.clone();
+    loop {
+        let left: BTreeSet<SemanticKey> = found
+            .iter()
+            .filter(|key| body_raises_nothing(functions[*key], &found))
+            .cloned()
+            .collect();
+        if left.len() == found.len() {
+            return found;
+        }
+        found = left;
+    }
+}
+
+/// Whether the body has no `raise` and no `await` and calls only helpers in `quiet`. This is
+/// a list of what is allowed, so a new instruction is never allowed by accident. All blocks
+/// count, also those that cannot be reached.
+fn body_raises_nothing(function: &FunctionIr, quiet: &BTreeSet<SemanticKey>) -> bool {
+    // A `raise` that a handler of the body catches is an assignment to this local.
+    let is_exception = |local: LocalId| {
+        matches!(
+            &function.locals()[local.index()],
+            LocalName::Source(name) if name == "#exception"
+        )
+    };
+    function.blocks().iter().all(|block| {
+        !matches!(
+            block.terminator(),
+            Terminator::Throw(_) | Terminator::Unknown(_)
+        ) && block.instrs().iter().all(|instr| match instr {
+            Instr::Assign { dst, .. } => !is_exception(*dst),
+            Instr::Call {
+                callee: Callee::Local(key),
+                ..
+            } => quiet.contains(key),
+            Instr::Alloc {
+                kind: AllocKind::Closure { func, .. },
+                ..
+            } => quiet.contains(func),
+            Instr::Call {
+                callee: Callee::Dynamic(_),
+                ..
+            } => false,
+            Instr::Call { .. }
+            | Instr::FieldRead { .. }
+            | Instr::FieldWrite { .. }
+            | Instr::IsNullish { .. }
+            | Instr::Alloc { .. } => true,
+            Instr::Await { .. } | Instr::Unsupported { .. } => false,
+        })
+    })
 }
 
 /// A helper is a candidate only when it has complete IR and is not a
@@ -1316,8 +1376,8 @@ fn describe(function: &FunctionIr, analysis: &Analysis, nested: &Summaries) -> B
 mod tests {
     use veryn_core::id::{RepoPath, SemanticKey, SiteKey, SiteKind};
     use veryn_core::ir::{
-        Callee, ConstValue, Field, FunctionBuilder, FunctionIr, Instr, OpaqueReason, Operand,
-        Terminator, UnsupportedReason,
+        AllocKind, Callee, ConstValue, Field, FunctionBuilder, FunctionIr, Instr, LocalId,
+        OpaqueReason, Operand, Terminator, UnsupportedReason,
     };
 
     use super::{Summaries, summarize, summarize_one};
@@ -1516,6 +1576,97 @@ mod tests {
             let plain = get("plain").unwrap();
             assert_eq!(plain.clobbers_escaped, !kept, "{operands} {first}");
         }
+    }
+
+    /// A `raise`, one that a handler of the body catches, an `await` and a call of a helper
+    /// that has one of them each count. So do a call of a value and a closure that may raise.
+    /// Returning an argument and recursion do not.
+    #[test]
+    fn helpers_that_raise_nothing() {
+        let build = |name: &str, calls: Option<&str>, awaits: bool, caught: bool, throws: bool| {
+            let k = key(name);
+            let mut b = FunctionBuilder::new(k.clone());
+            let w = b.param("w");
+            let bb = b.entry();
+            if let Some(callee) = calls {
+                let t = b.temp();
+                b.push(
+                    bb,
+                    Instr::Call {
+                        dst: t,
+                        callee: Callee::Local(key(callee)),
+                        args: vec![Operand::Local(w)],
+                        site: SiteKey::new(k, SiteKind::Call, callee, 0),
+                    },
+                );
+            }
+            if awaits {
+                let (t, src) = (b.temp(), Operand::Local(w));
+                b.push(bb, Instr::Await { dst: t, src });
+            }
+            if caught {
+                let dst = b.local("#exception");
+                let src = Operand::Local(w);
+                b.push(bb, Instr::Assign { dst, src });
+            }
+            let end = if throws {
+                Terminator::Throw(Operand::Local(w))
+            } else {
+                Terminator::Return(Some(Operand::Local(w)))
+            };
+            b.terminate(bb, end);
+            b.finish().unwrap()
+        };
+        let with = |name: &str, instr: &dyn Fn(LocalId, Operand) -> Instr| {
+            let mut b = FunctionBuilder::new(key(name));
+            let w = b.param("w");
+            let (t, bb) = (b.temp(), b.entry());
+            b.push(bb, instr(t, Operand::Local(w)));
+            b.terminate(bb, Terminator::Return(Some(Operand::Local(w))));
+            b.finish().unwrap()
+        };
+        let value = |dst: LocalId, target: Operand| Instr::Call {
+            dst,
+            callee: Callee::Dynamic(target),
+            args: Vec::new(),
+            site: SiteKey::new(key("value"), SiteKind::Call, "w", 0),
+        };
+        let closure = |dst: LocalId, func: &str| Instr::Alloc {
+            dst,
+            kind: AllocKind::Closure {
+                func: key(func),
+                captures: Vec::new(),
+            },
+        };
+        let rows = [
+            (with("value", &value), false),
+            (with("makes", &|dst, _| closure(dst, "same")), true),
+            (with("raiser", &|dst, _| closure(dst, "throws")), false),
+            (build("same", None, false, false, false), true),
+            (build("outer", Some("same"), false, false, false), true),
+            (build("again", Some("again"), false, false, false), true),
+            (build("throws", None, false, false, true), false),
+            (build("catches", None, false, true, false), false),
+            (build("waits", None, true, false, false), false),
+            (build("calls", Some("throws"), false, false, false), false),
+            (build("deeper", Some("calls"), false, false, false), false),
+            (
+                build("missing", Some("nowhere"), false, false, false),
+                false,
+            ),
+        ];
+        let functions: Vec<&FunctionIr> = rows.iter().map(|(function, _)| function).collect();
+        let summaries = summarize(
+            &functions,
+            &super::DeclaredAsync::new(),
+            &policy(),
+            super::super::DEFAULT_MAX_SCC_ITERS,
+        );
+        for (function, expected) in &rows {
+            let key = function.key();
+            assert_eq!(summaries.raises_nothing(key), *expected, "{key:?}");
+        }
+        assert!(!summaries.raises_nothing(&key("nowhere")));
     }
 
     /// One summary per eligible helper, and summarizing the same functions
