@@ -847,6 +847,58 @@ fn instr_at(function: &FunctionIr, at: InstrRef) -> Option<&Instr> {
     function.block(at.block)?.instrs().get(at.index as usize)
 }
 
+/// Adds the parameters that `value` may carry when it is `thrown`, or that a rejection of
+/// it may carry when it is a promise. A new object and the result of an unknown call add
+/// nothing: what they were given has escaped already. Anything not known adds all.
+fn add_carried(
+    function: &FunctionIr,
+    vn: &ValueNumbering,
+    value: Option<ValueId>,
+    thrown: bool,
+    carried: &mut BTreeSet<u32>,
+) {
+    let all = 0..function.params().len() as u32;
+    let Some(value) = value else {
+        carried.extend(all);
+        return;
+    };
+    let mut seen = BTreeSet::new();
+    let mut pending = vec![(value, thrown)];
+    while let Some((next, thrown)) = pending.pop() {
+        if !seen.insert((next, thrown)) {
+            continue;
+        }
+        let known = match vn.value_key(next) {
+            Some(ValueKey::Const(_)) => true,
+            Some(ValueKey::Phi(..)) => {
+                pending.extend(vn.phi_sources(next).map(|source| (source, thrown)));
+                true
+            }
+            Some(ValueKey::Def(at)) => match instr_at(function, *at) {
+                Some(Instr::Alloc { .. } | Instr::IsNullish { .. }) => true,
+                Some(Instr::Call { .. }) => {
+                    pending.extend(vn.rejected_with(next).map(|source| (source, true)));
+                    // A guard may return the object that it was given.
+                    !thrown || !vn.may_be_caller_object(next)
+                }
+                Some(Instr::Await { .. }) => !vn.may_be_caller_object(next),
+                // A caught value is one of these.
+                _ => false,
+            },
+            _ => match root_of(vn, next).as_ref().and_then(Root::param) {
+                Some(index) => {
+                    carried.insert(index);
+                    true
+                }
+                None => false,
+            },
+        };
+        if !known {
+            carried.extend(all.clone());
+        }
+    }
+}
+
 fn all_params(function: &FunctionIr) -> impl Iterator<Item = Root> + '_ {
     (0..function.params().len()).map(|index| Root::Param(index as u32))
 }
@@ -942,6 +994,8 @@ fn describe(function: &FunctionIr, analysis: &Analysis, nested: &Summaries) -> B
     let mut writes = BTreeSet::new();
     let mut escapes = BTreeSet::new();
     let mut escape_all_params = false;
+    let mut throws_params = BTreeSet::new();
+    let mut returns_rejection = BTreeSet::new();
     let mut clobbers_escaped = false;
     let mut fresh_result = true;
     let mut gives_closure = false;
@@ -1022,6 +1076,18 @@ fn describe(function: &FunctionIr, analysis: &Analysis, nested: &Summaries) -> B
                     };
                     match summary {
                         Some(inner) if !inner.is_unknown() && !events.opaque_call => {
+                            // It may throw during the call. A handler around the call is
+                            // not looked for, which only adds parameters.
+                            if inner.runs_to_completion != Some(false) {
+                                for index in &inner.throws_params {
+                                    // A missing argument is undefined.
+                                    let Some(arg) = args.get(*index as usize) else {
+                                        continue;
+                                    };
+                                    let arg = value_at(vn, Point::Instr(at), arg);
+                                    add_carried(function, vn, arg, true, &mut throws_params);
+                                }
+                            }
                             clobbers_escaped |= inner.clobbers_escaped;
                             for template in &inner.may_establish {
                                 may_establish.insert(MayTemplate {
@@ -1097,6 +1163,11 @@ fn describe(function: &FunctionIr, analysis: &Analysis, nested: &Summaries) -> B
                     ..
                 } => makes_closure |= !nested.is_inert(func),
                 Instr::FieldWrite { .. } => may_store = true,
+                // A rejection that is not handled here goes on to the caller.
+                Instr::Await { src, .. } => {
+                    let source = value_at(vn, Point::Instr(at), src);
+                    add_carried(function, vn, source, false, &mut throws_params);
+                }
                 _ => {}
             }
         }
@@ -1132,6 +1203,9 @@ fn describe(function: &FunctionIr, analysis: &Analysis, nested: &Summaries) -> B
                 let returned = value
                     .as_ref()
                     .and_then(|operand| value_at(vn, point, operand));
+                if value.is_some() {
+                    add_carried(function, vn, returned, false, &mut returns_rejection);
+                }
                 match (value, returned) {
                     (None, _) | (Some(Operand::Const(_)), _) => {}
                     (Some(_), Some(id)) => {
@@ -1162,6 +1236,11 @@ fn describe(function: &FunctionIr, analysis: &Analysis, nested: &Summaries) -> B
                 }
             }
             Terminator::Throw(_) | Terminator::Unknown(_) => {
+                let thrown = match body.terminator() {
+                    Terminator::Throw(operand) => value_at(vn, point, operand),
+                    _ => None,
+                };
+                add_carried(function, vn, thrown, true, &mut throws_params);
                 may_throw = true;
                 may_store = true;
             }
@@ -1219,6 +1298,8 @@ fn describe(function: &FunctionIr, analysis: &Analysis, nested: &Summaries) -> B
         opaque_reach: reach,
         writes,
         escapes,
+        throws_params,
+        returns_rejection,
         clobbers_escaped,
         fresh_result,
         gives_closure,

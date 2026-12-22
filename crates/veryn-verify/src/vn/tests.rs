@@ -2458,6 +2458,8 @@ mod summary_effect {
             },
             writes: BTreeSet::new(),
             escapes: BTreeSet::new(),
+            throws_params: BTreeSet::new(),
+            returns_rejection: BTreeSet::new(),
             clobbers_escaped: false,
             fresh_result: true,
             gives_closure: false,
