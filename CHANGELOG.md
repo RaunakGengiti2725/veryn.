@@ -1,34 +1,24 @@
 # Changelog
 
-## 0.1.0 (preview)
+## veryn. v1.0.0-preview.1, a public preview
 
-This is the first preview of veryn. Read [the limits](docs/limits.md) for known incorrect results and calls the analysis can miss.
+This preview helps you review changes to permission checks. Known wrong results include missed calls, false alarms and incorrect conclusions about access. Findings on real code are still often false alarms. Work on precision continues. Known limits and assumptions are listed in [docs/limits.md](docs/limits.md). One of them is that a declared loader returns a new object at every call. Read them before relying on an answer.
 
-### Analysis
-- `veryn analyze <dir>` reads a project and its `policy.toml` and reports each sensitive call that the policy names as `EstablishedUnderModel`, `StaticCandidate` or `Unknown` with its causes ([policy](docs/policy.md), [report](docs/report-format.md)).
-- TypeScript files (`.ts`) with SQL for PostgreSQL or SQLite get answers. TSX, JavaScript and Python are early, and most ordinary handlers in them are Unknown.
-- Calls in 15 other languages are found by name and reported as Unknown ([grammars](docs/grammars.md)).
-- Each `EstablishedUnderModel` answer that rests on a guard lists assumptions that it depends on. The limits name more that it does not list.
+### Analyze a project
 
-### Policy
-- `veryn init <dir>` writes a policy draft for TypeScript projects. Nothing in the draft counts until you review it and save it as `policy.toml` ([init](docs/init.md)).
+- Run `veryn init <dir>` to draft a [TypeScript policy](docs/init.md). Review the proposals and replace each guard's `kind = "EDIT"`. Deep checks need a [policy.toml file](docs/policy.md#complete-example).
+- Run `veryn analyze <dir>` to check the project against your policy. Start with TypeScript (`.ts`) and SQL for PostgreSQL or SQLite. TSX and JavaScript have limited support. Python is experimental. We have yet to prove a Python handler on real code.
+- In [15 other languages](docs/grammars.md), syntax matches for sensitive calls appear as `Unknown(UnsupportedLanguage)`. Unknown is never a pass.
 
-### Output
-- Reports as a summary, JSON, GCC-style lines ([diagnostics](docs/diagnostics.md)) and SARIF 2.1.0 ([SARIF](docs/sarif.md)).
-- `veryn receipts`, `veryn explain` and `veryn view` read a saved report and show the evidence for a result ([receipts](docs/receipts.md), [viewer](docs/whyflow.md)).
-- `veryn witness` prints the recorded evidence of one obligation in detail, as text or JSON ([receipts](docs/receipts.md#inspect-witness-detail)).
-- `veryn statusline` prints one line about a saved report ([status line](docs/statusline.md)), and `--stats-out` writes counts ([statistics](docs/stats.md)).
+### Review a change
 
-### Comparing two versions
-- `veryn diff <base> <head>` compares two directories. It compares two separate analyses and does not reason about the change itself ([diff](docs/diff.md)).
-- `veryn comment` turns a saved comparison into text for a pull request ([comment](docs/comment.md)), and `veryn review --for-agent` into a brief for a coding agent ([review](docs/review.md)).
-- `veryn shadow` compares the places of findings with the comments of a review bot ([shadow](docs/shadow.md)).
+- `veryn check` reviews the local changes of a Git repository in one step and says what it could not determine.
+- `veryn diff <base> <head>` [compares two directories](docs/diff.md). There is no Git integration for this command. Check out each version separately.
+- Use [veryn comment](docs/comment.md) for pull request text or [veryn review --for-agent](docs/review.md) for a coding agent.
+- [Hooks](docs/hooks.md) provide advisory context. The hooks do not approve or block an edit. Claude Code was tested only with simulated events. Cursor and Codex have not yet been tested live.
+- Read the [report](docs/report-format.md) as a summary, JSON, [GCC-style diagnostics](docs/diagnostics.md) or [SARIF](docs/sarif.md). Inspect recorded evidence with [veryn explain or veryn witness](docs/receipts.md) and [veryn view](docs/whyflow.md).
+- [veryn statusline](docs/statusline.md) summarizes a saved report, [veryn shadow](docs/shadow.md) compares finding locations with review comments, and [veryn links](docs/links.md) matches HTTP calls to route registrations.
 
-### Other commands
-- `veryn links <dir>` matches HTTP calls with route registrations. It has no effect on the answers of `veryn analyze` ([links](docs/links.md)).
-- `veryn hooks init` sets up advisory context for Claude Code, Cursor or Codex. The hooks do not approve or block an edit, and they were tested only with simulated events ([hooks](docs/hooks.md)).
+### Distribution
 
-### Not in this release
-- Binaries are unsigned. There are archives for Linux with glibc and for macOS, each for x86_64 and ARM64, and none for Windows or musl.
-- There is no npm package.
-- There is no Git integration. Check out each version into its own directory for `veryn diff`.
+[Build from source](docs/install.md) or use a release archive when published. The targets are Linux with glibc and macOS, each on x86_64 and ARM64. The binaries are unsigned. There are no binaries for Windows or musl. This preview has no npm or Homebrew distribution. There is no comparison with other tools yet.

@@ -116,7 +116,7 @@ in this table start at `crates/`.
 
 | Identifier | Kind | Source |
 | --- | --- | --- |
-| `analyzer.version` | output | `veryn-core/src/report.rs` reads the package version (`0.0.0`). |
+| `analyzer.version` | output | `veryn-core/src/report.rs` reads the package version (`1.0.0-preview.1`). |
 | `inputs.registry_version` | output | `veryn-verify/src/cold/project.rs` sets the project registry revision to `1`. |
 | `inputs.parser_version` | output | `veryn-lang/src/universal/registry.rs` sets the parser release to `0.27.2`. |
 | `inputs.grammars` | output | The same registry lists each grammar's release. |

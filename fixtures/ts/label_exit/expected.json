@@ -2,7 +2,7 @@
   "schema": "veryn.analysis/0",
   "analyzer": {
     "name": "veryn-cold",
-    "version": "0.0.0",
+    "version": "1.0.0-preview.1",
     "ir_version": 2,
     "deps": {
       "oxc": "0.162.0"

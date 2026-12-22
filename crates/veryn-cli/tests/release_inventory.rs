@@ -11,7 +11,7 @@ const LOOP: &str = "          for target in ";
 const NOTES: &str = include_str!("../../../docs/release-notes.md");
 const DOWNLOAD: &str = "## Download";
 const CREATE: &str = concat!(
-    r#"          gh release create "$GITHUB_REF_NAME" --verify-tag --prerelease "#,
+    r#"          gh release create "$GITHUB_REF_NAME" --verify-tag --draft --prerelease "#,
     r#"--title "$GITHUB_REF_NAME" --notes-file docs/release-notes.md "${files[@]}""#,
 );
 const LINUX: [&str; 2] = ["aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu"];
@@ -330,6 +330,8 @@ fn preview_requires_one_download_section_and_the_checked_notes_file() {
         );
     }
     for (from, to) in [
+        ("--draft", ""),
+        ("--draft", "--draft=false"),
         ("--prerelease", ""),
         ("--verify-tag", ""),
         ("docs/release-notes.md", "other.md"),

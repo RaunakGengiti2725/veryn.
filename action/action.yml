@@ -2,7 +2,7 @@ name: Analyze with veryn
 description: Check a release archive and run veryn analyze on the checkout.
 inputs:
   version:
-    description: Release tag, such as v0.1.0.
+    description: Release tag, such as v1.0.0-preview.1.
     required: true
   path:
     description: Project directory to analyze.
@@ -25,7 +25,7 @@ runs:
         export LC_ALL=C
         case "$VERSION" in
           ''|latest|[!0-9A-Za-z]*|*[!0-9A-Za-z._-]*)
-            echo "veryn action: version must be a release tag such as v0.1.0" >&2
+            echo "veryn action: version must be a release tag such as v1.0.0-preview.1" >&2
             exit 2 ;;
         esac
     - name: format
