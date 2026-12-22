@@ -412,6 +412,8 @@ fn incomplete_reasons(report: &ProjectReport) -> BTreeSet<&'static str> {
     );
     flag(!c.enumeration_complete, "enumeration_incomplete");
     flag(c.lower_bound, "lower_bound");
+    flag(c.has_unmatched_sink(), "unmatched_policy_entries");
+    flag(!c.possible_sinks.is_empty(), "possible_sinks");
     flag(c.unanalyzed_sink_sites > 0, "unanalyzed_sink_sites");
     flag(c.dynamic_calls > 0, "dynamic_calls");
     flag(c.unmatched_calls > 0, "unmatched_calls");
@@ -605,6 +607,30 @@ pub fn render_project(report: &ProjectReport, pretty: bool) -> String {
     properties.insert("incomplete".into(), json!(reasons));
     properties.insert("languages".into(), Value::Array(languages));
     properties.insert("non_source".into(), Value::Array(non_source));
+    // Written only when present, so a run in which every entry matched keeps its bytes.
+    if !c.unmatched_policy_entries.is_empty() {
+        let entries = c
+            .unmatched_policy_entries
+            .iter()
+            .map(|e| {
+                json!({
+                    "callee": e.callee,
+                    "index": e.index,
+                    "kind": e.kind,
+                    "reason": e.reason
+                })
+            })
+            .collect();
+        properties.insert("unmatched_policy_entries".into(), Value::Array(entries));
+    }
+    if !c.possible_sinks.is_empty() {
+        let calls = c
+            .possible_sinks
+            .iter()
+            .map(|p| json!({ "at": p.at.to_string(), "callee": p.callee, "entries": p.entries }))
+            .collect();
+        properties.insert("possible_sinks".into(), Value::Array(calls));
+    }
     properties.insert(
         "project".into(),
         json!({

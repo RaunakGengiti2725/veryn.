@@ -479,6 +479,8 @@ impl<'a> Side<'a> {
         );
         flag(!c.enumeration_complete, "enumeration_incomplete");
         flag(c.lower_bound, "lower_bound");
+        flag(c.has_unmatched_sink(), "unmatched_policy_entries");
+        flag(!c.possible_sinks.is_empty(), "possible_sinks");
         flag(c.unanalyzed_sink_sites > 0, "unanalyzed_sink_sites");
         flag(c.dynamic_calls > 0, "dynamic_calls");
         flag(c.unmatched_calls > 0, "unmatched_calls");

@@ -85,20 +85,91 @@ pub struct ProjectCoverage {
     pub dynamic_calls: u64,
     pub excluded_dirs: BTreeSet<CapturedPath>,
     pub non_source: BTreeMap<CapturedPath, String>,
+    /// Policy entries that matched no call in the analyzed files. An unmatched sink
+    /// entry makes the run incomplete; an unmatched guard is only listed.
+    pub unmatched_policy_entries: Vec<UnmatchedPolicyEntry>,
+    /// Calls that may be a policy sink but could not be resolved. Nothing was checked
+    /// for them, so each makes its file and the run incomplete.
+    pub possible_sinks: Vec<PossibleSink>,
 }
-crate::canonical_struct!(ProjectCoverage {
-    matching_available,
-    enumeration_complete,
-    lower_bound,
-    languages,
-    files,
-    functions,
-    sink_sites,
-    unanalyzed_sink_sites,
-    unmatched_calls,
-    dynamic_calls,
-    excluded_dirs,
-    non_source
+
+impl ToCanonical for ProjectCoverage {
+    fn write_canonical(&self, out: ValueWriter<'_>) -> Written {
+        out.object(|o| {
+            o.field("matching_available", &self.matching_available);
+            o.field("enumeration_complete", &self.enumeration_complete);
+            o.field("lower_bound", &self.lower_bound);
+            o.field("languages", &self.languages);
+            o.field("files", &self.files);
+            o.field("functions", &self.functions);
+            o.field("sink_sites", &self.sink_sites);
+            o.field("unanalyzed_sink_sites", &self.unanalyzed_sink_sites);
+            o.field("unmatched_calls", &self.unmatched_calls);
+            o.field("dynamic_calls", &self.dynamic_calls);
+            o.field("excluded_dirs", &self.excluded_dirs);
+            o.field("non_source", &self.non_source);
+            // Written only when present, so a run in which every entry matched keeps
+            // its bytes.
+            if !self.unmatched_policy_entries.is_empty() {
+                o.field("unmatched_policy_entries", &self.unmatched_policy_entries);
+            }
+            if !self.possible_sinks.is_empty() {
+                o.field("possible_sinks", &self.possible_sinks);
+            }
+        })
+    }
+}
+
+impl ProjectCoverage {
+    /// The number of `[[sink]]` entries of the policy that matched no call in the
+    /// analyzed files.
+    pub fn unmatched_sinks(&self) -> usize {
+        self.unmatched_policy_entries
+            .iter()
+            .filter(|e| e.kind == "sink")
+            .count()
+    }
+    /// Whether nothing was checked for some `[[sink]]` entry, so the run is incomplete.
+    pub fn has_unmatched_sink(&self) -> bool {
+        self.unmatched_sinks() != 0
+    }
+    /// Whether a sink of the policy may have been left unchecked.
+    pub fn has_unchecked_sink(&self) -> bool {
+        self.has_unmatched_sink() || !self.possible_sinks.is_empty()
+    }
+}
+
+/// A call whose last name is that of a `[[sink]]` table and whose target is not known
+/// to be something else. It has no obligation. `entries` names every table that fits,
+/// as `sink[0] ./db.db.query`.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct PossibleSink {
+    pub at: Location,
+    pub callee: String,
+    pub entries: Vec<String>,
+}
+crate::canonical_struct!(PossibleSink {
+    at,
+    callee,
+    entries
+});
+
+/// A `[[sink]]` or `[[guard]]` table of the policy that matched no call in the
+/// analyzed files. `index` is the zero-based position among the tables of the same
+/// kind. `reason` is `no_site`, or `ambiguous` when only unresolved calls fit the entry
+/// and each of them fits another entry as well.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct UnmatchedPolicyEntry {
+    pub kind: &'static str,
+    pub index: u64,
+    pub callee: String,
+    pub reason: &'static str,
+}
+crate::canonical_struct!(UnmatchedPolicyEntry {
+    kind,
+    index,
+    callee,
+    reason
 });
 
 #[derive(Debug, Default)]
@@ -325,8 +396,11 @@ impl ProjectReport {
             .files
             .sort_by(|a, b| (&a.language, &a.path).cmp(&(&b.language, &b.path)));
         coverage.matching_available = inputs.policy_present;
-        coverage.enumeration_complete =
-            inputs.policy_present && coverage.files.iter().all(|r| r.enumeration_complete);
+        coverage.unmatched_policy_entries.sort();
+        coverage.possible_sinks.sort();
+        coverage.enumeration_complete = inputs.policy_present
+            && coverage.files.iter().all(|r| r.enumeration_complete)
+            && !coverage.has_unchecked_sink();
         coverage.lower_bound = !coverage.enumeration_complete;
         Self {
             inputs,
@@ -371,8 +445,13 @@ impl ProjectReport {
     pub fn analysis(&self) -> Option<&Report> {
         self.analysis.as_ref()
     }
+    /// The TypeScript report alone has no place for an unmatched `[[sink]]` entry or a
+    /// possible sink, and it would read as a clean run.
     pub fn legacy_output_eligible(&self) -> bool {
-        self.legacy && self.analysis.is_some() && self.shared.is_empty()
+        self.legacy
+            && self.analysis.is_some()
+            && self.shared.is_empty()
+            && !self.coverage.has_unchecked_sink()
     }
     pub fn coverage(&self) -> &ProjectCoverage {
         &self.coverage

@@ -1550,6 +1550,20 @@
               "metadata"
             ]
           }
+        },
+        "unmatched_policy_entries": {
+          "description": "Policy entries that matched no call in the analyzed files. Present only when not empty. An unmatched sink entry makes the run incomplete; an unmatched guard is only listed.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/UnmatchedPolicyEntry"
+          }
+        },
+        "possible_sinks": {
+          "description": "Calls that may be a policy sink but could not be resolved. Present only when not empty. No obligation exists for them, and each makes its file and the run incomplete.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PossibleSink"
+          }
         }
       },
       "required": [
@@ -1565,6 +1579,32 @@
         "dynamic_calls",
         "excluded_dirs",
         "non_source"
+      ],
+      "additionalProperties": false
+    },
+    "PossibleSink": {
+      "type": "object",
+      "properties": {
+        "at": {
+          "description": "Gives the source location as path, one-based line and one-based UTF-8 byte column.",
+          "type": "string"
+        },
+        "callee": {
+          "description": "Names the called function or method.",
+          "type": "string"
+        },
+        "entries": {
+          "description": "Lists the sink tables of the policy that the call may belong to.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "at",
+        "callee",
+        "entries"
       ],
       "additionalProperties": false
     },
@@ -1826,6 +1866,42 @@
         "failure"
       ],
       "additionalProperties": false
+    },
+    "UnmatchedPolicyEntry": {
+      "description": "A [[sink]] or [[guard]] table of the policy that matched no call.",
+      "type": "object",
+      "required": [
+        "callee",
+        "index",
+        "kind",
+        "reason"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "callee": {
+          "description": "The callee as written in the policy.",
+          "type": "string"
+        },
+        "index": {
+          "description": "Zero-based position among the tables of the same kind.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "kind": {
+          "description": "The kind of the policy table.",
+          "enum": [
+            "sink",
+            "guard"
+          ]
+        },
+        "reason": {
+          "description": "no_site, or ambiguous when only unresolved calls fit and each also fits another entry.",
+          "enum": [
+            "no_site",
+            "ambiguous"
+          ]
+        }
+      }
     }
   }
 }

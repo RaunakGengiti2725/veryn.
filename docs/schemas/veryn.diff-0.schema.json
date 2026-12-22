@@ -600,6 +600,8 @@
               "files_not_indexed",
               "functions_not_complete",
               "lower_bound",
+              "unmatched_policy_entries",
+              "possible_sinks",
               "no_deep_analysis",
               "no_policy",
               "parse_error",

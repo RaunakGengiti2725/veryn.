@@ -5,6 +5,8 @@ mod boundaries;
 mod cases;
 #[path = "fixtures_ts/control_flow.rs"]
 mod control_flow;
+#[path = "support/unparsed.rs"]
+mod unparsed;
 #[path = "fixtures_ts/wire.rs"]
 mod wire;
 use std::{collections::BTreeMap, fs, io::Write, path::Path, process::Command, sync::OnceLock};
@@ -147,6 +149,7 @@ fn read(root: &Path) -> Output {
     let pretty = cli(root, true);
     let raw = cli(root, false);
     assert_eq!(raw, compact(&pretty));
+    let [pretty, raw] = [pretty, raw].map(|out| unparsed::deep_report(root, &out));
     assert_eq!(raw, to_compact_document(&report));
     assert_eq!(pretty, to_pretty_document(&report));
     let doc: Document = serde_json::from_str(&raw).unwrap();

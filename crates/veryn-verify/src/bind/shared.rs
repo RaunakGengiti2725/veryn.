@@ -2,13 +2,13 @@
 //! trusted call and literal metadata always describes the IR being checked.
 //! The binder, scopes and checker are the same ones the TypeScript route uses.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use veryn_core::{
     evidence::UnknownCause,
     id::{RepoPath, SemanticKey, SiteKey},
     ir::{Callee, FunctionCoverage},
-    report::{Coverage, Function, Inputs, Inventory, Report, Unknown},
+    report::{Coverage, Function, Inputs, Inventory, OpenCall, Report, Unknown},
 };
 use veryn_lang::{shared::lower, universal::Grammar};
 
@@ -133,6 +133,7 @@ pub fn report(
         &mut scopes,
         &summaries,
     )?;
+    open_calls(&lowered, &input, &model, &mut report)?;
     suppressed(&lowered, &input, policy, &mut report)?;
     located_binder_unknowns(path, &mut report);
     located_opaque_calls(&mut report);
@@ -417,6 +418,62 @@ fn potential<'a>(
         let result = scope.unknown(&call.key, action, binding, causes)?;
         push(report, result, at);
     }
+    Ok(())
+}
+
+/// Records the calls that got no finding, for the project run. The policy of this route
+/// has no imported explicit sinks, so only the project run can compare a call with them.
+/// No finding, state or written field changes.
+fn open_calls(
+    lowered: &lower::Lowered,
+    input: &BindingInput<'_>,
+    model: &CallModel<'_>,
+    report: &mut Report,
+) -> Result<(), compile::Error> {
+    let records: BTreeMap<&SiteKey, &CallRecord<'_>> =
+        input.calls.iter().map(|r| (r.site, r)).collect();
+    let found: BTreeSet<&SiteKey> = report
+        .obligations
+        .iter()
+        .map(|f| &f.task.obligation.site)
+        .collect();
+    let mut calls = Vec::new();
+    for call in &lowered.inventory.mapped.index.calls {
+        let Some(name) = &call.name else {
+            continue;
+        };
+        if found.contains(&call.key) {
+            continue;
+        }
+        // A constructor and a call without a record have no known target.
+        let known = records
+            .get(&call.key)
+            .filter(|r| !r.construction)
+            .and_then(|r| r.resolved.or(r.optional_import));
+        let target = match known {
+            Some(Callee::Local(_)) => continue,
+            Some(callee @ Callee::Import { .. }) => {
+                if matches!(
+                    model.classify(callee),
+                    CallClass::Sink(_) | CallClass::Explicit(_)
+                ) {
+                    continue;
+                }
+                Some(callee.clone())
+            }
+            Some(Callee::Opaque { .. } | Callee::Dynamic(_)) | None => None,
+        };
+        let at = Coord {
+            line: call.location.line,
+            column: call.location.column,
+        };
+        calls.push(OpenCall {
+            at: coord(call.key.function().repo_path(), at)?,
+            name: name.clone(),
+            target,
+        });
+    }
+    report.coverage.open_calls = calls;
     Ok(())
 }
 
