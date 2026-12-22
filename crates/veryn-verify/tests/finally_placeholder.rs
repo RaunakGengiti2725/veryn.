@@ -56,7 +56,7 @@ fn example(cleanup: bool) -> (FunctionIr, Vec<Sink>, Locations) {
             site,
             principal: policy::ParamRole {
                 index: 0,
-                field: None,
+                fields: Vec::new(),
             },
             action: "test".into(),
             resource: Resource::Argument {

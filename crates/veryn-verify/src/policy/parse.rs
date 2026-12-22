@@ -17,8 +17,8 @@ use veryn_core::id::RepoPath;
 
 use super::model::{
     ArgRole, Atom, CalleePattern, Dialect, EntryTarget, Entrypoint, ExplicitSink, Guard, GuardFact,
-    GuardKind, Implication, Loader, NonGuard, ParamRole, RowReturn, SinkReference, SinkTable,
-    SqlSink, StatementKind, Term, Trigger,
+    GuardKind, Implication, Loader, NonGuard, ParamRole, RowReturn, SinkOwner, SinkReference,
+    SinkTable, SqlSink, StatementKind, Term, Trigger,
 };
 use super::{Expected, PolicyError, ROOT};
 
@@ -468,7 +468,24 @@ pub(super) fn parse_arg_role(text: &str) -> Option<ArgRole> {
 /// `param:N` or `param:N.field`.
 pub(super) fn parse_param_role(text: &str) -> Option<ParamRole> {
     let (index, field) = index_and_field(text.strip_prefix("param:")?)?;
-    Some(ParamRole { index, field })
+    Some(ParamRole {
+        index,
+        fields: field.into_iter().collect(),
+    })
+}
+
+/// The most fields a `principal_id` may have.
+const MAX_PATH_FIELDS: usize = 4;
+
+/// `param:N.field` with one to four fields, separated by single dots.
+pub(super) fn parse_param_path(text: &str) -> Option<ParamRole> {
+    let (index, path) = text.strip_prefix("param:")?.split_once('.')?;
+    let (index, None) = index_and_field(index)? else {
+        return None;
+    };
+    let fields: Vec<String> = path.split('.').map(str::to_owned).collect();
+    (fields.len() <= MAX_PATH_FIELDS && fields.iter().all(|field| is_field_name(field)))
+        .then_some(ParamRole { index, fields })
 }
 
 /// `alias_mutation`, `await`, `field_write`, or `field_write:<field>`.
@@ -575,7 +592,7 @@ impl Cursor<'_> {
 // ---- sections ----------------------------------------------------------------------
 
 fn entrypoint(entry: &Reader<'_>) -> Result<Entrypoint> {
-    entry.only(&["match", "principal", "context"])?;
+    entry.only(&["match", "principal", "principal_id", "context"])?;
 
     let target = entry.table("match")?;
     target.only(&["file", "export", "symbol", "disambiguator"])?;
@@ -610,12 +627,34 @@ fn entrypoint(entry: &Reader<'_>) -> Result<Entrypoint> {
         at: entry.path("principal"),
         value: principal_text.to_owned(),
     })?;
+    let principal_id = match entry.optional("principal_id") {
+        None => None,
+        Some(value) => {
+            let at = entry.path("principal_id");
+            let text = non_empty(value, &at)?;
+            let Some(path) = parse_param_path(text) else {
+                return Err(PolicyError::MalformedRole {
+                    at,
+                    value: text.to_owned(),
+                });
+            };
+            if !path.starts_with(&principal) {
+                return Err(PolicyError::PrincipalIdOutsidePrincipal {
+                    at,
+                    value: text.to_owned(),
+                    principal: principal.to_string(),
+                });
+            }
+            Some(path)
+        }
+    };
 
     Ok(Entrypoint {
         file,
         target,
         disambiguator,
         principal,
+        principal_id,
         context: entry.context()?,
     })
 }
@@ -831,6 +870,7 @@ fn sink<C>(entry: &Reader<'_>, read_callee: ReadCallee<C>) -> Result<SinkRule<C>
             "parent_key",
             "alternate_keys",
             "reference",
+            "owner",
         ])?;
         let key = table.text("key")?.to_owned();
         let mut alternate_keys = Vec::new();
@@ -907,6 +947,20 @@ fn sink<C>(entry: &Reader<'_>, read_callee: ReadCallee<C>) -> Result<SinkRule<C>
                 &action_for,
             )?),
         };
+        let owner = match table.optional("owner") {
+            None => None,
+            Some(_) if reference.is_some() => {
+                return Err(PolicyError::InvalidSinkKey {
+                    at: table.path("owner"),
+                    reason: "cannot be combined with reference",
+                });
+            }
+            Some(value) => Some(sink_owner(
+                Reader::of(table.path("owner"), value)?,
+                &key,
+                &action_for,
+            )?),
+        };
         tables.insert(
             name.clone(),
             SinkTable {
@@ -915,6 +969,7 @@ fn sink<C>(entry: &Reader<'_>, read_callee: ReadCallee<C>) -> Result<SinkRule<C>
                 parent_key,
                 alternate_keys,
                 reference,
+                owner,
             },
         );
     }
@@ -974,6 +1029,59 @@ fn sink_reference(
     Ok(SinkReference {
         kinds,
         reason: reason.to_owned(),
+    })
+}
+
+/// `owner = { column = "...", actions = ["..."] }` on one SQL table. Only the action of
+/// `SELECT` is accepted, and only if no other statement kind has the same action: the
+/// declaration covers reads alone.
+fn sink_owner(
+    owner: Reader<'_>,
+    key: &str,
+    action_for: &std::collections::BTreeMap<StatementKind, String>,
+) -> Result<SinkOwner> {
+    owner.only(&["column", "actions"])?;
+    let column = owner.text("column")?;
+    if column != key {
+        return Err(PolicyError::InvalidSinkKey {
+            at: owner.path("column"),
+            reason: "must be the key of the table",
+        });
+    }
+    let at = owner.path("actions");
+    let list = array(owner.required("actions")?, &at)?;
+    if list.is_empty() {
+        return Err(PolicyError::EmptyValue { at });
+    }
+    let mut actions = BTreeSet::new();
+    for (index, item) in list.iter().enumerate() {
+        let at = element(&at, index);
+        let action = non_empty(item, &at)?;
+        if action_for.get(&StatementKind::Select).map(String::as_str) != Some(action) {
+            return Err(PolicyError::InvalidSinkKey {
+                at,
+                reason: "must be the SELECT action of action_for",
+            });
+        }
+        if action_for
+            .iter()
+            .any(|(kind, other)| *kind != StatementKind::Select && other == action)
+        {
+            return Err(PolicyError::InvalidSinkKey {
+                at,
+                reason: "is also the action of a statement that writes",
+            });
+        }
+        if !actions.insert(action.to_owned()) {
+            return Err(PolicyError::DuplicateEntry {
+                at,
+                value: action.to_owned(),
+            });
+        }
+    }
+    Ok(SinkOwner {
+        column: column.to_owned(),
+        actions,
     })
 }
 
@@ -1067,7 +1175,7 @@ mod tests {
             parse_param_role("param:12.user"),
             Some(ParamRole {
                 index: 12,
-                field: Some("user".to_owned()),
+                fields: vec!["user".to_owned()],
             })
         );
         for text in [

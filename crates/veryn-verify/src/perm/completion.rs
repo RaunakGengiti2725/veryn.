@@ -243,7 +243,7 @@ fn region_charges_only_prefixes_that_can_reach_the_observation() {
                         site: site.clone(),
                         principal: ParamRole {
                             index: 0,
-                            field: None,
+                            fields: Vec::new(),
                         },
                         resource: Resource::Argument {
                             index: 0,
@@ -583,7 +583,7 @@ fn a_failed_field_write_is_never_a_definite_kill() {
             site,
             principal: ParamRole {
                 index: 0,
-                field: None,
+                fields: Vec::new(),
             },
             resource: Resource::Argument {
                 index: 0,

@@ -99,11 +99,11 @@ fn entry_flow(values: &mut ValueNumbering, policy: &Policy, extra: Option<&Param
         })
         .collect::<Vec<_>>();
     for principal in principals.into_iter().chain(extra) {
-        if let Some(field) = principal.field.as_ref().map(Field::new)
+        if let [name] = principal.fields.as_slice()
             && let Some(base) = values.param(principal.index)
-            && let Some(value) = values.entry_proj(principal.index, &field)
+            && let Some(value) = values.entry_proj(principal.index, &Field::new(name))
         {
-            entry.projections.insert((base, field), value);
+            entry.projections.insert((base, Field::new(name)), value);
         }
     }
     entry
@@ -137,6 +137,7 @@ pub fn analyze(
         budget,
         DEFAULT_MAX_FINALLY_CONTEXTS,
         None,
+        &[],
         None,
         None,
         None,
@@ -151,6 +152,7 @@ pub(crate) fn with_principal(
     mut budget: Budget,
     max_contexts: usize,
     principal: Option<&ParamRole>,
+    paths: &[ParamRole],
     projection: Option<vn::Projection>,
     resource: Option<&Resource>,
     spreads: Option<&LoaderSpreads<'_>>,
@@ -159,7 +161,7 @@ pub(crate) fn with_principal(
     let calls = CallModel::with_summaries(policy, summaries);
     let point = projection.as_ref().map(|query| query.at);
     let (mut values, observed) =
-        vn::number_with_projection(function, &calls, vn::Limits::default(), projection)
+        vn::number_with_projection(function, &calls, vn::Limits::default(), paths, projection)
             .map_err(|vn::VnError::BudgetExceeded { .. }| UnknownCause::BudgetExceeded)?;
     let entry = entry_flow(&mut values, policy, principal);
     let loaders = Loaders::new(function, policy, &calls, &mut values, resource, spreads);

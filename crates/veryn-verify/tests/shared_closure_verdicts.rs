@@ -1446,3 +1446,33 @@ fn closure_repeatable() {
         );
     }
 }
+
+/// The own-writes table is what lets a call to an awaited local closure that
+/// writes nothing keep the proof. Without the table, the same call falls back
+/// to the bare call model, which must stay Unknown (the safe default).
+#[test]
+fn closure_call_without_the_own_writes_table_stays_unknown() {
+    let g = Typescript;
+    let k = K::AsyncThrows;
+    let src = ts_source(
+        "await requirePublisher(user, doc);\nconst f = async () => { await null; };\nawait f();\npublish(doc);",
+        k,
+    );
+    let pol = config(g, k, P::Plain);
+    let state = |r: &Run| -> TaskState {
+        assert_eq!(r.outcomes.len(), 1, "one sink site: {}", summary(r));
+        match &r.outcomes[0] {
+            Outcome::Checked { task, .. } => task.state.clone(),
+            _ => panic!("the sink site is checked: {}", summary(r)),
+        }
+    };
+    let with_table = run(g, fixtures::path(g), &src, &pol);
+    assert_eq!(state(&with_table), EUM, "{}", summary(&with_table));
+    let bare = adapter::run_without_own_writes(g, fixtures::path(g), &src, &pol);
+    assert_eq!(
+        state(&bare),
+        TaskState::Unknown(vec![UnknownCause::DynamicCall]),
+        "{}",
+        summary(&bare)
+    );
+}

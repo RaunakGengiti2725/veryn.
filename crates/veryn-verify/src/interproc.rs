@@ -188,6 +188,110 @@ impl BehaviorSummary {
     }
 }
 
+/// What `new name(..)` may write by code of this file. A call does not say which class it
+/// means, and a class may extend another one, so every constructor of the file counts. So
+/// does a function of that name. `this` in a constructor is left out. The same holds for
+/// `new Date()`: the body of a module does not say whether the file has its own `Date`.
+fn constructor_writes(known: &BTreeMap<SemanticKey, OwnWrites>, name: &str) -> OwnWrites {
+    let name = name.rsplit('.').next().unwrap_or(name);
+    let mut found = OwnWrites::default();
+    for (key, own) in known {
+        let last = key.qualified_symbol().rsplit("::").next();
+        if last == Some(CONSTRUCTOR) || last == Some(name) {
+            found.join(own);
+        }
+    }
+    found
+}
+
+/// The last part of the symbol of every constructor of a class.
+pub(crate) const CONSTRUCTOR: &str = "constructor";
+
+/// Fields that analyzed code writes to objects which are not named.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum WrittenFields {
+    #[default]
+    None,
+    Named(BTreeSet<Field>),
+    Any,
+}
+
+impl WrittenFields {
+    pub fn is_none(&self) -> bool {
+        *self == Self::None
+    }
+
+    /// Adds `other` and says whether that changed anything.
+    pub(crate) fn join(&mut self, other: &Self) -> bool {
+        match (&mut *self, other) {
+            (Self::Any, _) | (_, Self::None) => false,
+            (Self::Named(known), Self::Named(more)) => {
+                let before = known.len();
+                known.extend(more.iter().cloned());
+                known.len() != before
+            }
+            (_, more) => {
+                *self = more.clone();
+                true
+            }
+        }
+    }
+}
+
+/// The writes that the body of a function makes itself, also through functions of the file
+/// that it calls or makes closures of. A write to an object that the body allocates and
+/// that nobody else can know yet is left out. What unknown code does is not included.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OwnWrites {
+    /// Writes to an object that is a parameter.
+    pub given: WrittenFields,
+    /// Writes to any other object. It may be any object of the caller.
+    pub others: WrittenFields,
+    /// Writes of closures that the function, or one that it calls, makes and does not call
+    /// by name, to any object. A call makes these writes itself only if it may run unknown
+    /// code. If the body writes a field, they are in `others`: the closure may be a setter.
+    pub closures: WrittenFields,
+    /// Whether one of these writes may happen after the call has returned.
+    pub later: bool,
+    /// Whether one of these writes may store an object, that is more than a constant or the
+    /// result of an operator.
+    pub stores: bool,
+}
+
+impl OwnWrites {
+    pub fn unknown() -> Self {
+        Self {
+            given: WrittenFields::Any,
+            others: WrittenFields::Any,
+            closures: WrittenFields::Any,
+            later: true,
+            stores: true,
+        }
+    }
+
+    pub fn is_none(&self) -> bool {
+        self.given.is_none() && self.others.is_none() && self.closures.is_none()
+    }
+
+    pub fn all(&self) -> WrittenFields {
+        let mut all = self.others.clone();
+        all.join(&self.given);
+        all.join(&self.closures);
+        all
+    }
+
+    pub(crate) fn join(&mut self, other: &Self) -> bool {
+        let given = self.given.join(&other.given);
+        let others = self.others.join(&other.others);
+        let closures = self.closures.join(&other.closures);
+        let later = other.later && !self.later;
+        self.later |= other.later;
+        let stores = other.stores && !self.stores;
+        self.stores |= other.stores;
+        given || others || closures || later || stores
+    }
+}
+
 /// Summaries that calls of one caller file may use, keyed by the callee
 /// exactly as that file's IR names it. Import callees are importer-relative,
 /// so one map serves one caller file only.
@@ -209,6 +313,8 @@ pub struct Summaries {
     links_captures_only: BTreeSet<SemanticKey>,
     /// See [`Summaries::gives_extra`].
     gives_extra: BTreeSet<SemanticKey>,
+    /// See [`Summaries::own_writes`].
+    own_writes: BTreeMap<SemanticKey, OwnWrites>,
 }
 
 /// The map used where no helper is ever summarized.
@@ -221,6 +327,7 @@ pub static NO_SUMMARIES: Summaries = Summaries {
     keeps_captures_in: BTreeSet::new(),
     links_captures_only: BTreeSet::new(),
     gives_extra: BTreeSet::new(),
+    own_writes: BTreeMap::new(),
 };
 
 impl Summaries {
@@ -272,6 +379,25 @@ impl Summaries {
     /// an argument that the policy gives no meaning. The callee may keep it.
     pub fn gives_extra(&self, key: &SemanticKey) -> bool {
         self.gives_extra.contains(key)
+    }
+
+    /// What the body of the function writes itself. Also known for a function without a
+    /// summary, as every closure that reads a captured name is. A function that is not
+    /// known may write anything at any time.
+    pub fn own_writes(&self, key: &SemanticKey) -> OwnWrites {
+        self.own_writes
+            .get(key)
+            .cloned()
+            .unwrap_or_else(OwnWrites::unknown)
+    }
+
+    /// See [`constructor_writes`].
+    pub fn constructor_writes(&self, name: &str) -> OwnWrites {
+        constructor_writes(&self.own_writes, name)
+    }
+
+    pub(crate) fn set_own_writes(&mut self, own_writes: BTreeMap<SemanticKey, OwnWrites>) {
+        self.own_writes = own_writes;
     }
 
     pub(crate) fn set_gives_extra(&mut self, gives_extra: BTreeSet<SemanticKey>) {

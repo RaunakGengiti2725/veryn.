@@ -5,8 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
 use veryn_core::{
     evidence::{Location, UnknownCause},
-    id::{ContentDigest, RepoPath, SiteKey},
-    ir::{Callee, Instr, Point},
+    id::{ContentDigest, RepoPath, SemanticKey, SiteKey},
+    ir::{Callee, FunctionIr, Instr, Point},
     task::VerificationTask,
 };
 use veryn_lang::{
@@ -15,6 +15,7 @@ use veryn_lang::{
 };
 use veryn_verify::{
     budget::Limits,
+    interproc::summary,
     perm::{
         compile::{self, Locations, Resource, Sink},
         transfer::{CallClass, CallModel},
@@ -77,7 +78,60 @@ fn sink_names(policy: &Policy) -> BTreeSet<&str> {
         .collect()
 }
 
+/// The bodies whose facts the checker trusts, as it picks them for a file: the one body
+/// of an owner that has no lowering gap. Another owner stays without facts. This copies
+/// the rule of the checker's file input (`bind/input.rs`), which is not a function of
+/// its own there.
+fn trusted_bodies(lowered: &Lowered) -> Vec<&FunctionIr> {
+    let index = &lowered.inventory.mapped.index;
+    let key_of = |owner: Option<usize>| match owner {
+        None => Some(&index.module),
+        Some(d) => index.definitions.get(d).map(|d| &d.key),
+    };
+    let gapped: BTreeSet<&SemanticKey> = lowered
+        .gaps
+        .iter()
+        .map(|gap| key_of(gap.owner).unwrap_or(&index.module))
+        .collect();
+    let mut body_of: BTreeMap<&SemanticKey, Option<usize>> = BTreeMap::new();
+    for (b, body) in lowered.bodies.iter().enumerate() {
+        let key = body.ir.key();
+        let slot = body_of.entry(key).or_insert(Some(b));
+        if *slot != Some(b) || key_of(body.owner) != Some(key) {
+            *slot = None;
+        }
+    }
+    body_of
+        .into_iter()
+        .filter(|(key, _)| !gapped.contains(key))
+        .filter_map(|(_, body)| body.map(|b| &lowered.bodies[b].ir))
+        .collect()
+}
+
 pub fn run(grammar: Grammar, path: &str, source: &str, policy_text: &str) -> Run {
+    run_with(grammar, path, source, policy_text, true)
+}
+
+/// [`run`] without the own-writes table, so every closure may write anything: the default
+/// of a checker that does not know the file. Only some programs that include this
+/// adapter use it.
+#[allow(dead_code)]
+pub fn run_without_own_writes(
+    grammar: Grammar,
+    path: &str,
+    source: &str,
+    policy_text: &str,
+) -> Run {
+    run_with(grammar, path, source, policy_text, false)
+}
+
+fn run_with(
+    grammar: Grammar,
+    path: &str,
+    source: &str,
+    policy_text: &str,
+    own_writes: bool,
+) -> Run {
     let policy = policy::parse(policy_text).unwrap_or_else(|e| panic!("policy: {e:?}"));
     let inputs = ContentDigest::snapshot(&manifest(path, source, policy_text));
     let repo = RepoPath::new(path).unwrap();
@@ -86,6 +140,13 @@ pub fn run(grammar: Grammar, path: &str, source: &str, policy_text: &str) -> Run
     let index = &lowered.inventory.mapped.index;
     let names = sink_names(&policy);
     let model = CallModel::new(&policy);
+    // What the closures of the file write, as the shared route of the checker knows it.
+    let bodies = if own_writes {
+        trusted_bodies(&lowered)
+    } else {
+        Vec::new()
+    };
+    let summaries = summary::own_writes_only(&bodies);
     let mut outcomes = Vec::new();
     let mut entry = None;
     let mut locations = Locations::new();
@@ -184,18 +245,21 @@ pub fn run(grammar: Grammar, path: &str, source: &str, policy_text: &str) -> Run
                         },
                         opaque_sql: false,
                     };
-                    let regular =
-                        compile::check(ir, &policy, &sink, &locations, inputs, Limits::default())
-                            .unwrap();
-                    let dm = compile::check_with_dm(
-                        ir,
-                        &policy,
-                        &sink,
-                        &locations,
-                        inputs,
-                        Limits::default(),
-                    )
-                    .unwrap();
+                    let check = |dm| {
+                        compile::check_with_summaries(
+                            ir,
+                            &policy,
+                            &sink,
+                            &locations,
+                            inputs,
+                            Limits::default(),
+                            &summaries,
+                            dm,
+                        )
+                        .unwrap()
+                    };
+                    let regular = check(false);
+                    let dm = check(true);
                     assert_eq!(regular.task.state, dm.task.state, "check and check_with_dm");
                     outcomes.push(Outcome::Checked {
                         site: call.key.clone(),
