@@ -1662,3 +1662,18 @@ fn view3d_node_labels_reject_drift() {
         assert!(!node_labels_agree(&changed), "{case}");
     }
 }
+
+#[test]
+fn map_csp_hashes_match_inline_bytes() {
+    let page = veryn_render::map::html(&bytes(&sample())).unwrap();
+    for (tag, directive) in [("script", "script"), ("style", "style")] {
+        let body = page
+            .split_once(&format!("<{tag}>"))
+            .unwrap()
+            .1
+            .split_once(&format!("</{tag}>"))
+            .unwrap()
+            .0;
+        assert!(page.contains(&format!("{directive}-src 'sha256-{}'", hash(body))));
+    }
+}
