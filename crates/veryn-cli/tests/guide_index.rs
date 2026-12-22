@@ -5,7 +5,13 @@ const INDEX: &str = include_str!("../../../docs/README.md");
 const GROUPS: [(&str, &[&str]); 4] = [
     (
         "Getting started",
-        &["install.md", "quickstart.md", "npm.md", "ci.md"],
+        &[
+            "install.md",
+            "quickstart.md",
+            "handler-guide.md",
+            "npm.md",
+            "ci.md",
+        ],
     ),
     (
         "Reading saved output",
