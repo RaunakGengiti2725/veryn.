@@ -47,6 +47,7 @@ fn sole(parsed: &Parsed, key: &str) -> Result<usize, Error> {
 /// Remove each matched span exactly once so skipped or synthetic markers fail.
 pub(super) struct Markers {
     by_span: BTreeMap<Span, (String, usize)>,
+    dialect: Dialect,
     pub slots: usize,
 }
 
@@ -120,7 +121,11 @@ impl Markers {
             by_span.insert(span, (text.clone(), slot));
             slots = slots.max(slot + 1);
         }
-        Ok(Self { by_span, slots })
+        Ok(Self {
+            by_span,
+            dialect,
+            slots,
+        })
     }
 }
 
@@ -152,23 +157,66 @@ fn sees(table: &[String], alias: Option<&str>, prefix: &[String]) -> bool {
 }
 
 /// Built-in functions that compute only from their arguments: they read no
-/// table, run no SQL text and write nothing.
-const PLAIN_FUNCTIONS: [&str; 15] = [
-    "abs", "avg", "ceil", "coalesce", "concat", "count", "floor", "length", "lower", "max", "min",
-    "nullif", "round", "sum", "upper",
+/// table, run no SQL text and write nothing. Each with the fewest and the most
+/// arguments that count as the built-in: with another number the name can be a
+/// function that the database or the application defines. `length` with an
+/// encoding, which PostgreSQL has for `bytea`, is left out.
+const PLAIN_FUNCTIONS: [(&str, usize, usize); 12] = [
+    ("abs", 1, 1),
+    ("avg", 1, 1),
+    ("ceil", 1, 1),
+    ("concat", 1, usize::MAX),
+    ("count", 1, 1),
+    ("floor", 1, 1),
+    ("length", 1, 1),
+    ("lower", 1, 1),
+    ("nullif", 2, 2),
+    ("round", 1, 2),
+    ("sum", 1, 1),
+    ("upper", 1, 1),
 ];
 
-/// Whether `name` is one unquoted component on the list. A qualified or
-/// quoted name can denote a user-defined function.
-fn plain_function(name: &ObjectName) -> bool {
+/// The same for PostgreSQL only.
+const POSTGRES_FUNCTIONS: [(&str, usize, usize); 3] =
+    [("coalesce", 1, usize::MAX), ("max", 1, 1), ("min", 1, 1)];
+
+/// The same for SQLite only, where `max` and `min` also compare values of one
+/// row and `coalesce` needs two arguments.
+const SQLITE_FUNCTIONS: [(&str, usize, usize); 3] = [
+    ("coalesce", 2, usize::MAX),
+    ("max", 1, usize::MAX),
+    ("min", 1, usize::MAX),
+];
+
+/// Whether a built-in function of this unquoted name takes `count` arguments.
+fn listed_function(dialect: Dialect, name: &str, count: usize) -> bool {
+    let own: &[(&str, usize, usize)] = match dialect {
+        Dialect::Postgres => &POSTGRES_FUNCTIONS,
+        Dialect::Sqlite => &SQLITE_FUNCTIONS,
+    };
+    PLAIN_FUNCTIONS
+        .iter()
+        .chain(own)
+        .any(|(listed, least, most)| {
+            name.eq_ignore_ascii_case(listed) && (*least..=*most).contains(&count)
+        })
+}
+
+/// Whether a call is one of a built-in function: one unquoted name on the list,
+/// with a number of arguments that the built-in takes. A qualified or quoted
+/// name can denote a user-defined function.
+fn plain_function(dialect: Dialect, name: &ObjectName, args: &[FunctionArg]) -> bool {
     let [part] = name.0.as_slice() else {
         return false;
     };
+    // `f(*)` has no argument, and only `count` is a built-in of that form.
+    let star = args
+        .iter()
+        .any(|arg| matches!(arg, FunctionArg::Unnamed(FunctionArgExpr::Wildcard)));
     part.as_ident().is_some_and(|id| {
         id.quote_style.is_none()
-            && PLAIN_FUNCTIONS
-                .iter()
-                .any(|listed| id.value.eq_ignore_ascii_case(listed))
+            && listed_function(dialect, &id.value, args.len())
+            && (!star || id.value.eq_ignore_ascii_case("count"))
     })
 }
 
@@ -361,7 +409,7 @@ impl Scope<'_> {
                 if !args.clauses.is_empty() {
                     return Err(UnsupportedSql);
                 }
-                self.built_in(plain_function(&f.name));
+                self.built_in(plain_function(self.markers.dialect, &f.name, &args.args));
                 for arg in &args.args {
                     let FunctionArg::Unnamed(FunctionArgExpr::Expr(expr)) = arg else {
                         return Err(UnsupportedSql);

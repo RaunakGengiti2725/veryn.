@@ -213,21 +213,61 @@ fn slots(tokens: &[TokenWithSpan]) -> Slots {
 }
 
 /// The built-in functions and types of `extract`, which keeps them private.
+/// Each function with the fewest and the most arguments it takes.
 /// A test holds both copies to the same answer.
-const PLAIN_FUNCTIONS: [&str; 15] = [
-    "abs", "avg", "ceil", "coalesce", "concat", "count", "floor", "length", "lower", "max", "min",
-    "nullif", "round", "sum", "upper",
+const PLAIN_FUNCTIONS: [(&str, usize, usize); 12] = [
+    ("abs", 1, 1),
+    ("avg", 1, 1),
+    ("ceil", 1, 1),
+    ("concat", 1, usize::MAX),
+    ("count", 1, 1),
+    ("floor", 1, 1),
+    ("length", 1, 1),
+    ("lower", 1, 1),
+    ("nullif", 2, 2),
+    ("round", 1, 2),
+    ("sum", 1, 1),
+    ("upper", 1, 1),
 ];
 
-fn plain_function(name: &ObjectName) -> bool {
+/// The same for PostgreSQL only.
+const POSTGRES_FUNCTIONS: [(&str, usize, usize); 3] =
+    [("coalesce", 1, usize::MAX), ("max", 1, 1), ("min", 1, 1)];
+
+/// The same for SQLite only, where `max` and `min` also compare values of one
+/// row and `coalesce` needs two arguments.
+const SQLITE_FUNCTIONS: [(&str, usize, usize); 3] = [
+    ("coalesce", 2, usize::MAX),
+    ("max", 1, usize::MAX),
+    ("min", 1, usize::MAX),
+];
+
+/// Whether a built-in function of this unquoted name takes `count` arguments.
+fn listed_function(dialect: Dialect, name: &str, count: usize) -> bool {
+    let own: &[(&str, usize, usize)] = match dialect {
+        Dialect::Postgres => &POSTGRES_FUNCTIONS,
+        Dialect::Sqlite => &SQLITE_FUNCTIONS,
+    };
+    PLAIN_FUNCTIONS
+        .iter()
+        .chain(own)
+        .any(|(listed, least, most)| {
+            name.eq_ignore_ascii_case(listed) && (*least..=*most).contains(&count)
+        })
+}
+
+fn plain_function(dialect: Dialect, name: &ObjectName, args: &[FunctionArg]) -> bool {
     let [part] = name.0.as_slice() else {
         return false;
     };
+    // `f(*)` has no argument, and only `count` is a built-in of that form.
+    let star = args
+        .iter()
+        .any(|arg| matches!(arg, FunctionArg::Unnamed(FunctionArgExpr::Wildcard)));
     part.as_ident().is_some_and(|id| {
         id.quote_style.is_none()
-            && PLAIN_FUNCTIONS
-                .iter()
-                .any(|listed| id.value.eq_ignore_ascii_case(listed))
+            && listed_function(dialect, &id.value, args.len())
+            && (!star || id.value.eq_ignore_ascii_case("count"))
     })
 }
 
@@ -941,7 +981,7 @@ impl<'q> Walk<'q> {
         if !clauses.is_empty() || !within_group.is_empty() {
             return Err(UnsupportedSql);
         }
-        self.plain &= plain_function(name);
+        self.plain &= plain_function(self.dialect, name, args);
         for arg in args {
             match arg {
                 FunctionArg::Unnamed(FunctionArgExpr::Expr(e)) => {

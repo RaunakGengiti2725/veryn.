@@ -776,3 +776,75 @@ fn relations_long_chains() {
     let sql = format!("SELECT id FROM docs WHERE id = $1 AND ({chain})");
     assert_eq!(list(Postgres, &sql), Ok(vec!["outer docs id=0".to_owned()]));
 }
+
+/// A listed name with a number of arguments that its built-in does not take can
+/// only be a function of the database or the application, in both copies of the
+/// list. The parameters `$1` and `$2` are written for both dialects.
+#[test]
+fn a_built_in_has_its_number_of_arguments() {
+    let both = [Postgres, Sqlite];
+    for (dialects, call, plain) in [
+        (&both[..], "abs(id)", true),
+        (&both[..], "abs()", false),
+        (&both[..], "abs(id, 1)", false),
+        (&both[..], "avg(id)", true),
+        (&both[..], "avg(id, 1)", false),
+        (&both[..], "ceil()", false),
+        (&both[..], "floor()", false),
+        (&both[..], "concat(id)", true),
+        (&both[..], "concat(id, 1, 2)", true),
+        (&both[..], "concat()", false),
+        (&both[..], "count(id)", true),
+        (&both[..], "count()", false),
+        (&both[..], "count(id, 1)", false),
+        (&both[..], "length(id)", true),
+        (&both[..], "length()", false),
+        (&both[..], "length(id, 1)", false),
+        (&both[..], "lower(id)", true),
+        (&both[..], "lower()", false),
+        (&both[..], "lower(id, 1)", false),
+        (&both[..], "nullif(id, 1)", true),
+        (&both[..], "nullif(id)", false),
+        (&both[..], "nullif(id, 1, 2)", false),
+        (&both[..], "round(id)", true),
+        (&both[..], "round(id, 1)", true),
+        (&both[..], "round()", false),
+        (&both[..], "round(id, 1, 2)", false),
+        (&both[..], "sum(id)", true),
+        (&both[..], "sum()", false),
+        (&both[..], "sum(id, 1)", false),
+        (&both[..], "upper(id)", true),
+        (&both[..], "upper()", false),
+        (&both[..], "upper(id, 1)", false),
+        (&both[..], "coalesce(id, 1)", true),
+        (&both[..], "coalesce(id, 1, 2)", true),
+        (&both[..], "coalesce()", false),
+        (&both[..1], "coalesce(id)", true),
+        (&both[1..], "coalesce(id)", false),
+        (&both[..], "max(id)", true),
+        (&both[..], "max()", false),
+        (&both[..1], "max(id, 1)", false),
+        (&both[1..], "max(id, 1)", true),
+        (&both[..], "min(id)", true),
+        (&both[..], "min()", false),
+        (&both[..1], "min(id, 1)", false),
+        (&both[1..], "min(id, 1)", true),
+    ] {
+        for dialect in dialects {
+            let sql = format!("SELECT {call} FROM docs WHERE id = $1");
+            let sql = match dialect {
+                Postgres => sql,
+                Sqlite => sql.replace("$1", "?"),
+            };
+            let parsed = parse(*dialect, &sql).unwrap_or_else(|e| panic!("{e:?}: {sql}"));
+            assert_eq!(parsed.plain_read(), plain, "extract: {dialect:?} {sql}");
+            let found = relations(*dialect, &sql).unwrap_or_else(|e| panic!("{e:?}: {sql}"));
+            assert_eq!(found.plain(), plain, "relations: {dialect:?} {sql}");
+        }
+    }
+    // `f(*)` passes no argument, and only `count` is a built-in of that form.
+    for (call, plain) in [("count(*)", true), ("lower(*)", false), ("max(*)", false)] {
+        let sql = format!("SELECT {call} FROM docs WHERE id = $1");
+        assert_eq!(relations(Postgres, &sql).unwrap().plain(), plain, "{sql}");
+    }
+}
