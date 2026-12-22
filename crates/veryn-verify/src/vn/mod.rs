@@ -395,6 +395,7 @@ pub struct ValueNumbering {
     reads: BTreeMap<(Point, LocalId), ValueId>,
     phi_inputs: BTreeMap<ValueId, BTreeSet<ValueId>>,
     rows: Rows,
+    rejects: BTreeMap<ValueId, BTreeSet<ValueId>>,
     origins: Origins,
     normal_edges: BTreeMap<InstrRef, BlockId>,
     region_edges: BTreeMap<InstrRef, Option<BlockId>>,
@@ -504,6 +505,22 @@ impl ValueNumbering {
     /// Possible source promises for invalidation through another await.
     pub(crate) fn row_sources(&self, row: ValueId) -> impl Iterator<Item = ValueId> + '_ {
         self.rows.get(&row).into_iter().flatten().copied()
+    }
+
+    /// Every value that a phi may be.
+    pub(crate) fn phi_sources(&self, phi: ValueId) -> impl Iterator<Item = ValueId> + '_ {
+        self.phi_inputs.get(&phi).into_iter().flatten().copied()
+    }
+
+    /// The arguments that the result of a helper call may be rejected with.
+    pub(crate) fn rejected_with(&self, result: ValueId) -> impl Iterator<Item = ValueId> + '_ {
+        self.rejects.get(&result).into_iter().flatten().copied()
+    }
+
+    /// Whether a value may be an object that the caller supplied.
+    pub(crate) fn may_be_caller_object(&self, value: ValueId) -> bool {
+        self.origins
+            .may_be_caller_object(&self.values, &self.phi_inputs, value)
     }
 
     /// A reachable block's values; `None` when unreachable.
@@ -626,6 +643,7 @@ pub(crate) fn number_with_projection(
         interner: Interner::default(),
         phi_inputs: BTreeMap::new(),
         rows: Rows::default(),
+        rejects: BTreeMap::new(),
         origins: Origins::default(),
         holds: BTreeMap::new(),
         unnamed: BTreeMap::new(),
@@ -750,6 +768,7 @@ pub(crate) fn number_with_projection(
         interner,
         phi_inputs,
         rows,
+        rejects,
         origins,
         ..
     } = run;
@@ -779,6 +798,7 @@ pub(crate) fn number_with_projection(
             handler_inputs,
             phi_inputs,
             rows,
+            rejects,
             origins,
             result_kept,
             keeps_closure,
@@ -1186,6 +1206,9 @@ struct Run<'a> {
     /// Every input any phi ever had, across rounds (conservative for escape closure).
     phi_inputs: BTreeMap<ValueId, BTreeSet<ValueId>>,
     rows: Rows,
+    /// Result of a helper call -> the arguments that it may be rejected with, across rounds.
+    /// Whoever is given such a promise can catch them.
+    rejects: BTreeMap<ValueId, BTreeSet<ValueId>>,
     origins: Origins,
     /// Value -> every value that may have been put into it, across rounds.
     holds: BTreeMap<ValueId, BTreeSet<ValueId>>,
@@ -1595,26 +1618,42 @@ impl Run<'_> {
     /// it by that, so an object that this function stored itself does not count as given.
     fn escape_stored(&self, state: &mut State, value: ValueId, newly: &mut BTreeSet<ValueId>) {
         self.escape_only(state, value, newly);
-        if !state.caller_given && self.may_be_caller_object(value) {
+        if !state.caller_given
+            && self
+                .given_with(value)
+                .into_iter()
+                .any(|given| self.may_be_caller_object(given))
+        {
             state.caller_given = true;
             newly.extend(self.caller_objects());
         }
     }
 
-    /// Escapes a value and the phi inputs it may be, but not the other caller objects.
-    fn escape_only(&self, state: &mut State, value: ValueId, newly: &mut BTreeSet<ValueId>) {
+    /// Everything that is given away with a value, itself first: the phi inputs it may be,
+    /// and what a promise among them may be rejected with.
+    fn given_with(&self, value: ValueId) -> Vec<ValueId> {
         let mut seen = BTreeSet::new();
+        let mut given = Vec::new();
         let mut pending = vec![value];
         while let Some(next) = pending.pop() {
             if !seen.insert(next) {
                 continue;
             }
+            given.push(next);
+            for known in [&self.phi_inputs, &self.rejects] {
+                pending.extend(known.get(&next).into_iter().flatten().copied());
+            }
+        }
+        given
+    }
+
+    /// Escapes a value and what is given away with it, see [`Run::given_with`], but not the
+    /// other caller objects.
+    fn escape_only(&self, state: &mut State, value: ValueId, newly: &mut BTreeSet<ValueId>) {
+        for next in self.given_with(value) {
             let before = self.is_held(state, next);
             if state.escaped.insert(next) && !before {
                 newly.insert(next);
-            }
-            if let Some(inputs) = self.phi_inputs.get(&next) {
-                pending.extend(inputs.iter().copied());
             }
         }
     }
@@ -3413,6 +3452,20 @@ impl Run<'_> {
                         && (effect == CallEffect::Opaque || self.model.returns_row(callee))
                 {
                     self.facts += usize::from(self.origins.not_caller.insert(result));
+                }
+                if applied.is_some()
+                    && let Some(summary) = self.model.summary(callee)
+                {
+                    // A summary is applied only to a call whose inputs are its arguments.
+                    for index in summary.result_carries() {
+                        let Some(&arg) = inputs.get(index as usize) else {
+                            continue;
+                        };
+                        if !matches!(self.interner.values[arg.index()], ValueKey::Const(_)) {
+                            let known = self.rejects.entry(result).or_default();
+                            self.aliases_changed |= known.insert(arg);
+                        }
+                    }
                 }
                 if let Some(result_escapes) = applied {
                     escape_result = result_escapes;

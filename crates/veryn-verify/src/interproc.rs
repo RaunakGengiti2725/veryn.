@@ -33,7 +33,7 @@ use veryn_core::ir::{Callee, ConstValue, Field};
 use crate::perm::Triggers;
 
 /// Bumped whenever the meaning of a summary changes.
-pub const SUMMARY_VERSION: u32 = 3;
+pub const SUMMARY_VERSION: u32 = 4;
 
 /// The default bound on full fixpoint iterations per recursive component.
 pub const DEFAULT_MAX_SCC_ITERS: u32 = 64;
@@ -117,6 +117,11 @@ pub struct BehaviorSummary {
     pub writes: BTreeSet<(Root, Field)>,
     /// Caller-nameable values the helper may retain or expose.
     pub escapes: BTreeSet<Root>,
+    /// The parameters that an exception leaving the body may carry, whole or in part. In an
+    /// asynchronous helper such an exception rejects the promise that the call returns.
+    pub throws_params: BTreeSet<u32>,
+    /// The parameters that a promise returned by the body may be rejected with.
+    pub returns_rejection: BTreeSet<u32>,
     /// The helper may mutate state that is not one of its parameters.
     pub clobbers_escaped: bool,
     /// Every reachable return is a literal or a fresh, unescaped allocation.
@@ -162,6 +167,9 @@ impl BehaviorSummary {
             },
             writes: BTreeSet::new(),
             escapes: BTreeSet::new(),
+            // A call with an Unknown summary is opaque and gives away every input.
+            throws_params: BTreeSet::new(),
+            returns_rejection: BTreeSet::new(),
             clobbers_escaped: true,
             fresh_result: false,
             gives_closure: true,
@@ -172,6 +180,16 @@ impl BehaviorSummary {
             awaits: false,
             runs_to_completion: None,
         }
+    }
+
+    /// The parameters that whoever holds the result of a call may get as a rejection. An
+    /// exception of a synchronous helper goes to the caller and not into the result.
+    pub(crate) fn result_carries(&self) -> impl Iterator<Item = u32> + '_ {
+        let thrown = (self.runs_to_completion != Some(true)).then_some(&self.throws_params);
+        self.returns_rejection
+            .iter()
+            .chain(thrown.into_iter().flatten())
+            .copied()
     }
 
     pub fn is_unknown(&self) -> bool {
