@@ -396,6 +396,16 @@ an import is listed if it is
 - the name and method of the entry from another path, such as `../db.js` or `@/db`
 - on TypeScript, a call on a module of which the file writes a member, as in
   `app.query = db.query`
+- a function of the entry under a local name, as in `import { removeFile as rm }`,
+  `const { removeFile: rm } = require("./files")` or, on Python,
+  `from files import remove_file as rm`
+
+A file that exports such a function under a new name, as in
+`export { removeFile as erase } from "./files"`, is listed at the line of the export. If
+the entry names a method, as in `db.query`, this holds for its object `db`. On Python an
+import under another name is such an export if the file itself does not call it, or if
+another Python file imports the new name from a module with the name of the file, or
+imports such a module and writes the new name.
 
 If you know that such a call is something else, and a policy can name it, declare it as a
 `[[non_guard]]` and leave `pure` at `false`.

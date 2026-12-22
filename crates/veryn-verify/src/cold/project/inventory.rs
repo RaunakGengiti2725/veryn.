@@ -13,7 +13,12 @@ use veryn_core::{
     snapshot::{CapturedPath, Route},
     task::TaskState,
 };
-use veryn_lang::{symbols::Call, ts::lower::Lowered, universal::Grammar};
+use veryn_lang::{
+    renames::{self, Import, Renames},
+    symbols::Call,
+    ts::lower::Lowered,
+    universal::Grammar,
+};
 
 type Span = (usize, usize);
 #[derive(Default)]
@@ -186,6 +191,130 @@ impl<'a> Rules<'a> {
             .map(|e| format!("{}[{}] {}", e.kind(), e.index(), e.callee()))
             .collect()
     }
+
+    /// [`Self::possible`] for a call of an import under a local name: it may be what the
+    /// same call is under the exported name.
+    fn renamed(&self, grammar: Grammar, import: &Import) -> Vec<String> {
+        let callee = Callee::Import {
+            specifier: import.module.as_str().into(),
+            imported_name: import.name.as_str().into(),
+            member_path: Vec::new(),
+        };
+        let target = Target::Import {
+            callee,
+            proven: true,
+        };
+        self.possible(grammar, &import.name, Some(&target))
+    }
+
+    /// Both together. An import only adds to a call without a known target.
+    fn entries(
+        &self,
+        grammar: Grammar,
+        name: &str,
+        target: Option<&Target>,
+        imports: &[Import],
+    ) -> Vec<String> {
+        let mut entries = self.possible(grammar, name, target);
+        if target.is_none() {
+            for import in imports {
+                for entry in self.renamed(grammar, import) {
+                    if !entries.contains(&entry) {
+                        entries.push(entry);
+                    }
+                }
+            }
+        }
+        entries
+    }
+
+    /// The sinks with a method, as in `db.query`, whose object the import names. The
+    /// path of the import plays no part, as for a function of the same name.
+    fn objects(&self, grammar: Grammar, import: &Import) -> Vec<String> {
+        self.policy
+            .entries()
+            .iter()
+            .filter(|e| e.is_sink())
+            .filter(|e| {
+                e.export_for(grammar)
+                    .is_some_and(|c| c.method.is_some() && c.name == import.name)
+            })
+            .map(|e| format!("{}[{}] {}", e.kind(), e.index(), e.callee()))
+            .collect()
+    }
+
+    /// The renamed imports of a file. A file that never writes the name of a sink
+    /// renames none, so it is not parsed again.
+    fn renames(&self, grammar: Grammar, bytes: &[u8]) -> Renames {
+        let text = String::from_utf8_lossy(bytes);
+        let written = self
+            .policy
+            .entries()
+            .iter()
+            .filter(|e| e.is_sink())
+            .filter_map(|e| e.export_for(grammar))
+            .any(|e| {
+                [Some(e.name.as_str()), e.method.as_deref()]
+                    .into_iter()
+                    .flatten()
+                    .any(|name| name == "default" || text.contains(name))
+            });
+        if written {
+            renames::of(grammar, bytes)
+        } else {
+            Renames::default()
+        }
+    }
+}
+
+/// The name of a call without a receiver, as in `rm(..)` and `(rm)(..)`.
+fn bare<'c>(call: &'c universal::Call, bytes: &[u8]) -> Option<&'c str> {
+    let before = bytes.get(call.span.start..call.location.offset)?;
+    let open = |b: &u8| *b == b'(' || b.is_ascii_whitespace();
+    call.name.as_deref().filter(|_| before.iter().all(open))
+}
+
+/// Whether a call goes through the name, as in `db.query(..)` and `(db).pool.query(..)`.
+fn through(call: &universal::Call, bytes: &[u8], name: &str) -> bool {
+    let text = bytes.get(call.span.clone()).unwrap_or_default();
+    let open = |b: &u8| *b == b'(' || b.is_ascii_whitespace();
+    let start = text.iter().position(|b| !open(b)).unwrap_or(text.len());
+    let part = |b: &u8| *b == b'_' || b.is_ascii_alphanumeric() || !b.is_ascii();
+    text[start..]
+        .strip_prefix(name.as_bytes())
+        .is_some_and(|rest| !rest.first().is_some_and(part))
+}
+
+/// A Python import of a sink under a new name that the file calls itself. Its calls are
+/// judged where they stand, and another file may import the new name from here.
+struct Passed {
+    path: CapturedPath,
+    /// The last part of the name of the module, empty for the root package.
+    module: String,
+    name: String,
+    at: Location,
+    entries: Vec<String>,
+}
+
+/// The last part of the module name of a Python file: `c` for `a/c.py` and
+/// `a/c/__init__.py`. With `up`, that of the package so many dots of a relative import
+/// name.
+fn module_name(path: &str, up: usize) -> &str {
+    let path = path.rsplit_once('.').map_or(path, |(stem, _)| stem);
+    let mut parts = path.rsplit('/');
+    let last = parts.next().unwrap_or_default();
+    match up {
+        0 if last != "__init__" => last,
+        _ => parts.nth(up.saturating_sub(1)).unwrap_or_default(),
+    }
+}
+
+/// The imports that a call may name.
+fn imports_of(call: &universal::Call, bytes: &[u8], renames: &Renames) -> Vec<Import> {
+    let name = bare(call, bytes);
+    let named = renames.imports.iter();
+    let named = named.filter(|i| Some(i.local.as_str()) == name);
+    named.cloned().collect()
 }
 
 #[derive(Default)]
@@ -196,6 +325,9 @@ pub(super) struct Inventory {
     pub(super) coverage: ProjectCoverage,
     pub(super) sinks: Vec<SyntaxSink>,
     pub(super) guards: Vec<Observation>,
+    /// The calls outside TypeScript that name an import under another name.
+    renamed: BTreeMap<Location, Vec<Import>>,
+    passed: Vec<Passed>,
     /// The name of every named call in the analyzed files, for imported guards.
     pub(super) call_names: BTreeSet<String>,
 }
@@ -286,7 +418,8 @@ impl Inventory {
                     callee,
                     proven: true,
                 });
-                let entries = rules.possible(*grammar, &call.name, target.as_ref());
+                let imports = self.renamed.get(&call.at).map_or(&[][..], Vec::as_slice);
+                let entries = rules.entries(*grammar, &call.name, target.as_ref(), imports);
                 if !entries.is_empty() {
                     self.coverage.possible_sinks.push(PossibleSink {
                         at: call.at.clone(),
@@ -298,15 +431,80 @@ impl Inventory {
             if self.coverage.possible_sinks.len() == before {
                 continue;
             }
-            for row in &mut self.coverage.files {
-                if row.path.as_str() == path.as_str() {
-                    row.enumeration_complete = false;
-                }
+            self.incomplete(path.as_str(), &file.grammar);
+        }
+    }
+
+    fn incomplete(&mut self, path: &str, language: &str) {
+        for row in &mut self.coverage.files {
+            if row.path.as_str() == path {
+                row.enumeration_complete = false;
             }
-            for row in &mut self.coverage.languages {
-                if row.language == file.grammar {
-                    row.enumeration_complete = false;
-                }
+        }
+        for row in &mut self.coverage.languages {
+            if row.language == language {
+                row.enumeration_complete = false;
+            }
+        }
+    }
+
+    /// Lists each import in `passed` whose new name another Python file imports from a
+    /// module with the name of that file, or may read from that module. Paths are not
+    /// resolved, so a second module of the same name counts too.
+    fn list_passed(&mut self, s: &ProjectSnapshot) {
+        let mut passed = std::mem::take(&mut self.passed);
+        for (path, entry) in s.entries() {
+            if passed.is_empty() {
+                break;
+            }
+            let python = Grammar::Python.id();
+            if !matches!(entry.route(), Some(Route::Grammar(id)) if id.to_string() == python) {
+                continue;
+            }
+            let Some(source) = entry.source() else {
+                continue;
+            };
+            let text = String::from_utf8_lossy(source.bytes());
+            if !text.contains('*') && !passed.iter().any(|p| text.contains(&p.name)) {
+                continue;
+            }
+            let imports = renames::python_imports(source.bytes());
+            let last = |module: &str| {
+                module
+                    .rsplit('.')
+                    .next()
+                    .unwrap_or_default()
+                    .trim()
+                    .to_owned()
+            };
+            let (found, rest) = passed.into_iter().partition(|p| {
+                let takes_name = imports.names.iter().any(|i| {
+                    let module = match last(&i.module) {
+                        name if name.is_empty() => {
+                            module_name(path.as_str(), i.module.matches('.').count()).to_owned()
+                        }
+                        name => name,
+                    };
+                    module == p.module && i.name.as_ref().is_none_or(|n| *n == p.name)
+                });
+                // `c.erase(..)`: which value the name is read from is not followed.
+                let takes_module = text.contains(&p.name)
+                    && (imports
+                        .names
+                        .iter()
+                        .any(|i| i.name.as_ref() == Some(&p.module))
+                        || imports.modules.iter().any(|m| last(m) == p.module));
+                p.path != *path && (takes_name || takes_module)
+            });
+            passed = rest;
+            for p in found {
+                let p: Passed = p;
+                self.incomplete(p.path.as_str(), python);
+                self.coverage.possible_sinks.push(PossibleSink {
+                    at: p.at,
+                    callee: p.name,
+                    entries: p.entries,
+                });
             }
         }
     }
@@ -349,6 +547,7 @@ impl Inventory {
             self.coverage.files.push(row);
         }
         self.coverage.languages = languages.into_values().collect();
+        self.list_passed(s);
         Ok(())
     }
 
@@ -450,6 +649,47 @@ impl Inventory {
                     .ok_or_else(|| Error::InvalidRoute(path.clone()))?
                     .bytes();
                 let mut listed = false;
+                let mut renames = rules.map_or_else(Renames::default, |rules| {
+                    rules.renames(index.grammar, bytes)
+                });
+                // Python exports an import by importing it.
+                let python = index.grammar == Grammar::Python;
+                if python {
+                    renames.exports = renames.imports.clone();
+                }
+                for export in &renames.exports {
+                    let Some(rules) = rules else { break };
+                    let mut entries = rules.renamed(index.grammar, export);
+                    let mut objects = rules.objects(index.grammar, export);
+                    // If the file calls it, the call says enough about this file.
+                    let mut called = Vec::new();
+                    let name = export.local.as_str();
+                    if python && index.calls.iter().any(|c| bare(c, bytes) == Some(name)) {
+                        called.append(&mut entries);
+                    }
+                    if python && index.calls.iter().any(|c| through(c, bytes, name)) {
+                        called.append(&mut objects);
+                    }
+                    objects.retain(|o| !entries.contains(o));
+                    entries.append(&mut objects);
+                    if entries.is_empty() && !called.is_empty() {
+                        self.passed.push(Passed {
+                            path: path.clone(),
+                            module: module_name(path.as_str(), 0).to_owned(),
+                            name: export.local.clone(),
+                            at: at(&repo, &export.at)?,
+                            entries: called,
+                        });
+                    }
+                    if !entries.is_empty() {
+                        listed = true;
+                        self.coverage.possible_sinks.push(PossibleSink {
+                            at: at(&repo, &export.at)?,
+                            callee: export.local.clone(),
+                            entries,
+                        });
+                    }
+                }
                 for call in index.calls {
                     let span = (call.span.start, call.span.end);
                     let key = deep.as_mut().and_then(|d| d.calls.remove(&span));
@@ -460,6 +700,11 @@ impl Inventory {
                     };
                     self.call_names.insert(name.clone());
                     let hit = policy.and_then(|p| p.observe(index.grammar, &call));
+                    let imports = imports_of(&call, bytes, &renames);
+                    if index.grammar != Grammar::Typescript && !imports.is_empty() {
+                        self.renamed
+                            .insert(at(&repo, &call.location)?, imports.clone());
+                    }
                     // The other deep languages are read in `list_shared`. A call without a
                     // site, such as a tagged template, has no known target.
                     if index.grammar == Grammar::Typescript
@@ -471,7 +716,7 @@ impl Inventory {
                             .as_ref()
                             .zip(key.as_ref())
                             .and_then(|(d, k)| d.targets.get(k));
-                        let entries = rules.possible(index.grammar, name, target);
+                        let entries = rules.entries(index.grammar, name, target, &imports);
                         if !entries.is_empty() {
                             listed = true;
                             self.coverage.possible_sinks.push(PossibleSink {
@@ -561,7 +806,14 @@ impl Inventory {
                         else {
                             continue;
                         };
-                        let entries = rules.possible(index.grammar, name, d.targets.get(site));
+                        let imports: Vec<_> = renames
+                            .imports
+                            .iter()
+                            .filter(|i| i.local == *name)
+                            .cloned()
+                            .collect();
+                        let target = d.targets.get(site);
+                        let entries = rules.entries(index.grammar, name, target, &imports);
                         if !entries.is_empty() {
                             listed = true;
                             self.coverage.possible_sinks.push(PossibleSink {
