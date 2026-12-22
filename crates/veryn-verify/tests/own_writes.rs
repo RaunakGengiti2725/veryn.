@@ -59,10 +59,21 @@ const FIX: &str = "async function fix(r) { r.id = 2; }\n";
 const FIX_LATE: &str = "async function fix(r) { await 0; r.id = 2; }\n";
 const START: &str = "function start(r) { fix(r); }\n";
 
+/// The state of the only update. A second answer for it could be a proof that the other one
+/// hides, so it is an error. Other queries in the source are not counted.
+#[track_caller]
 fn state(helpers: &str, steps: &[&str]) -> TaskState {
     let body = steps.join("\n");
     let source =
         format!("{IMPORTS}{helpers}export async function run(request, reply) {{\n{body}\n}}\n");
+    let updates: Vec<_> = (1..)
+        .zip(source.lines())
+        .filter(|(_, text)| text.contains("UPDATE"))
+        .map(|(line, _)| line)
+        .collect();
+    let [update] = updates[..] else {
+        panic!("not one update: {source}");
+    };
     let path = RepoPath::new(FILE).unwrap();
     let route = route_for(&path, classify_project_path(&path));
     let snapshot = ProjectSnapshot::new(
@@ -82,15 +93,17 @@ fn state(helpers: &str, steps: &[&str]) -> TaskState {
     )
     .unwrap();
     let report = cold::analyze_project(&snapshot).unwrap();
-    report
+    let states: Vec<_> = report
         .analysis()
         .into_iter()
         .flat_map(|report| &report.obligations)
-        .last()
-        .unwrap_or_else(|| panic!("no obligation: {source}"))
-        .task
-        .state
-        .clone()
+        .filter(|obligation| obligation.at.line().get() == update)
+        .map(|obligation| &obligation.task.state)
+        .collect();
+    match states[..] {
+        [state] => state.clone(),
+        _ => panic!("not one answer: {states:?}\n{source}"),
+    }
 }
 
 #[track_caller]
@@ -539,7 +552,7 @@ fn late_change_of_an_object_that_is_stored_afterwards() {
 #[test]
 fn another_object_given_away_costs_nothing() {
     let stored = "const row = await find(1); request.owner = row; const o = { id: 5 };";
-    proves("", &[stored, CHECK, "mystery(o);", WRITE]);
+    not_proved("", &[stored, CHECK, "mystery(o);", WRITE]);
     proves(
         "",
         &[KEY, OUT, "const o = { id: 5 };", CHECK, "o[k] = 2;", WRITE],
