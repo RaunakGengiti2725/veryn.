@@ -2,7 +2,14 @@
 //! production set is empty; tests promote an explicit set through the hidden
 //! entry, which the CLI never calls.
 
-use std::{collections::BTreeSet, fs, num::NonZeroU32, path::Path, sync::Arc};
+use std::{
+    collections::BTreeSet,
+    fs,
+    num::NonZeroU32,
+    path::Path,
+    sync::{Arc, Condvar, Mutex},
+    time::Duration,
+};
 use veryn_core::{
     canon::{to_compact_string, to_pretty_document},
     evidence::{Location, UnknownCause},
@@ -1416,6 +1423,291 @@ fn promoted_routing_is_deterministic() {
                     to_pretty_document(&report),
                     expected,
                     "{dir} width={width} seed={seed}"
+                );
+            }
+        }
+    }
+}
+
+/// A project of files whose reports all differ: with a proof, without a check, and with two
+/// sinks, each at another line.
+const MANY: usize = 12;
+
+fn many() -> ProjectSnapshot {
+    let scoped = scoped_text();
+    let rules = &scoped[scoped.find("[[guard]]").unwrap()..];
+    let mut text = String::from("schema_version = 0\n");
+    let mut files = Vec::new();
+    for index in 0..MANY {
+        let name = format!("src/m{index:02}.py");
+        text.push_str(&format!(
+            "[[entrypoint]]\nmatch = {{ file = \"{name}\", export = \"run\" }}\nprincipal = \"param:0\"\n"
+        ));
+        let steps = [
+            "    admin(u, ws)\n    publish(ws)\n",
+            "    publish(ws)\n",
+            "    publish(ws)\n    admin(u, ws)\n    publish(ws)\n",
+        ][index % 3];
+        files.push((
+            name,
+            format!(
+                "from docflow.auth import admin\nfrom docflow.store.db import load, publish\n{}\nasync def run(u, ws_id):\n    ws = await load(ws_id)\n{steps}",
+                "\n".repeat(index)
+            ),
+        ));
+    }
+    let files: Vec<_> = files
+        .iter()
+        .map(|(name, source)| (name.as_str(), source.as_bytes()))
+        .collect();
+    project(&(text + rules), &files)
+}
+
+fn number(path: &RepoPath) -> usize {
+    path.as_str()["src/m".len()..][..2].parse().unwrap()
+}
+
+/// The first files are done last.
+fn late_first(
+    grammar: Grammar,
+    path: &RepoPath,
+    bytes: &[u8],
+    policy: &policy::Policy,
+    inputs: veryn_core::report::Inputs,
+) -> Result<Report, veryn_verify::perm::compile::Error> {
+    std::thread::sleep(Duration::from_millis(2 * (MANY - number(path)) as u64));
+    bind::shared::report(grammar, path, bytes, policy, inputs)
+}
+
+/// The same, but file 4 panics and file 7 has an error, which comes before the panic.
+fn late_first_and_two_fail(
+    grammar: Grammar,
+    path: &RepoPath,
+    bytes: &[u8],
+    policy: &policy::Policy,
+    inputs: veryn_core::report::Inputs,
+) -> Result<Report, veryn_verify::perm::compile::Error> {
+    let report = late_first(grammar, path, bytes, policy, inputs.clone());
+    match number(path) {
+        4 => boom(grammar, path, bytes, policy, inputs),
+        7 => refuse(grammar, path, bytes, policy, inputs),
+        _ => report,
+    }
+}
+
+/// The report of [`many`] on a pool of every width equals the one that is made file by file.
+#[track_caller]
+fn same_on_every_pool(run: SharedRun) -> ProjectReport {
+    let snap = many();
+    let mut promotion = Promotion::explicit(PY);
+    promotion.run = run;
+    let expected = cold::analyze_project_promoted(&snap, &promotion).unwrap();
+    let text = to_pretty_document(&expected);
+    for width in [1, 2, 4, 10] {
+        let driver = Driver::new(width).unwrap();
+        for seed in [None, Some(1), Some(2), Some(3)] {
+            let report = driver
+                .analyze_project_promoted(&snap, seed, &promotion, |_, _| {})
+                .unwrap();
+            let same = to_pretty_document(&report) == text;
+            assert!(same, "width={width} seed={seed:?}");
+        }
+    }
+    expected
+}
+
+#[test]
+fn shared_files_that_finish_out_of_order_give_the_sequential_report() {
+    let report = same_on_every_pool(late_first);
+    assert_eq!(report.shared().len(), MANY);
+    let proof = TaskState::Resolved(ResolvedClass::EstablishedUnderModel);
+    let mut seen = BTreeSet::new();
+    for (path, file) in report.shared() {
+        let found = states(file.report.as_ref().unwrap());
+        let sinks = 1 + usize::from(number(path) % 3 == 2);
+        assert_eq!(found.len(), sinks, "{path:?}");
+        // The first `publish` of the third kind may have changed the row that is checked then.
+        assert_eq!(
+            found.contains(&proof),
+            number(path).is_multiple_of(3),
+            "{path:?}"
+        );
+        // No two files have the same report, so a result at the wrong file shows.
+        assert!(seen.insert(to_compact_string(file)), "{path:?}");
+    }
+}
+
+#[test]
+fn a_shared_file_that_fails_on_a_pool_fails_alone() {
+    let report = same_on_every_pool(late_first_and_two_fail);
+    assert_eq!(report.shared().len(), MANY);
+    for (path, file) in report.shared() {
+        let (failure, cause) = match number(path) {
+            4 => (Some(SharedFailure::Panic), UnknownCause::FrontendPanic),
+            7 => (
+                Some(SharedFailure::Compile),
+                UnknownCause::UnsupportedResolution,
+            ),
+            _ => {
+                assert!(file.failure.is_none() && file.report.is_some(), "{path:?}");
+                continue;
+            }
+        };
+        assert_eq!(file.failure, failure, "{path:?}");
+        assert!(file.report.is_none(), "{path:?}");
+        assert_eq!(file.unmatched.len(), 1, "{path:?}");
+        assert_eq!(file.unmatched[0].causes, [cause], "{path:?}");
+    }
+    let (run, _, files) = complete(&report);
+    let open: Vec<_> = files.iter().filter(|f| !f.1).map(|f| f.0).collect();
+    assert!(!run);
+    assert_eq!(open, ["src/m04.py", "src/m07.py"]);
+}
+
+/// The threads that ran a shared file, how many run one now, and the most at once.
+type Meeting = (BTreeSet<String>, usize, usize);
+static MEETING: (Mutex<Meeting>, Condvar) = (Mutex::new((BTreeSet::new(), 0, 0)), Condvar::new());
+
+/// Waits until a second file runs beside this one. Gives up, so that a serial run fails.
+fn meet(
+    grammar: Grammar,
+    path: &RepoPath,
+    bytes: &[u8],
+    policy: &policy::Policy,
+    inputs: veryn_core::report::Inputs,
+) -> Result<Report, veryn_verify::perm::compile::Error> {
+    let (meeting, arrived) = &MEETING;
+    let mut state = meeting.lock().unwrap();
+    state.0.insert(format!("{:?}", std::thread::current().id()));
+    state.1 += 1;
+    state.2 = state.2.max(state.1);
+    arrived.notify_all();
+    let wait = Duration::from_millis(500);
+    let (state, _) = arrived
+        .wait_timeout_while(state, wait, |s| s.2 < 2)
+        .unwrap();
+    drop(state);
+    let report = bind::shared::report(grammar, path, bytes, policy, inputs);
+    meeting.lock().unwrap().1 -= 1;
+    report
+}
+
+/// `--threads` is the most files at once, and more than one do run at once.
+#[test]
+fn shared_files_run_on_the_given_pool_only() {
+    let snap = many();
+    let mut promotion = Promotion::explicit(PY);
+    promotion.run = meet;
+    let caller = format!("{:?}", std::thread::current().id());
+    for width in [1, 2, 3] {
+        *MEETING.0.lock().unwrap() = Default::default();
+        let driver = Driver::new(width).unwrap();
+        driver
+            .analyze_project_promoted(&snap, None, &promotion, |_, _| {})
+            .unwrap();
+        let (threads, now, most) = MEETING.0.lock().unwrap().clone();
+        assert_eq!(now, 0);
+        assert!(!threads.contains(&caller), "{width}");
+        assert!(threads.len() <= width && most <= width, "{width} {most}");
+        assert_eq!(most > 1, width > 1, "{width} {most}");
+    }
+}
+
+/// A deeply nested file has the stack on a worker that `veryn check` gives it without a pool.
+#[test]
+fn deeply_nested_shared_files_are_the_same_on_a_pool() {
+    let scoped = scoped_text();
+    let rules = scoped.replace("src/a.py", "src/deep.py");
+    let head = "from docflow.auth import admin\nfrom docflow.store.db import publish\n\ndef run(u, ws):\n admin(u, ws)\n";
+    let nested: String = (1..=400)
+        .map(|n| format!("{}if u:\n", " ".repeat(n)))
+        .collect();
+    let inner = " ".repeat(401);
+    let deep = [
+        format!("{head}{nested}{inner}publish(ws)\n"),
+        format!(
+            "{head} publish(ws)\n return {}u{}\n",
+            "(".repeat(900),
+            ")".repeat(900)
+        ),
+        format!("{head} publish(ws)\n return {}u\n", "not ".repeat(900)),
+        format!("{head} publish(ws)\n return {}u\n", "u + ".repeat(900)),
+    ];
+    for (index, source) in deep.iter().enumerate() {
+        let snap = project(&rules, &[("src/deep.py", source.as_bytes())]);
+        let promotion = Promotion::explicit(PY);
+        let expected = std::thread::scope(|scope| {
+            std::thread::Builder::new()
+                .stack_size(16 * 1024 * 1024)
+                .spawn_scoped(scope, || {
+                    cold::analyze_project_promoted(&snap, &promotion).unwrap()
+                })
+                .unwrap()
+                .join()
+                .unwrap()
+        });
+        assert_eq!(expected.shared().len(), 1, "{index}");
+        for file in expected.shared().values() {
+            assert_eq!(file.failure, None, "{index}");
+        }
+        for width in [1, 4] {
+            let report = Driver::new(width)
+                .unwrap()
+                .analyze_project_promoted(&snap, None, &promotion, |_, _| {})
+                .unwrap();
+            assert_eq!(
+                to_pretty_document(&report),
+                to_pretty_document(&expected),
+                "{index} width={width}"
+            );
+        }
+    }
+}
+
+/// Each file runs with the policy of its own language, and a language without one runs none.
+#[test]
+fn shared_files_of_two_languages_keep_their_own_policy_on_a_pool() {
+    let python = "from docflow.auth import admin\nfrom docflow.store.db import load, publish\n\nasync def run(u, ws_id):\n    ws = await load(ws_id)\n    admin(u, ws)\n    publish(ws)\n";
+    let script = "import { admin } from 'docflow/auth';\nimport { load, publish } from 'docflow/store';\nexport async function run(u, ws_id) { const ws = await load(ws_id); admin(u, ws); publish(ws); }\n";
+    let guard = "[[guard]]\ncallee = { lang = \"javascript\", module = \"docflow/auth\", name = \"admin\" }\nkind = \"throws\"\nestablishes = { pred = \"Admin\", args = [\"arg:0\", \"arg:1\"] }\n";
+    let rest = "[[loader]]\ncallee = { import = \"docflow/store\", name = \"load\" }\nreturns_row = { table = \"drafts\", key_arg = 0 }\n[[sink]]\ncallee = { lang = \"javascript\", module = \"docflow/store\", name = \"publish\" }\naction = \"publish\"\nresource = \"arg:0\"\n[[entrypoint]]\nmatch = { file = \"src/b.js\", export = \"run\" }\nprincipal = \"param:0\"\n[[entrypoint]]\nmatch = { file = \"src/d.js\", export = \"run\" }\nprincipal = \"param:0\"\n";
+    let scoped = scoped_text().replace("src/skipped.py", "src/c.py");
+    let files = [
+        ("src/a.py", python.as_bytes()),
+        ("src/b.js", script.as_bytes()),
+        ("src/c.py", python.as_bytes()),
+        ("src/d.js", script.as_bytes()),
+    ];
+    let both = Promotion::explicit(&[Grammar::Javascript, Grammar::Python]);
+    let proof = [TaskState::Resolved(ResolvedClass::EstablishedUnderModel)];
+    for with_guard in [true, false] {
+        let own = if with_guard { guard } else { "" };
+        let snap = project(&format!("{scoped}{own}{rest}"), &files);
+        let expected = cold::analyze_project_promoted(&snap, &both).unwrap();
+        for name in ["src/a.py", "src/c.py"] {
+            assert_eq!(shared_states(&expected, name), proof, "{name}");
+        }
+        for name in ["src/b.js", "src/d.js"] {
+            let file = &expected.shared()[&path(name)];
+            if with_guard {
+                assert_eq!(shared_states(&expected, name), proof, "{name}");
+            } else {
+                assert_eq!(file.failure, Some(SharedFailure::Compile), "{name}");
+            }
+        }
+        let missing = expected.missing_guards().iter().map(|m| m.language);
+        let none: &[&str] = if with_guard { &[] } else { &["javascript"] };
+        assert_eq!(missing.collect::<Vec<_>>(), none);
+        for width in [1, 4] {
+            for seed in [None, Some(1), Some(2)] {
+                let report = Driver::new(width)
+                    .unwrap()
+                    .analyze_project_promoted(&snap, seed, &both, |_, _| {})
+                    .unwrap();
+                assert_eq!(
+                    to_pretty_document(&report),
+                    to_pretty_document(&expected),
+                    "width={width} seed={seed:?}"
                 );
             }
         }
