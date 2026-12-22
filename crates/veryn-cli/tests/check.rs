@@ -6,6 +6,21 @@ use std::{
     sync::atomic::{AtomicUsize, Ordering},
 };
 
+// Most repository tests have no write. Keep the guard predicate so that
+// changing Checked to Reviewed still exercises a real policy edit.
+const CHECK_POLICY: &str = r#"schema_version = 0
+[[entrypoint]]
+match = { file = "a.ts", export = "saveItem" }
+principal = "param:0"
+[[guard]]
+callee = { import = "./b", name = "check" }
+kind = "throws"
+establishes = { pred = "Checked", args = ["arg:0", "arg:1"] }
+[[implies]]
+from = "Checked(p,r)"
+to = "Allowed(p,'save',r)"
+"#;
+
 struct Repo(PathBuf);
 
 impl Repo {
@@ -27,7 +42,7 @@ impl Repo {
             "a.ts",
             "export function saveItem(user, item) { return item; }\n",
         );
-        repo.write("policy.toml", include_str!("data/basic/policy.toml"));
+        repo.write("policy.toml", CHECK_POLICY);
         repo
     }
 
@@ -65,10 +80,7 @@ impl Repo {
     fn policy_history(branch: &str) -> (Self, String, String) {
         let repo = Self::on_branch(branch);
         let base = repo.revision(None);
-        repo.write(
-            "policy.toml",
-            &include_str!("data/basic/policy.toml").replace("Checked", "Reviewed"),
-        );
+        repo.write("policy.toml", &CHECK_POLICY.replace("Checked", "Reviewed"));
         let head = repo.revision(Some(&base));
         repo.git(&["update-ref", "HEAD", &head]);
         (repo, base, head)
@@ -236,10 +248,7 @@ fn clean_agent_is_silent_but_a_policy_change_is_not() {
     let base = r.snapshot();
     let out = r.check(&[&base, "--for-agent"], 0);
     assert!(out.stdout.is_empty() && out.stderr.is_empty());
-    r.write(
-        "policy.toml",
-        &include_str!("data/basic/policy.toml").replace("Checked", "Reviewed"),
-    );
+    r.write("policy.toml", &CHECK_POLICY.replace("Checked", "Reviewed"));
     let out = r.check(&[&base, "--for-agent"], 3);
     assert!(String::from_utf8(out.stdout).unwrap().contains("policy"));
     assert!(
@@ -247,6 +256,67 @@ fn clean_agent_is_silent_but_a_policy_change_is_not() {
             .stdout
             .is_empty()
     );
+}
+
+#[test]
+fn unused_policy_sink_is_incomplete_and_visible_to_agents() {
+    let repo = Repo::new();
+    repo.write("policy.toml", include_str!("data/basic/policy.toml"));
+    let base = repo.snapshot();
+    let out = repo.check(&[&base, "--json"], 4);
+    let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+    for side in ["base", "head"] {
+        let reasons = doc["diff"][side]["incomplete"].as_array().unwrap();
+        assert!(
+            reasons.iter().any(|r| r == "unmatched_policy_entries"),
+            "{doc}"
+        );
+    }
+    let brief = repo.check(&[&base, "--for-agent"], 4);
+    assert!(!String::from_utf8(brief.stdout).unwrap().trim().is_empty());
+}
+
+#[test]
+fn guarded_write_is_clean_with_one_established_obligation() {
+    let repo = Repo::new();
+    repo.write(
+        "policy.toml",
+        &format!(
+            r#"{CHECK_POLICY}
+[[sink]]
+callee = {{ import = "./b", name = "save" }}
+action = "save"
+resource = "arg:0"
+"#
+        ),
+    );
+    repo.write(
+        "a.ts",
+        r#"import { check, save } from "./b";
+export function saveItem(user, item) {
+  check(user, item);
+  return save(item);
+}
+"#,
+    );
+    repo.write(
+        "b.ts",
+        "export function check(user, item) {}\nexport function save(item) { return item; }\n",
+    );
+    let base = repo.snapshot();
+    let out = repo.check(&[&base, "--json"], 0);
+    let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(doc["clean"], true);
+    let diff = &doc["diff"];
+    assert_eq!(diff["complete"], true);
+    assert_eq!(diff["entries"].as_array().unwrap().len(), 1);
+    let entry = &diff["entries"][0];
+    assert_eq!(entry["class"], "unchanged");
+    for side in ["base", "head"] {
+        assert_eq!(diff[side]["obligations"], 1);
+        assert_eq!(entry[side]["state"], "EstablishedUnderModel");
+    }
+    assert!(repo.check(&[&base, "--for-agent"], 0).stdout.is_empty());
 }
 
 #[test]
@@ -833,10 +903,7 @@ fn parallel_reads_preserve_untracked_and_assume_unchanged_edits() {
     }
     let base = repo.snapshot();
     repo.git(&["update-index", "--assume-unchanged", "policy.toml"]);
-    repo.write(
-        "policy.toml",
-        &include_str!("data/basic/policy.toml").replace("Checked", "Reviewed"),
-    );
+    repo.write("policy.toml", &CHECK_POLICY.replace("Checked", "Reviewed"));
     repo.write("untracked.ts", "export const two = 2;\n");
     let out = repo.check(&[&base, "--json"], 3);
     let doc: Value = serde_json::from_slice(&out.stdout).unwrap();

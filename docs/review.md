@@ -31,7 +31,8 @@ Inside `data`, `comparison` repeats the diff's limitation. Each list has
 `entries` and an `omitted` count:
 
 - `needs_attention` includes lost, removed and new_unknown entries, plus
-  added entries unless the head state is EstablishedUnderModel.
+  added entries unless the head state is EstablishedUnderModel. It also
+  includes changed entries from `Unknown` to `StaticCandidate`.
 - `gained` lists newly established protections.
 - `open_unknowns` includes every head Unknown with its causes, even when
   the entry also appears in another list.
