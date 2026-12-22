@@ -816,3 +816,97 @@ fn registry_suffixes_are_never_silently_dropped() {
         assert!(row.causes.contains("StrictSourceUnavailable"), "{probe}");
     }
 }
+
+/// Deep analysis compares a TypeScript suffix exactly, while the registry folds its case.
+/// A file that only the registry claims has no findings, so the run must not be complete.
+#[test]
+fn project_typescript_suffix_case_is_incomplete() {
+    const RULES: &str = r#"schema_version = 0
+[[entrypoint]]
+match = { file = "src/ok.ts", export = "run" }
+principal = "param:0"
+[[guard]]
+callee = { import = "authlib", name = "admin" }
+kind = "throws"
+establishes = { pred = "Admin", args = ["arg:0", "arg:1"] }
+[[implies]]
+from = "Admin(p,r)"
+to = "Allowed(p,'update',r)"
+[[sink]]
+callee = { import = "store", name = "save" }
+action = "update"
+resource = "arg:0"
+"#;
+    const CAUSE: &str = "StrictSourceUnavailable";
+    let code = |check: &str| {
+        format!(
+            "import {{ admin }} from \"authlib\";\nimport {{ save }} from \"store\";\nexport async function run(user, row) {{\n{check}  await save(row);\n}}\n"
+        )
+    };
+    let (checked, unchecked) = (code("  admin(user, row);\n"), code(""));
+    let ok = ("src/ok.ts", checked.as_str());
+    let with = |policy, name: &str, text: &str| analyze(policy, &[ok, (name, text)]);
+    fn row<'r>(r: &'r ProjectReport, name: &str) -> &'r veryn_core::report::project::FileRow {
+        let files = &r.coverage().files;
+        files.iter().find(|f| f.path.as_str() == name).unwrap()
+    }
+    fn typescript(r: &ProjectReport) -> bool {
+        let languages = &r.coverage().languages;
+        let row = languages.iter().find(|l| l.language == "typescript");
+        row.unwrap().enumeration_complete
+    }
+
+    // `.ts` is a whole file name here, which has no suffix for deep analysis.
+    for name in ["src/b.TS", "src/b.Ts", "src/b.MTS", "src/b.CTS", "src/.ts"] {
+        let r = with(Some(RULES), name, &unchecked);
+        let file = row(&r, name);
+        assert_eq!(
+            (file.status, file.causes.clone(), file.enumeration_complete),
+            ("partial", [CAUSE].into(), false),
+            "{name}"
+        );
+        assert!(!typescript(&r), "{name}");
+        assert!(!r.coverage().enumeration_complete, "{name}");
+        // The other file keeps its answer.
+        assert!(row(&r, "src/ok.ts").enumeration_complete, "{name}");
+        assert_eq!(r.analysis().unwrap().obligations.len(), 1, "{name}");
+        assert!(!r.legacy_output_eligible(), "{name}");
+    }
+
+    // Every suffix that deep analysis reads.
+    for suffix in cold::EXTENSIONS {
+        let name = format!("src/b.{suffix}");
+        let r = with(Some(RULES), &name, &unchecked);
+        let file = row(&r, &name);
+        assert_eq!(
+            (file.status, file.causes.clone(), file.enumeration_complete),
+            ("indexed", [].into(), true),
+            "{name}"
+        );
+        assert!(
+            typescript(&r) && r.coverage().enumeration_complete,
+            "{name}"
+        );
+        assert_eq!(r.analysis().unwrap().obligations.len(), 2, "{name}");
+        // Without rules for deep analysis no lowercase file goes there either.
+        let r = with(Some(TS), &name, &unchecked);
+        assert!(r.analysis().is_none(), "{name}");
+        assert!(!row(&r, &name).causes.contains(CAUSE), "{name}");
+    }
+
+    // The other deep languages are read in every case.
+    for name in ["src/a.TSX", "src/a.JS", "src/a.Jsx", "src/a.PY"] {
+        let r = with(Some(RULES), name, "");
+        assert!(!row(&r, name).causes.contains(CAUSE), "{name}");
+    }
+
+    // Another gap of the file stays beside the new cause.
+    let r = with(Some(RULES), "src/b.TS", "const x = ;\n");
+    let causes = &row(&r, "src/b.TS").causes;
+    assert!(causes.contains(CAUSE), "{causes:?}");
+    assert!(causes.contains("ParseError"), "{causes:?}");
+
+    // A run without a policy is never complete, and it does not fail.
+    let r = with(None, "src/b.TS", &unchecked);
+    assert!(!r.coverage().enumeration_complete);
+}
