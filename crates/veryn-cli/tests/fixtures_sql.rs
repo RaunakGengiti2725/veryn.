@@ -290,8 +290,11 @@ fn sql_select_clauses_wrong_row_is_candidate() {
 }
 
 #[test]
-fn sql_select_join_guarded_establishes() {
-    expect("sql_select_join_guarded", &[(6, "readGuarded", PROOF)]);
+fn sql_select_join_guarded_is_unsupported() {
+    expect(
+        "sql_select_join_guarded",
+        &[(6, "readGuarded", "Unknown{UnsupportedSql}")],
+    );
 }
 
 #[test]

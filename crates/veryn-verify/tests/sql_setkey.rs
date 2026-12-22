@@ -336,6 +336,81 @@ fn sqlite_row_id_names_are_the_key() {
     }
 }
 
+/// The policy names the key by a row id name. The UPDATE can then set it under the name of the
+/// `INTEGER PRIMARY KEY` column, which the policy does not say, so every column may be it.
+#[test]
+fn sqlite_update_under_a_row_id_key_is_not_proven() {
+    for key in ["rowid", "_rowid_", "oid", "ROWID"] {
+        let roles = format!("key = \"{key}\"");
+        let setup = Setup {
+            roles: &roles,
+            ..SQLITE
+        };
+        for set in ["doc_id = ?", "id = ?", "name = ?", "name = 'a', doc_id = ?"] {
+            let statement = format!("UPDATE projects SET {set} WHERE {key} = ?");
+            check(setup, &["id"], &statement, "x, id", refused());
+            check(setup, &[], &statement, "x, id", CANDIDATE);
+        }
+        // Nothing is set here.
+        for statement in ["DELETE FROM projects", "SELECT name FROM projects"] {
+            let statement = format!("{statement} WHERE {key} = ?");
+            check(setup, &["id"], &statement, "id", PROOF);
+            check(setup, &[], &statement, "id", CANDIDATE);
+        }
+    }
+}
+
+/// The same for a row id name among the other keys, whichever key the statement selects by.
+#[test]
+fn sqlite_update_beside_a_row_id_name_is_not_proven() {
+    for (roles, by) in [
+        ("key = \"slug\"\nalternate_keys = [\"rowid\"]", "rowid"),
+        ("key = \"slug\"\nalternate_keys = [\"rowid\"]", "slug"),
+        (
+            "key = \"slug\"\nalternate_keys = [\"code\", \"OID\"]",
+            "slug",
+        ),
+        ("key = \"rowid\"\nalternate_keys = [\"slug\"]", "slug"),
+        ("key = \"slug\"\nparent_key = \"_rowid_\"", "slug"),
+    ] {
+        let setup = Setup { roles, ..SQLITE };
+        let statement = format!("UPDATE projects SET id = ? WHERE {by} = ?");
+        check(setup, &["id"], &statement, "x, id", refused());
+        check(setup, &[], &statement, "x, id", CANDIDATE);
+    }
+}
+
+/// The way out: the policy names the `INTEGER PRIMARY KEY` column itself.
+#[test]
+fn sqlite_key_by_its_own_name_keeps_the_proof() {
+    let setup = Setup {
+        roles: "key = \"doc_id\"",
+        ..SQLITE
+    };
+    let statement = "UPDATE projects SET name = ? WHERE doc_id = ?";
+    check(setup, &["id"], statement, "x, id", PROOF);
+    check(setup, &[], statement, "x, id", CANDIDATE);
+    let statement = "UPDATE projects SET doc_id = ? WHERE doc_id = ?";
+    check(setup, &["id"], statement, "x, id", refused());
+    check(setup, &[], statement, "x, id", CANDIDATE);
+}
+
+/// In PostgreSQL these are ordinary column names.
+#[test]
+fn postgres_key_with_a_row_id_name_keeps_the_proof() {
+    for key in ["rowid", "_rowid_", "oid"] {
+        let roles = format!("key = \"{key}\"");
+        let setup = Setup {
+            roles: &roles,
+            ..POSTGRES
+        };
+        let statement = format!("UPDATE projects SET name = $2 WHERE {key} = $1");
+        check(setup, &["id"], &statement, "id, x", PROOF);
+        let statement = format!("UPDATE projects SET {key} = $2 WHERE {key} = $1");
+        check(setup, &["id"], &statement, "id, x", refused());
+    }
+}
+
 #[test]
 fn moved_row_in_a_helper_is_not_proven_at_the_caller() {
     for route in ROUTES {
