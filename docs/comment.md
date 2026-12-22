@@ -39,7 +39,8 @@ not run analysis, does not run `veryn diff`, and makes no network requests.
   total count descending, action, and resource with null after every string,
   with the group without a requirement last among equal counts, or `None.`
   when all entries are unchanged), Needs attention (`lost`, `removed`,
-  `new_unknown`, and `added` unless head is `EstablishedUnderModel`), Gained,
+  `new_unknown`, `changed` from `Unknown` to `StaticCandidate`, and `added`
+  unless head is `EstablishedUnderModel`), Gained,
   Open unknowns (every entry whose head state is `Unknown`, with its causes),
   Reading order (files with attention items, sorted by attention count
   descending, then path), and Limits (repeating the document's `comparison`

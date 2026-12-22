@@ -149,7 +149,8 @@ fn partial_project_warns_even_with_only_established_operations() {
     doc["coverage"]["enumeration_complete"] = json!(false);
     let page = html(doc.to_string().as_bytes()).unwrap();
     assert_warning(&page, INCOMPLETE);
-    assert!(page.contains("A green row speaks only for its own operation."));
+    assert!(!page.contains("A green row"));
+    assert!(page.contains("An established row speaks only for its own operation."));
     assert!(page.contains("Coverage: partial"));
     assert!(page.contains("Syntax-only sinks: 0"));
     assert!(page.contains("<strong>Established</strong>"));

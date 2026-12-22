@@ -180,6 +180,10 @@ fn check(guide: &str) -> Result<(), String> {
                         .ok_or("added condition")?;
                     entry["head"]["state"] != state
                 }
+                "only from `Unknown` to `StaticCandidate`" if names[index] == "changed" => {
+                    entry["base"]["state"] == "Unknown"
+                        && entry["head"]["state"] == "StaticCandidate"
+                }
                 _ => return Err("attention cell".into()),
             };
             if entry["attention"] != expected {
@@ -281,6 +285,10 @@ fn diff_classes_reject_drift() {
     for changed in hidden(table) {
         reject(guide.replace(table, &changed), "Classes table");
     }
+    reject(
+        guide.replace("only from `Unknown` to `StaticCandidate`", "no"),
+        "attention for changed",
+    );
     let mut lines: Vec<_> = table.lines().collect();
     lines.swap(2, 3);
     reject(guide.replace(table, &lines.join("\n")), "class order");

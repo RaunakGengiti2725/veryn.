@@ -77,6 +77,9 @@ pub fn diff(bytes: &[u8]) -> Result<Diff, String> {
             None => return Err("missing entry head".into()),
         };
         let attention = matches!(class, "lost" | "removed" | "new_unknown")
+            || (class == "changed"
+                && item["base"]["state"] == "Unknown"
+                && state == Some("StaticCandidate"))
             || (class == "added" && state != Some("EstablishedUnderModel"));
         entries.push(Mark {
             id: id.into(),

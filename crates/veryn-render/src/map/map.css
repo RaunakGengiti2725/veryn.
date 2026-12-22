@@ -238,7 +238,7 @@ h1 { margin: 26px 0 12px }
 .wires { position: absolute; top: 0; left: 0; width: 100%; fill: none; color: #7194ce }
 .wires g { cursor: pointer; stroke: currentColor; stroke-width: 2 }
 .wires g:hover, .wires g:focus-visible { stroke-width: 5; color: #5ab1fa }
-.wires circle { fill: currentColor }
+.wires circle, .wires .arrow { fill: currentColor; stroke: none }
 .node, .compact-node { display: grid; width: 100%; text-align: left; gap: 3px; grid-template-columns: minmax(0,1fr); background: white; padding: 12px 15px; height: 98px; margin: 10px 0 20px; border: 1px solid var(--rule); border-left: 3px solid var(--accent); color: var(--ink); border-radius: 11px }
 .node code, .compact-node code, .node b, .compact-node b, .node-label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
 .node code, .compact-node code { color: var(--muted); font-size: 12px }
