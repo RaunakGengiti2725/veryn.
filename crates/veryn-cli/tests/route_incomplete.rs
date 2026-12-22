@@ -25,6 +25,9 @@ const LANGUAGES: [(&str, &str, &str); 3] = [
 const OPEN: &str = "import { may } from \"acl\";\nimport { run } from \"store\";\nexport async function pay(user, row) {\n  await run(\"UPDATE inv SET total = 1 WHERE id = $1\", [row]);\n}\n";
 const HELP: &str = "shared route help ";
 
+/// Name, policy, and each missing predicate with the place that needs it.
+type Row<'a> = (&'a str, String, &'a [(&'a str, &'a str)]);
+
 fn guard(callee: &str) -> String {
     format!(
         "[[guard]]\ncallee = {{ {callee} }}\nkind = \"throws\"\nestablishes = {{ pred = \"May\", args = [\"arg:0\", \"arg:1\"] }}\n"
@@ -246,7 +249,7 @@ fn the_help_leads_to_an_analyzed_file() {
         assert_eq!(base.matches(implies).count(), 1);
         let may = language_guard(lang);
         let bare = guard(&format!("lang = \"{lang}\", name = \"may\""));
-        let rows: [(&str, String, &[(&str, &str)]); 6] = [
+        let rows: [Row; 6] = [
             ("implies", base.clone(), &[("implies[0].from", "May")]),
             // A guard without `module` never binds, so it does not help here.
             (

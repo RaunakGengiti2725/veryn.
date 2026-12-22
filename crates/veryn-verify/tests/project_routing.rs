@@ -684,8 +684,11 @@ fn unlowered(
     })
 }
 
+/// Each language or file with its complete flag.
+type Flags<'a> = Vec<(&'a str, bool)>;
+
 /// The complete flag of the run, of each language and of each file.
-fn complete(report: &ProjectReport) -> (bool, Vec<(&str, bool)>, Vec<(&str, bool)>) {
+fn complete(report: &ProjectReport) -> (bool, Flags<'_>, Flags<'_>) {
     let c = report.coverage();
     assert_eq!(c.lower_bound, !c.enumeration_complete);
     (
