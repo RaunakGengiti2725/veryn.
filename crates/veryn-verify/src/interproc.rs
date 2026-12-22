@@ -334,6 +334,10 @@ pub struct Summaries {
     gives_extra: BTreeSet<SemanticKey>,
     /// See [`Summaries::raises_nothing`].
     raises_nothing: BTreeSet<SemanticKey>,
+    /// See [`Summaries::strictly_quiet`].
+    strictly_quiet: BTreeSet<SemanticKey>,
+    /// See [`Summaries::safe_in_handler`].
+    safe_in_handler: BTreeSet<SemanticKey>,
     /// See [`Summaries::own_writes`].
     own_writes: BTreeMap<SemanticKey, OwnWrites>,
     /// See [`Summaries::uses_objects`]. Holds the functions that do not.
@@ -360,6 +364,8 @@ pub static NO_SUMMARIES: Summaries = Summaries {
     links_captures_only: BTreeSet::new(),
     gives_extra: BTreeSet::new(),
     raises_nothing: BTreeSet::new(),
+    strictly_quiet: BTreeSet::new(),
+    safe_in_handler: BTreeSet::new(),
     own_writes: BTreeMap::new(),
     uses_no_objects: BTreeSet::new(),
     starts_at_call: BTreeSet::new(),
@@ -465,6 +471,33 @@ impl Summaries {
 
     pub(crate) fn set_raises_nothing(&mut self, raises_nothing: BTreeSet<SemanticKey>) {
         self.raises_nothing = raises_nothing;
+    }
+
+    /// Whether nothing in the body of the helper, nor in a helper of the file that it calls,
+    /// can raise or run code that the analysis does not see: only `pass`, copies of literals
+    /// and locals, jumps, returns of those, and calls of such helpers with literals only.
+    /// Absence means no.
+    pub fn strictly_quiet(&self, key: &SemanticKey) -> bool {
+        self.strictly_quiet.contains(key)
+    }
+
+    /// Whether the helper raises nothing while it handles an exception, so that no value it
+    /// raises can hold that exception: every step of its handlers and `finally` bodies is one
+    /// that [`Summaries::strictly_quiet`] allows, it calls no value, and every helper of the file
+    /// that it calls or makes a closure of is such a helper too. In Python a raise while an
+    /// exception is handled, also an implicit one such as a failed attribute read, makes the
+    /// handled exception part of the new one. Absence means no.
+    pub fn safe_in_handler(&self, key: &SemanticKey) -> bool {
+        self.safe_in_handler.contains(key)
+    }
+
+    pub(crate) fn set_handler_facts(
+        &mut self,
+        strictly_quiet: BTreeSet<SemanticKey>,
+        safe_in_handler: BTreeSet<SemanticKey>,
+    ) {
+        self.strictly_quiet = strictly_quiet;
+        self.safe_in_handler = safe_in_handler;
     }
 
     /// What the body of the function writes itself. Also known for a function without a

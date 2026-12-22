@@ -192,7 +192,7 @@ const ROWS: &[Row] = &[
         Some("doc = await k(); await requirePublisher(user, doc); publish(doc);"),
         Some("doc = await k()\nawait require_publisher(user, doc)\npublish(doc)"),
         &[V::DynamicCall],
-        &[V::DynamicCall],
+        &[V::DynamicAndOpaque],
         Ox::Same,
     ),
     (
@@ -866,16 +866,16 @@ const GIVEN: &[Given] = &[
     ("N3", false, &[V::DynamicCall], &[V::DynamicCall]),
     ("N14", false, &[V::DynamicCall], &[V::G]),
     ("N16", false, &[V::DynamicCall], &[V::DynamicCall]),
-    ("N18", false, &[V::DynamicCall], &[V::DynamicCall]),
+    ("N18", false, &[V::DynamicCall], &[V::DynamicAndOpaque]),
     ("N20", false, &[V::DynamicCall], &[V::DynamicCall]),
     ("N21", false, &[V::DynamicCall], &[V::DynamicCall]),
     ("N24", false, &[V::DynamicCall], &[V::DynamicCall]),
     ("N27", false, &[V::DynamicCall], &[V::DynamicCall]),
     ("N28", false, &[V::DynamicCall], &[V::DynamicCall]),
     ("F1", false, &[V::DynamicCall], &[V::DynamicCall]),
-    ("F2", false, &[V::DynamicCall], &[V::DynamicCall]),
+    ("F2", false, &[V::DynamicCall], &[V::DynamicAndOpaque]),
     ("F3", false, &[V::DynamicCall], &[V::DynamicCall]),
-    ("F5", false, &[V::DynamicCall], &[V::DynamicCall]),
+    ("F5", false, &[V::DynamicCall], &[V::DynamicAndOpaque]),
     ("F6", false, &[V::DynamicCall], &[V::DynamicCall]),
     ("W2", false, &[V::DynamicCall], &[V::DynamicCall]),
     ("W2", true, &[V::DynamicCall], &[V::DynamicCall]),
@@ -1192,7 +1192,13 @@ fn async_controls() {
     let cells = row_cells("async_controls", 'C', 20);
     for cell in &cells {
         if cell.label == "C13" {
-            assert_eq!(cell.want, &[V::DynamicCall]);
+            // On Python the unknown function may also raise while it handles an exception.
+            let price = if cell.g == Python {
+                V::DynamicAndOpaque
+            } else {
+                V::DynamicCall
+            };
+            assert_eq!(cell.want, &[price]);
             continue;
         }
         assert!(
@@ -1588,9 +1594,9 @@ fn async_table_integrity() {
     // (c) Controls prove; never-prove, limitation and gap rows do not.
     for row in ROWS {
         let name = label(row.0);
-        for side in [row.4, row.5] {
+        for (side, price) in [(row.4, V::DynamicCall), (row.5, V::DynamicAndOpaque)] {
             if name == "C13" {
-                assert_eq!(side, &[V::DynamicCall]);
+                assert_eq!(side, &[price]);
             } else if name.starts_with('C') {
                 assert!(
                     !side.is_empty() && side.iter().all(|v| *v == V::E),
@@ -1875,13 +1881,13 @@ fn suspension_cells() -> Vec<Cell> {
             "PA3b",
             Model::Owner,
             "p = x(doc)\ndoc.owner\nawait require_publisher(user, doc)\nawait p\npublish(doc.owner)",
-            &[V::DynamicCall][..],
+            &[V::DynamicAndOpaque][..],
         ),
         (
             "PC4",
             Model::Owner,
             "x(doc)\ndoc.owner\nawait require_publisher(user, doc)\npublish(doc.owner)",
-            &[V::DynamicCall][..],
+            &[V::DynamicAndOpaque][..],
         ),
         (
             "PC7",
@@ -1893,19 +1899,19 @@ fn suspension_cells() -> Vec<Cell> {
             "PM2",
             Model::Alias,
             "x(doc)\nawait require_publisher(user, doc)\npublish(doc)",
-            &[V::DynamicCall][..],
+            &[V::DynamicAndOpaque][..],
         ),
         (
             "PM3",
             Model::Alias,
             "x(doc)\nawait require_publisher(user, doc)\nawait k\npublish(doc)",
-            &[V::DynamicCall][..],
+            &[V::DynamicAndOpaque][..],
         ),
         (
             "PM4",
             Model::Alias,
             "x(doc)\np = require_publisher(user, doc)\nawait k\nawait p\npublish(doc)",
-            &[V::DynamicCall][..],
+            &[V::DynamicAndOpaque][..],
         ),
         (
             "PM6",

@@ -626,9 +626,18 @@ fn loop_target_shadow() {
         // The call through the loop target is dynamic, never the import.
         let callee = r.callee(call[0]).expect("kept guard call");
         assert!(matches!(callee, Callee::Dynamic(_)), "{g:?} {callee:?}");
-        // Pinned actual: Unknown with both causes.
+        // Pinned actual: Unknown with both causes. On Python the called value may also raise
+        // while it handles an exception, which is one cause more.
         let task = one(&r, TARGET_SHADOW.name);
-        let causes = vec![Cause::DynamicCall, Cause::UnsupportedConstruct];
+        let causes = if g == Grammar::Python {
+            vec![
+                Cause::DynamicCall,
+                Cause::OpaqueCall,
+                Cause::UnsupportedConstruct,
+            ]
+        } else {
+            vec![Cause::DynamicCall, Cause::UnsupportedConstruct]
+        };
         assert_eq!(task.state, TaskState::Unknown(causes.clone()), "{g:?}");
         let body = evidence(task);
         assert_eq!(body.unknown_causes, causes.into_iter().collect());
