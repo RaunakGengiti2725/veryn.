@@ -89,7 +89,7 @@ fn errors_identify_the_argument_and_the_command() {
 
 #[test]
 fn command_and_option_names_cannot_add_lines_or_direction_marks() {
-    let mut usage = run(&[], 64).stderr;
+    let mut usage = run(&["help", "all"], 0).stdout;
     usage.extend_from_slice(b"veryn: unknown command 'analyse\\n\\u{2028}\\u{202e}'\n");
     assert_eq!(run(&["analyse\n\u{2028}\u{202e}"], 64).stderr, usage);
     assert_eq!(

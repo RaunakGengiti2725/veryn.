@@ -37,6 +37,9 @@ fn graph() -> Value {
     doc
 }
 
+#[path = "dossier/simple.rs"]
+mod simple;
+
 #[test]
 fn passage_and_future_edges_are_distinct_from_imports() {
     let mut doc = graph();

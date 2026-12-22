@@ -50,11 +50,28 @@ fn version_matches_report_from_help_directory() {
 
 #[test]
 fn top_level_help_and_invalid_arguments() {
-    let usage = run(&[], 64).stderr;
+    let usage = run(&["help", "all"], 0).stdout;
     assert!(usage.starts_with(b"usage: veryn analyze "));
-    for flag in ["--help", "-h", "help"] {
-        assert_eq!(run(&[flag], 0).stdout, usage);
+    let short = String::from_utf8(run(&["--help"], 0).stdout).unwrap();
+    for flag in ["-h", "help"] {
+        assert_eq!(run(&[flag], 0).stdout, short.as_bytes());
     }
+    let forms: Vec<_> = short
+        .lines()
+        .skip(2)
+        .map(|line| line.trim().split_once("  ").unwrap().0)
+        .collect();
+    assert_eq!(
+        forms,
+        [
+            "veryn",
+            "veryn open",
+            "veryn why",
+            "veryn --agent",
+            "veryn --json",
+            "veryn setup"
+        ]
+    );
     let mut unknown = usage.clone();
     unknown.extend_from_slice(b"veryn: unknown command 'unknown'\n");
     for args in [&["unknown"][..], &["unknown", "--help"]] {
@@ -90,7 +107,7 @@ fn usage_matches_dispatch_and_each_command() {
         .filter_map(|line| line.trim().split_once(" => "))
         .flat_map(|(pattern, _)| pattern.split('"').skip(1).step_by(2))
         .collect();
-    let usage = String::from_utf8(run(&[], 64).stderr).unwrap();
+    let usage = String::from_utf8(run(&["help", "all"], 0).stdout).unwrap();
     let mut listed = BTreeSet::new();
     for line in usage.lines() {
         let syntax = line.split_once("veryn ").unwrap().1;
@@ -119,5 +136,39 @@ fn stdout_write_failure_is_not_success() {
             .unwrap();
         assert_eq!(out.status.code(), Some(1));
         assert!(out.stderr.starts_with(b"veryn: "));
+    }
+}
+
+// The versioned banner is also the index of commands for the byte comparison.
+// VERYN_PREVIOUS_CLI supplies the earlier executable for a release rehearsal.
+#[test]
+fn legacy_commands_keep_their_output_bytes() {
+    let full = run(&["help", "all"], 0);
+    assert_eq!(full.stdout, include_bytes!("data/legacy-help.txt"));
+    let Some(previous) = std::env::var_os("VERYN_PREVIOUS_CLI") else {
+        return;
+    };
+    let compare = |new: &[&str], old: &[&str]| {
+        let before = Command::new(&previous).args(old).output().unwrap();
+        let after = Command::new(BIN).args(new).output().unwrap();
+        assert_eq!(after.status, before.status, "{new:?}");
+        assert_eq!(after.stdout, before.stdout, "{new:?}");
+        assert_eq!(after.stderr, before.stderr, "{new:?}");
+    };
+    compare(&["help", "all"], &["--help"]);
+    for flag in ["--version", "-V"] {
+        compare(&[flag], &[flag]);
+    }
+    for line in include_str!("data/legacy-help.txt").lines() {
+        let command = line
+            .split_once("veryn ")
+            .unwrap()
+            .1
+            .split_whitespace()
+            .next()
+            .unwrap();
+        for flag in ["--help", "-h", "--invalid-option"] {
+            compare(&[command, flag], &[command, flag]);
+        }
     }
 }

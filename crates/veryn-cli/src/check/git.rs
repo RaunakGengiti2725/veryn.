@@ -24,7 +24,7 @@ fn git(root: &Path) -> Command {
     c
 }
 
-fn read(root: &Path, args: &[&str]) -> Result<Vec<u8>> {
+pub(super) fn read(root: &Path, args: &[&str]) -> Result<Vec<u8>> {
     let out = git(root)
         .args(args)
         .output()
@@ -418,7 +418,12 @@ fn default_base(root: &Path) -> Result<Option<String>> {
 }
 
 // None means the snapshots matched HEAD and no comparison ref was available.
-pub(super) fn prepare(dir: &Path, reference: Option<&str>, staged: bool) -> Result<Option<Pair>> {
+pub(super) fn prepare(
+    dir: &Path,
+    reference: Option<&str>,
+    staged: bool,
+    merge_base: bool,
+) -> Result<Option<Pair>> {
     let Ok(raw) = read(Path::new("."), &["rev-parse", "--show-toplevel"]) else {
         if staged {
             return Err("staging requires Git".into());
@@ -465,12 +470,31 @@ pub(super) fn prepare(dir: &Path, reference: Option<&str>, staged: bool) -> Resu
             let Some(name) = default_base(root)? else {
                 return Ok(None);
             };
-            (base, commit, id) = committed(root, &name, &mut batch)?;
             label = name
                 .strip_prefix("refs/remotes/")
                 .or_else(|| name.strip_prefix("refs/heads/"))
                 .unwrap_or(&name)
                 .to_owned();
+            if merge_base {
+                // Pin both tips once. An unrelated history, a shallow boundary or
+                // competing common ancestors cannot establish a unique baseline.
+                let tip = read(root, &["rev-parse", "--verify", "--end-of-options", &name])?;
+                let tip = text(&tip)?.trim();
+                let Ok(raw) = read(root, &["merge-base", "--all", &id, tip]) else {
+                    return Ok(None);
+                };
+                let common = text(&raw)?.trim();
+                if common.is_empty() || !common.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    return Ok(None);
+                }
+                if common != tip {
+                    head_commit = None;
+                    label = format!("common ancestor with {label}");
+                }
+                (base, commit, id) = committed(root, common, &mut batch)?;
+            } else {
+                (base, commit, id) = committed(root, &name, &mut batch)?;
+            }
         }
         Ok(Some((base, commit, id, head, head_commit)))
     })();

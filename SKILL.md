@@ -1,4 +1,5 @@
 ---
+metadata: { internal: true }
 name: veryn
 description: Review local Git changes with veryn. Use for a parsed change map, authorization checks and HTTP, RPC or topic regressions before proposing a patch.
 ---

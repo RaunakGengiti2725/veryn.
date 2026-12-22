@@ -18,12 +18,13 @@ struct Command {
 fn banner() -> String {
     let bin = env!("CARGO_BIN_EXE_veryn");
     let first = ProcessCommand::new(bin)
+        .args(["help", "all"])
         .output()
-        .expect("run veryn with no args");
+        .expect("run veryn help all");
     assert_eq!(
         first.status.code(),
-        Some(64),
-        "expected exit 64 from `veryn`, got {:?}: {}",
+        Some(0),
+        "expected exit 0 from `veryn help all`, got {:?}: {}",
         first.status.code(),
         String::from_utf8_lossy(&first.stderr)
     );
@@ -38,9 +39,10 @@ fn banner() -> String {
         second.status.code(),
         String::from_utf8_lossy(&second.stderr)
     );
-    let first_err = String::from_utf8(first.stderr).expect("utf-8 stderr from `veryn`");
+    assert!(first.stderr.is_empty());
+    let full = String::from_utf8(first.stdout).expect("utf-8 stdout from `veryn help all`");
     let second_err = String::from_utf8(second.stderr).expect("utf-8 stderr from `veryn hooks`");
-    format!("{first_err}\n{second_err}")
+    format!("{full}\n{second_err}")
 }
 
 fn extract_flags(s: &str) -> Vec<String> {

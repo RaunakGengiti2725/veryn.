@@ -292,7 +292,7 @@ pub(super) fn combine(diff: Value, http: Value, rpc: Value, rollout: Value, stat
         "rollout_status":status,"unknown":unknown,"ambiguous":ambiguous,"skipped":skipped,"issues":issues})
 }
 
-fn display_path(s: &str) -> String {
+pub(super) fn display_path(s: &str) -> String {
     let clean: String = s
         .chars()
         .filter(|ch| {

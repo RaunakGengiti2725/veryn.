@@ -66,16 +66,11 @@ pub(super) fn init(provider: Provider, mut args: &[OsString]) -> ExitCode {
             _ => return usage(),
         }
     }
-    let (path, settings) = match provider {
-        Provider::Cursor => (".cursor/hooks.json", CURSOR),
-        Provider::Codex => (".codex/hooks.json", CODEX),
-        Provider::OpenCode => (".opencode/plugins/veryn.js", OPENCODE),
-        Provider::Claude => (".claude/settings.json", SETTINGS),
-    };
+    let (path, settings) = target(provider);
     let result = if print {
         snippet(settings).map_err(String::from)
     } else {
-        install(dir.unwrap_or(Path::new(".")), path, settings)
+        install(dir.unwrap_or(Path::new(".")), path, settings, None).map(|_| ())
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -86,6 +81,15 @@ pub(super) fn init(provider: Provider, mut args: &[OsString]) -> ExitCode {
     }
 }
 
+fn target(provider: Provider) -> (&'static str, &'static str) {
+    match provider {
+        Provider::Cursor => (".cursor/hooks.json", CURSOR),
+        Provider::Codex => (".codex/hooks.json", CODEX),
+        Provider::OpenCode => (".opencode/plugins/veryn.js", OPENCODE),
+        Provider::Claude => (".claude/settings.json", SETTINGS),
+    }
+}
+
 fn snippet(settings: &str) -> Result<(), &'static str> {
     io::stdout()
         .lock()
@@ -93,7 +97,12 @@ fn snippet(settings: &str) -> Result<(), &'static str> {
         .map_err(|_| "could not print settings")
 }
 
-fn install(project: &Path, path: &str, settings: &str) -> Result<(), String> {
+fn install(
+    project: &Path,
+    path: &str,
+    settings: &str,
+    setup_tool: Option<&str>,
+) -> Result<&'static str, String> {
     const INVALID: &str = "choose a project directory, not a home directory or symbolic link";
     const FAILED: &str = "could not create project settings";
     let metadata = project.symlink_metadata().map_err(|e| {
@@ -133,11 +142,22 @@ fn install(project: &Path, path: &str, settings: &str) -> Result<(), String> {
             Err(_) => return Err(FAILED.into()),
         }
     }
-    match File::create_new(target) {
+    match File::create_new(&target) {
         Ok(mut file) => file
             .write_all(settings.as_bytes())
+            .map(|_| "set up")
             .map_err(|_| FAILED.into()),
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+            if let Some(tool) = setup_tool {
+                if target.symlink_metadata().is_ok_and(|m| m.is_file())
+                    && fs::read_to_string(&target).is_ok_and(|s| s == settings)
+                {
+                    return Ok("already set up");
+                }
+                return Err(format!(
+                    "existing settings left unchanged. To see what to merge, run veryn hooks init {tool} --print"
+                ));
+            }
             snippet(settings)?;
             Err(format!(
                 "{path} already exists. Merge the printed hooks by hand."
@@ -145,4 +165,104 @@ fn install(project: &Path, path: &str, settings: &str) -> Result<(), String> {
         }
         Err(_) => Err(FAILED.into()),
     }
+}
+
+/// Only project files opt an editor in. An installed executable or a home
+/// directory entry says nothing about which tools this project uses.
+pub(crate) fn setup() -> ExitCode {
+    let root = Path::new(".");
+    let mut lines = Vec::new();
+    let mut failed = false;
+    let mut installed = false;
+    for (provider, name, directory, markers) in [
+        (
+            Provider::Claude,
+            "Claude Code",
+            ".claude",
+            &["CLAUDE.md"][..],
+        ),
+        (Provider::Cursor, "Cursor", ".cursor", &[".cursorrules"][..]),
+        (Provider::Codex, "Codex", ".codex", &["AGENTS.md"][..]),
+        (
+            Provider::OpenCode,
+            "OpenCode",
+            ".opencode",
+            &["opencode.json", "opencode.jsonc"][..],
+        ),
+    ] {
+        let present = root
+            .join(directory)
+            .symlink_metadata()
+            .is_ok_and(|m| m.is_dir())
+            || markers
+                .iter()
+                .any(|p| root.join(p).symlink_metadata().is_ok_and(|m| m.is_file()));
+        if !present {
+            continue;
+        }
+        let (path, settings) = target(provider);
+        match install(
+            root,
+            path,
+            settings,
+            Some(directory.trim_start_matches('.')),
+        ) {
+            Ok(action) => {
+                installed = true;
+                lines.push(format!("{name}  {action}  {path}"));
+            }
+            Err(error) => {
+                failed = true;
+                lines.push(format!("{name}  {error}  {path}"));
+            }
+        }
+    }
+    if lines.is_empty() {
+        crate::summary::print_error("no supported editor found in this project");
+        return ExitCode::FAILURE;
+    }
+    if installed {
+        if on_path() {
+            lines.push("The hooks run only if your editor finds veryn on its PATH.".into());
+        } else {
+            let mut warning = String::from(
+                "! the hooks cannot run yet: your editor must find veryn on its PATH, and it is not there now",
+            );
+            if let Ok(program) = env::current_exe()
+                && let Some(dir) = program.parent()
+            {
+                warning.push_str("  ");
+                warning.push_str(&crate::summary::error_path(dir));
+            }
+            lines.push(warning);
+        }
+    }
+    let printed = crate::print_info(&lines.join("\n"));
+    if failed { ExitCode::FAILURE } else { printed }
+}
+
+// The templates use a portable command name. Never start a candidate from
+// PATH just to find out whether an editor might be able to use it.
+fn on_path() -> bool {
+    let Some(paths) = env::var_os("PATH") else {
+        return false;
+    };
+    env::split_paths(&paths)
+        .filter(|dir| dir.is_absolute())
+        .any(|dir| {
+            let file = dir.join(if cfg!(windows) { "veryn.exe" } else { "veryn" });
+            let Ok(meta) = file.metadata() else {
+                return false;
+            };
+            if !meta.is_file() {
+                return false;
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                meta.permissions().mode() & 0o111 != 0
+            }
+            #[cfg(not(unix))]
+            true
+        })
 }
