@@ -1,10 +1,29 @@
 # veryn.
 
-**veryn. is an experimental local-first tool that analyzes a code change and reports which authorization checks it can still establish under its policy and model before a sensitive call, which ones it can no longer establish, and what it cannot analyze at all.**
+**Public preview.** veryn. compares two versions of a project and reports which authorization checks still hold under your policy, which protections an edit may have removed, and what it could not analyze.
+
+Deep checks need a `policy.toml` file. Findings on real code are still often false alarms. Python support is experimental. **Unknown is never a pass.** Known limits and assumptions are listed in [docs/limits.md](docs/limits.md). Read them before relying on a report.
+
+## Use veryn. with a coding agent
+
+For a source install, you need [rustup](https://rustup.rs/), Rust 1.100.1 and a native C/C++ toolchain. Clone the repository and enter the checkout.
+
+```console
+$ git clone https://github.com/RaunakGengiti2725/veryn.
+$ cd "veryn."
+```
+
+1. **Install** from the checkout with `cargo +1.100.1 install --locked --path crates/veryn-cli`. Make sure Cargo’s bin directory is on your `PATH`.
+2. **Get feedback on edits.** In the project that contains your policy, run `veryn hooks init claude`. It creates project hooks for Claude Code. If settings already exist, [merge the printed entries](docs/hooks.md#set-up-claude-code).
+3. **Review a change.** Run `veryn review --for-agent diff.json` to turn a saved comparison into a [review brief](docs/review.md). Create the input with `veryn diff base head --format json > diff.json`, where `base` and `head` are two project directories. Exit code 3 still produces a report.
 
 ## The 30-second demo
 
 An AI-style edit swaps a permission check. In the base, the `else` branch of `updateWorkspace` calls `requireWorkspaceAdmin(user, ws)` before writing to the database. In the head, the same branch calls `requireLogin(user)` instead. The edited function still looks guarded.
+
+![One handler, updateWorkspace, has two recorded guard sites and one Established operation. A warning says the scan is incomplete.](crates/veryn-render/authorization-map.png)
+
+This map shows the base project analyzed with veryn. at `781d6fb`. To make your own, run `veryn analyze <dir> --coverage --format json > report.json`, then `veryn view report.json --out map.html`.
 
 <!-- veryn:demo:source:begin -->
 ```diff
@@ -26,7 +45,7 @@ An AI-style edit swaps a permission check. In the base, the `else` branch of `up
 ```
 <!-- veryn:demo:source:end -->
 
-Compare the two directories from the checkout root:
+After [installing veryn.](#use-veryn-with-a-coding-agent), compare the two directories from the checkout root.
 
 ```sh
 veryn diff fixtures/ts/f03_alt_branch_join fixtures/ts/f03_twin
@@ -85,7 +104,7 @@ Write a starter policy draft for a TypeScript project:
 veryn init <dir>
 ```
 
-`veryn init` writes `<dir>/policy.draft.toml`. Every proposal in it is UNCONFIRMED, guessed from the names of called functions, and commented out. `veryn analyze` never reads the draft. Review each proposal, edit it, and save the result as `policy.toml`. [docs/init.md](docs/init.md) explains the draft.
+`veryn init` writes `<dir>/policy.draft.toml`. Every proposal in it is UNCONFIRMED, guessed from the names of called functions, and commented out. `veryn analyze` never reads the draft. Each proposed guard starts with `kind = "EDIT"`. Replace that placeholder before enabling the guard or `veryn analyze` will reject the policy. Review the [draft](docs/init.md), then save the rules you accept in [`policy.toml`](docs/policy.md).
 
 Compare two copies of a project, for example a checkout before an edit and a checkout after it:
 
@@ -93,7 +112,7 @@ Compare two copies of a project, for example a checkout before an edit and a che
 veryn diff <base> <head>
 ```
 
-Coming, with no date promised: prebuilt binaries (the release workflow exists, but no release has been published).
+Prebuilt binaries, when published, are on the [releases page](https://github.com/RaunakGengiti2725/veryn./releases).
 
 ## Honest limits
 
@@ -101,7 +120,7 @@ Coming, with no date promised: prebuilt binaries (the release workflow exists, b
 - Without a policy, veryn. reports an inventory and says `no policy`; zero matches then tell you nothing.
 - veryn. parses 19 pinned grammars. The other 15 pinned grammars are syntax-only, and so are the four deep-analysis languages outside that analysis: each sensitive call the policy matches there is reported as `Unknown(UnsupportedLanguage)`. Syntax matches use names and do not resolve scope, and a nearby guard is a hint, not evidence. A file with no grammar stays visible and makes the inventory incomplete.
 - There is no Git integration yet. `veryn diff` compares two directories; check out each revision into its own directory.
-- Agent hook adapters ([docs/hooks.md](docs/hooks.md)) give advisory context only and do not approve or block edits. They are tested only with simulated events, never with a live agent, and no support for any agent provider is claimed.
+- Agent hook adapters ([docs/hooks.md](docs/hooks.md)) give advisory context only and do not approve or block edits. The [Claude Code example](docs/hooks.md#claude-code-hook-transcript) uses local events. Cursor and Codex hooks have not yet been tested live.
 - Unknown is never a pass. A skipped, unsupported or incomplete check is reported as such.
 - veryn. never calls code safe, secure, verified or proven; it reports what one analysis, under one policy and one model, could establish.
 - [docs/limits.md](docs/limits.md) lists every Unknown cause, when it appears and what you can change.
@@ -109,6 +128,8 @@ Coming, with no date promised: prebuilt binaries (the release workflow exists, b
 Reports come as a summary (default), JSON (`--format json`, with `--pretty`) and GCC-style diagnostics (`--format gcc`) with one-based lines and UTF-8 byte columns. `veryn analyze` exits `0` when it wrote a report, even when checks are unknown, `1` on invalid input or a runtime error, and `64` on incorrect usage. [docs/diagnostics.md](docs/diagnostics.md) describes the formats.
 
 ## Feature matrix
+
+These small synthetic scenarios show which examples pass. They do not measure how often veryn. can establish a check in ordinary code.
 
 <!-- veryn:matrix:begin -->
 Generated from fixtures/conformance/matrix.tsv. Do not edit by hand.
