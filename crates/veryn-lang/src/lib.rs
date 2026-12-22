@@ -9,6 +9,7 @@ pub mod frontend;
 pub mod graph;
 pub mod links;
 pub mod prescan;
+pub mod renames;
 pub mod resolve;
 pub mod shared;
 pub mod sql;
