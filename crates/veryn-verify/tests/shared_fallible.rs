@@ -24,6 +24,7 @@ use std::collections::BTreeMap;
 use veryn_core::{
     evidence::UnknownCause,
     id::{RepoPath, SiteKey},
+    report::project::SharedFailure,
     snapshot::{
         CapturedPath, PolicySource, ProjectEntry, ProjectSnapshot, SourceFile, project::route_for,
     },
@@ -430,25 +431,62 @@ fn layout_errors_fail_whole_file() {
     }
 }
 
+/// The fixture policy with a guard and a sink that name Python, so a project run can
+/// analyze the file. The imported guard stays: without it `Publisher` is undefined.
+fn python_policy() -> String {
+    let policy = fixtures::policy(Python);
+    let sink = r#"callee = { import = "docflow.store", name = "publish" }"#;
+    assert_eq!(policy.matches(sink).count(), 1);
+    policy.replace(
+        sink,
+        r#"callee = { lang = "python", module = "docflow.store", name = "publish" }"#,
+    ) + r#"[[guard]]
+callee = { lang = "python", module = "docflow.auth", name = "require_publisher" }
+kind = "throws"
+establishes = { pred = "Publisher", args = ["arg:0", "arg:1"] }
+"#
+}
+
 #[test]
 fn layout_errors_project_row() {
-    let policy = fixtures::policy(Python);
+    let imported = fixtures::policy(Python);
+    let python = python_policy();
     let file = fixtures::path(Python);
+    let repo = path(file);
 
     let bad = layout_source(layout_body("over_indented"));
-    let report = analyze_project(&project(Some(&policy), &[(file, &bad)])).unwrap();
-    let c = report.coverage();
-    assert!(!c.enumeration_complete);
-    assert_eq!(c.files.len(), 1);
-    assert_eq!(c.files[0].causes, ["ParseError"].into());
-    assert!(!c.files[0].enumeration_complete);
+    for policy in [&imported, &python] {
+        let report = analyze_project(&project(Some(policy), &[(file, &bad)])).unwrap();
+        let c = report.coverage();
+        assert!(!c.enumeration_complete);
+        assert_eq!(c.files.len(), 1);
+        assert_eq!(c.files[0].causes, ["ParseError"].into());
+        assert!(!c.files[0].enumeration_complete);
+    }
 
+    // The twin parses. With the imported guard alone nothing establishes `Publisher` for
+    // Python, so the file is not analyzed and must not count as complete.
     let twin = layout_source(layout_body("over_indented_twin"));
-    let report = analyze_project(&project(Some(&policy), &[(file, &twin)])).unwrap();
+    let report = analyze_project(&project(Some(&imported), &[(file, &twin)])).unwrap();
+    let c = report.coverage();
+    assert_eq!(c.files.len(), 1);
+    assert!(c.files[0].causes.is_empty(), "{:?}", c.files[0].causes);
+    assert!(!c.enumeration_complete && !c.files[0].enumeration_complete);
+    let shared = &report.shared()[&repo];
+    assert_eq!(shared.failure, Some(SharedFailure::Compile));
+    assert!(shared.report.is_none());
+
+    // With the guard for Python the same file is analyzed, complete and established.
+    let report = analyze_project(&project(Some(&python), &[(file, &twin)])).unwrap();
     let c = report.coverage();
     assert_eq!(c.files.len(), 1);
     assert!(c.files[0].causes.is_empty(), "{:?}", c.files[0].causes);
     assert!(c.enumeration_complete && c.files[0].enumeration_complete);
+    let shared = &report.shared()[&repo];
+    assert_eq!(shared.failure, None);
+    let obligations = &shared.report.as_ref().unwrap().obligations;
+    assert_eq!(obligations.len(), 1);
+    assert_eq!(obligations[0].task.state, proof());
 }
 
 #[test]

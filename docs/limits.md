@@ -129,6 +129,8 @@ veryn. does not see a check that a framework runs before the handler, for exampl
 
 A proof of a read of the caller's own rows rests on two declarations of the policy, `principal_id` and `owner`, and lists them as `A9-declared-row-owner`. veryn. does not check that the path holds the id of the authenticated caller, that the id is a text or number, or that the column names the owner of the row. If one of them is wrong, the proof is wrong.
 
+A policy that was written for TypeScript can keep every TSX, JavaScript and Python file of the same project from being analyzed. This happens if an `[[implies]]` or `[[predicate]]` table needs a predicate that only an imported guard establishes. Such a file has no findings at all, also not for a write without a check. The report shows `shared route failure` for the file, `enumeration_complete` is `false`, and the text output names the first predicate that has no guard for the language.
+
 ## What Unknown does not mean
 
 - It does not mean that the property fails.
