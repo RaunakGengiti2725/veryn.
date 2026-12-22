@@ -23,14 +23,14 @@
 //!
 //! | Section | Keys (`?` optional) |
 //! |---|---|
-//! | `entrypoint` | `match = { file, export }` or `{ file, symbol }`; `principal = "param:N[.field]"`; `context?` |
+//! | `entrypoint` | `match = { file, export }` or `{ file, symbol }`; `principal = "param:N[.field]"`; `principal_id? = "param:N.field[.field]..."`; `context?` |
 //! | `guard` | `callee`; `kind`; `establishes = { pred, args }`; `arity?`; `context?` |
 //! | `implies` | `from = "P(x, y)"`; `to = "Q(x, 'action', y)"`; `context?` |
 //! | `predicate` | `name`; `invalidated_by`; `context?` |
 //! | `loader` | `callee`; `returns_row = { table, key_arg }`; `arity?`; `context?` |
 //! | `non_guard` | `callee`; `pure?` (default `false`); `context?` |
 //! | sink (explicit) | callee, action, resource, arity?, context? |
-//! | sink (SQL) | `callee`; `sql_arg`; `params_arg` or `params_from_arg`; `dialect`; `tables.<name> = { key, action_for, parent_key?, alternate_keys?, reference? }`, where `reference = { kinds = ["SELECT"], reason }`; `arity?`; `context?` |
+//! | sink (SQL) | `callee`; `sql_arg`; `params_arg` or `params_from_arg`; `dialect`; `tables.<name> = { key, action_for, parent_key?, alternate_keys?, reference?, owner? }`, where `reference = { kinds = ["SELECT"], reason }` and `owner = { column, actions }`; `arity?`; `context?` |
 //!
 //! A callee is `{ import, name, method? }`. Guard roles are `arg:N`, `arg:N.field`, and
 //! `ret`. An implication is one premise and one conclusion; terms are variables or
@@ -220,6 +220,17 @@ pub enum PolicyError {
     /// `param:N.field` (entrypoints).
     #[error("{at}: {reason}")]
     InvalidSinkKey { at: String, reason: &'static str },
+    /// A `principal_id` that is not a path of fields from the rule's `principal`, so it
+    /// would speak of another person.
+    #[error("{at}: `{value}` must start with the principal `{principal}`")]
+    PrincipalIdOutsidePrincipal {
+        /// The `principal_id`.
+        at: String,
+        /// The text found.
+        value: String,
+        /// The rule's `principal`.
+        principal: String,
+    },
     #[error("{at}: malformed role `{value}`")]
     MalformedRole {
         /// The value.
@@ -517,6 +528,7 @@ mod tests {
                 parent_key: None,
                 alternate_keys: Vec::new(),
                 reference: None,
+                owner: None,
             },
         )]);
         assert_eq!(sink.tables, expected_tables);

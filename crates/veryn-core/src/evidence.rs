@@ -157,9 +157,14 @@ named_label! {
         /// A function that reaches a modeled call and that veryn. did not see being created
         /// does not change the values a guard checked.
         GivenFunctionsLeaveCheckedValues => "A7-given-functions-leave-checked-values",
-        /// An object passed to an entry point is not also reachable through a module
-        /// variable that a called function changes.
+        /// An object passed to an entry point, and every object that can be reached through
+        /// it, is not also reachable through a module variable that a called function changes.
         EntryObjectsNotShared => "A8-entry-objects-not-shared",
+        /// When the entry function starts, the path the policy declares as `principal_id`
+        /// holds the id of the authenticated caller, as a text or number. A row whose
+        /// declared owner column equals it, as the database compares, belongs to that
+        /// caller, and the caller may do the declared actions on it.
+        DeclaredRowOwner => "A9-declared-row-owner",
     }
 }
 
@@ -173,6 +178,17 @@ impl AssumptionId {
         AssumptionId::NoGuardMonkeypatching,
         AssumptionId::GivenFunctionsLeaveCheckedValues,
         AssumptionId::EntryObjectsNotShared,
+    ];
+
+    /// The assumptions every owner proof relies on, in catalogue order: a read limited to
+    /// the caller's own rows. No guard is involved, so `NoGuardMonkeypatching` is not one.
+    pub const OWNER_PROOF: [AssumptionId; 6] = [
+        AssumptionId::GuardSemanticsPerPolicy,
+        AssumptionId::PropertyReadsPure,
+        AssumptionId::PolicyCompleteForEntry,
+        AssumptionId::GivenFunctionsLeaveCheckedValues,
+        AssumptionId::EntryObjectsNotShared,
+        AssumptionId::DeclaredRowOwner,
     ];
 }
 
@@ -670,6 +686,7 @@ mod tests {
                 "A5-declared-reference-table",
                 "A7-given-functions-leave-checked-values",
                 "A8-entry-objects-not-shared",
+                "A9-declared-row-owner",
             ]
         );
         for a in AssumptionId::ALL {
@@ -690,6 +707,22 @@ mod tests {
                 "A4-no-guard-monkeypatching",
                 "A7-given-functions-leave-checked-values",
                 "A8-entry-objects-not-shared",
+            ]
+        );
+    }
+
+    /// Written out, so that an assumption left out of the set fails here.
+    #[test]
+    fn owner_proofs_rely_on_six_assumptions() {
+        assert_eq!(
+            AssumptionId::OWNER_PROOF.map(|a| a.as_str()),
+            [
+                "A1-guard-semantics-per-policy",
+                "A2-property-reads-pure",
+                "A3-policy-complete-for-entry",
+                "A7-given-functions-leave-checked-values",
+                "A8-entry-objects-not-shared",
+                "A9-declared-row-owner",
             ]
         );
     }

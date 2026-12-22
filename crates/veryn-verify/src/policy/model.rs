@@ -252,21 +252,30 @@ impl ToCanonical for ArgRole {
     }
 }
 
-/// The principal role of an entrypoint: `param:N` or `param:N.field`.
+/// A role of an entrypoint: a parameter, or a path of fields from it. `principal` is
+/// `param:N` or `param:N.field`, `principal_id` is `param:N` with one to four fields.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ParamRole {
     /// Parameter position of the entry function.
     pub index: u32,
-    /// A field of that parameter (`param:0.user`).
-    pub field: Option<String>,
+    /// The fields read from that parameter, outermost first (`param:0.user` has one).
+    pub fields: Vec<String>,
+}
+
+impl ParamRole {
+    /// Whether this path is `base` itself or a path of fields from it. Compared field by
+    /// field, so `param:0.username` does not start with `param:0.user`.
+    pub fn starts_with(&self, base: &ParamRole) -> bool {
+        self.index == base.index && self.fields.starts_with(&base.fields)
+    }
 }
 
 impl fmt::Display for ParamRole {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match &self.field {
-            None => write!(f, "param:{}", self.index),
-            Some(field) => write!(f, "param:{}.{field}", self.index),
-        }
+        write!(f, "param:{}", self.index)?;
+        self.fields
+            .iter()
+            .try_for_each(|field| write!(f, ".{field}"))
     }
 }
 
@@ -378,6 +387,9 @@ pub struct Entrypoint {
     pub disambiguator: Option<u32>,
     /// The principal's role.
     pub principal: ParamRole,
+    /// The path that holds the principal's id when the function starts. It has at least
+    /// one field, starts with `principal`, and is never derived from it.
+    pub principal_id: Option<ParamRole>,
     /// Context predicates the rule needs (unsupported in Phase A).
     pub context: BTreeSet<String>,
 }
@@ -389,6 +401,7 @@ impl ToCanonical for Entrypoint {
             target,
             disambiguator,
             principal,
+            principal_id,
             context,
         } = self;
         out.object(|members| {
@@ -401,6 +414,10 @@ impl ToCanonical for Entrypoint {
                 },
             );
             members.field("principal", principal);
+            // Written only when present, so policies without it keep their hash.
+            if let Some(principal_id) = principal_id {
+                members.field("principal_id", principal_id);
+            }
             members.field("context", context);
         })
     }
@@ -562,6 +579,9 @@ pub struct SinkTable {
     /// A reviewed declaration that the table holds reference data every
     /// principal may read with the listed statement kinds.
     pub reference: Option<SinkReference>,
+    /// A reviewed declaration that a row belongs to the principal whose id its key column
+    /// holds. Never together with `reference`.
+    pub owner: Option<SinkOwner>,
 }
 
 /// The `reference = { kinds, reason }` declaration of one SQL table.
@@ -573,6 +593,16 @@ pub struct SinkReference {
     pub reason: String,
 }
 veryn_core::canonical_struct!(SinkReference { kinds, reason });
+
+/// The `owner = { column, actions }` declaration of one SQL table.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SinkOwner {
+    /// The column that holds the owner's id. Always the table's `key`.
+    pub column: String,
+    /// What an owner may do with the row. Only the `SELECT` action is accepted.
+    pub actions: BTreeSet<String>,
+}
+veryn_core::canonical_struct!(SinkOwner { column, actions });
 
 // Hand-written so that an absent optional key is omitted rather than written
 // as null: every policy that does not use it keeps its canonical form.
@@ -587,6 +617,7 @@ impl veryn_core::canon::ToCanonical for SinkTable {
             parent_key,
             alternate_keys,
             reference,
+            owner,
         } = self;
         out.object(|members| {
             members.field("key", key);
@@ -599,6 +630,9 @@ impl veryn_core::canon::ToCanonical for SinkTable {
             }
             if let Some(reference) = reference {
                 members.field("reference", reference);
+            }
+            if let Some(owner) = owner {
+                members.field("owner", owner);
             }
         })
     }
@@ -1151,9 +1185,24 @@ mod tests {
         assert_eq!(ArgRole::Ret.to_string(), "ret");
         let param = ParamRole {
             index: 1,
-            field: Some("session".to_owned()),
+            fields: vec!["session".to_owned()],
         };
         assert_eq!(param.to_string(), "param:1.session");
+        let path = ParamRole {
+            index: 1,
+            fields: vec!["session".to_owned(), "user".to_owned(), "id".to_owned()],
+        };
+        assert_eq!(path.to_string(), "param:1.session.user.id");
+        assert!(path.starts_with(&param));
+        assert!(!param.starts_with(&path));
+        assert!(!path.starts_with(&ParamRole {
+            index: 0,
+            fields: Vec::new(),
+        }));
+        assert!(!path.starts_with(&ParamRole {
+            index: 1,
+            fields: vec!["sess".to_owned()],
+        }));
         let atom = Atom {
             pred: "Allowed".to_owned(),
             args: vec![
@@ -1209,8 +1258,9 @@ mod tests {
             disambiguator: None,
             principal: ParamRole {
                 index: 1,
-                field: Some("user".to_owned()),
+                fields: vec!["user".to_owned()],
             },
+            principal_id: None,
             context: BTreeSet::from(["Tenant".to_owned()]),
         };
         let symbol = entrypoint(EntryTarget::Symbol("Ops.purge".to_owned()));

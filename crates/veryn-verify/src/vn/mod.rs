@@ -113,6 +113,7 @@ use set::{Values, Walk};
 use veryn_core::id::{SemanticKey, SiteKey};
 
 use crate::interproc::{BehaviorSummary, OwnWrites, Root, WrittenFields};
+use crate::policy::ParamRole;
 use veryn_core::ir::{
     AllocKind, BlockId, Callee, ConstValue, Field, FunctionCoverage, FunctionIr, Instr, InstrRef,
     LocalId, LocalName, Operand, Point, Terminator, UnsupportedReason,
@@ -461,6 +462,19 @@ impl ValueNumbering {
         self.lookup(&ValueKey::Param(index))
     }
 
+    /// The value of a field path at entry, if every level of it was interned.
+    pub(crate) fn entry_path(&self, path: &ParamRole) -> Option<ValueId> {
+        path.fields
+            .iter()
+            .try_fold(self.param(path.index)?, |base, field| {
+                self.lookup(&ValueKey::Proj {
+                    base,
+                    field: Field::new(field),
+                    epoch: Epoch::Entry,
+                })
+            })
+    }
+
     /// `Proj(param_index, field, epoch 0)`, the value a principal role like `param:0.user`
     /// denotes (§7.4), interning it if no read produced it.
     pub fn entry_proj(&mut self, param_index: u32, field: &Field) -> Option<ValueId> {
@@ -584,7 +598,7 @@ pub fn number(
     model: &dyn CallModel,
     limits: Limits,
 ) -> Result<ValueNumbering, VnError> {
-    number_with_projection(function, model, limits, None).map(|(vn, _)| vn)
+    number_with_projection(function, model, limits, &[], None).map(|(vn, _)| vn)
 }
 
 /// A policy can read an argument field at one call even if the program has
@@ -595,10 +609,12 @@ pub(crate) struct Projection {
     pub field: Field,
 }
 
+/// `paths` are field paths of parameters whose values at entry the policy asks for.
 pub(crate) fn number_with_projection(
     function: &FunctionIr,
     model: &dyn CallModel,
     limits: Limits,
+    paths: &[ParamRole],
     request: Option<Projection>,
 ) -> Result<(ValueNumbering, Option<ValueId>), VnError> {
     let cfg = Cfg::new(function);
@@ -641,6 +657,9 @@ pub(crate) fn number_with_projection(
         aliases_changed: false,
     };
     let entry_state = run.entry_state();
+    for path in paths {
+        run.intern_entry_path(path);
+    }
     let block_count = function.blocks().len();
     let mut entries: Vec<Option<State>> = vec![None; block_count];
     let mut exits: Vec<Option<Exits>> = vec![None; block_count];
@@ -1210,6 +1229,22 @@ struct Run<'a> {
 }
 
 impl Run<'_> {
+    /// Gives every level of `path` its value at entry, before any instruction is
+    /// numbered. The parameter is looked up, never created: a function without it has no
+    /// such value.
+    fn intern_entry_path(&mut self, path: &ParamRole) {
+        let Some(&param) = self.interner.ids.get(&ValueKey::Param(path.index)) else {
+            return;
+        };
+        path.fields.iter().fold(param, |base, field| {
+            self.interner.intern(ValueKey::Proj {
+                base,
+                field: Field::new(field),
+                epoch: Epoch::Entry,
+            })
+        });
+    }
+
     fn entry_state(&mut self) -> State {
         let locals = self.function.locals().len();
         let mut env = Vec::with_capacity(locals);

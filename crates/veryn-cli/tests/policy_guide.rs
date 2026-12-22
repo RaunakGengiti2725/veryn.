@@ -167,6 +167,12 @@ fn parser_keys(heading: &str) -> BTreeSet<String> {
             "fn sink_reference(",
             "reference.only(&[",
         ),
+        (
+            "sink: SQL",
+            "tables.T.owner",
+            "fn sink_owner(",
+            "owner.only(&[",
+        ),
     ] {
         if section == heading {
             result.extend(
@@ -259,6 +265,9 @@ fn check_presence(project: &Project, section: &str, rows: &Table<'_>, block: &st
     for (&key, &(presence, _)) in rows {
         let path = if callee {
             format!("callee.{key}")
+        } else if key.starts_with("tables.T.owner") {
+            // A table cannot have both, so the example declares `owner` on another one.
+            key.replace(".T.", ".notes.")
         } else {
             key.replace(".T.", ".labels.")
         };
@@ -704,6 +713,46 @@ fn documented_restrictions_have_cli_counterexamples() {
             "SELECT = \"read\", INSERT = \"create\"",
             "INSERT = \"create\", DELETE = \"delete\"",
         ),
+    );
+    let owned = "tables.notes.action_for = { SELECT = \"read\", UPDATE = \"update\" }";
+    assert!(sql_example.contains(owned));
+    reject(
+        "Cannot be combined with `reference`",
+        "Can be combined with `reference`",
+        sql_example,
+        format!(
+            "{sql_example}\ntables.notes.reference.kinds = [\"SELECT\"]\ntables.notes.reference.reason = \"Shared.\""
+        ),
+    );
+    reject(
+        "No other statement kind may have that action",
+        "Other statement kinds may have that action",
+        sql_example,
+        sql_example.replace(owned, &owned.replace("\"update\"", "\"read\"")),
+    );
+    reject(
+        "The action of `SELECT`, in an array",
+        "Any action, in an array",
+        sql_example,
+        sql_example.replace("owner.actions = [\"read\"]", "owner.actions = [\"update\"]"),
+    );
+    reject(
+        "The `key` column of the table",
+        "Any column of the table",
+        sql_example,
+        sql_example.replace("owner.column = \"user_id\"", "owner.column = \"id\""),
+    );
+    reject(
+        "starting with `principal`",
+        "independent of `principal`",
+        entry,
+        entry.replace("param:0.id", "param:1.id"),
+    );
+    reject(
+        "with one to four fields",
+        "with any number of fields",
+        &entry.replace("param:0.id", "param:0.a.b.c.d"),
+        entry.replace("param:0.id", "param:0.a.b.c.d.e"),
     );
     let allowed_const = "[[implies]]\nfrom = \"MemberOf(u, r)\"\nto = \"Allowed(u, 'read', r)\"";
     reject(

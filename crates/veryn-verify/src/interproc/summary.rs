@@ -860,6 +860,7 @@ pub(super) fn summarize_one(
         Budget::default(),
         DEFAULT_MAX_FINALLY_CONTEXTS,
         None,
+        &[],
         None,
         None,
         None,

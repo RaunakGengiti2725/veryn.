@@ -1475,8 +1475,8 @@ mod tests {
         (
             0_usize..CLASSES.len(),
             0_u8..5,
-            0_u8..128,
-            proptest::array::uniform7(0_u8..4),
+            0_u8..=u8::MAX,
+            proptest::array::uniform8(0_u8..4),
             dims(),
             dims(),
             proptest::option::of(0_u8..8),

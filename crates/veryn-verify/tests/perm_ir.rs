@@ -1854,7 +1854,7 @@ fn descriptor(f: &FunctionIr) -> Sink {
         action: "update".into(),
         principal: policy::ParamRole {
             index: 0,
-            field: None,
+            fields: Vec::new(),
         },
         resource: Resource::Argument {
             index: 0,
@@ -2663,7 +2663,7 @@ fn dm_projection_principal_resource_and_sql_key_base() {
             }
         });
         let mut desc = descriptor(&f);
-        desc.principal.field = Some("user".into());
+        desc.principal.fields = vec!["user".into()];
         desc.resource = Resource::Argument {
             index: 0,
             field: Some("id".into()),

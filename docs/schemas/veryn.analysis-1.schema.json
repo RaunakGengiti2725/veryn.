@@ -120,7 +120,8 @@
         "A4-no-guard-monkeypatching",
         "A5-declared-reference-table",
         "A7-given-functions-leave-checked-values",
-        "A8-entry-objects-not-shared"
+        "A8-entry-objects-not-shared",
+        "A9-declared-row-owner"
       ]
     },
     "AssumptionCheck": {
@@ -586,6 +587,10 @@
         },
         "A8-entry-objects-not-shared": {
           "description": "Records the replay outcome for A8-entry-objects-not-shared.",
+          "$ref": "#/$defs/AssumptionCheck"
+        },
+        "A9-declared-row-owner": {
+          "description": "Records the replay outcome for A9-declared-row-owner.",
           "$ref": "#/$defs/AssumptionCheck"
         }
       },

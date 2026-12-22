@@ -119,6 +119,7 @@ for sibling functions.
 | `match.symbol` | one of | Nonempty symbol instead of `export`. |
 | `match.disambiguator` | optional | Sibling index, only with `symbol`. |
 | `principal` | required | `param:N` or `param:N.field`. |
+| `principal_id` | optional | `param:N` with one to four fields, starting with `principal`. See [Rows of the caller](#rows-of-the-caller). |
 | `context` | optional | Context list. |
 
 ```toml
@@ -127,6 +128,7 @@ match.file = "src/workspace.ts"
 match.symbol = "updateWorkspace"
 match.disambiguator = 0
 principal = "param:0"
+principal_id = "param:0.id"
 context = []
 ```
 
@@ -294,6 +296,9 @@ only that table counts, even when it has no action for that kind of statement.
 | `tables.T.reference` | optional | Reference table declaration. Requires a `SELECT` action. |
 | `tables.T.reference.kinds` | required | Exactly `["SELECT"]` inside the reference table. |
 | `tables.T.reference.reason` | required | Nonblank explanation inside `reference`. |
+| `tables.T.owner` | optional | Declares whose row it is. Cannot be combined with `reference`. |
+| `tables.T.owner.column` | required | The `key` column of the table, inside `owner`. |
+| `tables.T.owner.actions` | required | The action of `SELECT`, in an array, inside `owner`. No other statement kind may have that action. |
 | `arity` | optional | Parameter count, only with `params_arg`. |
 | `context` | optional | Context list. |
 
@@ -313,7 +318,38 @@ tables.labels.parent_key = "group_id"
 tables.labels.alternate_keys = ["code"]
 tables.labels.reference.kinds = ["SELECT"]
 tables.labels.reference.reason = "Labels supply display text."
+tables.notes.key = "user_id"
+tables.notes.action_for = { SELECT = "read", UPDATE = "update" }
+tables.notes.owner.column = "user_id"
+tables.notes.owner.actions = ["read"]
 ```
+
+### Rows of the caller
+
+A query that reads only the caller's own rows often has no guard. Two declarations
+let veryn prove it: `principal_id`, as in the [entrypoint](#entrypoint) example, and
+`owner`, as for the table `notes` in the example above.
+
+`principal_id` says: when the function starts, this path holds the id of the
+authenticated caller, as a text or number. `owner` says: a row whose column equals
+that id belongs to that caller, who may read every column of it. Do not declare
+`owner` for a table with a column that its owner must not read. veryn reads no foreign
+keys, and a tool that proposes `owner` or `reference` lines from them does not make a
+proof.
+The foreign-key graph only says which predicate to look for; it never proves by itself.
+
+The proof needs a `SELECT` of this one table, in the entry function itself, with
+`user_id = $n` as a condition that every returned row meets. The value must be the one
+that `principal_id` had when the function started. A join, a row lock, a function that
+veryn does not know, a query in a helper or a value that may have changed keeps the
+answer it has without the declarations. If the policy declares any `[[loader]]`,
+there is no such proof. The proof lists the assumption `A9-declared-row-owner`.
+
+Read the id once into a name at the start, as in `const id = request.user.id`, and use
+the name in every query. If other code was given the request in between, for example
+`log(request)`, the result is Unknown also with the name. After an awaited query that
+was given `request.user.id`, veryn counts the path as changed, so a second query that
+reads it again is not proved.
 
 ## Errors
 
