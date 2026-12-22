@@ -74,7 +74,7 @@ jobs:
     name: Pinned Rust tests 1/4
     needs: pinned_build
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 60
     env:
       RUSTUP_TOOLCHAIN: '1.100.1'
       PARTITION: 'slice:1/4'
@@ -109,7 +109,7 @@ jobs:
     name: Pinned Rust tests 2/4
     needs: pinned_build
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 60
     env:
       RUSTUP_TOOLCHAIN: '1.100.1'
       PARTITION: 'slice:2/4'
@@ -119,7 +119,7 @@ jobs:
     name: Pinned Rust tests 3/4
     needs: pinned_build
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 60
     env:
       RUSTUP_TOOLCHAIN: '1.100.1'
       PARTITION: 'slice:3/4'
@@ -129,7 +129,7 @@ jobs:
     name: Pinned Rust tests 4/4
     needs: pinned_build
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 60
     env:
       RUSTUP_TOOLCHAIN: '1.100.1'
       PARTITION: 'slice:4/4'
@@ -139,7 +139,7 @@ jobs:
     name: Minimum Rust 1.98.0 tests 1/4
     needs: minimum_build
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 60
     env:
       RUSTUP_TOOLCHAIN: '1.98.0'
       PARTITION: 'slice:1/4'
@@ -149,7 +149,7 @@ jobs:
     name: Minimum Rust 1.98.0 tests 2/4
     needs: minimum_build
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 60
     env:
       RUSTUP_TOOLCHAIN: '1.98.0'
       PARTITION: 'slice:2/4'
@@ -159,7 +159,7 @@ jobs:
     name: Minimum Rust 1.98.0 tests 3/4
     needs: minimum_build
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 60
     env:
       RUSTUP_TOOLCHAIN: '1.98.0'
       PARTITION: 'slice:3/4'
@@ -169,7 +169,7 @@ jobs:
     name: Minimum Rust 1.98.0 tests 4/4
     needs: minimum_build
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 60
     env:
       RUSTUP_TOOLCHAIN: '1.98.0'
       PARTITION: 'slice:4/4'

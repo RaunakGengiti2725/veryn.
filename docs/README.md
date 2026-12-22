@@ -4,6 +4,7 @@
 
 - [Build and install veryn.](install.md)
 - [Follow the walkthrough from installation to the agent loop](quickstart.md)
+- [Write a handler that veryn. can prove](handler-guide.md)
 - [Inspect the npm package layout](npm.md)
 - [Adapt a CI configuration example](ci.md)
 
