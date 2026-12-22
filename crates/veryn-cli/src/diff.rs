@@ -386,12 +386,31 @@ struct Entry {
     head: Option<State>,
 }
 
+/// A candidate is worth reviewing even when the base could not establish a protection.
+pub(crate) fn changed_candidate(base: Option<&str>, head: Option<&str>) -> bool {
+    base == Some("Unknown") && head == Some("StaticCandidate")
+}
+
+/// Older diffs can omit a candidate from both the attention count and the list.
+pub(crate) fn stale_candidate(entry: &serde_json::Value) -> bool {
+    entry["class"] == "changed"
+        && entry["attention"] == false
+        && changed_candidate(
+            entry["base"]["state"].as_str(),
+            entry["head"]["state"].as_str(),
+        )
+}
+
 impl Entry {
     fn attention(&self) -> bool {
         match self.class {
             Class::Removed | Class::Lost | Class::NewUnknown => true,
             Class::Added => !self.head.as_ref().is_some_and(State::established),
-            Class::Gained | Class::Changed | Class::Unchanged => false,
+            Class::Changed => changed_candidate(
+                self.base.as_ref().map(|s| s.name.as_str()),
+                self.head.as_ref().map(|s| s.name.as_str()),
+            ),
+            Class::Gained | Class::Unchanged => false,
         }
     }
 
@@ -844,6 +863,58 @@ struct SideView<'s, 'a>(&'s Side<'a>);
 impl ToCanonical for SideView<'_, '_> {
     fn write_canonical(&self, out: ValueWriter<'_>) -> Written {
         out.object(|o| self.0.write(o))
+    }
+}
+
+#[test]
+fn changed_candidate_attention_requires_both_states() {
+    let state = |name: &str, causes| State {
+        name: name.into(),
+        causes,
+        at: "src/a.ts:4:3".into(),
+        slice: None,
+        missing: vec![],
+    };
+    for (from, to, class, attention) in [
+        ("Unknown", "StaticCandidate", Class::Changed, true),
+        ("Unknown", "Unknown", Class::Changed, false),
+        ("Unknown", "Unresolved", Class::Changed, false),
+        ("Unresolved", "StaticCandidate", Class::Changed, false),
+        (
+            "StaticCandidate",
+            "StaticCandidate",
+            Class::Unchanged,
+            false,
+        ),
+        ("Unknown", EUM, Class::Gained, false),
+        (EUM, "StaticCandidate", Class::Lost, true),
+    ] {
+        let base = Some(state(
+            from,
+            if from == "Unknown" {
+                vec!["DynamicCall"]
+            } else {
+                vec![]
+            },
+        ));
+        let head = Some(state(
+            to,
+            if to == "Unknown" {
+                vec!["UnsupportedConstruct"]
+            } else {
+                vec![]
+            },
+        ));
+        let entry = Entry {
+            class: classify(base.as_ref(), head.as_ref()),
+            id: "a".into(),
+            callee_hint: "save".into(),
+            requirement: None,
+            base,
+            head,
+        };
+        assert_eq!(entry.class, class, "{from} -> {to}");
+        assert_eq!(entry.attention(), attention, "{from} -> {to}");
     }
 }
 

@@ -142,7 +142,11 @@ impl EntryDoc {
         match self.class {
             Class::Removed | Class::Lost | Class::NewUnknown => true,
             Class::Added => !self.head.as_ref().is_some_and(StateDoc::established),
-            Class::Gained | Class::Changed | Class::Unchanged => false,
+            Class::Changed => crate::diff::changed_candidate(
+                self.base.as_ref().map(|s| s.state.as_str()),
+                self.head.as_ref().map(|s| s.state.as_str()),
+            ),
+            Class::Gained | Class::Unchanged => false,
         }
     }
 
@@ -425,6 +429,9 @@ fn parse_entry(value: &Value) -> Result<EntryDoc, String> {
     // Only an Unknown can lack a requirement. Any other state is a claim about one.
     if requirement.is_none() && ![&base, &head].into_iter().flatten().all(StateDoc::unknown) {
         return Err(invalid_requirement());
+    }
+    if crate::diff::stale_candidate(value) {
+        return Err("outdated attention flag for a changed candidate. Regenerate the diff.".into());
     }
     Ok(EntryDoc {
         class,

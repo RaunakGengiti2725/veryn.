@@ -37,7 +37,7 @@ class. The first matching rule wins:
 | `lost` | base `EstablishedUnderModel`, head anything else | always |
 | `gained` | head `EstablishedUnderModel`, base anything else | no |
 | `new_unknown` | head `Unknown`, base neither `Unknown` nor `EstablishedUnderModel` | always |
-| `changed` | any other state change, including different Unknown causes | no |
+| `changed` | any other state change, including different Unknown causes | only from `Unknown` to `StaticCandidate` |
 | `unchanged` | same state | no |
 
 A lost obligation whose head is `Unknown` stays `lost` and keeps its head
@@ -80,7 +80,7 @@ language. Saved comparisons contain only the aggregate counts.
 | Code | Meaning |
 |---|---|
 | 0 | both sides comparable and complete, analyzed under the same policy, and nothing needs attention |
-| 3 | an attention item, an incomplete side, a changed policy, or a side that is not comparable |
+| 3 | an attention item (including `Unknown` to `StaticCandidate`), an incomplete side, a changed policy, or a side that is not comparable |
 | 1 | an I/O or analysis error; nothing is written to stdout |
 | 64 | usage error; nothing is written to stdout |
 
@@ -96,6 +96,10 @@ per attention item:
 lost src/workspace.ts:9:9 query EstablishedUnderModel -> StaticCandidate missing: no derivation for ws#0.id@0
 ```
 
+A `changed` line names the write when the base was `Unknown` and the head is
+`StaticCandidate`. The base established no protection, so the line makes no
+claim of a loss. A change in Unknown causes alone stays out of this list.
+
 The location is the head site, or the base site for a removed obligation.
 Unknown head causes follow in brackets. For a `StaticCandidate` head, the text
 after `missing:` is the report's own explanation of what was not established.
@@ -103,6 +107,10 @@ Only exit 0 ends with
 `no lost protections and no new unknowns between these two cold analyses`.
 
 ## JSON
+
+For a `changed` entry, `attention` is true only for `Unknown` to `StaticCandidate`.
+Regenerate older diffs that mark this transition false before running
+`comment`, `review` or `shadow`.
 
 `--format json` writes schema `veryn.diff/0` with the canonical writer.
 `--pretty` adds indentation. The header holds `comparison`, `comparable`,

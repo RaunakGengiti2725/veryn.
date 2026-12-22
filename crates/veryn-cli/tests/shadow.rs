@@ -291,6 +291,28 @@ fn shadow_bot_filter() {
 }
 
 #[test]
+fn shadow_counts_changed_candidates_and_rejects_stale_flags() {
+    let mut report = diff(
+        Path::new("fixtures/ts/u_dynamic_call"),
+        Path::new("fixtures/ts/f06_rebind_cold_v2"),
+    );
+    let dir = temp();
+    pr(&dir, "current", &report, json!([]));
+    let doc = document(&dir);
+    assert_eq!(doc["total"]["findings"], 1);
+    let entry = &doc["prs"][0]["entries"][0];
+    assert_eq!(entry["class"], "changed");
+    assert_eq!(entry["id"], report["entries"][0]["id"]);
+
+    report["entries"][0]["attention"] = json!(false);
+    report["attention"] = json!(0);
+    pr(&dir, "stale", &report, json!([]));
+    let err = run(&[dir.to_str().unwrap(), "--bot", BOT], 1);
+    assert!(err.contains("outdated attention flag"), "{err}");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn shadow_input_errors() {
     let report = branch();
     let error = |dir: &Path| {
