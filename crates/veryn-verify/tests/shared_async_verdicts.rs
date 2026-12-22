@@ -1936,8 +1936,9 @@ fn suspension_cells() -> Vec<Cell> {
                 Model::Time => Some("\"await\""),
             };
             if let Some(list) = triggers {
-                policy +=
-                    &format!("[[predicate]]\nname = \"Publisher\"\ninvalidated_by = [{list}]\n");
+                policy += &format!(
+                    "[[predicate]]\nname = \"Publisher\"\ninvalidated_by = [{list}]\n[[predicate]]\nname = \"Allowed\"\ninvalidated_by = []\n"
+                );
             }
             cells.push(Cell {
                 label,

@@ -408,7 +408,7 @@ impl Flow {
     fn awaited(&mut self, promise: ValueId, when: When) -> Option<Facts> {
         let generated = self.pending.get(&(promise, when))?.clone();
         if Self::await_sensitive(&generated) {
-            // All conclusions of this one guard inherit its triggers.
+            // Any conclusion of the guard can be the sensitive one. All of them go.
             self.pending.remove(&(promise, when));
         }
         Some(generated)

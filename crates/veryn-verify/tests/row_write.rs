@@ -268,9 +268,9 @@ fn object_filled_after_an_earlier_guard_is_not_a_row() {
 fn object_filled_while_its_guard_is_pending_is_not_a_row() {
     let policy = rules(Ts, "await require").replace(
         "invalidated_by = [\"field_write\", \"alias_mutation\", \"await\"]",
-        "invalidated_by = []",
+        "invalidated_by = []\n[[predicate]]\nname = \"Allowed\"\ninvalidated_by = []",
     );
-    assert!(policy.contains("invalidated_by = []"));
+    assert_eq!(policy.matches("invalidated_by = []").count(), 2);
     let found = |fill: &str| {
         let body = lines(&[
             "const d = { id: wsId };",

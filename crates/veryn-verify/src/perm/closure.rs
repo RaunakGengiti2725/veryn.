@@ -222,29 +222,41 @@ impl<'a> Closure<'a> {
         let Some(info) = self.policy.predicate(pred) else {
             return state;
         };
-        let triggers = triggers(info);
 
         // Keep supported and unsupported paths distinct, even if two chains
-        // converge on the very same atom.
-        let mut atoms = BTreeMap::<&str, BTreeSet<(Vec<Argument>, bool)>>::new();
+        // converge on the very same atom. An atom holds the triggers of every
+        // predicate on its way, so an entry for a derived predicate counts too.
+        // Two chains to one atom share the origin of the guard, and so their triggers.
+        let mut atoms = BTreeMap::<&str, BTreeMap<(Vec<Argument>, bool), Triggers>>::new();
         let unsupported = guard.unsupported_cause().is_some() || self.needs_context(pred);
-        atoms.entry(pred).or_default().insert((args, unsupported));
+        atoms
+            .entry(pred)
+            .or_default()
+            .insert((args, unsupported), triggers(info));
         for rule in &self.rules {
-            let Some(inputs) = atoms.get(rule.from.pred.as_str()) else {
+            let (Some(inputs), Some(to)) = (
+                atoms.get(rule.from.pred.as_str()),
+                self.policy.predicate(&rule.to.pred),
+            ) else {
                 continue;
             };
+            let own = triggers(to);
             let needs_context =
                 rule.unsupported_cause().is_some() || self.needs_context(&rule.to.pred);
             let outputs: Vec<_> = inputs
                 .iter()
-                .filter_map(|(args, blocked)| {
-                    apply(rule, args, select).map(|output| (output, *blocked || needs_context))
+                .filter_map(|((args, blocked), held)| {
+                    let output = apply(rule, args, select)?;
+                    Some(((output, *blocked || needs_context), held | &own))
                 })
                 .collect();
-            atoms.entry(&rule.to.pred).or_default().extend(outputs);
+            let derived = atoms.entry(&rule.to.pred).or_default();
+            for (atom, held) in outputs {
+                derived.entry(atom).or_default().extend(held);
+            }
         }
         for (name, instances) in atoms {
-            for (args, blocked) in instances {
+            for ((args, blocked), triggers) in instances {
                 let fact = FactKey {
                     predicate: predicate(name),
                     args,
@@ -259,7 +271,7 @@ impl<'a> Closure<'a> {
                         .facts
                         .entry(fact)
                         .or_default()
-                        .insert(OriginKey::Guard(site.clone()), triggers.clone());
+                        .insert(OriginKey::Guard(site.clone()), triggers);
                 }
             }
         }

@@ -705,8 +705,15 @@ fn must_context_survives_join_without_a_proof() {
     );
 }
 
-fn triggers(kinds: &str) -> String {
+fn guard_only(kinds: &str) -> String {
     format!("{ADMIN}\n[[predicate]]\nname = \"Admin\"\ninvalidated_by = [{kinds}]")
+}
+
+/// Allowed adds no trigger of its own here.
+fn triggers(kinds: &str) -> String {
+    format!(
+        "{ADMIN}\n[[predicate]]\nname = \"Admin\"\ninvalidated_by = [{kinds}]\n[[predicate]]\nname = \"Allowed\"\ninvalidated_by = []"
+    )
 }
 
 #[test]
@@ -758,6 +765,9 @@ fn must_field_write_through_copy_and_named_trigger() {
         (triggers("\"field_write:name\""), "tenantId", true),
         (triggers("\"field_write:name\""), "name", false),
         (triggers(""), "name", true),
+        // Without its own entry, Allowed counts with the default list.
+        (guard_only("\"field_write:name\""), "tenantId", false),
+        (guard_only(""), "name", false),
     ] {
         let analysis = straight(&text, |f, u, w| {
             let alias = f.b.local("alias");
