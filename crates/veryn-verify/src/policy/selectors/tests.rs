@@ -253,3 +253,81 @@ fn two_absent_targets_are_ambiguous() {
     assert!(!names(&restricted).contains(&"./auth".to_owned()));
     assert!(names(&restricted).contains(&"explicit ./auth".to_owned()));
 }
+
+/// A loader counts as declared only where its import text leads to one module. The languages
+/// without a rule for loaders ask the same table as TypeScript.
+#[test]
+fn an_ambiguous_loader_is_no_declared_loader_in_any_language() {
+    use crate::policy::project::ProjectPolicy;
+    use veryn_lang::universal::Grammar;
+    let find = "export async function find(k) {}\n";
+    let load = "import { find } from \"./db\";\n";
+    let py_find = "async def find(k):\n    return k\n";
+    let py_load = "from .db import find\n";
+    for (ext, grammar, language, spec, load, find) in [
+        ("ts", None, TS, "./db", load, find),
+        ("tsx", Some(Grammar::Tsx), TS, "./db", load, find),
+        (
+            "js",
+            Some(Grammar::Javascript),
+            Language::JavaScript,
+            "./db",
+            load,
+            find,
+        ),
+        (
+            "py",
+            Some(Grammar::Python),
+            Language::Python,
+            ".db",
+            py_load,
+            py_find,
+        ),
+    ] {
+        let text = format!(
+            "schema_version = 0\n[[loader]]\ncallee = {{ import = \"{spec}\", name = \"find\" }}\n\
+             returns_row = {{ table = \"inv\", key_arg = 0 }}\n"
+        );
+        let policy = match grammar {
+            Some(grammar) => ProjectPolicy::project_grammar(&text, grammar).unwrap(),
+            None => parse(&text).unwrap(),
+        };
+        let callee = veryn_core::ir::Callee::Import {
+            specifier: spec.to_owned(),
+            imported_name: "find".to_owned(),
+            member_path: Vec::new(),
+        };
+        assert!(policy.row_table(&callee).is_some(), "{ext}");
+        let declared = |files: &[(&str, &str)]| {
+            let paths: Vec<_> = files
+                .iter()
+                .map(|(path, text)| (format!("{path}.{ext}"), *text))
+                .collect();
+            // A relative import of Python needs a package around it.
+            let package = ["src", "src/a", "src/b"].map(|dir| format!("{dir}/__init__.py"));
+            let package = package.iter().filter(|_| ext == "py");
+            let files: Vec<_> = package
+                .map(|path| (path.as_str(), "", language))
+                .chain(
+                    paths
+                        .iter()
+                        .map(|(path, text)| (path.as_str(), *text, language)),
+                )
+                .collect();
+            let (restricted, _) = restrict(&policy, &snapshot(&files));
+            assert_eq!(restricted.version(), policy.version());
+            restricted.row_table(&callee).is_some()
+        };
+        let one = [("src/b/one", load), ("src/b/two", load), ("src/b/db", find)];
+        assert!(declared(&one), "{ext}: one module");
+        let two = [
+            ("src/a/one", load),
+            ("src/a/db", find),
+            ("src/b/two", load),
+            ("src/b/db", find),
+        ];
+        assert!(!declared(&two), "{ext}: two modules");
+        let missing = [("src/a/one", load), ("src/b/two", load), ("src/b/db", find)];
+        assert!(!declared(&missing), "{ext}: one of two is not there");
+    }
+}

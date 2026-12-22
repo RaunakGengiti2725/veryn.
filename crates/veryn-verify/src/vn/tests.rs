@@ -490,6 +490,13 @@ fn caller_supplied_objects_may_reach_each_other() {
 /// that trusts imports. Returns whether the field changed, and whether the call
 /// reports `request` as escaped.
 fn giving_away(make: fn(&mut F, BlockId, LocalId, LocalId)) -> (bool, bool) {
+    giving_away_under(make, &imports_transparent)
+}
+
+fn giving_away_under(
+    make: fn(&mut F, BlockId, LocalId, LocalId),
+    model: &dyn CallModel,
+) -> (bool, bool) {
     let mut f = F::new("giving");
     let request = f.b.param("request");
     let x = f.b.local("x");
@@ -501,7 +508,7 @@ fn giving_away(make: fn(&mut F, BlockId, LocalId, LocalId)) -> (bool, bool) {
     f.read(bb0, t[2], request, "user");
     f.b.terminate(bb0, Terminator::Return(None));
     let function = f.finish();
-    let vn = vn(&function);
+    let vn = number(&function, model, Limits::default()).unwrap();
     let last = function.blocks()[bb0.index()].instrs().len() as u32 - 1;
     let call = InstrRef {
         block: bb0,
@@ -541,6 +548,32 @@ fn giving_away_a_possible_caller_object_gives_away_the_parameters() {
         );
     };
     assert_eq!(giving_away(unsupported), (true, true));
+}
+
+/// The result of an unknown call may be an object of the caller. The second answer counts
+/// it as given away with the parameters, a fresh object made here does not.
+#[test]
+fn giving_away_an_unknown_result_gives_away_the_parameters_in_the_second_answer() {
+    struct Second;
+    impl CallModel for Second {
+        fn effect(&self, callee: &Callee, _: &SiteKey) -> CallEffect {
+            match callee {
+                Callee::Import { .. } => CallEffect::NoEffect,
+                _ => CallEffect::Opaque,
+            }
+        }
+        fn leaves_out_changed(&self) -> bool {
+            true
+        }
+    }
+    let opaque = |f: &mut F, bb0, _request, x| f.opaque_call(bb0, x, "make", vec![]);
+    assert_eq!(giving_away(opaque), (false, false));
+    assert_eq!(giving_away_under(opaque, &Second), (true, true));
+    let object = |f: &mut F, bb0, _request, x| {
+        let kind = AllocKind::Object;
+        f.b.push(bb0, Instr::Alloc { dst: x, kind });
+    };
+    assert_eq!(giving_away_under(object, &Second), (false, false));
 }
 
 /// `pre = request.user; pre_c = channels.x; <step over channels>; <opaque call on the
@@ -2933,6 +2966,104 @@ fn helper_reports_a_caught_function_it_gave_away() {
         let vn = vn(&f.finish());
         assert_eq!(vn.keeps_closure(), kept, "given {given}, used {used}");
     }
+}
+
+/// Whether `request.a = x` counts as a last write in a function that `fill` makes of the
+/// block with the write.
+fn is_last_write(is_followed: bool, fill: impl FnOnce(&mut F, BlockId, LocalId)) -> bool {
+    struct Model(bool);
+    impl CallModel for Model {
+        fn effect(&self, _: &Callee, _: &SiteKey) -> CallEffect {
+            CallEffect::Opaque
+        }
+        fn may_ask(&self, callee: &Callee) -> bool {
+            matches!(callee, Callee::Import { .. })
+        }
+        fn is_followed(&self) -> bool {
+            self.0
+        }
+    }
+    let mut f = F::new("last_write");
+    let request = f.b.param("request");
+    let x = f.b.param("x");
+    let body = f.b.block();
+    f.b.terminate(f.b.entry(), Terminator::Goto(body));
+    let (obj, val) = (l(request), l(x));
+    f.b.push(
+        body,
+        Instr::FieldWrite {
+            obj,
+            field: field("a"),
+            val,
+        },
+    );
+    fill(&mut f, body, x);
+    !last_writes(&f.finish(), &Model(is_followed)).is_empty()
+}
+
+#[test]
+fn a_field_write_is_the_last_one_only_if_no_check_or_write_can_follow() {
+    let end = |f: &mut F, body| {
+        f.b.terminate(body, Terminator::Return(None));
+    };
+    assert!(is_last_write(false, |f, body, _| end(f, body)));
+    // The end of a helper leads to its caller.
+    assert!(!is_last_write(true, |f, body, _| end(f, body)));
+    assert!(!is_last_write(false, |f, body, _| {
+        let reason = UnsupportedReason::ControlFlow;
+        f.b.terminate(body, Terminator::Unknown(reason));
+    }));
+    // An unknown call asks nothing, a call that the policy names does.
+    assert!(is_last_write(false, |f, body, x| {
+        f.opaque_call(body, x, "log", vec![]);
+        end(f, body);
+    }));
+    assert!(!is_last_write(false, |f, body, x| {
+        f.import_call(body, x, "query", vec![]);
+        end(f, body);
+    }));
+    // A write with a spread argument is decided, another construct is not.
+    for (reason, is_last) in [
+        (UnsupportedReason::SpreadArgument, false),
+        (UnsupportedReason::Operator, true),
+    ] {
+        let got = is_last_write(false, |f, body, x| {
+            let (dst, operands) = (Some(x), vec![]);
+            f.b.push(
+                body,
+                Instr::Unsupported {
+                    dst,
+                    reason,
+                    operands,
+                },
+            );
+            end(f, body);
+        });
+        assert_eq!(got, is_last, "{reason:?}");
+    }
+    // A closure that may use objects runs in any later call, but not without one.
+    for calls in [false, true] {
+        let got = is_last_write(false, |f, body, x| {
+            let (func, captures) = (f.key.clone(), vec![]);
+            let kind = AllocKind::Closure { func, captures };
+            f.b.push(body, Instr::Alloc { dst: x, kind });
+            if calls {
+                f.opaque_call(body, x, "log", vec![]);
+            }
+            end(f, body);
+        });
+        assert_eq!(got, !calls);
+    }
+    // The next round of a loop, two blocks further on.
+    assert!(!is_last_write(false, |f, body, x| {
+        let (step, head, exit) = (f.b.block(), f.b.block(), f.b.block());
+        f.b.terminate(body, Terminator::Goto(step));
+        f.b.terminate(step, Terminator::Goto(head));
+        f.import_call(head, x, "query", vec![]);
+        let (cond, then_, else_) = (l(x), body, exit);
+        f.b.terminate(head, Terminator::Branch { cond, then_, else_ });
+        end(f, exit);
+    }));
 }
 
 /// Runs `shape`, then an `await`, and says whether what `shape` returned, an object and a

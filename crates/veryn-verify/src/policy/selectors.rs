@@ -65,7 +65,8 @@ impl Selector {
     }
 }
 
-/// Each relative specifier of a guard, loader or non-guard rule, by text.
+/// Each relative specifier of a guard, loader or non-guard rule and of a declared loader, by
+/// text.
 pub type SelectorReport = BTreeMap<String, Selector>;
 
 /// Restrict `policy` for analysis of `snapshot`.
@@ -172,7 +173,7 @@ fn restrict_with(
     snapshot: &Snapshot,
     others: &[(RepoPath, &str)],
 ) -> (Policy, SelectorReport) {
-    let patterns: Vec<&CalleePattern> = policy
+    let rules: Vec<&CalleePattern> = policy
         .guards()
         .iter()
         .map(|rule| &rule.callee)
@@ -180,6 +181,13 @@ fn restrict_with(
         .chain(policy.non_guards().iter().map(|rule| &rule.callee))
         .filter(|callee| relative(&callee.import))
         .collect();
+    // The analysis of this language has no rule for these loaders, but it asks whether the
+    // policy declares them.
+    let declared: Vec<CalleePattern> = policy
+        .declared_loaders()
+        .filter(|callee| relative(&callee.import) && !rules.contains(&callee))
+        .collect();
+    let patterns: Vec<&CalleePattern> = rules.iter().copied().chain(&declared).collect();
     let mut report = SelectorReport::new();
     if patterns.is_empty() {
         return (policy.clone(), report);
@@ -239,7 +247,10 @@ fn restrict_with(
         if selector.importers.is_empty() || selector.external() {
             continue;
         }
-        let exported = if selector.single()
+        // Without a rule only the module counts: the export index does not read every language.
+        let exported = if !rules.contains(&callee) {
+            selector.single()
+        } else if selector.single()
             && let (Some(graph), Some(module)) = (graph.as_ref(), selector.modules.first())
         {
             let mut keys = selector.importers.iter().map(|importer| {

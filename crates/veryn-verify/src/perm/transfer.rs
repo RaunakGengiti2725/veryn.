@@ -91,9 +91,12 @@ impl CallClass<'_> {
 
 /// Only an exact import binding and member path can select a policy rule.
 pub struct CallModel<'a> {
+    policy: &'a Policy,
     rules: BTreeMap<Callee, CallClass<'a>>,
     /// Says which closures are inert. Without it none is.
     summaries: Option<&'a Summaries>,
+    /// Whether the function is numbered as a handler, so that no code of the file follows it.
+    is_handler: bool,
 }
 
 impl<'a> CallModel<'a> {
@@ -123,8 +126,10 @@ impl<'a> CallModel<'a> {
             add(&rule.callee, CallClass::NonGuard(rule));
         }
         Self {
+            policy,
             rules,
             summaries: None,
+            is_handler: false,
         }
     }
 
@@ -139,6 +144,18 @@ impl<'a> CallModel<'a> {
                 .or_insert(CallClass::Summary(summary));
         }
         model
+    }
+
+    /// The same model for the function of an entry point.
+    pub(super) fn for_handler(mut self, is_handler: bool) -> Self {
+        self.is_handler = is_handler;
+        self
+    }
+
+    /// See [`Summaries::starts_at_call`].
+    pub(super) fn starts_at_call(&self, callee: &Callee) -> bool {
+        matches!(callee, Callee::Local(key)
+            if self.summaries.is_some_and(|summaries| summaries.starts_at_call(key)))
     }
 
     pub fn classify(&self, callee: &Callee) -> CallClass<'a> {
@@ -227,6 +244,10 @@ impl vn::CallModel for CallModel<'_> {
         matches!(self.classify(callee), CallClass::Loader(_))
     }
 
+    fn is_declared_load(&self, callee: &Callee) -> bool {
+        self.policy.row_table(callee).is_some()
+    }
+
     /// A guard may return the object that it checked, and so may any other call that is
     /// given one. A loader and a SQL sink return what the database has. A helper of the file
     /// may return anything, so it never counts here.
@@ -280,6 +301,44 @@ impl vn::CallModel for CallModel<'_> {
     fn gives_extra(&self, helper: &SemanticKey) -> bool {
         self.summaries
             .is_some_and(|summaries| summaries.gives_extra(helper))
+    }
+
+    fn checks_argument(&self, callee: &Callee, index: usize) -> bool {
+        let is = |known: u32| usize::try_from(known) == Ok(index);
+        match self.classify(callee) {
+            CallClass::Guard(guard) if guard.establishes.pred != EQUAL => guard
+                .establishes
+                .args
+                .iter()
+                .any(|role| matches!(role, ArgRole::Arg { index, .. } if is(*index))),
+            CallClass::Explicit(_) => true,
+            _ => false,
+        }
+    }
+
+    fn returns_checked(&self, callee: &Callee) -> bool {
+        matches!(self.classify(callee), CallClass::Guard(guard)
+            if guard.establishes.args.contains(&ArgRole::Ret))
+    }
+
+    fn may_ask(&self, callee: &Callee) -> bool {
+        !matches!(
+            self.classify(callee),
+            CallClass::Opaque | CallClass::NonGuard(_) | CallClass::Loader(_)
+        )
+    }
+
+    fn is_followed(&self) -> bool {
+        !self.is_handler
+    }
+
+    fn uses_objects(&self, function: &SemanticKey) -> bool {
+        self.summaries
+            .is_none_or(|summaries| summaries.uses_objects(function))
+    }
+
+    fn leaves_out_changed(&self) -> bool {
+        self.summaries.is_some_and(Summaries::leaves_out_changed)
     }
 
     fn summary(&self, callee: &Callee) -> Option<&BehaviorSummary> {
@@ -598,7 +657,61 @@ pub(super) struct Transfer<'a> {
     pub vn: &'a ValueNumbering,
     pub calls: CallModel<'a>,
     pub closure: Closure<'a>,
+    pub judge: Judge,
 }
+
+/// How an analysis treats a check of a value that may have been changed before it.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Judge {
+    /// Whether such a check is left out, see [`Summaries::strict`].
+    pub strict: bool,
+    /// Whether the function is analyzed as a helper, where two parameters may be one
+    /// object of its caller. In the handler they are two objects.
+    pub helper: bool,
+    /// The parameter that the principal is or is read from, in the handler.
+    pub principal: Option<u32>,
+}
+
+impl Judge {
+    /// Whether a bound argument may have been changed before the call. Asked only for the
+    /// second answer: the first one counts every check.
+    ///
+    /// A merged value has marks of its own, which cover every path to the merge. The input
+    /// that one path selects for it is not asked: its marks are joined over all paths, so
+    /// the search for an unchecked path would contradict the proof.
+    ///
+    /// A check that two values are `equal` compares them as they are at the check, and the
+    /// write uses the same value. So a parameter that only an unknown call was given does
+    /// not count there, unless the principal is read from it.
+    pub fn is_stale(&self, vn: &ValueNumbering, at: InstrRef, arg: &Argument, equal: bool) -> bool {
+        if !self.strict {
+            return false;
+        }
+        let Argument::Value(id) = arg else {
+            return false;
+        };
+        vn.instr(at).is_none_or(|events| {
+            let is_plain = equal
+                && !self.helper
+                && matches!(vn.value_key(*id), Some(ValueKey::Param(index))
+                    if self.principal.is_some_and(|principal| principal != *index))
+                && !events.stale_by_write.contains(id);
+            // A field that got its value only after this call was numbered, such as the
+            // principal of the policy, is judged like the object that it is read from.
+            let mut id = *id;
+            while id.index() >= events.asked_of
+                && let Some(ValueKey::Proj { base, .. }) = vn.value_key(id)
+            {
+                id = *base;
+            }
+            events.stale.contains(&id) && !is_plain
+                || self.helper && events.stale_in_helper.contains(&id)
+        })
+    }
+}
+
+/// The predicate of a check that two values are equal.
+const EQUAL: &str = "Equal";
 
 impl Transfer<'_> {
     pub fn effects(&self, flow: &mut Flow, at: InstrRef, instr: &Instr, split: bool) {
@@ -789,6 +902,7 @@ impl Transfer<'_> {
                     _ => return,
                 };
                 let mut bound = Vec::new();
+                let mut stale = false;
                 for role in &guard.establishes.args {
                     let Some(arg) = flow.bind(self.vn, at, args, dst, role) else {
                         Arc::make_mut(&mut flow.state)
@@ -799,6 +913,8 @@ impl Transfer<'_> {
                             });
                         return;
                     };
+                    let equal = guard.establishes.pred == EQUAL;
+                    stale |= self.is_stale(at, &arg, equal);
                     // Delayed guards and completed retries keep their
                     // producing argument. Otherwise keep the original VN
                     // handle for defining-point invalidation.
@@ -820,6 +936,9 @@ impl Transfer<'_> {
                 }
                 let mut generated = generated.facts;
                 self.run_callbacks(&mut generated, at, false);
+                if stale {
+                    return;
+                }
                 let Some(when) = When::for_guard(guard.kind) else {
                     return flow.establish(generated);
                 };
@@ -838,6 +957,11 @@ impl Transfer<'_> {
             }
             _ => {}
         }
+    }
+
+    /// See [`Judge::is_stale`].
+    fn is_stale(&self, at: InstrRef, arg: &Argument, equal: bool) -> bool {
+        self.judge.is_stale(self.vn, at, arg, equal)
     }
 
     /// Facts a summarized helper establishes on every normal exit, in the
@@ -876,6 +1000,11 @@ impl Transfer<'_> {
             else {
                 continue;
             };
+            // Left out for a value that the caller may have changed before the call.
+            let equal = template.predicate == super::PredicateKind::Equal;
+            if bound.iter().any(|arg| self.is_stale(at, arg, equal)) {
+                continue;
+            }
             let bound = bound
                 .into_iter()
                 .map(|arg| match arg {

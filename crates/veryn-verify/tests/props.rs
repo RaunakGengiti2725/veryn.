@@ -11,7 +11,7 @@ use veryn_core::evidence::{CoverageStatus, EvidenceClass, Location, UnknownCause
 use veryn_core::id::{ContentDigest, RepoPath, SemanticKey, SiteKey, SiteKind};
 use veryn_core::ir::Operand::Local;
 use veryn_core::ir::*;
-use veryn_core::task::TaskState;
+use veryn_core::task::{ResolvedClass, TaskState};
 use veryn_verify::budget::Limits;
 use veryn_verify::perm::compile::{self, Evaluation, Locations, Resource, Sink};
 use veryn_verify::policy::{self, ParamRole, Policy};
@@ -344,12 +344,114 @@ fn run(policy: &Policy, p: Program, change: Change) -> Evaluation {
     if let TaskState::Unknown(causes) = &result.task.state {
         assert!(!causes.contains(&UnknownCause::BudgetExceeded));
     }
-    if result.must_proved {
+    let withheld = TaskState::Unknown(vec![UnknownCause::ContextUnsupported]);
+    if result.must_proved && result.task.state != withheld {
         let evidence = result.task.ledger.evidence_log().next().unwrap().body();
         assert_eq!(evidence.coverage, CoverageStatus::Complete);
         assert_eq!(evidence.bounds, None);
     }
     result
+}
+
+/// An object that the workspace variable may be.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Object {
+    Workspace,
+    /// What a checked guard returned: any object of the caller, also the user.
+    AnyOfCaller,
+    /// Allocated by the program. The number tells two of them apart.
+    New(usize),
+}
+
+impl Object {
+    fn is_of_caller(self) -> bool {
+        !matches!(self, Self::New(_))
+    }
+}
+
+/// What the generated events did on one path, see [`changed_before_last_check`].
+struct Path {
+    workspace: Object,
+    written: BTreeSet<Object>,
+    given: BTreeSet<Object>,
+    given_other: bool,
+    /// Objects with a field that holds the other parameter.
+    holds_other: BTreeSet<Object>,
+}
+
+impl Path {
+    fn event(&mut self, event: usize, new: usize) {
+        match event {
+            3 | 4 => {
+                self.written.insert(self.workspace);
+                self.holds_other.insert(self.workspace);
+            }
+            5 => {
+                self.given_other = true;
+                self.given.extend(&self.holds_other);
+            }
+            6 => {
+                self.given.insert(self.workspace);
+                self.given_other |= self.holds_other.contains(&self.workspace);
+            }
+            8.. => self.workspace = Object::New(new),
+            _ => {}
+        }
+    }
+}
+
+/// Whether the user or the workspace may have been changed before a check at the end of the
+/// program. It follows the generated events and knows nothing of the checker.
+fn changed_before_last_check(p: Program) -> bool {
+    let paths = [0, 1].map(|index| {
+        let arm = p.arms[index];
+        let mut path = Path {
+            workspace: if GUARDS.get(arm.kind) == Some(&"returns_checked") {
+                Object::AnyOfCaller
+            } else {
+                Object::Workspace
+            },
+            written: BTreeSet::new(),
+            given: BTreeSet::new(),
+            given_other: false,
+            holds_other: BTreeSet::new(),
+        };
+        path.event(arm.during, 2 * index);
+        path.event(arm.after, 2 * index + 1);
+        path
+    });
+    let one = paths.iter().all(|path| path.workspace == Object::Workspace);
+    let of_caller = paths.iter().any(|path| path.workspace.is_of_caller());
+    let hits = |changed: Object, value: Object| {
+        changed == value || changed.is_of_caller() && value.is_of_caller()
+    };
+    let changes_workspace = matches!(p.after, 3 | 4 | 6);
+    let user = paths.iter().any(|path| {
+        path.written
+            .union(&path.given)
+            .any(|of| *of == Object::AnyOfCaller)
+    }) || changes_workspace && !one && of_caller;
+    if user || p.after >= 8 {
+        return user;
+    }
+    let holds = paths
+        .iter()
+        .any(|path| path.holds_other.contains(&path.workspace));
+    let written = paths
+        .iter()
+        .flat_map(|path| &path.written)
+        .any(|of| paths.iter().any(|path| hits(*of, path.workspace)));
+    // A gift counts on its own path, for the object that the workspace is there.
+    let given = paths
+        .iter()
+        .any(|path| path.given.iter().any(|of| hits(*of, path.workspace)));
+    let given_other = !one
+        && paths
+            .iter()
+            .any(|path| path.given_other && path.workspace.is_of_caller());
+    // A merged value has no parameter of its own, so it may be any object of the caller.
+    let after = changes_workspace || p.after == 5 && (holds || of_caller && !one);
+    written || given || given_other || after
 }
 
 #[test]
@@ -360,6 +462,7 @@ fn must_implies_no_definitely_missing_path() {
     let mut changed = 0;
     let mut delayed = 0;
     let mut mutated = 0;
+    let mut changed_before = 0;
     let total = test_support::proptest_config().cases;
     assert_eq!(total, 10_000);
     for index in 0..total {
@@ -388,7 +491,18 @@ fn must_implies_no_definitely_missing_path() {
                 "case {index} {p:?}"
             );
             assert!(!run(&policy, p, Change::Fresh).must_proved);
-            assert!(run(&policy, p, Change::Guard).must_proved);
+            let last = run(&policy, p, Change::Guard);
+            assert!(last.must_proved);
+            // The last check is a proof unless it may be about a changed object. Then only
+            // checks that already were a proof without it count.
+            let proof = TaskState::Resolved(ResolvedClass::EstablishedUnderModel);
+            let stale = changed_before_last_check(p);
+            assert_eq!(
+                last.task.state == proof,
+                !stale || original.task.state == proof,
+                "case {index} {p:?}"
+            );
+            changed_before += u32::from(stale);
             for change in [Change::Remove, Change::Opaque] {
                 let revised = run(&policy, p, change);
                 assert!(
@@ -408,6 +522,7 @@ fn must_implies_no_definitely_missing_path() {
         assert!(counts[&class] > 0);
     }
     assert!(delayed > 0 && mutated > 0);
+    assert!(changed_before > 0 && changed_before < changed);
     assert_eq!(changed, 1000);
     eprintln!(
         "seed={PROPTEST_SEED} base={total} counts={counts:?} delayed={delayed} mutated={mutated} transformations=5x{changed}"

@@ -202,8 +202,15 @@ fn f5c_array_pattern_proves_when_guarded() {
     assert_eq!(states, vec![given, EUM], "{:?}", causes(&report, 1));
     // With the values saved first and a guard that does not suspend, nothing
     // can change between the guard and the read.
-    let saved = "const user = request; const pool = request.pool; const doc = request.doc; const [x, y] = await loadPair(request.params.id); requireOwner(user, doc); await one(pool, SQL, [doc]);";
+    let saved = "const user = request; const pool = request.pool; const doc = request.doc; const [x, y] = await loadPair(\"1\"); requireOwner(user, doc); await one(pool, SQL, [doc]);";
     assert_eq!(sync_guard_state(saved), EUM);
+    // The price: a call that is given a part of the request may change the user or the row
+    // before the guard. The pattern has no part in it.
+    let given = saved.replace("\"1\"", "request.params.id");
+    let context = unknown(UnknownCause::ContextUnsupported);
+    assert_eq!(sync_guard_state(&given), context);
+    let plain = given.replace("const [x, y]", "const pair");
+    assert_eq!(sync_guard_state(&plain), context);
 }
 
 #[test]
@@ -266,8 +273,12 @@ fn f5c_catch_implicit_proves_when_guarded() {
     let (states, report) = states("ts", &[CATCH_GUARDED, &local]);
     let given = unknowns(&[UnknownCause::DynamicCall, UnknownCause::OpaqueCall]);
     assert_eq!(states, vec![given, EUM], "{:?}", causes(&report, 1));
-    let saved = "const user = request; const pool = request.pool; const doc = request.doc; try { await risky(); } catch (err) { log(err); } requireOwner(user, doc); await one(pool, SQL, [doc]);";
+    let saved = "const user = request; const pool = request.pool; const doc = request.doc; try { await risky(); } catch (err) { log(\"failed\"); } requireOwner(user, doc); await one(pool, SQL, [doc]);";
     assert_eq!(sync_guard_state(saved), EUM);
+    // The price: `risky` may throw the request itself, and `log` may change it before the guard.
+    let given = saved.replace("log(\"failed\")", "log(err)");
+    let context = unknown(UnknownCause::ContextUnsupported);
+    assert_eq!(sync_guard_state(&given), context);
 }
 
 #[test]

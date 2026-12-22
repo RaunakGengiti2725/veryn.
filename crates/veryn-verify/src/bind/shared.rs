@@ -22,6 +22,34 @@ use crate::{
     policy::Policy,
 };
 
+/// Whether a call runs the body of every function of this language at once, at least up to
+/// its first wait. Python says it for each function. The frontend does not say which functions
+/// of Rust and C++ start later, so for these no function counts. The body of a generator is
+/// not lowered completely, so no write in it is followed. This was measured for Python and
+/// JavaScript only. Before C#, Dart, PHP, Go, Swift or Bash is promoted, check what starts
+/// later there: iterators, `go f()`, `async let`, `f &`.
+fn starts_at_call(grammar: Grammar) -> bool {
+    match grammar {
+        Grammar::Python | Grammar::Rust | Grammar::Cpp => false,
+        Grammar::Bash
+        | Grammar::C
+        | Grammar::Csharp
+        | Grammar::Dart
+        | Grammar::Elixir
+        | Grammar::Go
+        | Grammar::Java
+        | Grammar::Javascript
+        | Grammar::Kotlin
+        | Grammar::Lua
+        | Grammar::Php
+        | Grammar::Ruby
+        | Grammar::Scala
+        | Grammar::Swift
+        | Grammar::Tsx
+        | Grammar::Typescript => true,
+    }
+}
+
 /// Analyzes one file on the shared route. `inputs` declares the analysis
 /// configuration; its digest identifies every task, as on the TypeScript route.
 pub fn report(
@@ -71,7 +99,13 @@ pub fn report(
         }
         _ => {
             let functions: Vec<_> = input.functions.values().filter_map(|f| f.ir).collect();
-            interproc::summary::inert_only(&functions)
+            let mut summaries = interproc::summary::inert_only(&functions);
+            if starts_at_call(grammar) {
+                let keys = functions.iter().map(|function| function.key().clone());
+                summaries.set_starts_at_call(keys.collect());
+                summaries.set_imports_start_at_call();
+            }
+            summaries
         }
     };
     let model = CallModel::with_summaries(policy, &summaries);

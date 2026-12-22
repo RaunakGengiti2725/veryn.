@@ -14,7 +14,7 @@ use super::closure::Closure;
 use super::compile::{LoaderSpreads, Resource};
 use super::finally::{Finally, Frames};
 use super::loader::Loaders;
-use super::transfer::{CallClass, CallModel, Flow, Projections, Transfer};
+use super::transfer::{CallClass, CallModel, Flow, Judge, Projections, Transfer};
 use super::{Facts, OriginKey, State, Triggers};
 use crate::budget::{Budget, DEFAULT_MAX_FINALLY_CONTEXTS};
 use crate::interproc::{Coverage, NO_SUMMARIES, Summaries};
@@ -30,6 +30,7 @@ pub struct Analysis {
     /// Current projection bindings at calls, for the shared guard and sink roles.
     pub(super) projections: BTreeMap<InstrRef, Projections>,
     pub(super) loaders: Loaders,
+    pub(super) judge: Judge,
 }
 
 impl Analysis {
@@ -158,7 +159,7 @@ pub(crate) fn with_principal(
     spreads: Option<&LoaderSpreads<'_>>,
     summaries: &Summaries,
 ) -> Result<Analysis, UnknownCause> {
-    let calls = CallModel::with_summaries(policy, summaries);
+    let calls = CallModel::with_summaries(policy, summaries).for_handler(principal.is_some());
     let point = projection.as_ref().map(|query| query.at);
     let (mut values, observed) =
         vn::number_with_projection(function, &calls, vn::Limits::default(), paths, projection)
@@ -167,11 +168,17 @@ pub(crate) fn with_principal(
     let loaders = Loaders::new(function, policy, &calls, &mut values, resource, spreads);
     let mut projections = BTreeMap::new();
     let cfg = values.cfg();
+    let judge = Judge {
+        strict: summaries.leaves_out_changed(),
+        helper: principal.is_none(),
+        principal: principal.map(|role| role.index),
+    };
     let transfer = Transfer {
         function,
         vn: &values,
         calls,
         closure: Closure::new(policy),
+        judge,
     };
     let mut finally = Finally::new(function, max_contexts);
     type Edges = Vec<(BlockId, Frames, Flow)>;
@@ -327,5 +334,6 @@ pub(crate) fn with_principal(
         effects,
         projections,
         loaders,
+        judge,
     })
 }

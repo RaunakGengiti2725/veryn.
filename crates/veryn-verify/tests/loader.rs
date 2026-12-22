@@ -54,6 +54,11 @@ fn spread() -> TaskState {
     TaskState::Unknown(vec![Cause::OpaqueCall, Cause::UnsupportedConstruct])
 }
 
+/// The check may be about an object that was changed before it.
+fn changed() -> TaskState {
+    TaskState::Unknown(vec![Cause::ContextUnsupported])
+}
+
 /// The same where the key argument has no known position.
 fn spread_unbound() -> TaskState {
     TaskState::Unknown(vec![
@@ -278,7 +283,10 @@ fn loader_shifted_or_missing_argument_is_local_to_the_awaited_key() {
             .iter()
             .filter(|t| t.cause == Cause::UnboundResource);
         assert_eq!(unbound.count(), 1);
-        check(&rules, &format!("{prefix}admin(u,id); save(id)"), PROOF);
+        // A call with a spread is given the values before the check, also `id` itself.
+        let by_id = if spreads { changed() } else { PROOF };
+        check(&rules, &format!("{prefix}admin(u,id); save(id)"), by_id);
+        check(&rules, &format!("admin(u,id); save(id); {prefix}"), PROOF);
         check(&rules, &format!("{prefix}admin(u,id); save(a.name)"), other);
     }
     check(
@@ -331,10 +339,19 @@ fn loader_context_applies_only_to_dependent_keys_even_with_direct_guard() {
             } else {
                 PROOF
             };
+            // A call with a spread is given `id` and gives back any object, so there the check
+            // may be about a changed one. With a literal it still gives back `a`.
+            let spreads = args.contains("...xs");
             for key in ["other", "a.name"] {
                 let body = format!("{prefix}admin(u,{key}); save({key})");
-                check(rules, &body, state.clone());
-                check(rules, &body.replace("(id", "(1"), PROOF);
+                let state = if spreads { changed() } else { state.clone() };
+                check(rules, &body, state);
+                let literal = if spreads && key == "a.name" {
+                    changed()
+                } else {
+                    PROOF
+                };
+                check(rules, &body.replace("(id", "(1"), literal);
             }
         }
         for args in ["", "...xs"] {
@@ -664,31 +681,42 @@ fn loader_unbound_key_survives_direct_guard_but_only_at_original_epoch() {
     for (args, state) in [
         ("", TaskState::Unknown(vec![Cause::UnboundResource])),
         ("...xs,id", TaskState::Unknown(vec![Cause::UnboundResource])),
-        ("id,...xs", PROOF),
+        ("id,...xs", changed()),
         ("id", PROOF),
     ] {
         let prefix = format!("const a=await fetch({args});");
+        // The result of a call with a spread may be any object, so the check may be about a
+        // changed one. The same rows without a spread are proofs.
+        let direct = if args.contains("...xs") {
+            changed()
+        } else {
+            PROOF
+        };
         check(
             RULES,
             &format!("{prefix}admin(u,a.id); save(a.id)"),
             state.clone(),
         );
         check(&field, &format!("{prefix}admin(u,a.id); save(a)"), state);
-        check(RULES, &format!("{prefix}admin(u,a); save(a)"), PROOF);
+        check(
+            RULES,
+            &format!("{prefix}admin(u,a); save(a)"),
+            direct.clone(),
+        );
         check(
             RULES,
             &format!("{prefix}admin(u,a.name); save(a.name)"),
-            PROOF,
+            direct.clone(),
         );
         check(
             RULES,
             &format!("{prefix}a.id=other; admin(u,a.id); save(a.id)"),
-            PROOF,
+            direct.clone(),
         );
         check(
             &field,
             &format!("{prefix}a.id=other; admin(u,a.id); save(a)"),
-            PROOF,
+            direct.clone(),
         );
     }
     let f = check(
@@ -705,6 +733,21 @@ fn loader_unbound_key_survives_direct_guard_but_only_at_original_epoch() {
             .iter()
             .any(|s| s.note == "branch false")
     );
+}
+
+/// A second await of one promise gives the same row again. A write through the first name is then
+/// a change of the row that is checked under the second one.
+#[test]
+fn loader_reawaited_row_has_the_changes_of_the_first_name() {
+    let prefix = "const p=fetch(id); const a=await p;";
+    let (write, again) = ("a.id=other;", "const b=await p;");
+    let guarded = "admin(u,b.id); save(b.id);";
+    check(
+        RULES,
+        &format!("{prefix}{write}{again}{guarded}"),
+        changed(),
+    );
+    check(RULES, &format!("{prefix}{again}{guarded}{write}"), PROOF);
 }
 
 #[test]
@@ -730,25 +773,43 @@ fn loader_only_definite_replacement_discharges_original_key_on_each_path() {
         ),
     ] {
         let prefix = format!("const p=fetch({args}); const a=await p;");
+        // `b` may be `a` or `other`, so the write may be one of `a` before its check, and the
+        // key that is checked is not known to be the one that was written.
+        let merged = if state == PROOF {
+            changed()
+        } else {
+            state.clone()
+        };
+        // The result of a call with a spread may be any object, also after its key is written.
+        let replaced = if args.contains("...xs") {
+            changed()
+        } else {
+            PROOF
+        };
         let field = rules.replace("resource = \"arg:0\"", "resource = \"arg:0.id\"");
         for (edit, expected) in [
             ("if(flag) a.id=other;", &state),
             ("if(flag){} else a.id=other;", &state),
             ("if(flag) a.id=other; else a.name=other;", &state),
-            ("let b=other; if(flag) b=a; b.id=other;", &state),
-            ("let b=a; if(flag) b=other; b.id=id;", &state),
+            ("let b=other; if(flag) b=a; b.id=other;", &merged),
+            ("let b=a; if(flag) b=other; b.id=id;", &merged),
             (
                 "let q=p; if(flag) q=fetch(other); const b=await q; b.id=other;",
                 &state,
             ),
-            ("const b=a; b.id=other;", &PROOF),
-            ("const b=await p; b.id=other;", &PROOF),
-            ("if(flag) a.id=other; else a.id=id;", &PROOF),
-            ("a.id=other; if(flag) a.id=id;", &PROOF),
+            ("const b=a; b.id=other;", &replaced),
+            ("const b=await p; b.id=other;", &replaced),
+            ("if(flag) a.id=other; else a.id=id;", &replaced),
+            ("a.id=other; if(flag) a.id=id;", &replaced),
         ] {
             let code = format!("{prefix} {edit} admin(u,a.id);");
             check(rules, &format!("{code}save(a.id)"), expected.clone());
             check(&field, &format!("{code}save(a)"), expected.clone());
+            // Behind the write the edit changes nothing.
+            if state == PROOF {
+                let code = format!("{prefix} admin(u,a.id); save(a.id); {edit}");
+                check(rules, &code, PROOF);
+            }
         }
         check(
             rules,
@@ -758,7 +819,7 @@ fn loader_only_definite_replacement_discharges_original_key_on_each_path() {
         check(
             rules,
             &format!("{prefix}a.id=other; const saved=a.id; a.id=id; admin(u,saved); save(saved)"),
-            PROOF,
+            replaced,
         );
     }
 }

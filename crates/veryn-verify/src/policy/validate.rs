@@ -23,10 +23,11 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use veryn_core::canon::{ToCanonical, to_compact_string};
 use veryn_core::id::ContentDigest;
+use veryn_core::ir::Callee;
 
 use super::model::{
-    ArgRole, Atom, BuiltinPredicate, CalleePattern, GuardKind, Implication, Policy, PredicateInfo,
-    Term, Trigger, action_position,
+    ArgRole, Atom, BuiltinPredicate, CalleePattern, GuardKind, Implication, Loader, Policy,
+    PredicateInfo, RowReturn, Term, Trigger, action_position,
 };
 use super::parse::{Document, Located, SinkRule};
 use super::{PolicyError, digest};
@@ -463,6 +464,12 @@ pub(super) fn canonical_order<T: ToCanonical>(rules: Vec<Located<T>>) -> Vec<T> 
     rules
 }
 
+/// What every loader of a document returns.
+pub(super) fn row_tables(loaders: &[Located<Loader>]) -> BTreeMap<Callee, RowReturn> {
+    let table = |loader: &Loader| (loader.callee.to_callee(), loader.returns_row.clone());
+    loaders.iter().map(|at| table(&at.rule)).collect()
+}
+
 fn build(document: Document, arities: &BTreeMap<String, u32>) -> Policy {
     let entries: BTreeMap<String, _> = document
         .predicate
@@ -515,6 +522,7 @@ fn build(document: Document, arities: &BTreeMap<String, u32>) -> Policy {
         implies: canonical_order(implies),
         predicate,
         loader_declared: !document.loader.is_empty(),
+        row_tables: row_tables(&document.loader),
         loader: canonical_order(document.loader),
         non_guard: canonical_order(document.non_guard),
         sink: canonical_order(sql),

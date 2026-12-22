@@ -23,6 +23,7 @@ pub mod summary;
 
 pub(crate) use summary::summarize_file;
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use veryn_core::evidence::UnknownCause;
@@ -335,6 +336,17 @@ pub struct Summaries {
     raises_nothing: BTreeSet<SemanticKey>,
     /// See [`Summaries::own_writes`].
     own_writes: BTreeMap<SemanticKey, OwnWrites>,
+    /// See [`Summaries::uses_objects`]. Holds the functions that do not.
+    uses_no_objects: BTreeSet<SemanticKey>,
+    /// See [`Summaries::starts_at_call`].
+    starts_at_call: BTreeSet<SemanticKey>,
+    /// See [`Summaries::imports_start_at_call`].
+    imports_start_at_call: bool,
+    /// Whether an analysis with these summaries leaves out every check of a value that may
+    /// have been changed before it. See [`Summaries::strict`].
+    leaves_out_changed: bool,
+    /// The summaries of the same file made that way, if they can differ from these.
+    strict: Option<Box<Summaries>>,
 }
 
 /// The map used where no helper is ever summarized.
@@ -349,9 +361,46 @@ pub static NO_SUMMARIES: Summaries = Summaries {
     gives_extra: BTreeSet::new(),
     raises_nothing: BTreeSet::new(),
     own_writes: BTreeMap::new(),
+    uses_no_objects: BTreeSet::new(),
+    starts_at_call: BTreeSet::new(),
+    // In the IR itself a call runs at the call. Only a check without a frontend uses this map.
+    imports_start_at_call: true,
+    leaves_out_changed: false,
+    strict: None,
 };
 
 impl Summaries {
+    /// These summaries for the second answer of an obligation. The first answer counts
+    /// every check. Only if it is a proof, a second one leaves out each check of a value
+    /// that may have been changed before it, also in the helpers. Without a proof there
+    /// too, the obligation is Unknown.
+    pub(crate) fn strict(&self) -> Cow<'_, Summaries> {
+        if self.leaves_out_changed {
+            return Cow::Borrowed(self);
+        }
+        if let Some(strict) = &self.strict {
+            return Cow::Borrowed(strict);
+        }
+        let mut strict = self.clone();
+        strict.leaves_out_changed = true;
+        // Helpers without their own second answer are left out, so a call of one is unknown.
+        strict.by_callee.clear();
+        Cow::Owned(strict)
+    }
+
+    /// See [`Summaries::strict`].
+    pub(crate) fn leaves_out_changed(&self) -> bool {
+        self.leaves_out_changed
+    }
+
+    pub(crate) fn set_leaves_out_changed(&mut self) {
+        self.leaves_out_changed = true;
+    }
+
+    pub(crate) fn set_strict(&mut self, strict: Summaries) {
+        self.strict = Some(Box::new(strict));
+    }
+
     /// Whether running the function can change nothing: its body
     /// only assigns its own locals, reads, and allocates arrays and
     /// empty objects. Any other function, and one that is not known, may change
@@ -426,6 +475,46 @@ impl Summaries {
             .get(key)
             .cloned()
             .unwrap_or_else(OwnWrites::unknown)
+    }
+
+    /// Whether the body of the function, or one of the file that it calls or makes a closure
+    /// of, may read or write a field or make a check or a write. A function that is not
+    /// known may.
+    pub fn uses_objects(&self, key: &SemanticKey) -> bool {
+        !self.uses_no_objects.contains(key)
+    }
+
+    pub(crate) fn set_uses_no_objects(&mut self, functions: BTreeSet<SemanticKey>) {
+        self.uses_no_objects = functions;
+    }
+
+    /// Whether the body of the function starts to run at the call. The body of an asynchronous
+    /// function starts there in TypeScript, but in Python only when its result is awaited. A
+    /// function that is not known may start later.
+    pub fn starts_at_call(&self, key: &SemanticKey) -> bool {
+        self.starts_at_call.contains(key)
+    }
+
+    /// Whether the body of every function of another file starts to run at the call. In Python
+    /// an imported function may be async, and then it starts when its result is awaited.
+    pub fn imports_start_at_call(&self) -> bool {
+        self.imports_start_at_call
+    }
+
+    /// Also for the second answer, see [`Summaries::strict`].
+    pub(crate) fn set_imports_start_at_call(&mut self) {
+        if let Some(strict) = &mut self.strict {
+            strict.imports_start_at_call = true;
+        }
+        self.imports_start_at_call = true;
+    }
+
+    /// Also for the second answer, see [`Summaries::strict`].
+    pub(crate) fn set_starts_at_call(&mut self, functions: BTreeSet<SemanticKey>) {
+        if let Some(strict) = &mut self.strict {
+            strict.starts_at_call.clone_from(&functions);
+        }
+        self.starts_at_call = functions;
     }
 
     /// See [`constructor_writes`].

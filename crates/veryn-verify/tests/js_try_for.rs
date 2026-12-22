@@ -146,8 +146,15 @@ fn js_swallowed_failure_never_proves() {
 #[test]
 fn js_finally_paths_match_ts() {
     use veryn_core::task::ResolvedClass::StaticCandidate;
-    // The finalizer runs on every path, so the guard precedes the sink.
-    assert_eq!(twin(GUARD_IN_FINALLY), [EUM]);
+    // The finalizer runs on every path, so the guard precedes the sink. The call in the `try`
+    // was given the row before that guard, so the guard may be about a changed row.
+    assert_eq!(
+        twin(GUARD_IN_FINALLY),
+        [unknown(&[UnknownCause::ContextUnsupported])]
+    );
+    let quiet = GUARD_IN_FINALLY.replace("prepare(doc)", "prepare(1)");
+    assert_ne!(quiet, GUARD_IN_FINALLY);
+    assert_eq!(twin(&quiet), [EUM]);
     // The finalizer also runs when the guard throws: the sink is unguarded.
     assert_eq!(
         twin(SINK_IN_FINALLY),
@@ -215,5 +222,6 @@ fn js_rows_never_prove_where_ts_does_not() {
         }
         assert_eq!(js, ts, "{body}");
     }
-    assert_eq!(non_proofs, 6);
+    // One of them is `GUARD_IN_FINALLY`, see `js_finally_paths_match_ts`.
+    assert_eq!(non_proofs, 7);
 }
