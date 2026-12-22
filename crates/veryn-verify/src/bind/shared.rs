@@ -50,6 +50,31 @@ fn starts_at_call(grammar: Grammar) -> bool {
     }
 }
 
+/// What is known about the functions of one file before a call in it is checked. Helper
+/// summaries apply on the Python route only. Every route needs to know which closures are
+/// inert.
+pub(crate) fn summaries(
+    grammar: Grammar,
+    lowered: &lower::Lowered,
+    input: &BindingInput<'_>,
+    policy: &Policy,
+    max_scc_iters: u32,
+) -> Summaries {
+    if grammar == Grammar::Python {
+        let declared_async = interproc::summary::shared_declared_async(&lowered.bodies);
+        return interproc::summarize_file(input, &declared_async, policy, max_scc_iters);
+    }
+    let functions: Vec<_> = input.functions.values().filter_map(|f| f.ir).collect();
+    let mut summaries = interproc::summary::inert_only(&functions);
+    interproc::summary::set_load_facts(&mut summaries, &functions, policy);
+    if starts_at_call(grammar) {
+        let keys = functions.iter().map(|function| function.key().clone());
+        summaries.set_starts_at_call(keys.collect());
+        summaries.set_imports_start_at_call();
+    }
+    summaries
+}
+
 /// Analyzes one file on the shared route. `inputs` declares the analysis
 /// configuration; its digest identifies every task, as on the TypeScript route.
 pub fn report(
@@ -85,30 +110,13 @@ pub fn report(
     let mut input = BindingInput::from_shared(&lowered, bytes);
     input.record_export_gaps(&lowered.inventory, policy, &mut report)?;
     functions(&lowered, &input, path, &mut report)?;
-    // Helper summaries apply on the Python route only. Every route needs to know
-    // which closures are inert.
-    let summaries = match grammar {
-        Grammar::Python => {
-            let declared_async = interproc::summary::shared_declared_async(&lowered.bodies);
-            interproc::summarize_file(
-                &input,
-                &declared_async,
-                policy,
-                report.inputs.bounds.max_scc_iters,
-            )
-        }
-        _ => {
-            let functions: Vec<_> = input.functions.values().filter_map(|f| f.ir).collect();
-            let mut summaries = interproc::summary::inert_only(&functions);
-            interproc::summary::set_load_facts(&mut summaries, &functions, policy);
-            if starts_at_call(grammar) {
-                let keys = functions.iter().map(|function| function.key().clone());
-                summaries.set_starts_at_call(keys.collect());
-                summaries.set_imports_start_at_call();
-            }
-            summaries
-        }
-    };
+    let summaries = summaries(
+        grammar,
+        &lowered,
+        &input,
+        policy,
+        report.inputs.bounds.max_scc_iters,
+    );
     let model = CallModel::with_summaries(policy, &summaries);
     let mut scopes = Scopes::new();
     collect_input(

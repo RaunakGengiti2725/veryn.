@@ -5,6 +5,7 @@
 //! component are summarized together by a bounded fixpoint ([`super::scc`]).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::OnceLock;
 
 use veryn_core::evidence::UnknownCause;
 use veryn_core::id::SemanticKey;
@@ -1377,8 +1378,9 @@ fn add_callers<'a>(
     }
 }
 
-/// Fills [`Summaries::loads`] and [`Summaries::gives_load`]. Needs no summary, so the
-/// languages without helper summaries have these facts too.
+/// Fills [`Summaries::loads`] and prepares [`Summaries::gives_load`]. Needs no summary, so
+/// the languages without helper summaries have these facts too. To be called before the facts
+/// that are set later, see [`GivesLoad::early`].
 pub(crate) fn set_load_facts(
     summaries: &mut Summaries,
     functions: &[&FunctionIr],
@@ -1420,38 +1422,83 @@ pub(crate) fn set_load_facts(
         }
     }
     add_callers(&mut loads, &runs);
-    let known = |gives: &BTreeSet<&SemanticKey>| -> BTreeMap<SemanticKey, (bool, bool)> {
-        let fact = |key: &&SemanticKey| (loads.contains(*key), gives.contains(*key));
-        bodies
-            .keys()
-            .map(|key| ((*key).clone(), fact(key)))
-            .collect()
-    };
-    let first = known(&BTreeSet::new());
-    let recursive = |start: &SemanticKey| {
-        let mut seen = BTreeSet::new();
-        let mut pending: Vec<_> = runs[start].iter().copied().collect();
-        while let Some(key) = pending.pop() {
-            if seen.insert(key) {
-                pending.extend(runs.get(key).into_iter().flatten().copied());
-            }
-        }
-        seen.contains(start)
-    };
-    summaries.set_load_facts(first);
-    let calls = CallModel::with_summaries(policy, summaries);
-    let mut gives: BTreeSet<&SemanticKey> = loads
-        .iter()
-        .copied()
-        .filter(|key| {
-            recursive(key)
-                || vn::number(bodies[key], &calls, vn::Limits::default())
-                    .map_or(true, |vn| gives_own_load(bodies[key], policy, &vn, &calls))
-        })
+    let known = bodies
+        .keys()
+        .map(|&key| (key.clone(), loads.contains(key)))
         .collect();
-    add_callers(&mut gives, &runs);
-    let facts = known(&gives);
-    summaries.set_load_facts(facts);
+    summaries.set_loads(known);
+    if loads.is_empty() {
+        return;
+    }
+    let gives_load = GivesLoad {
+        policy: policy.clone(),
+        bodies: loads
+            .into_iter()
+            .map(|key| (key.clone(), bodies[key].clone()))
+            .collect(),
+        runs: runs
+            .into_iter()
+            .map(|(key, targets)| (key.clone(), targets.into_iter().cloned().collect()))
+            .collect(),
+        early: summaries.clone(),
+        found: OnceLock::new(),
+    };
+    summaries.set_gives_load(gives_load);
+}
+
+/// The functions of one file that give a load away, see [`Summaries::gives_load`]. They are
+/// found at the first question.
+#[derive(Debug)]
+pub(crate) struct GivesLoad {
+    policy: Policy,
+    /// The functions that load.
+    bodies: BTreeMap<SemanticKey, FunctionIr>,
+    /// What each known function calls or makes a closure of.
+    runs: BTreeMap<SemanticKey, BTreeSet<SemanticKey>>,
+    /// The summaries when the facts were set. They have no helper and none of the facts that
+    /// are set later, and by them no known function gives a load away. The answer must not
+    /// depend on when it is asked for, so it is made with these and never with the summaries
+    /// that ask. As they have no `gives_load`, it never waits for itself.
+    early: Summaries,
+    found: OnceLock<BTreeSet<SemanticKey>>,
+}
+
+impl GivesLoad {
+    pub(crate) fn contains(&self, key: &SemanticKey) -> bool {
+        self.found.get_or_init(|| self.find()).contains(key)
+    }
+
+    fn find(&self) -> BTreeSet<SemanticKey> {
+        let runs: BTreeMap<&SemanticKey, BTreeSet<&SemanticKey>> = self
+            .runs
+            .iter()
+            .map(|(key, targets)| (key, targets.iter().collect()))
+            .collect();
+        let recursive = |start: &SemanticKey| {
+            let mut seen = BTreeSet::new();
+            let mut pending: Vec<_> = runs[start].iter().copied().collect();
+            while let Some(key) = pending.pop() {
+                if seen.insert(key) {
+                    pending.extend(runs.get(key).into_iter().flatten().copied());
+                }
+            }
+            seen.contains(start)
+        };
+        let calls = CallModel::with_summaries(&self.policy, &self.early);
+        let mut gives: BTreeSet<&SemanticKey> = self
+            .bodies
+            .iter()
+            .filter(|(key, function)| {
+                recursive(key)
+                    || vn::number(function, &calls, vn::Limits::default()).map_or(true, |vn| {
+                        gives_own_load(function, &self.policy, &vn, &calls)
+                    })
+            })
+            .map(|(key, _)| key)
+            .collect();
+        add_callers(&mut gives, &runs);
+        gives.into_iter().cloned().collect()
+    }
 }
 
 /// See [`Summaries::returns_load`]. `vn` was made with `nested`.
@@ -2322,5 +2369,470 @@ mod tests {
             forward.iter().collect::<Vec<_>>(),
             reverse.iter().collect::<Vec<_>>()
         );
+    }
+}
+
+/// [`Summaries::gives_load`] is found at the first question. These tests compare it with the
+/// answer that is computed at once, on both routes.
+#[cfg(test)]
+mod load_fact_tests {
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+
+    use veryn_core::id::{RepoPath, SemanticKey};
+    use veryn_core::ir::{AllocKind, Callee, FunctionIr, Instr};
+    use veryn_lang::universal::Grammar;
+
+    use super::super::DEFAULT_MAX_SCC_ITERS;
+    use super::{CallModel, Summaries, add_callers, gives_own_load, inert_only, summarize, vn};
+    use crate::policy::{self, Policy, ProjectPolicy};
+
+    const POLICY: &str = r#"schema_version = 0
+[[entrypoint]]
+match = { file = "src/a.ts", export = "run" }
+principal = "param:0"
+[[guard]]
+callee = { import = "authlib", name = "admin" }
+kind = "throws"
+establishes = { pred = "Admin", args = ["arg:0", "arg:1"] }
+[[guard]]
+callee = { lang = "python", module = "authlib", name = "admin" }
+kind = "throws"
+establishes = { pred = "Admin", args = ["arg:0", "arg:1"] }
+[[guard]]
+callee = { lang = "javascript", module = "authlib", name = "admin" }
+kind = "throws"
+establishes = { pred = "Admin", args = ["arg:0", "arg:1"] }
+[[guard]]
+callee = { lang = "tsx", module = "authlib", name = "admin" }
+kind = "throws"
+establishes = { pred = "Admin", args = ["arg:0", "arg:1"] }
+[[implies]]
+from = "Admin(p, r)"
+to = "Allowed(p, 'update', r)"
+[[loader]]
+callee = { import = "dblib", name = "fetch" }
+returns_row = { table = "t", key_arg = 0 }
+[[sink]]
+callee = { import = "dblib", name = "query" }
+sql_arg = 0
+params_arg = 1
+dialect = "postgres"
+[sink.tables.t]
+key = "id"
+action_for = { UPDATE = "update" }
+"#;
+
+    const SCRIPT: &str = r#"import { admin } from "authlib";
+import { fetch } from "dblib";
+import { mystery } from "helpers";
+function check(u, x) { admin(u, x); }
+async function returned(id) { const row = await fetch(id); return row; }
+async function handed(id) { const row = await fetch(id); mystery(row); }
+async function through(id) { await handed(id); }
+async function again(id) { const row = await fetch(id); await again(id); return row; }
+function plain(x) { return 1; }
+"#;
+
+    /// With the finished summaries `check` is known to change nothing, so the row would not
+    /// count as changed. It is not lowered as a whole on the shared route.
+    const SCRIPT_CHOSEN: &str = r#"async function chosen(u, id, w, flag) {
+  let r = await fetch(id);
+  if (flag) { r = w; }
+  check(u, w);
+  return r;
+}
+"#;
+
+    const PYTHON: &str = r#"from authlib import admin
+from dblib import fetch
+from helpers import mystery
+def plain(x):
+    return 1
+def check(u, x):
+    admin(u, x)
+async def returned(id):
+    row = await fetch(id)
+    return row
+async def handed(id):
+    row = await fetch(id)
+    mystery(row)
+async def through(id):
+    await handed(id)
+async def again(id):
+    row = await fetch(id)
+    await again(id)
+    return row
+async def chosen(id, v):
+    r = await fetch(id)
+    try:
+        mystery(v)
+    except Exception as e:
+        plain(r)
+        mystery()
+    return r
+"#;
+
+    /// Name, whether it loads, whether it gives the load away.
+    const EXPECTED: [(&str, bool, bool); 6] = [
+        ("returned", true, false),
+        ("handed", true, true),
+        ("through", true, true),
+        ("again", true, true),
+        ("chosen", true, true),
+        ("plain", false, false),
+    ];
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+    enum Route {
+        TypeScript,
+        Shared(Grammar),
+    }
+
+    const ROUTES: [Route; 4] = [
+        Route::TypeScript,
+        Route::Shared(Grammar::Python),
+        Route::Shared(Grammar::Javascript),
+        Route::Shared(Grammar::Tsx),
+    ];
+
+    impl Route {
+        /// Without them the finished summaries say nothing about `chosen` that is new.
+        fn has_helper_summaries(self) -> bool {
+            matches!(self, Self::TypeScript | Self::Shared(Grammar::Python))
+        }
+    }
+
+    fn sample(route: Route) -> (&'static str, String) {
+        match route {
+            Route::TypeScript => ("src/a.ts", format!("{SCRIPT}{SCRIPT_CHOSEN}")),
+            Route::Shared(Grammar::Python) => ("src/a.py", PYTHON.to_owned()),
+            Route::Shared(Grammar::Javascript) => ("src/a.js", SCRIPT.to_owned()),
+            Route::Shared(_) => ("src/a.tsx", SCRIPT.to_owned()),
+        }
+    }
+
+    /// Runs `look` with the functions of the file and with the summaries that the route makes
+    /// for it. `Err` says why the route has none.
+    fn on_route<T>(
+        route: Route,
+        path: &str,
+        source: &[u8],
+        text: &str,
+        look: impl FnOnce(&[&FunctionIr], Summaries, &Policy) -> T,
+    ) -> Result<T, String> {
+        let path = RepoPath::new(path).map_err(|error| format!("{error:?}"))?;
+        match route {
+            Route::TypeScript => {
+                let policy = policy::parse_project(text).map_err(|error| format!("{error:?}"))?;
+                let policy = policy.legacy();
+                let model = CallModel::new(policy);
+                let files = [(&path, source)];
+                let lowered = veryn_lang::ts::lower::batch(&files, |call| {
+                    crate::bind::classify(&model, call)
+                });
+                let lowered = lowered
+                    .into_iter()
+                    .next()
+                    .ok_or("no file")?
+                    .map_err(|error| format!("{error:?}"))?;
+                let functions: Vec<_> = lowered.module.functions().iter().collect();
+                let made = summarize(
+                    &functions,
+                    &lowered.declared_async,
+                    policy,
+                    DEFAULT_MAX_SCC_ITERS,
+                );
+                Ok(look(&functions, made, policy))
+            }
+            Route::Shared(grammar) => {
+                let policy = ProjectPolicy::project_grammar(text, grammar)
+                    .map_err(|error| format!("{error:?}"))?;
+                let lowered = veryn_lang::shared::lower::lower(grammar, &path, source)
+                    .map_err(|error| format!("{error:?}"))?;
+                let input = crate::bind::input::BindingInput::from_shared(&lowered, source);
+                let functions: Vec<_> = input.functions.values().filter_map(|f| f.ir).collect();
+                let made = crate::bind::shared::summaries(
+                    grammar,
+                    &lowered,
+                    &input,
+                    &policy,
+                    DEFAULT_MAX_SCC_ITERS,
+                );
+                Ok(look(&functions, made, &policy))
+            }
+        }
+    }
+
+    fn on_sample<T>(route: Route, look: impl FnOnce(&[&FunctionIr], Summaries, &Policy) -> T) -> T {
+        let (path, source) = sample(route);
+        on_route(route, path, source.as_bytes(), POLICY, look)
+            .unwrap_or_else(|error| panic!("{route:?}: {error}"))
+    }
+
+    fn named<'a>(functions: &[&'a FunctionIr], name: &str) -> &'a SemanticKey {
+        let mut keys = functions.iter().map(|function| function.key());
+        keys.find(|key| key.qualified_symbol() == name)
+            .unwrap_or_else(|| panic!("no {name}"))
+    }
+
+    /// Both answers of every known function, computed at once with `state` or, without one,
+    /// with the summaries that have no other fact yet.
+    fn at_once(
+        functions: &[&FunctionIr],
+        policy: &Policy,
+        state: Option<&Summaries>,
+    ) -> BTreeMap<SemanticKey, (bool, bool)> {
+        let count = |key: &SemanticKey| {
+            let name = key.qualified_symbol();
+            functions
+                .iter()
+                .filter(|function| function.key().qualified_symbol() == name)
+                .count()
+        };
+        let bodies: BTreeMap<&SemanticKey, &FunctionIr> = functions
+            .iter()
+            .filter(|function| count(function.key()) == 1)
+            .map(|function| (function.key(), *function))
+            .collect();
+        let mut early = state.cloned().unwrap_or_else(|| inert_only(functions));
+        let mut runs: BTreeMap<&SemanticKey, BTreeSet<&SemanticKey>> = BTreeMap::new();
+        let mut loads = BTreeSet::new();
+        let model = CallModel::with_summaries(policy, &early);
+        for (&key, function) in &bodies {
+            let targets = runs.entry(key).or_default();
+            for instr in function.blocks().iter().flat_map(|block| block.instrs()) {
+                match instr {
+                    Instr::Call { callee, .. } => {
+                        if model.is_load(policy, callee) {
+                            loads.insert(key);
+                        }
+                        if let Callee::Local(target) = callee {
+                            targets.insert(target);
+                        }
+                    }
+                    Instr::Alloc {
+                        kind: AllocKind::Closure { func, .. },
+                        ..
+                    } => {
+                        targets.insert(func);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        add_callers(&mut loads, &runs);
+        early.set_loads(
+            bodies
+                .keys()
+                .map(|&key| (key.clone(), loads.contains(key)))
+                .collect(),
+        );
+        let recursive = |start: &SemanticKey| {
+            let mut seen = BTreeSet::new();
+            let mut pending: Vec<_> = runs[start].iter().copied().collect();
+            while let Some(key) = pending.pop() {
+                if seen.insert(key) {
+                    pending.extend(runs.get(key).into_iter().flatten().copied());
+                }
+            }
+            seen.contains(start)
+        };
+        let calls = CallModel::with_summaries(policy, &early);
+        let mut gives: BTreeSet<&SemanticKey> = loads
+            .iter()
+            .copied()
+            .filter(|key| {
+                recursive(key)
+                    || vn::number(bodies[key], &calls, vn::Limits::default())
+                        .map_or(true, |vn| gives_own_load(bodies[key], policy, &vn, &calls))
+            })
+            .collect();
+        add_callers(&mut gives, &runs);
+        bodies
+            .keys()
+            .map(|&key| (key.clone(), (loads.contains(key), gives.contains(key))))
+            .collect()
+    }
+
+    fn asked(functions: &[&FunctionIr], known: &Summaries) -> BTreeMap<SemanticKey, (bool, bool)> {
+        functions
+            .iter()
+            .map(|function| function.key())
+            .map(|key| (key.clone(), (known.loads(key), known.gives_load(key))))
+            .collect()
+    }
+
+    fn is_found(known: &Summaries) -> bool {
+        let gives_load = known.gives_load.as_ref().expect("a function that loads");
+        gives_load.found.get().is_some()
+    }
+
+    #[test]
+    fn gives_load_of_every_kind_of_function() {
+        for route in ROUTES {
+            on_sample(route, |functions, known, policy| {
+                for (name, loads, gives) in EXPECTED {
+                    if name == "chosen" && !route.has_helper_summaries() {
+                        continue;
+                    }
+                    let key = named(functions, name);
+                    let found = (known.loads(key), known.gives_load(key));
+                    assert_eq!(found, (loads, gives), "{route:?} {name}");
+                }
+                let first = at_once(functions, policy, None);
+                assert_eq!(asked(functions, &known), first, "{route:?}");
+                // A function that is not known, and any function without these facts.
+                let other = RepoPath::new("src/other.ts").unwrap();
+                let other = SemanticKey::new(other, "returned", 0).unwrap();
+                assert!(known.loads(&other) && known.gives_load(&other), "{route:?}");
+                let none = inert_only(functions);
+                let plain = named(functions, "plain");
+                assert!(none.loads(plain) && none.gives_load(plain), "{route:?}");
+            });
+        }
+    }
+
+    /// The summaries that ask know more than the first facts, and the answer must not use it:
+    /// if `gives_load` is false, a row may count as one that nobody changed.
+    #[test]
+    fn gives_load_does_not_use_the_finished_summaries() {
+        for route in ROUTES
+            .into_iter()
+            .filter(|route| route.has_helper_summaries())
+        {
+            on_sample(route, |functions, known, policy| {
+                let chosen = named(functions, "chosen");
+                let mut finished = known.clone();
+                finished.gives_load = None;
+                let other = at_once(functions, policy, Some(&finished));
+                assert_eq!(other[chosen], (true, false), "{route:?}");
+                assert!(known.gives_load(chosen), "{route:?}");
+            });
+        }
+    }
+
+    /// The first question may come from the second answer of an obligation.
+    #[test]
+    fn gives_load_does_not_depend_on_who_asks_first() {
+        for route in ROUTES {
+            on_sample(route, |functions, known, policy| {
+                let first = at_once(functions, policy, None);
+                assert!(!is_found(&known), "{route:?}");
+                let strict = known.strict();
+                assert!(strict.leaves_out_changed(), "{route:?}");
+                assert_eq!(asked(functions, &strict), first, "{route:?}");
+                assert_eq!(asked(functions, &known), first, "{route:?}");
+            });
+        }
+    }
+
+    /// No fact that a route sets later may reach the summaries that `gives_load` is made with,
+    /// whether or not it could change an answer today.
+    #[test]
+    fn gives_load_is_made_with_the_first_facts_only() {
+        for route in ROUTES {
+            on_sample(route, |functions, known, _| {
+                let early = &known.gives_load.as_ref().unwrap().early;
+                let mut first = inert_only(functions);
+                first.set_loads(known.loads.clone());
+                assert_eq!(format!("{early:?}"), format!("{first:?}"), "{route:?}");
+                assert!(!early.leaves_out_changed() && early.gives_load.is_none());
+                assert_ne!(format!("{known:?}"), format!("{first:?}"), "{route:?}");
+            });
+        }
+    }
+
+    #[test]
+    fn clones_share_the_answer_of_gives_load() {
+        for route in ROUTES {
+            on_sample(route, |functions, known, _| {
+                let copy = known.clone();
+                let strict = known.strict().into_owned();
+                assert!(!is_found(&copy) && !is_found(&strict), "{route:?}");
+                assert!(known.gives_load(named(functions, "handed")), "{route:?}");
+                for other in [&copy, &strict] {
+                    let (a, b) = (&known.gives_load, &other.gives_load);
+                    assert!(Arc::ptr_eq(a.as_ref().unwrap(), b.as_ref().unwrap()));
+                    assert!(is_found(other), "{route:?}");
+                    assert_eq!(asked(functions, other), asked(functions, &known));
+                }
+            });
+        }
+    }
+
+    /// Neither the route nor a question about a function that does not load numbers one.
+    #[test]
+    fn gives_load_is_not_made_without_a_question() {
+        for route in ROUTES {
+            on_sample(route, |functions, known, _| {
+                assert!(!is_found(&known), "{route:?}");
+                assert!(known.loads(named(functions, "handed")), "{route:?}");
+                assert!(!known.gives_load(named(functions, "plain")), "{route:?}");
+                assert!(!is_found(&known), "{route:?}");
+            });
+            let (path, source) = sample(route);
+            let source = source.replace("dblib", "otherlib");
+            let loads = on_route(route, path, source.as_bytes(), POLICY, |_, known, _| {
+                known.gives_load.is_some()
+            });
+            assert_eq!(loads, Ok(false), "{route:?}");
+        }
+    }
+
+    fn files_below(top: &Path, found: &mut Vec<PathBuf>) {
+        for entry in std::fs::read_dir(top).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                files_below(&path, found);
+            } else {
+                found.push(path);
+            }
+        }
+    }
+
+    #[test]
+    fn gives_load_of_every_fixture() {
+        let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures");
+        let mut files = Vec::new();
+        files_below(&top, &mut files);
+        files.sort();
+        let mut loading: BTreeMap<Route, usize> = BTreeMap::new();
+        for policy in &files {
+            if policy.file_name().is_none_or(|name| name != "policy.toml") {
+                continue;
+            }
+            let folder = policy.parent().unwrap();
+            let text = std::fs::read_to_string(policy).unwrap();
+            for file in files.iter().filter(|file| file.starts_with(folder)) {
+                let routes: &[Route] = match file.extension().and_then(|end| end.to_str()) {
+                    Some("ts") => &[Route::TypeScript],
+                    Some("js") => &[Route::Shared(Grammar::Javascript)],
+                    Some("tsx") => &[Route::Shared(Grammar::Tsx)],
+                    Some("py") => &[Route::Shared(Grammar::Python)],
+                    _ => continue,
+                };
+                let path = file.strip_prefix(folder).unwrap().to_str().unwrap();
+                let source = std::fs::read(file).unwrap();
+                for &route in routes {
+                    // Not every policy or file of the fixtures is one for every route.
+                    let count =
+                        on_route(route, path, &source, &text, |functions, known, policy| {
+                            let first = at_once(functions, policy, None);
+                            for (key, found) in asked(functions, &known) {
+                                // A name that is declared twice is not known.
+                                let first = first.get(&key).copied().unwrap_or((true, true));
+                                assert_eq!(found, first, "{route:?} {} {key:?}", file.display());
+                            }
+                            first.values().filter(|(loads, _)| *loads).count()
+                        });
+                    *loading.entry(route).or_default() += count.unwrap_or(0);
+                }
+            }
+        }
+        for route in ROUTES {
+            assert!(loading[&route] > 0, "{route:?} {loading:?}");
+        }
     }
 }

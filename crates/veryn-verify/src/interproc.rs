@@ -25,6 +25,7 @@ pub(crate) use summary::summarize_file;
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use veryn_core::evidence::UnknownCause;
 use veryn_core::fact::{MayEffectMask, PredicateKind};
@@ -353,8 +354,10 @@ pub struct Summaries {
     strict: Option<Box<Summaries>>,
     /// See [`Summaries::returns_load`].
     returns_load: BTreeMap<SemanticKey, BTreeSet<String>>,
-    /// See [`Summaries::loads`] and [`Summaries::gives_load`].
-    load_facts: BTreeMap<SemanticKey, (bool, bool)>,
+    /// See [`Summaries::loads`]. Has every function that is known.
+    loads: BTreeMap<SemanticKey, bool>,
+    /// See [`Summaries::gives_load`]. Clones share it, so the answer is made at most once.
+    gives_load: Option<Arc<summary::GivesLoad>>,
 }
 
 /// The map used where no helper is ever summarized.
@@ -378,7 +381,8 @@ pub static NO_SUMMARIES: Summaries = Summaries {
     leaves_out_changed: false,
     strict: None,
     returns_load: BTreeMap::new(),
-    load_facts: BTreeMap::new(),
+    loads: BTreeMap::new(),
+    gives_load: None,
 };
 
 impl Summaries {
@@ -430,17 +434,34 @@ impl Summaries {
     /// Whether the function, a helper that it calls or a closure that it makes calls a
     /// declared loader or a SQL sink. A function that is not known may.
     pub(crate) fn loads(&self, key: &SemanticKey) -> bool {
-        self.load_facts.get(key).is_none_or(|(loads, _)| *loads)
+        self.loads.get(key).is_none_or(|loads| *loads)
     }
 
     /// Whether one of them gives a row that it loaded itself to code other than its caller,
     /// or keeps it. A function that is not known may, and so may a recursive one that loads.
+    ///
+    /// The answer needs the value numbering of every function of the file that loads, and most
+    /// files never ask. So the first question makes it, for the whole file.
     pub(crate) fn gives_load(&self, key: &SemanticKey) -> bool {
-        self.load_facts.get(key).is_none_or(|(_, gives)| *gives)
+        match self.loads.get(key) {
+            None => true,
+            // Only a function that loads can give a load away.
+            Some(false) => false,
+            Some(true) => self
+                .gives_load
+                .as_ref()
+                .is_some_and(|gives| gives.contains(key)),
+        }
     }
 
-    pub(crate) fn set_load_facts(&mut self, facts: BTreeMap<SemanticKey, (bool, bool)>) {
-        self.load_facts = facts;
+    /// Until `gives_load` is set, no known function gives a load away.
+    pub(crate) fn set_loads(&mut self, loads: BTreeMap<SemanticKey, bool>) {
+        self.loads = loads;
+        self.gives_load = None;
+    }
+
+    pub(crate) fn set_gives_load(&mut self, gives_load: summary::GivesLoad) {
+        self.gives_load = Some(Arc::new(gives_load));
     }
 
     pub(crate) fn add_returns_load(&mut self, key: SemanticKey, tables: BTreeSet<String>) {
