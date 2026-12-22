@@ -74,6 +74,7 @@ fn state_json(name: &str, causes: &[&str], at: &str, missing: &[&str]) -> Value 
 
 fn entry_json(class: &str, id: &str, callee_hint: &str, base: Value, head: Value) -> Value {
     let attention = matches!(class, "removed" | "lost" | "new_unknown")
+        || (class == "changed" && base["state"] == "Unknown" && head["state"] == "StaticCandidate")
         || (class == "added"
             && head.get("state").and_then(Value::as_str) != Some("EstablishedUnderModel"));
     json!({
@@ -1629,6 +1630,9 @@ fn comment_map_url_flag_order() {
 fn comment_attention_rows_carry_recipe() {
     let make_entry = |class: &str, id: &str, base: Value, head: Value| -> Value {
         let attention = matches!(class, "removed" | "lost" | "new_unknown")
+            || (class == "changed"
+                && base["state"] == "Unknown"
+                && head["state"] == "StaticCandidate")
             || (class == "added"
                 && head.get("state").and_then(Value::as_str) != Some("EstablishedUnderModel"));
         json!({
@@ -2356,6 +2360,9 @@ fn comment_entrypoints_end_to_end() {
         let class = entry["class"].as_str().unwrap_or("");
         let head_state = entry["head"]["state"].as_str();
         let needs_attention = matches!(class, "removed" | "lost" | "new_unknown")
+            || (class == "changed"
+                && entry["base"]["state"] == "Unknown"
+                && head_state == Some("StaticCandidate"))
             || (class == "added" && head_state != Some("EstablishedUnderModel"));
         if !needs_attention {
             continue;

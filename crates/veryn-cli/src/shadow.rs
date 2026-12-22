@@ -304,6 +304,9 @@ fn findings<'a>(doc: &'a Value, pr: &mut PullRequest) -> Result<Locations<'a>, &
         let attention = entry["attention"]
             .as_bool()
             .ok_or("expected attention boolean")?;
+        if crate::diff::stale_candidate(entry) {
+            return Err("outdated attention flag for a changed candidate. Regenerate the diff.");
+        }
         let head = entry.get("head").ok_or("expected entry head")?;
         if head.is_null() {
             pr.counts.removed += u64::from(attention);

@@ -165,6 +165,9 @@ veryn_core::canonical_struct!(Entry {
 
 impl Entry {
     fn read(v: &Value) -> Option<Self> {
+        if crate::diff::stale_candidate(v) {
+            return None;
+        }
         let requirement = match v.get("requirement")? {
             Value::Null => None,
             object => {
@@ -206,6 +209,11 @@ impl Entry {
 
     fn attention(&self) -> bool {
         matches!(self.class.as_str(), "lost" | "new_unknown" | "removed")
+            || (self.class == "changed"
+                && crate::diff::changed_candidate(
+                    self.base.as_ref().map(|s| s.state.as_str()),
+                    self.head.as_ref().map(|s| s.state.as_str()),
+                ))
             || (self.class == "added"
                 && !self
                     .head
