@@ -2,7 +2,10 @@
 //!
 //! An alias only proposes paths. The resolver still has to find a file at one of them.
 
-use super::Tree;
+use super::{
+    Tree,
+    workspace::{Place, Workspace},
+};
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{Expression, ObjectPropertyKind, Statement};
 use oxc_parser::Parser;
@@ -32,7 +35,7 @@ const REMOTE: [&str; 14] = [
     "ssh",
 ];
 
-enum Json {
+pub(super) enum Json {
     Text(String),
     List(Vec<Json>),
     Object(Vec<(String, Json)>),
@@ -93,7 +96,7 @@ impl Json {
         }
     }
 
-    fn get(&self, key: &str) -> Option<&Self> {
+    pub(super) fn get(&self, key: &str) -> Option<&Self> {
         match self {
             // The last one of repeated keys wins.
             Self::Object(fields) => fields.iter().rev().find(|(k, _)| k == key).map(|(_, v)| v),
@@ -101,14 +104,14 @@ impl Json {
         }
     }
 
-    fn fields(&self) -> &[(String, Self)] {
+    pub(super) fn fields(&self) -> &[(String, Self)] {
         match self {
             Self::Object(fields) => fields,
             _ => &[],
         }
     }
 
-    fn text(&self) -> Option<&str> {
+    pub(super) fn text(&self) -> Option<&str> {
         match self {
             Self::Text(text) => Some(text),
             _ => None,
@@ -205,7 +208,7 @@ pub(super) fn join(dir: &str, path: &str) -> Option<String> {
     Some(parts.join("/"))
 }
 
-fn package(spec: &str) -> &str {
+pub(super) fn package(spec: &str) -> &str {
     let parts = if spec.starts_with('@') { 2 } else { 1 };
     match spec.match_indices('/').nth(parts - 1) {
         Some((end, _)) => &spec[..end],
@@ -218,13 +221,13 @@ fn configuration(file: &str) -> bool {
 }
 
 /// The directory of a path and each one above it, ending with the root.
-fn ancestors(path: &str) -> impl Iterator<Item = &str> {
+pub(super) fn ancestors(path: &str) -> impl Iterator<Item = &str> {
     std::iter::successors(Some(parent(path)), |dir| {
         (!dir.is_empty()).then(|| parent(dir))
     })
 }
 
-fn parent(path: &str) -> &str {
+pub(super) fn parent(path: &str) -> &str {
     path.rsplit_once('/').map_or("", |(dir, _)| dir)
 }
 
@@ -243,8 +246,8 @@ pub(super) struct Projects<'t> {
     /// Directory to the packages that its manifest declares, and whether each one comes
     /// from outside the project.
     declared: BTreeMap<String, BTreeMap<String, bool>>,
-    /// Name of a package inside the project to its directory.
-    own: BTreeMap<String, String>,
+    /// The packages of the project.
+    own: Workspace,
     /// Directory to the options of each configuration in it. None if one of them cannot
     /// be read completely.
     options: BTreeMap<String, Option<Vec<Options>>>,
@@ -255,7 +258,7 @@ impl<'t> Projects<'t> {
         let mut projects = Self {
             tree,
             declared: BTreeMap::new(),
-            own: BTreeMap::new(),
+            own: Workspace::default(),
             options: BTreeMap::new(),
         };
         let mut configs = BTreeMap::new();
@@ -273,6 +276,14 @@ impl<'t> Projects<'t> {
                 _ => {}
             }
         }
+        for path in tree.skipped().keys() {
+            let name = path.as_str();
+            if name.rsplit('/').next() == Some("package.json")
+                && !name.split('/').any(|part| part == "node_modules")
+            {
+                projects.own.add(parent(name).to_owned(), None);
+            }
+        }
         // An extended configuration can be in a package of the project, so these come last.
         projects.options = configs
             .into_iter()
@@ -286,11 +297,9 @@ impl<'t> Projects<'t> {
 
     fn manifest(&mut self, dir: String, bytes: &[u8]) {
         let Some(json) = Json::parse(bytes) else {
+            self.own.add(dir, None);
             return;
         };
-        if let Some(name) = json.get("name").and_then(Json::text) {
-            self.own.insert(name.to_owned(), dir.clone());
-        }
         let mut declared = BTreeMap::new();
         for (name, version) in [
             "dependencies",
@@ -306,7 +315,8 @@ impl<'t> Projects<'t> {
             // One local declaration is enough, whatever the other lists say.
             *declared.entry(name.clone()).or_insert(true) &= remote;
         }
-        self.declared.insert(dir, declared);
+        self.declared.insert(dir.clone(), declared);
+        self.own.add(dir, Some(json));
     }
 
     fn load(&self, path: &str, depth: usize) -> Option<Options> {
@@ -331,7 +341,7 @@ impl<'t> Projects<'t> {
             } else {
                 let name = package(base);
                 // The text of a published configuration is not in the project.
-                let home = self.own.get(name)?;
+                let home = self.own.home(name)?;
                 match base[name.len()..].trim_start_matches('/') {
                     "" => join(home, "tsconfig.json")?,
                     rest => join(home, rest)?,
@@ -398,12 +408,17 @@ impl<'t> Projects<'t> {
         Some(candidates)
     }
 
+    /// Where a request for a package of the project leads.
+    pub(super) fn place(&self, importer: &RepoPath, spec: &str) -> Place {
+        self.own.place(importer.as_str(), spec)
+    }
+
     /// Whether a manifest above the importer declares the package, none of them takes it
     /// from a path or a workspace, and the project does not contain a package of that name
     /// itself.
     pub(super) fn external(&self, importer: &RepoPath, spec: &str) -> bool {
         let name = package(spec);
-        if self.own.contains_key(name) {
+        if self.own.has(name) {
             return false;
         }
         let types = match name.strip_prefix('@') {
