@@ -1747,9 +1747,13 @@ impl Run<'_> {
 
     /// Records an object that other code has from now on. A literal is no object.
     fn give(&self, state: &mut State, value: ValueId) {
-        if !matches!(self.interner.values[value.index()], ValueKey::Const(_)) {
+        if !self.is_const(value) {
             state.given.insert(value);
         }
+    }
+
+    fn is_const(&self, value: ValueId) -> bool {
+        matches!(self.interner.values[value.index()], ValueKey::Const(_))
     }
 
     /// [`Run::escape`] for a value that a closure captures. Other code gets it only with
@@ -2427,7 +2431,8 @@ impl Run<'_> {
             let mut seen = Values::default();
             let mut pending: Vec<ValueId> = state.given.iter().copied().collect();
             while let Some(next) = pending.pop() {
-                if !seen.insert(next) {
+                // A literal is no object, and equal literals are one value here.
+                if self.is_const(next) || !seen.insert(next) {
                     continue;
                 }
                 pending.extend(self.sources(next).flatten());
@@ -4373,6 +4378,9 @@ impl Run<'_> {
                     } else {
                         self.hand_on(state, &inputs);
                     }
+                    // Also without an argument, the result is one of an unknown call, see
+                    // [`Run::is_helper_result`].
+                    self.given_back.entry(result).or_default();
                     for &input in &inputs {
                         // A literal holds nothing, and equal literals are one value here.
                         if !matches!(self.interner.values[input.index()], ValueKey::Const(_)) {
@@ -4697,14 +4705,19 @@ impl Run<'_> {
                     self.aliases_changed |= known.insert(element);
                 }
                 // A computed write or a spread into an object puts the other operands
-                // into the first.
+                // into the first. Any other construct also gives all its operands to other
+                // code right here, so it need not be known as a store later. A pattern that
+                // writes into an object, as `[b.item] = [p]`, is not lowered today and has no
+                // proof. Whoever lowers it has to put the value there.
                 if let Some((&first, rest)) = inputs.split_first()
                     && *reason != UnsupportedReason::Operator
                 {
-                    if own_only {
-                        self.hold(first, rest.iter().copied());
-                    } else {
+                    if computed {
                         self.put(state, at, first, rest.iter().copied());
+                    } else {
+                        self.hold(first, rest.iter().copied());
+                    }
+                    if !own_only {
                         self.attach(first, &WrittenFields::Any, rest);
                     }
                 }
@@ -4727,11 +4740,13 @@ impl Run<'_> {
                                 state.caught_unknown.insert(result);
                             }
                         }
+                        // The result may be an object of the caller. As a store into it, the
+                        // operands would be found in every read from one of those.
                         if *reason != UnsupportedReason::Operator {
-                            if own_only {
-                                self.hold(result, inputs.iter().copied());
-                            } else {
+                            if computed {
                                 self.put(state, at, result, inputs.iter().copied());
+                            } else {
+                                self.hold(result, inputs.iter().copied());
                             }
                         }
                         // The operands keep the full rule, but a primitive

@@ -828,6 +828,73 @@ fn by_id(setup: &str, read: &str, between: &str) -> String {
     lines.replace(&check, &format!("may(user, {read}.id);"))
 }
 
+/// Values that a pattern or a spread takes out of something else. The construct puts nothing
+/// into the parameters, although such a value may be one of them.
+const TAKEN_OUT: [&str; 9] = [
+    "const [x, y] = await current();",
+    "let [x] = await current();",
+    "const [, y] = await current();",
+    "const [x, ...r] = await current();",
+    "const [x, y] = [1, 2];",
+    "const [x, y] = current();",
+    "const [x] = await current(); const [y] = await current();",
+    "const b = await current(); const x = { ...b };",
+    "const b = await current(); const x = \"p\" in b;",
+];
+
+#[test]
+fn value_taken_out_of_something_else() {
+    let write =
+        |id: &str| format!("await run(\"UPDATE inv SET total = $1 WHERE id = $2\", [1, {id}]);");
+    for taken in TAKEN_OUT {
+        for (read, check, id) in [
+            ("const out = v.inv;", "await waitMay(user, out);", "out.id"),
+            (
+                "const out = v.inv;",
+                "await waitMay(user, out.id);",
+                "out.id",
+            ),
+            ("const out = v.inv;", "may(user, out); await 0;", "out.id"),
+            ("", "may(user, v.inv.id); await 0;", "v.inv.id"),
+        ] {
+            let write = write(id);
+            let lines = format!("{taken}\n{read}\n{check}\n{write}");
+            assert_eq!(state("src/a.ts", &lines), PROOF, "{lines}");
+            // Without the check, and with a check of another object, it is a finding.
+            for other in ["await 0;", "await waitMay(user, v.other);"] {
+                let lines = format!("{taken}\n{read}\n{other}\n{write}");
+                assert_eq!(state("src/a.ts", &lines), FINDING, "{lines}");
+            }
+        }
+    }
+}
+
+/// The value may be an object that other code has, and that code finds what is put into it.
+/// It can then change the row at the next wait, also if the row is checked in a holder.
+#[test]
+fn object_put_into_a_value_taken_out_of_something_else() {
+    for taken in [
+        "const s = current(); const [x] = s;\n",
+        "const s = current(); const [, ...x] = s;\n",
+        "const s = current(); const x = { ...s };\n",
+    ] {
+        let setup = format!("{LOADED}{taken}{BOX}");
+        proof(&setup, "box.o", "await 0;");
+        unknown(&format!("{setup}x.p = out;\n"), "box.o", "await 0;");
+        unknown(&setup, "box.o", "x.p = out; await 0;");
+        unknown(&setup, "box.o", "x.p = out; track(x);");
+    }
+    // The value is the row, or leads to it.
+    for taken in [
+        "const s = [out]; const [x] = s;\n",
+        "const s = [[out]]; const [t] = s; const [x] = t;\n",
+        "const s = current(); s.p = out; const [x] = s;\n",
+        "const [x] = out;\n",
+    ] {
+        unknown(&format!("{LOADED}{taken}{BOX}"), "box.o", "await 0;");
+    }
+}
+
 /// A later call that connects the given object with one of the caller changes nothing before
 /// it runs, also not from a path that has ended.
 #[test]
