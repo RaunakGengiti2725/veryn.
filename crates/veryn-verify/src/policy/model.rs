@@ -850,6 +850,11 @@ pub struct Policy {
     pub(super) implies: Vec<Implication>,
     pub(super) predicate: BTreeMap<String, PredicateInfo>,
     pub(super) loader: Vec<Loader>,
+    /// The author's document has a loader, whether or not [`Policy::loaders`] still
+    /// lists it. Not part of the version, so the policies of one language with and
+    /// without a dropped loader share a version. A reuse of results must not be keyed on
+    /// the version of a projected policy alone; the full policy's version differs.
+    pub(super) loader_declared: bool,
     pub(super) non_guard: Vec<NonGuard>,
     pub(super) sink: Vec<SqlSink>,
     pub(super) explicit: Vec<ExplicitSink>,
@@ -948,6 +953,14 @@ impl Policy {
     /// form is what [`Policy::version`] hashes.
     pub fn canonical_document(&self) -> String {
         super::digest::pretty_document(self)
+    }
+
+    /// Whether the policy file declares any loader. This stays true when the loader itself
+    /// binds nowhere: on a language that takes no loader, or behind a relative import that
+    /// does not name one module. A rule that needs a policy without loaders asks this, not
+    /// whether [`Policy::loaders`] is empty.
+    pub(crate) fn declares_loader(&self) -> bool {
+        self.loader_declared
     }
 
     /// Implications ordered for a single forward closure pass: a rule whose conclusion
