@@ -1930,6 +1930,17 @@ fn proof(result: &Evaluation) {
     assert!(item.path_witness.is_none());
 }
 
+/// A proof but for one thing: before the check that counts, the user was given to a guard
+/// with a context. That guard is an unknown call, so the check may be about a changed user.
+/// Both passes find what they find for the proof, and only the answer is taken away.
+fn proof_but_for_the_user(result: &Evaluation) {
+    unknown(result, UnknownCause::ContextUnsupported);
+    assert!(result.must_proved);
+    let dm = result.dm.as_ref().unwrap();
+    assert!(!dm.definitely_missing());
+    assert!(dm.taints.is_empty());
+}
+
 fn candidate(result: &Evaluation) -> &[veryn_core::evidence::WitnessStep] {
     assert_eq!(
         result.task.state,
@@ -2181,10 +2192,13 @@ fn dm_opaque_escapes_and_non_guards_distinguish_possible_mutation() {
                 assert!(result.dm.unwrap().taints.is_empty());
             }
             "change" => unknown(&result, UnknownCause::MayMutation),
-            "pure" | "again" | "unrelated" => {
+            "pure" | "unrelated" => {
                 proof(&result);
                 assert!(result.dm.unwrap().taints.is_empty());
             }
+            // The unknown call before the second check was given the user and the row. The twin
+            // is in `dm_result_is_kept_when_a_check_of_a_changed_object_takes_the_proof_away`.
+            "again" => proof_but_for_the_user(&result),
             "unsupported" => unknown(&result, UnknownCause::UnsupportedConstruct),
             _ => unknown(&result, UnknownCause::OpaqueCall),
         }
@@ -2493,8 +2507,8 @@ context = ["region"]
         if relevant {
             unknown(&result, UnknownCause::ContextUnsupported);
         } else {
-            // The admin check follows the conditional call, so a parameter proves too.
-            proof(&result);
+            // The admin check follows the conditional call, which was given the user.
+            proof_but_for_the_user(&result);
         }
     }
     let conditional = format!(
@@ -3035,9 +3049,41 @@ context=["region"]
             if used {
                 unknown(&result, UnknownCause::ContextUnsupported);
             } else {
-                proof(&result);
+                proof_but_for_the_user(&result);
             }
         }
+    }
+}
+
+/// A check of an object that may have been changed before it makes no proof. The answer
+/// still has the result of the search for an unchecked path, and it reports none.
+#[test]
+fn dm_result_is_kept_when_a_check_of_a_changed_object_takes_the_proof_away() {
+    type Change<'a> = &'a dyn Fn(&mut Body, LocalId, LocalId);
+    let changed: [(&str, Change<'_>); 3] = [
+        ("resource given", &|f, _, w| observe(f, "touch", &[w])),
+        ("user given", &|f, u, _| observe(f, "touch", &[u])),
+        ("resource written", &|f, u, w| f.write(w, "name", u)),
+    ];
+    for (name, change) in changed {
+        let before = program(|f, u, w| {
+            change(f, u, w);
+            f.guard("admin", &[u, w]);
+        });
+        let result = checked(&before, ADMIN, &descriptor(&before));
+        unknown(&result, UnknownCause::ContextUnsupported);
+        let dm = result.dm.as_ref().expect(name);
+        assert!(result.must_proved && !dm.definitely_missing(), "{name}");
+        assert!(dm.taints.is_empty(), "{name}");
+        // The same change after the write takes nothing away.
+        let after = {
+            let (mut f, u, w) = basic();
+            f.guard("admin", &[u, w]);
+            save_call(&mut f, w);
+            change(&mut f, u, w);
+            f.finish()
+        };
+        proof(&checked(&after, ADMIN, &descriptor(&after)));
     }
 }
 
@@ -3166,10 +3212,19 @@ fn dm_sql_key_requires_the_current_projection() {
         };
         let result = checked(&f, &format!("{ADMIN}{CALLS}{EQUAL}"), &sink);
         let req = &result.task.requirement;
+        // The price: these three write a field of the object before the check, so the check may
+        // be about a changed object. Both passes still find what they find for the proof, and such an
+        // answer names no resource.
+        if matches!(mode, "other field" | "reread" | "equal") {
+            unknown(&result, UnknownCause::ContextUnsupported);
+            assert!(result.must_proved, "{mode}");
+            assert!(req.resource.is_none(), "{mode}");
+            continue;
+        }
         assert!(req.candidates.contains(req.resource.as_ref().unwrap()));
         assert_eq!(
             req.candidates.contains("ws#0"),
-            matches!(mode, "unchanged" | "other field" | "reread"),
+            mode == "unchanged",
             "{mode}"
         );
         match mode {
@@ -3808,8 +3863,11 @@ fn dm_selected_dependency_tracks_the_used_result_and_context_precedence() {
                 save_call(&mut f, selected);
                 let f = f.finish();
                 let result = checked(&f, &text, &descriptor(&f));
+                // A guard with a context is an unknown call, and it was given the user before
+                // the check that proves. Without the context that check still counts.
                 assert_eq!(result.must_proved, mode.starts_with("proved"));
                 match mode {
+                    "proved unrelated" if context => proof_but_for_the_user(&result),
                     "used" | "proved" if context => {
                         unknown(&result, UnknownCause::ContextUnsupported)
                     }
@@ -3861,7 +3919,7 @@ fn dm_selected_context_principal_precedes_an_independent_must_proof() {
         assert!(result.must_proved);
         assert!(!result.dm.as_ref().unwrap().definitely_missing());
         if mode == "unrelated" {
-            proof(&result);
+            proof_but_for_the_user(&result);
         } else {
             unknown(&result, UnknownCause::ContextUnsupported);
         }

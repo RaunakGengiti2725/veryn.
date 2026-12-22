@@ -753,3 +753,72 @@ fn a_policy_without_the_keys_keeps_its_document() {
     assert!(!without.canonical_document().contains("owner"));
     assert_ne!(with.version(), without.version());
 }
+
+/// The handler changes something of the user, checks, and reads the caller's own rows. The
+/// check answers for a changed user, so it proves nothing. The rows are the caller's own
+/// if the id is still the one that the caller came with.
+#[test]
+fn a_change_before_a_guarded_read_leaves_only_the_owner_proof() {
+    let guard = "admin(request.user, request.user.id)";
+    let kept = last(POLICY, TS, &[guard, READ]);
+    assert_eq!(kept.state, PROOF);
+    assert!(!item(&kept).fact_origins.is_empty(), "a guard proof");
+    assert!(!item(&kept).assumptions.contains(&DeclaredRowOwner));
+
+    // The role is not the id. This is an owner proof and must not look like a kept check.
+    let role = "request.user.role = \"admin\"";
+    let owned = last(POLICY, TS, &[role, guard, READ]);
+    assert_owner_proof(&owned, "role written before the check");
+    assert!(item(&owned).fact_origins.is_empty(), "no check is named");
+
+    let read = read_with("id");
+    let again = "const id = request.user.id";
+    for steps in [
+        &["request.user.id = other", guard, READ][..],
+        &["if (request.flag) { request.user.id = other }", guard, READ],
+        &["mystery(request.user)", guard, READ],
+        &["if (request.flag) { mystery(request.user) }", guard, READ],
+        // The id is read again from the user that was given away.
+        &["mystery(request.user)", guard, again, &read],
+        &["mystery(request.user)", again, guard, &read],
+        &["cache.user = request.user", "refresh()", guard, READ],
+    ] {
+        let task = last(POLICY, TS, steps);
+        assert_ne!(
+            task.state,
+            PROOF,
+            "{steps:?}: {:?}",
+            item(&task).assumptions
+        );
+    }
+    // The owner is declared for reads only. The same check allows the UPDATE here, so
+    // without the change it is a guard proof.
+    let shared =
+        format!("{POLICY}[[implies]]\nfrom = \"Admin(p,r)\"\nto = \"Allowed(p,'update',r)\"\n");
+    let update =
+        r#"await query("UPDATE doc SET title = $1 WHERE user_id = $2", [other, request.user.id])"#;
+    assert_eq!(last(&shared, TS, &[guard, update]).state, PROOF);
+    let task = last(&shared, TS, &[role, guard, update]);
+    assert!(
+        matches!(task.state, TaskState::Unknown(_)),
+        "{:?}",
+        task.state
+    );
+}
+
+/// A known limit: an id that was saved before the user was given away is still the right one
+/// if it is a text. Nothing here says that it is. It may be an object, and then the call that
+/// got the user could change it too.
+#[test]
+fn an_id_saved_before_the_user_was_given_away_is_a_known_limit() {
+    let save = "const id = request.user.id";
+    let read = read_with("id");
+    let guard = "admin(request.user, id)";
+    assert_eq!(last(POLICY, TS, &[save, guard, &read]).state, PROOF);
+    let task = last(POLICY, TS, &[save, "mystery(request.user)", guard, &read]);
+    assert!(
+        matches!(task.state, TaskState::Unknown(_)),
+        "{:?}",
+        task.state
+    );
+}

@@ -183,12 +183,16 @@ fn run_policy(
         // Summaries of this file's own helpers. Imported helpers stay
         // opaque calls.
         let functions: Vec<_> = lowered.module.functions().iter().collect();
-        let summaries = crate::interproc::summary::summarize(
+        let mut summaries = crate::interproc::summary::summarize(
             &functions,
             &lowered.declared_async,
             policy,
             report.inputs.bounds.max_scc_iters,
         );
+        // An async function of TypeScript runs at the call, up to its first `await`. A generator
+        // does not, but its body is not lowered completely, so no write in it is followed.
+        summaries.set_starts_at_call(functions.iter().map(|f| f.key().clone()).collect());
+        summaries.set_imports_start_at_call();
         let text = snapshot
             .files()
             .get(path)

@@ -289,6 +289,7 @@ fn project_grammar(text: &str, grammar: Grammar) -> Result<Policy, PolicyError> 
         _ => None,
     };
     let loader_declared = !doc.loader.is_empty();
+    let row_tables = validate::row_tables(&doc.loader);
     let mut out = Document {
         entrypoint: doc.entrypoint,
         implies: doc.implies,
@@ -343,5 +344,6 @@ fn project_grammar(text: &str, grammar: Grammar) -> Result<Policy, PolicyError> 
     }
     let mut policy = validate::validate(out)?;
     policy.loader_declared = loader_declared;
+    policy.row_tables = row_tables;
     Ok(policy)
 }

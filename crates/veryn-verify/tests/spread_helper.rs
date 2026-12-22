@@ -239,7 +239,9 @@ fn spread_in_a_direct_guard_call() {
 /// The write of the helper goes to an element of the spread or to a moved argument.
 #[test]
 fn write_through_a_spread_is_not_missed() {
-    proves(MARK, &["mark(flag, doc);", CHECK, SHARE]);
+    // Before the check the row is changed too. After the write the same call costs nothing.
+    unknown(MARK, &["mark(flag, doc);", CHECK, SHARE]);
+    proves(MARK, &[CHECK, SHARE, "mark(flag, doc);"]);
     for change in [
         "mark(flag, doc);",
         "mark(...[], flag, doc);",

@@ -190,16 +190,26 @@ fn projection_tracks_writes_joins_and_clobbers() {
             &format!("const old = ws.id; {edit}; admin(user, ws.id); save(ws)"),
             "arg:0.id",
         );
-        assert_eq!(fresh.task.state, PROOF, "{edit}");
+        // Only a key that was certainly written is known at the check.
+        if edit == "ws.id = flag" {
+            assert_eq!(fresh.task.state, PROOF, "{edit}");
+        } else {
+            unknown(&fresh, Cause::ContextUnsupported);
+        }
         assert_ne!(
             fresh.task.requirement.resource.as_deref(),
             Some("ws#0.id@0")
         );
+        let late = run(&format!("admin(user, ws.id); save(ws); {edit}"), "arg:0.id");
+        assert_eq!(late.task.state, PROOF, "{edit}");
     }
-    let unrelated = run(
+    // Another field of the row is a change of the row too.
+    let checked_again = run(
         "admin(user, ws.id); ws.name = flag; admin(user, ws.id); save(ws)",
         "arg:0.id",
     );
+    unknown(&checked_again, Cause::ContextUnsupported);
+    let unrelated = run("admin(user, ws.id); save(ws); ws.name = flag", "arg:0.id");
     assert_eq!(
         unrelated.task.requirement.resource.as_deref(),
         Some("ws#0.id@0")
@@ -702,7 +712,7 @@ fn projected_aliases_invalidate_symmetrically_without_creating_proofs() {
                     let call = format!("admin(user,{guard});");
                     for (selection, reguard, expected) in [
                         ("flag ? ws : other", false, false),
-                        ("flag ? ws : other", true, true),
+                        ("flag ? ws : other", true, false),
                         ("other", false, true),
                     ] {
                         let again = if reguard { call.as_str() } else { "" };
@@ -735,6 +745,15 @@ fn projected_aliases_invalidate_symmetrically_without_creating_proofs() {
                                 effect.replace("obj", &format!("p.{path}"))
                             );
                             assert_eq!(run(&local, "arg:0").task.state, PROOF, "{local}");
+                            continue;
+                        }
+                        // Under a merged name the change may be one of the checked object, also
+                        // for the second check. Behind the write it costs nothing.
+                        if reguard {
+                            unknown(&result, Cause::ContextUnsupported);
+                            let late =
+                                format!("const p={selection}; {call} save({access}); {change}");
+                            assert_eq!(run(&late, role).task.state, PROOF, "{role} {late}");
                             continue;
                         }
                         assert_eq!(result.task.state == PROOF, expected, "{role} {code}");
@@ -797,7 +816,11 @@ fn changing_the_epoch_does_not_prove_that_a_saved_row_is_distinct() {
                 let code = format!("{prefix} save({guarded})");
                 assert_ne!(run(&code, "arg:0.id").task.state, PROOF, "{code}");
                 let fresh = format!("{prefix} {guard} save({guarded})");
-                assert_eq!(run(&fresh, "arg:0.id").task.state, PROOF, "{fresh}");
+                // The second check is about an object that may have been changed.
+                unknown(&run(&fresh, "arg:0.id"), Cause::ContextUnsupported);
+                let late =
+                    format!("const saved=ws.row; {guard} save({guarded}); {change} {effect}");
+                assert_eq!(run(&late, "arg:0.id").task.state, PROOF, "{late}");
             }
         }
     }

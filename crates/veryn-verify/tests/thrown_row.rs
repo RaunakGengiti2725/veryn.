@@ -5,6 +5,7 @@
 //! synthetic text.
 
 use veryn_core::{
+    evidence::UnknownCause,
     id::RepoPath,
     snapshot::{
         CapturedPath, PolicySource, ProjectEntry, ProjectSnapshot, SourceFile, project::route_for,
@@ -165,6 +166,25 @@ fn never(file: &str, helpers: &str, steps: &[&str]) {
     );
 }
 
+/// The promise is given away before the check, so other code may have changed the row that the
+/// check is about. That is Unknown whatever the helper throws. The harmless helper is a proof
+/// again if the promise is given away after the write.
+#[track_caller]
+fn given_before(steps: &[&str]) {
+    assert_eq!(steps[0], GIVE);
+    let context = TaskState::Unknown(vec![UnknownCause::ContextUnsupported]);
+    let later = [&steps[1..], &steps[..1]].concat();
+    for (file, helper, harmless) in [
+        ("src/a.ts", HELPER[0], "1"),
+        ("src/a.py", HELPER[1], "ValueError(\"no\")"),
+    ] {
+        never(file, &helper.replace("THROWN", "a"), steps);
+        let helper = helper.replace("THROWN", harmless);
+        assert_eq!(state(file, &helper, steps), context, "{file}: {steps:?}");
+        assert_eq!(state(file, &helper, &later), PROOF, "{file}: {later:?}");
+    }
+}
+
 /// The steps in both languages.
 #[track_caller]
 fn pairs(helpers: [&str; 2], steps: &[&str]) {
@@ -176,13 +196,13 @@ fn pairs(helpers: [&str; 2], steps: &[&str]) {
 #[test]
 fn promise_given_away_before_or_after_the_check() {
     pairs(HELPER, &[GUARD, GIVE, PAUSE, WRITE]);
-    pairs(HELPER, &[GIVE, GUARD, PAUSE, WRITE]);
+    given_before(&[GIVE, GUARD, PAUSE, WRITE]);
 }
 
 /// The awaited check pauses the handler itself.
 #[test]
 fn promise_given_away_and_an_awaited_check() {
-    pairs(HELPER, &[GIVE, LATER, WRITE]);
+    given_before(&[GIVE, LATER, WRITE]);
     pairs(HELPER, &[GUARD, GIVE, LATER, WRITE]);
 }
 
@@ -360,7 +380,7 @@ fn loaded_row_thrown() {
 }
 
 /// The loaded row is stored in an object of the caller, and the helper gets it from there. The
-/// twin gives the promise away after the write.
+/// twin gives the promise away after the write and checks the row by its own name.
 #[test]
 fn stored_row_thrown_through_the_object_that_holds_it() {
     let helper = HELPER[0].replace("THROWN", "a");
@@ -370,10 +390,18 @@ fn stored_row_thrown_through_the_object_that_holds_it() {
     let write = r#"query("UPDATE t SET x = $1 WHERE id = $2", [v, ws.account.id])"#;
     never("src/a.ts", &helper, &[load, guard, give, PAUSE, write]);
     never("src/a.ts", &helper, &[load, give, guard, PAUSE, write]);
-    assert_eq!(
-        state("src/a.ts", &helper, &[load, guard, PAUSE, write, give]),
-        PROOF
-    );
+    // A loaded row that is read back from the object of the caller has no proof, see
+    // docs/limits.md. By its own name it has one.
+    let context = TaskState::Unknown(vec![UnknownCause::ContextUnsupported]);
+    for read_back in [
+        &[load, guard, PAUSE, write, give][..],
+        &[load, guard, write, give],
+    ] {
+        assert_eq!(state("src/a.ts", &helper, read_back), context);
+    }
+    let write = r#"query("UPDATE t SET x = $1 WHERE id = $2", [v, row.id])"#;
+    let by_name = [load, "admin(u, row)", write, give];
+    assert_eq!(state("src/a.ts", &helper, &by_name), PROOF);
 }
 
 #[test]
@@ -499,13 +527,16 @@ fn proofs_that_have_to_stay() {
             // Nobody else gets the promise.
             &[GUARD, "view(ws)", WRITE][..],
             &[GUARD, "view(ws)", PAUSE, WRITE],
-            // The check stands after the last pause.
-            &[GIVE, GUARD, WRITE],
-            &[GIVE, PAUSE, GUARD, WRITE],
+            // It is given away after the write.
+            &[GUARD, WRITE, GIVE],
+            &[PAUSE, GUARD, WRITE, GIVE],
         ] {
             assert_eq!(state(file, &helper, steps), PROOF, "{file}: {steps:?}");
         }
     }
+    // Before the check it counts, also if the check stands after the last pause.
+    given_before(&[GIVE, GUARD, WRITE]);
+    given_before(&[GIVE, PAUSE, GUARD, WRITE]);
 }
 
 /// The exception of a synchronous helper goes to the handler, which ends there. Its result
@@ -537,7 +568,7 @@ fn result_of_a_synchronous_thrower_carries_nothing() {
 fn tsx_and_javascript_never_prove_it() {
     for file in ["src/a.tsx", "src/a.js"] {
         let helper = HELPER[0].replace("THROWN", "a");
-        assert_eq!(state(file, &helper, &[GIVE, GUARD, WRITE]), PROOF, "{file}");
+        assert_eq!(state(file, &helper, &[GUARD, WRITE, GIVE]), PROOF, "{file}");
         for steps in [
             &[GUARD, GIVE, PAUSE, WRITE][..],
             &[GIVE, GUARD, PAUSE, WRITE],

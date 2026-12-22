@@ -718,13 +718,15 @@ fn summary_caller_escaped_fact_helper_opaque_clobbers() {
         ),
     ];
     // Control: the same caller with an empty helper keeps the fact, so the
-    // cases above discriminate.
+    // TypeScript case above discriminates. In Python the row is given away before
+    // the check, which alone leaves no proof. Given away after the write, it does
+    // not matter.
     let controls = [
         ts!(
             "import {refresh} from './other';\nfunction helper() { }\nexport async function run(user, doc) { const o = {}; const d = {v: 1}; await requirePublisher(user, d); o.k = d; helper(); publish(d); }\n"
         ),
         py!(
-            "from docflow.other import leak\n\ndef helper():\n    pass\n\ndef run(user, doc):\n    leak(doc)\n    require_publisher(user, doc)\n    helper()\n    publish(doc)\n"
+            "from docflow.other import leak\n\ndef helper():\n    pass\n\ndef run(user, doc):\n    require_publisher(user, doc)\n    helper()\n    publish(doc)\n    leak(doc)\n"
         ),
     ];
     for control in &controls {
@@ -736,6 +738,11 @@ fn summary_caller_escaped_fact_helper_opaque_clobbers() {
             control.files[0].0
         );
     }
+    let leaked_before = py!(
+        "from docflow.other import leak\n\ndef helper():\n    pass\n\ndef run(user, doc):\n    leak(doc)\n    require_publisher(user, doc)\n    helper()\n    publish(doc)\n"
+    );
+    assert_summarized(&leaked_before, "helper");
+    assert_eq!(one(&leaked_before).class, Class::Unknown);
     // The same caller with an opaque call, in the helper and in place: only
     // that call takes the proof away.
     let opaque = [

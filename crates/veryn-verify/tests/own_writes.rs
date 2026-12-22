@@ -117,11 +117,15 @@ fn not_proved(helpers: &str, steps: &[&str]) {
     assert_ne!(state(helpers, steps), PROOF, "{helpers}{steps:#?}");
 }
 
-/// The change after the check is no proof, the same change before the check is one.
+/// The change between the check and the write is no proof. The same change before the check
+/// is Unknown and never a finding, because the check saw a changed object. After the write
+/// it is a proof.
 #[track_caller]
-fn before_is_the_twin(helpers: &str, first: &[&str], change: &str) {
-    not_proved(helpers, &[first, &[CHECK, change, WRITE]].concat());
-    proves(helpers, &[first, &[change, CHECK, WRITE]].concat());
+fn only_after_is_a_proof(helpers: &str, first: &[&str], change: &str) {
+    let before = [first, &[change, CHECK, WRITE]].concat();
+    let context = TaskState::Unknown(vec![UnknownCause::ContextUnsupported]);
+    assert_eq!(state(helpers, &before), context, "{helpers}{before:#?}");
+    after_is_the_twin(helpers, first, change);
 }
 
 /// The change after the check is no proof, the same change after the write is one.
@@ -140,9 +144,42 @@ fn after_is_the_twin_for(id: &str, helpers: &str, first: &[&str], change: &str) 
     proves(helpers, &[first, &[&check, &write, change]].concat());
 }
 
+/// The price of the rule that a check answers for the object as it is when the check runs:
+/// nothing changes the checked object, but what is stored, changed or given away before the
+/// check could be that object. This cause alone means that the program is a proof but for
+/// that.
+#[track_caller]
+fn priced(helpers: &str, steps: &[&str]) {
+    let context = TaskState::Unknown(vec![UnknownCause::ContextUnsupported]);
+    assert_eq!(state(helpers, steps), context, "{helpers}{steps:#?}");
+}
+
+/// The change after the check is no proof, and not only because of what `first` does before
+/// the check. The same change after the write is correct code, and it is [`priced`]. With
+/// `first` after the write as well, it is a proof.
+#[track_caller]
+fn first_is_priced_for(id: &str, helpers: &str, first: &[&str], change: &str) {
+    let check: &str = &CHECK.replace("request.owner.id", id);
+    let write: &str = &WRITE.replace("request.owner.id", id);
+    let context = TaskState::Unknown(vec![UnknownCause::ContextUnsupported]);
+    let harmful = [first, &[check, change, write]].concat();
+    let got = state(helpers, &harmful);
+    assert!(
+        got != PROOF && got != context,
+        "{got:?} {helpers}{harmful:#?}"
+    );
+    priced(helpers, &[first, &[check, write, change]].concat());
+    proves(helpers, &[&[check, write], first, &[change]].concat());
+}
+
+#[track_caller]
+fn first_is_priced(helpers: &str, first: &[&str], change: &str) {
+    first_is_priced_for("request.owner.id", helpers, first, change);
+}
+
 #[test]
 fn plain_change_through_another_name() {
-    before_is_the_twin("", &[ME], "me.id = 2;");
+    only_after_is_a_proof("", &[ME], "me.id = 2;");
 }
 
 #[test]
@@ -153,15 +190,15 @@ fn computed_change_through_another_name() {
 
 #[test]
 fn async_helper_changes_its_argument() {
-    before_is_the_twin(FIX, &[ME], "await fix(me);");
+    only_after_is_a_proof(FIX, &[ME], "await fix(me);");
     let nested = [FIX, "async function outer(r) { await fix(r); }\n"].concat();
-    before_is_the_twin(&nested, &[ME], "await outer(me);");
+    only_after_is_a_proof(&nested, &[ME], "await outer(me);");
 }
 
 #[test]
 fn helper_changes_an_object_it_got_itself() {
     let named = "function own() { const r = current(); r.id = 2; }\n";
-    before_is_the_twin(named, &[], "own();");
+    only_after_is_a_proof(named, &[], "own();");
     // The change before the check is Unknown for another reason, so the twin is after.
     let computed = "function own() { const r = current(); const k = get(2); r[k] = 2; }\n";
     after_is_the_twin(computed, &[], "own();");
@@ -170,7 +207,7 @@ fn helper_changes_an_object_it_got_itself() {
 #[test]
 fn helper_changes_a_nested_field() {
     let deep = "function setDeep(r) { r.owner.id = 2; }\n";
-    before_is_the_twin(deep, &[ME], "setDeep(me);");
+    only_after_is_a_proof(deep, &[ME], "setDeep(me);");
 }
 
 #[test]
@@ -181,9 +218,9 @@ fn helper_makes_a_computed_change() {
 
 #[test]
 fn helper_starts_a_change_and_does_not_wait() {
-    before_is_the_twin(&[FIX, START].concat(), &[ME], "start(me);");
+    only_after_is_a_proof(&[FIX, START].concat(), &[ME], "start(me);");
     // Without the step in between, the arguments of the write are read before the change.
-    before_is_the_twin(&[FIX_LATE, START].concat(), &[ME], "start(me); await 0;");
+    only_after_is_a_proof(&[FIX_LATE, START].concat(), &[ME], "start(me); await 0;");
 }
 
 /// The change lands while the check is awaited, after its arguments were read. One
@@ -195,7 +232,9 @@ fn late_change_falls_into_an_awaited_check() {
     proves(&late, &[ME, CHECK_LATER, WRITE, "start(me);"]);
     let reads =
         "async function look(r) { await 0; return r.id; }\nfunction start(r) { look(r); }\n";
-    proves(reads, &[ME, "start(me);", CHECK_LATER, WRITE]);
+    // Right code. Other code returned the object that the helper is given before the check.
+    priced(reads, &[ME, "start(me);", CHECK_LATER, WRITE]);
+    proves(reads, &[ME, CHECK_LATER, "start(me);", WRITE]);
     // The mark of one path has to survive the join with the other.
     let one_path = "if (reply) { start(me); }";
     not_proved(&late, &[ME, one_path, CHECK_LATER, WRITE]);
@@ -207,7 +246,8 @@ fn late_change_falls_into_an_awaited_check() {
 fn late_change_without_a_helper_in_between() {
     let started = "const p = fix(me);";
     not_proved(FIX_LATE, &[ME, started, CHECK, "await p;", WRITE]);
-    proves(FIX_LATE, &[ME, started, "await p;", CHECK, WRITE]);
+    // The check sees the object after its change.
+    priced(FIX_LATE, &[ME, started, "await p;", CHECK, WRITE]);
     not_proved(FIX_LATE, &[ME, "fix(me);", CHECK_LATER, WRITE]);
     proves(FIX_LATE, &[ME, CHECK_LATER, WRITE, "fix(me);"]);
 }
@@ -331,7 +371,7 @@ fn late_change_survives_a_caught_failure() {
 #[test]
 fn closure_that_is_only_called() {
     let change = "const change = () => { me.id = 2; };";
-    before_is_the_twin("", &[ME, change], "change();");
+    only_after_is_a_proof("", &[ME, change], "change();");
     after_is_the_twin("", &[ME, change], "change();");
 }
 
@@ -359,31 +399,33 @@ fn returned_closure_changes_what_it_captured() {
 /// An object made here is an object of the caller once it was stored there.
 #[test]
 fn own_object_that_was_stored_in_the_caller() {
-    before_is_the_twin("", &[KEY, OUT], "out[k] = 2;");
+    priced("", &[KEY, OUT, "out[k] = 2;", CHECK, WRITE]);
+    first_is_priced("", &[KEY, OUT], "out[k] = 2;");
 }
 
 /// Unknown code changes an object that the handler stored in the request.
 #[test]
 fn stored_object_that_is_given_away() {
     let row = "const row = await find(1); request.owner = row;";
-    after_is_the_twin("", &[row], "mystery(row);");
-    after_is_the_twin("", &[row], "row.change(2);");
-    after_is_the_twin("", &[OUT], "mystery(out);");
-    after_is_the_twin("", &[OUT], "mystery({ x: out });");
+    first_is_priced("", &[row], "mystery(row);");
+    first_is_priced("", &[row], "row.change(2);");
+    first_is_priced("", &[OUT], "mystery(out);");
+    first_is_priced("", &[OUT], "mystery({ x: out });");
     let pass = "function pass(o) { mystery(o); }\n";
-    after_is_the_twin(pass, &[OUT], "pass(out);");
+    first_is_priced(pass, &[OUT], "pass(out);");
     let one_path = "const out = { id: 1 }; if (reply) { request.owner = out; }";
-    after_is_the_twin("", &[one_path], "mystery(out);");
+    first_is_priced("", &[one_path], "mystery(out);");
 }
 
 /// Unknown code kept the object and changes it in a later call that is given nothing.
 #[test]
 fn stored_object_that_was_given_away_before_the_check() {
     let given_first = "const out = { id: 1 }; keep(out); request.owner = out;";
-    after_is_the_twin("", &[given_first], "changeKept();");
-    after_is_the_twin("", &[OUT, "keep(out);"], "changeKept();");
+    first_is_priced("", &[given_first], "changeKept();");
+    first_is_priced("", &[OUT, "keep(out);"], "changeKept();");
     not_proved("", &[OUT, "keepLate(out);", CHECK_LATER, WRITE]);
-    proves("", &[OUT, CHECK_LATER, WRITE, "keepLate(out);"]);
+    priced("", &[OUT, CHECK_LATER, WRITE, "keepLate(out);"]);
+    proves("", &[CHECK_LATER, WRITE, OUT, "keepLate(out);"]);
 }
 
 /// Storing an object also stores what it holds.
@@ -393,11 +435,13 @@ fn stored_object_holds_the_one_that_is_given_away() {
     let write = WRITE.replace("request.owner.id", "request.box.inner.id");
     let stored = "const out = { id: 1 }; const box = { inner: out }; request.box = box;";
     not_proved("", &[stored, check, "mystery(out);", &write]);
-    proves("", &[stored, check, &write, "mystery(out);"]);
+    priced("", &[stored, check, &write, "mystery(out);"]);
+    proves("", &[check, &write, stored, "mystery(out);"]);
     let given_first =
         "const out = { id: 1 }; keep(out); const box = { inner: out }; request.box = box;";
     not_proved("", &[given_first, check, "changeKept();", &write]);
-    proves("", &[given_first, check, &write, "changeKept();"]);
+    priced("", &[given_first, check, &write, "changeKept();"]);
+    proves("", &[check, &write, given_first, "changeKept();"]);
 }
 
 #[test]
@@ -432,14 +476,14 @@ fn unsupported_change_stays_unknown() {
 fn object_stored_in_another_place_of_the_caller() {
     let find = "const row = await find(1);";
     let give = "mystery(row);";
-    after_is_the_twin_for("reply.owner.id", "", &[find, "reply.owner = row;"], give);
+    first_is_priced_for("reply.owner.id", "", &[find, "reply.owner = row;"], give);
     let part = "request.locals.owner = row;";
-    after_is_the_twin_for("request.locals.owner.id", "", &[find, part], give);
+    first_is_priced_for("request.locals.owner.id", "", &[find, part], give);
     let list = "request.owners = [row];";
-    after_is_the_twin_for("request.owners[0].id", "", &[find, list], give);
+    first_is_priced_for("request.owners[0].id", "", &[find, list], give);
     let loaded = "const row = await loadRow(1); request.owner = row;";
-    after_is_the_twin("", &[loaded], give);
-    after_is_the_twin("", &[OUT], "mystery(() => { out.id = 2; });");
+    first_is_priced("", &[loaded], give);
+    first_is_priced("", &[OUT], "mystery(() => { out.id = 2; });");
 }
 
 /// What is put into a stored object is stored too, in whatever order.
@@ -448,35 +492,35 @@ fn object_stored_in_a_stored_object() {
     let id = "request.box.inner.id";
     let made = "const out = { id: 1 }; const box = { inner: 0 };";
     let stored = "request.box = box; box.inner = out;";
-    after_is_the_twin_for(id, "", &[made, stored], "mystery(out);");
-    after_is_the_twin_for(id, "", &[KEY, made, stored], "out[k] = 2;");
+    first_is_priced_for(id, "", &[made, stored], "mystery(out);");
+    first_is_priced_for(id, "", &[KEY, made, stored], "out[k] = 2;");
     let given = "keep(box); box.inner = out; request.box = box;";
-    after_is_the_twin_for(id, "", &[made, given], "changeKept();");
+    first_is_priced_for(id, "", &[made, given], "changeKept();");
     let part = "const out = { id: 1 }; const locals = request.locals; locals.owner = out;";
-    after_is_the_twin_for("request.locals.owner.id", "", &[part], "mystery(out);");
+    first_is_priced_for("request.locals.owner.id", "", &[part], "mystery(out);");
 }
 
 #[test]
 fn object_stored_or_given_on_one_path() {
     let made = "const out = { id: 1 };";
     let given = "if (reply) { keep(out); }";
-    after_is_the_twin("", &[made, given, "request.owner = out;"], "changeKept();");
+    first_is_priced("", &[made, given, "request.owner = out;"], "changeKept();");
     let two = "let out = { id: 5 }; if (reply) { out = { id: 1 }; } request.owner = out;";
-    after_is_the_twin("", &[two], "mystery(out);");
+    first_is_priced("", &[two], "mystery(out);");
     let names = "const a = { id: 1 }; const b = reply ? a : { id: 3 }; request.owner = a;";
-    after_is_the_twin("", &[names], "mystery(b);");
+    first_is_priced("", &[names], "mystery(b);");
 }
 
 #[test]
 fn object_stored_or_given_in_a_failed_block() {
     let made = "const out = { id: 1 };";
     let stored = "try { request.owner = out; fails(); } catch (e) { }";
-    after_is_the_twin("", &[made, stored], "mystery(out);");
-    after_is_the_twin("", &[KEY, made, stored], "out[k] = 2;");
+    first_is_priced("", &[made, stored], "mystery(out);");
+    first_is_priced("", &[KEY, made, stored], "out[k] = 2;");
     let given = "try { keep(out); fails(); } catch (e) { }";
-    after_is_the_twin("", &[made, given, "request.owner = out;"], "changeKept();");
+    first_is_priced("", &[made, given, "request.owner = out;"], "changeKept();");
     let handler = "try { fails(); } catch (e) { request.owner = out; }";
-    after_is_the_twin("", &[made, handler], "mystery(out);");
+    first_is_priced("", &[made, handler], "mystery(out);");
 }
 
 /// Code that gets an object also gets what is read out of it.
@@ -484,33 +528,33 @@ fn object_stored_or_given_in_a_failed_block() {
 fn part_is_stored_and_the_whole_is_given() {
     let row = "const row = await find(1);";
     let part = "request.owner = row.owner;";
-    after_is_the_twin("", &[row, part], "touch(row);");
-    after_is_the_twin("", &[row, "keep(row);", part], "changeKept();");
+    first_is_priced("", &[row, part], "touch(row);");
+    first_is_priced("", &[row, "keep(row);", part], "changeKept();");
     let own = "const row = { owner: { id: 1 } };";
-    after_is_the_twin("", &[own, part], "touch(row);");
+    first_is_priced("", &[own, part], "touch(row);");
 }
 
 /// Two fields of a row can be one object, and a part can lead back to the row.
 #[test]
 fn whole_is_stored_and_a_part_is_given() {
     let stored = "const row = await find(1); request.owner = row;";
-    after_is_the_twin("", &[stored], "mystery(row.team);");
-    after_is_the_twin_for("request.owner.team.id", "", &[stored], "mystery(row.lead);");
+    first_is_priced("", &[stored], "mystery(row.team);");
+    first_is_priced_for("request.owner.team.id", "", &[stored], "mystery(row.lead);");
 }
 
 #[test]
 fn helper_returns_the_object_it_was_given() {
     let same = "function same(o) { return o; }\n";
     let made = "const out = { id: 1 };";
-    after_is_the_twin(same, &[made, "request.owner = same(out);"], "mystery(out);");
-    after_is_the_twin(same, &[OUT], "mystery(same(out));");
+    first_is_priced(same, &[made, "request.owner = same(out);"], "mystery(out);");
+    first_is_priced(same, &[OUT], "mystery(same(out));");
 }
 
 #[test]
 fn helper_stores_one_argument_in_another() {
     let put = "function put(r, o) { r.owner = o; }\n";
     let made = "const out = { id: 1 };";
-    after_is_the_twin(put, &[made, "put(request, out);"], "mystery(out);");
+    first_is_priced(put, &[made, "put(request, out);"], "mystery(out);");
 }
 
 #[test]
@@ -527,7 +571,14 @@ fn constructor_changes_its_argument() {
 #[test]
 fn constructor_that_only_fills_its_object_costs_nothing() {
     let class = "class Repo { constructor(r) { this.id = r; } }\n";
-    proves(class, &[ME, CHECK, "new Repo(me);", WRITE]);
+    // Other code returned `me`, and a constructor counts as code that may change it.
+    priced(class, &[ME, CHECK, "new Repo(me);", WRITE]);
+    proves(class, &[ME, CHECK, WRITE, "new Repo(me);"]);
+    proves(class, &[ME, CHECK, "new Repo(5);", WRITE]);
+    proves(
+        class,
+        &["const q = { a: 1 };", CHECK, "new Repo(q);", WRITE],
+    );
     proves("", &[ME, CHECK, "new Map();", WRITE]);
 }
 
@@ -536,8 +587,8 @@ fn constructor_that_only_fills_its_object_costs_nothing() {
 fn object_stored_in_the_result_of_an_unknown_call() {
     let made = "const out = { id: 1 };";
     let id = "request.owner.inner.id";
-    after_is_the_twin_for(id, "", &[made, ME, "me.inner = out;"], "mystery(out);");
-    after_is_the_twin("", &[OUT, ME, "me.inner = out;"], "changeKept();");
+    first_is_priced_for(id, "", &[made, ME, "me.inner = out;"], "mystery(out);");
+    first_is_priced("", &[OUT, ME, "me.inner = out;"], "changeKept();");
 }
 
 /// A helper starts a late change of an object that is stored only after the call.
@@ -546,20 +597,21 @@ fn late_change_of_an_object_that_is_stored_afterwards() {
     let made = "const out = { id: 1 };";
     let stored = "request.owner = out;";
     not_proved(FIX_LATE, &[made, "fix(out);", stored, CHECK_LATER, WRITE]);
-    proves(FIX_LATE, &[made, stored, CHECK_LATER, WRITE, "fix(out);"]);
+    priced(FIX_LATE, &[made, stored, CHECK_LATER, WRITE, "fix(out);"]);
+    proves(FIX_LATE, &[CHECK_LATER, WRITE, made, stored, "fix(out);"]);
 }
 
 #[test]
 fn another_object_given_away_costs_nothing() {
     let stored = "const row = await find(1); request.owner = row; const o = { id: 5 };";
     not_proved("", &[stored, CHECK, "mystery(o);", WRITE]);
-    proves(
-        "",
-        &[KEY, OUT, "const o = { id: 5 };", CHECK, "o[k] = 2;", WRITE],
-    );
+    let own = [KEY, "const o = { id: 5 };", CHECK, "o[k] = 2;", WRITE];
+    priced("", &[&[OUT], &own[..]].concat());
+    proves("", &[&own[..], &[OUT]].concat());
 }
 
 /// To fill in a loaded row is ordinary code. The row is the only object that gets the value.
+/// An undeclared load may have returned the checked object, so there it is [`priced`].
 #[test]
 fn value_stored_only_in_a_loaded_row_costs_nothing() {
     let row = "const row = await find(1);";
@@ -568,8 +620,18 @@ fn value_stored_only_in_a_loaded_row_costs_nothing() {
         "row.tags = { a: 1 };",
         "const tags = { a: 1 }; row.meta.tags = tags;",
     ] {
-        proves("", &[row, fill, CHECK, "mystery(1);", WRITE]);
-        proves("", &[row, fill, CHECK, "mystery(row);", WRITE]);
+        priced("", &[row, fill, CHECK, "mystery(1);", WRITE]);
+        priced("", &[row, fill, CHECK, "mystery(row);", WRITE]);
+        proves("", &[row, CHECK, WRITE, fill, "mystery(row);"]);
+        let declared = "const row = await loadRow(1);";
+        proves("", &[declared, fill, CHECK, "mystery(1);", WRITE]);
+        let given = [declared, fill, CHECK, "mystery(row);", WRITE];
+        if fill.contains("get(2)") {
+            // The row now holds what other code returned.
+            priced("", &given);
+        } else {
+            proves("", &given);
+        }
     }
 }
 
@@ -584,14 +646,17 @@ fn row_loaded_with_a_key_of_the_object_that_got_it() {
         "const row = await find(me);",
         "const row = await find(1);",
     ] {
-        after_is_the_twin_for(id, "", &[ME, load, stored], "mystery(row);");
-        after_is_the_twin_for(id, "", &[ME, load, "keep(row);", stored], "changeKept();");
+        first_is_priced_for(id, "", &[ME, load, stored], "mystery(row);");
+        first_is_priced_for(id, "", &[ME, load, "keep(row);", stored], "changeKept();");
     }
     let load = "const row = await find(me.id); const other = await find(2);";
-    after_is_the_twin_for(id, "", &[ME, load, stored], "mystery(reply ? me : row);");
+    first_is_priced_for(id, "", &[ME, load, stored], "mystery(reply ? me : row);");
     let check = CHECK.replace("request.owner.id", id);
     let write = WRITE.replace("request.owner.id", id);
-    proves("", &[ME, load, stored, &check, "mystery(other);", &write]);
+    priced("", &[ME, load, stored, &check, "mystery(other);", &write]);
+    // Both rows come from a declared loader, and the store comes after the write.
+    let load = load.replace("find(", "loadRow(");
+    proves("", &[ME, &load, &check, "mystery(other);", &write, stored]);
 }
 
 /// A part of the object that got the value may be the value, and a value that is one of two
@@ -605,17 +670,19 @@ fn only_the_whole_holder_is_no_gift() {
         "mystery(reply ? out : me);",
         "mystery([me, out]);",
     ] {
-        after_is_the_twin_for(id, "", &first, change);
+        first_is_priced_for(id, "", &first, change);
     }
     // Nothing was ever stored under this field.
     let check = CHECK.replace("request.owner.id", id);
     let write = WRITE.replace("request.owner.id", id);
+    let given = "mystery(me.name);";
+    priced("", &[&first[..], &[&check, given, &write]].concat());
     proves(
         "",
-        &[&first[..], &[&check, "mystery(me.name);", &write]].concat(),
+        &[&[ME, &check, &write, first[0], first[2]], &[given][..]].concat(),
     );
     let back = [&first[..], &["out.parent = me;"]].concat();
-    after_is_the_twin_for(id, "", &back, "mystery(out);");
+    first_is_priced_for(id, "", &back, "mystery(out);");
 }
 
 #[test]
@@ -651,7 +718,7 @@ fn helper_changes_a_stored_object_after_a_wait() {
 #[test]
 fn helper_stores_the_object_that_it_returns() {
     let make = "function make(q) { const a = { id: 1 }; q.owner = a; return { inner: a }; }\n";
-    after_is_the_twin(make, &["const m = make(request);"], "mystery(m.inner);");
+    first_is_priced(make, &["const m = make(request);"], "mystery(m.inner);");
 }
 
 /// Reading a global name, `this` or the class of an object writes nothing.
@@ -690,7 +757,7 @@ fn holder_changes_its_name_in_a_loop() {
         "let h = me; let i = 0;",
         "while (i < 2) { h.inner = out; h = out; i = i + 1; }",
     ];
-    after_is_the_twin_for(id, "", &first, "mystery(h);");
+    first_is_priced_for(id, "", &first, "mystery(h);");
 }
 
 /// One call in a loop returns two objects. Both hold the value, and one is given away.
@@ -701,7 +768,7 @@ fn loop_makes_two_holders() {
         "const out = { id: 1 }; let m = null; let i = 1;",
         "do { m = nth(i); m.inner = out; i = i + 1; } while (i < 3);",
     ];
-    after_is_the_twin_for(id, "", &first, "mystery(m);");
+    first_is_priced_for(id, "", &first, "mystery(m);");
     // Two names for a part of a row, but each pass has its own row, or its own part.
     let id = "request.owner.box.id";
     for (made, again, part) in [
@@ -712,7 +779,12 @@ fn loop_makes_two_holders() {
         let pass = format!(
             "do {{ {again} const a = {part}; const h = await a; g = await a; h.box = out; i = i + 1; }} while (i < 3);"
         );
-        after_is_the_twin_for(id, "", &[start, made, &pass], "mystery(g);");
+        let first = [start, made, &pass];
+        if made.is_empty() {
+            after_is_the_twin_for(id, "", &first, "mystery(g);");
+        } else {
+            first_is_priced_for(id, "", &first, "mystery(g);");
+        }
     }
 }
 
@@ -722,7 +794,7 @@ fn helper_copies_the_value_to_another_field() {
     let id = "request.owner.inner.id";
     let copy = "function copy(r) { r.other = r.inner; }\n";
     let first = ["const out = { id: 1 };", ME, "me.inner = out; copy(me);"];
-    after_is_the_twin_for(id, copy, &first, "mystery(me.other);");
+    first_is_priced_for(id, copy, &first, "mystery(me.other);");
 }
 
 /// A constructor, an async helper, a closure and a helper that finds the holder itself store
@@ -733,18 +805,18 @@ fn own_code_stores_an_object_that_is_given_away() {
     let made = "const out = { id: 1 };";
     let child = "class Child { constructor(p) { this.id = 1; p.inner = this; } }\n";
     let first = [ME, "const c = new Child(me);"];
-    after_is_the_twin_for(id, child, &first, "mystery(c);");
+    first_is_priced_for(id, child, &first, "mystery(c);");
     let find = "function link(a) { current().inner = a; }\n";
-    after_is_the_twin_for(id, find, &[made, "link(out);"], "mystery(out);");
+    first_is_priced_for(id, find, &[made, "link(out);"], "mystery(out);");
     let wait = "async function link(q, a) { q.inner = a; }\n";
-    after_is_the_twin_for(
+    first_is_priced_for(
         id,
         wait,
         &[made, ME, "await link(me, out);"],
         "mystery(out);",
     );
     let closure = "const link = (a) => { me.inner = a; }; link(out);";
-    after_is_the_twin_for(id, "", &[made, ME, closure], "mystery(out);");
+    first_is_priced_for(id, "", &[made, ME, closure], "mystery(out);");
 }
 
 /// The helper puts the object into one of the handler, which is stored afterwards.
@@ -755,7 +827,7 @@ fn own_code_stores_an_object_in_one_that_is_stored_later() {
         "const out = { id: 1 }; const box = { id: 5 };",
         "await link(box, out); request.box = box;",
     ];
-    after_is_the_twin_for("request.box.inner.id", wait, &first, "mystery(out);");
+    first_is_priced_for("request.box.inner.id", wait, &first, "mystery(out);");
 }
 
 /// A helper that sets a constant stores no object.
@@ -763,8 +835,10 @@ fn own_code_stores_an_object_in_one_that_is_stored_later() {
 fn own_code_that_stores_a_constant_costs_nothing() {
     let row = "const row = await find(1);";
     let stamp = "async function stamp(r) { r.seen = 2; }\n";
-    let first = [row, "await stamp(row);", CHECK, "mystery(row);", WRITE];
-    proves(stamp, &first);
+    let rest = ["await stamp(row);", CHECK, "mystery(row);", WRITE];
+    priced(stamp, &[&[row], &rest[..]].concat());
+    let declared = "const row = await loadRow(1);";
+    proves(stamp, &[&[declared], &rest[..]].concat());
 }
 
 /// A constant is not another object that could be the one that was stored.
@@ -775,7 +849,10 @@ fn part_or_constant_is_no_gift() {
         "mystery(row.name ?? \"x\");",
         "mystery(reply ? row : null);",
     ] {
-        proves("", &[row, CHECK, given, WRITE]);
+        priced("", &[row, CHECK, given, WRITE]);
+        let declared = "const row = await loadRow(1);";
+        proves("", &[declared, CHECK, given, WRITE]);
+        proves("", &[declared, CHECK, WRITE, "row.label = get(2);", given]);
     }
 }
 
@@ -846,14 +923,17 @@ fn one_element_of_a_spread_is_stored_in_another() {
             let first = [user, made, ME, &call, check];
             let change = "mystery(out);";
             not_proved(&helpers, &[&first[..], &[change, &write]].concat());
-            proves(&helpers, &[&first[..], &[&write, change]].concat());
+            priced(&helpers, &[&first[..], &[&write, change]].concat());
+            let late = [user, made, ME, check, &write, &call, change];
+            proves(&helpers, &late);
         }
     }
 }
 
 /// The price of the rule for a spread argument. The change comes after the write, so the
 /// code is correct. A function that is called with a spread is judged like unknown code,
-/// which could replace `request.user` before the check. Without a spread it is a proof.
+/// which could replace `request.user` before the check. Without a spread only the store
+/// before the check is [`priced`]. After the write each call is a proof.
 #[test]
 fn spread_before_the_check_is_unknown_if_the_user_is_read_later() {
     let id = "request.owner.inner.id";
@@ -861,7 +941,7 @@ fn spread_before_the_check_is_unknown_if_the_user_is_read_later() {
     let write = WRITE.replace("request.owner.id", id);
     let link = "function link(q, a) { q.inner = a; }\n";
     let class = "class Link { constructor(q, a) { q.inner = a; } }\n";
-    for (helpers, call, proof) in [
+    for (helpers, call, plain) in [
         (link, "link(me, out);", true),
         (class, "new Link(me, out);", true),
         (link, "link(...[me, out]);", false),
@@ -871,11 +951,13 @@ fn spread_before_the_check_is_unknown_if_the_user_is_read_later() {
     ] {
         let made = "const out = { id: 1 };";
         let steps = [made, ME, call, &check, &write, "mystery(out);"];
-        let expected = if proof {
-            PROOF
+        let cause = if plain {
+            UnknownCause::ContextUnsupported
         } else {
-            TaskState::Unknown(vec![UnknownCause::OpaqueCall])
+            UnknownCause::OpaqueCall
         };
+        let expected = TaskState::Unknown(vec![cause]);
         assert_eq!(state(helpers, &steps), expected, "{call}");
+        proves(helpers, &[made, ME, &check, &write, call, "mystery(out);"]);
     }
 }

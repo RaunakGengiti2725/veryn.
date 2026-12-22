@@ -1,6 +1,8 @@
 //! Inert shared-route probes for lexical bindings across loop iterations.
 use veryn_core::{
-    evidence::UnknownCause::{InterproceduralNotSupported, OpaqueCall, UnsupportedConstruct},
+    evidence::UnknownCause::{
+        ContextUnsupported, InterproceduralNotSupported, OpaqueCall, UnsupportedConstruct,
+    },
     id::RepoPath,
     ir::{Instr, Operand, Terminator},
     snapshot::{FileEntry, Language, PolicySource, Snapshot},
@@ -165,8 +167,14 @@ fn loop_const_fact_does_not_cross_trips() {
 #[test]
 fn loop_const_guarded_each_trip_proves() {
     check(
-        "for (const c of cs) {const t = load(c); requirePublisher(user, t); publish(t);}",
+        "for (const c of cs) {const t = c.id; requirePublisher(user, t); publish(t);}",
         PROOF,
+        committed,
+    );
+    // The policy declares no loader, so `load` may return an object that was changed.
+    check(
+        "for (const c of cs) {const t = load(c); requirePublisher(user, t); publish(t);}",
+        TaskState::Unknown(vec![ContextUnsupported]),
         committed,
     );
 }
