@@ -6,10 +6,11 @@ use std::{
     collections::{BTreeMap, BTreeSet},
 };
 
-type Rank = (Color, u64, Reverse<usize>);
+type Rank = (u8, u64, Reverse<usize>, Reverse<usize>, bool);
 pub(super) type Block<'a> = [Vec<&'a Card<'a>>; 3];
 
 pub(super) struct Layout<'a> {
+    untouched: BTreeSet<&'a str>,
     group: BTreeMap<&'a str, usize>,
     incoming: BTreeMap<&'a str, BTreeSet<&'a str>>,
 }
@@ -43,15 +44,38 @@ impl<'a> Layout<'a> {
                 }
             }
         }
-        Self { group, incoming }
+        let untouched = array(&graph["nodes"])
+            .iter()
+            .filter(|n| n["change"] == "none")
+            .filter_map(|n| n["id"].as_str())
+            .collect();
+        Self {
+            group,
+            incoming,
+            untouched,
+        }
     }
 
     fn rank(&self, card: &Card<'_>) -> Rank {
-        let fan_in = id(card)
-            .and_then(|key| self.incoming.get(key))
-            .map_or(0, BTreeSet::len);
+        let incoming = id(card).and_then(|key| self.incoming.get(key));
+        let fan_in = incoming.map_or(0, BTreeSet::len);
+        let unchanged = incoming.map_or(0, |files| files.intersection(&self.untouched).count());
         let hop = card.node.and_then(|n| n["hop"].as_u64()).unwrap_or(0);
-        (card.tone, hop, Reverse(fan_in))
+        // Unavailable importer coverage does not by itself indicate a regression.
+        let incomplete = card.node.is_some_and(|n| n["importers_state"] != "read");
+        let priority = match card.tone {
+            Color::Red => 0,
+            Color::Amber => 1,
+            Color::Gray if !incomplete => 2,
+            _ => 3,
+        };
+        (
+            priority,
+            hop,
+            Reverse(fan_in),
+            Reverse(unchanged),
+            incomplete,
+        )
     }
 
     fn group(&self, c: &Card<'_>) -> usize {

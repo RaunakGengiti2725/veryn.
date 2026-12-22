@@ -9,7 +9,7 @@ use std::{
 
 const LIMIT: usize = 6;
 const LANES: [&str; 3] = [
-    "Entrypoints &amp; Callers",
+    "Importers",
     "Changed Modules &amp; Guards",
     "Downstream Impact &amp; Sinks",
 ];
@@ -39,6 +39,33 @@ fn array(value: &Value) -> &[Value] {
 fn number(v: &Value) -> String {
     v.as_u64()
         .map_or_else(|| "not recorded".into(), |n| n.to_string())
+}
+
+// A past edge alone cannot establish that the importer still refers to the
+// deleted file. Require an unresolved import at the same unchanged location.
+fn deleted_dependencies(graph: &Value) -> BTreeSet<&str> {
+    let deleted: BTreeSet<_> = array(&graph["nodes"])
+        .iter()
+        .filter(|n| n["change"] == "deleted")
+        .filter_map(|n| n["id"].as_str())
+        .collect();
+    let unresolved: BTreeSet<_> = array(&graph["unknown"])
+        .iter()
+        .filter(|g| g["side"] == "head" && g["reason"] == "unresolved_import")
+        .filter_map(|g| Some((g["path"].as_str()?, g["line"].as_u64()?)))
+        .collect();
+    array(&graph["edges"])
+        .iter()
+        .filter(|edge| edge["kind"] == "import" && edge["side"] == "base")
+        .filter_map(|edge| {
+            let from = edge["from"].as_str()?;
+            let line = edge["line"].as_u64()?;
+            (line > 0
+                && deleted.contains(edge["to"].as_str()?)
+                && unresolved.contains(&(from, line)))
+            .then_some(from)
+        })
+        .collect()
 }
 
 fn file_card<'a>(i: usize, n: &'a Value, unknown: bool) -> Result<(usize, Card<'a>), String> {
@@ -288,7 +315,7 @@ fn overflow(out: &mut String, cards: &[Card<'_>], lane: usize) {
     if cards.is_empty() {
         return;
     }
-    let noun = ["untouched callers", "changed files", "impacts"][lane];
+    let noun = ["untouched importers", "changed files", "impacts"][lane];
     let worst = worst_color(cards.iter().map(|c| c.tone));
     write!(
         out,
@@ -365,15 +392,34 @@ fn paths(
         let (y1, y2) = (r * 118 + 57, s * 118 + 61);
         let (class, label) = edge_label(edge);
         let mid = (y1 + y2) / 2;
-        let caption = if a != b && class == "import" && labels.insert(mid) {
-            format!(
-                r#"<text x="325" y="{}" text-anchor="middle">imports</text>"#,
-                mid - 6
-            )
+        let label_x = if a == b { x - 10 } else { 325 };
+        let caption = if class == "import" && labels.insert((label_x, mid)) {
+            if a == b {
+                format!(
+                    r#"<text transform="translate({label_x} {mid}) rotate(-90)" text-anchor="middle">imports</text>"#
+                )
+            } else {
+                format!(
+                    r#"<text x="{label_x}" y="{}" text-anchor="middle">imports</text>"#,
+                    mid - 6
+                )
+            }
         } else {
             String::new()
         };
-        write!(out,r#"<g class="{class}" role="button" tabindex="0" data-open="n{i}" data-peer="n{j}" data-side="{side}" aria-label="{label}"><title>{label}</title><path d="M{x1} {y1} C{c1} {y1} {c2} {y2} {x2} {y2}"/><circle cx="{x2}" cy="{y2}" r="3"/>{caption}</g>"#).unwrap();
+        let marker = match class {
+            "import" => {
+                let tail = if c2 < x2 { x2 - 10 } else { x2 + 10 };
+                format!(
+                    r#"<polygon class="arrow" points="{x2},{y2} {tail},{} {tail},{}"/>"#,
+                    y2 - 5,
+                    y2 + 5
+                )
+            }
+            "passage" => format!(r#"<circle cx="{x2}" cy="{y2}" r="3"/>"#),
+            _ => String::new(),
+        };
+        write!(out,r#"<g class="{class}" role="button" tabindex="0" data-open="n{i}" data-peer="n{j}" data-side="{side}" aria-label="{label}"><title>{label}</title><path d="M{x1} {y1} C{c1} {y1} {c2} {y2} {x2} {y2}"/>{marker}{caption}</g>"#).unwrap();
     }
     out.push_str("</svg>");
 }
@@ -520,10 +566,10 @@ fn badges(out: &mut String, evidence: &super::Assessment) {
     for p in evidence.pills.iter().chain(evidence.rollout.iter()) {
         let name = match p.key {
             "blast_radius" => "Blast Radius",
-            "auth_policy" => "Auth Policy",
-            "boundary_links" => "Boundary Links",
+            "auth_policy" => "Auth Policy · Experimental",
+            "boundary_links" => "Boundary Links · Experimental",
             "coverage" => "Coverage / Unknowns",
-            _ => "Rollout Skew",
+            _ => "Rollout Skew · Experimental",
         };
         write!(
             out,
@@ -538,6 +584,85 @@ fn badges(out: &mut String, evidence: &super::Assessment) {
         out.push_str("</div>");
     }
     out.push_str("</dl>");
+}
+
+fn unknowns(out: &mut String, doc: &Value, coverage: &str) {
+    let graph = &doc["graph"];
+    let mut details = String::new();
+    let entries = array(&graph["unknown"]);
+    let mut listed = entries.len() as u64;
+    for entry in entries {
+        write!(
+            details,
+            "<p><code>{}:{}</code> · {} · {}</p>",
+            text(&entry["path"]),
+            number(&entry["line"]),
+            text(&entry["side"]),
+            text(&entry["reason"])
+        )
+        .unwrap();
+    }
+    for (side, version) in [("base", "Before"), ("head", "After")] {
+        for (key, group, label) in [
+            ("http", "route", "HTTP route"),
+            ("http", "client", "HTTP client"),
+            ("rpc", "rpc_server", "RPC server"),
+            ("rpc", "rpc_client", "RPC client"),
+            ("rpc", "producer", "Producer"),
+            ("rpc", "consumer", "Consumer"),
+        ] {
+            for item in array(&doc[key][side][group])
+                .iter()
+                .filter(|row| row["status"] != "static")
+            {
+                let cause = item["cause"]
+                    .as_str()
+                    .or_else(|| item["status"].as_str())
+                    .unwrap_or("Unknown");
+                write!(
+                    details,
+                    "<p>{version} · {label} · <code>{}</code> · {}</p>",
+                    text(&item["at"]),
+                    esc(cause)
+                )
+                .unwrap();
+                listed += 1;
+            }
+        }
+    }
+    let reported = doc["unknown"].as_u64();
+    let total = reported.unwrap_or_default().max(listed);
+    let title = if reported.is_none() && listed == 0 {
+        "Count not recorded".into()
+    } else {
+        format!("{total} unresolved entries")
+    };
+    write!(
+        out,
+        r#"<details class="index unknowns"><summary>Unknowns · {title}</summary><p>{}</p>"#,
+        esc(coverage)
+    )
+    .unwrap();
+    if !graph["unknown"].is_array() {
+        out.push_str("<p>Graph entries not recorded.</p>");
+    }
+    out.push_str(&details);
+    if total > listed {
+        let remaining = total - listed;
+        let noun = if remaining == 1 {
+            "unknown"
+        } else {
+            "unknowns"
+        };
+        write!(
+            out,
+            "<p>{remaining} additional {noun} without itemized evidence in this panel.</p>"
+        )
+        .unwrap();
+    } else if reported.is_some_and(|n| n < listed) {
+        out.push_str("<p>Counts disagree. More entries are recorded than the receipt reports.</p>");
+    }
+    out.push_str("</details>");
 }
 
 fn columns(
@@ -626,6 +751,7 @@ pub(super) fn render(doc: &Value) -> Result<String, String> {
     let mut lanes: [Vec<Card<'_>>; 3] = Default::default();
     let mut ids = BTreeSet::new();
     let mut files = BTreeMap::new();
+    let deleted = deleted_dependencies(graph);
     let gaps: BTreeSet<_> = array(&graph["unknown"])
         .iter()
         .filter_map(|v| v["path"].as_str())
@@ -639,7 +765,12 @@ pub(super) fn render(doc: &Value) -> Result<String, String> {
         if !ids.insert(id) || files.insert(path, n).is_some() {
             return Err("duplicate graph node".into());
         }
-        let (lane, c) = file_card(i, n, gaps.contains(path))?;
+        let (lane, mut c) = file_card(i, n, gaps.contains(path))?;
+        if lane == 0 && n["change"] == "none" && deleted.contains(id) {
+            c.tone = Amber;
+            c.label = format!("{} · imports a deleted file", c.label);
+            c.reason="This unchanged file imported a file that was deleted. The import at that line is now unresolved.".into();
+        }
         lanes[lane].push(c);
     }
     for edge in edges {
@@ -704,7 +835,7 @@ pub(super) fn render(doc: &Value) -> Result<String, String> {
     badges(&mut out, &evidence);
     let counts = &graph["counts"];
     write!(out,r#"<p class="scope">Comparison across both versions · {} external imports · Files with imports not read · {}</p>"#,number(&counts["imports_external"]),number(&counts["files_imports_not_read"])).unwrap();
-    out.push_str(r#"<div class="key"><span data-tone="blue">Changed</span><span data-tone="green">Established</span><span data-tone="red">Finding</span><span data-tone="amber">Attention</span><span data-tone="gray">Unknown</span><small>Lines show parsed connections. Dots mark files loaded on the way.</small></div>"#);
+    out.push_str(r#"<div class="key"><span data-tone="blue">Changed</span><span data-tone="green">Established</span><span data-tone="red">Finding</span><span data-tone="amber">Attention</span><span data-tone="gray">Unknown</span><small>Arrows point to imported files. Dots mark files loaded on the way.</small></div>"#);
     if edges
         .iter()
         .any(|e| e["side"] == "base" && e["kind"] == "import")
@@ -721,7 +852,15 @@ pub(super) fn render(doc: &Value) -> Result<String, String> {
         .map(line_safe);
     out.push_str(r#"<p class="privacy">This file contains project source code. Review it before sharing.</p>"#);
     if let Some(brief) = brief.as_ref() {
-        write!(out,r#"<div class="fix"><button class="copy-fix" hidden>Copy Fix Prompt</button><textarea readonly hidden aria-label="Fix prompt">{}</textarea></div>"#,esc(brief)).unwrap();
+        let action = if array(&doc["issues"])
+            .iter()
+            .any(|issue| issue["kind"].as_str().is_some_and(|kind| !kind.is_empty()))
+        {
+            "Copy Fix Prompt"
+        } else {
+            "Copy review notes"
+        };
+        write!(out,r#"<div class="fix"><button class="copy-fix" hidden>{action}</button><textarea readonly hidden aria-label="Fix prompt">{}</textarea></div>"#,esc(brief)).unwrap();
     }
     if !edges.is_empty() {
         write!(
@@ -754,30 +893,7 @@ pub(super) fn render(doc: &Value) -> Result<String, String> {
         }
         out.push_str("</details>");
     }
-    let unknown = array(&graph["unknown"]);
-    {
-        write!(
-            out,
-            r#"<details class="index unknowns"><summary>Unknowns · {} unresolved entries</summary>"#,
-            unknown.len()
-        )
-        .unwrap();
-        write!(out, "<p>{}</p>", esc(&evidence.pills[3].word)).unwrap();
-        if !graph["unknown"].is_array() {
-            out.push_str("<p>Unresolved entries not recorded.</p>");
-        }
-        for g in unknown {
-            write!(
-                out,
-                "<p><code>{}:{}</code> · {}</p>",
-                text(&g["path"]),
-                number(&g["line"]),
-                text(&g["reason"])
-            )
-            .unwrap();
-        }
-        out.push_str("</details>");
-    }
+    unknowns(&mut out, doc, &evidence.pills[3].word);
     out.push_str(r#"</section><dialog aria-label="Source and evidence"><form method="dialog"><button aria-label="Close source">Close</button></form><h2>Source and evidence</h2><div class="pins">"#);
     pin(&mut out, doc);
     out.push_str(r#"</div><div class="drawer"></div></dialog>"#);
