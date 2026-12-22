@@ -226,7 +226,9 @@ fn cast_to_an_unlisted_type_is_not_proven() {
 
 #[test]
 fn function_in_a_join_condition_is_not_proven() {
-    for (name, expected) in [("owner_secret", opaque()), ("lower", PROOF)] {
+    // `users` is not in the policy, so the join alone already refuses the proof.
+    // `sql_ref_join.rs` has the same calls beside a declared table.
+    for (name, expected) in [("owner_secret", opaque()), ("lower", opaque())] {
         let sql = format!(
             "SELECT p.name FROM profiles p JOIN users q ON {name}(q.name) = p.name WHERE p.user_id = $1"
         );

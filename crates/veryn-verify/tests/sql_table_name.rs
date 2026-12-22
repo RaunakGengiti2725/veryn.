@@ -253,6 +253,15 @@ fn judged(tables: &str, statement: &str, params: &str) {
     check(tables, &[], (statement, params), &want, &want);
 }
 
+/// The guard is judged, but it does not cover all that the statement reads.
+#[track_caller]
+fn unproven(tables: &str, statement: &str, params: &str) {
+    let want = [("run", refused())];
+    check(tables, &["id"], (statement, params), &want, &want);
+    let want = [("run", CANDIDATE)];
+    check(tables, &[], (statement, params), &want, &want);
+}
+
 /// Not a statement on a policy table.
 #[track_caller]
 fn unrelated(tables: &str, statement: &str, params: &str) {
@@ -438,10 +447,11 @@ fn join_beside_a_guarded_table_ignores_case() {
     let declared = format!(
         "{undeclared}reference = {{ kinds = [\"SELECT\"], reason = \"public catalogue\" }}\n"
     );
-    // Without the join, and with a table outside the policy, the guard counts.
+    // Without the join the guard counts. A table outside the policy is not taken
+    // for `shares`: a missing guard is still found.
     judged(&undeclared, "SELECT name FROM items WHERE id = $1", "id");
-    judged(&undeclared, &join("others"), "id");
-    judged(&undeclared, &join("old_shares"), "id");
+    unproven(&undeclared, &join("others"), "id");
+    unproven(&undeclared, &join("old_shares"), "id");
     for name in [
         "shares",
         "SHARES",

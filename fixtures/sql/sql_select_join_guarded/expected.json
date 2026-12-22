@@ -40,12 +40,10 @@
       },
       "requirement": {
         "pred": "Allowed",
-        "principal": "u#0",
+        "principal": null,
         "action": "read",
-        "resource": "docId#0",
-        "candidates": [
-          "docId#0"
-        ]
+        "resource": null,
+        "candidates": []
       },
       "slice_root": {
         "repo_path": "src/main.ts",
@@ -59,47 +57,29 @@
         "at": "src/main.ts:6:9"
       },
       "state": {
-        "Resolved": "EstablishedUnderModel"
+        "Unknown": [
+          "UnsupportedSql"
+        ]
       },
       "evidence": [
         {
-          "id": "b3:7b97ba6351c58d6828a66603e2ac440b7217d7fc19a9955ec299008894f031d5",
+          "id": "b3:7a1d2afd09ea58debf280ccf49e5ccac0c5a47a4fd7ac27f1a1cc456ab615782",
           "obligation": "b3:57202835c8c4053f21607c59e4245607072181a04d24089a5d78745147f9a32d",
-          "class": "EstablishedUnderModel",
+          "class": "Unknown",
           "checker": "perm-dataflow/0",
           "inputs_digest": "b3:e0ec83f0e9aabad24d881ee7fd1e49a5b381124f24f7e11dbaecc56a5a012c2d",
-          "assumptions": [
-            "A1-guard-semantics-per-policy",
-            "A2-property-reads-pure",
-            "A3-policy-complete-for-entry",
-            "A4-no-guard-monkeypatching",
-            "A7-given-functions-leave-checked-values",
-            "A8-entry-objects-not-shared"
-          ],
+          "assumptions": [],
           "assumption_checks": {},
           "bounds": null,
           "witness_extent": null,
           "witness_trace": null,
-          "coverage": "Complete",
-          "fact_origins": [
-            {
-              "at": "src/main.ts:5:3",
-              "site": {
-                "function": {
-                  "repo_path": "src/main.ts",
-                  "qualified_symbol": "readGuarded",
-                  "disambiguator": 0
-                },
-                "kind": "guard",
-                "callee_hint": "requirePublisher",
-                "ordinal": 0
-              },
-              "fact": "Publisher(u#0,docId#0)"
-            }
-          ],
+          "coverage": "None",
+          "fact_origins": [],
           "path_witness": null,
           "near_misses": [],
-          "unknown_causes": []
+          "unknown_causes": [
+            "UnsupportedSql"
+          ]
         }
       ],
       "taints": []

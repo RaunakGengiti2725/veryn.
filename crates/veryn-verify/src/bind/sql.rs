@@ -76,14 +76,22 @@ fn binding(parsed: &sql::Parsed, target: &SinkTable) -> Result<(String, u32, boo
 
 /// Whether an UPDATE assigns a column that says which row this is or who owns
 /// it. The guard covers the row the WHERE clause selects, not the new value.
-/// SQLite also writes an `INTEGER PRIMARY KEY` under its row id names.
+/// SQLite also writes an `INTEGER PRIMARY KEY` under its row id names. The
+/// reverse holds too: if the policy names a key by a row id name, any column
+/// of the UPDATE may be that `INTEGER PRIMARY KEY`, and nothing here says which.
 fn moves_row(parsed: &sql::Parsed, target: &SinkTable, dialect: Dialect) -> bool {
-    let row_id = ["rowid", "_rowid_", "oid"];
-    std::iter::once(&target.key)
-        .chain(&target.parent_key)
-        .chain(&target.alternate_keys)
-        .any(|column| parsed.assigns(column))
-        || dialect == Dialect::Sqlite && row_id.iter().any(|name| parsed.assigns(name))
+    let roles = || {
+        std::iter::once(&target.key)
+            .chain(&target.parent_key)
+            .chain(&target.alternate_keys)
+    };
+    let row_id = |name: &str| {
+        dialect == Dialect::Sqlite
+            && (parsed.assigns(name) || roles().any(|column| column.eq_ignore_ascii_case(name)))
+    };
+    parsed.kind() == sql::Kind::Update
+        && (roles().any(|column| parsed.assigns(column))
+            || ["rowid", "_rowid_", "oid"].into_iter().any(row_id))
 }
 
 /// Whether two table names can mean the same table: their parts are equal from
@@ -128,23 +136,37 @@ fn joined_policy_action<'r>(parsed: &sql::Parsed, rule: &'r SqlSink) -> Option<&
     })
 }
 
-/// Whether the policy declares every joined policy table `reference` for
-/// SELECT, under exactly the name the statement writes. A joined name whose
-/// last component also names another policy table, in any ASCII case, is
-/// ambiguous, so it does not count.
+/// Whether the policy declares this joined table `reference` for SELECT, under
+/// exactly the name the statement writes. A joined name whose last component
+/// also names another policy table, in any ASCII case, is ambiguous, so it does
+/// not count.
+fn joins_reference_table(joined: &[String], rule: &SqlSink) -> bool {
+    let mut named = rule.tables.iter().filter(|(name, _)| joins(name, joined));
+    let (Some((name, table)), None) = (named.next(), named.next()) else {
+        return false;
+    };
+    name.split('.').eq(joined.iter().map(String::as_str))
+        && table.action_for.contains_key(&StatementKind::Select)
+        && declares_select(table)
+}
+
+/// Whether every joined policy table is declared `reference`. A joined table
+/// that is not in the policy does not count here.
 fn joins_only_references(parsed: &sql::Parsed, rule: &SqlSink) -> bool {
     parsed.joined().iter().all(|joined| {
-        let mut named = rule.tables.iter().filter(|(name, _)| joins(name, joined));
-        match (named.next(), named.next()) {
-            (None, _) => true,
-            (Some((name, table)), None) => {
-                name.split('.').eq(joined.iter().map(String::as_str))
-                    && table.action_for.contains_key(&StatementKind::Select)
-                    && declares_select(table)
-            }
-            (Some(_), Some(_)) => false,
-        }
+        joins_reference_table(joined, rule) || !rule.tables.keys().any(|name| joins(name, joined))
     })
+}
+
+/// Whether the statement also reads a table that the policy does not declare
+/// `reference`: one with no action for SELECT, or one that is not in the policy
+/// at all. The guard covers the row of the first table only, and nothing says
+/// who may read the rows of the other one.
+fn joins_undeclared(parsed: &sql::Parsed, rule: &SqlSink) -> bool {
+    !parsed
+        .joined()
+        .iter()
+        .all(|joined| joins_reference_table(joined, rule))
 }
 
 fn declares_select(table: &SinkTable) -> bool {
@@ -369,6 +391,11 @@ impl Scope<'_> {
                 && !self.policy.declares_loader()
                 && reads_owned_rows(&parsed, target, action, &column, alternate)
         });
+        // The guard on the key does not cover all that the statement does, so it is no
+        // proof. A finding stays one: the key itself is not guarded then.
+        let uncovered = parsed.opaque_call()
+            || moves_row(&parsed, target, rule.dialect)
+            || joins_undeclared(&parsed, rule);
         if let Some(from) = rule.params_from_arg {
             // Varargs: marker `$k` is argument `from + k - 1`, and the call
             // passes exactly one argument per parameter slot.
@@ -400,7 +427,7 @@ impl Scope<'_> {
                     action: action.clone(),
                     principal,
                     resource,
-                    opaque_sql: parsed.opaque_call() || moves_row(&parsed, target, rule.dialect),
+                    opaque_sql: uncovered,
                 };
                 return self.check(f, &sink, None, joins_reference, owner).map(Some);
             }
@@ -429,7 +456,7 @@ impl Scope<'_> {
                     action: action.clone(),
                     principal,
                     resource,
-                    opaque_sql: parsed.opaque_call() || moves_row(&parsed, target, rule.dialect),
+                    opaque_sql: uncovered,
                 };
                 return self
                     .check(f, &sink, Some(array), joins_reference, owner)

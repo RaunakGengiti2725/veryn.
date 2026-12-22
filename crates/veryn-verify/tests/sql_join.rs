@@ -1,7 +1,7 @@
 //! SELECT with joins, through the public cold report. The key binds only from
 //! a top-level WHERE equality qualified by the primary table; joined tables
-//! are readable but never keyed, and a joined policy table keeps the site
-//! Unknown.
+//! are readable but never keyed. Only a joined table that the policy declares
+//! `reference` leaves a proof; every other one keeps the site Unknown.
 use veryn_core::{
     evidence::UnknownCause::{UnboundResource, UnsupportedSql},
     id::RepoPath,
@@ -44,6 +44,13 @@ const SHARES: &str = r#"
 [sink.tables.shares]
 key = "id"
 action_for = { SELECT = "read" }
+"#;
+
+const USERS: &str = r#"
+[sink.tables.users]
+key = "id"
+action_for = { SELECT = "read" }
+reference = { kinds = ["SELECT"], reason = "names are public" }
 "#;
 
 const JOIN_BODY: &str = "SELECT d.title FROM documents d JOIN users u ON u.id = d.owner_id";
@@ -96,36 +103,35 @@ fn check(policy: &str, text: &str, params: &str, expected: TaskState) {
     assert_eq!(state(policy, text, params), expected, "{text}");
 }
 
+/// The key binds and the guard covers it. That is a proof only when the policy
+/// declares the joined `users` too: the guard says nothing about its rows.
+#[track_caller]
+fn binds(policy: &str, text: &str) {
+    check(policy, text, "[docId]", unsupported());
+    check(&format!("{policy}{USERS}"), text, "[docId]", PROOF);
+}
+
 #[test]
 fn join_key_on_primary_alias_binds() {
-    check(
-        POLICY,
-        &format!("{JOIN_BODY} WHERE d.id = $1"),
-        "[docId]",
-        PROOF,
-    );
+    binds(POLICY, &format!("{JOIN_BODY} WHERE d.id = $1"));
 }
 
 #[test]
 fn join_key_on_primary_table_name_binds() {
-    check(
+    binds(
         POLICY,
         "SELECT documents.title FROM documents JOIN users ON users.id = documents.owner_id WHERE documents.id = $1",
-        "[docId]",
-        PROOF,
     );
 }
 
 #[test]
 fn inner_and_left_join_bind_like_join() {
     for join in ["INNER JOIN", "LEFT JOIN", "LEFT OUTER JOIN"] {
-        check(
+        binds(
             POLICY,
             &format!(
                 "SELECT d.title FROM documents d {join} users u ON u.id = d.owner_id WHERE d.id = $1"
             ),
-            "[docId]",
-            PROOF,
         );
     }
 }
@@ -296,7 +302,7 @@ fn join_wrong_row_is_candidate() {
 
 /// Every SQL text of the tests above, with the guard on `docId`: each keeps
 /// exactly one obligation at the call site (`state` asserts it), and none
-/// resolves except the three admitted join shapes.
+/// resolves except the admitted join shapes onto a declared table.
 #[test]
 fn every_join_case_keeps_its_obligation() {
     let policy = format!("{POLICY}{SHARES}");
@@ -321,20 +327,21 @@ fn every_join_case_keeps_its_obligation() {
         "SELECT d.title FROM documents d JOIN shares s ON s.doc_id = d.id WHERE d.id = $1".to_owned(),
         "SELECT a.title FROM documents a JOIN documents b ON b.parent_id = a.id WHERE a.id = $1".to_owned(),
     ];
-    let mut proofs = 0;
-    for text in &texts {
-        let params = if text.contains("$2") {
-            "[docId, otherId]"
-        } else {
-            "[docId]"
+    let proofs = |policy: &str| {
+        let proven = |text: &&String| {
+            let params = if text.contains("$2") {
+                "[docId, otherId]"
+            } else {
+                "[docId]"
+            };
+            state(policy, text, params) == PROOF
         };
-        if state(&policy, text, params) == PROOF {
-            proofs += 1;
-        }
-    }
+        texts.iter().filter(proven).count()
+    };
+    assert_eq!(proofs(&policy), 0);
     // Only the JOIN, no-alias JOIN, INNER JOIN and LEFT JOIN shapes prove.
-    // The shares join and the self-join stay Unknown under this policy.
-    assert_eq!(proofs, 4);
+    // The shares join and the self-join stay Unknown under this policy too.
+    assert_eq!(proofs(&format!("{policy}{USERS}")), 4);
 }
 
 #[test]
@@ -352,12 +359,7 @@ fn join_alternate_key_binds_only_on_primary() {
             unbound(),
         );
     }
-    check(
-        &policy,
-        &format!("{JOIN_BODY} WHERE d.slug = $1"),
-        "[docId]",
-        PROOF,
-    );
+    binds(&policy, &format!("{JOIN_BODY} WHERE d.slug = $1"));
     check(
         &policy,
         &format!("{JOIN_BODY} WHERE d.slug = $1"),
