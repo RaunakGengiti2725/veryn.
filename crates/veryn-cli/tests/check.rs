@@ -485,6 +485,79 @@ fn skipped_importers_are_reported_in_json_and_the_agent_brief() {
 }
 
 #[test]
+fn a_changed_package_initializer_reports_its_importers_as_incomplete() {
+    let init = "pkg/__init__.py";
+    let two = Some("LIMIT = 2\n");
+    for (importer, path, now, incomplete, edges) in [
+        ("from . import b\n", init, two, true, 0),
+        ("from .b import X\n", init, two, true, 0),
+        ("from . import b\n", init, None, true, 0),
+        // The price: nothing imports the package, and the report cannot know it.
+        ("Y = 1\n", init, two, true, 0),
+        ("from . import LIMIT\n", init, two, true, 1),
+        ("from . import b\n", "pkg/b.py", Some("X = 2\n"), false, 1),
+        ("from .b import X\n", "pkg/b.py", Some("X = 2\n"), false, 1),
+        ("from . import b\n", "pkg/my__init__.py", two, false, 0),
+    ] {
+        let r = Repo::new();
+        fs::create_dir(r.0.join("pkg")).unwrap();
+        r.write(init, "LIMIT = 1\n");
+        r.write("pkg/my__init__.py", "LIMIT = 1\n");
+        r.write("pkg/b.py", "X = 1\n");
+        r.write("pkg/a.py", importer);
+        let base = r.snapshot();
+        match now {
+            Some(text) => r.write(path, text),
+            None => fs::remove_file(r.0.join(path)).unwrap(),
+        }
+        let row = format!("{importer:?} {path} {now:?}");
+        let brief = String::from_utf8(r.check(&[&base, "--for-agent"], 4).stdout).unwrap();
+        assert_eq!(brief.contains("Importers incomplete."), incomplete, "{row}");
+        // Last, because the page is a new file of the repository for a later run.
+        let report = r.check(&[&base, "--json", "--view", "map.html"], 4);
+        let doc: Value = serde_json::from_slice(&report.stdout).unwrap();
+        assert_eq!(doc["graph"]["counts"]["imports_unknown"], 0, "{row}");
+        assert_eq!(
+            doc["graph"]["edges"].as_array().unwrap().len(),
+            edges,
+            "{row}"
+        );
+        assert_eq!(doc["importers_incomplete"], incomplete, "{row}");
+        assert_eq!(doc["clean"], false, "{row}");
+
+        let page = fs::read_to_string(r.0.join("map.html")).unwrap();
+        let card = match (incomplete, edges) {
+            (true, 0) => "<p>Importers not determined</p>",
+            (true, _) => "<p>at least 1 file imports it; other importers not determined</p>",
+            (false, 0) => "<p>No importers found</p>",
+            (false, _) => "<p>1 file imports it</p>",
+        };
+        assert!(page.contains(card), "{row}");
+        assert_eq!(
+            page.contains("importers partially determined"),
+            incomplete,
+            "{row}"
+        );
+        let none = incomplete && edges == 0;
+        // With an edge, the unchanged importer has a card of its own that says it.
+        assert_eq!(page.contains("No importers found"), !none, "{row}");
+        assert_eq!(
+            page.contains("importers not determined"),
+            incomplete,
+            "{row}"
+        );
+        assert_eq!(
+            doc["receipt"]
+                .as_str()
+                .unwrap()
+                .contains("1 files · importers not determined"),
+            none,
+            "{row}"
+        );
+    }
+}
+
+#[test]
 fn missing_index_blob_is_incomplete_and_preserves_index() {
     let r = Repo::new();
     let base = r.snapshot();
