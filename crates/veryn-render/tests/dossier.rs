@@ -360,9 +360,9 @@ fn importer_counts_preserve_all_gaps_and_same_package_evidence() {
 fn proof_needs_readable_evidence_and_a_complete_head() {
     let d = good();
     let rendered = page(&d);
-    assert!(
-        rendered.contains(r#"<div data-tone="green"><dt>Auth Policy</dt><dd>Established</dd>"#)
-    );
+    assert!(rendered.contains(
+        r#"<div data-tone="green"><dt>Auth Policy · Experimental</dt><dd>Established</dd>"#
+    ));
     for pointer in [
         "/diff/head",
         "/diff/head/complete",
@@ -430,6 +430,7 @@ fn escaped_deterministic_offline_dossier_and_source_pins() {
     doc["graph"]["nodes"][0]["hunks"][0]["lines"] =
         json!([format!("+{hostile}"), "\\ No newline at end of file"]);
     doc["diff"]["entries"][0]["head"]["causes"] = json!([hostile]);
+    doc["issues"] = json!([{"kind":"lost","at":"src/a.ts:1:2"}]);
     doc["brief"] = json!(format!("Review only. Data {hostile}</textarea>"));
     let output = page(&doc);
     for value in [
@@ -521,7 +522,7 @@ fn more_shows_worst_evidence_and_keeps_all_cards_reachable() {
     for fragment in [
         r#"data-tone="red"><summary>+23 impacts · 2 findings · 1 attention · 20 Unknown"#,
         r#"data-tone="blue"><summary>+4 changed files"#,
-        r#"data-tone="neutral"><summary>+3 untouched callers"#,
+        r#"data-tone="neutral"><summary>+3 untouched importers"#,
     ] {
         assert!(output.contains(fragment), "{fragment}");
     }
@@ -602,5 +603,152 @@ fn equally_ranked_importers_do_not_cross_when_an_uncrossed_order_exists() {
     assert!(
         output.find(r#"class="node" data-open="n3""#).unwrap()
             < output.find(r#"class="node" data-open="n1""#).unwrap()
+    );
+}
+
+#[test]
+fn known_importers_outrank_missing_import_coverage() {
+    let mut doc = graph();
+    doc["diff"] = Value::Null;
+    doc["graph"]["nodes"].as_array_mut().unwrap().insert(0,json!({
+        "id":".env","path":".env","hop":0,"change":"modified",
+        "language":null,"importers_state":"not_determined","symbols_state":"not_supported","hunks_state":"not_shown"
+    }));
+    let output = page(&doc);
+    let first = output.split("class=\"lane-body cluster\"").nth(1).unwrap();
+    assert!(first.contains(">src/a.ts</code>") && !first.contains(">.env</code>"));
+}
+
+#[test]
+fn deleted_dependency_requires_an_unchanged_importer_and_matching_unresolved_line() {
+    let mut doc = graph();
+    doc["diff"] = Value::Null;
+    doc["graph"]["nodes"][0]["change"] = json!("deleted");
+    doc["graph"]["edges"][0]["side"] = json!("base");
+    doc["graph"]["unknown"] =
+        json!([{"path":"b.ts","side":"head","line":2,"reason":"unresolved_import"}]);
+    let output = page(&doc);
+    assert!(output.contains(r#"class="node" data-open="n1" data-tone="amber""#));
+    assert!(output.contains("imports a deleted file"));
+    for (pointer, value) in [
+        ("/graph/edges/0/side", json!("both")),
+        ("/graph/edges/0/kind", json!("passage")),
+        ("/graph/nodes/0/change", json!("renamed")),
+        ("/graph/nodes/1/change", json!("modified")),
+        ("/graph/unknown/0/line", json!(3)),
+        ("/graph/unknown/0/side", json!("base")),
+        ("/graph/unknown/0/reason", json!("dynamic_import")),
+    ] {
+        let mut other = doc.clone();
+        *other.pointer_mut(pointer).unwrap() = value;
+        assert!(
+            !page(&other).contains("imports a deleted file"),
+            "{pointer}"
+        );
+    }
+}
+
+#[test]
+fn importer_lane_and_experimental_overlays_are_explicit() {
+    let output = page(&graph());
+    assert!(output.contains("<h2>Importers</h2>"));
+    assert!(!output.to_lowercase().contains("callers"));
+    for check in ["Auth Policy", "Boundary Links"] {
+        assert!(output.contains(&format!("<dt>{check} · Experimental</dt>")));
+    }
+    let mut doc = good();
+    doc["rollout_status"] = json!("not_checked");
+    assert!(page(&doc).contains("<dt>Rollout Skew · Experimental</dt>"));
+}
+
+#[test]
+fn incomplete_brief_without_issues_is_for_review_only() {
+    let mut d = graph();
+    d["brief"] = json!("Do not edit automatically.");
+    for issues in [json!([]), Value::Null, json!([{}])] {
+        d["issues"] = issues;
+        let output = page(&d);
+        assert!(output.contains(">Copy review notes</button>"));
+        assert!(!output.contains("Copy Fix Prompt"));
+    }
+    d["issues"] = json!([{"kind":"http","at":"b.ts:2:1"}]);
+    d["brief"] = json!("Review only.");
+    assert!(page(&d).contains(">Copy Fix Prompt</button>"));
+}
+
+#[test]
+fn unknowns_panel_reconciles_graph_and_both_versions_of_boundary_evidence() {
+    let mut doc = graph();
+    doc["graph"]["unknown"] =
+        json!([{"path":"b.ts","line":2,"side":"head","reason":"unresolved_import"}]);
+    doc["graph"]["counts"]["imports_unknown"] = json!(1);
+    for side in ["base", "head"] {
+        doc["http"][side]["route"] = json!([{"status":"unknown","cause":"UnresolvedMount<test>","at":"b.ts:7:2"},{"status":"static"}]);
+    }
+    doc["unknown"] = json!(3);
+    let output = page(&doc);
+    assert!(output.contains("Unknowns · 3 unresolved entries"));
+    assert_eq!(output.matches("UnresolvedMount&lt;test&gt;").count(), 2);
+    for side in ["Before", "After"] {
+        assert!(output.contains(&format!("{side} · HTTP route")));
+    }
+    doc["unknown"] = json!(5);
+    let more = page(&doc);
+    assert!(more.contains("Unknowns · 5 unresolved entries"));
+    assert!(more.contains("2 additional unknowns without itemized evidence"));
+    doc["unknown"] = json!(1);
+    let short = page(&doc);
+    assert!(short.contains("Unknowns · 3 unresolved entries"));
+    assert!(short.contains("Counts disagree"));
+}
+
+#[test]
+fn same_lane_arrows_point_to_the_imported_file_and_only_passages_have_dots() {
+    let mut doc = graph();
+    let n = &mut doc["graph"]["nodes"][1];
+    n["hop"] = json!(0);
+    n["change"] = json!("modified");
+    let output = page(&doc);
+    let wires = output
+        .split_once("<svg class=\"wires\"")
+        .unwrap()
+        .1
+        .split_once("</svg>")
+        .unwrap()
+        .0;
+    assert!(wires.contains("class=\"arrow\""));
+    assert!(wires.contains(">imports</text>"));
+    assert!(!wires.contains("<circle"));
+    doc["graph"]["edges"][0]["kind"] = json!("passage");
+    let output = page(&doc);
+    let wires = output
+        .split_once("<svg class=\"wires\"")
+        .unwrap()
+        .1
+        .split_once("</svg>")
+        .unwrap()
+        .0;
+    assert!(wires.contains("<circle"));
+    assert!(!wires.contains("class=\"arrow\""));
+}
+
+#[test]
+fn untouched_importers_break_ties_between_changed_modules() {
+    let mut doc = graph();
+    doc["diff"] = Value::Null;
+    let g = &mut doc["graph"];
+    let mut new = g["nodes"][0].clone();
+    new["id"] = json!("audit.ts");
+    new["path"] = json!("audit.ts");
+    new["change"] = json!("added");
+    g["nodes"].as_array_mut().unwrap().insert(0, new);
+    g["edges"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"from":"src/a.ts","to":"audit.ts","kind":"import","side":"head","line":1}));
+    let output = page(&doc);
+    assert!(
+        output.find(r#"class="node" data-open="n1""#).unwrap()
+            < output.find(r#"class="node" data-open="n0""#).unwrap()
     );
 }

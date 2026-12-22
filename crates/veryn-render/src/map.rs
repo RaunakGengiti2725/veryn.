@@ -14,7 +14,7 @@ use std::{collections::BTreeMap, fmt::Write};
 
 const CSS: &str = include_str!("map/map.css");
 const JS: &str = include_str!("map/map.js");
-const CSS_HASH: &str = "YhJaoo80OiCj99tufzAzK0LvEWzOkoRVI4ME9wDNhFQ=";
+const CSS_HASH: &str = "sY43hWMhTWwvMPids754ip3yvDVVSZfDns1MO6WlrTA=";
 const JS_HASH: &str = "g8e6ypf/3bun4EzkaCAl3SKscWjlqh1rOb+lsp9EOEY=";
 
 // Only escaped strings from the report enter HTML. Status keys, icons and
@@ -473,7 +473,7 @@ fn snapshot(
         dossier::changes(out, diff, &report.graph);
     }
     if report.incomplete {
-        out.push_str(r#"<p class="notice partial"><strong>This scan is incomplete.</strong> Some files or calls were not analyzed. A green row speaks only for its own operation.</p>"#);
+        out.push_str(r#"<p class="notice partial"><strong>This scan is incomplete.</strong> Some files or calls were not analyzed. An established row speaks only for its own operation.</p>"#);
     } else if report.summary.is_none() {
         out.push_str(r#"<p class="notice">This report does not say whether the whole project was analyzed. Use <code>veryn analyze --coverage --format json</code>.</p>"#);
     }
