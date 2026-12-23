@@ -280,6 +280,7 @@ fn a_stopped_graph_never_claims_zero_dependents() {
             label: "HEAD".into(),
             commit: None,
             head_commit: None,
+            empty_comparison_has_parent: None,
             git_directory: true,
             guards: vec![],
             folders: false,
@@ -785,4 +786,18 @@ fn a_capped_graph_does_not_count_omitted_paths_twice() {
     );
     v["diff"] = Value::Null;
     assert!(show(&v).starts_with(&prefix));
+}
+
+#[test]
+fn an_empty_comparison_cannot_date_an_unmatched_call() {
+    let mut doc = sample();
+    doc["empty_comparison"] = json!(true);
+    doc["clean"] = json!(false);
+    doc["already_unmatched"] = json!(1);
+    let receipt = show(&doc);
+    let details = why(&doc);
+    assert!(receipt.contains("1 call without a matching route"));
+    assert!(details.contains("Calls without a matching route: 1"));
+    assert!(!receipt.contains("before this change"));
+    assert!(!details.contains("before this change"));
 }

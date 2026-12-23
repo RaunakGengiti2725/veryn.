@@ -170,14 +170,14 @@ fn default_base_identical_commit_names_the_comparison() {
     let head = repo.revision(None);
     repo.git(&["update-ref", "HEAD", &head]);
     repo.git(&["update-ref", "refs/remotes/origin/main", &head]);
-    let doc: Value = serde_json::from_slice(&repo.check(&["--json"], 0).stdout).unwrap();
+    let doc: Value = serde_json::from_slice(&repo.check(&["--json"], 4).stdout).unwrap();
     assert_eq!(doc["base"]["label"], "origin/main");
     assert_eq!(doc["base"]["commit"], head);
     assert!(
-        String::from_utf8_lossy(&repo.check(&[], 0).stdout)
+        String::from_utf8_lossy(&repo.check(&[], 4).stdout)
             .contains("No changes against origin/main")
     );
-    assert!(repo.check(&["--for-agent"], 0).stdout.is_empty());
+    assert_eq!(repo.check(&["--for-agent"], 4).stdout, b"Incomplete check. Nothing to compare, the last commit was not checked, there is no earlier commit here.\n");
 }
 
 #[test]

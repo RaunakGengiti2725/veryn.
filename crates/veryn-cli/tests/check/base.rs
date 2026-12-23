@@ -2009,3 +2009,6 @@ fn a_repository_that_cannot_be_read_is_not_compared_as_a_folder() {
         );
     }
 }
+
+#[path = "empty.rs"]
+mod empty;
