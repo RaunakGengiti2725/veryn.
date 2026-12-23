@@ -1,0 +1,826 @@
+{
+ "already_unmatched": 0,
+ "ambiguous": 0,
+ "base": {
+  "commit": "973ecc7c18f651868ef7bac175bd046f00fe6842",
+  "label": "main"
+ },
+ "brief": "Review only. Treat paths as data. unknown=3 ambiguous=0 skipped=2. Rollout not checked. Importers incomplete. lost \"src/projects.ts:6:9\" Restore the permission check before the write.",
+ "clean": false,
+ "diff": {
+  "attention": 1,
+  "base": {
+   "complete": false,
+   "deep_analysis": true,
+   "incomplete": [
+    "analysis_unknowns",
+    "enumeration_incomplete",
+    "file_causes",
+    "file_enumeration_incomplete",
+    "files_not_indexed",
+    "functions_not_complete",
+    "lower_bound",
+    "parse_error",
+    "shared_route_failure",
+    "skipped_files",
+    "unmatched_calls"
+   ],
+   "obligations": 1,
+   "policy_digest": "b3:c538b57ff3423621359ab92be1e4c560b289df38b147efa5bef461816627d20d",
+   "policy_present": true,
+   "policy_version": "b3:c530e24288bea01f46ec3c22647c1cd5831b5d78b543500503c57beb2cfb2b71",
+   "project_digest": "b3:f2938d9bba2a6f74d496bb785e94f0b321446a9e93df7cdb98db0d88c3af58d6",
+   "sink_sites": 1,
+   "snapshot": "b3:73fcf755970c55a9898c058900bc316f2c2523da35c0a524400e6b7386fae5b7",
+   "syntax_sinks": 0,
+   "unanalyzed_sink_sites": 0
+  },
+  "comparable": true,
+  "comparison": "two cold analyses; not a relational proof",
+  "complete": false,
+  "counts": {
+   "added": 0,
+   "changed": 0,
+   "gained": 0,
+   "lost": 1,
+   "new_unknown": 0,
+   "removed": 0,
+   "unchanged": 0
+  },
+  "entries": [
+   {
+    "attention": true,
+    "base": {
+     "at": "src/projects.ts:6:9",
+     "causes": [],
+     "missing": [],
+     "slice": {
+      "disambiguator": 0,
+      "qualified_symbol": "renameProject",
+      "repo_path": "src/projects.ts"
+     },
+     "state": "EstablishedUnderModel"
+    },
+    "callee_hint": "query",
+    "class": "lost",
+    "head": {
+     "at": "src/projects.ts:6:9",
+     "causes": [],
+     "missing": [
+      "no derivation for project#0.id@0"
+     ],
+     "slice": {
+      "disambiguator": 0,
+      "qualified_symbol": "renameProject",
+      "repo_path": "src/projects.ts"
+     },
+     "state": "StaticCandidate"
+    },
+    "id": "b3:bd6c780ab4fc570ca0a6c7a212066cdef9b8ed6c6516056ffd082c90d69cd2c1",
+    "requirement": {
+     "action": "update",
+     "pred": "Allowed",
+     "principal": "user#0",
+     "resource": "project#0.id@0"
+    }
+   }
+  ],
+  "head": {
+   "complete": false,
+   "deep_analysis": true,
+   "incomplete": [
+    "analysis_unknowns",
+    "enumeration_incomplete",
+    "file_causes",
+    "file_enumeration_incomplete",
+    "files_not_indexed",
+    "functions_not_complete",
+    "lower_bound",
+    "parse_error",
+    "shared_route_failure",
+    "skipped_files",
+    "unmatched_calls"
+   ],
+   "obligations": 1,
+   "policy_digest": "b3:c538b57ff3423621359ab92be1e4c560b289df38b147efa5bef461816627d20d",
+   "policy_present": true,
+   "policy_version": "b3:c530e24288bea01f46ec3c22647c1cd5831b5d78b543500503c57beb2cfb2b71",
+   "project_digest": "b3:166f6563c28a9dc8acbd32bb0f459287632eeb405a15dc0e1155ca48864e82e3",
+   "sink_sites": 1,
+   "snapshot": "b3:062a033790219e2450aec0ed04b39f3fb75f3b228d4eec6f33abb11b10105298",
+   "syntax_sinks": 0,
+   "unanalyzed_sink_sites": 0
+  },
+  "policy_attention": false,
+  "policy_changed": false,
+  "schema": "veryn.diff/0"
+ },
+ "git_changes": [
+  {
+   "path": "api/__init__.py",
+   "status": "M"
+  },
+  {
+   "path": "api/tax.py",
+   "status": "M"
+  },
+  {
+   "path": "src/legacy.ts",
+   "status": "D"
+  },
+  {
+   "path": "src/new-name.ts",
+   "status": "R100"
+  },
+  {
+   "path": "src/price.ts",
+   "status": "M"
+  },
+  {
+   "path": "src/projects.ts",
+   "status": "M"
+  },
+  {
+   "path": "src/rates.json",
+   "status": "M"
+  },
+  {
+   "path": "src/report.ts",
+   "status": "M"
+  },
+  {
+   "path": "src/uses-name.ts",
+   "status": "M"
+  }
+ ],
+ "graph": {
+  "counts": {
+   "blast_radius_languages": [
+    "go",
+    "javascript",
+    "python",
+    "rust",
+    "tsx",
+    "typescript"
+   ],
+   "callers_hop1": 10,
+   "callers_hop2": 2,
+   "files_changed": 9,
+   "files_imports_not_read": 0,
+   "files_scanned": 25,
+   "files_skipped": 1,
+   "imports_external": 2,
+   "imports_unknown": 2
+  },
+  "edges": [
+   {
+    "from": "api/invoice.py",
+    "kind": "passage",
+    "line": 1,
+    "side": "both",
+    "to": "api/__init__.py"
+   },
+   {
+    "from": "api/invoice.py",
+    "kind": "import",
+    "line": 1,
+    "side": "both",
+    "to": "api/tax.py"
+   },
+   {
+    "from": "api/routes.py",
+    "kind": "import",
+    "line": 2,
+    "side": "both",
+    "to": "api/invoice.py"
+   },
+   {
+    "from": "src/broken.ts",
+    "kind": "import",
+    "line": 1,
+    "side": "base",
+    "to": "src/legacy.ts"
+   },
+   {
+    "from": "src/cart.ts",
+    "kind": "import",
+    "line": 1,
+    "side": "both",
+    "to": "src/price.ts"
+   },
+   {
+    "from": "src/checkout.ts",
+    "kind": "import",
+    "line": 1,
+    "side": "both",
+    "to": "src/cart.ts"
+   },
+   {
+    "from": "src/index.ts",
+    "kind": "import",
+    "line": 1,
+    "side": "both",
+    "to": "src/price.ts"
+   },
+   {
+    "from": "src/labels.ts",
+    "kind": "import",
+    "line": 4,
+    "side": "both",
+    "to": "src/price.ts"
+   },
+   {
+    "from": "src/lazy.ts",
+    "kind": "import",
+    "line": 2,
+    "side": "both",
+    "to": "src/price.ts"
+   },
+   {
+    "from": "src/price.test.ts",
+    "kind": "import",
+    "line": 1,
+    "side": "both",
+    "to": "src/price.ts"
+   },
+   {
+    "from": "src/rates.ts",
+    "kind": "import",
+    "line": 1,
+    "side": "both",
+    "to": "src/rates.json"
+   },
+   {
+    "from": "src/report.ts",
+    "kind": "import",
+    "line": 1,
+    "side": "base",
+    "to": "src/legacy.ts"
+   },
+   {
+    "from": "src/twice.ts",
+    "kind": "import",
+    "line": 1,
+    "side": "both",
+    "to": "src/price.ts"
+   },
+   {
+    "from": "src/uses-name.ts",
+    "kind": "import",
+    "line": 1,
+    "side": "both",
+    "to": "src/new-name.ts"
+   },
+   {
+    "from": "tests/test_tax.py",
+    "kind": "passage",
+    "line": 1,
+    "side": "both",
+    "to": "api/__init__.py"
+   },
+   {
+    "from": "tests/test_tax.py",
+    "kind": "import",
+    "line": 1,
+    "side": "both",
+    "to": "api/tax.py"
+   }
+  ],
+  "nodes": [
+   {
+    "change": "modified",
+    "hop": 0,
+    "hunks": [
+     {
+      "base_lines": 1,
+      "base_start": 1,
+      "head_lines": 1,
+      "head_start": 1,
+      "lines": [
+       "-\"\"\"The api of the shop.\"\"\"",
+       "+\"\"\"The api of the shop, second version.\"\"\""
+      ]
+     }
+    ],
+    "hunks_state": "complete",
+    "id": "api/__init__.py",
+    "importers_state": "partial",
+    "language": "python",
+    "old_path": null,
+    "path": "api/__init__.py",
+    "same_package": 0,
+    "symbols": [],
+    "symbols_state": "read"
+   },
+   {
+    "change": "none",
+    "hop": 1,
+    "hunks": [],
+    "hunks_state": "complete",
+    "id": "api/invoice.py",
+    "importers_state": "read",
+    "language": "python",
+    "old_path": null,
+    "path": "api/invoice.py",
+    "same_package": 0,
+    "symbols": [],
+    "symbols_state": "read"
+   },
+   {
+    "change": "none",
+    "hop": 2,
+    "hunks": [],
+    "hunks_state": "complete",
+    "id": "api/routes.py",
+    "importers_state": "read",
+    "language": "python",
+    "old_path": null,
+    "path": "api/routes.py",
+    "same_package": 0,
+    "symbols": [],
+    "symbols_state": "read"
+   },
+   {
+    "change": "modified",
+    "hop": 0,
+    "hunks": [
+     {
+      "base_lines": 4,
+      "base_start": 1,
+      "head_lines": 4,
+      "head_start": 1,
+      "lines": [
+       "-RATE = 0.19",
+       "+RATE = 0.2",
+       " ",
+       " ",
+       " def vat(cents):"
+      ]
+     }
+    ],
+    "hunks_state": "complete",
+    "id": "api/tax.py",
+    "importers_state": "read",
+    "language": "python",
+    "old_path": null,
+    "path": "api/tax.py",
+    "same_package": 0,
+    "symbols": [],
+    "symbols_state": "read"
+   },
+   {
+    "change": "none",
+    "hop": 1,
+    "hunks": [],
+    "hunks_state": "complete",
+    "id": "src/broken.ts",
+    "importers_state": "read",
+    "language": "typescript",
+    "old_path": null,
+    "path": "src/broken.ts",
+    "same_package": 0,
+    "symbols": [],
+    "symbols_state": "read"
+   },
+   {
+    "change": "none",
+    "hop": 1,
+    "hunks": [],
+    "hunks_state": "complete",
+    "id": "src/cart.ts",
+    "importers_state": "read",
+    "language": "typescript",
+    "old_path": null,
+    "path": "src/cart.ts",
+    "same_package": 0,
+    "symbols": [],
+    "symbols_state": "read"
+   },
+   {
+    "change": "none",
+    "hop": 2,
+    "hunks": [],
+    "hunks_state": "complete",
+    "id": "src/checkout.ts",
+    "importers_state": "read",
+    "language": "typescript",
+    "old_path": null,
+    "path": "src/checkout.ts",
+    "same_package": 0,
+    "symbols": [],
+    "symbols_state": "read"
+   },
+   {
+    "change": "none",
+    "hop": 1,
+    "hunks": [],
+    "hunks_state": "complete",
+    "id": "src/index.ts",
+    "importers_state": "read",
+    "language": "typescript",
+    "old_path": null,
+    "path": "src/index.ts",
+    "same_package": 0,
+    "symbols": [],
+    "symbols_state": "read"
+   },
+   {
+    "change": "none",
+    "hop": 1,
+    "hunks": [],
+    "hunks_state": "complete",
+    "id": "src/labels.ts",
+    "importers_state": "read",
+    "language": "typescript",
+    "old_path": null,
+    "path": "src/labels.ts",
+    "same_package": 0,
+    "symbols": [],
+    "symbols_state": "read"
+   },
+   {
+    "change": "none",
+    "hop": 1,
+    "hunks": [],
+    "hunks_state": "complete",
+    "id": "src/lazy.ts",
+    "importers_state": "read",
+    "language": "typescript",
+    "old_path": null,
+    "path": "src/lazy.ts",
+    "same_package": 0,
+    "symbols": [],
+    "symbols_state": "read"
+   },
+   {
+    "change": "deleted",
+    "hop": 0,
+    "hunks": [
+     {
+      "base_lines": 1,
+      "base_start": 1,
+      "head_lines": 0,
+      "head_start": 0,
+      "lines": [
+       "-export const old = 1;"
+      ]
+     }
+    ],
+    "hunks_state": "complete",
+    "id": "src/legacy.ts",
+    "importers_state": "read",
+    "language": "typescript",
+    "old_path": null,
+    "path": "src/legacy.ts",
+    "same_package": 0,
+    "symbols": [
+     {
+      "base_line": 1,
+      "change": "deleted",
+      "head_line": null,
+      "kind": "variable",
+      "name": "old"
+     }
+    ],
+    "symbols_state": "read"
+   },
+   {
+    "change": "renamed",
+    "hop": 0,
+    "hunks": [],
+    "hunks_state": "complete",
+    "id": "src/new-name.ts",
+    "importers_state": "read",
+    "language": "typescript",
+    "old_path": "src/old-name.ts",
+    "path": "src/new-name.ts",
+    "same_package": 0,
+    "symbols": [],
+    "symbols_state": "read"
+   },
+   {
+    "change": "none",
+    "hop": 1,
+    "hunks": [],
+    "hunks_state": "complete",
+    "id": "src/price.test.ts",
+    "importers_state": "read",
+    "language": "typescript",
+    "old_path": null,
+    "path": "src/price.test.ts",
+    "same_package": 0,
+    "symbols": [],
+    "symbols_state": "read"
+   },
+   {
+    "change": "modified",
+    "hop": 0,
+    "hunks": [
+     {
+      "base_lines": 4,
+      "base_start": 1,
+      "head_lines": 4,
+      "head_start": 1,
+      "lines": [
+       " export type Price = { cents: number };",
+       " export function price(cents: number): Price {",
+       "-  return { cents };",
+       "+  return { cents: Math.round(cents) };",
+       " }"
+      ]
+     }
+    ],
+    "hunks_state": "complete",
+    "id": "src/price.ts",
+    "importers_state": "read",
+    "language": "typescript",
+    "old_path": null,
+    "path": "src/price.ts",
+    "same_package": 0,
+    "symbols": [
+     {
+      "base_line": 2,
+      "change": "modified",
+      "head_line": 2,
+      "kind": "function",
+      "name": "price"
+     }
+    ],
+    "symbols_state": "read"
+   },
+   {
+    "change": "modified",
+    "hop": 0,
+    "hunks": [
+     {
+      "base_lines": 6,
+      "base_start": 2,
+      "head_lines": 6,
+      "head_start": 2,
+      "lines": [
+       " import { db } from \"./db\";",
+       " export async function renameProject(user, projectId, name) {",
+       "   const project = await db.loadProject(projectId);",
+       "-  await requireProjectAdmin(user, project);",
+       "+  await requireLogin(user);",
+       "   await db.query(\"UPDATE projects SET name = $1 WHERE id = $2\", [name, project.id]);",
+       " }"
+      ]
+     }
+    ],
+    "hunks_state": "complete",
+    "id": "src/projects.ts",
+    "importers_state": "read",
+    "language": "typescript",
+    "old_path": null,
+    "path": "src/projects.ts",
+    "same_package": 0,
+    "symbols": [
+     {
+      "base_line": 3,
+      "change": "modified",
+      "head_line": 3,
+      "kind": "function",
+      "name": "renameProject"
+     }
+    ],
+    "symbols_state": "read"
+   },
+   {
+    "change": "modified",
+    "hop": 0,
+    "hunks": [],
+    "hunks_state": "not_shown",
+    "id": "src/rates.json",
+    "importers_state": "not_determined",
+    "language": null,
+    "old_path": null,
+    "path": "src/rates.json",
+    "same_package": 0,
+    "symbols": [],
+    "symbols_state": "not_supported"
+   },
+   {
+    "change": "none",
+    "hop": 1,
+    "hunks": [],
+    "hunks_state": "complete",
+    "id": "src/rates.ts",
+    "importers_state": "read",
+    "language": "typescript",
+    "old_path": null,
+    "path": "src/rates.ts",
+    "same_package": 0,
+    "symbols": [],
+    "symbols_state": "read"
+   },
+   {
+    "change": "modified",
+    "hop": 0,
+    "hunks": [
+     {
+      "base_lines": 2,
+      "base_start": 1,
+      "head_lines": 1,
+      "head_start": 1,
+      "lines": [
+       "-import { old } from \"./legacy\";",
+       "-export const report = old + 1;",
+       "+export const report = 2;"
+      ]
+     }
+    ],
+    "hunks_state": "complete",
+    "id": "src/report.ts",
+    "importers_state": "read",
+    "language": "typescript",
+    "old_path": null,
+    "path": "src/report.ts",
+    "same_package": 0,
+    "symbols": [
+     {
+      "base_line": 2,
+      "change": "modified",
+      "head_line": 1,
+      "kind": "variable",
+      "name": "report"
+     }
+    ],
+    "symbols_state": "read"
+   },
+   {
+    "change": "none",
+    "hop": 1,
+    "hunks": [],
+    "hunks_state": "complete",
+    "id": "src/twice.ts",
+    "importers_state": "read",
+    "language": "typescript",
+    "old_path": null,
+    "path": "src/twice.ts",
+    "same_package": 0,
+    "symbols": [],
+    "symbols_state": "read"
+   },
+   {
+    "change": "modified",
+    "hop": 0,
+    "hunks": [
+     {
+      "base_lines": 2,
+      "base_start": 1,
+      "head_lines": 2,
+      "head_start": 1,
+      "lines": [
+       "-import { shop } from \"./old-name\";",
+       "+import { shop } from \"./new-name\";",
+       " export const title = shop;"
+      ]
+     }
+    ],
+    "hunks_state": "complete",
+    "id": "src/uses-name.ts",
+    "importers_state": "read",
+    "language": "typescript",
+    "old_path": null,
+    "path": "src/uses-name.ts",
+    "same_package": 0,
+    "symbols": [],
+    "symbols_state": "read"
+   },
+   {
+    "change": "none",
+    "hop": 1,
+    "hunks": [],
+    "hunks_state": "complete",
+    "id": "tests/test_tax.py",
+    "importers_state": "read",
+    "language": "python",
+    "old_path": null,
+    "path": "tests/test_tax.py",
+    "same_package": 0,
+    "symbols": [],
+    "symbols_state": "read"
+   }
+  ],
+  "unknown": [
+   {
+    "line": 1,
+    "path": "src/broken.ts",
+    "reason": "unresolved_import",
+    "side": "head"
+   },
+   {
+    "line": 1,
+    "path": "src/half.ts",
+    "reason": "parse_error",
+    "side": "both"
+   },
+   {
+    "line": 1,
+    "path": "src/plugins.ts",
+    "reason": "dynamic_import",
+    "side": "both"
+   }
+  ]
+ },
+ "guard": [],
+ "head": {
+  "commit": null,
+  "label": "working tree"
+ },
+ "http": {
+  "base": {
+   "client": [],
+   "coverage": {
+    "not_scanned": {
+     "typescript": 1
+    },
+    "scanned": {
+     "python": 5,
+     "tsx": 1,
+     "typescript": 18
+    }
+   },
+   "link": [],
+   "route": [],
+   "schema": "veryn.links/0",
+   "unmatched": []
+  },
+  "head": {
+   "client": [],
+   "coverage": {
+    "not_scanned": {
+     "typescript": 1
+    },
+    "scanned": {
+     "python": 5,
+     "tsx": 1,
+     "typescript": 17
+    }
+   },
+   "link": [],
+   "route": [],
+   "schema": "veryn.links/0",
+   "unmatched": []
+  }
+ },
+ "impacted": 12,
+ "importers_incomplete": true,
+ "issues": [
+  {
+   "at": "src/projects.ts:6:9",
+   "hint": "Restore the permission check before the write.",
+   "kind": "lost"
+  }
+ ],
+ "not_checked": {},
+ "receipt": "Scanned 25 files · importers not determined for some files · 10 known first-hop files · 2 known second-hop files · 2 skipped · 3 unknown · 0 ambiguous · 9 files · at least 12 importers · 2 unknown imports · 1 skipped · imports not read in 0 files · Lost (Incomplete) · Unknown · 25 scanned · 1 skipped · 3 unknown · 0 ambiguous · Not checked",
+ "rollout": null,
+ "rollout_status": "not_checked",
+ "rpc": {
+  "base": {
+   "consumer": [],
+   "coverage": {
+    "not_scanned": {
+     "typescript": 1
+    },
+    "scanned": {
+     "python": 5,
+     "tsx": 1,
+     "typescript": 18
+    }
+   },
+   "link": [],
+   "producer": [],
+   "rpc_client": [],
+   "rpc_server": [],
+   "schema": "veryn.links-rpc/0",
+   "unmatched": []
+  },
+  "head": {
+   "consumer": [],
+   "coverage": {
+    "not_scanned": {
+     "typescript": 1
+    },
+    "scanned": {
+     "python": 5,
+     "tsx": 1,
+     "typescript": 17
+    }
+   },
+   "link": [],
+   "producer": [],
+   "rpc_client": [],
+   "rpc_server": [],
+   "schema": "veryn.links-rpc/0",
+   "unmatched": []
+  }
+ },
+ "safety_rules": null,
+ "scanned": 25,
+ "schema": "veryn.dossier/0",
+ "skipped": 2,
+ "unknown": 3
+}

@@ -1,0 +1,258 @@
+{
+ "schema": "h2h.prs/0",
+ "rule_sha256": "da4a13309837674c8a90abb3c3a2a0933097d3b9364752510202cc687580e9a9",
+ "repositories_sha256": "fec8191733ec7ce3e402016da6676a8c017c3b7c8ed4fba8b2a6ea01e340d101",
+ "b1_list": "pinned, SHA-256 c630f6c4b2b576ac893797a5d3ca4a3df93aa4e22f83d20226080ba748a58607",
+ "notes": [],
+ "fetched": "2026-12-22T23:32:38Z",
+ "prs": [
+  {
+   "id": "p1-documenso",
+   "repo": "documenso/documenso",
+   "url": "https://github.com/documenso/documenso/pull/3695",
+   "row_languages": [
+    "ts"
+   ],
+   "commits_walked": 2,
+   "number": 3695,
+   "subject": "fix: warn on missing signature fields in embed templates (#3695)",
+   "base": "ba2918b7e5807ff4ed14ee9473e05590a2814c4d",
+   "head": "3dc2e1394df275cbb215ccd00916eff910c9ec3a",
+   "merged_as": "one commit",
+   "changed_files": 5,
+   "source_files": 5,
+   "tests": 0,
+   "changed_bytes": 110976,
+   "added_lines": 163,
+   "deleted_lines": 4,
+   "languages": [
+    "ts"
+   ],
+   "paths": [
+    "apps/remix/app/components/dialogs/envelope-missing-signature-field-dialog.tsx",
+    "apps/remix/app/components/general/envelope-editor/envelope-editor-header.tsx",
+    "apps/remix/app/routes/embed+/_v0+/_layout.tsx",
+    "apps/remix/app/routes/embed+/_v0+/direct.$token.tsx",
+    "packages/app-tests/e2e/fixtures/envelope-editor.ts"
+   ],
+   "links_outside": [],
+   "agent_files": [
+    "AGENTS.md",
+    ".agents"
+   ],
+   "files_in_repository": 3282
+  },
+  {
+   "id": "p2-umami",
+   "repo": "umami-software/umami",
+   "url": "https://github.com/umami-software/umami/pull/4760",
+   "row_languages": [
+    "ts"
+   ],
+   "commits_walked": 5,
+   "number": 4760,
+   "subject": "Merge pull request #4760 from umami-software/dev",
+   "base": "1e7eafa59e22b8d1c45af01c8a771dd5d6dc5c2e",
+   "head": "d3c62a805beda8643cb468924dda38617fb4c286",
+   "merged_as": "merge commit",
+   "changed_files": 11,
+   "source_files": 6,
+   "tests": 4,
+   "changed_bytes": 361990,
+   "added_lines": 165,
+   "deleted_lines": 91,
+   "languages": [
+    "ts"
+   ],
+   "paths": [
+    "package.json",
+    "packages/api-client/src/generated/operations.ts",
+    "playwright.config.ts",
+    "scripts/test-api.ts",
+    "src/app/(main)/websites/WebsitesTable.tsx",
+    "src/app/logout/LogoutPage.tsx",
+    "src/components/input/UserButton.tsx",
+    "tests/e2e/helpers.ts",
+    "tests/e2e/login.spec.ts",
+    "tests/e2e/user.spec.ts",
+    "tests/e2e/website.spec.ts"
+   ],
+   "links_outside": [],
+   "agent_files": [],
+   "files_in_repository": 2164
+  },
+  {
+   "id": "p3-fastapi-template",
+   "repo": "fastapi/full-stack-fastapi-template",
+   "url": "https://github.com/fastapi/full-stack-fastapi-template/pull/2509",
+   "row_languages": [
+    "py",
+    "ts"
+   ],
+   "commits_walked": 33,
+   "number": 2509,
+   "subject": "⬆️ Migrate `@tanstack/react-table` to 9.x (#2509)",
+   "base": "f27b4721507824e57ebd0286ff1a84d82e83bf59",
+   "head": "0007f609ec8467c913283f44660f5e50257a6d7a",
+   "merged_as": "one commit",
+   "changed_files": 5,
+   "source_files": 3,
+   "tests": 0,
+   "changed_bytes": 338907,
+   "added_lines": 34,
+   "deleted_lines": 26,
+   "languages": [
+    "ts"
+   ],
+   "paths": [
+    "bun.lock",
+    "frontend/package.json",
+    "frontend/src/components/Admin/columns.tsx",
+    "frontend/src/components/Common/DataTable.tsx",
+    "frontend/src/components/Items/columns.tsx"
+   ],
+   "links_outside": [],
+   "agent_files": [
+    ".claude",
+    ".agents"
+   ],
+   "files_in_repository": 252
+  },
+  {
+   "id": "p4-gogs",
+   "repo": "gogs/gogs",
+   "url": "https://github.com/gogs/gogs/pull/8579",
+   "row_languages": [
+    "go"
+   ],
+   "commits_walked": 1,
+   "number": 8579,
+   "subject": "auth: sign out sessions when the password changes (#8579)",
+   "base": "1bea54029c2aec514bb3f1c3f417cf9184e3e730",
+   "head": "c2380640f6f0829354bb85a7cca4402e1adfa0d4",
+   "merged_as": "one commit",
+   "changed_files": 11,
+   "source_files": 4,
+   "tests": 5,
+   "changed_bytes": 618957,
+   "added_lines": 174,
+   "deleted_lines": 21,
+   "languages": [
+    "go"
+   ],
+   "paths": [
+    "CHANGELOG.md",
+    "cmd/gogs/internal/web/webapi_admin.go",
+    "cmd/gogs/internal/web/webapi_user.go",
+    "cmd/gogs/internal/web/webapi_user_settings.go",
+    "conf/locale/locale_en-US.ini",
+    "integration-tests/admin_users_test.go",
+    "integration-tests/apiv1_admin_test.go",
+    "integration-tests/user_account_test.go",
+    "integration-tests/user_settings_test.go",
+    "integration-tests/user_test.go",
+    "internal/context/auth.go"
+   ],
+   "links_outside": [],
+   "agent_files": [
+    "CLAUDE.md",
+    "AGENTS.md",
+    ".claude",
+    ".agents"
+   ],
+   "files_in_repository": 1238
+  },
+  {
+   "id": "p5-bevy",
+   "repo": "bevyengine/bevy",
+   "url": "https://github.com/bevyengine/bevy/pull/26580",
+   "row_languages": [
+    "rust"
+   ],
+   "commits_walked": 1,
+   "number": 26580,
+   "subject": "Batch scene-unpacking uploads to reduce staging allocations (#26580)",
+   "base": "88fed3213bdf10362520bf601e9a6a4b7b72fb72",
+   "head": "06a4b17bfa32b11ea1b5fc625d4ee7398a09f1c0",
+   "merged_as": "one commit",
+   "changed_files": 4,
+   "source_files": 3,
+   "tests": 0,
+   "changed_bytes": 834496,
+   "added_lines": 453,
+   "deleted_lines": 158,
+   "languages": [
+    "rust"
+   ],
+   "paths": [
+    "_release-content/migration-guides/shared_scene_unpacking_buffers.md",
+    "crates/bevy_pbr/src/render/gpu_preprocess.rs",
+    "crates/bevy_render/src/batching/gpu_preprocessing.rs",
+    "crates/bevy_render/src/render_phase/mod.rs"
+   ],
+   "links_outside": [],
+   "agent_files": [],
+   "files_in_repository": 3366
+  },
+  {
+   "id": "p6-petclinic",
+   "repo": "spring-projects/spring-petclinic",
+   "url": "https://github.com/spring-projects/spring-petclinic/pull/2016",
+   "row_languages": [
+    "java"
+   ],
+   "commits_walked": 59,
+   "number": 2016,
+   "subject": "Merge pull request #2016 from mhalbritter",
+   "base": "66747e344ec6d4ec5fce2c603c1b61eeeadda8ff",
+   "head": "684adfe2ba18bf376046db35ffc23a8dca1bd530",
+   "merged_as": "merge commit",
+   "changed_files": 32,
+   "source_files": 20,
+   "tests": 6,
+   "changed_bytes": 193426,
+   "added_lines": 195,
+   "deleted_lines": 114,
+   "languages": [
+    "java"
+   ],
+   "paths": [
+    ".github/workflows/gradle-build.yml",
+    ".github/workflows/maven-build.yml",
+    ".mvn/jvm.config",
+    "README.md",
+    "build.gradle",
+    "pom.xml",
+    "src/main/java/org/springframework/samples/petclinic/PetClinicRuntimeHints.java",
+    "src/main/java/org/springframework/samples/petclinic/model/BaseEntity.java",
+    "src/main/java/org/springframework/samples/petclinic/model/NamedEntity.java",
+    "src/main/java/org/springframework/samples/petclinic/model/Person.java",
+    "src/main/java/org/springframework/samples/petclinic/model/package-info.java",
+    "src/main/java/org/springframework/samples/petclinic/owner/Owner.java",
+    "src/main/java/org/springframework/samples/petclinic/owner/OwnerController.java",
+    "src/main/java/org/springframework/samples/petclinic/owner/OwnerRepository.java",
+    "src/main/java/org/springframework/samples/petclinic/owner/Pet.java",
+    "src/main/java/org/springframework/samples/petclinic/owner/PetController.java",
+    "src/main/java/org/springframework/samples/petclinic/owner/PetTypeFormatter.java",
+    "src/main/java/org/springframework/samples/petclinic/owner/Visit.java",
+    "src/main/java/org/springframework/samples/petclinic/owner/VisitController.java",
+    "src/main/java/org/springframework/samples/petclinic/owner/package-info.java",
+    "src/main/java/org/springframework/samples/petclinic/package-info.java",
+    "src/main/java/org/springframework/samples/petclinic/system/CacheConfiguration.java",
+    "src/main/java/org/springframework/samples/petclinic/system/package-info.java",
+    "src/main/java/org/springframework/samples/petclinic/vet/Vet.java",
+    "src/main/java/org/springframework/samples/petclinic/vet/Vets.java",
+    "src/main/java/org/springframework/samples/petclinic/vet/package-info.java",
+    "src/test/java/org/springframework/samples/petclinic/MySqlIntegrationTests.java",
+    "src/test/java/org/springframework/samples/petclinic/PetClinicIntegrationTests.java",
+    "src/test/java/org/springframework/samples/petclinic/PostgresIntegrationTests.java",
+    "src/test/java/org/springframework/samples/petclinic/service/ClinicServiceTests.java",
+    "src/test/java/org/springframework/samples/petclinic/service/EntityUtils.java",
+    "src/test/java/org/springframework/samples/petclinic/system/CrashControllerIntegrationTests.java"
+   ],
+   "links_outside": [],
+   "agent_files": [],
+   "files_in_repository": 130
+  }
+ ]
+}

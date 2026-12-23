@@ -1,0 +1,12 @@
+{
+ "schema": "h2h.config/0",
+ "approved_by": "",
+ "amendment_commit": "",
+ "repository": "",
+ "truth": "",
+ "archify": {"checkout": "", "commit": "50e924bcff4a9c89feb831b3ba94539e9cd84f72", "version": "3.4.0",
+             "not_run": {"go": "needs Go 1.18 or newer, which is not on this machine", "rust": "its helper loads dependencies from the network on first use, and this run has no network"}},
+ "veryn": {"program": "", "sha256": "", "commit": "", "skill": ""},
+ "node": "",
+ "claude": {"program": "", "version": "2.1.356", "model": "claude-opus-5-6", "effort": "high", "budget_usd": 10}
+}
