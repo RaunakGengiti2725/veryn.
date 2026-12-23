@@ -161,6 +161,135 @@ fn gaps(doc: &Value) -> Vec<&'static str> {
     reasons
 }
 
+fn comparison(doc: &Value) -> &'static str {
+    match text(&doc["base"]["label"]) {
+        "HEAD" => " since your last commit",
+        "" | "not checked" => "",
+        _ => " on this branch",
+    }
+}
+
+fn changed_files(n: u64, comparison: &str) -> String {
+    format!("{n} file{} changed{comparison}", plural(n))
+}
+
+// Git may report just the old name of an unstaged move. A dependent
+// (hop > 0) is not a changed file, even if Git reports a mode change there.
+fn git_only_paths(doc: &Value) -> BTreeSet<&str> {
+    let mut paths: BTreeSet<_> = rows(&doc["git_changes"])
+        .iter()
+        .filter_map(|entry| entry["path"].as_str())
+        .collect();
+    for node in rows(&doc["graph"]["nodes"]) {
+        if node["hop"] == 0 {
+            for key in ["path", "old_path"] {
+                if let Some(path) = node[key].as_str() {
+                    paths.remove(path);
+                }
+            }
+        }
+    }
+    paths
+}
+
+// Component files are outside the import graph. They can appear in either
+// service scan or be excluded by the guard before those scans run.
+fn incomplete_imports(doc: &Value) -> bool {
+    let counts = &doc["graph"]["counts"];
+    if doc["importers_incomplete"] != false
+        || counts["imports_unknown"] != 0
+        || counts["files_imports_not_read"] != 0
+    {
+        return true;
+    }
+    let component = |lang: &str| matches!(lang, "vue" | "svelte" | "astro");
+    for side in ["base", "head"] {
+        let mut covered = false;
+        for scan in ["http", "rpc"] {
+            if let Some(langs) = doc[scan][side]["coverage"]["not_scanned"].as_object() {
+                covered = true;
+                if langs.iter().any(|(lang, n)| component(lang) && n != 0) {
+                    return true;
+                }
+            }
+        }
+        if !covered {
+            return true;
+        }
+    }
+    rows(&doc["guard"]).iter().any(|file| {
+        !matches!(text(&file["reason"]), "binary" | "lockfile")
+            && text(&file["path"])
+                .rsplit_once('.')
+                .is_some_and(|(_, suffix)| component(&suffix.to_ascii_lowercase()))
+    })
+}
+
+fn dependents(n: u64, partial: bool, changes: u64) -> String {
+    let object = if changes == 1 { "it" } else { "them" };
+    match (n, partial) {
+        (0, true) => format!("could not tell which files depend on {object}"),
+        (0, false) => format!("no file found that depends on {object}"),
+        _ => {
+            let bound = if partial { "at least " } else { "" };
+            let verb = if n == 1 { "depends" } else { "depend" };
+            format!("{bound}{n} file{} {verb} on {object}", plural(n))
+        }
+    }
+}
+
+// Module declarations can produce passage edges. For either kind, require
+// a new unresolved import at the same unchanged location as the old edge.
+fn deleted_imports(graph: &Value) -> BTreeMap<&str, BTreeSet<u64>> {
+    let nodes = rows(&graph["nodes"]);
+    let deleted: BTreeSet<_> = nodes
+        .iter()
+        .filter(|node| node["change"] == "deleted" || node["change"] == "renamed")
+        .filter_map(|node| node["id"].as_str())
+        .collect();
+    if deleted.is_empty() {
+        return BTreeMap::new();
+    }
+    let unchanged: BTreeMap<_, _> = nodes
+        .iter()
+        .filter(|node| node["change"] == "none")
+        .filter_map(|node| Some((node["id"].as_str()?, node["path"].as_str()?)))
+        .collect();
+    let unresolved: BTreeSet<_> = rows(&graph["unknown"])
+        .iter()
+        .filter(|gap| gap["side"] == "head" && gap["reason"] == "unresolved_import")
+        .filter_map(|gap| Some((gap["path"].as_str()?, gap["line"].as_u64()?)))
+        .collect();
+    let mut files = BTreeMap::<_, BTreeSet<_>>::new();
+    for edge in rows(&graph["edges"]) {
+        if edge["side"] != "base" {
+            continue;
+        }
+        let (Some(from), Some(to)) = (edge["from"].as_str(), edge["to"].as_str()) else {
+            continue;
+        };
+        let line = count(&edge["line"]);
+        if line == 0 || !deleted.contains(to) || !unresolved.contains(&(from, line)) {
+            continue;
+        }
+        if let Some(&path) = unchanged.get(from) {
+            files.entry(path).or_default().insert(line);
+        }
+    }
+    files
+}
+
+fn deleted_warning(graph: &Value) -> Option<String> {
+    let files = deleted_imports(graph);
+    let (path, lines) = files.first_key_value()?;
+    let at = display_path(&format!("{path}:{}", lines.first()?));
+    let mut warning = format!("  ! 1 file still imports a deleted or moved file{at}");
+    if files.len() > 1 {
+        warning.push_str(&format!(" and {} more", files.len() - 1));
+    }
+    Some(format!("{warning} (veryn why)"))
+}
+
 pub(super) fn render(doc: &Value, map: Option<String>) -> String {
     let failed = map.as_deref() == Some("map could not be written");
     let one = |msg: &str| {
@@ -177,15 +306,32 @@ pub(super) fn render(doc: &Value, map: Option<String>) -> String {
     if snapshot == "parse_error" {
         return one("? could not read the project, the check stopped (veryn why)");
     }
-    let changes = count(&doc["graph"]["counts"]["files_changed"]);
-    let changed = format!("{changes} file{} changed", plural(changes));
+    let recorded = count(&doc["graph"]["counts"]["files_changed"]);
+    let comparison = comparison(doc);
+    // files_changed includes files beyond the node limit. Without their
+    // identities we cannot tell which Git paths would count twice.
+    let capped = recorded > veryn_lang::graph::MAX_CHANGED_FILES as u64;
+    let extra = if capped {
+        BTreeSet::new()
+    } else {
+        git_only_paths(doc)
+    };
+    let changes = recorded + extra.len() as u64;
+    let bound = if capped { "at least " } else { "" };
+    let git_count = doc["git_changes"]
+        .as_array()
+        .map(|files| files.len() as u64);
+    let no_changes = changes == 0 && git_count == Some(0);
     let total = points(doc);
     let issue = issue(doc);
+    let deleted = deleted_warning(&doc["graph"]);
     let prior = prior(doc);
     let reasons = gaps(doc);
     let folder = text(&doc["receipt"]).contains("no git, comparing folders");
     if !folder
+        && (no_changes || recorded > 0)
         && issue.is_none()
+        && deleted.is_none()
         && prior.is_none()
         && reasons.is_empty()
         && (doc["clean"] == true || total > 0)
@@ -195,41 +341,46 @@ pub(super) fn render(doc: &Value, map: Option<String>) -> String {
         } else {
             format!(" ({total} open point{})", plural(total))
         };
-        if changes == 0 {
-            return one(&format!("no changes{suffix}"));
+        if no_changes {
+            return one(&format!("no changes{comparison}{suffix}"));
         }
         return one(&format!(
-            "{changed}, nothing to flag in what was checked{suffix}"
+            "{bound}{}, nothing to flag in what was checked{suffix}",
+            changed_files(changes, comparison)
         ));
     }
 
-    let depend = count(&doc["impacted"]);
-    let bound = if doc["importers_incomplete"] == true {
-        "at least "
-    } else {
-        ""
-    };
-    let mut title = format!(
-        "veryn. {changed}, {bound}{depend} file{} depend{} on {}",
-        plural(depend),
-        if depend == 1 { "s" } else { "" },
-        if changes == 1 { "it" } else { "them" }
-    );
-    if changes == 0
-        && !folder
-        && doc["timeout_stage"].is_null()
-        && doc["not_checked"].as_object().is_some_and(|g| g.is_empty())
-    {
-        title = "veryn. no changes".into();
-    }
-    if stopped_graph(doc) {
-        title = match doc["git_changes"].as_array().map(Vec::len) {
-            Some(n) if n > 0 => format!("veryn. at least {n} file{} changed", plural(n as u64)),
-            _ => "veryn. the check did not finish".into(),
+    let title = if folder {
+        "no Git repository, compared this folder with an empty one".into()
+    } else if stopped_graph(doc) {
+        match git_count {
+            Some(n) if n > 0 => format!("at least {}", changed_files(n, comparison)),
+            _ => "the check did not finish".into(),
+        }
+    } else if no_changes {
+        format!("no changes{comparison}")
+    } else if changes == 0 {
+        format!("could not tell which files changed{comparison}")
+    } else if recorded == 0 {
+        let unread = rows(&doc["guard"])
+            .iter()
+            .any(|entry| extra.contains(text(&entry["path"])));
+        let detail = if unread {
+            "not read"
+        } else {
+            "no change of text found"
         };
-    }
-    let mut lines = vec![title];
+        format!("{}, {detail}", changed_files(changes, comparison))
+    } else {
+        format!(
+            "{bound}{}, {}",
+            changed_files(changes, comparison),
+            dependents(count(&doc["impacted"]), incomplete_imports(doc), changes)
+        )
+    };
+    let mut lines = vec![format!("veryn. {title}")];
     lines.extend(issue);
+    lines.extend(deleted);
     lines.extend(prior);
     let mut reasons: Vec<String> = reasons.into_iter().map(str::to_owned).collect();
     let diff = &doc["diff"];
@@ -250,6 +401,11 @@ pub(super) fn render(doc: &Value, map: Option<String>) -> String {
     if let Some(path) = map {
         lines.push(format!("  {path}"));
     }
+    // If every warning is present, share a line with the older findings.
+    if lines.len() > 5 {
+        let previous = lines.remove(3);
+        lines[2].push_str(&previous);
+    }
     let checks = retained(&doc["diff"]);
     if checks > 0 && lines.len() < 5 {
         lines.insert(
@@ -259,9 +415,6 @@ pub(super) fn render(doc: &Value, map: Option<String>) -> String {
                 plural(checks as u64)
             ),
         );
-    }
-    if folder {
-        lines[0] = "veryn. no Git repository, compared this folder with an empty one".into();
     }
     lines.join("\n")
 }
@@ -373,6 +526,14 @@ pub(super) fn why(doc: &Value) -> String {
             crate::summary::escape(detail),
             display_path(text(&item["at"]))
         ));
+    }
+    for (path, locations) in deleted_imports(&doc["graph"]) {
+        for line in locations {
+            let at = display_path(&format!("{path}:{line}"));
+            lines.push(format!(
+                "! This file still imports a deleted or moved file{at}"
+            ));
+        }
     }
     for entry in unflagged(doc) {
         let detail = if finding(&entry["base"]) {

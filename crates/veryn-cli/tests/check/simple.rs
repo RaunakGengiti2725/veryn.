@@ -74,7 +74,8 @@ fn clean_branch_uses_the_common_ancestor_and_local_edits_use_head() {
     let clean = receipt(&r, 0);
     assert_eq!(clean.lines().count(), 1);
     assert!(
-        clean.contains("1 file changed, nothing to flag in what was checked"),
+        clean
+            .contains("1 file changed since your last commit, nothing to flag in what was checked"),
         "{clean}"
     );
     assert_ne!(original, fs::read(&map).unwrap());
@@ -238,6 +239,13 @@ fn diverged_branches_report_only_the_loss_on_this_branch() {
         let code = if lost_here { 3 } else { 4 };
         let out = receipt(&r, code);
         assert_eq!(out.contains("no longer holds"), lost_here, "{out}");
+        assert!(
+            out.lines()
+                .next()
+                .unwrap()
+                .contains("changed on this branch"),
+            "{out}"
+        );
         let json: serde_json::Value =
             serde_json::from_slice(&invoke(&r, &["--json"], code).stdout).unwrap();
         let mut expected: serde_json::Value =
@@ -343,7 +351,7 @@ fn git_file_and_stand_in_opener_use_the_actual_map_path() {
     fs::rename(r.0.join(".git"), &actual).unwrap();
     r.write(".git", &format!("gitdir: {}\n", actual.display()));
     let out = receipt(&r, 0);
-    assert_eq!(out, "veryn. no changes\n");
+    assert_eq!(out, "veryn. no changes on this branch\n");
     r.write("policy.toml", CHECK_POLICY);
     let path = actual.join("veryn/map.html");
     let text = receipt(&r, 3);
@@ -537,4 +545,253 @@ fn a_readme_edit_counts_as_one_changed_file() {
         out.contains("1 file changed") && !out.contains("no changes"),
         "{out}"
     );
+}
+
+#[test]
+fn an_unread_importer_is_different_from_a_skipped_image() {
+    for (path, contents, expected) in [
+        (
+            "use.ts",
+            "import { n } from '@@/a';",
+            "could not tell which files depend on it",
+        ),
+        (
+            "use.ts",
+            "export const load = n => import(`./${n}`);",
+            "could not tell which files depend on it",
+        ),
+        (
+            "Page.vue",
+            "<script setup>import { n } from './a';</script>",
+            "could not tell which files depend on it",
+        ),
+        ("logo.png", "PNG\0data", "no file found that depends on it"),
+        (
+            "package-lock.json",
+            "{}",
+            "no file found that depends on it",
+        ),
+        ("use.ts", "import { n } from './a';", "1 file depends on it"),
+    ] {
+        let r = Repo::new();
+        fs::remove_file(r.0.join("policy.toml")).unwrap();
+        r.write("a.ts", "export const n = 1;");
+        r.write(path, contents);
+        let base = r.revision(None);
+        r.git(&["update-ref", "HEAD", &base]);
+        r.write("a.ts", "export const n = 2;");
+        let out = receipt(&r, 4);
+        assert_eq!(
+            out.lines().next().unwrap(),
+            format!("veryn. 1 file changed since your last commit, {expected}"),
+            "{path}: {out}"
+        );
+        assert_eq!(
+            invoke(&r, &["--json"], 4).stdout,
+            r.check(&["--json"], 4).stdout
+        );
+        assert_eq!(
+            invoke(&r, &["--agent"], 4).stdout,
+            r.check(&["--for-agent"], 4).stdout
+        );
+    }
+}
+
+#[test]
+fn a_large_lockfile_edit_cannot_disappear() {
+    let r = Repo::new();
+    let path = "package-lock.json";
+    let mut lock = " ".repeat(1_048_577);
+    r.write(path, &lock);
+    let base = r.revision(None);
+    r.git(&["update-ref", "HEAD", &base]);
+    lock.push(' ');
+    r.write(path, &lock);
+    let doc: serde_json::Value =
+        serde_json::from_slice(&invoke(&r, &["--json"], 4).stdout).unwrap();
+    assert_eq!(doc["base"]["label"], "HEAD");
+    assert_eq!(doc["git_changes"][0]["path"], path);
+    let out = receipt(&r, 4);
+    assert!(
+        out.starts_with("veryn. 1 file changed since your last commit"),
+        "{out}"
+    );
+    assert!(!out.contains("no changes") && out.contains("? "), "{out}");
+}
+
+#[test]
+fn deleted_imports_are_visible_only_when_the_importer_still_refers_to_them() {
+    for case in ["deleted", "updated", "renamed", "moved", "two"] {
+        let r = Repo::new();
+        r.write("policy.toml", "schema_version = 0\n");
+        r.write("old.ts", "export const n = 1;\n");
+        r.write("uses.ts", "import { n } from './old';\n");
+        if case == "two" {
+            r.write("z.ts", "\nimport { n } from './old';\n");
+        }
+        let head = r.revision(None);
+        r.git(&["update-ref", "HEAD", &head]);
+        match case {
+            "renamed" | "moved" => {
+                fs::rename(r.0.join("old.ts"), r.0.join("new.ts")).unwrap();
+                if case == "renamed" {
+                    r.write("uses.ts", "import { n } from './new';\n");
+                }
+            }
+            _ => {
+                fs::remove_file(r.0.join("old.ts")).unwrap();
+                if case == "updated" {
+                    r.write("uses.ts", "export const value = 0;\n");
+                }
+            }
+        }
+        let broken = matches!(case, "deleted" | "two" | "moved");
+        let code = if broken { 4 } else { 0 };
+        let out = receipt(&r, code);
+        if matches!(case, "renamed" | "moved") {
+            let expected = if case == "moved" {
+                "1 file changed"
+            } else {
+                "2 files changed"
+            };
+            assert!(
+                out.starts_with(&format!("veryn. {expected} since your last commit,"))
+                    && !out.contains("not read"),
+                "{out}"
+            );
+        }
+        let why = String::from_utf8(invoke(&r, &["why"], code).stdout).unwrap();
+        assert_eq!(
+            out.contains("still imports a deleted or moved file"),
+            broken,
+            "{case}: {out}"
+        );
+        assert_eq!(
+            why.contains("still imports a deleted or moved file"),
+            broken,
+            "{case}: {why}"
+        );
+        if broken {
+            assert!(
+                out.contains("! 1 file still imports a deleted or moved file \"uses.ts:1\"")
+                    && !out.contains("nothing to flag"),
+                "{out}"
+            );
+            assert_eq!(out.contains("and 1 more (veryn why)"), case == "two");
+            assert!(why.contains("uses.ts:1"));
+            assert_eq!(why.contains("z.ts:2"), case == "two");
+        }
+        assert_eq!(
+            invoke(&r, &["--json"], code).stdout,
+            r.check(&["--json"], code).stdout
+        );
+        assert_eq!(
+            invoke(&r, &["--agent"], code).stdout,
+            r.check(&["--for-agent"], code).stdout
+        );
+    }
+}
+
+#[test]
+fn a_deleted_rust_module_matters_only_while_the_declaration_remains() {
+    for kept in [false, true] {
+        let r = Repo::new();
+        fs::create_dir(r.0.join("src")).unwrap();
+        r.write("policy.toml", "schema_version = 0\n");
+        r.write("src/lib.rs", "mod old;\n");
+        r.write("src/old.rs", "pub fn f() {}\n");
+        let base = r.revision(None);
+        r.git(&["update-ref", "HEAD", &base]);
+        fs::remove_file(r.0.join("src/old.rs")).unwrap();
+        if !kept {
+            r.write("src/lib.rs", "pub fn other() {}\n");
+        }
+        let doc: serde_json::Value =
+            serde_json::from_slice(&r.check(&["--json"], 4).stdout).unwrap();
+        assert!(
+            doc["graph"]["edges"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|e| e["kind"] == "passage" && e["side"] == "base"),
+            "{doc}"
+        );
+        let out = receipt(&r, 4);
+        let why = String::from_utf8(invoke(&r, &["why"], 4).stdout).unwrap();
+        for text in [out, why] {
+            assert_eq!(
+                text.contains(r#"still imports a deleted or moved file "src/lib.rs:1""#),
+                kept,
+                "{text}"
+            );
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn an_executable_bit_change_counts_alone_and_beside_an_edit() {
+    use std::os::unix::fs::PermissionsExt;
+    let r = Repo::new();
+    r.write("run.sh", "# inert fixture\n");
+    let script = r.0.join("run.sh");
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o644)).unwrap();
+    let base = r.revision(None);
+    r.git(&["update-ref", "HEAD", &base]);
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    for edit in [false, true] {
+        if edit {
+            r.write("a.ts", "export const n = 3;\n");
+        }
+        let raw = invoke(&r, &["--json"], 4);
+        let doc: serde_json::Value = serde_json::from_slice(&raw.stdout).unwrap();
+        assert!(
+            doc["git_changes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|item| item["path"] == "run.sh")
+        );
+        let out = receipt(&r, 4);
+        let title = out.lines().next().unwrap();
+        if edit {
+            assert!(
+                title.starts_with("veryn. 2 files changed since your last commit, ")
+                    && title.ends_with("on them"),
+                "{out}"
+            );
+        } else {
+            assert!(
+                title.starts_with("veryn. 1 file changed ")
+                    && title.ends_with(", no change of text found"),
+                "{out}"
+            );
+        }
+        assert!(
+            !title.contains("not read") && !title.contains("no changes"),
+            "{out}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_backslash_in_a_changed_name_counts_once() {
+    let r = Repo::new();
+    let name = r"we\ird.ts";
+    r.write(name, "export const n = 1;\n");
+    let base = r.revision(None);
+    r.git(&["update-ref", "HEAD", &base]);
+    r.write(name, "export const n = 2;\n");
+    let raw = invoke(&r, &["--json"], 4);
+    let doc: serde_json::Value = serde_json::from_slice(&raw.stdout).unwrap();
+    let changes = doc["git_changes"].as_array().unwrap();
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0]["path"], r"we\\ird.ts");
+    assert_eq!(doc["graph"]["counts"]["files_changed"], 1);
+    let nodes = doc["graph"]["nodes"].as_array().unwrap();
+    let changed = nodes.iter().find(|node| node["hop"] == 0).unwrap();
+    assert_eq!(changed["path"], changes[0]["path"]);
+    let out = receipt(&r, 4);
+    assert!(out.starts_with("veryn. 1 file changed "), "{out}");
 }

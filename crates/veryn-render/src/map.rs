@@ -436,20 +436,28 @@ fn page(
 }
 
 fn start(title: &str) -> String {
+    start_with_assets(title, CSS, CSS_HASH, JS_HASH)
+}
+
+fn start_with_assets(title: &str, css: &str, css_hash: &str, js_hash: &str) -> String {
     format!(
         r#"<!doctype html>
 <html lang="en" class="dark"><head><meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'sha256-{CSS_HASH}'; script-src 'sha256-{JS_HASH}'; base-uri 'none'; form-action 'none'; connect-src 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'sha256-{css_hash}'; script-src 'sha256-{js_hash}'; base-uri 'none'; form-action 'none'; connect-src 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{title} · veryn.</title><style>{CSS}</style></head>
+<title>{title} · veryn.</title><style>{css}</style></head>
 <body><header><div class="wrap"><span class="logo">{}veryn<span>.</span></span><span class="file">Offline report</span>
 "#,
         icon("M3 5l8 14L21 3M4 13l5 8M14 21l7-11")
     )
 }
 
-fn finish(mut out: String) -> String {
-    writeln!(out, "</main><script>{JS}</script></body></html>").unwrap();
+fn finish(out: String) -> String {
+    finish_with_script(out, JS)
+}
+
+fn finish_with_script(mut out: String, script: &str) -> String {
+    writeln!(out, "</main><script>{script}</script></body></html>").unwrap();
     out
 }
 

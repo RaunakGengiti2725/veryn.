@@ -1,14 +1,49 @@
 //! The first screen of the local change map. Only labels supplied by the
 //! renderer are translated. Paths, source text and saved evidence stay intact.
-use super::{Card, Color, array, dossier, esc, pin, start};
-use crate::map::{Assessment, Pill};
+use super::{Card, Color, array, dossier, esc, pin};
+use crate::map::{Assessment, CSS, CSS_HASH, Pill, finish_with_script, start_with_assets};
 use Color::*;
 use serde_json::Value;
 use std::{collections::BTreeSet, fmt::Write};
 
+const JS: &str = include_str!("simple.js");
+const JS_HASH: &str = "uA4ujoEGCUPs4GyQn3tiX4LzVGOrWwn23mPsD+5RNJA=";
+
+pub(super) fn finish(out: String) -> String {
+    finish_with_script(out, JS)
+}
+
+// Component files can import source files without appearing in the graph.
+// A skipped image or lockfile alone says nothing about this coverage.
+pub(super) fn missing_components(doc: &Value, require_coverage: bool) -> bool {
+    let component = |name: &str| matches!(name, "vue" | "svelte" | "astro");
+    for side in ["base", "head"] {
+        let mut covered = false;
+        for scan in ["http", "rpc"] {
+            if let Some(languages) = doc[scan][side]["coverage"]["not_scanned"].as_object() {
+                covered = true;
+                if languages.iter().any(|(lang, n)| component(lang) && n != 0) {
+                    return true;
+                }
+            }
+        }
+        if require_coverage && !covered {
+            return true;
+        }
+    }
+    array(&doc["guard"]).iter().any(|file| {
+        !matches!(file["reason"].as_str(), Some("binary" | "lockfile"))
+            && file["path"]
+                .as_str()
+                .and_then(|path| path.rsplit_once('.'))
+                .is_some_and(|(_, suffix)| component(&suffix.to_ascii_lowercase()))
+    })
+}
+
 pub(super) fn partial(doc: &Value) -> bool {
     let graph = &doc["graph"];
     doc["importers_incomplete"] != false
+        || missing_components(doc, true)
         || graph["counts"]["imports_unknown"] != 0
         || graph["counts"]["files_imports_not_read"] != 0
         || !graph["unknown"].as_array().is_some_and(Vec::is_empty)
@@ -27,7 +62,39 @@ fn stopped_graph(doc: &Value) -> bool {
                 .any(|v| v["reason"] == "limit")
 }
 
-fn changes(doc: &Value, lanes: &[Vec<Card<'_>>; 3], incomplete: bool) -> String {
+// Both names of a move identify one graph change. A Git-only path can
+// reflect a mode change, so only the guard can say it was not read.
+fn change_paths(doc: &Value) -> (BTreeSet<&str>, usize) {
+    let mut listed: BTreeSet<_> = array(&doc["graph"]["nodes"])
+        .iter()
+        .filter(|node| node["hop"] == 0)
+        .flat_map(|node| [node["path"].as_str(), node["old_path"].as_str()])
+        .flatten()
+        .collect();
+    let graph_names = listed.len();
+    if !stopped_graph(doc) {
+        listed.extend(
+            array(&doc["git_changes"])
+                .iter()
+                .filter_map(|row| row["path"].as_str()),
+        );
+    }
+    let extra = listed.len() - graph_names;
+    let unread = array(&doc["guard"])
+        .iter()
+        .filter_map(|row| row["path"].as_str())
+        .filter(|path| listed.contains(path))
+        .collect();
+    (unread, extra)
+}
+
+fn changes(
+    doc: &Value,
+    lanes: &[Vec<Card<'_>>; 3],
+    incomplete: bool,
+    extra: usize,
+    has_unread: bool,
+) -> String {
     if stopped_graph(doc) {
         return match doc["git_changes"].as_array().map(Vec::len) {
             Some(1) => "1 file changed".into(),
@@ -35,11 +102,18 @@ fn changes(doc: &Value, lanes: &[Vec<Card<'_>>; 3], incomplete: bool) -> String 
             _ => "Change count unavailable".into(),
         };
     }
-    let n = lanes[1].len();
+    let listed = lanes[1].len();
     let count = &doc["graph"]["counts"]["files_changed"];
-    if count.as_u64() != Some(n as u64) || (n == 0 && !doc["timeout_stage"].is_null()) {
+    // Above the graph limit a Git path may be one of the omitted nodes.
+    // Its identity cannot be used to increase the recorded lower bound.
+    const MAX_CHANGED_FILES: u64 = 2_000;
+    if let Some(total) = count.as_u64().filter(|&total| total > MAX_CHANGED_FILES) {
+        return format!("at least {total} files changed");
+    }
+    if count.as_u64() != Some(listed as u64) || (listed == 0 && !doc["timeout_stage"].is_null()) {
         return "Change count unavailable".into();
     }
+    let n = listed + extra;
     if n == 0 {
         return "No changed files listed".into();
     }
@@ -48,12 +122,24 @@ fn changes(doc: &Value, lanes: &[Vec<Card<'_>>; 3], incomplete: bool) -> String 
     } else {
         format!("{n} files")
     };
+    if listed == 0 {
+        let detail = if has_unread {
+            "not read"
+        } else {
+            "no change of text found"
+        };
+        return format!("{files} changed, {detail}");
+    }
     let dependents = lanes[0].len();
+    let referent = if n == 1 { "it" } else { "them" };
     if dependents == 0 {
-        return format!("{files} changed");
+        return if incomplete {
+            format!("{files} changed, could not tell which files depend on {referent}")
+        } else {
+            format!("{files} changed, no file found that depends on {referent}")
+        };
     }
     let prefix = if incomplete { "at least " } else { "" };
-    let referent = if n == 1 { "it" } else { "them" };
     let others = if dependents == 1 {
         "1 file depends".to_string()
     } else {
@@ -287,7 +373,12 @@ fn warnings(out: &mut String, doc: &Value) {
     }
 }
 
-fn label_cards(lanes: &mut [Vec<Card<'_>>; 3], allow_green: bool, rules: Option<&Value>) {
+fn label_cards(
+    lanes: &mut [Vec<Card<'_>>; 3],
+    allow_green: bool,
+    rules: Option<&Value>,
+    deleted: &BTreeSet<&str>,
+) {
     for (index, lane) in lanes.iter_mut().enumerate() {
         for card in lane {
             if card.tone == Green && !allow_green {
@@ -318,6 +409,15 @@ fn label_cards(lanes: &mut [Vec<Card<'_>>; 3], allow_green: bool, rules: Option<
                 }
                 .into();
             } else {
+                if index == 0
+                    && card.node.is_some_and(|n| {
+                        n["change"] == "none"
+                            && n["id"].as_str().is_some_and(|id| deleted.contains(id))
+                    })
+                {
+                    card.label = "Needs a look · still imports a deleted or moved file".into();
+                    continue;
+                }
                 let kind = match card.node.map(|n| (&n["change"], &n["hop"])) {
                     Some((change, _)) if change == "added" => "Added",
                     Some((change, _)) if change == "renamed" => "Renamed",
@@ -342,10 +442,12 @@ pub(super) fn opening(
     lanes: &mut [Vec<Card<'_>>; 3],
     evidence: &Assessment,
     incomplete: bool,
+    deleted: &BTreeSet<&str>,
 ) -> String {
-    let mut out = start("Change map");
+    let mut out = start_with_assets("Change map", CSS, CSS_HASH, JS_HASH);
     dossier::controls(&mut out, true);
     let mut notes = limits(doc);
+    let (unread, extra) = change_paths(doc);
     let auth = &evidence.pills[1];
     let allow_green = auth.color == Green
         && doc["clean"] == true
@@ -353,8 +455,8 @@ pub(super) fn opening(
         && !incomplete
         && doc["already_unmatched"] == 0;
     let rules = doc.get("safety_rules");
-    label_cards(lanes, allow_green, rules);
-    write!(out,r#"</div></header><main class="wrap review" data-mode="Diff"><h1>{}</h1><section class="snapshot" data-snapshot="Diff"><div class="revisions">"#, changes(doc,lanes,incomplete)).unwrap();
+    label_cards(lanes, allow_green, rules, deleted);
+    write!(out,r#"</div></header><main class="wrap review" data-mode="Diff"><h1>{}</h1><section class="snapshot" data-snapshot="Diff"><div class="revisions">"#, changes(doc,lanes,incomplete,extra,!unread.is_empty())).unwrap();
     pin(&mut out, doc);
     out.push_str(r#"</div><dl class="trust">"#);
     let unchanged = array(&doc["diff"]["entries"])
@@ -403,6 +505,18 @@ pub(super) fn opening(
     badge(&mut out, "What veryn could not tell", Gray, &coverage(doc));
     out.push_str("</dl>");
     warnings(&mut out, doc);
+    if !unread.is_empty() {
+        let paths = unread
+            .iter()
+            .map(|p| esc(p))
+            .collect::<Vec<_>>()
+            .join("</code>, <code>");
+        write!(
+            out,
+            r#"<p class="scope">Changed but not read · <code>{paths}</code></p>"#
+        )
+        .unwrap();
+    }
     if incomplete {
         notes.push(
             if lanes[0].is_empty() {
