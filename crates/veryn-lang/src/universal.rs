@@ -10,7 +10,9 @@ use crate::frontend;
 pub use crate::prescan::{MAX_BYTES, MAX_DEPTH};
 pub use registry::{Grammar, PARSER_VERSION, REGISTRY, SourceKind, classify};
 use std::{
+    cell::Cell,
     ops::{ControlFlow, Range},
+    sync::atomic::{AtomicBool, Ordering},
     time::Instant,
 };
 use tree_sitter::{ParseOptions, Parser, Tree};
@@ -21,6 +23,9 @@ use veryn_core::{
 
 pub const MAX_NODES: usize = 200_000;
 pub const MAX_PROGRESS_CHECKS: usize = 100_000;
+/// Text for one request of the lexer. It may look ahead from every place, often to the end
+/// of the file, and the parser counts no operation for that.
+const PIECE: usize = 1024;
 /// Bound the aggregate cost of duplicating paths and qualified names.
 pub const MAX_KEY_BYTES: usize = 8 * 1024 * 1024;
 
@@ -204,45 +209,101 @@ pub(crate) fn check(bytes: &[u8]) -> Result<&str, UnknownCause> {
 }
 
 pub(crate) fn parse(grammar: Grammar, bytes: &[u8]) -> Result<Tree, UnknownCause> {
-    parse_until(grammar, bytes, None)
+    parse_within(grammar, bytes, MAX_PROGRESS_CHECKS, None, None)
 }
 
-/// A deadline makes the result depend on the speed of the machine, so nothing that
-/// supports a proof may set one. Reaching it is [`UnknownCause::Timeout`].
-pub(crate) fn parse_until(
+/// The end of a run, and whether it stopped any work.
+pub(crate) struct Deadline {
+    at: Option<Instant>,
+    missed: AtomicBool,
+}
+
+impl Deadline {
+    pub(crate) fn new(at: Option<Instant>) -> Self {
+        Self {
+            at,
+            missed: AtomicBool::new(false),
+        }
+    }
+
+    /// Whoever gets the error has to give up its work.
+    pub(crate) fn check(&self) -> Result<(), UnknownCause> {
+        if self.at.is_some_and(|at| Instant::now() >= at) {
+            self.missed.store(true, Ordering::Relaxed);
+            return Err(UnknownCause::Timeout);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn missed(&self) -> bool {
+        self.missed.load(Ordering::Relaxed)
+    }
+}
+
+/// Gives up when the parser asks to go on more than `steps` times, or for a piece of the
+/// text more than `reads` times. Both are counted and not timed, so the answer depends on
+/// the text and never on the machine. Without `reads` the lexer gets all the text at once.
+///
+/// A deadline makes the answer depend on the machine as well, so nothing that supports a
+/// proof may set one. Reaching it is [`UnknownCause::Timeout`].
+pub(crate) fn parse_within(
     grammar: Grammar,
     bytes: &[u8],
-    deadline: Option<Instant>,
+    steps: usize,
+    reads: Option<usize>,
+    deadline: Option<&Deadline>,
 ) -> Result<Tree, UnknownCause> {
     if terminators::unsupported(grammar, bytes) {
         return Err(UnknownCause::ParseError);
+    }
+    // For half a character the parser asks again, and it reads the answer without a look at
+    // its length. So a piece holds whole characters, which only valid text has.
+    if reads.is_some() && std::str::from_utf8(bytes).is_err() {
+        return Err(UnknownCause::SkippedFile);
     }
     let mut parser = Parser::new();
     parser
         .set_language(&grammar.language())
         .map_err(|_| UnknownCause::UnsupportedConstruct)?;
+    // The first reason to give up stays. The parser may ask again before it ends.
+    let stop = Cell::new(None);
+    let go_on = |within: bool| {
+        if stop.get().is_none() {
+            stop.set(if within {
+                deadline.and_then(|deadline| deadline.check().err())
+            } else {
+                Some(UnknownCause::BudgetExceeded)
+            });
+        }
+        stop.get().is_none()
+    };
     let mut checks = 0;
-    let mut late = false;
     let mut limit = |_: &tree_sitter::ParseState| {
         checks += 1;
-        late = deadline.is_some_and(|at| Instant::now() >= at);
-        if late || checks > MAX_PROGRESS_CHECKS {
-            ControlFlow::Break(())
-        } else {
+        if go_on(checks <= steps) {
             ControlFlow::Continue(())
+        } else {
+            ControlFlow::Break(())
         }
     };
+    let mut requests = 0;
+    let mut input = |offset: usize, _: tree_sitter::Point| {
+        let rest = bytes.get(offset..).unwrap_or_default();
+        let Some(reads) = reads else { return rest };
+        requests += 1;
+        if !go_on(requests <= reads) {
+            return Default::default();
+        }
+        let end = (PIECE..rest.len()).find(|&at| rest[at] & 0xc0 != 0x80);
+        &rest[..end.unwrap_or(rest.len())]
+    };
     let options = ParseOptions::new().progress_callback(&mut limit);
-    let parsed = parser.parse_with_options(
-        &mut |offset, _| bytes.get(offset..).unwrap_or_default(),
-        None,
-        Some(options),
-    );
-    let tree = parsed.ok_or(if late {
-        UnknownCause::Timeout
-    } else {
-        UnknownCause::BudgetExceeded
-    })?;
+    let parsed = parser.parse_with_options(&mut input, None, Some(options));
+    // No more text looks like the end of the file, so there can be a tree of a part of it.
+    if let Some(cause) = stop.get() {
+        return Err(cause);
+    }
+    let tree = parsed.ok_or(UnknownCause::BudgetExceeded)?;
     if grammar == Grammar::Python && !pylayout::valid(&tree, bytes) {
         return Err(UnknownCause::ParseError);
     }
@@ -255,12 +316,95 @@ pub(crate) fn parse_until(
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// Every node, so that two trees are equal only if they say the same.
+    fn nodes(tree: &Tree) -> Vec<(u16, Range<usize>)> {
+        let mut found = Vec::new();
+        let mut open = vec![tree.root_node()];
+        while let Some(node) = open.pop() {
+            found.push((node.kind_id(), node.byte_range()));
+            open.extend(node.children(&mut node.walk()));
+        }
+        found
+    }
     #[test]
-    fn a_passed_deadline_stops_the_parser() {
-        let text = "f(1)\n".repeat(20_000);
-        let parse = |at| parse_until(Grammar::Python, text.as_bytes(), at).map(|_| ());
-        assert_eq!(parse(Some(Instant::now())), Err(UnknownCause::Timeout));
-        assert_eq!(parse(None), Ok(()));
+    fn the_work_of_a_parse_depends_on_the_text_and_not_on_the_machine() {
+        // Counted on macOS. Linux has to agree, and so has a machine under load.
+        for (grammar, line, steps, reads) in [
+            (Grammar::Go, "var _ = f(1)\n", 801, 33),
+            (Grammar::Python, "f(1)\n", 501, 17),
+            (Grammar::Rust, "const _: A = f(1);\n", 721, 65),
+            (Grammar::Typescript, "f(1);\n", 541, 19),
+            // The lexer follows each of these quotes to the end of the text.
+            (Grammar::Rust, "r#\" ", 121, 10_845),
+        ] {
+            let text = line.repeat(2_000);
+            let parse = |steps, reads| {
+                parse_within(grammar, text.as_bytes(), steps, Some(reads), None).map(|_| ())
+            };
+            std::thread::scope(|scope| {
+                for _ in 0..4 {
+                    scope.spawn(|| {
+                        // No parse inherits the work of the one before it.
+                        for _ in 0..2 {
+                            assert_eq!(parse(steps, reads), Ok(()), "{grammar:?}");
+                            for less in [parse(steps - 1, reads), parse(steps, reads - 1)] {
+                                assert_eq!(less, Err(UnknownCause::BudgetExceeded), "{grammar:?}");
+                            }
+                        }
+                    });
+                }
+            });
+        }
+    }
+    #[test]
+    fn a_part_of_a_text_is_never_taken_for_all_of_it() {
+        for &grammar in REGISTRY {
+            let line = "a = \"\u{e9}\u{1f600}\" // \u{e9}\n";
+            let text = line.repeat(4 * PIECE / line.len());
+            // Some piece would end inside a character.
+            assert!((1..4).any(|i| !text.is_char_boundary(i * PIECE)));
+            let parse = |reads| {
+                parse_within(grammar, text.as_bytes(), MAX_PROGRESS_CHECKS, reads, None)
+                    .map(|tree| nodes(&tree))
+            };
+            let enough = (0..1_000)
+                .find(|&reads| parse(Some(reads)) != Err(UnknownCause::BudgetExceeded))
+                .unwrap();
+            assert!(enough > text.len() / PIECE, "{grammar:?}");
+            assert_eq!(parse(Some(enough)), parse(None), "{grammar:?}");
+        }
+        let half = parse_within(Grammar::Go, b"\"\xe2", 1, Some(1), None).map(|_| ());
+        assert_eq!(half, Err(UnknownCause::SkippedFile));
+    }
+    #[test]
+    fn a_passed_deadline_stops_the_parser_and_is_remembered() {
+        let now = Instant::now();
+        let later = now.checked_add(std::time::Duration::from_secs(3_600));
+        // Without a limit for reads only a step can see the deadline, and one line is too
+        // short for a step.
+        for (lines, steps, reads) in [(20_000, 0, None), (1, MAX_PROGRESS_CHECKS, Some(0))] {
+            let text = "f(1)\n".repeat(lines);
+            let parse = |at, steps, reads| {
+                let deadline = Deadline::new(at);
+                let end = parse_within(
+                    Grammar::Python,
+                    text.as_bytes(),
+                    steps,
+                    reads,
+                    Some(&deadline),
+                );
+                (end.map(|_| ()), deadline.missed())
+            };
+            let enough = reads.map(|_| 100);
+            let late = (Err(UnknownCause::Timeout), true);
+            assert_eq!(parse(Some(now), MAX_PROGRESS_CHECKS, enough), late);
+            for at in [None, later] {
+                assert_eq!(parse(at, MAX_PROGRESS_CHECKS, enough), (Ok(()), false));
+                // A limit is no deadline.
+                let limit = (Err(UnknownCause::BudgetExceeded), false);
+                assert_eq!(parse(at, steps, reads), limit);
+            }
+        }
     }
     #[test]
     fn caps_precede_dispatch_and_worker_survives_panic() {

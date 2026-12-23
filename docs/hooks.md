@@ -189,8 +189,10 @@ edits or change global settings. This integration has not been tested live.
 
 To check only what you staged, run `veryn check --staged --for-agent`
 yourself. The plugin checks the working tree, including unstaged edits.
-Exit 3 calls for review. Exit 4 means evidence is incomplete. Neither
-result tells an agent to edit code automatically.
+Exit 3 calls for review. Exit 4 means evidence is incomplete. A single
+`Makefile` or lockfile in the project is enough for exit 4, see
+[What keeps a check from exit 0](limits.md#what-keeps-a-check-from-exit-0).
+Neither result tells an agent to edit code automatically.
 
 The default time budget is 20 seconds. For a larger project, run
 `veryn check --budget 60 --json`. An unfinished analysis reports what

@@ -8,7 +8,7 @@ use super::{
     Facts, Lookup, Read, Reader, Resolved, Tree,
     found::{self, Found, Reason},
 };
-use crate::universal::Grammar;
+use crate::universal::{Deadline, Grammar};
 use std::collections::{BTreeMap, BTreeSet};
 use tree_sitter::Node;
 use veryn_core::{evidence::UnknownCause, id::RepoPath};
@@ -818,8 +818,14 @@ impl Reader for Python {
         &[Grammar::Python]
     }
 
-    fn read(&self, grammar: Grammar, _: &RepoPath, bytes: &[u8]) -> Result<Read, UnknownCause> {
-        let module = found::parse(grammar, bytes, read)?;
+    fn read(
+        &self,
+        grammar: Grammar,
+        _: &RepoPath,
+        bytes: &[u8],
+        deadline: &Deadline,
+    ) -> Result<Read, UnknownCause> {
+        let module = found::parse(grammar, bytes, deadline, read)?;
         let imports = module.imports.iter().enumerate();
         Ok(Read {
             imports: imports

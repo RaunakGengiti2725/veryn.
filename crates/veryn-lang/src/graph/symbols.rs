@@ -1,7 +1,7 @@
 //! Named declarations of one file, and what happened to them between two versions.
 
 use super::{Change, Symbol, SymbolsState, count};
-use crate::universal::{self, Grammar, SyntaxIndex};
+use crate::universal::{self, Deadline, Grammar, SyntaxIndex};
 use std::{collections::BTreeMap, ops::Range};
 use tree_sitter::Node;
 use veryn_core::{evidence::UnknownCause, id::RepoPath};
@@ -20,6 +20,7 @@ pub(super) fn compare(
     grammar: Grammar,
     base: File<'_>,
     head: File<'_>,
+    deadline: &Deadline,
 ) -> Result<(Vec<Symbol>, SymbolsState), UnknownCause> {
     let mut state = SymbolsState::Read;
     let mut sides = [vec![], vec![]];
@@ -27,7 +28,7 @@ pub(super) fn compare(
         let Some((path, text)) = file else { continue };
         let read = universal::batch(
             &[(grammar, path, text.as_bytes())],
-            super::parse,
+            |grammar, bytes| super::parse(grammar, bytes, deadline),
             |index, root| {
                 let broken = index
                     .diagnostics
