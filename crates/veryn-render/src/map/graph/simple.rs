@@ -1,13 +1,15 @@
 //! The first screen of the local change map. Only labels supplied by the
 //! renderer are translated. Paths, source text and saved evidence stay intact.
 use super::{Card, Color, array, dossier, esc, pin};
-use crate::map::{Assessment, CSS, CSS_HASH, Pill, finish_with_script, start_with_assets};
+use crate::map::{Assessment, Pill, finish_with_script, start_with_assets};
 use Color::*;
 use serde_json::Value;
 use std::{collections::BTreeSet, fmt::Write};
 
+const CSS: &str = concat!(include_str!("../map.css"), include_str!("inline.css"));
+const CSS_HASH: &str = "e2MPqlof7zcMY+Olhh4MeJoeq/HJzr973chPqi5Zcl4=";
 const JS: &str = include_str!("simple.js");
-const JS_HASH: &str = "uA4ujoEGCUPs4GyQn3tiX4LzVGOrWwn23mPsD+5RNJA=";
+const JS_HASH: &str = "SB4OMHJYGQvSZFdUcS8u9SgILuhEDd6VTFQf+vlxrVI=";
 
 pub(super) fn finish(out: String) -> String {
     finish_with_script(out, JS)
@@ -173,6 +175,7 @@ fn limits(doc: &Value) -> Vec<String> {
             "diff" => "Permission checks not completed",
             "http" => "Routes not checked",
             "rpc" => "Calls between services not checked",
+            "signals" => continue,
             "graph" => "File dependencies not checked",
             _ => "Part of the change was not checked",
         };
@@ -237,10 +240,207 @@ fn badge(out: &mut String, name: &str, tone: Color, value: &str) {
     .unwrap();
 }
 
+// Keep the scope of a negative observation beside the observation itself.
+// A new file has no older body to compare and is outside this count.
+fn unread_files(rows: &[Value]) -> Option<String> {
+    let mut counts = [0usize; 6];
+    for row in rows {
+        let index = match row["reason"].as_str() {
+            Some("new_file") => continue,
+            Some("language") => 0,
+            Some("parse_error") => 1,
+            Some("too_large") => 2,
+            Some("skipped") => 3,
+            Some("test_file") => 4,
+            _ => 5,
+        };
+        counts[index] += 1;
+    }
+    let total: usize = counts.iter().sum();
+    if total == 0 {
+        return None;
+    }
+    let descriptions = [
+        "in another language",
+        if counts[1] == 1 {
+            "that does not parse"
+        } else {
+            "that do not parse"
+        },
+        "too large",
+        "generated or binary",
+        if counts[4] == 1 {
+            "test file"
+        } else {
+            "test files"
+        },
+        "for another reason",
+    ];
+    let reasons = counts
+        .into_iter()
+        .zip(descriptions)
+        .filter(|(n, _)| *n > 0)
+        .map(|(n, reason)| format!("{n} {reason}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let noun = if total == 1 { "file was" } else { "files were" };
+    Some(format!("{total} changed {noun} not compared: {reasons}."))
+}
+
+fn comparison(doc: &Value) -> (String, bool) {
+    let Some(signals) = doc.get("signals") else {
+        return (String::new(), false);
+    };
+    let read = &doc["signals_read"];
+    let mut sentences = Vec::new();
+    let mut incomplete = true;
+    if doc["not_checked"].get("signals").is_some() || doc["timeout_stage"] == "signals" {
+        sentences.push("The search for removed checks stopped at its limit.".to_owned());
+    } else if !signals.is_array()
+        || doc
+            .get("signals_read")
+            .is_some_and(|read| !read.is_object())
+    {
+        sentences.push("Check comparison unavailable.".to_owned());
+    } else if let Some(n) = read["decided_by_policy"].as_u64().filter(|n| *n > 0) {
+        sentences.push(if n == 1 {
+            "1 change at a check was left to your policy.".to_owned()
+        } else {
+            format!("{n} changes at a check were left to your policy.")
+        });
+    } else if read["functions"] == 0 {
+        incomplete = false;
+        sentences.push("No changed function to compare for removed checks.".to_owned());
+    } else {
+        incomplete = false;
+        if signals.as_array().is_some_and(Vec::is_empty)
+            && read["decided_by_policy"].as_u64() == Some(0)
+            && let Some(n) = read["functions"].as_u64().filter(|n| *n > 0)
+        {
+            let noun = if n == 1 { "function" } else { "functions" };
+            sentences.push(format!(
+                "No removed check seen before a write in the {n} {noun} compared."
+            ));
+        }
+    }
+    if let (Some(gone), Some(ambiguous)) = (read["gone"].as_u64(), read["ambiguous"].as_u64()) {
+        let n = u128::from(gone) + u128::from(ambiguous);
+        if n > 0 {
+            let noun = if n == 1 { "function" } else { "functions" };
+            sentences.push(format!("{n} {noun} could not be compared."));
+            incomplete = true;
+        }
+    }
+    if let Some(files) = unread_files(array(&read["not_read"])) {
+        sentences.push(files);
+        incomplete = true;
+    }
+    (sentences.join(" "), incomplete)
+}
+
+fn headline(doc: &Value, lanes: &[Vec<Card<'_>>; 3], summary: &str) -> String {
+    let removed = array(&doc["signals"])
+        .iter()
+        .filter(|row| row["kind"] == "check_removed")
+        .count();
+    let functions = lanes[1]
+        .iter()
+        .filter(|card| !card.preview.is_empty())
+        .filter_map(|card| card.node)
+        .filter(|n| super::assessment::analyzed(n) && n["symbols_state"] == "read")
+        .flat_map(|n| array(&n["symbols"]))
+        .filter(|s| {
+            matches!(s["kind"].as_str(), Some("function" | "method"))
+                && matches!(s["change"].as_str(), Some("modified" | "added" | "deleted"))
+                && s["name"].as_str().is_some_and(|s| !s.trim().is_empty())
+        })
+        .count();
+    if removed == 0 && functions == 0 {
+        return summary.to_owned();
+    }
+    let mut out = String::from(r#"<span class="metrics">"#);
+    if removed > 0 {
+        let noun = if removed == 1 { "check" } else { "checks" };
+        write!(
+            out,
+            r#"<span class="loss"><strong>{removed}</strong> {noun} removed</span>"#
+        )
+        .unwrap();
+    }
+    if functions > 0 {
+        let noun = if functions == 1 {
+            "function"
+        } else {
+            "functions"
+        };
+        write!(
+            out,
+            r#"<span class="changed"><strong>{functions}</strong> {noun} changed</span>"#
+        )
+        .unwrap();
+    }
+    // Preserve the graph's exact lower bounds and any missing counts.
+    for part in summary.split(", ") {
+        out.push_str("<span>");
+        for (i, word) in part.split_whitespace().enumerate() {
+            if i != 0 {
+                out.push(' ');
+            }
+            if word.parse::<usize>().is_ok() {
+                write!(out, "<strong>{word}</strong>").unwrap();
+            } else {
+                out.push_str(word);
+            }
+        }
+        out.push_str("</span>");
+    }
+    out.push_str("</span>");
+    out
+}
+
+// A reason that explains one missing check must not hide a second gap.
+fn only_missing_policy(doc: &Value) -> bool {
+    let graph = &doc["graph"];
+    let counts = &graph["counts"];
+    doc.get("diff") == Some(&Value::Null)
+        && doc["not_checked"].as_object().is_some_and(|g| g.is_empty())
+        && doc["timeout_stage"].is_null()
+        && ["unknown", "skipped", "ambiguous", "already_unmatched"]
+            .iter()
+            .all(|k| doc[*k] == 0)
+        && doc["issues"].as_array().is_some_and(Vec::is_empty)
+        && array(&doc["not_judged"]).is_empty()
+        && array(&doc["guard"]).is_empty()
+        && counts["files_skipped"] == 0
+        && counts["files_changed"]
+            == array(&graph["nodes"])
+                .iter()
+                .filter(|n| n["hop"] == 0)
+                .count() as u64
+        && array(&graph["nodes"])
+            .iter()
+            .all(|n| n["symbols_state"] == "read" && n["hunks_state"] == "complete")
+        && ["http", "rpc"].iter().all(|scan| {
+            ["base", "head"].iter().all(|side| {
+                doc[*scan][*side]["coverage"]["not_scanned"]
+                    .as_object()
+                    .is_some_and(|rows| rows.values().all(|n| *n == 0))
+            })
+        })
+}
+
 fn check_incomplete(doc: &Value) -> bool {
     let diff = &doc["diff"];
-    let has_issue = !array(&doc["issues"]).is_empty();
+    let has_issue = !array(&doc["issues"]).is_empty()
+        || array(&doc["signals"]).iter().any(|item| {
+            matches!(
+                item["kind"].as_str(),
+                Some("check_removed" | "check_moved" | "check_replaced")
+            )
+        });
     (!has_issue && doc["clean"] != true)
+        || doc["not_checked"].get("signals").is_some()
+        || doc["timeout_stage"] == "signals"
         || !array(&doc["not_judged"]).is_empty()
         || diff["complete"] != true
         || diff["base"]["complete"] != true
@@ -346,7 +546,16 @@ fn warnings(out: &mut String, doc: &Value) {
         .map(|i| (i["kind"].as_str(), i["at"].as_str().unwrap_or("")))
         .collect();
     let empty = doc["empty_comparison"] == true;
-    let open = !array(&doc["not_judged"]).is_empty();
+    // A signal can answer the question about worsening at one write.
+    // It does not settle the earlier finding or establish complete coverage.
+    let answered: BTreeSet<_> = array(&doc["signals_read"]["answered"])
+        .iter()
+        .filter_map(Value::as_str)
+        .filter(|at| super::assessment::file(at).is_some())
+        .collect();
+    let open = array(&doc["not_judged"])
+        .iter()
+        .any(|row| row["at"].as_str().is_none_or(|at| !answered.contains(at)));
     for previous in [true, false] {
         let mut missing = entries.iter().filter(|row| {
             row["attention"] == false
@@ -392,7 +601,14 @@ fn label_cards(
             if card.tone == Green && !allow_green {
                 card.tone = Gray;
             }
-            if index == 2 {
+            if index == 2 && !card.preview.is_empty() {
+                card.label = match card.tone {
+                    Red => "Needs a look",
+                    Neutral => "Check added",
+                    _ => "Could not tell",
+                }
+                .into();
+            } else if index == 2 {
                 card.title = match card.title.as_str() {
                     "Lost" => "Permission check no longer holds".into(),
                     "Established" if !allow_green => "Not checked".into(),
@@ -455,16 +671,29 @@ pub(super) fn opening(
     let mut out = start_with_assets("Change map", CSS, CSS_HASH, JS_HASH);
     dossier::controls(&mut out, true);
     let mut notes = limits(doc);
+    let (scope, incomplete_search) = comparison(doc);
     let (unread, extra) = change_paths(doc);
     let auth = &evidence.pills[1];
+    let no_policy = !incomplete
+        && !incomplete_search
+        && notes.len() == 1
+        && unread.is_empty()
+        && extra == 0
+        && auth.color == Gray
+        && evidence.pills[2].color == Neutral
+        && only_missing_policy(doc);
     let allow_green = auth.color == Green
+        && array(&doc["signals"])
+            .iter()
+            .all(|item| item["kind"] == "check_added")
         && doc["clean"] == true
         && notes.is_empty()
+        && !incomplete_search
         && !incomplete
         && doc["already_unmatched"] == 0;
     let rules = doc.get("safety_rules");
     label_cards(lanes, allow_green, rules, deleted);
-    write!(out,r#"</div></header><main class="wrap review" data-mode="Diff"><h1>{}</h1><section class="snapshot" data-snapshot="Diff"><div class="revisions">"#, changes(doc,lanes,incomplete,extra,!unread.is_empty())).unwrap();
+    write!(out,r#"</div></header><main class="wrap review" data-mode="Diff"><h1>{}</h1><section class="snapshot" data-snapshot="Diff"><div class="revisions">"#, headline(doc,lanes,&changes(doc,lanes,incomplete,extra,!unread.is_empty()))).unwrap();
     pin(&mut out, doc);
     out.push_str(r#"</div><dl class="trust">"#);
     let unchanged = array(&doc["diff"]["entries"])
@@ -493,7 +722,9 @@ pub(super) fn opening(
             &format!("{unchanged} permission {noun} still in place"),
         );
     }
-    if auth.color != Green && !(neutral_count && unchanged > 0 && auth.color == Neutral) {
+    if no_policy {
+        badge(&mut out, "Permission rules", Gray, "No policy");
+    } else if auth.color != Green && !(neutral_count && unchanged > 0 && auth.color == Neutral) {
         badge(
             &mut out,
             "Permission checks",
@@ -510,8 +741,16 @@ pub(super) fn opening(
         links.color,
         words(links, rules),
     );
-    badge(&mut out, "What veryn could not tell", Gray, &coverage(doc));
+    let status = if no_policy {
+        "No policy to check against".to_owned()
+    } else {
+        coverage(doc)
+    };
+    badge(&mut out, "What veryn could not tell", Gray, &status);
     out.push_str("</dl>");
+    if !scope.is_empty() {
+        write!(out, r#"<p class="scope comparison">{}</p>"#, esc(&scope)).unwrap();
+    }
     warnings(&mut out, doc);
     if !unread.is_empty() {
         let paths = unread
@@ -539,6 +778,9 @@ pub(super) fn opening(
         write!(out, r#"<p class="scope">{}</p>"#, notes.join(" · ")).unwrap();
     }
     out.push_str(r#"<div class="key"><span data-tone="blue">Changed</span><span data-tone="red">Needs a look</span><span data-tone="amber">Review</span><span data-tone="gray">Could not tell</span><span data-tone="neutral">Check details</span>"#);
+    if lanes[1].iter().any(|card| !card.preview.is_empty()) {
+        out.push_str(r#"<span class="minus">Removed</span><span class="plus">Added</span>"#);
+    }
     if allow_green {
         out.push_str(r#"<span data-tone="green">In place under these rules</span>"#);
     }

@@ -422,6 +422,7 @@ impl<'a> Index<'a> {
         }
         // `from . import b` in the initializer itself.
         out.targets.remove(importer);
+        out.names.remove(importer);
         out.passages.remove(importer);
         out
     }
@@ -506,6 +507,9 @@ impl<'a> Index<'a> {
         for (i, part) in parts.iter().enumerate() {
             match self.unit(&dir, part) {
                 Some(Unit::File(file)) if i + 1 == parts.len() => {
+                    for name in &import.names {
+                        out.take(&file, name);
+                    }
                     out.targets.insert(file);
                     return;
                 }
@@ -568,7 +572,7 @@ impl<'a> Index<'a> {
         };
         let open = module.flatten().is_none_or(|m| m.open);
         if name == "*" {
-            out.targets.insert(init.to_owned());
+            out.take(init, name);
             // `__all__` can name submodules, and the star then loads them.
             if let Some(m) = module.flatten()
                 && m.listed.iter().any(|n| {
@@ -592,16 +596,14 @@ impl<'a> Index<'a> {
         match (below, bound) {
             (Some(path), None) if !open => _ = out.targets.insert(path),
             (Some(path), _) if itself && !open => _ = out.targets.insert(path),
-            (_, Some(Bound::Value | Bound::From(_))) if !itself => {
-                out.targets.insert(init.to_owned());
-            }
+            (_, Some(Bound::Value | Bound::From(_))) if !itself => out.take(init, name),
             (Some(_), _) => _ = out.unknown.insert(Reason::Ambiguous),
             // The initializer shows no such name, and no file has it.
             (None, None | Some(Bound::Submodule)) if !open => {
                 out.unknown.insert(Reason::Missing);
             }
             (None, _) if itself => _ = out.unknown.insert(Reason::Missing),
-            (None, _) => _ = out.targets.insert(init.to_owned()),
+            (None, _) => out.take(init, name),
         }
     }
 }

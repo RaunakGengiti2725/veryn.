@@ -12,6 +12,7 @@ use veryn_lang::graph::{
     Change, Graph, HunksState, ImportersState, MAX_CHANGED_FILES, MAX_FILE_BYTES, MAX_HUNK_LINES,
     Node, Reason, Side, SymbolsState, Tree, build, build_until,
 };
+use veryn_lang::universal::{REGISTRY, SourceKind, classify};
 
 type Files<'a> = &'a [(&'a str, &'a str)];
 
@@ -120,6 +121,451 @@ fn every_import_form_is_an_edge() {
         assert_eq!(edges(&graph), [("b.ts", "a.ts", Side::Both, 1)], "{source}");
         assert!(graph.unknown.is_empty(), "{source}");
     }
+}
+
+/// The names on the edge that leads to a file.
+fn names<'g>(graph: &'g Graph, to: &str) -> Vec<&'g str> {
+    let edge = graph.edges.iter().find(|e| e.to == to).unwrap();
+    edge.names.iter().map(String::as_str).collect()
+}
+
+#[test]
+fn an_edge_has_the_names_that_a_script_takes() {
+    let old = "export function pay() { return 1; }\nexport function refund() {}\n";
+    let new = "export function pay() { return 2; }\nexport function refund() {}\n";
+    for (source, wanted) in [
+        ("import { pay } from './a';", vec!["pay"]),
+        (
+            "import { refund as r, pay } from './a';",
+            vec!["pay", "refund"],
+        ),
+        (
+            "import {\n  refund,\n  pay,\n} from './a';",
+            vec!["pay", "refund"],
+        ),
+        ("import type { Till } from './a';", vec!["Till"]),
+        ("import { pay, type Till } from './a';", vec!["Till", "pay"]),
+        ("import { 'to pay' as p } from './a';", vec!["to pay"]),
+        ("export { pay as charge } from './a';", vec!["pay"]),
+        (
+            "import { pay as p } from './a';\nexport { p };",
+            vec!["pay"],
+        ),
+        ("import * as p from './a';\nexport { p };", vec![]),
+        ("type A = import('./a').Till;", vec!["Till"]),
+        ("type A = import('./a').Till.Row;", vec!["Till"]),
+        ("type A = typeof import('./a').pay;", vec!["pay"]),
+        (
+            "const { pay, refund: r } = require('./a');",
+            vec!["pay", "refund"],
+        ),
+        (
+            "const { 'pay': { name }, refund = 1 } = require('./a');",
+            vec!["pay", "refund"],
+        ),
+        ("const p = require('./a').pay;", vec!["pay"]),
+        ("(require('./a')).pay.call(1);", vec!["pay"]),
+        ("const { pay } = await import('./a');", vec!["pay"]),
+        ("(await import('./a')).pay();", vec!["pay"]),
+        // Several imports of one file, also under two specifiers.
+        (
+            "import { pay } from './a';\nimport { refund } from './a';",
+            vec!["pay", "refund"],
+        ),
+        (
+            "import { pay } from './a'; import { refund } from './a';",
+            vec!["pay", "refund"],
+        ),
+        (
+            "import { pay } from './a';\nimport { refund } from './a.js';",
+            vec!["pay", "refund"],
+        ),
+        // This one takes nothing, so the list stays complete.
+        ("import './a';\nimport { pay } from './a';", vec!["pay"]),
+        ("import './a';", vec![]),
+        ("import {} from './a';", vec![]),
+        // The whole module, or something that is not in sight.
+        ("import * as a from './a';", vec![]),
+        ("import a = require('./a');", vec![]),
+        ("export * from './a';", vec![]),
+        ("export * as a from './a';", vec![]),
+        ("type A = typeof import('./a');", vec![]),
+        ("const a = require('./a');", vec![]),
+        ("require('./a')();", vec![]),
+        ("require('./a')[key];", vec![]),
+        ("const { pay, ...others } = require('./a');", vec![]),
+        ("const { pay, [key]: other } = require('./a');", vec![]),
+        ("const [pay] = require('./a');", vec![]),
+        ("const a = await import('./a');", vec![]),
+        // Names of the promise and not of the module.
+        ("import('./a').then((a) => a.pay());", vec![]),
+        ("const { then } = import('./a');", vec![]),
+        // One of the names would read as the only one.
+        (
+            "import * as a from './a';\nimport { pay } from './a';",
+            vec![],
+        ),
+        ("export * from './a';\nexport { pay } from './a';", vec![]),
+        (
+            "const { pay } = require('./a'), a = require('./a');",
+            vec![],
+        ),
+    ] {
+        let graph = graph(&[("a.ts", old)], &[("a.ts", new)], &[("b.ts", source)]);
+        assert_eq!(names(&graph, "a.ts"), wanted, "{source}");
+        assert!(graph.unknown.is_empty(), "{source}");
+    }
+}
+
+#[test]
+fn a_name_is_the_one_that_the_imported_script_uses() {
+    let function = "export default function pay() {}";
+    for (name, text, source, wanted) in [
+        ("a.ts", function, "import p from './a';", vec!["pay"]),
+        (
+            "a.ts",
+            function,
+            "import { default as p } from './a';",
+            vec!["pay"],
+        ),
+        (
+            "a.ts",
+            function,
+            "import p from './a';\nexport { p };",
+            vec!["pay"],
+        ),
+        (
+            "a.ts",
+            function,
+            "export { default } from './a';",
+            vec!["pay"],
+        ),
+        (
+            "a.ts",
+            function,
+            "const p = require('./a').default;",
+            vec!["pay"],
+        ),
+        (
+            "a.ts",
+            function,
+            "const { default: p } = await import('./a');",
+            vec!["pay"],
+        ),
+        (
+            "a.tsx",
+            "export default class Till {}",
+            "import p from './a';",
+            vec!["Till"],
+        ),
+        (
+            "a.js",
+            "const pay = 1;\nexport default pay;",
+            "import p from './a';",
+            vec!["pay"],
+        ),
+        (
+            "a.ts",
+            "function pay() {}\nexport { pay as default };",
+            "import p from './a';",
+            vec!["pay"],
+        ),
+        // Another function has the name of the export.
+        (
+            "a.ts",
+            "function charge() {}\nfunction pay() {}\nexport { pay as charge };",
+            "import { charge } from './a';",
+            vec!["pay"],
+        ),
+        // The file has no name of its own for these.
+        (
+            "a.ts",
+            "export default () => 1;",
+            "import p from './a';",
+            vec!["default"],
+        ),
+        (
+            "a.ts",
+            "export { default } from 'node:fs';",
+            "import p from './a';",
+            vec!["default"],
+        ),
+        (
+            "a.ts",
+            "export { rm as pay } from 'node:fs';",
+            "import { pay } from './a';",
+            vec!["pay"],
+        ),
+        (
+            "a.ts",
+            "export default interface Till {}\nexport default function pay() {}",
+            "import p from './a';",
+            vec!["default"],
+        ),
+        // Without a default export this name stands for the whole file.
+        (
+            "a.js",
+            "module.exports = { pay };",
+            "import a from './a';",
+            vec![],
+        ),
+        (
+            "a.js",
+            "module.exports = { pay };",
+            "import { pay } from './a';",
+            vec!["pay"],
+        ),
+        (
+            "a.ts",
+            "export const pay = 1;",
+            "import a from './a';",
+            vec![],
+        ),
+        ("a.css", ".pay {}", "import a from './a.css';", vec![]),
+        // A file that does not parse has no table of exports.
+        (
+            "a.ts",
+            "export default function pay( {",
+            "import a from './a';",
+            vec![],
+        ),
+        (
+            "a.ts",
+            "export function pay( {",
+            "import { pay } from './a';",
+            vec!["pay"],
+        ),
+    ] {
+        let graph = graph(&[], &[(name, text)], &[("b.ts", source)]);
+        assert_eq!(names(&graph, name), wanted, "{text} | {source}");
+    }
+}
+
+#[test]
+fn names_come_from_the_side_of_the_line() {
+    let two = "import { pay, refund } from './a';";
+    let one = "\nimport { pay } from './a';";
+    let graph_of = |base, head| {
+        graph(
+            &[("a.ts", OLD), ("b.ts", base)],
+            &[("a.ts", NEW), ("b.ts", head)],
+            &[],
+        )
+    };
+    let found = |graph: &Graph| {
+        let edge = &graph.edges[0];
+        (edge.side, edge.line, edge.names.join(","))
+    };
+    assert_eq!(
+        found(&graph_of(two, one)),
+        (Side::Both, 2, "pay".to_owned())
+    );
+    assert_eq!(
+        found(&graph_of(one, two)),
+        (Side::Both, 1, "pay,refund".to_owned())
+    );
+    assert_eq!(
+        found(&graph_of(two, "")),
+        (Side::Base, 1, "pay,refund".to_owned())
+    );
+    // The names of a deleted file, and between two untouched ones.
+    let rest = [
+        ("b.ts", "import { pay } from './a';\nexport const b = pay;"),
+        ("c.ts", "import { b } from './b';"),
+    ];
+    let gone = graph(&[("a.ts", OLD)], &[], &rest);
+    assert_eq!(
+        (names(&gone, "a.ts"), names(&gone, "b.ts")),
+        (vec!["pay"], vec!["b"])
+    );
+    // The export gets another declaration, so its importer uses that one.
+    let old = "export default function pay() {}";
+    let new = "export default function charge() {}";
+    let moved = graph(
+        &[("a.ts", old)],
+        &[("a.ts", new)],
+        &[("b.ts", "import p from './a';")],
+    );
+    assert_eq!(names(&moved, "a.ts"), ["charge"]);
+}
+
+#[test]
+fn an_edge_has_the_names_that_a_python_file_takes() {
+    let init = "VERSION = 1\nLIMIT = 2\n";
+    let pay = "def refund():\n    return 1\n\n\nclass Till:\n    pass\n";
+    let changed = pay.replace("1", "2");
+    // Every one of them runs the initializer. Only some take a name from it.
+    for (source, kind, of_init, of_pay) in [
+        (
+            "from pkg.pay import refund\n",
+            "passage",
+            vec![],
+            vec!["refund"],
+        ),
+        (
+            "from pkg.pay import refund as r, Till\n",
+            "passage",
+            vec![],
+            vec!["Till", "refund"],
+        ),
+        (
+            "from pkg.pay import (\n    refund,\n    Till,\n)\n",
+            "passage",
+            vec![],
+            vec!["Till", "refund"],
+        ),
+        (
+            "from pkg.pay import refund\nfrom pkg.pay import Till\n",
+            "passage",
+            vec![],
+            vec!["Till", "refund"],
+        ),
+        // The whole module, alone or beside some of its names.
+        ("import pkg.pay\n", "passage", vec![], vec![]),
+        ("from pkg.pay import *\n", "passage", vec![], vec![]),
+        ("from pkg import pay\n", "passage", vec![], vec![]),
+        (
+            "from pkg.pay import refund\nimport pkg.pay\n",
+            "passage",
+            vec![],
+            vec![],
+        ),
+        // Each name belongs to the file that it comes from.
+        (
+            "from pkg import VERSION, pay\n",
+            "import",
+            vec!["VERSION"],
+            vec![],
+        ),
+        (
+            "from pkg import LIMIT, VERSION\nfrom pkg.pay import refund\n",
+            "import",
+            vec!["LIMIT", "VERSION"],
+            vec!["refund"],
+        ),
+    ] {
+        let graph = graph(
+            &[("pkg/__init__.py", init), ("pkg/pay.py", pay)],
+            &[
+                ("pkg/__init__.py", &init.replace("1", "3")),
+                ("pkg/pay.py", &changed),
+            ],
+            &[("app.py", source)],
+        );
+        let edge = |to| graph.edges.iter().find(|e| e.to == to).unwrap();
+        assert_eq!(edge("pkg/__init__.py").kind, kind, "{source}");
+        assert_eq!(edge("pkg/pay.py").kind, "import", "{source}");
+        assert_eq!(names(&graph, "pkg/__init__.py"), of_init, "{source}");
+        assert_eq!(names(&graph, "pkg/pay.py"), of_pay, "{source}");
+        assert!(graph.unknown.is_empty(), "{source}");
+    }
+}
+
+/// The names on the edges that lead from one file to others, `-` without an edge.
+fn taken(graph: &Graph, from: &str, to: &[&str]) -> Vec<String> {
+    let edge = |to: &&str| graph.edges.iter().find(|e| e.from == from && e.to == *to);
+    to.iter()
+        .map(|to| edge(to).map_or("-".to_owned(), |e| format!("{} {:?}", e.kind, e.names)))
+        .collect()
+}
+
+#[test]
+fn names_beside_an_import_with_two_meanings_are_not_the_only_ones() {
+    let old = "def refund():\n    return 1\n";
+    let new = "def refund():\n    return 2\n";
+    let to = ["pkg/__init__.py", "pkg/pay.py"];
+    // The initializer can hide the module of that name, so `pay` is one or the other.
+    let open = "from os import *\nLIMIT = 2\n";
+    let listed = "__all__ = ['pay']\nLIMIT = 2\n";
+    let plain = "__all__ = ['LIMIT']\nLIMIT = 2\n";
+    let loads = "from .pay import refund\nLIMIT = 2\n";
+    for (init, source, wanted, gaps) in [
+        (
+            open,
+            "from pkg import LIMIT, pay\nfrom pkg.pay import refund\n",
+            ["import []", "import []"],
+            1,
+        ),
+        (
+            open,
+            "from pkg.pay import refund\nfrom pkg import pay\n",
+            ["passage []", "import []"],
+            1,
+        ),
+        // Alone it is no edge to the module. It runs the initializer in both meanings.
+        (open, "from pkg import pay\n", ["passage []", "-"], 1),
+        (
+            open,
+            "from pkg import LIMIT\nfrom pkg.pay import refund\n",
+            [r#"import ["LIMIT"]"#, r#"import ["refund"]"#],
+            0,
+        ),
+        // The star loads the modules that the package lists.
+        (
+            listed,
+            "from pkg import *\nfrom pkg.pay import refund\n",
+            ["import []", "import []"],
+            1,
+        ),
+        (
+            plain,
+            "from pkg import *\nfrom pkg.pay import refund\n",
+            ["import []", r#"import ["refund"]"#],
+            0,
+        ),
+        // Here `pay` is the module itself and no name in it.
+        (
+            loads,
+            "from pkg import pay\n",
+            ["passage []", "import []"],
+            0,
+        ),
+        // An import that leads to no file at all takes nothing from this one.
+        (
+            plain,
+            "import gone\nfrom pkg.pay import refund\n",
+            ["passage []", r#"import ["refund"]"#],
+            1,
+        ),
+    ] {
+        let graph = graph(
+            &[(to[0], init), (to[1], old)],
+            &[(to[0], &init.replace("2", "3")), (to[1], new)],
+            &[
+                ("app.py", source),
+                ("other.py", "from pkg.pay import refund\n"),
+            ],
+        );
+        assert_eq!(taken(&graph, "app.py", &to), wanted, "{init} | {source}");
+        assert_eq!(unknown(&graph).len(), gaps, "{init} | {source}");
+        // It says nothing about the next importer.
+        let next = taken(&graph, "other.py", &to[1..]);
+        assert_eq!(next, [r#"import ["refund"]"#], "{init} | {source}");
+    }
+    // The names are those of the new version, so only its imports count.
+    let (doubt, clear) = (
+        "from pkg import pay\nfrom pkg.pay import refund\n",
+        "from pkg.pay import refund\n",
+    );
+    for (base, head, wanted) in [
+        (doubt, clear, r#"import ["refund"]"#),
+        (clear, doubt, "import []"),
+    ] {
+        let graph = graph(
+            &[(to[1], old), ("app.py", base)],
+            &[(to[1], new), ("app.py", head)],
+            &[(to[0], open)],
+        );
+        assert_eq!(taken(&graph, "app.py", &to[1..]), [wanted], "{head}");
+    }
+    // An importer with a new name is read under the old one, before the file in doubt.
+    let graph = graph(
+        &[("a.py", clear), (to[1], old)],
+        &[("z.py", clear)],
+        &[(to[0], open), ("app.py", doubt)],
+    );
+    assert_eq!(taken(&graph, "app.py", &to[1..]), ["import []"]);
+    assert_eq!(taken(&graph, "z.py", &to[1..]), [r#"import ["refund"]"#]);
 }
 
 #[test]
@@ -458,6 +904,14 @@ fn aliases_lead_to_files_that_the_resolver_finds() {
     let rivals = [config[0], ("web/tsconfig.app.json", other)];
     assert_eq!(change(&rivals, "@/a"), (1, 0));
     assert_eq!(change(&[rivals[0], rivals[1], twin], "@/a"), (0, 1));
+    // But each of them may give what the import takes.
+    for (alias, wanted) in [(hits, "import []"), (other, r#"import ["pay"]"#)] {
+        let source = "import * as a from '@/a';\nimport { pay } from './a';";
+        let rest = [("web/tsconfig.json", alias), twin, ("web/src/b.ts", source)];
+        let graph = graph(&[("web/src/a.ts", OLD)], &[("web/src/a.ts", NEW)], &rest);
+        let found = taken(&graph, "web/src/b.ts", &["web/src/a.ts"]);
+        assert_eq!(found, [wanted], "{alias}");
+    }
     let inside = [
         ("web/tsconfig.json", shared),
         ("config/package.json", r#"{"name": "@acme/config"}"#),
@@ -928,6 +1382,185 @@ fn a_new_namesake_does_not_mark_the_others() {
         .map(|s| (s.name.as_str(), s.change))
         .collect();
     assert_eq!(names, [("C", Change::Added), ("C.run", Change::Added)]);
+}
+
+/// The lines of every changed declaration: name, base and head, each first and last.
+type Lines = (String, Option<(u32, u32)>, Option<(u32, u32)>);
+
+fn lines(name: &str, base: &str, head: &str) -> Vec<Lines> {
+    let graph = graph(&[(name, base)], &[(name, head)], &[]);
+    let node = node(&graph, name);
+    assert_eq!(node.symbols_state, SymbolsState::Read, "{name}");
+    let both = |first: Option<u32>, last: Option<u32>| {
+        // A side has both lines or none.
+        assert_eq!(first.is_some(), last.is_some(), "{name}");
+        first.zip(last)
+    };
+    node.symbols
+        .iter()
+        .map(|s| {
+            let base = both(s.base_line, s.base_end_line);
+            (s.name.clone(), base, both(s.head_line, s.head_end_line))
+        })
+        .collect()
+}
+
+/// A function in each grammar, from line 2 to line 5, with blank lines behind it.
+const FUNCTIONS: [(&str, &str); 19] = [
+    (
+        "a.sh",
+        "\npay() {\n  drop\n  keep\n}\n\n\nrest() {\n  keep\n}\n",
+    ),
+    (
+        "a.c",
+        "\nint pay() {\n  drop();\n  return 1;\n}\n\n\nint rest() { return 1; }\n",
+    ),
+    (
+        "a.cpp",
+        "\nint pay() {\n  drop();\n  return 1;\n}\n\n\nint rest() { return 1; }\n",
+    ),
+    (
+        "a.cs",
+        "class Till {\n  int pay() {\n    drop();\n    return 1;\n  }\n\n\n  int rest() { return 1; }\n}\n",
+    ),
+    (
+        "a.dart",
+        "\nint pay() {\n  drop();\n  return 1;\n}\n\n\nint rest() { return 1; }\n",
+    ),
+    (
+        "a.ex",
+        "defmodule Till do\n  def pay do\n    drop()\n    1\n  end\n\n\n  def rest do\n    1\n  end\nend\n",
+    ),
+    (
+        "a.go",
+        "package a\nfunc pay() int {\n\tdrop()\n\treturn 1\n}\n\n\nfunc rest() int { return 1 }\n",
+    ),
+    (
+        "a.java",
+        "class Till {\n  int pay() {\n    drop();\n    return 1;\n  }\n\n\n  int rest() { return 1; }\n}\n",
+    ),
+    (
+        "a.js",
+        "\nfunction pay() {\n  drop();\n  return 1;\n}\n\n\nfunction rest() {}\n",
+    ),
+    (
+        "a.kt",
+        "\nfun pay(): Int {\n  drop()\n  return 1\n}\n\n\nfun rest(): Int { return 1 }\n",
+    ),
+    (
+        "a.lua",
+        "\nfunction pay()\n  drop()\n  return 1\nend\n\n\nfunction rest() end\n",
+    ),
+    (
+        "a.php",
+        "<?php\nfunction pay() {\n  drop();\n  return 1;\n}\n\n\nfunction rest() {}\n",
+    ),
+    (
+        "a.py",
+        "\ndef pay():\n    drop()\n    keep()\n    return 1\n\n\ndef rest():\n    pass\n",
+    ),
+    ("a.rb", "\ndef pay\n  drop\n  1\nend\n\n\ndef rest\nend\n"),
+    (
+        "a.rs",
+        "\nfn pay() -> u8 {\n    drop();\n    1\n}\n\n\nfn rest() {}\n",
+    ),
+    (
+        "a.scala",
+        "object Till {\n  def pay(): Int = {\n    drop()\n    1\n  }\n\n\n  def rest(): Int = 1\n}\n",
+    ),
+    (
+        "a.swift",
+        "\nfunc pay() -> Int {\n  drop()\n  return 1\n}\n\n\nfunc rest() -> Int { return 1 }\n",
+    ),
+    (
+        "a.ts",
+        "\nexport async function pay(): Promise<number> {\n  drop();\n  return 1;\n}\n\n\nfunction rest() {}\n",
+    ),
+    (
+        "a.tsx",
+        "\nexport const Pay = () => {\n  drop();\n  return <p>1</p>;\n};\n\n\nfunction rest() {}\n",
+    ),
+];
+
+#[test]
+fn a_changed_function_ends_at_its_last_line_in_every_grammar() {
+    let mut grammars = Vec::new();
+    for (name, base) in FUNCTIONS {
+        let head: String = base
+            .split_inclusive('\n')
+            .filter(|line| !line.contains("drop"))
+            .collect();
+        let found = lines(name, base, &head);
+        let pay: Vec<_> = found
+            .iter()
+            .filter(|(name, ..)| name.to_lowercase().ends_with("pay"))
+            .map(|(_, base, head)| (*base, *head))
+            .collect();
+        assert_eq!(pay, [(Some((2, 5)), Some((2, 4)))], "{name} {found:?}");
+        assert!(
+            !found.iter().any(|(name, ..)| name.ends_with("rest")),
+            "{name}"
+        );
+        grammars.push(analyzed(name));
+    }
+    grammars.sort_unstable();
+    let mut all: Vec<_> = REGISTRY.iter().map(|grammar| grammar.id()).collect();
+    all.sort_unstable();
+    assert_eq!(grammars, all);
+}
+
+fn analyzed(name: &str) -> &'static str {
+    match classify(&path(name)) {
+        SourceKind::Grammar(grammar) => grammar.id(),
+        other => panic!("{name} {other:?}"),
+    }
+}
+
+#[test]
+fn the_last_line_of_a_declaration_belongs_to_its_side() {
+    let one = |name: &str, base, head| vec![(name.to_owned(), base, head)];
+    // The demo of a removed check.
+    let base = "import { requireAdmin } from \"./auth\";\nimport { db } from \"./db\";\n\
+        export async function refundOrder(user, id) {\n  requireAdmin(user);\n\
+        \x20 await db.refunds.insert({ id });\n}\n";
+    let head = base.replace("  requireAdmin(user);\n", "");
+    let refund = one("refundOrder", Some((3, 6)), Some((3, 5)));
+    assert_eq!(lines("a.ts", base, &head), refund);
+    let windows = |text: &str| text.replace('\n', "\r\n");
+    assert_eq!(lines("a.ts", &windows(base), &windows(&head)), refund);
+    // Without a final line break, and with letters of several bytes in front.
+    assert_eq!(lines("a.ts", base.trim_end(), head.trim_end()), refund);
+    let wide = |text: &str| text.replace("./auth", "./\u{e4}\u{1f512}");
+    assert_eq!(lines("a.ts", &wide(base), &wide(&head)), refund);
+    // On one line, and on one side only.
+    assert_eq!(
+        lines("a.ts", OLD, NEW),
+        one("pay", Some((1, 1)), Some((1, 1)))
+    );
+    let long = "function pay() {\n  return 1;\n}\n";
+    assert_eq!(lines("a.ts", "", long), one("pay", None, Some((1, 3))));
+    assert_eq!(lines("a.ts", long, ""), one("pay", Some((1, 3)), None));
+    // The first line is the one of the name, also below a decorator.
+    let base = "@guard\nclass Till:\n    @check\n    def pay(self):\n        a()\n        b()\n\n    x = 1\n\n\n";
+    let head = base.replace("        a()\n", "");
+    assert_eq!(
+        lines("a.py", base, &head),
+        [
+            ("Till".to_owned(), Some((2, 8)), Some((2, 7))),
+            ("Till.pay".to_owned(), Some((4, 6)), Some((4, 5))),
+        ]
+    );
+    // Without braces the node of a Scala body also holds the blank lines behind it.
+    let base =
+        "object Till:\n  def pay(): Int =\n    drop()\n    1\n\n\n  def rest(): Int =\n    2\n\n\n";
+    let head = base.replace("    drop()\n", "");
+    assert_eq!(
+        lines("a.scala", base, &head),
+        [
+            ("Till".to_owned(), Some((1, 8)), Some((1, 7))),
+            ("Till.pay".to_owned(), Some((2, 4)), Some((2, 3))),
+        ]
+    );
 }
 
 type Row = (&'static str, &'static str, &'static str, &'static str);

@@ -280,6 +280,11 @@ fn auth(doc: &Value) -> Pill {
         || d["head"]["obligations"] != rows.len() as u64
         || d["attention"] != 0
         || !doc["issues"].as_array().is_some_and(Vec::is_empty)
+        || doc.get("signals").is_some_and(|signals| {
+            !signals
+                .as_array()
+                .is_some_and(|rows| rows.iter().all(|row| row["kind"] == "check_added"))
+        })
         || !changed
             .iter()
             .all(|n| matches!(n["change"].as_str(), Some("added" | "modified" | "renamed")))

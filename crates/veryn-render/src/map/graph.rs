@@ -1,4 +1,5 @@
 //! Layout uses fixed card slots. Only an explicit import can create an edge.
+mod inline;
 mod layout;
 mod simple;
 use super::{dossier, esc, finish, start, text};
@@ -30,6 +31,7 @@ struct Card<'a> {
     path: String,
     label: String,
     reason: String,
+    preview: String,
     before: Option<super::Pill>,
     after: Option<super::Pill>,
 }
@@ -117,6 +119,7 @@ fn file_card<'a>(i: usize, n: &'a Value, unknown: bool) -> Result<(usize, Card<'
         usize::from(hop == 0),
         Card {
             id: i,
+            preview: String::new(),
             before: None,
             after: None,
             node: Some(n),
@@ -294,10 +297,14 @@ fn card(out: &mut String, c: &Card<'_>, compact: bool) {
     }
     write!(
         out,
-        r#"><span class="node-label">{}</span><b>{}</b><code>{}</code></button>"#,
+        r#"><span class="node-label">{}</span><b>{}</b><code>{}</code>"#,
         c.label, c.title, c.path
     )
     .unwrap();
+    if !c.preview.is_empty() {
+        write!(out, r#"<span class="preview">{}</span>"#, c.preview).unwrap();
+    }
+    out.push_str("</button>");
 }
 
 fn worst_color(colors: impl Iterator<Item = Color>) -> Color {
@@ -332,8 +339,13 @@ fn overflow(out: &mut String, cards: &[Card<'_>], lane: usize, plain: bool) {
     let worst = worst_color(cards.iter().map(|c| c.tone));
     write!(
         out,
-        r#"<details class="more" data-tone="{}"><summary>+{} {noun}"#,
+        r#"<details class="more" data-tone="{}"{}><summary>+{} {noun}"#,
         worst.as_str(),
+        if plain && lane != 0 && cards.iter().any(|c| !c.preview.is_empty()) {
+            " open"
+        } else {
+            ""
+        },
         cards.len()
     )
     .unwrap();
@@ -471,6 +483,7 @@ fn overlay<'a>(
         .copied();
     Card {
         id,
+        preview: String::new(),
         before: None,
         after: None,
         node,
@@ -650,7 +663,10 @@ fn unknowns(out: &mut String, doc: &Value, coverage: &str, plain: bool) {
     }
     let reported = doc["unknown"].as_u64();
     let total = reported.unwrap_or_default().max(listed);
-    let title = if reported.is_none() && listed == 0 {
+    if plain && reported == Some(0) && listed == 0 && graph["unknown"].is_array() {
+        return;
+    }
+    let title = if reported.is_none() && listed == 0 || plain && total == 0 {
         "Count not recorded".into()
     } else {
         format!("{total} unresolved entries")
@@ -834,6 +850,9 @@ fn render_map(doc: &Value, plain: bool) -> Result<String, String> {
         nodes.len(),
         evidence.pills[1].color,
     );
+    if plain {
+        inline::prepare(doc, &mut lanes, &files);
+    }
     let mut by_file = BTreeMap::new();
     for card in &lanes[2] {
         if let Some(path) = card.node.and_then(|n| n["path"].as_str()) {
@@ -908,7 +927,10 @@ fn render_map(doc: &Value, plain: bool) -> Result<String, String> {
         out.push_str(r#"<p class="history">Dashed line · imported it before</p>"#);
     }
     columns(&mut out, graph, &layout, &lanes, plain);
-    for card in lanes[2].iter().filter(|c| c.node.is_none()) {
+    for card in lanes[2]
+        .iter()
+        .filter(|c| c.node.is_none() && c.preview.is_empty())
+    {
         write!(out,r#"<button class="unplaced" data-open="n{}" data-tone="{}">Unplaced · {} <code>{}</code></button>"#,card.id,card.tone.as_str(),card.title,card.path).unwrap();
     }
     let brief = doc["brief"]

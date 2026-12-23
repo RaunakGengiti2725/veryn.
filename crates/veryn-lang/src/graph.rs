@@ -20,7 +20,7 @@ mod manifest;
 mod python;
 mod rust;
 mod script;
-mod symbols;
+pub(crate) mod symbols;
 mod workspace;
 
 use crate::{
@@ -62,7 +62,8 @@ pub const MAX_HOPS: u32 = 2;
 
 /// Registered import readers. A grammar without one keeps its files, symbols and hunks,
 /// and is counted in [`Counts::files_imports_not_read`].
-const READERS: &[&dyn Reader] = &[&go::Go, &python::Python, &rust::Rust, &script::Script];
+pub(crate) const READERS: &[&dyn Reader] =
+    &[&go::Go, &python::Python, &rust::Rust, &script::Script];
 
 /// One side of the comparison.
 #[derive(Debug, Default, Clone)]
@@ -260,15 +261,21 @@ veryn_core::canonical_unit_enum!(ImportersState {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Symbol {
+    /// The last line of the declaration.
+    pub base_end_line: Option<u32>,
+    /// The line of its name. A decorator or an attribute can stand above it.
     pub base_line: Option<u32>,
     pub change: Change,
+    pub head_end_line: Option<u32>,
     pub head_line: Option<u32>,
     pub kind: &'static str,
     pub name: String,
 }
 veryn_core::canonical_struct!(Symbol {
+    base_end_line,
     base_line,
     change,
+    head_end_line,
     head_line,
     kind,
     name
@@ -335,6 +342,11 @@ pub struct Edge {
     pub kind: &'static str,
     /// First import of `to`, on the head side if it is there.
     pub line: u32,
+    /// The names that `from` takes from `to` on that side, as `to` calls them. Empty for
+    /// Go and Rust, if one of the imports takes the whole module, and if `from` has an
+    /// import that can mean one of several files. So an empty list does not say that
+    /// nothing is used. Another import of `from` in [`Graph::unknown`] can take more.
+    pub names: Vec<String>,
     pub side: Side,
     pub to: String,
 }
@@ -342,6 +354,7 @@ veryn_core::canonical_struct!(Edge {
     from,
     kind,
     line,
+    names,
     side,
     to
 });
@@ -408,19 +421,22 @@ veryn_core::canonical_struct!(Graph {
 pub(super) struct Import {
     pub line: u32,
     pub module: Module,
-    /// Names requested from the module, for languages where they select files.
+    /// Names requested from the module, [`ALL`] included.
     pub names: Vec<String>,
     /// Position in the reader's own list.
     pub index: usize,
 }
 
+/// Stands among the names of an import for everything that the module has.
+pub(super) const ALL: &str = "*";
+
 /// What a reader keeps of one file for its lookups.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Facts {
-    None,
     Go(go::Module),
     Python(python::Module),
     Rust(rust::Module),
+    Script(script::Exports),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -440,6 +456,9 @@ pub(super) enum Module {
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub(super) struct Resolved {
     pub targets: Vec<RepoPath>,
+    /// The names taken from a target, as it calls them. A target without an entry is
+    /// taken as a whole, as far as the reader can tell.
+    pub names: BTreeMap<RepoPath, BTreeSet<String>>,
     /// Files that the import passes or declares. They import the file, but a change
     /// does not travel through them to a second hop.
     pub passages: Vec<RepoPath>,
@@ -488,7 +507,7 @@ pub(super) trait Lookup {
 
 /// The grammar of a file whose text may be shown. Nothing in or below a name that starts
 /// with `.env` is, whatever its extension.
-fn analyzed(path: &str) -> Option<Grammar> {
+pub(crate) fn analyzed(path: &str) -> Option<Grammar> {
     let secret = |part: &str| {
         part.get(..4)
             .is_some_and(|start| start.eq_ignore_ascii_case(".env"))
@@ -701,12 +720,23 @@ fn jobs<'a>(
 }
 
 /// What the imports of one file say about another one.
-#[derive(Clone, Copy)]
 struct Link {
     /// The first of them.
     line: u32,
     /// Whether one of them asks for the file itself.
     target: bool,
+    /// What all of them take from it.
+    names: BTreeSet<String>,
+}
+
+impl Link {
+    /// Some names beside an import of everything would read as the only ones.
+    fn names(&self) -> Vec<String> {
+        if self.names.contains(ALL) {
+            return vec![];
+        }
+        self.names.iter().cloned().collect()
+    }
 }
 
 /// The imports of one side, in node ids.
@@ -845,6 +875,7 @@ pub fn build_until(base: &Tree, head: &Tree, deadline: Option<Instant>) -> (Grap
             }
             let from = id(job.path.as_str(), s == 0);
             let links = &mut links[s];
+            let mut ambiguous = false;
             let imports = match imports {
                 Ok(read) => &read.imports,
                 Err(cause) => {
@@ -870,18 +901,33 @@ pub fn build_until(base: &Tree, head: &Tree, deadline: Option<Instant>) -> (Grap
                         let link = links.edges.entry((from.clone(), to)).or_insert(Link {
                             line: import.line,
                             target,
+                            names: BTreeSet::new(),
                         });
                         link.line = import.line.min(link.line);
                         link.target |= target;
+                        if target {
+                            match resolved.names.get(path) {
+                                Some(names) => link.names.extend(names.iter().cloned()),
+                                None => _ = link.names.insert(ALL.to_owned()),
+                            }
+                        }
                     }
                 }
                 for reason in resolved.unknown {
+                    ambiguous |= reason == Reason::AmbiguousImport;
                     links.unknown.insert((from.clone(), import.line, reason));
                 }
                 if resolved.external > 0 {
                     links
                         .external
                         .insert((from.clone(), import.line, import.module.clone()));
+                }
+            }
+            // It may lead to a file that has an edge already, and take more from it.
+            if ambiguous {
+                let own = links.edges.range_mut((from.clone(), String::new())..);
+                for (_, link) in own.take_while(|((importer, _), _)| *importer == from) {
+                    link.names.insert(ALL.to_owned());
                 }
             }
         }
@@ -1008,6 +1054,7 @@ pub fn build_until(base: &Tree, head: &Tree, deadline: Option<Instant>) -> (Grap
                     "passage"
                 },
                 line: b.or(a)?.line,
+                names: b.or(a)?.names(),
                 side: side(a.is_some(), b.is_some()),
                 to: key.1.clone(),
             })
@@ -1186,7 +1233,11 @@ mod tests {
 
     #[test]
     fn a_passage_is_an_importer_but_no_way_to_the_second_hop() {
-        let link = |target| Link { line: 1, target };
+        let link = |target| Link {
+            line: 1,
+            target,
+            names: BTreeSet::new(),
+        };
         let links = |first| Links {
             edges: [(("b", "a"), first), (("c", "b"), true)]
                 .map(|((from, to), target)| ((from.to_owned(), to.to_owned()), link(target)))

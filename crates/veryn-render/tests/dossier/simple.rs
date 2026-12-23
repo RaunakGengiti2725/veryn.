@@ -1021,3 +1021,545 @@ fn component_panels_distinguish_unknown_zero_and_known_importers_in_both_views()
         assert!(page(&guarded).contains("Files with imports not read · at least 2</p>"));
     }
 }
+
+#[test]
+fn a_review_signal_is_distinct_from_a_missing_comparison() {
+    let mut doc = scanned(good());
+    doc["clean"] = json!(false);
+    for kind in ["check_removed", "check_moved", "check_replaced"] {
+        doc["signals"] = json!([{"kind":kind,"function":"write","path":"src/a.ts","at":"src/a.ts:1","text":"Review the edit"}]);
+        assert!(!opening(&doc).contains("Check incomplete"));
+        doc["diff"]["head"]["complete"] = json!(false);
+        assert!(opening(&doc).contains("Check incomplete"));
+        doc["diff"]["head"]["complete"] = json!(true);
+    }
+    doc["signals"][0]["kind"] = json!("check_added");
+    assert!(opening(&doc).contains("Check incomplete"));
+    doc["clean"] = json!(true);
+    let front = opening(&doc);
+    doc["signals"] = json!([]);
+    assert_eq!(opening(&doc), front);
+    doc["signals_read"] = Value::Null;
+    doc["not_checked"] = json!({"signals":"limit"});
+    let front = opening(&doc);
+    assert!(
+        front.contains("Check incomplete")
+            && front.contains("The search for removed checks stopped at its limit.")
+    );
+    assert!(!front.contains("No removed check seen"));
+}
+
+#[test]
+fn simple_map_places_the_signal_beside_the_edit_and_retains_the_policy_gap() {
+    let mut doc = scanned(graph());
+    doc["diff"] = Value::Null;
+    doc["clean"] = json!(false);
+    doc["graph"]["edges"][0]["names"] = json!(["scale"]);
+    let node = &mut doc["graph"]["nodes"][0];
+    node["symbols"] = json!([{"kind":"function","name":"scale","change":"modified",
+        "base_line":2,"head_line":1,"base_end_line":3,"head_end_line":2}]);
+    node["hunks"] = json!([{"base_start":1,"head_start":1,"base_lines":3,"head_lines":2,
+        "lines":["-@validate"," scale() {","     return 2; }"]}]);
+    node["language"] = json!("typescript");
+    doc["signals"] = json!([{"kind":"check_removed","path":"src/a.ts","at":"src/a.ts:2",
+        "function":"scale","check":{"side":"base","line":1},"now":null,
+        "write":{"side":"head","line":2},"text":"Check <scale> & units"}]);
+    let html = plain(&doc);
+    let screen = html
+        .split_once("<main ")
+        .unwrap()
+        .1
+        .split_once("<dialog")
+        .unwrap()
+        .0;
+    assert!(screen.contains("Permission checks were not checked, there is no policy"));
+    assert!(screen.contains("−1</span>@validate"));
+    assert!(screen.contains("Imports</span><bdi>scale</bdi>"));
+    assert!(screen.contains("src/a.ts:2"));
+    assert!(screen.contains(
+        r#"class="review-reason" data-file="n0" data-unit="0">Check &lt;scale&gt; &amp; units"#
+    ));
+    assert!(!screen.contains(r#"data-tone="green""#));
+    assert!(!page(&doc).contains("review-reason"));
+}
+
+#[test]
+fn missing_signal_and_name_fields_still_show_the_file_map() {
+    let doc = scanned(graph());
+    let html = plain(&doc);
+    let screen = html
+        .split_once("<main ")
+        .unwrap()
+        .1
+        .split_once("<dialog")
+        .unwrap()
+        .0;
+    assert!(screen.contains("b.ts:2 imports src/a.ts"));
+    assert!(!screen.contains(r#"class="uses "#));
+    assert!(!screen.contains(r#"class="review-reason""#));
+    assert!(!screen.contains("No removed check"));
+}
+
+#[test]
+fn skipped_files_and_wrapped_checks_do_not_look_like_a_pass() {
+    let mut doc = scanned(good());
+    doc["clean"] = json!(false);
+    doc["diff"] = Value::Null;
+    doc["signals_read"] =
+        json!({"functions":1,"files":1,"not_read":[{"path":"other.ts","reason":"skipped"}]});
+    let text = "verify(n) was replaced by if (x < y && strict) verify(n) before save(...)";
+    doc["signals"] = json!([{"kind":"check_replaced","path":"src/a.ts","at":"src/a.ts:2",
+        "function":"write","text":text,"now":{"side":"head","line":1,"text":"if (x < y && strict) verify(n)"}}]);
+    let html = plain(&doc);
+    let screen = html
+        .split_once("<main ")
+        .unwrap()
+        .1
+        .split_once("<dialog")
+        .unwrap()
+        .0;
+    assert!(screen.contains("1 changed file was not compared: 1 generated or binary."));
+    assert_eq!(screen.matches("verify(n) was replaced by if (x &lt; y &amp;&amp; strict) verify(n) before save(...)").count(),1);
+    assert!(!screen.contains("x < y") && !screen.contains(r#"data-tone="green""#));
+}
+
+#[test]
+fn every_review_reason_is_visible_even_past_the_initial_six() {
+    let mut doc = scanned(graph());
+    doc["diff"] = Value::Null;
+    doc["clean"] = json!(false);
+    doc["signals"] = json!(
+        (1..=9)
+            .map(|i| json!({"kind":"check_moved",
+        "path":"src/a.ts","function":"write","at":format!("src/a.ts:{i}"),
+        "text":format!("Review item {i}")}))
+            .collect::<Vec<_>>()
+    );
+    let html = plain(&doc);
+    let screen = html
+        .split_once("<main ")
+        .unwrap()
+        .1
+        .split_once("<dialog")
+        .unwrap()
+        .0;
+    assert_eq!(screen.matches(r#"class="review-reason""#).count(), 9);
+    assert!(screen.contains(r#"<details class="more" data-tone="red" open>"#));
+}
+
+#[test]
+fn the_permission_pill_keeps_review_signals_visible() {
+    use veryn_render::map::{Color, assessment};
+    let mut doc = good();
+    assert_eq!(assessment(&doc).pills[1].color, Color::Green);
+    for rows in [json!([]), json!([{"kind":"check_added"}])] {
+        doc["signals"] = rows;
+        assert_eq!(assessment(&doc).pills[1].color, Color::Green);
+    }
+    for kind in ["check_removed", "check_moved", "check_replaced", "unknown"] {
+        doc["signals"] = json!([{"kind":"check_added"},{"kind":kind}]);
+        assert_ne!(assessment(&doc).pills[1].color, Color::Green, "{kind}");
+    }
+    doc["signals"] = json!({});
+    assert_ne!(assessment(&doc).pills[1].color, Color::Green);
+}
+
+#[test]
+fn a_guard_can_lose_its_own_check_without_a_write() {
+    let mut doc = scanned(graph());
+    let node = &mut doc["graph"]["nodes"][0];
+    node["symbols"] = json!([{"kind":"function","name":"requireAdmin","change":"modified",
+        "base_line":1,"head_line":1,"base_end_line":3,"head_end_line":2}]);
+    node["hunks"] = json!([{"base_start":2,"head_start":1,"base_lines":1,"head_lines":0,
+        "lines":["-if (!user.admin) throw Error();"]}]);
+    let sentence = "if (!user.admin) throw was removed from requireAdmin";
+    doc["signals"] = json!([{"kind":"check_removed","path":"src/a.ts","at":"src/a.ts:1",
+        "function":"requireAdmin","check":{"side":"base","line":2},"write":null,"text":sentence}]);
+    let html = plain(&doc);
+    let screen = html
+        .split_once("<main ")
+        .unwrap()
+        .1
+        .split_once("<dialog")
+        .unwrap()
+        .0;
+    assert_eq!(screen.matches(sentence).count(), 1);
+    assert!(screen.contains("−2</span>if (!user.admin) throw Error();"));
+    assert!(
+        screen.contains(r#"class="review-reason" data-file="n0" data-unit="0">if (!user.admin)"#)
+    );
+    for word in ["check removed", "function changed", "file depends on it"] {
+        assert!(
+            screen.contains(&format!("<strong>1</strong> {word}")),
+            "{word}"
+        );
+    }
+    doc["signals"][0]["kind"] = json!("check_replaced");
+    doc["graph"]["nodes"][0]["symbols"][0]["kind"] = json!("class");
+    let front = opening(&doc);
+    assert!(!front.contains("check removed") && !front.contains("function changed"));
+}
+
+#[test]
+fn signal_comparison_counts_are_scoped_and_never_a_pass() {
+    let mut doc = scanned(good());
+    doc["signals"] = json!([]);
+    doc["signals_read"] =
+        json!({"functions":3,"gone":2,"ambiguous":1,"decided_by_policy":0,"not_read":[]});
+    let front = opening(&doc);
+    assert!(front.contains("No removed check seen before a write in the 3 functions compared"));
+    assert!(front.contains("3 functions could not be compared"));
+    assert!(!front.contains(r#"data-tone="green""#));
+    for (field, value) in [
+        ("signals", json!({})),
+        ("signals", Value::Null),
+        ("signals", json!([{"kind":"check_added"}])),
+        ("timeout_stage", json!("signals")),
+        ("not_checked", json!({"signals":"limit"})),
+    ] {
+        let mut other = doc.clone();
+        other[field] = value;
+        assert!(!opening(&other).contains("No removed check seen"));
+    }
+    for (field, value) in [
+        ("decided_by_policy", json!(1)),
+        ("decided_by_policy", Value::Null),
+        ("functions", json!(0)),
+        ("functions", json!(-1)),
+        ("functions", Value::Null),
+    ] {
+        let mut other = doc.clone();
+        other["signals_read"][field] = value;
+        assert!(!opening(&other).contains("No removed check seen"));
+    }
+    doc["signals_read"]["functions"] = json!(1);
+    doc["signals_read"]["gone"] = json!(0);
+    let front = opening(&doc);
+    assert!(front.contains("No removed check seen before a write in the 1 function compared"));
+    assert!(front.contains("1 function could not be compared"));
+    doc["signals_read"]["gone"] = json!(u64::MAX);
+    assert!(opening(&doc).contains("18446744073709551616 functions could not be compared"));
+    doc["signals_read"]["gone"] = Value::Null;
+    assert!(!opening(&doc).contains("1 function could not be compared"));
+}
+
+#[test]
+fn incomplete_signal_evidence_is_visible_even_with_a_clean_policy() {
+    let mut doc = scanned(good());
+    doc["clean"] = json!(true);
+    doc["signals"] = json!([]);
+    doc["signals_read"] = Value::Null;
+    let front = opening(&doc);
+    assert!(front.contains("Check comparison unavailable"));
+    assert!(!front.contains("No removed check seen"));
+    assert!(!front.contains(r#"data-tone="green""#));
+    doc["signals"] = json!({});
+    doc["signals_read"] =
+        json!({"functions":1,"gone":0,"ambiguous":0,"not_read":[],"decided_by_policy":0});
+    assert!(opening(&doc).contains("Check comparison unavailable"));
+}
+
+#[test]
+fn a_skipped_language_always_follows_the_scope_of_the_search() {
+    let mut doc = scanned(good());
+    doc["signals"] = json!([]);
+    doc["signals_read"] = json!({"functions":3,"decided_by_policy":0,"gone":1,"ambiguous":1,
+        "not_read":[{"path":"main.go","reason":"language"},{"reason":"test_file"},{"reason":"new_file"},{"reason":"parse_error"}]});
+    for (field, value, expected) in [
+        (
+            "functions",
+            3,
+            "No removed check seen before a write in the 3 functions compared.",
+        ),
+        (
+            "functions",
+            0,
+            "No changed function to compare for removed checks.",
+        ),
+        (
+            "decided_by_policy",
+            2,
+            "2 changes at a check were left to your policy.",
+        ),
+        (
+            "stopped",
+            1,
+            "The search for removed checks stopped at its limit.",
+        ),
+    ] {
+        let mut case = doc.clone();
+        if field == "stopped" {
+            case["not_checked"] = json!({"signals":"limit"});
+        } else {
+            case["signals_read"][field] = json!(value);
+        }
+        let front = opening(&case);
+        let after = front
+            .split_once(expected)
+            .unwrap_or_else(|| panic!("{expected}"))
+            .1;
+        assert!(after.contains("2 functions could not be compared. 3 changed files were not compared: 1 in another language, 1 that does not parse, 1 test file."));
+        assert!(!front.contains(r#"data-tone="green""#));
+        if value != 3 {
+            assert!(!front.contains("No removed check seen"));
+        }
+    }
+    doc["signals_read"]["not_read"] = json!([{"reason":"new_file"}]);
+    assert!(!opening(&doc).contains("changed file was not compared"));
+    doc["signals_read"]["not_read"] = json!([{"reason":"test_file"},{"reason":"test_file"},{"reason":"too_large"},
+        {"reason":"skipped"},{"reason":"future"},{"reason":"parse_error"},{"reason":"parse_error"}]);
+    assert!(opening(&doc).contains("7 changed files were not compared: 2 that do not parse, 1 too large, 1 generated or binary, 2 test files, 1 for another reason."));
+}
+
+#[test]
+fn old_reports_names_only_and_full_reports_keep_distinct_evidence() {
+    for original in [good(), graph()] {
+        let mut doc = scanned(original);
+        let before = plain(&doc);
+        let board = before
+            .split_once("<main ")
+            .unwrap()
+            .1
+            .split_once("<dialog")
+            .unwrap()
+            .0;
+        assert!(!board.contains(r#"class="preview""#));
+        assert!(!board.contains("removed check") && !board.contains("compared for removed"));
+        doc["signals_read"] = json!({"functions":3,"gone":1,"ambiguous":1,"decided_by_policy":0,"not_read":[{"reason":"language"}]});
+        assert_eq!(plain(&doc), before);
+        if let Some(edge) = doc["graph"]["edges"].get_mut(0) {
+            edge["names"] = json!(["write"]);
+            let names = plain(&doc);
+            assert!(names.contains("Imports</span><bdi>write</bdi>"));
+            assert!(!names.contains(r#"class="edit removed""#));
+            assert_eq!(opening(&doc), opening(&scanned(graph())));
+        }
+        let symbol = &mut doc["graph"]["nodes"][0]["symbols"][0];
+        symbol["base_end_line"] = json!(1);
+        symbol["head_end_line"] = json!(1);
+        assert!(plain(&doc).contains("−1</span>before"));
+        assert!(!opening(&doc).contains("No removed check seen"));
+        doc["signals"] = json!([]);
+        let full = plain(&doc);
+        assert!(full.contains("No removed check seen before a write in the 3 functions compared. 2 functions could not be compared. 1 changed file was not compared: 1 in another language."));
+        assert!(full.contains("−1</span>before") && full.contains("+1</span>after"));
+    }
+}
+
+#[test]
+fn missing_policy_alone_is_gray_with_and_without_a_signal() {
+    let mut doc = scanned(good());
+    doc["diff"] = Value::Null;
+    doc["not_checked"] = json!({});
+    doc["guard"] = json!([]);
+    doc["clean"] = json!(false);
+    for signals in [
+        None,
+        Some(json!([])),
+        Some(
+            json!([{"kind":"check_removed","path":"src/a.ts","at":"src/a.ts:1","function":"write","text":"Inspect the write"}]),
+        ),
+    ] {
+        let mut case = doc.clone();
+        if let Some(rows) = signals {
+            case["signals"] = rows;
+            case["signals_read"] =
+                json!({"functions":1,"decided_by_policy":0,"ambiguous":0,"gone":0,"not_read":[]});
+        }
+        let front = opening(&case);
+        assert!(front.contains(r#"data-tone="gray"><dt>Permission rules</dt><dd>No policy</dd>"#));
+        assert!(front.contains(r#"data-tone="gray"><dt>What veryn could not tell</dt><dd>No policy to check against</dd>"#));
+        assert!(!front.contains("Check incomplete") && !front.contains(r#"data-tone="green""#));
+        assert!(!plain(&case).contains("0 unresolved entries"));
+        for (path, value) in [
+            ("/unknown", json!(1)),
+            ("/skipped", json!(1)),
+            ("/ambiguous", json!(1)),
+            ("/not_checked", json!({"signals":"limit"})),
+            ("/already_unmatched", json!(1)),
+            ("/issues", json!([{"kind":"http"}])),
+            ("/rollout_status", json!("unknown")),
+            ("/graph/counts/files_skipped", json!(1)),
+            ("/importers_incomplete", json!(true)),
+            ("/graph/nodes/0/symbols_state", json!("partial")),
+            ("/graph/nodes/0/hunks_state", json!("cut")),
+            ("/http/base/coverage/not_scanned", json!({"unknown":1})),
+        ] {
+            let mut other = case.clone();
+            *other.pointer_mut(path).unwrap() = value;
+            let front = opening(&other);
+            assert!(!front.contains("No policy to check against"), "{path}");
+            assert!(front.contains("Check incomplete"), "{path}");
+            assert!(!front.contains(r#"data-tone="green""#), "{path}");
+        }
+        if case.get("signals").is_some() {
+            case["signals_read"]["not_read"] = json!([{"reason":"language"}]);
+            assert!(opening(&case).contains("Check incomplete"));
+        }
+    }
+    doc["unknown"] = json!(2);
+    assert!(plain(&doc).contains("2 unresolved entries"));
+    doc["unknown"] = json!(0);
+    doc["graph"]["unknown"] = json!([{"path":"entry.ts","reason":"unknown"}]);
+    assert!(plain(&doc).contains("Counts disagree"));
+    doc["graph"]["unknown"] = Value::Null;
+    assert!(plain(&doc).contains("Graph entries not recorded."));
+}
+
+// The declaration body can be identical when an attribute or middleware
+// disappears. The producer still knows which unit it was checking.
+fn signal_without_symbol(language: &str, unit: &str, removed: &str) {
+    let mut doc = scanned(good());
+    doc["diff"] = Value::Null;
+    doc["clean"] = json!(false);
+    let path = if language == "python" {
+        "src/example.py"
+    } else {
+        "src/example.ts"
+    };
+    let n = &mut doc["graph"]["nodes"][0];
+    n["path"] = json!(path);
+    n["id"] = json!(path);
+    n["language"] = json!(language);
+    n["symbols"] = json!([]);
+    n["hunks"] = json!([{"base_start":3,"head_start":3,"base_lines":3,"head_lines":2,
+        "lines":[format!("-{removed}"), " unchanged", "-other edit", "+unrelated"]}]);
+    doc["signals"] = json!([{"kind":"check_removed","at":format!("{path}:3"),
+        "path":path,"function":unit,"check":{"side":"base","line":3},
+        "write":{"side":"head","line":3},"text":"Review the recorded change"}]);
+    let html = plain(&doc);
+    let board = html
+        .split_once(r#"<div class="board""#)
+        .unwrap()
+        .1
+        .split_once("<dialog")
+        .unwrap()
+        .0;
+    assert!(board.contains(r#"class="declaration signal-unit" data-unit="0""#));
+    assert!(board.contains(&format!("<bdi>{}</bdi>", unit.replace('"', "&quot;"))));
+    assert!(board.contains(&format!("−3</span>{removed}")));
+    assert!(board.contains(
+        r#"class="review-reason" data-file="n0" data-unit="0">Review the recorded change"#
+    ));
+    assert!(board.contains(r#"data-tone="red""#));
+    let file = board.split_once("Other changes in this file").unwrap().1;
+    assert!(file.contains("−5</span>other edit") && file.contains("+4</span>unrelated"));
+    assert!(!board.contains("0 functions") && !board.contains("No function changed"));
+}
+
+#[test]
+fn removed_python_decorator_has_a_signal_row() {
+    signal_without_symbol("python", "make_report", "@login_required");
+}
+
+#[test]
+fn removed_class_decorator_has_a_signal_row() {
+    signal_without_symbol("typescript", "Reports", "@UseGuards(AdminGuard)");
+}
+
+#[test]
+fn removed_route_middleware_has_a_signal_row() {
+    signal_without_symbol("typescript", r#"app.post("/reports")"#, "requireAdmin,");
+}
+
+#[test]
+fn changed_route_callback_has_a_signal_row() {
+    signal_without_symbol(
+        "typescript",
+        r#"app.post("/reports")"#,
+        "requireAdmin(user);",
+    );
+}
+
+fn prior_findings(locations: &[&str]) -> Value {
+    let mut doc = scanned(good());
+    doc["clean"] = json!(false);
+    let entry = &doc["diff"]["entries"][0];
+    let entries = locations
+        .iter()
+        .enumerate()
+        .map(|(i, at)| {
+            let mut row = entry.clone();
+            row["id"] = json!(format!("old-{i}"));
+            for side in ["base", "head"] {
+                row[side]["state"] = json!("StaticCandidate");
+                row[side]["at"] = json!(at);
+            }
+            row
+        })
+        .collect::<Vec<_>>();
+    doc["diff"]["entries"] = json!(entries);
+    doc["not_judged"] = json!(
+        locations
+            .iter()
+            .enumerate()
+            .map(|(i, at)| json!({"id":format!("old-{i}"),"at":at}))
+            .collect::<Vec<_>>()
+    );
+    doc
+}
+
+#[test]
+fn an_answer_removes_only_the_qualification_on_the_prior_finding() {
+    let mut doc = prior_findings(&["src/a.ts:1:2"]);
+    doc["signals_read"] = json!({"answered":["src/a.ts:1:2"]});
+    doc["signals"] = json!([{"kind":"check_removed","at":"src/a.ts:1","path":"src/a.ts","function":"write","text":"Review this write"}]);
+    let front = opening(&doc);
+    assert!(front.contains("1 permission check already looked missing before this change</strong> <code>src/a.ts:1:2</code>"));
+    assert!(!front.contains("veryn cannot say if the change made it worse"));
+    assert!(front.contains("Check incomplete"));
+    assert!(!front.contains(r#"data-tone="green""#));
+}
+
+#[test]
+fn one_unanswered_location_keeps_the_prior_finding_note() {
+    let mut doc = prior_findings(&["src/a.ts:1:2", "src/a.ts:1:3"]);
+    doc["signals_read"] = json!({"answered":["src/a.ts:1:2","src/b.ts:1:3"]});
+    let front = opening(&doc);
+    assert!(front.contains("2 permission checks already looked missing before this change, veryn cannot say if the change made it worse"));
+    doc["signals_read"]["answered"] = json!(["src/a.ts:1:2", "src/a.ts:1:3"]);
+    assert!(!opening(&doc).contains("veryn cannot say if the change made it worse"));
+}
+
+#[test]
+fn absent_answers_preserve_the_earlier_report_byte_for_byte() {
+    let mut doc = prior_findings(&["src/a.ts:1:2"]);
+    let original = plain(&doc);
+    assert!(original.contains("1 permission check already looked missing before this change, veryn cannot say if the change made it worse"));
+    for read in [
+        json!({}),
+        json!({"answered":[]}),
+        json!({"answered":null}),
+        json!({"answered":[null,"","src/a.ts:1","src/a.ts:2:2"]}),
+    ] {
+        doc["signals_read"] = read;
+        assert_eq!(plain(&doc), original);
+    }
+}
+
+#[test]
+fn both_sides_of_an_edit_show_direction_controls_without_reordering_code() {
+    let mut doc = scanned(good());
+    let node = &mut doc["graph"]["nodes"][0];
+    node["symbols"][0]["base_end_line"] = json!(1);
+    node["symbols"][0]["head_end_line"] = json!(1);
+    for ch in [
+        '\u{061c}', '\u{200e}', '\u{200f}', '\u{202a}', '\u{202b}', '\u{202c}', '\u{202d}',
+        '\u{202e}', '\u{2066}', '\u{2067}', '\u{2068}', '\u{2069}',
+    ] {
+        doc["graph"]["nodes"][0]["hunks"][0]["lines"] =
+            json!([format!("-left{ch}right < x"), format!("+a{ch}b && c")]);
+        let html = plain(&doc);
+        let board = html
+            .split_once(r#"<div class="board""#)
+            .unwrap()
+            .1
+            .split_once("<dialog")
+            .unwrap()
+            .0;
+        assert!(!board.contains(ch));
+        let mark = format!("⟦U+{:04X}⟧", u32::from(ch));
+        assert!(board.contains(&format!("−1</span>left{mark}right &lt; x")));
+        assert!(board.contains(&format!("+1</span>a{mark}b &amp;&amp; c")));
+    }
+}
