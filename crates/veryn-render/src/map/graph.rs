@@ -129,7 +129,7 @@ fn file_card<'a>(i: usize, n: &'a Value, unknown: bool) -> Result<(usize, Card<'
     ))
 }
 
-fn importer_summary(node: &Value, counts: &Value, n: usize) -> String {
+fn importer_summary(node: &Value, counts: &Value, n: usize, incomplete: bool) -> String {
     let mut gaps = Vec::new();
     for (key, one, many) in [
         ("imports_unknown", "import unknown", "imports unknown"),
@@ -157,6 +157,7 @@ fn importer_summary(node: &Value, counts: &Value, n: usize) -> String {
     let package = node["same_package"].as_u64();
     let mut label = if n == 0 {
         if read
+            && !incomplete
             && package.is_some()
             && !["imports_unknown", "files_skipped", "files_imports_not_read"]
                 .iter()
@@ -167,7 +168,7 @@ fn importer_summary(node: &Value, counts: &Value, n: usize) -> String {
             "Importers not determined".to_string()
         }
     } else {
-        let prefix = if read && gaps.is_empty() {
+        let prefix = if read && gaps.is_empty() && !incomplete {
             ""
         } else {
             "at least "
@@ -870,7 +871,17 @@ fn render_map(doc: &Value, plain: bool) -> Result<String, String> {
     let layout = layout::Layout::new(graph);
     layout::rank(&layout, &mut lanes);
     let counts = &graph["counts"];
-    let incomplete = plain && simple::partial(doc);
+    let incomplete = if plain {
+        simple::partial(doc)
+    } else {
+        // Older reports can lack coverage. A stopped scan records why it is missing.
+        // A limit can omit changed files above the graph cap or files the graph
+        // did not reach before its deadline.
+        simple::missing_components(doc, doc["not_checked"]["http"].is_string())
+            || array(&graph["unknown"])
+                .iter()
+                .any(|row| row["reason"] == "limit")
+    };
     let mut out = if plain {
         simple::opening(doc, &mut lanes, &evidence, incomplete, &deleted)
     } else {
@@ -880,7 +891,13 @@ fn render_map(doc: &Value, plain: bool) -> Result<String, String> {
         pin(&mut out, doc);
         out.push_str("</div>");
         badges(&mut out, &evidence);
-        write!(out,r#"<p class="scope">Comparison across both versions · {} external imports · Files with imports not read · {}</p>"#,number(&counts["imports_external"]),number(&counts["files_imports_not_read"])).unwrap();
+        let unread = &counts["files_imports_not_read"];
+        let label = match (incomplete, unread.as_u64()) {
+            (true, Some(0)) => "not determined".to_owned(),
+            (true, Some(n)) => format!("at least {n}"),
+            _ => number(unread),
+        };
+        write!(out,r#"<p class="scope">Comparison across both versions · {} external imports · Files with imports not read · {label}</p>"#,number(&counts["imports_external"])).unwrap();
         out.push_str(r#"<div class="key"><span data-tone="blue">Changed</span><span data-tone="green">Established</span><span data-tone="red">Finding</span><span data-tone="amber">Attention</span><span data-tone="gray">Unknown</span><small>Arrows point to imported files. Dots mark files loaded on the way.</small></div>"#);
         out
     };
@@ -984,10 +1001,10 @@ fn render_map(doc: &Value, plain: bool) -> Result<String, String> {
                     write!(
                         out,
                         r#"<div data-version="{side}"><p>{side}</p><p>{}</p></div>"#,
-                        if count == 0 && incomplete {
+                        if plain && count == 0 && incomplete {
                             "Could not tell which files depend on this file".to_owned()
                         } else {
-                            importer_summary(n, counts, count)
+                            importer_summary(n, counts, count, incomplete)
                         }
                     )
                     .unwrap();

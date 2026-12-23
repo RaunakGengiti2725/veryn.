@@ -15,7 +15,7 @@ pub(super) fn finish(out: String) -> String {
 
 // Component files can import source files without appearing in the graph.
 // A skipped image or lockfile alone says nothing about this coverage.
-fn missing_components(doc: &Value) -> bool {
+pub(super) fn missing_components(doc: &Value, require_coverage: bool) -> bool {
     let component = |name: &str| matches!(name, "vue" | "svelte" | "astro");
     for side in ["base", "head"] {
         let mut covered = false;
@@ -27,7 +27,7 @@ fn missing_components(doc: &Value) -> bool {
                 }
             }
         }
-        if !covered {
+        if require_coverage && !covered {
             return true;
         }
     }
@@ -43,7 +43,7 @@ fn missing_components(doc: &Value) -> bool {
 pub(super) fn partial(doc: &Value) -> bool {
     let graph = &doc["graph"];
     doc["importers_incomplete"] != false
-        || missing_components(doc)
+        || missing_components(doc, true)
         || graph["counts"]["imports_unknown"] != 0
         || graph["counts"]["files_imports_not_read"] != 0
         || !graph["unknown"].as_array().is_some_and(Vec::is_empty)

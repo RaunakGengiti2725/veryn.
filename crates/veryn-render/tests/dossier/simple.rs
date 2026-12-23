@@ -594,6 +594,14 @@ fn simple_distinguishes_unknown_dependents_from_none_found() {
         doc["guard"] = json!([{"path":"logo.png","reason":"binary"},{"path":"package-lock.json","reason":"lockfile"}]);
         doc["http"]["head"]["coverage"]["not_scanned"] = json!({"sql":2,"astro":0});
         assert!(opening(&doc).contains(&format!("1 file changed, {exact}")));
+        // The panel of the file has to agree with the first line of the page.
+        let (number, bound) = (
+            "<p>1 file imports it</p>",
+            "<p>at least 1 file imports it</p>",
+        );
+        let one = plain(&doc).contains(number);
+        assert_eq!(one, exact.starts_with('1'));
+        assert!(!plain(&doc).contains(bound));
         for side in ["base", "head"] {
             for scan in ["http", "rpc"] {
                 for language in ["vue", "svelte", "astro"] {
@@ -601,6 +609,8 @@ fn simple_distinguishes_unknown_dependents_from_none_found() {
                     gap[scan][side]["coverage"]["not_scanned"][language] = json!(1);
                     assert!(opening(&gap).contains(lower), "{scan} {side} {language}");
                     assert!(!plain(&gap).contains("No importers found"));
+                    assert!(!plain(&gap).contains(number), "{scan} {side} {language}");
+                    assert_eq!(plain(&gap).contains(bound), one);
                 }
             }
             let mut gap = doc.clone();
@@ -869,5 +879,97 @@ fn drawer_importer_counts_respect_graph_depth_and_passages() {
                 );
             }
         }
+    }
+}
+
+#[test]
+fn component_panels_distinguish_unknown_zero_and_known_importers_in_both_views() {
+    for (make, exact, lower) in [
+        (
+            good as fn() -> Value,
+            "No importers found",
+            "Importers not determined",
+        ),
+        (graph, "1 file imports it", "at least 1 file imports it"),
+    ] {
+        let doc = scanned(make());
+        let check = |report: &Value, gap: bool, header: &str| {
+            for (simple, html) in [(false, page(report)), (true, plain(report))] {
+                if !simple {
+                    assert!(
+                        html.contains(&format!("Files with imports not read · {header}</p>")),
+                        "header: {header}"
+                    );
+                }
+                let panel = html
+                    .split_once(r#"<template id="n0">"#)
+                    .unwrap()
+                    .1
+                    .split_once("</template>")
+                    .unwrap()
+                    .0;
+                let expected = if !gap {
+                    exact
+                } else if simple && report["graph"]["edges"].as_array().unwrap().is_empty() {
+                    "Could not tell which files depend on this file"
+                } else {
+                    lower
+                };
+                for side in ["Before", "After"] {
+                    assert!(
+                        panel.contains(&format!("<p>{side}</p><p>{expected}</p>")),
+                        "simple={simple}, gap={gap}, expected {expected}: {panel}"
+                    );
+                }
+            }
+        };
+        check(&doc, false, "0");
+        let mut limited = doc.clone();
+        limited["graph"]["unknown"] = json!([{"path":"extra.ts","reason":"limit","side":"both"}]);
+        check(&limited, true, "not determined");
+
+        // A recorded import gap already has its own wording in the explicit view.
+        let mut unresolved = doc.clone();
+        unresolved["graph"]["unknown"] =
+            json!([{"path":"missing.ts","reason":"unresolved_import","line":1,"side":"head"}]);
+        unresolved["graph"]["counts"]["imports_unknown"] = json!(1);
+        let existing = if unresolved["graph"]["edges"].as_array().unwrap().is_empty() {
+            "No importers found; 1 import unknown"
+        } else {
+            "at least 1 file imports it; 1 import unknown"
+        };
+        let html = page(&unresolved);
+        assert!(html.contains(&format!("<p>After</p><p>{existing}</p>")));
+        assert!(html.contains("Files with imports not read · 0</p>"));
+
+        for scan in ["http", "rpc"] {
+            for side in ["base", "head"] {
+                for language in ["vue", "svelte", "astro"] {
+                    let mut gap = doc.clone();
+                    gap[scan][side]["coverage"]["not_scanned"][language] = json!(1);
+                    check(&gap, true, "not determined");
+                }
+            }
+        }
+        // The time limit can stop a check after the graph and before both
+        // scans. No component file is recorded then, and none is ruled out.
+        let mut stopped = doc.clone();
+        stopped["http"] = Value::Null;
+        stopped["rpc"] = Value::Null;
+        stopped["timeout_stage"] = json!("diff");
+        stopped["not_checked"] = json!({"diff":"limit","http":"limit","rpc":"limit"});
+        check(&stopped, true, "not determined");
+        // Either scan counts every skipped file, so one of them is enough.
+        for scan in ["http", "rpc"] {
+            let mut half = doc.clone();
+            half[scan] = Value::Null;
+            half["not_checked"] = json!({scan:"limit"});
+            check(&half, false, "0");
+        }
+        let mut guarded = doc;
+        guarded["guard"] = json!([{"path":"src/Card.Vue","reason":"generated"}]);
+        check(&guarded, true, "not determined");
+        guarded["graph"]["counts"]["files_imports_not_read"] = json!(2);
+        assert!(page(&guarded).contains("Files with imports not read · at least 2</p>"));
     }
 }
