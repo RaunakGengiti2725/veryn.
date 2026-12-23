@@ -70,9 +70,9 @@ def check_glibc(output):
             continue
         if not re.fullmatch(r"GLIBC_[0-9]+(?:\.[0-9]+)+", name):
             raise ValueError("unrecognized glibc version")
-        if flags == "WEAK":
-            continue
-        required = True
+        # A missing weak version still prints a loader warning at every start.
+        if flags == "none":
+            required = True
         if tuple(map(int, name.removeprefix("GLIBC_").split("."))) > (2, 34):
             raise ValueError(f"{name} exceeds the glibc 2.34 baseline")
     if groups or remaining or not required:
@@ -93,30 +93,31 @@ class LinuxCompatibility(unittest.TestCase):
         with self.assertRaises(ValueError):
             check_glibc(header.replace("GLIBC_2.34  Flags: none", "GLIBC_2.34  Flags: WEAK")
                         + row.format("2.39", "none"))
-        for version, flags in [("2.39", "WEAK"), ("2.9", "none"), ("2.2.5", "none")]:
+        for version, flags in [("2.34", "WEAK"), ("2.9", "none"), ("2.2.5", "none")]:
             check_glibc(header + row.format(version, flags))
-        for version, flags in [("2.35", "none"), ("2.39", "none"), ("2.100", "none"),
+        for version, flags in [("2.35", "WEAK"), ("2.39", "WEAK"),
+                               ("2.35", "none"), ("2.39", "none"), ("2.100", "none"),
                                ("3.0", "none"), ("2.40", "unknown"), ("2.bad", "WEAK")]:
             with self.subTest(version=version, flags=flags), self.assertRaises(ValueError):
                 check_glibc(header + row.format(version, flags))
-        good = header + row.format("2.39", "WEAK")
+        good = header + row.format("2.33", "WEAK")
         for text in ["", "unrecognized", header, good.replace("2 entries", "3 entries"),
                      good.replace("Addr:", "Addr: broken"), good.replace("Addr: 0x0000", ""),
-                     good.replace("2 entries", "2 entry"), good.replace("GLIBC_2.39", "GLIBC-2.39"),
+                     good.replace("2 entries", "2 entry"), good.replace("GLIBC_2.33", "GLIBC-2.33"),
                      good + "  Addr: truncated",
                      good.replace("Name:", "broken:"), good.replace("GLIBC_2.34", "OTHER_2.34"),
                      good.replace("Flags: none", "Flags: WEAK"), good.replace("Cnt: 2", "Cnt: 1")]:
             with self.subTest(text=text), self.assertRaises(ValueError):
                 check_glibc(text)
 
-    def test_release_linker_and_version_gate(self):
+    def test_linux_builds_and_version_gate(self):
         release = (ROOT / ".github/workflows/release.yml").read_text()
         ci = (ROOT / ".github/workflows/ci.yml").read_text()
-        setup = 'CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=--ld-path=$lld'
         for workflow in (release, ci):
-            self.assertIn('test -x "$lld"', workflow)
-            self.assertIn(setup, workflow)
-            self.assertIn('CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=clang', workflow)
+            self.assertIn("runner: ubuntu-22.04\n", workflow)
+            self.assertIn("runner: ubuntu-22.04-arm\n", workflow)
+            self.assertNotIn("--ld-path", workflow)
+        self.assertIn("test ! -s actual.stderr", ci)
         self.assertIn('LC_ALL=C readelf -VW "target/$TARGET/release/veryn"', release)
         self.assertIn("python3 -I tests/installer.py --check-glibc", release)
         self.assertNotIn("debian:12", release)

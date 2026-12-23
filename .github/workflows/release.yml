@@ -23,10 +23,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # Use the oldest glibc offered by the runners. The post-build check enforces the limit.
           - target: x86_64-unknown-linux-gnu
-            runner: ubuntu-24.04
+            runner: ubuntu-22.04
           - target: aarch64-unknown-linux-gnu
-            runner: ubuntu-24.04-arm
+            runner: ubuntu-22.04-arm
           - target: aarch64-apple-darwin
             runner: macos-latest
           - target: x86_64-apple-darwin
@@ -44,19 +45,8 @@ jobs:
       - run: rustup toolchain install 1.100.1 --profile minimal
       - if: matrix.target == 'x86_64-apple-darwin'
         run: rustup target add x86_64-apple-darwin --toolchain 1.100.1
-      - name: Use the Rust toolchain's LLD on Linux ARM64
-        if: matrix.target == 'aarch64-unknown-linux-gnu'
-        shell: bash
-        run: |
-          set -euo pipefail
-          sysroot=$(rustc +1.100.1 --print sysroot)
-          lld="$sysroot/lib/rustlib/$TARGET/bin/gcc-ld/ld.lld"
-          test -x "$lld"
-          command -v clang
-          echo "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=clang" >> "$GITHUB_ENV"
-          echo "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=--ld-path=$lld" >> "$GITHUB_ENV"
       - run: cargo +1.100.1 build --release --locked -p veryn-cli --bin veryn --target "$TARGET"
-      - name: Check required glibc versions before packaging
+      - name: Check all glibc versions before packaging
         if: endsWith(matrix.target, '-unknown-linux-gnu')
         shell: bash
         run: |
@@ -157,7 +147,7 @@ jobs:
             target: aarch64-unknown-linux-gnu
           - runner: macos-latest
             target: aarch64-apple-darwin
-          - runner: macos-latest
+          - runner: macos-15-intel
             target: x86_64-apple-darwin
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 10

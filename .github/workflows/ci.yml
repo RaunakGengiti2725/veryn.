@@ -196,39 +196,50 @@ jobs:
     timeout-minutes: 5
     steps: *require-success
 
-  first-map-arm64:
-    name: Linux ARM64 on Debian 12
-    runs-on: ubuntu-24.04-arm
+  first-map-linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux ARM64 on Debian 12
+            runner: ubuntu-22.04-arm
+            target: aarch64-unknown-linux-gnu
+            platform: linux/arm64
+          - name: Linux x86_64 on Debian 12
+            runner: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            platform: linux/amd64
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 40
     env:
-      TARGET: aarch64-unknown-linux-gnu
+      TARGET: ${{ matrix.target }}
+      PLATFORM: ${{ matrix.platform }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
       - run: rustup toolchain install 1.100.1 --profile minimal
-      - name: Use the Rust toolchain's LLD on Linux ARM64
-        shell: bash
-        run: |
-          set -euo pipefail
-          sysroot=$(rustc +1.100.1 --print sysroot)
-          lld="$sysroot/lib/rustlib/$TARGET/bin/gcc-ld/ld.lld"
-          test -x "$lld"
-          command -v clang
-          echo "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=clang" >> "$GITHUB_ENV"
-          echo "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=--ld-path=$lld" >> "$GITHUB_ENV"
       - run: cargo +1.100.1 build --release --locked -p veryn-cli --bin veryn --target "$TARGET"
       - name: Check the version and fixture on an older glibc
         shell: bash
         run: |
           set -euo pipefail
           fixture=fixtures/ts/cp01_workspace_family
-          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
-          docker run --rm --network none --read-only --platform linux/arm64 \
+          version=$(sed -n '/^\[workspace\.package\]$/,/^\[/s/^version = "\(.*\)"$/\1/p' Cargo.toml)
+          test -n "$version"
+          # Keep image download messages separate from the two program starts.
+          docker pull --platform "$PLATFORM" debian:12
+          status=0
+          docker run --rm --network none --read-only --platform "$PLATFORM" \
             -v "$PWD/target/$TARGET/release/veryn:/work/veryn:ro" \
             -v "$PWD/$fixture:/work/$fixture:ro" -w /work debian:12 \
             sh -eu -c '
-              test "$(./veryn --version)" = "veryn $1"
+              actual=$(./veryn --version)
+              test "$actual" = "veryn $1"
               exec ./veryn analyze "$2" --format json --pretty --threads 1
-            ' sh "$version" "$fixture" > actual.json
+            ' sh "$version" "$fixture" > actual.json 2> actual.stderr || status=$?
+          cat actual.stderr >&2
+          test "$status" -eq 0
+          test ! -s actual.stderr
           cmp "$fixture/expected.json" actual.json
