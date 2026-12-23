@@ -273,6 +273,17 @@ With an uncommitted edit, or an untracked file that Git does not ignore, they co
 
 If the permission check of a write already looked missing in the version that they compare with, and still does, veryn. cannot say whether the change removed another check of the same write. All three say so and never end with exit 0 if any file differs from that version, also if the change is harmless or in another file, for example a comment. The JSON report then lists these writes in `not_judged`. If a time limit stops the run too early for that, they name the limit instead and end with exit 4 as well.
 
+So the Claude Code plugin can stay quiet when an edit removes such a check. It skips the notice of an incomplete check if the result matches the previous check in that session, and here it can match, because `veryn --agent` says the same before and after the removal. A notice for exit 3 is never skipped.
+
+### What keeps a check from exit 0
+
+Some files keep `veryn`, `veryn --agent` and `veryn check` from exit 0, also with a policy. One such file is enough, even if the change does not touch it and every write is EstablishedUnderModel. Without a finding the result is then exit 4. It says that something was not read, not that something is wrong. Many projects hold such files. Two kinds are common:
+
+- Files whose language veryn. does not know, such as a `Makefile`, a `Dockerfile` and most files that end in `.json`, `.yml`, `.txt`, `.css` or `.svg`. `veryn why` does not name them yet, it only prints codes such as `files_not_indexed`. `veryn analyze . --coverage` lists them with the cause `unknown_language`. That list also has files that do not count here: files that Git ignores, and files whose name begins with `.env`.
+- Files that veryn. sets aside, such as lockfiles (`package-lock.json`, `yarn.lock`), images and other binary files, minified files, files larger than 1 MiB, and files in a folder named `dist` or `build`. `veryn why` names up to three of them for each reason.
+
+The time limit can have the same effect. A function with several hundred calls can use up the 20 seconds that a check has by default: one TypeScript function with 400 lines like `app.get("/a", h);` took between 12 and 15 seconds to analyze on one Mac, and a check analyzes the version before the change as well. Then the comparison under the policy is missing and the check ends with exit 4.
+
 ### Imports in the change graph
 
 An edge of the change graph means that one file imports another one, not that it calls the changed code. It is drawn only if the import leads to a file of the repository. Most imports that cannot be settled are listed as unknown, for example an import with two possible files or a package that no manifest declares. The kinds of exceptions that are known are named here. A package counts as outside the project by its declared version. If the `package.json` of a workspace package cannot be parsed, or if yarn `resolutions` or pnpm `overrides` send a package to a local folder, an import of project code can be counted as external, and the graph shows no edge for it.
@@ -293,7 +304,9 @@ Check the report’s top-level `importers_incomplete` flag before using the list
 
 ### Time limits in the change graph
 
-The change graph stops parsing a file with tree-sitter after 200 milliseconds, and a run can have a deadline. A file that hits a limit is listed as unknown with the reason `limit`; it is never counted as read. The same input gives byte-identical output only for runs in which no time limit was reached, because reaching one depends on the machine and its load. No proof uses these time limits.
+The change graph stops parsing a file with tree-sitter after a fixed amount of work. The work is counted and not timed, so the speed of the machine does not decide whether a file is read. A file that reaches this limit is listed as unknown with the reason `limit`; it is never counted as read.
+
+A run has a time limit as well, 20 seconds if `--budget` sets no other. If it is reached while the change graph is built, the files that are not read by then are listed in the same way, and the report says that the time ran out during the graph. The check then ends with exit 4, or with 3 if it has found something. The same input gives byte-identical output only for runs that end in time. A file made to be hard to parse can use up the time of the run and more than 2 GB of memory; the run then ends as incomplete, with exit 4. No proof uses these limits.
 
 ### Size limits in the change graph
 

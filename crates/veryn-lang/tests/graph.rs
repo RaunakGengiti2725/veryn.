@@ -1,4 +1,8 @@
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 use veryn_core::{
     canon::to_compact_string,
     id::{ContentDigest, RepoPath},
@@ -322,6 +326,60 @@ fn a_long_flat_file_keeps_its_imports() {
         assert!(graph.unknown.is_empty(), "{name}");
         assert_eq!(graph.counts.files_skipped, 0, "{name}");
     }
+}
+
+/// In the block the lexer looks through all the comments below each line, so twice the
+/// lines are four times the work.
+fn comments_in_a_block(lines: usize) -> String {
+    format!("import a\nif a:\n f()\n{}", " #\n".repeat(lines))
+}
+
+/// Ordinary code, about one step of the parser for four lines.
+fn calls(lines: usize) -> String {
+    format!("import a\n{}", "f(1)\n".repeat(lines))
+}
+
+#[test]
+fn the_work_decides_whether_a_file_is_read_and_not_the_time() {
+    // The last two stand on both sides of the limit for reads. The one that is read needs
+    // more than the 200 ms that a clock allowed before, even with optimization.
+    for (text, read) in [
+        (calls(40_000), true),
+        (calls(90_000), false),
+        (comments_in_a_block(7_000), true),
+        (comments_in_a_block(10_000), false),
+    ] {
+        let graph = graph(
+            &[("a.py", "A = 1\n")],
+            &[("a.py", "A = 2\n")],
+            &[("b.py", &text)],
+        );
+        if read {
+            assert_eq!(edges(&graph), [("b.py", "a.py", Side::Both, 1)]);
+            assert!(graph.unknown.is_empty());
+        } else {
+            assert!(graph.edges.is_empty());
+            assert_eq!(unknown(&graph), [("b.py", 1, Reason::Limit, Side::Both)]);
+        }
+    }
+}
+
+#[test]
+fn a_changed_file_that_needs_too_much_work_keeps_its_hunks() {
+    let base = comments_in_a_block(10_000);
+    let graph = graph(
+        &[("b.py", &base)],
+        &[("b.py", &format!("{base}f()\n"))],
+        &[],
+    );
+    let node = node(&graph, "b.py");
+    assert_eq!(node.symbols_state, SymbolsState::NotSupported);
+    assert!(node.symbols.is_empty());
+    assert_eq!(
+        (node.hunks.len(), node.hunks_state),
+        (1, HunksState::Complete)
+    );
+    assert_eq!(unknown(&graph), [("b.py", 1, Reason::Limit, Side::Both)]);
 }
 
 #[test]
@@ -1084,13 +1142,57 @@ fn a_passed_deadline_still_gives_a_graph_that_names_every_gap() {
         ("a.go", "package b\n"),
         ("b.ts", "import './a';"),
     ]);
-    let graph = build_until(&base, &head, Some(std::time::Instant::now()));
+    let (graph, late) = build_until(&base, &head, Some(Instant::now()));
+    assert!(late);
     assert_eq!(hops(&graph), BTreeMap::from([("a.go", 0), ("a.ts", 0)]));
+    // Nothing is started after the end, so there is not even a diff.
+    for node in &graph.nodes {
+        assert_eq!(node.hunks_state, HunksState::NotShown);
+    }
     assert_eq!((graph.counts.files_scanned, graph.edges.len()), (0, 0));
     assert_eq!(
         unknown(&graph),
         ["a.go", "a.ts", "b.ts"].map(|path| (path, 1, Reason::Limit, Side::Both))
     );
+}
+
+#[test]
+fn the_end_of_the_run_stops_a_parse_and_is_told_apart_from_the_limit_of_a_file() {
+    let code = calls(40_000);
+    let unchanged = [("a.py", "A = 1\n"), ("b.py", &code)];
+    // Nothing reads the imports of this language, so only its symbols need a parse.
+    let c = code.replace("import a\n", "").replace(')', ");");
+    let added = format!("{c}f(2);\n");
+    for (base, head, files) in [
+        (
+            &unchanged[..],
+            &[("a.py", "A = 2\n"), ("b.py", &code)][..],
+            &["a.py", "b.py"][..],
+        ),
+        (&[("c.c", &c)], &[("c.c", &added)], &["c.c"]),
+    ] {
+        let (base, head) = (tree(base), tree(head));
+        // The parse needs much longer. If the time is over before it, the answer is the same.
+        let soon = Instant::now().checked_add(Duration::from_millis(20));
+        let (graph, late) = build_until(&base, &head, soon);
+        assert!(late, "{files:?}");
+        assert!(graph.edges.is_empty());
+        let limit: Vec<_> = files
+            .iter()
+            .map(|file| (*file, 1, Reason::Limit, Side::Both))
+            .collect();
+        assert_eq!(unknown(&graph), limit);
+        for node in &graph.nodes {
+            assert_eq!(node.symbols_state, SymbolsState::NotSupported);
+        }
+        assert!(!build_until(&base, &head, None).1, "{files:?}");
+    }
+    // The limit of a file is not the end of the run.
+    let deep = comments_in_a_block(10_000);
+    let later = Instant::now().checked_add(Duration::from_secs(3_600));
+    let (graph, late) = build_until(&tree(&[]), &tree(&[("b.py", &deep)]), later);
+    assert_eq!(unknown(&graph), [("b.py", 1, Reason::Limit, Side::Head)]);
+    assert!(!late);
 }
 
 #[test]
@@ -1125,15 +1227,35 @@ fn hostile_files_of_every_kind_give_a_graph() {
         .chain(names.map(str::to_owned))
         .collect();
     let empty = Tree::new();
-    for text in texts {
-        let shared: Arc<[u8]> = text.into();
+    // The assertions hold wherever a parse ends, so the deadline only keeps the test short.
+    let check = |names: &[String], text: &Arc<[u8]>, time: u64| {
         let mut head = Tree::new();
-        for name in &names {
-            head.insert(path(name), shared.clone());
+        for name in names {
+            head.insert(path(name), text.clone());
         }
-        for graph in [build(&empty, &head), build(&head, &empty)] {
+        for (base, head) in [(&empty, &head), (&head, &empty)] {
+            let end = Instant::now().checked_add(Duration::from_millis(time));
+            let (graph, late) = build_until(base, head, end);
             assert_eq!(graph.nodes.len(), names.len());
             assert_eq!(graph.counts.files_changed as usize, names.len());
+            // Work that the deadline stopped is always named.
+            assert!(!late || !graph.unknown.is_empty());
         }
+    };
+    for text in texts {
+        let text: Arc<[u8]> = text.into();
+        // Together, so that every kind stands beside the files that say where imports lead.
+        check(&names, &text, 1_000);
+        // And alone, so that a slow file cannot use up the time of the others.
+        std::thread::scope(|scope| {
+            for names in names.chunks(8) {
+                let (check, text) = (&check, &text);
+                scope.spawn(move || {
+                    for name in names {
+                        check(std::slice::from_ref(name), text, 200);
+                    }
+                });
+            }
+        });
     }
 }

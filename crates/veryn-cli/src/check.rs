@@ -170,6 +170,8 @@ enum Progress {
     Stage(&'static str),
     Captured(Arc<git::Pair>),
     Graph(Value),
+    /// The deadline stopped a part of this stage. The later stages still run.
+    Late(&'static str),
     Overlay(&'static str, Result<Value>),
     Done(Result<()>),
 }
@@ -184,8 +186,11 @@ fn scan(
     let send = |item| tx.send(item).map_err(|_| "budget exhausted".to_owned());
     send(Progress::Captured(Arc::clone(&pair)))?;
     let start = Instant::now();
-    let mut graph = inputs::graph(&pair, deadline)?;
+    let (mut graph, late) = inputs::graph(&pair, deadline)?;
     phase("graph", start);
+    if late {
+        send(Progress::Late("graph"))?;
+    }
     send(Progress::Graph(graph.clone()))?;
     send(Progress::Stage("hunks"))?;
     let start = Instant::now();
@@ -201,6 +206,7 @@ fn scan(
 struct Evidence {
     pair: Option<Arc<git::Pair>>,
     graph: Option<Value>,
+    late: Option<&'static str>,
     overlays: std::collections::BTreeMap<&'static str, Result<Value>>,
 }
 
@@ -209,6 +215,7 @@ impl Evidence {
         match item {
             Progress::Captured(pair) => self.pair = Some(pair),
             Progress::Graph(graph) => self.graph = Some(graph),
+            Progress::Late(stage) => self.late = Some(stage),
             Progress::Overlay(key, result) => {
                 self.overlays.insert(key, result);
             }
@@ -284,7 +291,8 @@ impl Evidence {
         } else {
             incomplete("limit")
         };
-        if let Some(stage) = timeout {
+        // The first stage that the time was too short for.
+        if let Some(stage) = self.late.or(timeout) {
             doc["timeout_stage"] = json!(stage);
             doc["clean"] = json!(false);
             doc["receipt"] = json!(format!(
@@ -562,6 +570,37 @@ fn checking_a_policy_does_not_export_project_trees() {
     assert_eq!(doc["diff"]["base"]["policy_present"], true);
     assert_eq!(doc["diff"]["head"]["policy_present"], true);
     assert_eq!(fs::read_dir(&work.0).unwrap().count(), 0);
+}
+
+#[test]
+fn a_graph_that_the_deadline_stopped_is_named_and_what_was_found_stays() {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/ts");
+    let (checked, lost) = (
+        fixtures.join("f03_alt_branch_join"),
+        fixtures.join("f03_twin"),
+    );
+    for (head, now, later_stage, stage, code) in [
+        (&checked, true, None, Some("graph"), 4),
+        // A later stage that was stopped as well does not take the place of the first one.
+        (&checked, true, Some("rpc"), Some("graph"), 4),
+        (&lost, true, None, Some("graph"), 3),
+        (&lost, false, None, None, 3),
+    ] {
+        let dir = Temp::new().unwrap();
+        let input = git::directories(&checked, head).unwrap();
+        let (tx, rx) = mpsc::channel();
+        scan(&dir.0, input, &tx, now.then(Instant::now)).unwrap();
+        drop(tx);
+        let mut evidence = Evidence::default();
+        for item in rx {
+            evidence.record(item);
+        }
+        let doc = evidence.finish("head", later_stage);
+        assert_eq!(doc["timeout_stage"].as_str(), stage);
+        assert_eq!((exit_code(&doc), &doc["clean"]), (code, &json!(false)));
+        let named = report::summary(&doc, true).contains("Time limit during graph.");
+        assert_eq!(named, stage.is_some());
+    }
 }
 
 #[test]

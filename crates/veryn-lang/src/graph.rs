@@ -1,8 +1,9 @@
 //! What changed between two sets of files, and which untouched files import it.
 //!
-//! [`build`] and [`build_until`] read no file and run no git. Parsing has time limits, and
-//! reaching one is listed as [`Reason::Limit`]; equal input gives equal bytes as long as
-//! none is reached. Every edge comes from a parsed import that resolves to one file of the
+//! [`build`] and [`build_until`] read no file and run no git. The work for one parse has a
+//! limit that is counted and not timed, and reaching it is listed as [`Reason::Limit`].
+//! Equal input gives equal bytes, unless [`build_until`] says that its deadline stopped
+//! some of the work. Every edge comes from a parsed import that resolves to one file of the
 //! project. An import that is read but cannot be settled is listed in [`Graph::unknown`]
 //! and is never drawn. A few forms are not read as imports at all, or count as external by
 //! mistake; `docs/limits.md` names them. An edge says that a file imports another one, not
@@ -24,7 +25,7 @@ mod workspace;
 
 use crate::{
     frontend,
-    universal::{self, Grammar, REGISTRY, SourceKind},
+    universal::{self, Deadline, Grammar, REGISTRY, SourceKind},
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -33,7 +34,7 @@ use std::{
         atomic::{AtomicUsize, Ordering},
     },
     thread,
-    time::{Duration, Instant},
+    time::Instant,
 };
 use veryn_core::{
     evidence::UnknownCause,
@@ -47,9 +48,15 @@ pub const MAX_CHANGED_FILES: usize = 2_000;
 pub const MAX_HUNK_LINES: usize = 400;
 /// Larger files are listed but not parsed.
 pub const MAX_FILE_BYTES: usize = 1024 * 1024;
-/// Time for one parse with tree-sitter. The other parser has no way to stop, so the size
-/// limit is its bound.
-pub const PARSE_TIME: Duration = Duration::from_millis(200);
+/// Steps of one parse with tree-sitter. A step is a fixed number of operations and not a
+/// time, so a file is read on every machine or on none. The largest of 5,206 project files
+/// needs 2,632 steps, a minified library of 676 KiB needs 15,457. The other parser has no
+/// way to stop, so the size limit is its bound.
+pub const PARSE_STEPS: usize = 20_000;
+/// Pieces of text for the same parse. One operation can look ahead to the end of the file,
+/// so the steps alone are no bound. The same project file needs 1,081 pieces, but a Python
+/// function with 1,000 commented out lines of 60 characters needs 30,434.
+pub const PARSE_READS: usize = 100_000;
 /// Distance in imports from a changed file.
 pub const MAX_HOPS: u32 = 2;
 
@@ -460,7 +467,13 @@ pub(super) trait Reader: Sync {
         false
     }
     /// Sees one file only and runs once for equal bytes, on a worker thread.
-    fn read(&self, grammar: Grammar, path: &RepoPath, bytes: &[u8]) -> Result<Read, UnknownCause>;
+    fn read(
+        &self,
+        grammar: Grammar,
+        path: &RepoPath,
+        bytes: &[u8],
+        deadline: &Deadline,
+    ) -> Result<Read, UnknownCause>;
     /// Prepares lookups in one side. `facts` lacks the files that did not parse.
     fn index<'t>(
         &self,
@@ -741,9 +754,15 @@ fn side(base: bool, head: bool) -> Side {
     }
 }
 
-/// Parses one file for the graph. It gives up after [`PARSE_TIME`].
-pub(super) fn parse(grammar: Grammar, bytes: &[u8]) -> Result<tree_sitter::Tree, UnknownCause> {
-    universal::parse_until(grammar, bytes, Instant::now().checked_add(PARSE_TIME))
+/// Parses one file for the graph. It gives up after [`PARSE_STEPS`] or [`PARSE_READS`], and
+/// at the end of the run.
+pub(super) fn parse(
+    grammar: Grammar,
+    bytes: &[u8],
+    deadline: &Deadline,
+) -> Result<tree_sitter::Tree, UnknownCause> {
+    let (steps, reads) = (PARSE_STEPS, Some(PARSE_READS));
+    universal::parse_within(grammar, bytes, steps, reads, Some(deadline))
 }
 
 /// How a file that could not be read is listed.
@@ -759,16 +778,14 @@ fn gap(cause: UnknownCause, bytes: usize) -> Reason {
 
 /// Compares two trees without a time limit for the whole run.
 pub fn build(base: &Tree, head: &Tree) -> Graph {
-    build_until(base, head, None)
+    build_until(base, head, None).0
 }
 
-/// Compares two trees. A file that is not reached before the deadline is listed in
-/// `unknown` as a limit, so the result can then differ between runs.
-pub fn build_until(base: &Tree, head: &Tree, deadline: Option<Instant>) -> Graph {
-    let in_time = || match deadline {
-        Some(at) if Instant::now() >= at => Err(UnknownCause::Timeout),
-        _ => Ok(()),
-    };
+/// Compares two trees, and says whether the deadline stopped any of the work. A file that
+/// is not read by then is listed in `unknown` as a limit, so the result can then differ
+/// between runs.
+pub fn build_until(base: &Tree, head: &Tree, deadline: Option<Instant>) -> (Graph, bool) {
+    let deadline = Deadline::new(deadline);
     let (before, after) = (base.entries(), head.entries());
     let all = changes(&before, &after);
     // A renamed file has one node, so its old path on the base side is that node.
@@ -783,11 +800,11 @@ pub fn build_until(base: &Tree, head: &Tree, deadline: Option<Instant>) -> Graph
 
     let jobs = jobs(&before, &after);
     let read = parallel(&jobs, |job| {
-        in_time()?;
+        deadline.check()?;
         if job.bytes.len() > MAX_FILE_BYTES {
             return Err(UnknownCause::SkippedFile);
         }
-        READERS[job.reader].read(job.grammar, job.path, job.bytes)
+        READERS[job.reader].read(job.grammar, job.path, job.bytes, &deadline)
     });
     // Facts by side and reader.
     let mut known = [(); 2].map(|()| vec![BTreeMap::new(); READERS.len()]);
@@ -889,8 +906,8 @@ pub fn build_until(base: &Tree, head: &Tree, deadline: Option<Instant>) -> Graph
         }
     }
     let details = parallel(&listed, |(path, change)| {
-        in_time()?;
-        Ok(detail(path, change))
+        deadline.check()?;
+        Ok(detail(path, change, &deadline))
     });
     let mut nodes = Vec::new();
     for ((path, change), detail) in listed.iter().zip(details) {
@@ -1030,7 +1047,7 @@ pub fn build_until(base: &Tree, head: &Tree, deadline: Option<Instant>) -> Graph
         .count();
     // A file that parses on one side only is a gap, not a success.
     scanned.retain(|path| !skipped.contains(path));
-    Graph {
+    let graph = Graph {
         counts: Counts {
             blast_radius_languages,
             callers_hop1,
@@ -1045,7 +1062,8 @@ pub fn build_until(base: &Tree, head: &Tree, deadline: Option<Instant>) -> Graph
         edges,
         nodes,
         unknown,
-    }
+    };
+    (graph, deadline.missed())
 }
 
 struct Detail {
@@ -1068,7 +1086,7 @@ impl Detail {
     }
 }
 
-fn detail(path: &str, change: &Changed<'_>) -> Detail {
+fn detail(path: &str, change: &Changed<'_>, deadline: &Deadline) -> Detail {
     let mut detail = Detail::withheld(SymbolsState::NotSupported);
     let Some(grammar) = analyzed(path) else {
         return detail;
@@ -1122,6 +1140,7 @@ fn detail(path: &str, change: &Changed<'_>) -> Detail {
             grammar,
             sides[0].map(|(path, _)| (path, texts[0])),
             sides[1].map(|(path, _)| (path, texts[1])),
+            deadline,
         )
     });
     match read {

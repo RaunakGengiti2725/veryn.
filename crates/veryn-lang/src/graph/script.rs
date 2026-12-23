@@ -13,7 +13,7 @@ use super::{
 use crate::{
     prescan,
     resolve::{Failure, Request, Resolver},
-    universal::{self, Grammar, SourceKind},
+    universal::{self, Deadline, Grammar, SourceKind},
 };
 use oxc_allocator::Allocator;
 use oxc_ast::{
@@ -116,7 +116,13 @@ impl Reader for Script {
         &[Grammar::Javascript, Grammar::Tsx, Grammar::Typescript]
     }
 
-    fn read(&self, grammar: Grammar, path: &RepoPath, bytes: &[u8]) -> Result<Read, UnknownCause> {
+    fn read(
+        &self,
+        grammar: Grammar,
+        path: &RepoPath,
+        bytes: &[u8],
+        _: &Deadline,
+    ) -> Result<Read, UnknownCause> {
         // JavaScript files hold JSX in practice, whatever their extension.
         let jsx = grammar != Grammar::Typescript;
         let (text, long) = match prescan::check_source(bytes, jsx) {
@@ -596,7 +602,12 @@ mod tests {
         let imports = |n: usize| {
             let text = format!("import './b';\n{};\n", text(n));
             Script
-                .read(Grammar::Typescript, &path, text.as_bytes())
+                .read(
+                    Grammar::Typescript,
+                    &path,
+                    text.as_bytes(),
+                    &Deadline::new(None),
+                )
                 .map(|read| read.imports.len())
         };
         assert_eq!(imports(MAX_CHAIN / 2), Ok(1));

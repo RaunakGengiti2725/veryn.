@@ -1,7 +1,7 @@
 //! What the readers of the tree-sitter languages share.
 
 use super::Resolved;
-use crate::universal::{self, Grammar};
+use crate::universal::{self, Deadline, Grammar};
 use std::collections::BTreeSet;
 use tree_sitter::Node;
 use veryn_core::{evidence::UnknownCause, id::RepoPath};
@@ -71,11 +71,12 @@ impl From<Found> for Resolved {
 pub(super) fn parse<T>(
     grammar: Grammar,
     bytes: &[u8],
+    deadline: &Deadline,
     read: impl FnOnce(Node<'_>, &str) -> T,
 ) -> Result<T, UnknownCause> {
     let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
     let text = universal::check(bytes)?;
-    let tree = super::parse(grammar, bytes)?;
+    let tree = super::parse(grammar, bytes, deadline)?;
     if tree.root_node().has_error() {
         return Err(UnknownCause::ParseError);
     }

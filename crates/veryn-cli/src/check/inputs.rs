@@ -169,12 +169,10 @@ fn links(snapshot: &ProjectSnapshot, rpc: bool) -> Result<Value> {
     }
 }
 
-pub(super) fn graph(pair: &Pair, deadline: Option<Instant>) -> Result<Value> {
-    json_doc(&graph::build_until(
-        &tree(&pair.base),
-        &tree(&pair.head),
-        deadline,
-    ))
+/// Also says whether the deadline stopped a part of the graph.
+pub(super) fn graph(pair: &Pair, deadline: Option<Instant>) -> Result<(Value, bool)> {
+    let (graph, late) = graph::build_until(&tree(&pair.base), &tree(&pair.head), deadline);
+    Ok((json_doc(&graph)?, late))
 }
 
 fn attempt<T>(run: impl FnOnce() -> Result<T>) -> Result<T> {

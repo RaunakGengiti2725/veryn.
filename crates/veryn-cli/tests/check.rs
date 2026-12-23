@@ -528,6 +528,34 @@ fn skipped_importers_are_reported_in_json_and_the_agent_brief() {
 }
 
 #[test]
+fn a_file_that_needs_too_much_work_is_named_and_never_clean() {
+    // In the block the lexer looks through all the comments below each line.
+    let text = |lines| format!("import b\nif b:\n f()\n{}", " #\n".repeat(lines));
+    for (lines, importers, unknown) in [(1, 1, vec![]), (10_000, 0, vec![("c.py", "limit")])] {
+        let r = Repo::new();
+        r.write("b.py", "B = 1\n");
+        r.write("c.py", &text(lines));
+        let base = r.snapshot();
+        r.write("b.py", "B = 2\n");
+        let doc: Value = serde_json::from_slice(&r.check(&[&base, "--json"], 4).stdout).unwrap();
+        assert_eq!(doc["graph"]["edges"].as_array().unwrap().len(), importers);
+        let rows = doc["graph"]["unknown"].as_array().unwrap();
+        let named: Vec<_> = rows
+            .iter()
+            .map(|row| {
+                (
+                    row["path"].as_str().unwrap(),
+                    row["reason"].as_str().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(named, unknown);
+        assert_eq!(doc["importers_incomplete"], !unknown.is_empty());
+        assert_eq!(doc["clean"], false);
+    }
+}
+
+#[test]
 fn a_changed_package_initializer_reports_its_importers_as_incomplete() {
     let init = "pkg/__init__.py";
     let two = Some("LIMIT = 2\n");
